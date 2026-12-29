@@ -424,9 +424,10 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     const taken = await approve(w, await repair(w, ['--since', run]));
     expect((await activeFacts(engine)).length).toBe(facts - 2);
     await records(engine, short, [[0, await databaseInstant(engine)]]);
+    const between = (await reading(engine, short)).filter(({ row }) => (row as { occurrence_id: number }).occurrence_id === 0);
     await approve(w, await repair(w, ['--undo', taken.details!.id]));
     expect((await activeFacts(engine)).length).toBe(facts);
-    expect(await recorded(engine, short)).toEqual([0]);
+    expect([between.length, await reading(engine, short)]).toEqual([1, between]);
   }), 300_000);
 
   test('of a conversation several runs are still reading, only the sections of the run taken back are paid for again', world(async w => {
