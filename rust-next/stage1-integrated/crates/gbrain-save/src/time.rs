@@ -75,9 +75,38 @@ pub fn is_after(a: &str, b: &str) -> bool {
     instant(a) > instant(b)
 }
 
+/// When a fact ended that another replaced: when that one began, if it was after its own beginning and before its end.
+/// Otherwise it ended today or earlier, and never before it began.
+pub fn replaced(from: &str, until: &str, begins: &str, today: &str) -> String {
+    let end = if instant(until).is_none() || is_after(until, today) { today } else { until };
+    let known = if instant(until).is_none() { today } else { until };
+    let text = if instant(begins).is_some() && is_after(begins, from) && is_after(known, begins) {
+        begins
+    } else if is_after(from, end) {
+        from
+    } else {
+        end
+    };
+    text.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_fact_ends_when_the_new_one_begins() {
+        let end = |from, until, begins| replaced(from, until, begins, "2026-12-01");
+        assert_eq!(end("2021-05-05", "", "2023-05-05"), "2023-05-05");
+        assert_eq!(end("", "", "2023-05-05"), "2023-05-05");
+        assert_eq!(end("2021-05-05", "", ""), "2026-12-01");
+        assert_eq!(end("2021-05-05", "", "2020-01-01"), "2026-12-01");
+        assert_eq!(end("2021-05-05", "2022-01-01", "2023-05-05"), "2022-01-01");
+        assert_eq!(end("2021-05-05", "2030-01-01", "2023-05-05"), "2023-05-05");
+        assert_eq!(end("2021-05-05", "2030-01-01", ""), "2026-12-01");
+        assert_eq!(end("2021-05-05", "2030-01-01", "2027-01-01"), "2027-01-01");
+        assert_eq!(end("2027-02-02", "", ""), "2027-02-02");
+    }
 
     #[test]
     fn moments_are_written_as_today() {

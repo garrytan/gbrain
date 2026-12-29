@@ -1283,6 +1283,9 @@ What it does differently from the PostgreSQL engine today:
 | `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
 | A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |
 | `entity` gives `aka` in small letters, and with `include_meta` also `aka_sources`, `identity_excerpt`, `identity_siblings`, `possible_duplicates`, `records` and `text_mentions` | Names as they are written, and none of the others. If other pages have the name too, or none has it and some are called nearly so, they are in `suggestions` |
+| `entity` lists in `newer_mentions` what other pages said since the page last changed | It doesn't. `get_backlinks` has them, and `delta` what changed since a time |
+| A fact's `confidence` in `context_pack` falls with its age | It is what was saved |
+| Over MCP, text that an agent wrote comes back between lines that call it source material | It comes back as it is. `trust_tier` says who wrote it |
 | `entity` with `variants` guesses other spellings of a name | It refuses `variants: true`. The three names that are most alike are in `suggestions` |
 | `last_retrieved_at` says when a page was last read | It is `null`: reading a page writes nothing |
 | `entity_timeline` has the paragraph and the number of each entry, and entries of every page that names somebody | `paragraph_id`, `anchor` and `timeline_id` are `null`. An entry on another page counts if it names him and one of the two pages links to the other |

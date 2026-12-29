@@ -322,7 +322,7 @@ pub fn with_fact(file: &str, new: &Fact) -> Result<(String, u64)> {
     ))
 }
 
-/// Strikes a row out. It stays as history, with the reason in its last cell and its end if it had none.
+/// Strikes a row out. It stays as history, with its end and the reason in its last cell.
 pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<String> {
     let table = table(file)?;
     let found = table
@@ -347,7 +347,7 @@ pub fn struck(file: &str, row_number: u64, until: &str, why: &str) -> Result<Str
         ("claim", format!("~~{}~~", written(claim))),
         ("context", written(&context)),
     ];
-    if found.get("valid_until").is_empty() {
+    if !until.is_empty() && found.get("valid_until") != until {
         changes.push(("valid_until", until.to_owned()));
     }
     let mut line = file[found.line.clone()].to_owned();

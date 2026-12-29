@@ -295,7 +295,7 @@ impl Ask<'_> {
                     return refuse("invalid_params", format!("Fact {id} is in the source {}, and this one would go to {source}. Nothing was saved.", was.source), format!("Pass source_id: {}.", was.source));
                 }
                 if was.path == path {
-                    text = self.without(&source, &text, id, &gone, Some(row), &format!("{REPLACED}{row}"))?;
+                    text = self.without(&source, &text, id, &gone, Some((Some(row), &from)), &format!("{REPLACED}{row}"))?;
                 } else if was.is_private() != is_apart && !self.is_whole_private(&source) {
                     return refuse(
                         "invalid_params",
@@ -303,7 +303,7 @@ impl Ask<'_> {
                         format!("Save it without replaces, then forget {id}."),
                     );
                 } else {
-                    let text = self.without(&source, &was.file, id, &gone, None, &format!("superseded by a fact on {on}"))?;
+                    let text = self.without(&source, &was.file, id, &gone, Some((None, &from)), &format!("superseded by a fact on {on}"))?;
                     files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
                 }
                 answer["status"] = "superseded".into();
@@ -426,20 +426,21 @@ impl Ask<'_> {
             ),
         }
     }
-    /// The page with this fact struck out, and every other row that says the same to the same readers, but not the new one.
+    /// The page with this fact struck out, and every other row that says the same to the same readers. `new` is the fact that
+    /// replaces it, with its row if that is on this page, and when it begins.
     fn without(
         &self,
         source: &str,
         file: &str,
         id: &str,
         fact: &rows::Fact,
-        new: Option<u64>,
+        new: Option<(Option<u64>, &str)>,
         why: &str,
     ) -> Result<String> {
         let mut all = self.unsaid(source, facts(file))?;
         all.retain(|f| {
             f.active
-                && Some(f.row) != new
+                && new.is_none_or(|(row, _)| row != Some(f.row))
                 && f.claim == trim(&fact.text)
                 && f.visibility == fact.visibility
         });
@@ -456,8 +457,14 @@ impl Ask<'_> {
             );
         }
         let today = time::today(self.who.now);
-        all.iter()
-            .try_fold(file.to_owned(), |text, f| struck(&text, f.row, &today, why))
+        all.iter().try_fold(file.to_owned(), |text, f| {
+            let end = match new {
+                Some((_, begins)) => time::replaced(&f.valid_from, &f.valid_until, begins, &today),
+                None if f.valid_until.is_empty() => today.clone(),
+                None => f.valid_until.clone(),
+            };
+            struck(&text, f.row, &end, why)
+        })
     }
 
     /// The id of a fact that was saved.

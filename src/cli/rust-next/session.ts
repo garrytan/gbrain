@@ -60,7 +60,7 @@ function openTo(c: Call): Caller {
 }
 
 /** A fact as `renderFactLine` takes it. Its id is text here. */
-const forText = (f: Fact) => ({ ...f, id: f.fact_id, attributed_to: f.said?.attributed_to ?? null }) as unknown as TurnContextFact;
+const forText = (f: Fact) => ({ ...f, id: f.fact_id, origin: 'unrecorded', attributed_to: f.said?.attributed_to ?? null }) as unknown as TurnContextFact;
 const factOf = (f: Fact) => ({
   fact: f.fact, kind: f.kind, entity_slug: f.entity_slug, source_id: f.source_id, valid_from: iso(f.valid_from), context: f.said?.context ?? null, confidence: f.confidence,
   fact_id: f.fact_id, provenance: f.said?.source ?? null, trust_tier: f.trust_tier, origin: 'unrecorded',

@@ -62,7 +62,7 @@ fn a_fact_is_told_from_its_save_on_until_it_is_forgotten() {
     assert_eq!(t.texts("bob", &about("alice-example")), ["Alice Example lives in Porto.", "She drinks green tea."]);
     let history = t.recall("bob", &Recall { include_expired: true, ..about("alice-example") });
     let gone = history.facts.iter().find(|f| f.fact_id == old).unwrap();
-    assert_eq!(gone.superseded_by.as_ref(), Some(&new));
+    assert_eq!((gone.superseded_by.as_ref(), &gone.said["valid_until"]), (Some(&new), &json!("2026-04-01T00:00:00Z")));
 
     t.ok("olga", "forget", &json!({ "id": tea }));
     assert_eq!(t.texts("bob", &about("alice-example")), ["Alice Example lives in Porto."]);

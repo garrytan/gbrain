@@ -553,7 +553,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     const none = { ANTHROPIC_API_KEY: '', OPENAI_API_KEY: '', GEMINI_API_KEY: '', VOYAGE_API_KEY: '', GOOGLE_GENERATIVE_AI_API_KEY: '' };
     const vars = { ...none, GBRAIN_MODEL: 'litellm:tiny', LITELLM_BASE_URL: `http://127.0.0.1:${model.port}/v1`, LITELLM_API_KEY: 'x' };
     const [bob, olga, bare] = [await session('bob', 'team', [], vars), await session('olga', 'team', [], vars), await session('bob', 'team', [], none)];
-    await bob.call('put_page', { slug: 'people/xaver-example', content: '---\ntitle: Xaver Example\ntype: person\n---\nXaver builds kites.\n' });
+    await bob.call('put_page', { slug: 'people/xaver-example', content: '---\ntitle: Xaver Example\ntype: person\ndate: 2026-03-04\n---\nXaver builds kites.\n' });
     await bob.call('remember', { fact: 'Xaver likes strong wind for kites', entity: 'people/xaver-example', provenance: 'a talk', visibility: 'world', source_id: 'team' });
     await olga.call('put_page', { slug: 'plans/kites', content: '---\ntitle: Kites\nvisibility: private\n---\nXaver builds kites that nobody wants.\n' });
     const question = 'What do we know about Xaver and kites?';
@@ -562,7 +562,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect(said).toMatchObject({ sources: ['people/xaver-example'], citations: [{ slug: 'people/xaver-example', source_id: 'team' }], gaps: ['Where he lives'], synthesis_status: 'ok', cost: { model: 'litellm:tiny', input_tokens: 7, output_tokens: 5 } });
     expect(said.answer).toContain('Xaver builds kites');
     expect(asked).toHaveLength(1);
-    expect([asked[0]!.includes('Xaver builds kites.'), asked[0]!.includes('Xaver likes strong wind'), asked[0]!.includes('nobody wants')]).toEqual([true, true, false]);
+    expect([asked[0]!.includes('Xaver builds kites.'), asked[0]!.includes('Xaver likes strong wind'), asked[0]!.includes('[observed 2026-03-04]'), asked[0]!.includes('nobody wants')]).toEqual([true, true, true, false]);
     // Her answer is hers alone, so what only she may read is in it.
     await olga.call('synthesize', { question });
     expect(asked[1]).toContain('nobody wants');
