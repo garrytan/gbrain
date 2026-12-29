@@ -1176,7 +1176,8 @@ describe('facts and the pages they were derived from', () => {
       const fact = await factFrom(engine, source, closed, 'world');
       const undo = new Error('undo');
       let left: unknown;
-      await engine.transaction(async tx => {
+      // Making a policy locks each table, so the engine's own background write can meet it: Postgres then ends one of the two.
+      const attempt = () => engine.transaction(async tx => {
         await tx.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
         for (const grant of ['USAGE ON SCHEMA public', 'ALL ON ALL TABLES IN SCHEMA public', 'EXECUTE ON ALL FUNCTIONS IN SCHEMA public']) await tx.executeRaw(`GRANT ${grant} TO ${role}`);
         for (const { t } of await tx.executeRaw<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' AND rowsecurity")) {
@@ -1188,6 +1189,7 @@ describe('facts and the pages they were derived from', () => {
         left = await tx.executeRaw('SELECT visibility FROM facts WHERE id = $1', [fact.id]);
         throw undo;
       }).catch(error => { if (error !== undo) throw error; });
+      await attempt().catch(error => { if (error?.code !== '40P01') throw error; return attempt(); });
       expect(left).toEqual([{ visibility: 'world' }]);
     }
   }, 240_000);

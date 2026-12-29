@@ -26,7 +26,9 @@ import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
-import { carryStoredFences, storedConnectorPage } from './fence-carry.ts';
+import { canHandOver, carryItemAdditions, carryStoredFences, keptApart, storedConnectorPage } from './fence-carry.ts';
+import type { ConnectorKind } from '../persistence/connector-kinds.ts';
+import { markRendered, renderWithOwnText } from '../google/own-text.ts';
 import { hasHeaderComment } from './header-comment.ts';
 import { withStoredLabels } from './owner-labels.ts';
 import { purgedItemSkipped, purgedPageOfItem } from './purged-item.ts';
@@ -448,7 +450,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   } else {
     const existing = await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector publish`);
     const labelled = await withStoredLabels(engine, sourceId, page.markdown, slug);
-    markdown = await carryStoredFences(sourceId, slug, relPath, existing ?? await storedConnectorPage(engine, sourceId, slug, `${ctx.tag} connector fence carry`, true), labelled, `${ctx.tag} connector fence carry`);
+    const carry = `${ctx.tag} connector fence carry`;
+    let leftFor: string[] | undefined;
+    // Only a contact's page gets another name; what the brain added goes along, as on a managed brain.
+    if (ctx.tag === 'apple-contacts') ({ markdown, leftFor } = await carryItemAdditions(engine, sourceId, slug, relPath, existing, labelled, carry));
+    else markdown = await carryStoredFences(sourceId, slug, relPath, existing ?? await storedConnectorPage(engine, sourceId, slug, carry, true), labelled, carry);
+    let content_author: string | null = `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`;
+    // Published works keep edited text by a rule of their own (published-works/).
+    if (ctx.tag !== 'published-works') ({ markdown, content_author } = await renderWithOwnText(engine, ctx.tag as ConnectorKind, sourceId, slug, relPath, existing, markdown, leftFor));
     const isPrivate = isPrivacyDerivationPrivate(parseMarkdown(markdown, relPath));
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
@@ -493,8 +502,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     }
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
-      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      content_author,
       beforeCommit: async (tx, stored, unchanged) => {
+        if (!unchanged) await markRendered(tx, ctx.tag as ConnectorKind, sourceId, stored);
         if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
         // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
         if (!existing || retire) await ctx.owed?.record(tx, stored, unchanged, retire);
@@ -629,15 +639,19 @@ export async function flushStagedConnectorGit(
 
 /**
  * Hides one page whose item was deleted upstream, after retiring its facts, so `gbrain restore` brings it back within
- * the purge window (hideGonePages).
+ * the purge window (hideGonePages). `movedTo`: the item's page has this name now, and what this one holds goes there;
+ * where it can't, this one stays.
  */
-export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string): Promise<void> {
+export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string, movedTo?: string): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
-  summary.factsRetired += retired.retired;
+  if (movedTo && !await canHandOver(engine, sourceId, slug, movedTo)) {
+    process.stderr.write(`${keptApart(ctx.tag, slug, movedTo)}\n`);
+    return;
+  }
+  if (!movedTo) summary.factsRetired += (await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed })).retired;
   if (managed) {
-    if (await managed.delete(slug, relPath)) summary.deleted++;
+    if (await managed.delete(slug, relPath, movedTo)) summary.deleted++;
     return;
   }
   if (ctx.record === 'git' && ctx.dir) {
@@ -656,7 +670,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
   const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
   if (rows.length) {
     const { hideGonePages } = await import('../persistence/sync-delete-tombstones.ts');
-    await hideGonePages(engine, sourceId, [slug]);
+    await hideGonePages(engine, sourceId, [slug], movedTo);
     summary.deleted++;
   }
 }
