@@ -2648,6 +2648,7 @@
     "google.gmail.redact_credentials",
     "google_api_key",
     "google_contacts.identity_links",
+    "gskills.install",
     "health.cache_ttl_ms",
     "hooks.stop_push_debounce_min",
     "identity.phone_country_code",

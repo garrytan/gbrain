@@ -7606,6 +7606,7 @@ var init_config = __esm(() => {
     "skills.follow.enabled",
     "skills.follow.publish",
     "skills.follow.source",
+    "gskills.install",
     "self_upgrade.mode",
     "self_upgrade.channel",
     "self_upgrade.mode_prompted",
