@@ -2747,6 +2747,16 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
   return handle.engine;
 }
 
+/** #12353: a local brain this home opened before is never replaced by a new empty one when it is not at its path. */
+async function openRecordedBrain(path: string | undefined, mount: string | undefined, connect: () => Promise<BrainEngine>): Promise<BrainEngine> {
+  if (typeof path !== 'string') return connect();
+  const { openedBrainIsGone, recordOpenedDatastore } = await import('../core/opened-datastores.ts');
+  if (openedBrainIsGone(path)) (await import('../commands/doctor/missing-brain.ts')).assertOpenedBrainIsThere(path, dispatchedCommand || 'cli', mount);
+  const engine = await connect();
+  recordOpenedDatastore(path);
+  return engine;
+}
+
 async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> {
   // Brain axis: resolve WHICH DATABASE this invocation targets before touching
   // the host engine. --brain (global flag) / GBRAIN_BRAIN_ID / .gbrain-mount /
@@ -2756,7 +2766,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // and the search-dashboard path), so routing lands here once.
   const { resolveOpenedBrain } = await import('../core/brain-storage.ts');
   const cliOpts = getCliOptions(), brainId = resolveOpenedBrain(cliOpts.brain); noteResolvedBrain(brainId);
-  if (brainId !== 'host') { const mountKind = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId)?.engine; const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mountKind); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
+  if (brainId !== 'host') { const mount = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId); const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mount?.engine); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => openRecordedBrain(mount?.engine === 'pglite' ? mount.database_path : undefined, brainId, () => connectMountEngine(brainId, mOpts))); }
 
   const config = loadConfig();
   if (!config) {
@@ -2781,7 +2791,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
   const effectiveOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, config.engine);
-  if (!effectiveOpts?.oneShotRead && !effectiveOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, effectiveOpts));
+  if (!effectiveOpts?.oneShotRead && !effectiveOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => openRecordedBrain(config.engine === 'pglite' ? config.database_path : undefined, undefined, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, effectiveOpts)));
 }
 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */

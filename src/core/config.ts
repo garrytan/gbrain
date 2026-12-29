@@ -1,5 +1,5 @@
 import { onOffWord, switchWord } from './config-switches.ts';
-import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, realpathSync, renameSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
@@ -679,6 +679,12 @@ export function loadConfigFileOnly(): GBrainConfig | null {
   }
 }
 
+/** loadConfigFileOnly() for a caller that saves the result: a file that exists but cannot be read throws (#12139) instead of reading as no settings. */
+export function loadConfigFileForSave(): GBrainConfig | null {
+  const parsed = readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
+  return parsed && migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig;
+}
+
 /**
  * #427 guard — DATABASE_URL hijack via Bun's cwd .env auto-load.
  *
@@ -755,6 +761,11 @@ function databaseBesideConfig(config: GBrainConfig): string | undefined {
   } catch { return undefined; } // silent-read-ok: without a readable host identity nothing shows that this directory moved
 }
 
+/** A local PGLite config file with no `database_path` at all names `<home>/.gbrain/brain.pglite` (#12401), never an in-memory brain; an empty or null value stays an invalid path. */
+export function namesDefaultPglitePath(file: Partial<GBrainConfig> | null | undefined): boolean {
+  return file?.engine === 'pglite' && file.database_path === undefined && !file.database_url && !file.remote_mcp;
+}
+
 export function loadConfig(): GBrainConfig | null {
   // #3893 (reimplemented from @y2688): fill process.env from the
   // operator-owned ~/.gbrain/.env BEFORE the env-over-file merge below, so
@@ -794,7 +805,7 @@ export function loadConfig(): GBrainConfig | null {
     engine: inferredEngine,
     ...(movedDatabase ? { database_path: movedDatabase } : {}),
     ...(dbUrl ? { database_url: dbUrl } : {}),
-    ...(dbUrl ? { database_path: undefined } : {}),
+    ...(dbUrl ? { database_path: undefined } : namesDefaultPglitePath(fileConfig) ? { database_path: gbrainPath('brain.pglite') } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
     ...(process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {}),
     ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
@@ -1943,14 +1954,20 @@ export function isConfigTruthy(raw: unknown): boolean {
 
 export function saveConfig(config: GBrainConfig): void {
   assertValidGbrainHomeForWrite();
+  // #12139: the rename below replaces even a file this process cannot read, so a config that exists but cannot be read throws here.
+  readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
   mkdirSync(getConfigDir(), { recursive: true });
   // Atomic write (tmp + rename): long-lived workers re-read this file per job
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
   // here could be read torn, making a keyed install classify as keyless and
   // calmly consume work it should retry.
-  const tmp = `${getConfigPath()}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmp, getConfigPath());
+  // A linked config.json (a dotfiles repository) is updated where it lives.
+  const target = existsSync(getConfigPath()) ? realpathSync(getConfigPath()) : getConfigPath();
+  const tmp = `${target}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tmp, target);
+  } catch (error) { rmSync(tmp, { force: true }); throw error; }
   try {
     chmodSync(getConfigPath(), 0o600);
   } catch {
@@ -2068,7 +2085,7 @@ export function getDbUrlSource(): DbUrlSource {
     const raw = readFileSync(cfgPath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<GBrainConfig>;
     if (parsed.database_url) return 'config-file';
-    if (parsed.database_path) return 'config-file-path';
+    if (parsed.database_path || namesDefaultPglitePath(parsed)) return 'config-file-path';
     return null;
   } catch {
     // Config file exists but is unreadable/malformed — treat as null source.

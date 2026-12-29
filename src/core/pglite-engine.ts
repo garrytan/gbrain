@@ -191,6 +191,7 @@ import { assertPgliteGraduationOpenable } from './persistence/graduation-custody
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
+import { diskUnwritableError, probeDataDirWrite } from './pglite-disk.ts';
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, cutShortRepairBackup, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
 import { finishWalRepair } from './pglite-repair-rebuild.ts';
 import { getFtsLanguage } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts'; import { markFtsReindexBeforeReplay } from './fts-replay-marker.ts';
@@ -1133,6 +1134,7 @@ export class PGLiteEngine implements BrainEngine {
       const verdict = classifyPgliteInitError(original);
       let ctx: PgliteInitRepairContext = { repair: 'not-attempted' };
       let retryError: string | undefined;
+      const diskRefusal = canonicalDir ? probeDataDirWrite(canonicalDir) : null; // a full disk is never repaired as damage (#12138)
       if (!dataDir && !this._db) {
         let retried: PGLiteDB | null = null;
         try {
@@ -1155,7 +1157,7 @@ export class PGLiteEngine implements BrainEngine {
       if (verdict === 'wasm-abort') {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
-        } else if (config.pglite_wal_repair !== false) {
+        } else if (config.pglite_wal_repair !== false && !diskRefusal) {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
             () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
@@ -1200,7 +1202,7 @@ export class PGLiteEngine implements BrainEngine {
         this._lock = null;
       }
       if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
-      throw wrapped;
+      throw canonicalDir && diskRefusal ? diskUnwritableError(canonicalDir, diskRefusal, original) : wrapped;
     }
   }
   async disconnect(): Promise<void> {
