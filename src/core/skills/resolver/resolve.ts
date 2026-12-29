@@ -29,7 +29,7 @@ export { TOP_K_DEFAULT, TOP_K_MAX } from '@gskills/core/resolver/limits';
 export const MESSAGE_CAP_BYTES = 8192;
 export const RESUGGEST_AFTER_TURNS = 10;
 export const STAT_CHECK_INTERVAL_MS = 60_000;
-export const STAT_CHECK_SLICE = 1024;
+export const STAT_CHECK_SLICE = 512;
 
 export type ResolveOptions = Omit<CoreResolveOptions, 'runtime' | 'adapters'> & {
   home?: string;

@@ -219,6 +219,9 @@ function noted(now: number): boolean {
   } catch { return false; } // silent-read-ok: no readable note means not new
 }
 
+/** Whether the next init would find the note, so a dry run can say what a new install gets. */
+export const firstRunNoted = (): boolean => noted(Date.now());
+
 let firstInit = false;
 /** Called once as an init starts: takes the note, so a later init is never new, and looks again outside ~/.gbrain. Never throws. */
 export function takeFirstRunNote(): void {
