@@ -94,6 +94,23 @@ describe('the .gitignore line of a source below the Git root', () => {
     expect([ignored(repo, 'brain/contracts/lease.md'), ignored(repo, 'brain/meetings/kickoff.md')]).toEqual([true, true]);
   });
 
+  test('a folder that the gbrain.yml at the Git root names is not one of the source with the same name', () => {
+    const repo = repoWith('same-name', 'brain');
+    writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/\n');
+    for (const dir of ['media', 'brain/media']) { mkdirSync(join(repo, dir)); writeFileSync(join(repo, dir, 'note.md'), 'Synthetic note.\n'); }
+    manageGitignoreAtGitRoot(join(repo, 'brain'), 'pglite');
+    expect([ignored(repo, 'media/note.md'), ignored(repo, 'brain/media/note.md'), ignored(repo, 'brain/meetings/kickoff.md')]).toEqual([true, false, true]);
+  });
+
+  test('a comment that begins like the folder on disk is not its rule', () => {
+    const repo = repoWith('comment', '');
+    mkdirSync(join(repo, '#meetings'));
+    writeFileSync(join(repo, '#meetings', 'note.md'), 'Synthetic note.\n');
+    writeFileSync(join(repo, '.gitignore'), '#meetings/\n');
+    manageGitignoreAtGitRoot(repo, 'pglite');
+    expect(ignored(repo, '#meetings/note.md')).toBe(true);
+  });
+
   test('an invalid gbrain.yml in one place does not hide the other', () => {
     const repo = repoWith('one-broken', 'brain');
     writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - docs/\n  db_only:\n    - docs/\n');

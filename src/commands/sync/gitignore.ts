@@ -34,8 +34,8 @@ export function manageGitignoreAtGitRoot(path: string, engineKind?: 'pglite' | '
 }
 
 /** `foldersOnDisk` of each declared directory; one that can't be listed gets no line, and the warning after it says what Git lets through. */
-function foldersOfPages(root: string, declared: Iterable<string>): string[] {
-  return [...declared].flatMap(dir => { try { return foldersOnDisk(root, dir); } catch { return []; } }); // silent-read-ok: see above
+function foldersOfPages(root: string, declared: string[]): string[] {
+  return declared.flatMap(dir => { try { return foldersOnDisk(root, dir); } catch { return []; } }); // silent-read-ok: see above
 }
 
 /** Git's own answer on each folder on disk that holds pages of a db_only folder of the source's own gbrain.yml: whether it is ignored, and which of its files are in Git. Only reports; the owner decides. */
@@ -148,12 +148,13 @@ export function manageGitignore(
     try {
       const folder = dir === repoPath ? '' : folderBelow(repoPath, dir);
       if (folder === null) continue;
-      for (const declared of loadStorageConfig(dir)?.db_only ?? []) {
+      const own = loadStorageConfig(dir)?.db_only ?? []; // a folder that the root's file names isn't one of the source's
+      for (const declared of own) {
         inSource.add(declared);
         // gbrain saves a new page of `Meeting Notes/` in `meeting-notes/`, so both names are kept out of Git.
         for (const name of [declared, slugFolder(declared) ?? declared]) dbOnly.add(folder ? `${folder}/${name}` : name);
       }
-      onDisk.push(...foldersOfPages(dir, inSource).map(name => folder ? `${folder}/${name}` : name));
+      onDisk.push(...foldersOfPages(dir, own).map(name => folder ? `${folder}/${name}` : name));
     } catch (error) {
       // StorageConfigError (overlap) or read error — surface, don't manage.
       console.warn(
@@ -223,6 +224,7 @@ export function manageGitignore(
   for (const dir of onDisk) {
     const entry = ignoreLine(dir), name = entry.replace(/^\/|\/$/g, '');
     const isRuled = rules.some(line => {
+      if (line.startsWith('#')) return false;
       const rule = line.replace(/^!?\/?/, '');
       return [name, `${name}/`, `${name}/*`, `${name}/**`].includes(rule) || (line.startsWith('!') && rule.startsWith(`${name}/`));
     });
