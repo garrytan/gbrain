@@ -3026,9 +3026,9 @@ conversations in the preview.
   give one `--since` that covers them all.
 - **What stays gone:** an older fact whose sentence was forgotten, corrected or
   struck out in a facts table since the run started, by anyone and about anyone
-  in that source. The preview
-  counts these as `not_given_back` and lists each with the reason. An older fact
-  that says the same in other words does come back.
+  in that source, and an open one whose sentence was made private since. The
+  preview counts these as `not_given_back` and lists each with the reason. An
+  older fact that says the same in other words does come back.
 - **What stays private:** an older fact that was open to your other agents until
   the run made it private. The preview counts these as `made_private` and lists
   them; the warning gives the `gbrain repair open-facts` command that opens

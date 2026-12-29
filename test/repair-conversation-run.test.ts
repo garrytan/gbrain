@@ -682,6 +682,30 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect((await activeFacts(engine)).sort()).toEqual(text(earlier, LATER).sort());
   }), 120_000);
 
+  test('a sentence made private since does not come back open, neither by the take-back nor by its undo', world(async w => {
+    const { engine } = w;
+    const save = async (claim: Claim, visibility: 'world' | 'private', row_num: number) => Number((await engine.insertFacts([{ fact: claim.fact, kind: 'fact', entity_slug: ALICE, visibility, source: 'mcp:remember', row_num, source_markdown_slug: ALICE }], { source_id: 'default' })).ids[0]);
+    const makePrivate = (claim: Claim, row: number) => fixture(engine, async () => {
+      const [open] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact=$1 AND source='mcp:remember' AND expired_at IS NULL", [claim.fact]);
+      await engine.executeRaw('UPDATE facts SET expired_at=now(), superseded_by=$2 WHERE id=$1', [open!.id, await save(claim, 'private', row)]);
+    });
+    await extract(w, { [PLAN]: [CORRECTED, LATER] });
+    await fixture(engine, async () => { await save(CORRECTED, 'world', 901); await save(USED, 'world', 902); });
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [LEAD] }, { force: true });
+    await fixture(engine, () => engine.executeRaw(`UPDATE facts SET fact=$1 WHERE source='${RUN}' AND fact=$2`, [USED.fact, LEAD.fact]));
+    await Bun.sleep(5);
+    await makePrivate(CORRECTED, 903);
+    const preview = await repair(w, ['--since', since]);
+    expect(preview.residuals).toMatchObject({ facts: 1, given_back: 1, not_given_back: 1 });
+    const taken = await approve(w, preview);
+    expect(await activeFacts(engine)).toEqual(text(LATER));
+    await Bun.sleep(5);
+    await makePrivate(USED, 904);
+    await approve(w, await repair(w, ['--undo', taken.details!.id]));
+    expect(await activeFacts(engine)).toEqual([]);
+  }), 120_000);
+
   test('an undo sees a later reading of a conversation where only older facts came back', world(async w => {
     const { engine } = w;
     await extract(w, { [PLAN]: [CONFIRMED, LATER] });

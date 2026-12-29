@@ -104,16 +104,16 @@ const HASHES = (w: string, f: string, fp: string) => `${w}.source_id=${f}.source
 const goneColumns = (f: string, fp: string, at: string) => `(${withdrawn(f, fp)}
              OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE ${HASHES('w', f, fp)} AND w.withdrawn_at >= ${at})
              OR EXISTS (SELECT 1 FROM fact_purges x WHERE ${HASHES('x', f, fp)} AND x.purged_at >= ${at})) AS forgotten,
-           (SELECT json_agg(json_build_object('fact',o.fact,'now',n.fact,'same_fp',COALESCE(gbrain_fact_fingerprint(n.fact)=${fp}.fp,false))) FROM facts o LEFT JOIN facts n ON n.id=o.superseded_by
+           (SELECT json_agg(json_build_object('fact',o.fact,'now',n.fact,'same_fp',COALESCE(gbrain_fact_fingerprint(n.fact)=${fp}.fp,false),'closed',${f}.visibility='world' AND n.visibility='private')) FROM facts o LEFT JOIN facts n ON n.id=o.superseded_by
              WHERE o.source_id=${f}.source_id AND o.visibility IN ('private','world') AND gbrain_fact_fingerprint(o.fact)=${fp}.fp AND o.expired_at IS NOT NULL
                AND (o.superseded_by IS NOT NULL OR COALESCE(o.source,'') NOT LIKE '${RUN_SOURCE}%')
                AND CASE WHEN o.source LIKE '${RUN_SOURCE}%' THEN GREATEST(n.created_at, o.expired_at) ELSE COALESCE(o.last_written_at, GREATEST(n.created_at, o.expired_at, o.created_at)) END >= ${at}) AS corrections`;
-interface GoneRow { forgotten: boolean; corrections: Array<{ fact: string; now: string | null; same_fp: boolean }> | null }
-/** Why the sentence `fact` may not come back. One replaced by the same sentence (a copy with another mark or subject) was not corrected. */
+interface GoneRow { forgotten: boolean; corrections: Array<{ fact: string; now: string | null; same_fp: boolean; closed: boolean }> | null }
+/** Why the sentence `fact` may not come back. One replaced by the same sentence (a copy with another mark or subject) was not corrected, unless that made it private and this one is open. */
 function goneBecause(fact: string, row: GoneRow): 'forgotten' | 'corrected' | null {
   if (row.forgotten) return 'forgotten';
   const marks = claimMarks(fact);
-  return (row.corrections ?? []).some(c => claimMarks(c.fact) === marks && !(c.same_fp && claimMarks(c.now!) === marks)) ? 'corrected' : null;
+  return (row.corrections ?? []).some(c => claimMarks(c.fact) === marks && !(c.same_fp && !c.closed && claimMarks(c.now!) === marks)) ? 'corrected' : null;
 }
 /** `write_origin` with the group's marker; `extra` adds its fields. A marker of an earlier group is kept under `prev`. */
 const marked = (id: string, extra: string) => `COALESCE(write_origin,'{}'::jsonb) || jsonb_build_object('taken_back',
