@@ -25,6 +25,7 @@ import { normalizeBlockConversation } from '../conversation-parser/normalize-blo
 import { DAY_HEADER_RE, applyPattern, createPatternDetector, deriveDateContext, isAnchorLine, parseConversation } from '../conversation-parser/parse.ts';
 import type { ConversationOccurrence } from '../page-body/segment-conversation.ts';
 import type { ConversationMessage, ConversationSegment } from './conversation-types.ts';
+import type { PasteCarry } from '../transcripts/pasted-turns.ts';
 import { DEFAULT_SEGMENT_GAP_MINUTES, MAX_PAGE_SEGMENT_GAP_MINUTES, createWindowStream } from './conversation-windows.ts';
 
 export interface ConversationStreamSink {
@@ -40,6 +41,8 @@ export interface ConversationStreamOpts {
   sinceIso?: string;
   /** The page's grammar, when the caller knows it. */
   pattern?: string | null;
+  /** The message an earlier part page began, for a stream from the page's head. */
+  pasteCarry?: PasteCarry | null;
 }
 
 /** The last message of an occurrence, held back to be parsed with the next occurrence's text. */
@@ -157,7 +160,7 @@ export async function streamConversationWindows(occurrences: readonly Conversati
     const fallbackDate: string | undefined = carry ? carry.date : occurrence.conversation?.fallbackDate ?? undefined;
     const parsed = parseUnder(chunk, patternId, opts, fallbackDate);
     patternId = parsed.patternId;
-    stream ??= createWindowStream<number>({ pageTitle, sinceIso: opts.sinceIso, gapMinutes: gapMinutesFor(opts, patternId) });
+    stream ??= createWindowStream<number>({ pageTitle, sinceIso: opts.sinceIso, gapMinutes: gapMinutesFor(opts, patternId), pasteCarry: from === 0 ? opts.pasteCarry : null });
     let messages = parsed.messages;
     parsedMessages += messages.length;
     const firstOwner = carry ? carry.owner : i;

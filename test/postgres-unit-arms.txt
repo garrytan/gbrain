@@ -1015,6 +1015,7 @@ test/part5-refusal-other.test.ts
 test/part5-rule409-reachable-guards.test.ts
 test/part6-source-lock-invariant.test.ts
 test/passage-rows.test.ts
+test/pasted-content-page-readers.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
 test/pathological/a-51-conversation-batch-booking.test.ts
