@@ -414,6 +414,22 @@ Both encodings retain history in Markdown. Withdrawal removes a fact from active
 memory; history, source material and private backups may remain. Editing a fence
 does not erase the withdrawal ledger or promise physical erasure.
 
+The context cell also says who made a claim the owner didn't write. GBrain ends
+the cell of every such row with one of these, after ` \| ` when there is other
+text:
+
+| Last part of `context` | Trust of the row after a rebuild |
+|---|---|
+| `origin: outside text` | `external_content` |
+| `origin: agent` | `agent_inferred` |
+| `origin: user, told to an agent` | `agent_written` |
+
+A row without a note takes the page's trust, as before, and a note can only
+lower a row below its page. So a file copied from someone else can't raise its
+own claims. Confirming a fact (`gbrain trust confirm f<id>`) removes the note.
+Claims saved before the notes existed have none, and GBrain doesn't add one to
+them. A version that doesn't know the notes reads them as plain context text.
+
 ### Withdrawals in Git
 
 Each withdrawal also has a small file in the source's repository, so a brain
