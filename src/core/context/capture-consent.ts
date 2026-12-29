@@ -10,8 +10,9 @@
  * under off. A resumed session that later rewrites `<sid>.txt` under `on`
  * keeps the record, so those turns stay retired and only the new turns
  * extract; a later `on` never revives them. Under `on` the hook records the
- * turns another file of the same session holds from an off period, because the
- * same turns can land in a segment and in the session's own file.
+ * turns any file of the same session holds from an off period, because the
+ * same turns can land in a segment and in the session's own file. A sentence
+ * said under off stays out for that session, also when it is said again.
  *
  * Extraction side (serve harvest, OpenClaw rung 3, the sweep): under the claim,
  * before any provider call, `applyCaptureGate` takes the current decision
@@ -102,68 +103,56 @@ function offTurns(file: string, brain: string): string[] | 'unreadable' {
 }
 
 /**
- * Where the turns `saved`, an earlier piece of a transcript, stand in `turns`, a later one: at an index, or before the
- * first turn (negative) when `turns` starts inside `saved`. Null when the two don't overlap.
+ * Every turn any file of `file`'s session holds as captured under off, also a file that is gone while its record is not yet: a segment and
+ * the session's own file can hold the same turns. `unreadable` when one of those records can't be read.
  */
-function placeOf(saved: string[], turns: string[]): number | null {
-  const fits = (at: number): boolean => {
-    for (let i = Math.max(0, -at); i < saved.length; i++) if (turns[at + i] !== saved[i]) return false;
-    return true;
-  };
-  for (let at = 0; at + saved.length <= turns.length; at++) if (fits(at)) return at;
-  for (let at = -1; at > -saved.length; at--) if (fits(at)) return at;
-  return null;
-}
-
-/**
- * The turns of `text` that files of the same session hold as captured under off, and none of them as captured under on: a
- * segment and the session's own file can hold the same turns. Matched by place in the transcript (`earlier` is what comes
- * before `text`), so a sentence said again under on is not one of them.
- */
-function savedUnderOff(file: string, text: string, earlier: WindowTurn[], brain: string): string[] {
-  try {
-    const dir = dirname(file);
-    const session = corpusFileSessionId(basename(file));
-    const files = readdirSync(dir)
-      .filter((name) => name.startsWith(session) && name.endsWith('.txt') && corpusFileSessionId(name) === session)
-      .map((name) => ({ path: join(dir, name), recorded: offTurns(join(dir, name), brain) }));
-    if (files.every((f) => f.recorded.length === 0)) return [];
-    const hashes = (corpus: string): string[] => parseCorpusTurns(corpus).map((t) => t.sha256);
-    const before = hashes(toCorpusText(earlier));
-    const turns = [...before, ...hashes(text)];
-    const off = new Set<number>();
-    const on = new Set<number>();
-    for (const { path, recorded } of files) {
-      const saved = hashes(readFileSync(path, 'utf8'));
-      // An unreadable record never reads as "no record": all of that file counts as captured under off.
-      const captured = new Set(recorded === 'unreadable' ? saved : recorded);
-      const at = placeOf(saved, turns);
-      if (at !== null) saved.forEach((turn, i) => (captured.has(turn) ? off : on).add(at + i));
-    }
-    const kept = new Set(turns.filter((_, i) => i >= before.length && (!off.has(i) || on.has(i))));
-    return turns.slice(before.length).filter((turn) => !kept.has(turn));
-  } catch { // silent-read-ok: the session's files can't be read, so nothing tells these turns apart: the text is saved as before
-    return [];
+function sessionOffTurns(file: string, brain: string): Set<string> | 'unreadable' {
+  const dir = dirname(file);
+  const session = corpusFileSessionId(basename(file));
+  let names: string[];
+  try { names = readdirSync(dir); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    throw e;
   }
+  const files = new Set(names.filter((name) => name.startsWith(session) && name.includes('.txt')).map((name) => name.slice(0, name.indexOf('.txt') + 4)));
+  const off = new Set<string>();
+  for (const name of files) {
+    if (corpusFileSessionId(name) !== session) continue;
+    const turns = offTurns(join(dir, name), brain);
+    if (turns === 'unreadable') return turns;
+    for (const turn of turns) off.add(turn);
+  }
+  return off;
 }
 
 /**
- * Capture side: records for `file` the turns of `text` captured under off:
- * all of them when `cfg` (the brain's own file plane) says an explicit off,
- * else those the session's files hold as such (`earlier`: the transcript's
- * turns before `text`). Call it before the corpus file is renamed into place.
- * Throws on a write failure, so the caller banks nothing rather than banking
- * text without its record.
+ * Capture side: records for `file` the turns of `text` captured under off: all of them when `cfg` (the brain's own file plane) says an
+ * explicit off, else those the session's files hold as such, all of them when a record of the session can't be read. `said`: the turns
+ * `text` was written from. What is taken out of a turn before it is saved depends on the turns saved with it, so the record also names
+ * each turn as it was said. Call it before the corpus file is renamed into place. Throws on a read or write failure, so the caller
+ * banks nothing rather than banking text without its record.
  */
-export function recordCaptureIfOff(cfg: GBrainConfig | null | undefined, file: string, text: string, source?: string | null, earlier: WindowTurn[] = []): boolean {
-  const off = fileCaptureIsOff(cfg);
+export function recordCaptureIfOff(cfg: GBrainConfig | null | undefined, file: string, text: string, source?: string | null, said: WindowTurn[] = []): boolean {
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
-  const captured = off ? parseCorpusTurns(text).map((t) => t.sha256) : savedUnderOff(file, text, earlier, brain);
+  const saved = parseCorpusTurns(text).map((t) => t.sha256);
+  const spoken = said.map((t) => createHash('sha256').update(toCorpusText([t]).trimEnd()).digest('hex'));
+  let captured = [...saved, ...spoken];
+  if (!fileCaptureIsOff(cfg)) {
+    const off = sessionOffTurns(file, brain);
+    if (off !== 'unreadable') {
+      const paired = saved.length === spoken.length;
+      if (paired) captured = saved.flatMap((turn, i) => off.has(turn) || off.has(spoken[i]!) ? [turn, spoken[i]!] : []);
+      else if (!spoken.some((turn) => off.has(turn))) captured = saved.filter((turn) => off.has(turn));
+    }
+    if (captured.length === 0) return false;
+  }
   // W4.2: the first namespaced write unions a legacy record of this brain; an unreadable record throws (bank nothing).
   const prior = offTurns(file, brain);
-  if (!off && (captured.length === 0 || prior === 'unreadable')) return false; // unreadable: extraction holds the file
-  if (prior === 'unreadable') throw new Error(`capture-off record for ${basename(file)} is unreadable; nothing was banked`);
+  if (prior === 'unreadable') {
+    if (!fileCaptureIsOff(cfg)) return false; // extraction holds the file
+    throw new Error(`capture-off record for ${basename(file)} is unreadable; nothing was banked`);
+  }
   const record: CaptureOffRecord = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...new Set([...prior, ...captured])] };
   replaceFile(path, JSON.stringify(record) + '\n');
   return true;

@@ -10,7 +10,7 @@
  * Serial: real PGLite engines, module-global harvest queue, GBRAIN_HOME env.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -119,6 +119,7 @@ async function harvest(file: string, sessionId: string): Promise<void> {
   await __drainCheckpointHarvestForTests();
 }
 
+const corpusFiles = () => readdirSync(corpusDir, { recursive: true, encoding: 'utf8' });
 const sweep = () => runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 30_000 });
 
 const corpusText = (turns: string[]): string =>
@@ -321,14 +322,14 @@ describe('durable revocation: a capture under off never extracts later', () => {
     expect(sent).not.toContain('old secret plan alpha');
   });
 
-  test('a turn saved under on before the off period, and one said again after it, still extract', async () => {
+  test('a turn that was saved and read under on is read, one said again after an off period is not', async () => {
     const session = growingSession('sess-r9');
     await setMode('salient');
     session.say('early public plan zeta');
     await session.compact();
+    await sweep();
     await setMode('off');
-    session.say('old secret plan alpha');
-    session.say('a plan kept for later');
+    session.say('a plan kept for later', 'Noted.');
     await session.compact();
     await setMode('salient');
     session.say('a plan kept for later', 'a new answer');
@@ -337,36 +338,45 @@ describe('durable revocation: a capture under off never extracts later', () => {
     await session.end();
     await sweep();
     const sent = prompts.join('\n');
-    for (const said of ['early public plan zeta', 'a plan kept for later', 'new public plan beta']) expect(sent).toContain(said);
-    expect(sent).not.toContain('old secret plan alpha');
+    for (const said of ['early public plan zeta', 'a new answer', 'new public plan beta']) expect(sent).toContain(said);
+    expect(sent).not.toContain('a plan kept for later');
   });
 
-  test('a sentence said again under on extracts, also with the same answer', async () => {
-    const session = growingSession('sess-r10');
-    await setMode('off');
-    session.say('a plan kept for later', 'Noted.');
-    await session.compact();
+  for (const second of ['a compaction', 'the session end'] as const) test(`turns whose saved text differs between two files stay out of ${second}`, async () => {
+    const session = growingSession(second === 'a compaction' ? 'sess-r10' : 'sess-r11');
+    const value = ['Zq8Lm2Xv7', 'Rt4Wn9Bk3Hd6Ys1'].join('');
     await setMode('salient');
-    session.say('a plan kept for later', 'Noted.');
+    session.say(`Authorization: Bearer ${value}`); // saved together, the scanner takes the value out of later turns too
+    await session.compact(false);
+    await setMode('off');
+    session.say(`old secret plan alpha with ${value}`);
+    session.say('old secret plan delta');
+    await (second === 'a compaction' ? session.end() : session.compact());
+    const [saved] = corpusFiles().filter((name) => name.endsWith('.txt'));
+    expect(readFileSync(join(corpusDir, saved!), 'utf8').includes(value)).toBe(second !== 'a compaction');
+    if (second === 'a compaction') rmSync(join(corpusDir, saved!)); // rotated away, its record is still there
+    await setMode('salient');
     session.say('new public plan beta');
-    await session.compact();
+    await (second === 'a compaction' ? session.compact() : session.end());
     await sweep();
-    for (const said of ['a plan kept for later', 'new public plan beta']) expect(prompts.join('\n')).toContain(said);
+    const sent = prompts.join('\n');
+    expect(sent).toContain('new public plan beta');
+    expect(sent).not.toMatch(/old secret plan/);
   });
 
-  test('a turn saved under on and saved again under off before it was read still extracts', async () => {
-    const session = growingSession('sess-r11');
-    await setMode('salient');
-    session.say('early public plan zeta');
-    await session.end();
+  test('nothing of a session goes out while one of its records can not be read', async () => {
+    const session = growingSession('sess-r13');
     await setMode('off');
+    session.say('old secret plan alpha');
     await session.compact();
+    const record = corpusFiles().find((name) => name.includes('.capture-off.'))!;
+    writeFileSync(join(corpusDir, record), '{"version":1,"brain":');
     await setMode('salient');
     session.say('new public plan beta');
     await session.compact(false);
     await session.end();
     await sweep();
-    for (const said of ['early public plan zeta', 'new public plan beta']) expect(prompts.join('\n')).toContain(said);
+    expect(prompts.join('\n')).not.toContain('old secret plan alpha');
   });
 
   test('after an off period, what the closed session was read for is not read again from its next compaction', async () => {
