@@ -124,7 +124,7 @@ export type FactVisibility = 'private' | 'world';
 
 export type FactNotability = 'high' | 'medium' | 'low';
 
-const KIND_VALUES: ReadonlySet<string> = new Set([
+export const KIND_VALUES: ReadonlySet<string> = new Set([
   'event', 'preference', 'commitment', 'belief', 'fact', 'idea',
 ]);
 const VISIBILITY_VALUES: ReadonlySet<string> = new Set(['private', 'world']);
