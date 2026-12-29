@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { comparableFrontmatter, parseMarkdown, parseMarkdownHead, type ParseOpts } from '../markdown.ts';
 import { digest } from './digest.ts';
+import { fileContentHash } from './large-file.ts';
 import { secretOnlyInRawText } from './kept-import-file.ts';
 
 const HEAD = /^(\uFEFF?---\r?\n)([\s\S]*?\r?\n)(---[ \t]*\r?\n)/;
@@ -36,6 +38,9 @@ export function keepFrontmatter(slug: string, fileText: string, content: string,
   const reading = (page: typeof result) => digest([page.type, page.title, [...new Set(page.tags)].sort(), comparableFrontmatter(page.frontmatter), page.compiled_truth, page.timeline ?? '']);
   return reading(result) === reading(wanted.page) ? kept : content;
 }
+
+/** The hash of what a write of `content` publishes over the file at `path`. */
+export const keptFileHash = (slug: string, path: string, content: string): string => fileContentHash(keepFrontmatter(slug, readFileSync(path, 'utf8'), content));
 
 interface KeyBlock { key: string | null; lines: string; after: string }
 

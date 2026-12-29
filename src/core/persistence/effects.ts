@@ -7,7 +7,7 @@ import { isEmbedSkipped } from '../embed-skip.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { randomUUID } from 'node:crypto';
 import { targetedWithdrawalEffect, upgradeWithdrawalEffect } from './effect-targets.ts';
-import { existsSync, statSync, readFileSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
@@ -41,7 +41,7 @@ import { persistenceFileHash, transientDatabaseFailure } from './coordinator.ts'
 import { sha256 } from './digest.ts';
 import { prepareFileTarget, unreadPageFile } from './page-prepare.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
-import { keepFrontmatter } from './kept-frontmatter.ts';
+import { keptFileHash } from './kept-frontmatter.ts';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
@@ -615,7 +615,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   // hash the mirror recorded writing at this revision, else the rendering measured now (a segmented page's from its
   // segments, unreadPageFile, never held as one string).
   // #13043: the page's file may hold its own frontmatter lines, never a key or a comment gbrain has not checked.
-  const keptHash = (text: string) => fileContentHash(keepFrontmatter(snapshot.page.slug, readFileSync(path, 'utf8'), text));
+  const keptHash = (text: string) => keptFileHash(snapshot.page.slug, path, text);
   const mirrored = attempt.gate?.files.get(snapshot.page.slug);
   const rendered = verdict !== 'evidence' || snapshot.page.deleted_at ? undefined : mirrored?.revision === snapshot.revision ? mirrored.hash
     : content === null ? (await unreadPageFile(engine, snapshot, keep)).hash : keptHash(content);
