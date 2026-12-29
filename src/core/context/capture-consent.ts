@@ -9,7 +9,9 @@
  * the hook command's GBRAIN_HOME selects) and the hashes of every turn banked
  * under off. A resumed session that later rewrites `<sid>.txt` under `on`
  * keeps the record, so those turns stay retired and only the new turns
- * extract; a later `on` never revives them.
+ * extract; a later `on` never revives them. Under `on` the hook records the
+ * turns another file of the same session holds from an off period, because the
+ * same turns can land in a segment and in the session's own file.
  *
  * Extraction side (serve harvest, OpenClaw rung 3, the sweep): under the claim,
  * before any provider call, `applyCaptureGate` takes the current decision
@@ -29,16 +31,18 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { configDir, loadConfig } from '../config.ts';
 import { captureGateDecision, fileCaptureIsOff, resolveWritebackConfig, type CaptureGateDecision, type CaptureGateLane, type WritebackMode } from '../facts/writeback-config.ts';
 import { parseCorpusTurns } from './corpus-turns.ts';
-import { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX, CORPUS_PROGRESS_SUFFIX, parseSegmentFileName, parseWbFileName, writebackOffSidecarJson } from './corpus-segments.ts';
+import { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX, CORPUS_PROGRESS_SUFFIX, corpusFileSessionId, parseSegmentFileName, parseWbFileName, writebackOffSidecarJson } from './corpus-segments.ts';
 import { replaceFile } from './corpus-marks.ts';
+import type { WindowTurn } from './entity-salience.ts';
+import { toCorpusText } from '../transcripts/claude-code-jsonl.ts';
 
 export { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX };
 
@@ -98,21 +102,69 @@ function offTurns(file: string, brain: string): string[] | 'unreadable' {
 }
 
 /**
- * Capture side: when `cfg` (the brain's own file plane) says an explicit off,
- * record every turn of `text` as captured under off for `file`. Call it before
- * the corpus file is renamed into place. Throws on a write failure, so the
- * caller banks nothing rather than banking text without its record.
+ * Where the turns `saved`, an earlier piece of a transcript, stand in `turns`, a later one: at an index, or before the
+ * first turn (negative) when `turns` starts inside `saved`. Null when the two don't overlap.
  */
-export function recordCaptureIfOff(cfg: GBrainConfig | null | undefined, file: string, text: string, source?: string | null): boolean {
-  if (!fileCaptureIsOff(cfg)) return false;
+function placeOf(saved: string[], turns: string[]): number | null {
+  const fits = (at: number): boolean => {
+    for (let i = Math.max(0, -at); i < saved.length; i++) if (turns[at + i] !== saved[i]) return false;
+    return true;
+  };
+  for (let at = 0; at + saved.length <= turns.length; at++) if (fits(at)) return at;
+  for (let at = -1; at > -saved.length; at--) if (fits(at)) return at;
+  return null;
+}
+
+/**
+ * The turns of `text` that files of the same session hold as captured under off, and none of them as captured under on: a
+ * segment and the session's own file can hold the same turns. Matched by place in the transcript (`earlier` is what comes
+ * before `text`), so a sentence said again under on is not one of them.
+ */
+function savedUnderOff(file: string, text: string, earlier: WindowTurn[], brain: string): string[] {
+  try {
+    const dir = dirname(file);
+    const session = corpusFileSessionId(basename(file));
+    const files = readdirSync(dir)
+      .filter((name) => name.startsWith(session) && name.endsWith('.txt') && corpusFileSessionId(name) === session)
+      .map((name) => ({ path: join(dir, name), recorded: offTurns(join(dir, name), brain) }));
+    if (files.every((f) => f.recorded.length === 0)) return [];
+    const hashes = (corpus: string): string[] => parseCorpusTurns(corpus).map((t) => t.sha256);
+    const before = hashes(toCorpusText(earlier));
+    const turns = [...before, ...hashes(text)];
+    const off = new Set<number>();
+    const on = new Set<number>();
+    for (const { path, recorded } of files) {
+      const saved = hashes(readFileSync(path, 'utf8'));
+      // An unreadable record never reads as "no record": all of that file counts as captured under off.
+      const captured = new Set(recorded === 'unreadable' ? saved : recorded);
+      const at = placeOf(saved, turns);
+      if (at !== null) saved.forEach((turn, i) => (captured.has(turn) ? off : on).add(at + i));
+    }
+    const kept = new Set(turns.filter((_, i) => i >= before.length && (!off.has(i) || on.has(i))));
+    return turns.slice(before.length).filter((turn) => !kept.has(turn));
+  } catch { // silent-read-ok: the session's files can't be read, so nothing tells these turns apart: the text is saved as before
+    return [];
+  }
+}
+
+/**
+ * Capture side: records for `file` the turns of `text` captured under off:
+ * all of them when `cfg` (the brain's own file plane) says an explicit off,
+ * else those the session's files hold as such (`earlier`: the transcript's
+ * turns before `text`). Call it before the corpus file is renamed into place.
+ * Throws on a write failure, so the caller banks nothing rather than banking
+ * text without its record.
+ */
+export function recordCaptureIfOff(cfg: GBrainConfig | null | undefined, file: string, text: string, source?: string | null, earlier: WindowTurn[] = []): boolean {
+  const off = fileCaptureIsOff(cfg);
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
+  const captured = off ? parseCorpusTurns(text).map((t) => t.sha256) : savedUnderOff(file, text, earlier, brain);
   // W4.2: the first namespaced write unions a legacy record of this brain; an unreadable record throws (bank nothing).
   const prior = offTurns(file, brain);
+  if (!off && (captured.length === 0 || prior === 'unreadable')) return false; // unreadable: extraction holds the file
   if (prior === 'unreadable') throw new Error(`capture-off record for ${basename(file)} is unreadable; nothing was banked`);
-  const turns = new Set(prior);
-  for (const t of parseCorpusTurns(text)) turns.add(t.sha256);
-  const record: CaptureOffRecord = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
+  const record: CaptureOffRecord = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...new Set([...prior, ...captured])] };
   replaceFile(path, JSON.stringify(record) + '\n');
   return true;
 }

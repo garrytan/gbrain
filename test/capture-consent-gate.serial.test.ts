@@ -10,7 +10,7 @@
  * Serial: real PGLite engines, module-global harvest queue, GBRAIN_HOME env.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -142,6 +142,32 @@ async function sessionEnd(sessionId: string, turns: string[]): Promise<void> {
   })).toBe(0);
 }
 
+/** One growing Claude Code transcript and the hooks the harness runs over it. `compact(false)`: the compaction happened, its hook did not run. */
+function growingSession(sessionId: string) {
+  const projects = join(homeDir, 'claude', 'projects', 'p1');
+  const transcript = join(projects, `${sessionId}.jsonl`);
+  mkdirSync(projects, { recursive: true });
+  mkdirSync(join(homeDir, 'ws'), { recursive: true });
+  const add = (entry: Record<string, unknown>) => appendFileSync(transcript, JSON.stringify({ isSidechain: false, ...entry }) + '\n');
+  const hook = async (event: string) => expect(await runHook([event], {
+    stdin: JSON.stringify({ session_id: sessionId, transcript_path: transcript, cwd: join(homeDir, 'ws') }),
+    transcriptRoot: join(homeDir, 'claude', 'projects'),
+    spawnPush: () => {},
+    spawnBackupCheck: () => {},
+  })).toBe(0);
+  return {
+    say(text: string, answer = `answer to ${text}`) {
+      add({ type: 'user', message: { role: 'user', content: text } });
+      add({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: answer }] } });
+    },
+    async compact(hookRuns = true) {
+      if (hookRuns) await hook('compact');
+      add({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted' });
+    },
+    end: () => hook('session-end'),
+  };
+}
+
 describe('explicit off stops every ambient lane (#6091)', () => {
   test('serve compact harvest: zero provider calls, terminal writeback_off sidecar', async () => {
     await setMode('off');
@@ -263,6 +289,100 @@ describe('durable revocation: a capture under off never extracts later', () => {
     expect(sent).toContain('new public plan beta');
     expect(sent).not.toContain('old secret plan alpha');
     expect(sent).not.toContain('ack alpha');
+  });
+
+  test('a compaction saved under off stays out of the whole text saved at session end', async () => {
+    const session = growingSession('sess-r7');
+    await setMode('off');
+    session.say('old secret plan alpha');
+    await session.compact();
+    await setMode('salient');
+    session.say('new public plan beta');
+    await session.compact(false); // not saved, so session end falls back to the whole text
+    session.say('new public plan gamma');
+    await session.end();
+    await sweep();
+    const sent = prompts.join('\n');
+    for (const said of ['new public plan beta', 'new public plan gamma']) expect(sent).toContain(said);
+    expect(sent).not.toContain('old secret plan alpha');
+  });
+
+  test('a session closed under off stays out of the compaction saved after it is opened again', async () => {
+    const session = growingSession('sess-r8');
+    await setMode('off');
+    session.say('old secret plan alpha');
+    await session.end();
+    await setMode('salient');
+    session.say('new public plan beta');
+    await session.compact();
+    await sweep();
+    const sent = prompts.join('\n');
+    expect(sent).toContain('new public plan beta');
+    expect(sent).not.toContain('old secret plan alpha');
+  });
+
+  test('a turn saved under on before the off period, and one said again after it, still extract', async () => {
+    const session = growingSession('sess-r9');
+    await setMode('salient');
+    session.say('early public plan zeta');
+    await session.compact();
+    await setMode('off');
+    session.say('old secret plan alpha');
+    session.say('a plan kept for later');
+    await session.compact();
+    await setMode('salient');
+    session.say('a plan kept for later', 'a new answer');
+    await session.compact(false);
+    session.say('new public plan beta');
+    await session.end();
+    await sweep();
+    const sent = prompts.join('\n');
+    for (const said of ['early public plan zeta', 'a plan kept for later', 'new public plan beta']) expect(sent).toContain(said);
+    expect(sent).not.toContain('old secret plan alpha');
+  });
+
+  test('a sentence said again under on extracts, also with the same answer', async () => {
+    const session = growingSession('sess-r10');
+    await setMode('off');
+    session.say('a plan kept for later', 'Noted.');
+    await session.compact();
+    await setMode('salient');
+    session.say('a plan kept for later', 'Noted.');
+    session.say('new public plan beta');
+    await session.compact();
+    await sweep();
+    for (const said of ['a plan kept for later', 'new public plan beta']) expect(prompts.join('\n')).toContain(said);
+  });
+
+  test('a turn saved under on and saved again under off before it was read still extracts', async () => {
+    const session = growingSession('sess-r11');
+    await setMode('salient');
+    session.say('early public plan zeta');
+    await session.end();
+    await setMode('off');
+    await session.compact();
+    await setMode('salient');
+    session.say('new public plan beta');
+    await session.compact(false);
+    await session.end();
+    await sweep();
+    for (const said of ['early public plan zeta', 'new public plan beta']) expect(prompts.join('\n')).toContain(said);
+  });
+
+  test('after an off period, what the closed session was read for is not read again from its next compaction', async () => {
+    const session = growingSession('sess-r12');
+    await setMode('off');
+    session.say('old secret plan alpha');
+    await session.end();
+    await setMode('salient');
+    session.say('early public plan zeta');
+    await session.end();
+    await sweep();
+    session.say('new public plan beta');
+    await session.compact();
+    await sweep();
+    const reads = (said: string) => prompts.filter((p) => p.includes(said)).length;
+    expect(['old secret plan alpha', 'early public plan zeta', 'new public plan beta'].map(reads)).toEqual([0, 1, 1]);
   });
 
   test('a worker-side retire is honored when the rewrite puts new turns first', async () => {

@@ -29086,9 +29086,9 @@ __export(exports_capture_consent, {
   recordCaptureIfOff: () => recordCaptureIfOff
 });
 import { createHash as createHash22 } from "node:crypto";
-import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
+import { readFileSync as readFileSync23, readdirSync as readdirSync7, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename as basename10 } from "node:path";
+import { basename as basename10, dirname as dirname13, join as join25 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
@@ -29121,18 +29121,57 @@ function offTurns(file, brain) {
     return "unreadable";
   return [...own?.turns ?? [], ...legacy && legacy.brain === brain ? legacy.turns : []];
 }
-function recordCaptureIfOff(cfg, file, text, source) {
-  if (!fileCaptureIsOff(cfg))
-    return false;
+function placeOf(saved, turns) {
+  const fits = (at) => {
+    for (let i = Math.max(0, -at);i < saved.length; i++)
+      if (turns[at + i] !== saved[i])
+        return false;
+    return true;
+  };
+  for (let at = 0;at + saved.length <= turns.length; at++)
+    if (fits(at))
+      return at;
+  for (let at = -1;at > -saved.length; at--)
+    if (fits(at))
+      return at;
+  return null;
+}
+function savedUnderOff(file, text, earlier, brain) {
+  try {
+    const dir = dirname13(file);
+    const session = corpusFileSessionId(basename10(file));
+    const files = readdirSync7(dir).filter((name) => name.startsWith(session) && name.endsWith(".txt") && corpusFileSessionId(name) === session).map((name) => ({ path: join25(dir, name), recorded: offTurns(join25(dir, name), brain) }));
+    if (files.every((f) => f.recorded.length === 0))
+      return [];
+    const hashes = (corpus) => parseCorpusTurns(corpus).map((t) => t.sha256);
+    const before = hashes(toCorpusText(earlier));
+    const turns = [...before, ...hashes(text)];
+    const off = new Set;
+    const on = new Set;
+    for (const { path, recorded } of files) {
+      const saved = hashes(readFileSync23(path, "utf8"));
+      const captured = new Set(recorded === "unreadable" ? saved : recorded);
+      const at = placeOf(saved, turns);
+      if (at !== null)
+        saved.forEach((turn, i) => (captured.has(turn) ? off : on).add(at + i));
+    }
+    const kept = new Set(turns.filter((_, i) => i >= before.length && (!off.has(i) || on.has(i))));
+    return turns.slice(before.length).filter((turn) => !kept.has(turn));
+  } catch {
+    return [];
+  }
+}
+function recordCaptureIfOff(cfg, file, text, source, earlier = []) {
+  const off = fileCaptureIsOff(cfg);
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
+  const captured = off ? parseCorpusTurns(text).map((t) => t.sha256) : savedUnderOff(file, text, earlier, brain);
   const prior = offTurns(file, brain);
+  if (!off && (captured.length === 0 || prior === "unreadable"))
+    return false;
   if (prior === "unreadable")
     throw new Error(`capture-off record for ${basename10(file)} is unreadable; nothing was banked`);
-  const turns = new Set(prior);
-  for (const t of parseCorpusTurns(text))
-    turns.add(t.sha256);
-  const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
+  const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...new Set([...prior, ...captured])] };
   replaceFile(path, JSON.stringify(record) + `
 `);
   return true;
@@ -29179,6 +29218,7 @@ var init_capture_consent = __esm(() => {
   init_corpus_turns();
   init_corpus_segments();
   init_corpus_marks();
+  init_claude_code_jsonl();
 });
 
 // gbrain-openclaw-slim-stub:sweep-defer
@@ -29190,11 +29230,11 @@ var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_I
 // src/openclaw-context-engine.ts
 import { lstatSync as lstatSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join27 } from "node:path";
 
 // src/core/context-engine.ts
 import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
-import { join as join25 } from "path";
+import { join as join26 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
 init_config();
@@ -35569,7 +35609,7 @@ function resolveActivity(cache, nowMs) {
 var MAX_TASKS_MD_BYTES = 1e6;
 function resolveTodayTasks(workspaceDir) {
   try {
-    const path = join25(workspaceDir, "ops", "tasks.md");
+    const path = join26(workspaceDir, "ops", "tasks.md");
     if (statSync10(path).size > MAX_TASKS_MD_BYTES)
       return [];
     const raw = readFileSync24(path, "utf8");
@@ -35590,9 +35630,9 @@ function resolveTodayTasks(workspaceDir) {
   }
 }
 function generateLiveContext(workspaceDir) {
-  const hb = loadJsonFile(join25(workspaceDir, "memory", "heartbeat-state.json"));
-  const flights = loadJsonFile(join25(workspaceDir, "memory", "upcoming-flights.json"));
-  const calendarCache = loadJsonFile(join25(workspaceDir, "memory", "calendar-cache.json"));
+  const hb = loadJsonFile(join26(workspaceDir, "memory", "heartbeat-state.json"));
+  const flights = loadJsonFile(join26(workspaceDir, "memory", "upcoming-flights.json"));
+  const calendarCache = loadJsonFile(join26(workspaceDir, "memory", "calendar-cache.json"));
   const location = resolveLocation(hb, flights);
   const homeLocation = resolveHomeLocation(hb);
   const nowMs = Date.now();
@@ -35959,7 +35999,7 @@ function createGBrainContextEngine(ctx) {
         return { status: "skipped", reason: marked.reason };
     }
     await recordOpenclawSeat(dir, sessionId, sessionFile ?? target?.storePath ?? null);
-    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source);
+    (await Promise.resolve().then(() => (init_capture_consent(), exports_capture_consent))).recordCaptureIfOff(cfg, `${dir}/${segName(segmentHash(rendered.text))}`, rendered.text, source, tail.turns.slice(0, -windowTurns.length));
     const w = writeSegment(dir, sessionId, rendered.text, stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash, tail.turnKeys.slice(-windowTurns.length));
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
@@ -36297,7 +36337,7 @@ function hasDisabledSentinel(workspaceDir) {
     return false;
   }
   try {
-    lstatSync8(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
+    lstatSync8(join27(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = err?.code;
@@ -36589,7 +36629,7 @@ function register(api) {
     const hostResolver = typeof ctx.resolveEntities === "function" ? ctx.resolveEntities : typeof ctx.brainQuery === "function" ? ctx.brainQuery : undefined;
     return createGBrainContextEngine({
       workspaceDir,
-      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join26(process.env.GBRAIN_HOME.trim(), ".gbrain") : join26(homedir7(), ".gbrain"),
+      gbrainHome: typeof process !== "undefined" && process.env.GBRAIN_HOME?.trim() ? join27(process.env.GBRAIN_HOME.trim(), ".gbrain") : join27(homedir7(), ".gbrain"),
       sourceId: typeof process !== "undefined" && process.env.GBRAIN_SOURCE?.trim() ? process.env.GBRAIN_SOURCE.trim() : undefined,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,
