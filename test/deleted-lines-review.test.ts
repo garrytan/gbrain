@@ -137,14 +137,18 @@ async function quietly(run: () => Promise<void>): Promise<void> {
   try { await run(); } finally { console.log = log; }
 }
 /** `gbrain trust review --accept-all --waiting <note>`, with the owner typing the token; returns what he was shown. */
-async function acceptNote(b: Brain, slug = SLUG, asked = 1): Promise<string> {
+async function answered(b: Brain, args: [string, string[]]): Promise<string> {
   const input = new PassThrough(), output = new PassThrough();
   let prompt = '';
   output.on('data', chunk => { prompt += String(chunk); const token = /Type (\S+) to confirm/.exec(prompt)?.[1]; if (token) input.write(`${token}\n`); });
   __setConfirmationIoForTests({ probe: { stdinIsTTY: true, stdoutIsTTY: true, env: { GBRAIN_INTERACTIVE: '1' } }, input, output, timeoutMs: 3000 });
-  try { await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'review', ['--accept-all', '--waiting', slug])); }
+  try { await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), ...args)); }
   finally { __setConfirmationIoForTests(null); process.exitCode = 0; _resetCliExitVerdictForTests(); }
   await settleManagedGitEffects(b.engine);
+  return prompt;
+}
+async function acceptNote(b: Brain, slug = SLUG, asked = 1): Promise<string> {
+  const prompt = await answered(b, ['review', ['--accept-all', '--waiting', slug]]);
   expect(prompt.match(/to confirm/g) ?? []).toHaveLength(asked);
   return prompt;
 }
@@ -194,6 +198,42 @@ onEach('deleted lines wait, are named, stay out of the file and go with one conf
   expect(await b.kept()).toEqual([]);
 });
 
+const saved = (b: Brain) => b.engine.executeRaw<{ id: number; row_num: number | null; fact: string; visibility: string; trust_tier: string }>('SELECT id::int AS id, row_num, fact, visibility, trust_tier FROM facts WHERE expired_at IS NULL ORDER BY id');
+/** An agent wrote in the note; the owner then deletes the line about tea, syncs, and types it again as `line`. */
+async function deleteAndRetype(b: Brain, line: string): Promise<void> {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  await b.settle();
+  const whole = b.read(), tea = /^\| 1 \| She likes tea.*$/m;
+  b.edit(without(/^\| 1 \| She likes tea/));
+  await b.sync();
+  expect(await b.kept()).toEqual(['facts']);
+  b.edit(() => whole.replace(tea, line));
+  await b.sync();
+}
+
+for (const visibility of ['world', 'private']) onEach(`a deleted line typed again as ${visibility} is the same fact, not a second one`, async b => {
+  const before = await saved(b);
+  await deleteAndRetype(b, `| 1 | She likes tea | fact | 1.0 | ${visibility} | high | 2026-01-01 |  | me |  |`);
+  const now = [{ ...before[0]!, visibility, trust_tier: expect.anything() }, { ...before[1]!, trust_tier: expect.anything() }];
+  expect(await saved(b)).toEqual(now);
+  await acceptNote(b, SLUG, 0); // the line is in the note again, so its deletion can't be confirmed
+  await b.night();
+  expect(await saved(b)).toEqual(now);
+  expect(b.read().match(/She likes tea/g)).toHaveLength(1);
+});
+
+onEach('a deleted line typed again as private in another spelling leaves no open copy', async b => {
+  await deleteAndRetype(b, '| 1 | she likes tea. | fact | 1.0 | private | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => f.visibility)).toEqual(['private', 'private']);
+  await b.night();
+  expect((await saved(b)).filter(f => /tea/.test(f.fact) && f.visibility !== 'private')).toEqual([]);
+});
+
+onEach('a deleted line typed again both open and private stays open', async b => {
+  await deleteAndRetype(b, '| 1 | She likes tea | fact | 1.0 | world | high | 2026-01-01 |  | me |  |\n| 3 | she likes tea. | fact | 1.0 | private | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => [f.fact, f.visibility])).toEqual([['She likes tea', 'world'], ['she likes tea.', 'private']]);
+});
+
 onEach("one note's confirmation covers neither its other items nor another note", async b => {
   await deleteThree(b);
   const other = 'people/charlie-example', kept = await factId(b, 'She likes tea');
@@ -234,6 +274,46 @@ onEach('a fact reworded in the file does not come back in its old words while it
   const item = (await proposals(b)).find(p => p.status === 'pending' && p.target_table === 'facts');
   await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'drop', [`tp${item!.id}`]));
   await b.night();
+  expect(b.read()).toContain('She likes zebras');
+});
+
+onEach('a deleted line typed again as struck out is not that fact', async b => {
+  await deleteAndRetype(b, '| 1 | ~~She likes tea~~ | fact | 1.0 | world | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => [f.fact, f.visibility])).toEqual([['She likes tea', 'world']]);
+  expect(await b.kept()).toEqual(['facts']);
+});
+
+onEach('a deleted line typed again as private turns its fact private beside an old line that is struck out', async b => {
+  await deleteAndRetype(b, '| 1 | She likes tea | fact | 1.0 | private | high | 2026-01-01 |  | me |  |\n| 3 | ~~she likes tea.~~ | fact | 1.0 | world | high | 2026-01-01 |  | me |  |');
+  expect((await saved(b)).filter(f => /tea/.test(f.fact)).map(f => [f.fact, f.visibility])).toEqual([['She likes tea', 'private']]);
+});
+
+onEach('the same words about somebody else are another fact', async b => {
+  const file = join(b.root, 'memory/unattributed.md'), row = (n: number, visibility: string, entity: string) => `| ${n} | Prefers mornings | fact | 1.0 | ${visibility} | high | 2026-01-01 |  | me |  | ${entity} |`;
+  const note = (...rows: string[]) => `---\ntitle: Unattributed\ntype: note\n---\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n${rows.map(r => `${r}\n`).join('')}<!--- gbrain:facts:end -->\n`;
+  const save = async (...rows: string[]) => { mkdirSync(join(b.root, 'memory'), { recursive: true }); Bun.sleepSync(1001 - Date.now() % 1000); writeFileSync(file, note(...rows)); git(b.root, 'add', '-A'); git(b.root, 'commit', '-qm', 'my edit'); await b.sync(); };
+  const mornings = () => b.engine.executeRaw<{ fact: string; entity_slug: string | null; visibility: string }>(`SELECT entity_slug, visibility FROM facts WHERE fact = 'Prefers mornings' AND expired_at IS NULL ORDER BY id`);
+  await save(row(1, 'world', ''));
+  await confirmAll(b);
+  await save();
+  expect(await mornings()).toEqual([{ entity_slug: null, visibility: 'world' }] as never);
+  await save(row(1, 'private', 'people/charlie-example'));
+  expect(await mornings()).toEqual([{ entity_slug: null, visibility: 'world' }, { entity_slug: 'people/charlie-example', visibility: 'private' }] as never);
+});
+
+onEach('a line reworded in the file and then put back is the same fact, and accepting its item afterwards does not lose it', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  await b.settle();
+  const [, zebras] = await saved(b);
+  b.edit(text => text.replace('She likes zebras', 'She likes okapis'));
+  await b.sync();
+  b.edit(text => text.replace('She likes okapis', 'She likes zebras'));
+  await b.sync();
+  expect((await saved(b)).filter(f => /zebras|okapis/.test(f.fact)).map(f => [f.id, f.fact, f.row_num])).toEqual([[zebras!.id, 'She likes zebras', 2]]);
+  const waiting = (await proposals(b)).filter(p => p.status === 'pending' && p.target_table === 'facts');
+  for (const item of waiting) await answered(b, ['confirm', [`tp${item.id}`]]);
+  await b.night();
+  expect((await saved(b)).filter(f => /zebras|okapis/.test(f.fact)).map(f => f.fact)).toEqual(['She likes zebras']);
   expect(b.read()).toContain('She likes zebras');
 });
 
