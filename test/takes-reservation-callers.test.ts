@@ -12,6 +12,7 @@ const root = join(import.meta.dir, '..');
 const REVIEWED: Record<string, string> = {
   'src/core/belief/backfill.ts': 'reads historical takes only and skips reservation rows (TAKE_RESERVATION_SOURCE); it renders nothing',
   'src/core/belief/purge.ts': 'collects historical take claims to redact; a reservation carries no claim, and it renders nothing',
+  'src/core/brain-copy/bring-back.ts': 'gives takes that others don\'t get numbers past the file\'s rows and reservations, and renders with those reservations; otherwise it only compares the takes of two brains',
   'src/core/connectors/fence-carry.ts': 'compares the takes of two pages before one hands its records over; a reservation carries no claim to hand over, and it renders nothing',
   'src/core/cycle/concept-publication.ts': 'compares rows of fence blocks it copies verbatim, reservations included',
   'src/core/cycle/extract-takes.ts': 'projects takes only; a reserved number has no take, so rebuild prunes its stale index row',

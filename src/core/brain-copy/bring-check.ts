@@ -1,0 +1,88 @@
+/**
+ * Holds this brain against the one on the Rust engine once everything is back. It asks both about all their pages and knows nothing of the steps before,
+ * so a step that forgot something is found here. What is private there and still open here is closed first. If that fails, it's named.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { hashOf, textsOf, type Change, type Difference, type Reading, type There } from './bring-back.ts';
+import { closeFacts, closePages, writeRows } from './bring-close.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import type { Page } from '../types.ts';
+import { openFacts, pagesNamed, versionsOf, type Survey } from './read-postgres.ts';
+
+const AT_ONCE = 1000;
+
+async function* batches<T>(all: AsyncIterable<T>): AsyncGenerator<T[]> {
+  let some: T[] = [];
+  for await (const one of all) if (some.push(one) === AT_ONCE) { yield some; some = []; }
+  if (some.length) yield some;
+}
+
+export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: Survey, of: { facts?: unknown }, there: There, refused: ReadonlySet<string>, out: Difference[]): Promise<void> {
+  const lost = (name: string, how: string) => out.push({ name, how, what: 'lost' });
+  const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
+
+  const matched = new Set<number>();
+  for await (const some of batches(there.pages())) {
+    const names = some.map(([, source, slug, deleted, isPrivate]) => ({ source, slug, deleted, isPrivate }));
+    const here = new Map((await reading(tx => pagesNamed(tx, names))).map(p => [nameOf(p), p]));
+    const closed: Awaited<ReturnType<typeof pagesNamed>> = [];
+    for (const page of names) {
+      const p = here.get(nameOf(page));
+      if (p) matched.add(p.id);
+      if (refused.has(nameOf(page)) && (!p || !page.isPrivate)) continue;
+      if (!p) { lost(nameOf(page), 'it is missing'); continue; }
+      if (p.deleted && !page.deleted) lost(nameOf(page), 'it is deleted here');
+      if (!p.deleted && page.deleted && !p.hidden) lost(nameOf(page), 'it is deleted there');
+      if (!page.isPrivate || !p.open) continue;
+      closed.push(p);
+    }
+    await closePages(engine, closed.map(p => p.id));
+    if (closed.length) for (const p of await reading(tx => pagesNamed(tx, closed))) if (p.open) lost(nameOf(p), 'it is private there and open here');
+  }
+  for (let after = 0; ;) {
+    const rows = await engine.executeRaw<{ id: number; source: string; slug: string }>(`SELECT id, source_id AS source, slug FROM pages WHERE deleted_at IS NULL AND id > $1 ORDER BY id LIMIT ${AT_ONCE}`, [after]);
+    const left = rows.filter(p => !matched.has(Number(p.id)));
+    if (left.length) for (const p of await reading(tx => pagesNamed(tx, left))) if (!p.hidden) lost(nameOf(p), 'it isn\'t there any more');
+    if (rows.length < AT_ONCE) break;
+    after = Number(rows.at(-1)!.id);
+  }
+
+  for await (const some of batches(there.privateFacts())) {
+    const ids = some.map(number => number - seen.factsAfter).filter(id => id > 0 && id <= Number(of.facts ?? 0));
+    const open = await reading(tx => openFacts(tx, ids));
+    if (!open.length) continue;
+    await closeFacts(engine, reading, open);
+    for (const id of await reading(tx => openFacts(tx, open))) lost(`fact ${id}`, 'it is private there and open here');
+  }
+
+  for await (const c of there.changes()) if (c.page) await versionsAgainst(engine, reading, c as Change & { page: NonNullable<Change['page']> }, lost, out);
+}
+
+/** Every text that a page had there is here, and none is open that wasn't. */
+async function versionsAgainst(engine: BrainEngine, reading: Reading, c: Change & { page: NonNullable<Change['page']> }, lost: (name: string, how: string) => void, out: Difference[]): Promise<void> {
+  const name = `${c.page.source}/${c.page.slug}`;
+  const said = textsOf(c);
+  const hold = (i: number, how: string) => {
+    const { v } = said[i]!;
+    const file = serializePageToMarkdown({ slug: c.page.slug, type: v.kind ?? 'note', title: v.title ?? '', compiled_truth: v.truth ?? '', timeline: v.timeline ?? '', frontmatter: v.frontmatter ?? {} } as Page, []);
+    out.push({ name: `${name}.before-${i + 1}`, how, what: 'held', file });
+  };
+  const [now] = await reading(tx => pagesNamed(tx, [c.page]));
+  if (!now) {
+    // This brain didn't take the page, so what it said before goes where its text goes.
+    for (const i of said.keys()) hold(i, 'what this page said before isn\'t here either');
+    return;
+  }
+  const versions = await reading(tx => versionsOf(tx, now.id));
+  const there = new Set(versions.map(v => v.text));
+  for (const [i, v] of said.entries()) if (!there.has(v.text)) hold(i, 'what this page said before is missing');
+  if (!c.current || !now.open) return;
+  const isNew = new Set(said.map(v => v.number));
+  const [open, copied] = [new Set(c.open_versions), new Set(c.open_versions?.filter(id => !isNew.has(id)))];
+  const texts = new Set([...said.filter(v => open.has(v.number)).map(v => v.text), ...versions.filter(v => v.open && copied.has(v.id)).map(v => v.text)]);
+  if (typeof c.file === 'string') { const { compiled_truth, timeline } = parseMarkdown(c.file); texts.add(hashOf(compiled_truth, timeline)); }
+  const wrong = versions.filter(v => v.open && !copied.has(v.id) && !texts.has(v.text)).map(v => v.id);
+  if (!wrong.length) return;
+  await writeRows(engine, tx => tx.executeRaw(`UPDATE page_versions SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private"}'::jsonb WHERE id = ANY($1::int[])`, [wrong]));
+  if ((await reading(tx => versionsOf(tx, now.id))).some(v => v.open && wrong.includes(v.id))) lost(name, 'something that it said before is private there and open here');
+}
