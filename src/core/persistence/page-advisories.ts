@@ -208,7 +208,7 @@ function withAdvisoryDeadline<T>(
   });
 }
 
-function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
+export function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
   if (!isValidSourceId(sourceId)) return false;
   try {
     federatedSearchScope(ctx, sourceId);

@@ -59,9 +59,9 @@ const EXTRA_FLAGS: Record<string, string[]> = {
   // Deferred persistence routing reaches runForget in recall.ts two levels deep;
   // `forget --purge` hands off from there to src/commands/forget-purge.ts.
   forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--expected-revision', '--match', '--status', '--vacuum', '--all-subjects'],
-  // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set), and
-  // --redact-credentials on the rust-next engine in src/cli/rust-next/google.ts.
-  sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip', '--redact-credentials'],
+  // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set), and on the
+  // rust-next engine --older-copy in src/cli/rust-next/sources.ts and --redact-credentials in src/cli/rust-next/google.ts.
+  sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip', '--older-copy', '--redact-credentials'],
   // transcripts archive setup-import (setup's history import) parses its flags in src/commands/transcripts-archive-setup-import.ts (two levels deep).
   transcripts: ['--harness', '--created-by-setup', '--blocker', '--stage', '--offer', '--decision', '--no-extract', '--deadline-ms'],
 };
@@ -86,6 +86,24 @@ const DELEGATED_MODULES: Record<string, string[]> = {
   upgrade: ['src/commands/upgrade-restart.ts', 'src/commands/upgrade-channel.ts'],
   // `transcripts audit-unwritten` parses its own flags in transcripts-audit-unwritten.ts (Stage-1 pre-connect).
   transcripts: ['src/commands/transcripts-audit-unwritten.ts'],
+  // `eval prune` parses --dry-run in eval-prune.ts, which eval.ts imports by subcommand (#13431).
+  eval: ['src/commands/eval-prune.ts'],
+};
+
+/**
+ * Flags a user passes to do less: leave files out, or only check. Ignoring one
+ * does more than was asked, so each needs the consumption evidence SAFETY_FLAGS
+ * needs; text that mentions the flag is not evidence (#13431).
+ */
+const LIMIT_FLAGS = ['--exclude', '--check-only', '--cost-estimate'];
+
+/** Limit flags a command reads outside its own module. Keep commented with the reader. */
+const LIMIT_FLAG_READERS: Record<string, string[]> = {
+  // `sources inspect` and `sources connect` (commands/company-brain-inspect.ts, company-brain-connect.ts); repos is their alias.
+  sources: ['--exclude'],
+  repos: ['--exclude'],
+  // Checking is all this command does.
+  'check-update': ['--check-only'],
 };
 
 /**
@@ -521,6 +539,9 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     for (const f of EXTRA_FLAGS[command] ?? []) { flags.add(f); depthZero.add(f); }
     for (const f of SAFETY_FLAGS) {
       if (flags.has(f) && !consumes(depthZeroText, f)) flags.delete(f);
+    }
+    for (const f of LIMIT_FLAGS) {
+      if (flags.has(f) && !consumes(depthZeroText, f) && !LIMIT_FLAG_READERS[command]?.includes(f)) flags.delete(f);
     }
     for (const f of SCOPING_FLAGS_BY_COMMAND[command] ?? []) {
       if (flags.has(f) && !consumes(depthZeroText, f)) flags.delete(f);

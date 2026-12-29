@@ -24,7 +24,7 @@
  * counted and no backoff applies: the switch restores the uncounted release, as it does for the deadlines.
  */
 import { OperationError } from '../ops/contract.ts';
-import { isStalePlanError } from '../retry-matcher.ts';
+import { getCode, isConnectionCode, isStalePlanError, isVanishedSocketError } from '../retry-matcher.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
@@ -58,9 +58,23 @@ export function transientInterruption(error: unknown): TransientInterruption | n
   return code === '57014' ? { cause: 'statement_cancel', sqlstate: '57014' } : null;
 }
 
+const TRANSIENT_SQLSTATES: ReadonlySet<string> = new Set(['40001', '40P01', '55P03', '57014', '53300', '57P01', '57P02', '57P03', '08000', '08003', '08006', '08001', '08004']);
+/** Beside retry-matcher's lost-connection codes: a connect that failed for now (a local server's vanished socket too, below), and a wedged connection the driver retired. ENOTFOUND, a name that does not resolve, is configuration. */
+const UNREACHABLE_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'CONNECT_TIMEOUT', 'EAI_AGAIN', 'CONNECTION_STUCK', 'CONNECTION_DESYNC']);
+
+/**
+ * #12168: the database connection went away or could not be made, under any code the driver reports it with. An EPIPE
+ * counts only when postgres.js raised or tagged it (the server's `address`, or the `query` it rejected): a child
+ * process that closed its stdin raises the same code.
+ */
+function connectionFailure(error: unknown): boolean {
+  const code = getCode(error);
+  if (code === 'EPIPE') return 'address' in (error as object) || 'query' in (error as object);
+  return code !== undefined && (isConnectionCode(code) || UNREACHABLE_CODES.has(code) || isVanishedSocketError(error));
+}
+
 export function transientDatabaseFailure(error: unknown): boolean {
-  return ['40001','40P01','55P03','57014','53300','57P01','57P02','57P03','08000','08003','08006','08001','08004',
-    'ECONNRESET','ECONNREFUSED','ETIMEDOUT','CONNECTION_CLOSED','CONNECTION_ENDED'].includes(String((error as {code?:string})?.code)) || connectionCapFailure(error) || isStalePlanError(error);
+  return TRANSIENT_SQLSTATES.has(getCode(error) ?? '') || connectionFailure(error) || connectionCapFailure(error) || isStalePlanError(error);
 }
 /**
  * GBRA-133: a pooler's client cap (Supavisor `EMAXCONNSESSION`, "too many clients already") is the same contention as

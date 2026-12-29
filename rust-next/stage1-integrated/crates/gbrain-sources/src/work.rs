@@ -253,8 +253,12 @@ impl Inner {
             )));
         }
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
+            if let Some(at) = &at {
+                s.knows(at)?;
+            }
             self.follow(s, at.as_deref(), head)?;
         }
+        *s.older.lock().unwrap() = None;
         self.free(s)?;
         Ok(head)
     }

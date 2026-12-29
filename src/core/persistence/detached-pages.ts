@@ -31,6 +31,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { classicDbOnlyVerdict } from './source-storage.ts';
 import { readGitSourceHolds, SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
@@ -235,8 +236,9 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const skipWorktree = gitRoot ? listSkipWorktreePaths(root) : null;
   if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return result;
   const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
+  const dbOnly = classicDbOnlyVerdict(gitRoot ?? root, root, gitRoot ? relative(gitRoot, realpathSync(root)).split('\\').join('/') : '', mode === 'git-root');
   for (const row of candidates) {
-    if (heldOrigins.has(row.source_path)) continue;
+    if (heldOrigins.has(row.source_path) || dbOnly(row.source_path, row.slug) !== false) continue; // #13034: no sync deletes a db_only page
     const absFile = fileOf(row);
     const rel = relative(root, absFile);
     if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {
