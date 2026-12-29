@@ -14,6 +14,7 @@ import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
 import { VERSION } from '../../version.ts';
+import { httpTokens } from './auth.ts';
 import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
@@ -126,6 +127,29 @@ const TOOLS = [
     slugPrefix: { type: 'string', description: 'Only pages whose slug begins with this.' },
     source_id: SOURCES.source_id,
   }),
+  reads('context_pack', 'What to know at the start of a session: cards of the people and projects it is about, what is open with them, and the newest facts, also as one text. Nothing in it is marked private.', {
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names or slugs.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text.' },
+    since: { type: 'string', description: 'Only what is open since this time: 2026-08-11T00:00:00Z.' },
+    session_id: { type: 'string', description: 'Any name for the session. It changes nothing here.' },
+    source_id: { type: 'string', description: 'Only this source. Default: yours first, then every one you can read.' },
+    entity_refs: { type: 'array', items: { type: 'object', properties: { source_id: { type: 'string' }, slug: { type: 'string' } }, required: ['source_id', 'slug'] }, description: 'Pages of one source each: [{"source_id": "wiki", "slug": "people/alice-example"}].' },
+    prefer_source_id: { type: 'string', description: 'The source to look in first.' },
+  }),
+  reads('delta', 'What is new since you last asked: changed pages and saved facts, the oldest first, also as one text. With the same session_id each time it goes on by itself. Nothing in it is marked private.', {
+    session_id: { type: 'string', description: 'A name that stays the same, such as agent-main. The first call says where it starts.' },
+    cursor: { type: 'string', description: 'next_cursor.cursor of the last answer, to go on without a session.' },
+    since: { type: 'string', description: 'What came after this time: 2026-08-11T00:00:00Z.' },
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names, for what is open with them too.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text. What has no room comes with the next call.' },
+    source_id: SOURCES.source_id,
+  }),
+  reads('synthesize', 'An answer to a broad question, made from many pages and saved facts by a model, with the page of each claim. Slow, and each answer costs money. For one name or fact use entity or recall.', {
+    question: { type: 'string', description: 'The question.' },
+    since: { type: 'string', description: 'Only what is from this day on: 2026-08-11.' },
+    until: { type: 'string', description: 'Only what is up to this day.' },
+    source_id: SOURCES.source_id,
+  }, ['question']),
   reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
 ];
 
@@ -137,7 +161,13 @@ let running = 0;
 /** Tells whoever embeds that there may be something to do. */
 let unembedded = () => {};
 
-function server(config: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
+/** What a running server reads again for each call: a reranker that was turned off costs nothing from then on, and private notes stay out of the next brief. */
+function current(config: GBrainConfig): GBrainConfig {
+  const now = loadConfigFileOnly();
+  return now ? { ...config, search: now.search, context: now.context } : config;
+}
+
+function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -148,6 +178,7 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
       const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
       await ready();
+      const config = current(started);
       if (!isSearch) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
         if (params.name === 'remember' && pinned !== undefined && answer.source_id !== pinned) {
@@ -187,34 +218,24 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 
-/** `http_tokens` in config.json: the SHA-256 of each token, the one member it belongs to, and if the owner likes a name for it, the source it writes to and that it only reads. */
-function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string; key: Key }> {
-  const given = (config as { http_tokens?: unknown }).http_tokens;
-  const list = (Array.isArray(given) ? given : []) as Array<{ sha256?: unknown; member?: unknown; name?: unknown; source?: unknown; read_only?: unknown }>;
-  if (list.length === 0) throw opError('config_error', '`gbrain serve --http` needs http_tokens on a rust-next brain.', 'Add one entry for each token to http_tokens in config.json: its SHA-256 in sha256, and a member\'s id in member.');
-  return list.map(t => {
-    if (typeof t.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(t.sha256) || typeof t.member !== 'string' || !t.member) throw opError('config_error', 'An entry of http_tokens isn\'t {"sha256", "member"}.', 'Correct http_tokens in config.json.');
-    const { name, source, read_only, sha256: _hash, member: _member, ...other } = t;
-    // A misspelled read_only would leave the key able to save.
-    if (Object.keys(other).length > 0) throw opError('config_error', `An entry of http_tokens has ${Object.keys(other).join(', ')}. It takes sha256, member, name, source and read_only.`, 'Correct http_tokens in config.json.');
-    if ([name, source].some(v => v !== undefined && typeof v !== 'string') || (read_only !== undefined && typeof read_only !== 'boolean')) throw opError('config_error', 'name and source of an entry in http_tokens are text, and read_only is true or false.', 'Correct http_tokens in config.json.');
-    return { hash: Buffer.from(t.sha256, 'hex'), member: t.member, key: { name, source, read_only } as Key };
-  });
-}
+/** The keys of `gbrain auth create`, for comparing. */
+const tokens = (config: GBrainConfig | null) => httpTokens(config).map(({ sha256: hash, member, ...key }) => ({ hash: Buffer.from(hash, 'hex'), caller: member === null ? {} : { member }, key: key as Key }));
 
 async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
-  tokens(config);
+  if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create <name>.');
   const http = createServer(async (req, res) => {
     try {
+      // For whoever watches the server. It says nothing about the brain.
+      if (req.url === '/health' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok', version: VERSION, engine: 'rust-next' })); return; }
       // Read for every request: a token that was taken out of config.json opens nothing from then on.
-      const known = tokens(loadConfigFileOnly() ?? {} as GBrainConfig);
+      const known = tokens(loadConfigFileOnly());
       const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const hash = bearer ? sha256(bearer) : null;
       const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, { member: token.member }, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
+      const mcp = server(config, token.caller, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
@@ -290,7 +311,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   const engine = rustNextConfig(config);
   let stopEmbedding = () => {};
   const letGo = await holdWhenReady(engine, () => {
-    const embedding = keepEmbedded(config);
+    const embedding = keepEmbedded(config, () => current(config));
     [unembedded, stopEmbedding] = [embedding.wake, embedding.close];
   });
   const release = () => { stopEmbedding(); letGo(); };

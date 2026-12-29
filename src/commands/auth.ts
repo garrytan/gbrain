@@ -19,7 +19,10 @@
  * postgres.js singleton. `test` only hits a remote URL and doesn't need
  * a local DB.
  */
-import { loadConfig, toEngineConfig } from '../core/config.ts';
+import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
+import { mountedBrainFlag, resolveBrainId } from '../core/brain-resolver.ts';
+import { HOST_BRAIN_ID, loadRegistry } from '../core/brain-registry.ts';
+import { getCliOptions } from '../core/cli-options.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertAllowedScopes, hasAnyWorkScope, parseScopeString, storedScopesForCli } from '../core/scope.ts';
@@ -50,17 +53,27 @@ export { listClientRows, renderPrivateFacts };
 import { OperationError } from '../core/ops/contract.ts';
 
 /**
- * Acquire an engine from the active config, run `fn` with a SqlQuery, and
- * disconnect afterward. Loud-fails when no config is present (matches the
- * prior behavior of getDatabaseUrl(requireDb=true) — auth commands need a
- * brain to write to).
+ * Acquire an engine on the brain this command selects (--brain, GBRAIN_BRAIN_ID,
+ * the folder, else the host), run `fn` with a SqlQuery, and disconnect
+ * afterward. Loud-fails when no config is present, and on an unknown or
+ * disabled mount: a named brain never falls back to the host's keys.
  */
 async function withConfiguredSql<T>(
   fn: (sql: SqlQuery, engine: BrainEngine) => Promise<T>,
 ): Promise<T> {
+  const brainId = resolveBrainId(getCliOptions().brain);
+  if (brainId !== HOST_BRAIN_ID) {
+    const { engine } = await loadRegistry().getBrain(brainId);
+    console.error(`Brain: ${brainId}`);
+    try { return await fn(sqlQueryForEngine(engine), engine); } finally { await engine.disconnect(); }
+  }
   const config = loadConfig();
   if (!config) {
     console.error('No GBrain config found. Run `gbrain init` first, or set DATABASE_URL / GBRAIN_DATABASE_URL.');
+    process.exit(1);
+  }
+  if (isThinClient(config) && !config.database_url) {
+    console.error(`This computer uses the brain at ${config.remote_mcp!.mcp_url}, so its keys can't be changed from here. Nothing was changed. Run this on the machine that hosts that brain.`);
     process.exit(1);
   }
   const engineConfig = toEngineConfig(config);
@@ -118,8 +131,8 @@ async function create(name: string, opts: { takesHolders?: string[]; scopes?: st
       if (bound) console.log(`${bindingLine(bound)}\n`);
       console.log(`  ${token}\n`);
       console.log('Save this token — it will not be shown again.');
-      console.log(`Revoke with: gbrain auth revoke "${name}" (or gbrain auth revoke --id <id> from auth list)`);
-      console.log(`Change its grants: gbrain auth rescope --token "${name}" --takes-holders world,garry (or --sources, --operations)`);
+      console.log(`Revoke with: gbrain auth revoke "${name}"${mountedBrainFlag()} (or gbrain auth revoke --id <id>${mountedBrainFlag()} from auth list)`);
+      console.log(`Change its grants: gbrain auth rescope --token "${name}" --takes-holders world,garry${mountedBrainFlag()} (or --sources, --operations)`);
       const grant = { principal: { kind: 'legacy_token' as const, id }, scopes: opts.scopes ?? ['read', 'write', 'admin'], sources: sources ?? { kind: 'default' as const }, readShared: opts.readShared === true };
       if (sources) for (const line of await readSetLines(engine, grant, bound?.member ?? opts.binding?.member ?? null)) console.log(line);
       if (!opts.binding?.mayActFor?.length) writeExposureNotice(sharedTokenNotice({ kind: 'legacy_token', name }, { census: await credentialCensus(engine, grant), serves: await exposureServes(engine) }));
@@ -783,7 +796,7 @@ export function formatRegisterClientOutput(name: string, r: RegisteredClient, pa
   } else {
     lines.push('Public client (PKCE-only) — no secret needed.');
   }
-  lines.push(`Revoke with: gbrain auth revoke-client "${r.clientId}"`);
+  lines.push(`Revoke with: gbrain auth revoke-client "${r.clientId}"${mountedBrainFlag()}`);
   return lines;
 }
 

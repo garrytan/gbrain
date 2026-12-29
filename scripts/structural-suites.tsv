@@ -114,7 +114,7 @@ test/context-audit-skill.test.ts	#4988 context-audit skill token estimate	2	read
 test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis containment	1	readFileSync
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
-test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
+test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	10	readFileSync
 test/custody-guide-script.test.ts	(file-level)	19	readFileSync
 test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
@@ -356,7 +356,7 @@ test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync
 test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is MECE with the query skill (#4292)	5	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
 test/rust-next-program.test.ts	a brain whose engine still runs from before an upgrade	4	bun-file
-test/rust-next-query-engine.test.ts	(file-level)	3	readFileSync
+test/rust-next-query-engine.test.ts	(file-level)	4	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync

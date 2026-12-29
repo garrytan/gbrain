@@ -976,3 +976,47 @@ fn a_wrong_revision_says_the_same_of_a_private_page_and_of_none() {
         (put("q").code, put("q").message)
     );
 }
+
+/// Git names the owner for a save by a connection that names nobody. That doesn't make the owner's saves its own.
+#[test]
+fn a_connection_that_names_nobody_gives_up_only_its_own_save() {
+    let b = Test::new("nobodys");
+    let olga = member("olga", "team");
+    let nobody = Who {
+        caller: gbrain_records::access::Caller {
+            sources: Some(["team".to_owned()].into()),
+            ..Default::default()
+        },
+        ..olga.clone()
+    };
+    for (who, slug, request) in [(&olga, "hers", "r1"), (&nobody, "its", "r2")] {
+        b.ok(who, "put_page", new_page(slug, "held\n", request));
+        b.by_hand("team", slug, "Git's\n");
+        b.commit("team");
+    }
+    let held = b.brain().held("team");
+    let hers = held
+        .iter()
+        .find(|k| k.save.as_ref().unwrap().files[0].path == "hers.md")
+        .unwrap();
+    assert_eq!(
+        b.code(
+            &nobody,
+            "cancel_write_request",
+            json!({ "request_id": hers.id })
+        ),
+        "permission_denied"
+    );
+    assert_eq!(b.brain().held("team").len(), 2);
+    b.ok(
+        &nobody,
+        "cancel_write_request",
+        json!({ "request_id": "r2" }),
+    );
+    b.ok(
+        &olga,
+        "cancel_write_request",
+        json!({ "request_id": hers.id }),
+    );
+    assert_eq!(b.brain().held("team").len(), 0);
+}
