@@ -313,7 +313,7 @@ function codexTerminals(): CodexTerminal[] {
     for (let at: typeof p | undefined = p; at && ancestry.length < 64; at = processes.get(at.ppid)) ancestry.push(at);
     // One that can't be followed up to the init process, or out of its container, can't be placed.
     const top = ancestry.at(-1)! as typeof p;
-    return { ancestry, env: top.pid === 1 || top.ppid <= 1 ? environment(p.pid, p.line) : null };
+    return { ancestry, env: top.ppid === 0 ? environment(p.pid, p.line) : null };
   });
 }
 

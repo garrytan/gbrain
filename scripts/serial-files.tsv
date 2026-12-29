@@ -573,3 +573,4 @@ test/migrate-after-backup-restore.serial.test.ts	global-state	global-state: spaw
 test/held-pages-not-embed-work-13346.serial.test.ts	R1	R1: mutates GBRAIN_HOME, GBRAIN_EMBEDDING_MODEL, GBRAIN_EMBEDDING_DIMENSIONS and OPENAI_API_KEY for the whole file; replaces the AI gateway configuration and its embedding transport
 test/own-session-server-turn.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME); starts serve --http on a local port and ends it with process.emit(SIGINT)
 test/autopilot-stop-pglite.serial.test.ts	global-state	global-state: spawns autopilot children that each run one on-disk PGLite brain and end themselves with SIGKILL after a short silence; a busy neighbour in the same process group would change when that silence is noticed
+test/private-notes-stay-private.serial.test.ts	R1	R1: mutates GBRAIN_HOME, GBRAIN_SOURCE and the database URLs for in-process hook runs, and __setChatTransportForTests is process-wide

@@ -15,8 +15,8 @@ const SCRIPT_RUNTIME = /^(node(js)?|bun|deno|python[\d.]*|ruby|perl|php|java|exp
 /** Terminals that run in such a runtime themselves: the VS Code server's, JetBrains', and two written in Python. */
 const RUNTIME_TERMINAL = /--type=ptyHost\b|\bcom\.intellij\.|\/(terminator|guake)(\s|$)/;
 /** The macOS apps among them, by the path of the program; `ps` cuts one with spaces, so it's looked for in the whole line. iTerm keeps its shells in a server of its own. */
-const MAC_APP = new RegExp(`^(?:/[^/]*[^/ ])*/(?:Terminal|iTerm2?|Ghostty|kitty|Alacritty|WezTerm|Warp|Hyper|Tabby|Rio|Wave|cmux|Conductor|Termius|Emacs|MacVim|Nova|Xcode|Visual Studio Code|Code|VSCodium|Cursor|Windsurf|Zed|Kiro|Trae|Antigravity`
-  + '|IntelliJ IDEA|PyCharm|WebStorm|GoLand|CLion|Rider|RubyMine|PhpStorm|DataGrip|RustRover|Android Studio|Fleet|Claude|Codex)(?:[ -][^/]*)?\\.app/Contents/|^(?:/[^/]*[^/ ])*/iTermServer-');
+const MAC_APP = new RegExp(`^(?:/[^/=]*[^/= ])*/(?:Terminal|iTerm2?|Ghostty|kitty|Alacritty|WezTerm|Warp|Hyper|Tabby|Rio|Wave|cmux|Conductor|Termius|Emacs|MacVim|Nova|Xcode|Visual Studio Code|Code|VSCodium|Cursor|Windsurf|Zed|Kiro|Trae|Antigravity`
+  + '|IntelliJ IDEA|PyCharm|WebStorm|GoLand|CLion|Rider|RubyMine|PhpStorm|DataGrip|RustRover|Android Studio|Fleet|Claude|Codex)(?:[ -][^/]*)?\\.app/Contents/|^(?:/[^/=]*[^/= ])*/iTermServer-');
 /** A login from another machine or at the console, and a shell Windows opened in WSL. */
 const LOGIN = /^(sshd|sshd-session|mosh-server|dropbear|telnetd|etterminal|tailscaled|agetty|getty)$/;
 const TERMINALS = new Set(('gnome-terminal gnome-terminal-server gnome-terminal- kgx gnome-console ptyxis ptyxis-agent konsole yakuake xterm uxterm lxterm urxvt urxvtd rxvt st foot footclient alacritty kitty '
@@ -37,8 +37,8 @@ export function terminalHost(above: readonly AncestorProcess[]): 'typed' | 'mult
     // The first process of a container isn't above one that was started in it from outside, as `docker exec -it` does.
     if (entered) return shell ? 'typed' : 'unknown';
     if (SHELL.test(name) || PASSES_ON.test(name)) {
-      // One that was given its command (`bash -c claude`) shows no prompt to type at.
-      shell ||= SHELL.test(name) && !args.slice(1).some((a) => /^-[a-z]*c$/.test(a));
+      // One that was given a command or a script (`bash -c claude`, `bash run.sh`) shows no prompt to type at.
+      shell ||= SHELL.test(name) && args.slice(1).every((a) => /^(-[abd-zA-Z]*|--(?!command)[a-z-]+)$/.test(a));
       login ||= name === 'login';
       continue;
     }
