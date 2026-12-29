@@ -556,7 +556,9 @@ and only when it is over half the question and its words together weigh more
 than `2 ln(chunks)`, so that they hardly meet by chance (`anyWordVote`). A row
 below that is dropped before the fusion, as every any-word title row is. A row
 the vector arm and only some words found isn't lexically verified evidence.
-Without a vector arm all of them vote in full.
+Without a vector arm all of them vote in full. A question with dates and
+more than 12 words skips the rare-word read, which would look up every match of
+every word; its rows still rank by the words they hold.
 
 websearch reads any `or` as its operator. In a question of more than four words
 without quotes, exclusions or an upper-case `OR`, a lower-case `or` is left out
