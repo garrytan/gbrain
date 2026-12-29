@@ -9,7 +9,10 @@
  * the hook command's GBRAIN_HOME selects) and the hashes of every turn banked
  * under off. A resumed session that later rewrites `<sid>.txt` under `on`
  * keeps the record, so those turns stay retired and only the new turns
- * extract; a later `on` never revives them.
+ * extract; a later `on` never revives them. Under `on` the hook records the
+ * turns any file of the same session holds from an off period, because the
+ * same turns can land in a segment and in the session's own file. A sentence
+ * said under off stays out for that session, also when it is said again.
  *
  * Extraction side (serve harvest, OpenClaw rung 3, the sweep): under the claim,
  * before any provider call, `applyCaptureGate` takes the current decision
@@ -29,16 +32,18 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { configDir, loadConfig } from '../config.ts';
 import { captureGateDecision, fileCaptureIsOff, resolveWritebackConfig, type CaptureGateDecision, type CaptureGateLane, type WritebackMode } from '../facts/writeback-config.ts';
 import { parseCorpusTurns } from './corpus-turns.ts';
-import { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX, CORPUS_PROGRESS_SUFFIX, parseSegmentFileName, parseWbFileName, writebackOffSidecarJson } from './corpus-segments.ts';
+import { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX, CORPUS_PROGRESS_SUFFIX, corpusFileSessionId, parseSegmentFileName, parseWbFileName, writebackOffSidecarJson } from './corpus-segments.ts';
 import { replaceFile } from './corpus-marks.ts';
+import type { WindowTurn } from './entity-salience.ts';
+import { toCorpusText } from '../transcripts/claude-code-jsonl.ts';
 
 export { CAPTURE_OFF_INFIX, CAPTURE_OFF_SUFFIX };
 
@@ -98,21 +103,57 @@ function offTurns(file: string, brain: string): string[] | 'unreadable' {
 }
 
 /**
- * Capture side: when `cfg` (the brain's own file plane) says an explicit off,
- * record every turn of `text` as captured under off for `file`. Call it before
- * the corpus file is renamed into place. Throws on a write failure, so the
- * caller banks nothing rather than banking text without its record.
+ * Every turn any file of `file`'s session holds as captured under off, also a file that is gone while its record is not yet: a segment and
+ * the session's own file can hold the same turns. `unreadable` when one of those records can't be read.
  */
-export function recordCaptureIfOff(cfg: GBrainConfig | null | undefined, file: string, text: string, source?: string | null): boolean {
-  if (!fileCaptureIsOff(cfg)) return false;
+function sessionOffTurns(file: string, brain: string): Set<string> | 'unreadable' {
+  const dir = dirname(file);
+  const session = corpusFileSessionId(basename(file));
+  let names: string[];
+  try { names = readdirSync(dir); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    throw e;
+  }
+  const files = new Set(names.filter((name) => name.startsWith(session) && name.includes('.txt')).map((name) => name.slice(0, name.indexOf('.txt') + 4)));
+  const off = new Set<string>();
+  for (const name of files) {
+    if (corpusFileSessionId(name) !== session) continue;
+    const turns = offTurns(join(dir, name), brain);
+    if (turns === 'unreadable') return turns;
+    for (const turn of turns) off.add(turn);
+  }
+  return off;
+}
+
+/**
+ * Capture side: records for `file` the turns of `text` captured under off: all of them when `cfg` (the brain's own file plane) says an
+ * explicit off, else those the session's files hold as such, all of them when a record of the session can't be read. `said`: the turns
+ * `text` was written from. What is taken out of a turn before it is saved depends on the turns saved with it, so the record also names
+ * each turn as it was said. Call it before the corpus file is renamed into place. Throws on a read or write failure, so the caller
+ * banks nothing rather than banking text without its record.
+ */
+export function recordCaptureIfOff(cfg: GBrainConfig | null | undefined, file: string, text: string, source?: string | null, said: WindowTurn[] = []): boolean {
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
+  const saved = parseCorpusTurns(text).map((t) => t.sha256);
+  const spoken = said.map((t) => createHash('sha256').update(toCorpusText([t]).trimEnd()).digest('hex'));
+  let captured = [...saved, ...spoken];
+  if (!fileCaptureIsOff(cfg)) {
+    const off = sessionOffTurns(file, brain);
+    if (off !== 'unreadable') {
+      const paired = saved.length === spoken.length;
+      if (paired) captured = saved.flatMap((turn, i) => off.has(turn) || off.has(spoken[i]!) ? [turn, spoken[i]!] : []);
+      else if (!spoken.some((turn) => off.has(turn))) captured = saved.filter((turn) => off.has(turn));
+    }
+    if (captured.length === 0) return false;
+  }
   // W4.2: the first namespaced write unions a legacy record of this brain; an unreadable record throws (bank nothing).
   const prior = offTurns(file, brain);
-  if (prior === 'unreadable') throw new Error(`capture-off record for ${basename(file)} is unreadable; nothing was banked`);
-  const turns = new Set(prior);
-  for (const t of parseCorpusTurns(text)) turns.add(t.sha256);
-  const record: CaptureOffRecord = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
+  if (prior === 'unreadable') {
+    if (!fileCaptureIsOff(cfg)) return false; // extraction holds the file
+    throw new Error(`capture-off record for ${basename(file)} is unreadable; nothing was banked`);
+  }
+  const record: CaptureOffRecord = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...new Set([...prior, ...captured])] };
   replaceFile(path, JSON.stringify(record) + '\n');
   return true;
 }

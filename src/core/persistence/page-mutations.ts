@@ -28,7 +28,8 @@ import { parseWireWriteWaitMs } from './write-wait.ts';
 import { withRefreshFenceBudget } from './admission-retry.ts';
 import { assertTimelineNotOmitted, isTimelineSection, timelineSectionOf, type TimelineSection } from './timeline-omission.ts';
 import { assertLargePageSnapshotAdmission } from './large-page-guard.ts';
-import { contentOriginTier } from '../trust/tier.ts';
+import { contentOriginTier, type TrustTier } from '../trust/tier.ts';
+import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
@@ -744,7 +745,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     const via = CALLER_CONTENT_OPERATIONS.includes(input.operation) ? `mcp:${input.operation}` : null;
     Object.assign(intent, { source_kind: via, source_uri: null, ingested_via: via });
   }
-  const [authority, , snapshot, boundAtStart, writeThroughSetting, repoPath] = await pipelined(ctx.engine, [
+  const [authority, , snapshot, boundAtStart, writeThroughSetting, repoPath, readFloor] = await pipelined(ctx.engine, [
     () => submissionAuthority(ctx, input.operation, sourceId, source.incarnation, slug),
     () => assertKnowledgePublicationAllowed(ctx.engine, { source_id: sourceId, source_incarnation: source.incarnation, slug, operation: input.operation,
       intent: { purge: intent.purge, retention: intent.retention } }),
@@ -752,7 +753,11 @@ export async function preparePageAdmission(ctx: OperationContext,
     () => getWorktreeBinding(ctx.engine, sourceId),
     () => ctx.engine.getConfig('sync.write_through'),
     async () => !source.local_path && sourceId === 'default' ? ctx.engine.getConfig('sync.repo_path') : null,
-  ]) as [Awaited<ReturnType<typeof submissionAuthority>>, unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>, Awaited<ReturnType<typeof getWorktreeBinding>>, string | null, string | null];
+    async () => input.operation === 'edit_page' && ctx.remote !== false ? (await resolveReadEligibility(ctx)).floor : undefined,
+  ]) as [Awaited<ReturnType<typeof submissionAuthority>>, unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>, Awaited<ReturnType<typeof getWorktreeBinding>>, string | null, string | null, TrustTier | undefined];
+  if (readFloor) authority.readFloor = readFloor;
+  const belowFloor = authority.readFloor !== undefined && snapshot && !snapshot.page.deleted_at
+    ? await (await import('./page-edit.ts')).editsBelowReadFloor(ctx.engine, authority, snapshot.page.id, p) : false;
   // Every route unquotes after its write checks, and after the replay check: the request digest covers what the caller sent, so a retry matches whatever the page's type is by then.
   if (input.operation === 'put_page' && ctx.remote !== false && typeof p.content === 'string') {
     const unquoted = await unquotePageText(slug);
@@ -808,7 +813,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     ? suffixedSlugAdmission(ctx, slug, !!snapshot && !snapshot.page.deleted_at, input.operation) : null;
   // #5616: typed edit refusals before admission; publication repeats them on the locked snapshot.
   if (input.operation === 'edit_page') {
-    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, isUnpinnedSectionAdd, parseEditInput } = await import('./page-edit.ts');
+    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, isUnpinnedSectionAdd, parseEditInput, withoutPageText } = await import('./page-edit.ts');
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
     const target = parseEditInput(p, ctx.remote !== false);
     if (isUnpinnedSectionAdd(p)) {
@@ -818,7 +823,8 @@ export async function preparePageAdmission(ctx: OperationContext,
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within);
-      else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section);
+      else try { applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section); }
+      catch (error) { throw belowFloor ? withoutPageText(error, slug) : error; }
     } else {
       await assertSegmentedEditFences(ctx.engine, snapshot.page, target.kind === 'edits' ? target.within : undefined, ctx.remote !== false);
     }
