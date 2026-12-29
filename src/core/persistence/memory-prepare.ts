@@ -1,3 +1,4 @@
+import { provenanceDate } from '../ai/date-grounding.ts';
 import type { BrainEngine, NewFact } from '../engine.ts';
 import { isEmbedSkippedByOwner } from '../embed-skip.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -71,9 +72,16 @@ function outcome(id: number, status: 'inserted' | 'duplicate' | 'superseded', en
     protocol_version: 1 };
 }
 
+/** The day the caller's provenance states, for a fact saved with no `valid_from`. Skipped when the fact would end before it starts. */
+function provenanceFactDate(p: Record<string, unknown>): Date | null {
+  const date = provenanceDate(p.provenance);
+  return date && p.valid_until && new Date(String(p.valid_until)) <= date ? null : date;
+}
+
 /** The date a fact on `slug` has when its caller states none (#10288): the page's own fact date, as the projection of its empty fence cell gives it. */
 export async function unstatedFactDate(engine: BrainEngine, p: Record<string, unknown>, slug: string, snapshot: { page: { frontmatter: Record<string, unknown> } } | null): Promise<Date | null> {
-  return p.valid_from == null && snapshot ? pageFactDate({ slug, frontmatter: snapshot.page.frontmatter, timeZone: await engine.getConfig('brain.timezone') }) : null;
+  if (p.valid_from != null) return null;
+  return provenanceFactDate(p) ?? (snapshot ? pageFactDate({ slug, frontmatter: snapshot.page.frontmatter, timeZone: await engine.getConfig('brain.timezone') }) : null);
 }
 
 /** The active fact in this source and visibility that states the same normalized claim without an entity, the newest first. One in other words, or that differs in what the caller stated (`input.stated`), is another fact. */
@@ -250,8 +258,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   if (gate.action === 'hold') return { observedRevision, noop: true, validate, apply: async tx => heldOutcome(gate.assessment, (await recordWriteGateHold(tx, gate.hold!)).holdId) };
   const retiredUntil = status === 'superseded' ? supersededValidUntil(decision.candidate!, validFrom) : null;
   // The fact is published as a row of its entity page's facts fence, file before facts row (facts/fence-fact-append.ts).
-  // #10288: the fence cell holds only a stated date; an empty one is indexed at the page's fact date there.
-  const cellFact = p.valid_from == null && validFrom?.getTime() === pageDate?.getTime() ? { ...fact, valid_from: null } : fact;
+  // #10288: the fence cell holds only a date the caller or its provenance states; an empty one is indexed at the page's fact date there.
+  const cellFact = p.valid_from == null && !provenanceFactDate(p) && validFrom?.getTime() === pageDate?.getTime() ? { ...fact, valid_from: null } : fact;
   // GST-5715 (Loop 3 #5): derive multiPageTargets BEFORE the first prepareFileTarget so remember-with-companion never triggers single-page fast-import.
   const settledRows = settles.map(f => ({ id: f.id, rowNum: f.row_num, until: supersededValidUntil(f, validFrom) }));
   const supersededCandidate = status === 'superseded' ? decision.candidate! : null;

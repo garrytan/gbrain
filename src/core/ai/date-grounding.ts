@@ -90,6 +90,19 @@ export function observationDateFrom(value: Date | string | null | undefined): Ob
 }
 
 /**
+ * The day a provenance line states ("Slack #launch 2026-03-02"), as UTC midnight: the observation time of a fact saved
+ * with no event date. Null when it states no valid day, more than one, or a day still to come: never a guess.
+ */
+export function provenanceDate(provenance: unknown, now: Date = new Date()): Date | null {
+  if (typeof provenance !== 'string') return null;
+  const days = new Set(provenance.match(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g) ?? []);
+  if (days.size !== 1) return null;
+  const date = parseExtractedEventDate([...days][0], now);
+  // One day of slack: the writer's today can be tomorrow in UTC.
+  return date && date.getTime() <= now.getTime() + 86_400_000 ? date : null;
+}
+
+/**
  * The rule text for a SYSTEM prompt. Static (no date inside), so a system
  * prompt that embeds it stays byte-identical across calls and prompt-cache
  * friendly; the date itself goes in the user message via `observationDateLine`.
