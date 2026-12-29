@@ -28,12 +28,15 @@ import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
+import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { wholeBodySnapshot } from '../src/core/persistence/segmented-apply.ts';
 import { databaseInstant } from '../src/core/repair/conversation-run.ts';
 import { renderTakesFence, type ParsedTake } from '../src/core/takes-fence.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { writePageThrough } from '../src/core/write-through.ts';
+import { chatDays, chatPage, extract as read, turns } from './helpers/conversation-facts-incremental-cases.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -116,10 +119,10 @@ async function fixture<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T>
   try { return await fn(); } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
 }
 
-/** Reading records of one conversation: each id with when it was last written and, for a section, the model that read it. */
-const records = (engine: BrainEngine, slug: string, rows: Array<[id: number, at: string, model?: string]>) => fixture(engine, async () => {
-  for (const [id, at, model] of rows) await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, output, created_at, updated_at)
-    SELECT id, 'conversation_facts', $2, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'partial', jsonb_strip_nulls(jsonb_build_object('model',$4::text)), $3::text::timestamptz, $3::text::timestamptz FROM pages WHERE slug=$1`, [slug, id, at, model ?? null]);
+/** Reading records of one conversation: each id with when it was first and last written. */
+const records = (engine: BrainEngine, slug: string, rows: Array<[id: number, created: string, updated?: string]>) => fixture(engine, async () => {
+  for (const [id, created, updated] of rows) await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, created_at, updated_at)
+    SELECT id, 'conversation_facts', $2, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'partial', $3::text::timestamptz, $4::text::timestamptz FROM pages WHERE slug=$1`, [slug, id, created, updated ?? created]);
 });
 const recorded = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ id: number }>(`SELECT occurrence_id AS id FROM page_segment_derivations
   WHERE pipeline='conversation_facts' AND page_id=(SELECT id FROM pages WHERE slug=$1) ORDER BY 1`, [slug])).map(row => Number(row.id));
@@ -300,7 +303,7 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
       await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state)
         SELECT id, 'conversation_facts', 1, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'done' FROM pages WHERE slug=$1`, [OTHER]);
       // Reading of the same page that was saved before the run.
-      await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, updated_at)
+      await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, created_at)
         SELECT id, 'conversation_facts', n, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'done', now() - interval '1 day' FROM pages, unnest(ARRAY[2,-1]) AS n WHERE slug=$1`, [OTHER]);
     });
     const preview = await repair(w, ['--since', since]);
@@ -311,28 +314,84 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     expect((await engine.executeRaw<{ id: number }>("SELECT occurrence_id AS id FROM page_segment_derivations WHERE pipeline='conversation_facts'")).map(row => Number(row.id)).sort()).toEqual([-1, 2]);
   }), 120_000);
 
-  test('only what the run read last, or where a taken-back fact was found, is read again; later paid reading stays', world(async w => {
+  test('reading of an earlier or a later run stays, whatever it only passed over', world(async w => {
     const { engine } = w;
     const since = await databaseInstant(engine, { floor: true });
     await extract(w, { [PLAN]: [LEAD], [PRICE]: [LATER] });
     const until = await databaseInstant(engine);
     await Bun.sleep(5);
     const after = await databaseInstant(engine), before = '2026-01-01T00:00:00.000Z';
-    // The fact of PLAN was found in section 4, which grew after the run and keeps the run's reading.
+    // The fact of PLAN was found in section 4, which grew after the run: it stays without the window of that fact (the next test). Section 3 was read before and passed over in the run.
     await fixture(engine, () => engine.executeRaw(`UPDATE facts SET source_window=jsonb_build_object('occurrence_id',4,'window_ordinal',0,'window_text_sha',repeat('0',64)) WHERE fact=$1`, [LEAD.fact]));
-    await records(engine, PLAN, [[1, before, 'test:a'], [2, since, 'test:a'], [3, since, 'test:b'], [4, after, 'test:a'], [5, after, 'test:a']]);
+    await records(engine, PLAN, [[1, before], [2, since], [3, before, since], [4, since, after], [5, after], [6, since, after]]);
     // Read whole: a section saved by the run, and progress that went on after it.
-    await records(engine, PRICE, [[-1, since], [0, after]]);
-    await records(engine, OTHER, [[-1, after], [0, after], [1, after, 'test:a'], [2, since, 'test:b']]);
+    await records(engine, PRICE, [[-1, since], [0, since, after]]);
+    await records(engine, OTHER, [[-1, after], [0, after], [1, after], [2, since]]);
     await fixture(engine, () => engine.executeRaw(`UPDATE facts SET write_origin=write_origin || '{"model":"test:a"}'::jsonb WHERE fact=$1`, [LEAD.fact]));
 
     await approve(w, await repair(w, ['--since', since, '--until', until, '--model', 'test:a']));
     expect(await activeFacts(engine)).toEqual(text(LATER));
-    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 3, 5], [-1, 0], [-1, 0, 1, 2]]);
+    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 2, 3, 4, 5, 6], [-1, 0], [-1, 0, 1, 2]]);
 
     await approve(w, await repair(w, ['--since', since, '--until', until]));
     expect(await activeFacts(engine)).toEqual([]);
-    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 5], [], [-1, 0, 1]]);
+    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 3, 4, 5, 6], [], [-1, 0, 1]]);
+  }), 120_000);
+
+  test('of a long conversation, exactly the text of the taken-back facts is paid for again', world(async w => {
+    const { engine } = w;
+    // A managed brain reads a conversation that grew whole again, so it has no sections to keep.
+    if (w.root) return;
+    const slug = 'conversations/2025-01-01-long', facts = async () => (await engine.executeRaw<{ id: number; fact: string }>(
+      'SELECT id, fact FROM facts WHERE source_markdown_slug=$1 AND source=$2 AND expired_at IS NULL ORDER BY fact', [slug, RUN])).map(row => ({ id: Number(row.id), fact: row.fact }));
+    await fixture(engine, async () => { for (const key of [PAGE_EMBED_CAP_KEY, PAGE_DERIVATION_CAP_KEY]) await engine.setConfig(key, 'off'); });
+    // Three runs: the long page, more turns of its last day, and new days after the run to take back.
+    let body = chatDays(0, 100, 1);
+    await put(w, slug, chatPage('Long', body));
+    expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.body_storage).toBe('segmented');
+    const first = (await read(engine, slug)).calls;
+    const kept = await facts();
+    body += `\n\n${turns(99, 50, 60, 1)}`;
+    await put(w, slug, chatPage('Long', body));
+    const since = await databaseInstant(engine);
+    await Bun.sleep(5);
+    const run = (await read(engine, slug)).calls;
+    const until = await databaseInstant(engine);
+    await Bun.sleep(5);
+    await put(w, slug, chatPage('Long', `${body}\n\n${chatDays(100, 3, 1)}`));
+    const later = (await read(engine, slug)).calls;
+    const before = await facts();
+    expect([first.length > 100, run.length > 0, run.length < 10, later.length > 0]).toEqual([true, true, true, true]);
+
+    await approve(w, await repair(w, ['--since', since, '--until', until]));
+    const again = (await read(engine, slug)).calls;
+    expect(again.filter(text => first.includes(text) || later.includes(text)).length).toBe(0);
+    expect(again.sort().map(text => text.slice(0, 160))).toEqual(run.sort().map(text => text.slice(0, 160)));
+    const after = await facts();
+    expect(after.map(f => f.fact)).toEqual(before.map(f => f.fact));
+    const ids = new Set(after.map(f => f.id));
+    expect(before.filter(f => !ids.has(f.id)).length).toBe(again.length);
+    expect(kept.filter(f => ids.has(f.id)).length).toBeGreaterThan(100);
+  }), 300_000);
+
+  test('a conversation one run started and a later run finished is read again', world(async w => {
+    const { engine } = w;
+    const slug = 'conversations/2025-01-01-two-runs';
+    await put(w, slug, chatPage('Two runs', chatDays(0, 4, 2)));
+    const since = await databaseInstant(engine, { floor: true });
+    await expect(read(engine, slug, { abortAfter: 2 })).rejects.toThrow('aborted');
+    const until = await databaseInstant(engine);
+    await Bun.sleep(5);
+    const finished = (await read(engine, slug)).calls;
+    const pieces = 2 + finished.length;
+    expect([finished.length > 0, (await activeFacts(engine)).length, (await read(engine, slug)).calls]).toEqual([true, pieces, []]);
+    const preview = await repair(w, ['--since', since, '--until', until]);
+    expect(preview.residuals).toMatchObject({ facts: 2, conversations: 1, done_marks: 1 });
+    const done = await approve(w, preview);
+    expect((await activeFacts(engine)).length).toBe(finished.length);
+    expect((await read(engine, slug)).calls.length).toBe(pieces);
+    expect((await activeFacts(engine)).length).toBe(pieces);
+    await expect(repair(w, ['--undo', done.details!.id])).resolves.toMatchObject({ residuals: { conversations: 0, conversations_read_again: 1 } });
   }), 120_000);
 
   test('the owner\'s entity page keeps its trust tier, and a step that can\'t write the page changes none of its rows', world(async w => {
