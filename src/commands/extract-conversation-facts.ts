@@ -252,6 +252,8 @@ import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { intFlagValue } from '../cli/flag-values.ts';
+import { databaseInstant } from '../core/repair/conversation-run.ts';
+import { shellQuote } from '../core/shell-quote.ts';
 
 const ECF_HELP_HINT = 'Run `gbrain extract-conversation-facts --help` for the accepted flags and examples.';
 
@@ -1698,6 +1700,10 @@ export async function runExtractConversationFacts(
     : parsed.sourceId ? [parsed.sourceId] : (await listSources(engine)).map((s) => s.id);
   progress.start('extract.conversation_facts', sourceIds.length);
 
+  // Read on the database's clock, which stamps the rows: what `gbrain repair conversation-run` takes this run's facts back by.
+  const startedAt = parsed.dryRun ? null : await databaseInstant(engine, { floor: true });
+  const takeBack = (until: string | null) => `gbrain repair conversation-run --since ${startedAt}${until ? ` --until ${until}` : ''}${parsed.sourceId ? ` --source ${shellQuote(parsed.sourceId)}` : ''}`;
+  if (startedAt) process.stderr.write(`[extract-conversation-facts] To take back what this run saves, also if it is stopped: ${takeBack(null)}\n`);
   try {
     for (const sourceId of sourceIds) {
       const perSource = await runExtractConversationFactsCore(engine, {
@@ -1792,6 +1798,8 @@ export async function runExtractConversationFacts(
     error.detail = JSON.stringify(paused);
     throw error;
   }
+  // A page still pending is saved after the run ends, so its command names no end.
+  const takeBackCommand = startedAt && (aggregate.facts_inserted > 0 || aggregate.pages_pending) ? takeBack(aggregate.pages_pending ? null : await databaseInstant(engine)) : null;
   const estimate = parsed.dryRun ? await conversationRunEstimate(engine, aggregate.segments_processed) : null;
   if (parsed.json) {
     console.log(JSON.stringify({
@@ -1803,6 +1811,7 @@ export async function runExtractConversationFacts(
       sources: sourceIds,
       dry_run: parsed.dryRun ?? false,
       outcome,
+      ...(takeBackCommand ? { take_back_command: takeBackCommand } : {}),
       spent_usd: totalSpent,
       budget_exhausted: anyBudgetExhausted,
       no_pricing_models: [...unpricedModels],
@@ -1883,6 +1892,7 @@ export async function runExtractConversationFacts(
           : `  Budget cap reached. Re-run with a higher --max-cost-usd to continue.`);
       for (const g of pricingGuidance.values()) console.log(`  ${noPricingMessage(g)}`);
     }
+    if (takeBackCommand) console.log(`  To take back what this run saved (preview first, nothing is deleted): ${takeBackCommand}`);
   }
 
   // v0.41.15.0 (codex #3): pages skipped due to lock-busy AND no hard

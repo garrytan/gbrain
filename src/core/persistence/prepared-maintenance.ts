@@ -476,7 +476,7 @@ async function factSaves(engine: BrainEngine, sourceId: string, ids: number[]): 
 }
 
 /** A fence cell for a chain close: milliseconds kept when present, since a close to the second can end a fact before it began. */
-function fenceCloseInstant(at: string): string {
+export function fenceCloseInstant(at: string): string {
   const d = new Date(at);
   return d.getUTCMilliseconds() ? d.toISOString() : formatFenceDate(d);
 }
@@ -853,6 +853,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   if (row.intent?.kind === 'managed_maintenance_tighten_fact_visibility') return (await import('../repair/visibility.ts')).prepareFactVisibilityTighten(engine, row);
   if (row.intent?.kind === 'managed_maintenance_open_fact_visibility') return (await import('../repair/open-facts.ts')).prepareOpenFactsIntent(engine, row);
   if (row.intent?.kind === 'managed_maintenance_conversation_label_retire') return (await import('../repair/conversation-labels.ts')).prepareConversationLabelRetirement(engine, row);
+  if (row.intent?.kind === 'managed_maintenance_conversation_run') return (await import('../repair/conversation-run.ts')).prepareConversationRunStep(engine, row);
   if (row.intent?.kind === 'managed_maintenance_people_move') return (await import('../people/moves.ts')).preparePeopleMove(engine, row);
   if (row.intent?.kind === 'managed_maintenance_conversation_relink') return (await import('../facts/conversation-relink.ts')).prepareConversationRelink(engine, row);
   if (row.intent?.kind === 'managed_maintenance_identity_backfill') return (await import('../identity/speaker-backfill.ts')).prepareIdentityBackfill(engine, row);
@@ -934,7 +935,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
       facts_consolidated: 0, takes_written: 0 }) };
   }
   const [existing] = await engine.executeRaw<{ id: number; row_num: number; active: boolean; resolved_at: unknown }>(
-    "SELECT id,row_num,active,resolved_at FROM takes WHERE page_id=$1 AND claim=$2 AND kind='fact' AND holder='self' ORDER BY id LIMIT 1", [row.page_id, p.claim]);
+    "SELECT id,row_num,active,resolved_at FROM takes WHERE page_id=$1 AND claim=$2 AND kind='fact' AND holder='self' AND (active OR NOT COALESCE(write_origin ? 'taken_back', false)) ORDER BY id LIMIT 1", [row.page_id, p.claim]);
   if (existing && (!existing.active || existing.resolved_at)) {
     return { observedRevision: p.expected_revision as string, noop: true, validate: async tx => {
       const [current] = await tx.executeRaw<{ active: boolean; resolved_at: unknown }>(
@@ -1000,7 +1001,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
     }, apply: async tx => {
       const outcome = await prepared.apply(tx);
       const [take] = await tx.executeRaw<{ id: number }>(
-        "SELECT id FROM takes WHERE page_id=$1 AND claim=$2 AND kind='fact' AND holder='self' ORDER BY id LIMIT 1", [row.page_id, p.claim]);
+        "SELECT id FROM takes WHERE page_id=$1 AND claim=$2 AND kind='fact' AND holder='self' AND (active OR NOT COALESCE(write_origin ? 'taken_back', false)) ORDER BY id LIMIT 1", [row.page_id, p.claim]);
       if (!take) throw opError('storage_error', 'The consolidated take did not commit.',
         `Consolidation request ${row.request_id} on ${row.slug} in ${row.source_id} did not find its take inside the publication transaction, so the transaction rolled back. Read the receipt with gbrain write-request -- ${row.request_id} and check the owner with gbrain sources writer status --source ${row.source_id} --json before any new consolidation.`,
         { fix: receiptFix(row) });

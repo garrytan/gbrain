@@ -63,7 +63,7 @@ import type { Page } from '../types.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { FrozenExtractedFact } from '../persistence/facts-maintenance.ts';
-import type { FactEmbeddingSignature } from './extract.ts';
+import { getFactsExtractionModel, type FactEmbeddingSignature } from './extract.ts';
 import { cronExcludedPageSql } from './conversation-noise-policy.ts';
 import { ALL_FACT_KINDS } from '../engine.ts';
 import { isTerminal } from '../persistence/model.ts';
@@ -171,6 +171,8 @@ export interface ConversationPageEntry {
   complete: boolean;
   /** What the run saw of the page (#7013); absent on entries frozen before it (`applyEntry` derives it from the outcome and selectors). */
   scope?: ConversationScope;
+  /** The extraction model, stored in each row's `write_origin.model`; absent on entries frozen before it. */
+  model?: string;
   /** The checkpoint end of the newest extracted segment, echoed in the receipt. */
   newest_end: string | null;
   visibility: 'private' | 'world';
@@ -240,7 +242,7 @@ async function readConversationPublicationSeq(db: BrainEngine, pageId: number): 
  * Advances the page's publication counter inside the publication's transaction, under the page lock (page ids are
  * never reused, and the counter row goes with its page).
  */
-async function bumpConversationPublicationSeq(tx: BrainEngine, sourceId: string, slug: string): Promise<void> {
+export async function bumpConversationPublicationSeq(tx: BrainEngine, sourceId: string, slug: string): Promise<void> {
   await tx.executeRaw(`INSERT INTO conversation_publication_clock (page_id, seq) SELECT id, 1 FROM pages WHERE source_id=$1 AND slug=$2
     ON CONFLICT (page_id) DO UPDATE SET seq = conversation_publication_clock.seq + 1`, [sourceId, slug]);
 }
@@ -459,7 +461,7 @@ export async function buildConversationPage(engine: BrainEngine, config: GBrainC
     extractor_version: CONVERSATION_EXTRACTOR_VERSION, generation: input.generation.key, attempt: input.attempt,
     ...(input.generation.seq !== undefined ? { publication_seq: input.generation.seq } : {}),
     selectors: { since: input.since, segment_limit: input.segmentLimit }, complete: rows.some(row => OUTCOME_SOURCES.has(row.source)), scope: input.scope,
-    newest_end: opts.newestEnd, visibility: opts.visibility, embedding: signature,
+    model: await getFactsExtractionModel(engine), newest_end: opts.newestEnd, visibility: opts.visibility, embedding: signature,
     rows: rows.map(row => freezeRow(keep(row) ? { ...row, embedding_model: signature!.model } : { ...row, embedding: null }, opts.visibility)),
     ...(opts.segments ? { segments: opts.segments } : {}),
     ...(opts.progress ? { progress: opts.progress } : {}),
@@ -751,7 +753,7 @@ export async function holdConversationPage(tx: BrainEngine, sourceId: string, pa
 }
 
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
-  opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; withdrawn_skipped?: number; gate_blocked?: boolean }> {
+  opts: { scope: ConversationScope; requestId?: string; model?: string | null; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; withdrawn_skipped?: number; gate_blocked?: boolean }> {
   // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,
   // scoped strictly to rows being retired so an append never copies an active relink from another window and the
   // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
@@ -789,6 +791,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   }
   rows = await inheritRelinkedEntities(tx, sourceId, slug, rows, { activeScope });
   const derivation = await conversationDerivation(tx, sourceId, slug);
+  // The model that read the conversation, so a run can be taken back by model; null on a queued entry that names none.
+  const model = opts.model === undefined ? await getFactsExtractionModel(tx) : opts.model;
+  const trust = model ? { ...derivation.trust, origin: { ...derivation.trust.origin!, model } } : derivation.trust;
   const cfg = await derivedGateConfig(tx);
   const gated = rows.map((row, index) => ({ row, index, decision: OUTCOME_SOURCES.has(row.source) ? null : decideFactWrite(row,
     { sourceId, slug, payload: conversationGatePayload(row), input: derivedGateInput(derivation.trust, opts.requestId), cfg }) }));
@@ -835,7 +840,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       ({ published } = await select());
     }
   }
-  const { deleted, ids, purged, unguarded, superseded } = await withWriteTrust(tx, derivation.trust, async () => {
+  const { deleted, ids, purged, unguarded, superseded } = await withWriteTrust(tx, trust, async () => {
     if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
@@ -1085,6 +1090,7 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   const { deleted, facts_inserted, purged_skipped, withdrawn_skipped, gate_blocked } = await publishConversationFacts(tx, row.source_id, entry.slug, rows, {
     scope,
     requestId: row.id,
+    model: typeof entry.model === 'string' ? entry.model : null,
     ...(entry.segments ? { segments: entry.segments } : {}),
     ...(entry.progress?.prior_gate_blocked ? { priorGateBlocked: true } : {}),
   });

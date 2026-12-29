@@ -207,6 +207,8 @@ export interface WriteOrigin {
   connector?: string;
   source_uri?: string;
   request_id?: string;
+  /** The configured model that read the conversation (`extract-conversation-facts`), so its facts can be taken back by model. */
+  model?: string;
   /** #7656: an index-existing trust release whose preview showed and bound the cell fields it raised (doctor trust_release_unpreviewed_fields). */
   fields_previewed?: true;
   taint_inputs?: TaintInput[];

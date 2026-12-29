@@ -1,0 +1,299 @@
+/**
+ * `gbrain repair conversation-run`: what one run of `gbrain extract-conversation-facts` saved is taken back as a group and
+ * can be put back. A paid run over thousands of old conversations may only start when its result can be removed again.
+ *
+ * Protects, on an unmanaged and a managed brain (PGLite, and Postgres when DATABASE_URL is set):
+ * - the preview changes nothing and counts what goes and what stays, with the reason;
+ * - what the owner confirmed, corrected or built on stays, as do facts from before and after the run;
+ * - a fact the run had replaced comes back with its slot, and one a run's fact had ended is open again;
+ * - the takes made from the run's facts are struck through, and the page's own text is byte for byte the same;
+ * - the conversations are read again afterwards, and the same facts and takes are saved again;
+ * - a stopped take-back goes on, and an undo restores every row and page as it was;
+ * - a remote reader no longer finds the facts; only one model's or one source's facts can be chosen.
+ * Seams: the extractor is injected (no model call); embeddings are fixture vectors. Synthetic data only.
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
+import { runExtractConversationFacts, runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import { runRepairCommand } from '../src/commands/repair.ts';
+import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
+import type { ExtractedFact } from '../src/core/facts/extract.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { databaseInstant } from '../src/core/repair/conversation-run.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
+import { durableGitRepo } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const ACME = 'companies/acme-example', ALICE = 'people/alice-example';
+const PLAN = 'meetings/2026-01-10-plan', PRICE = 'meetings/2026-02-10-price', OTHER = 'meetings/2025-12-10-other';
+const VECTOR = '[' + [1, ...Array(1535).fill(0)].join(',') + ']';
+const RUN = 'cli:extract-conversation-facts';
+
+interface World { engine: BrainEngine; ctx: OperationContext; root: string | null }
+type Claim = Partial<ExtractedFact> & { fact: string };
+
+const revenue = (value: number, day: string, confidence: number): Claim => ({ fact: `Acme-example has a monthly revenue of $${value},000.`, entity_slug: ACME, confidence,
+  claim_metric: 'mrr', claim_value: value * 1000, claim_unit: 'USD', claim_period: 'monthly', valid_from: new Date(`${day}T00:00:00Z`) });
+/** The owner's own dated facts of the same number: one in the page's facts table, one only in the database. */
+const TABLED = revenue(12, '2026-01-20', 0.5), NOTED = revenue(25, '2026-02-15', 0.5);
+const LEAD: Claim = { fact: 'Alice-example leads sales at acme-example.', entity_slug: ALICE, dimension: 'role', value: 'sales lead' };
+const CONFIRMED: Claim = { fact: 'Alice-example started at acme-example in the spring.', entity_slug: ALICE };
+const CORRECTED: Claim = { fact: 'Alice-example lives in Lisbon.', entity_slug: ALICE };
+const USED: Claim = { fact: 'Alice-example prefers written updates.', entity_slug: ALICE };
+const LATER: Claim = { fact: 'Alice-example joined the board of acme-example.', entity_slug: ALICE };
+
+const transcript = (title: string) => ['---', `title: ${title}`, 'type: meeting', 'date: 2026-02-10', '---',
+  `**Alice Example:** Can you send me the notes of ${title} before the review?`, '**Owner Example:** Yes, I will send them on Thursday with the appendix.',
+  '**Alice Example:** Good. I review plans on Mondays, so that works.', ''].join('\n');
+const ACME_TEXT = ['---', 'title: Acme Example', 'type: company', '---', '', '# Acme Example', '', 'My own words about acme-example,   with odd  spacing.', '', '- a list item', '* another one', '', '## Facts', '',
+  renderFactsTable([{ rowNum: 1, claim: TABLED.fact, kind: 'fact', confidence: 0.5, visibility: 'world', notability: 'medium', validFrom: '2026-01-20', source: 'my notes', active: true,
+    claimMetric: 'mrr', claimValue: 12000, claimUnit: 'USD', claimPeriod: 'monthly' }]), ''].join('\n');
+
+/** Runs `run` on an unmanaged or a managed brain; a managed one keeps its pages in a Git checkout. */
+async function brain(kind: 'unmanaged' | 'managed', databaseUrl: string | undefined, run: (world: World) => Promise<void>): Promise<void> {
+  const prepare = async (world: World) => {
+    await world.engine.setConfig('facts.default_visibility', 'world');
+    await world.engine.setConfig('embedding_disabled', 'true');
+    for (const [slug, content] of [[PLAN, transcript('Plan')], [PRICE, transcript('Price')], [OTHER, transcript('Other')], [ACME, ACME_TEXT], [ALICE, '---\ntitle: Alice Example\ntype: person\n---\n\nAlice.\n']] as const) await put(world, slug, content);
+    await run(world);
+  };
+  if (kind === 'managed') {
+    return managedBrain(({ engine, ctx, root }) => prepare({ engine, ctx, root }), { databaseUrl, setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } });
+  }
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-conversation-run-'));
+  try {
+    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        await prepare({ engine, root: null, ctx: { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId: 'default', remote: false, dryRun: false,
+          logger: { info() {}, warn() {}, error() {} } } as OperationContext });
+      } finally { await close(); }
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+async function put({ engine, ctx }: World, slug: string, content: string): Promise<void> {
+  const current = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+  await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: randomUUID(), content, ...(current ? { expected_revision: current.revision } : {}) } });
+}
+
+/** One extraction run: `claims` is what the model finds in each conversation. Returns the conversations it was asked about. */
+async function extract({ engine }: World, claims: Record<string, Claim[]>, opts: { force?: boolean; slugs?: string[] } = {}): Promise<string[]> {
+  const asked: string[] = [];
+  const result = await runExtractConversationFactsCore(engine, { sourceId: 'default', slugs: opts.slugs ?? Object.keys(claims), sleepMs: 0, overrideDisabled: true, noEmbed: true, force: opts.force,
+    extractor: async ({ turnText }) => {
+      const slug = Object.entries({ Plan: PLAN, Price: PRICE, Other: OTHER }).find(([title]) => turnText.includes(`notes of ${title}`))![1];
+      asked.push(slug);
+      return (claims[slug] ?? []).map(claim => ({ kind: 'fact', confidence: 0.9, entity_slug: null, source: 'test', notability: 'high', ...claim }) as ExtractedFact);
+    } });
+  expect(result.failed_pages).toEqual([]);
+  return asked;
+}
+
+/** Runs `fn` with managed mode off: fixture rows no command writes in this shape. */
+async function fixture<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+  const [row] = await engine.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain WHERE singleton=1');
+  if (!row?.enabled) return fn();
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  try { return await fn(); } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
+}
+
+async function consolidate(world: World) {
+  const { engine } = world;
+  await fixture(engine, () => engine.executeRaw(`UPDATE facts SET embedding=$1::vector, embedded_at=now(), embedding_model='openai:text-embedding-3-large', embedded_text_hash=md5(fact)
+    WHERE entity_slug=$2 AND embedding IS NULL`, [VECTOR, ACME]));
+  const result = await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0, minFactsPerBucket: 2 });
+  expect(result.status).toBe('ok');
+  if (world.root) await settleManagedGitEffects(engine);
+}
+
+interface Result { affected: number; residuals: Record<string, number>; applied: number; apply_command: string; outcomes?: Record<string, number>; details?: Record<string, any>; warnings?: string[] }
+async function capture(run: () => Promise<unknown>): Promise<{ out: string; err: string; exitCode: number | string | undefined }> {
+  const lines: string[] = [], errors: string[] = [];
+  const { log, error } = console;
+  const stdout = process.stdout.write.bind(process.stdout), stderr = process.stderr.write.bind(process.stderr);
+  const previous = process.exitCode;
+  process.exitCode = 0;
+  console.log = (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); };
+  console.error = (...parts: unknown[]) => { errors.push(parts.map(String).join(' ')); };
+  process.stdout.write = ((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try { await run(); return { out: lines.join('\n'), err: errors.join('\n'), exitCode: process.exitCode }; }
+  finally { console.log = log; console.error = error; process.stdout.write = stdout; process.stderr.write = stderr; process.exitCode = previous ?? 0; _resetCliExitVerdictForTests(); }
+}
+async function repair({ engine }: World, args: string[]): Promise<Result> {
+  const { out } = await capture(() => runRepairCommand(engine, ['conversation-run', ...args, '--json']));
+  return (JSON.parse(out) as { results: Result[] }).results[0]!;
+}
+/** Runs the apply command a preview printed, with the user's consent. */
+const approve = (world: World, preview: Result, extra: string[] = []) =>
+  repair(world, [...preview.apply_command.replace(/^gbrain repair conversation-run /, '').split(' ').filter(arg => arg !== '--yes'), '--yes', ...extra]);
+
+/** The facts that count now; without `all`, only those of an extraction. */
+const activeFacts = async (engine: BrainEngine, all = false) => (await engine.executeRaw<{ fact: string }>(
+  `SELECT fact FROM facts WHERE expired_at IS NULL AND CASE WHEN $1::boolean THEN source NOT LIKE '${RUN}:%' ELSE source='${RUN}' END ORDER BY id`, [all])).map(row => row.fact);
+const text = (...claims: Claim[]) => claims.map(claim => claim.fact);
+const pageText = async (engine: BrainEngine, slug: string) => (await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth;
+/** Every fact, take and page body, without the stamps of when and by which request a row was last written. */
+async function state({ engine, root }: World) {
+  const facts = await engine.executeRaw<Record<string, unknown>>("SELECT to_jsonb(f) - 'embedding' - 'last_written_at' - 'last_write_request_id' AS row FROM facts f ORDER BY id");
+  const takes = await engine.executeRaw<Record<string, unknown>>("SELECT to_jsonb(t) - 'embedding' - 'updated_at' - 'last_written_at' - 'last_write_request_id' AS row FROM takes t ORDER BY id");
+  return { facts, takes, page: await pageText(engine, ACME), ...(root ? { file: fileText(root) } : {}) };
+}
+/** The page's file; gbrain's own `ingested_at` stamp moves among gbrain's other stamps whenever a page is saved, so its line is left out. */
+const fileText = (root: string) => readFileSync(join(root, `${ACME}.md`), 'utf8').replace(/^ingested_at: .*\n/m, '');
+
+/**
+ * A brain with an earlier extraction, the run to take back, and work of the owner on top: returns the run's window.
+ * The run read PLAN again (which replaced its older facts) and PRICE for the first time.
+ */
+async function lived(world: World): Promise<{ since: string; until: string }> {
+  const { engine } = world;
+  await extract(world, { [PLAN]: [LEAD, revenue(10, '2026-01-01', 0.5)], [OTHER]: [revenue(8, '2025-12-01', 0.5)] });
+  await fixture(engine, () => engine.insertFact({ ...NOTED, kind: 'fact', visibility: 'world', source: 'mcp:remember' }, { source_id: 'default' }));
+  await Bun.sleep(5);
+  const since = await databaseInstant(engine, { floor: true });
+  await extract(world, { [PLAN]: [{ ...LEAD, value: 'head of sales' }, revenue(20, '2026-02-01', 0.6)], [PRICE]: [revenue(30, '2026-03-01', 0.95), CONFIRMED, CORRECTED, USED] }, { force: true });
+  const until = await databaseInstant(engine);
+  await Bun.sleep(5);
+  const id = async (claim: Claim) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [claim.fact]))[0]!.id);
+  const [confirmed, corrected, used] = [await id(CONFIRMED), await id(CORRECTED), await id(USED)];
+  await fixture(engine, async () => {
+    expect(await setRowTier(engine, { table: 'facts', id: confirmed, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' })).toBe(true);
+    const { ids: [newer] } = await engine.insertFacts([{ fact: 'Alice-example lives in Porto.', kind: 'fact', entity_slug: ALICE, visibility: 'world', source: 'mcp:remember', row_num: 900, source_markdown_slug: PRICE }], { source_id: 'default' });
+    await engine.executeRaw('UPDATE facts SET superseded_by=$1 WHERE id=$2', [newer, corrected]);
+    await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector, fact_id) VALUES ('default', 'updates', 'commitment_owed_by_me', 'Write updates', 'manual', $1)`, [used]);
+    await engine.insertFacts([{ ...LATER, kind: 'fact', visibility: 'world', source: 'mcp:remember', row_num: 901, source_markdown_slug: PRICE }], { source_id: 'default' });
+  });
+  await consolidate(world);
+  return { since, until };
+}
+
+for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'] as const) describe(`[${backend}, ${kind}] a conversation extraction run`, () => {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  const world = (run: (w: World) => Promise<void>) => () => brain(kind, databaseUrl, run);
+
+  test('is taken back as a group, is read again later, and leaves the rest', world(async w => {
+    const { engine } = w;
+    const { since, until } = await lived(w);
+    const before = await state(w);
+    // Only a managed brain writes the takes consolidation makes into the page.
+    if (w.root) expect(before.page).toContain('| Acme-example has a monthly revenue of $30,000. |');
+
+    const preview = await repair(w, ['--since', since, '--until', until]);
+    expect(preview.residuals).toMatchObject({ facts: 3, conversations: 2, done_marks: 2, kept: 3, kept_owner_confirmed: 1, kept_corrected: 1, kept_open_loop: 1, given_back: 2, takes_struck: 1, facts_reopened: 2 });
+    expect(JSON.stringify(preview.details!.examples)).toContain('you confirmed or edited it');
+    expect(await state(w)).toEqual(before);
+
+    const done = await approve(w, preview);
+    expect(done).toMatchObject({ applied: 2, outcomes: { taken_back: 2 } });
+    expect(done.details).toMatchObject({ undo_command: `gbrain repair conversation-run --undo ${done.details!.id}`, taken_back: { facts: 3, done_marks: 2, given_back: 2, takes: 1 } });
+    expect((await activeFacts(engine, true)).sort()).toEqual([...text(LEAD, revenue(10, '2026-01-01', 1), revenue(8, '2025-12-01', 1), CONFIRMED, USED, LATER, CORRECTED, TABLED, NOTED), 'Alice-example lives in Porto.'].sort());
+    expect(await engine.executeRaw("SELECT dimension, value FROM facts WHERE fact=$1 AND expired_at IS NULL", [LEAD.fact])).toEqual([{ dimension: 'role', value: 'sales lead' }]);
+    // The run's numbers had ended two of the owner's facts: one is open again, one now ends at the next fact that stays.
+    expect(await engine.executeRaw("SELECT fact, to_char(valid_until AT TIME ZONE 'UTC','YYYY-MM-DD') AS ends, consolidated_at FROM facts WHERE fact=ANY($1::text[]) ORDER BY id", [text(TABLED, NOTED)]))
+      .toEqual([{ fact: TABLED.fact, ends: '2026-02-15', consolidated_at: null }, { fact: NOTED.fact, ends: null, consolidated_at: null }]);
+    expect(await engine.executeRaw('SELECT claim, active FROM takes')).toEqual([{ claim: revenue(30, '2026-03-01', 1).fact, active: false }]);
+    const struck = (await state(w)).page;
+    expect(struck).toBe(before.page.replace('| Acme-example has a monthly revenue of $30,000. |', () => '| ~~Acme-example has a monthly revenue of $30,000.~~ |').replace('| 2026-01-20 | 2026-02-01 |', '| 2026-01-20 | 2026-02-15 |'));
+    if (w.root) { await settleManagedGitEffects(engine); expect(fileText(w.root)).toBe(before.file!.replace('Acme-example has a monthly revenue of $30,000.', () => '~~Acme-example has a monthly revenue of $30,000.~~').replace('| 2026-01-20 | 2026-02-01 |', '| 2026-01-20 | 2026-02-15 |')); }
+    const recalled = await operationsByName.recall!.handler({ ...w.ctx, remote: true } as OperationContext, { entity: ACME }) as unknown;
+    expect(JSON.stringify(recalled)).not.toContain('$30,000');
+    expect(JSON.stringify(recalled)).toContain('$25,000');
+
+    // Nothing is left of the run; the same conversations are read again and may say the same.
+    expect((await repair(w, ['--since', since, '--until', until])).residuals).toMatchObject({ facts: 0, conversations: 0, kept: 3 });
+    expect(await extract(w, { [PLAN]: [{ ...LEAD, value: 'head of sales' }, revenue(20, '2026-02-01', 0.6)], [PRICE]: [revenue(30, '2026-03-01', 0.95)] }, { slugs: [PLAN, PRICE] })).toEqual([PLAN, PRICE]);
+    expect(await engine.executeRaw("SELECT value FROM facts WHERE fact=$1 AND expired_at IS NULL", [LEAD.fact])).toEqual([{ value: 'head of sales' }]);
+    await consolidate(w);
+    expect(await engine.executeRaw('SELECT claim, active FROM takes ORDER BY id')).toEqual([{ claim: revenue(30, '2026-03-01', 1).fact, active: false }, { claim: revenue(30, '2026-03-01', 1).fact, active: true }]);
+    expect(await extract(w, {}, { slugs: [PLAN, PRICE] })).toEqual([]);
+  }), 240_000);
+
+  test('is put back by an undo, row for row, also after either one was stopped', world(async w => {
+    const { engine } = w;
+    const { since, until } = await lived(w);
+    const before = await state(w);
+    const preview = await repair(w, ['--since', since, '--until', until]);
+    const first = await approve(w, preview, ['--limit', '1']);
+    expect(first).toMatchObject({ applied: 1 });
+    expect((await engine.executeRaw('SELECT 1 FROM takes WHERE active')).length).toBe(1);
+    expect(await approve(w, preview)).toMatchObject({ applied: 1 });
+    expect((await engine.executeRaw('SELECT 1 FROM takes WHERE active')).length).toBe(0);
+
+    const undo = await repair(w, ['--undo', first.details!.id]);
+    expect(undo.residuals).toMatchObject({ facts: 3, conversations: 2, done_marks: 2, takes: 1 });
+    expect(await approve(w, undo, ['--limit', '1'])).toMatchObject({ applied: 1 });
+    expect(await approve(w, undo)).toMatchObject({ applied: 1, outcomes: { restored: 1 } });
+    if (w.root) await settleManagedGitEffects(engine);
+    expect(await state(w)).toEqual(before);
+    expect(await extract(w, {}, { slugs: [PLAN, PRICE] })).toEqual([]);
+    await expect(repair(w, ['--undo', first.details!.id])).rejects.toMatchObject({ code: 'invalid_params' });
+  }), 240_000);
+
+  test('an undo leaves a conversation that was read again', world(async w => {
+    const since = await databaseInstant(w.engine, { floor: true });
+    await extract(w, { [PLAN]: [LEAD], [PRICE]: [USED] });
+    const taken = await approve(w, await repair(w, ['--since', since]));
+    await extract(w, { [PLAN]: [LATER] });
+    const undo = await repair(w, ['--undo', taken.details!.id]);
+    expect(undo.residuals).toMatchObject({ facts: 1, conversations: 1, conversations_read_again: 1 });
+    await approve(w, undo);
+    expect((await activeFacts(w.engine)).sort()).toEqual(text(LATER, USED).sort());
+  }), 120_000);
+
+  test('a fact that changed after the preview stays, and a wrong or unapproved apply changes nothing', world(async w => {
+    const { engine } = w;
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [LEAD, CONFIRMED] });
+    const preview = await repair(w, ['--since', since]);
+    const flags = ['conversation-run', '--since', preview.details!.since, '--until', preview.details!.until];
+    await expect(capture(() => runRepairCommand(engine, [...flags, '--apply', '--expect', 'f'.repeat(64), '--yes', '--json']))).rejects.toMatchObject({ code: 'preview_changed' });
+    const refused = await capture(() => runRepairCommand(engine, [...flags, '--apply', '--expect', preview.apply_command.match(/--expect ([0-9a-f]+)/)![1]!, '--json']));
+    expect(refused.exitCode).toBe(3);
+    expect(JSON.parse(refused.out)).toMatchObject({ code: 'confirmation_required', effects: ['destructive'] });
+    expect(await activeFacts(engine)).toEqual(text(LEAD, CONFIRMED));
+    const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [CONFIRMED.fact]);
+    await fixture(engine, () => setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' }));
+    await approve(w, preview);
+    expect(await activeFacts(engine)).toEqual(text(CONFIRMED));
+  }), 120_000);
+
+  test('only one model, and the command the extraction prints', world(async w => {
+    const { engine } = w;
+    await engine.setConfig('facts.extraction_model', 'openai:gpt-6.3-astra');
+    await extract(w, { [PLAN]: [LEAD] });
+    await engine.setConfig('facts.extraction_model', 'google:gemini-4-neon');
+    await extract(w, { [PRICE]: [USED] });
+    const preview = await repair(w, ['--since', '1h', '--model', 'google:gemini-4-neon']);
+    expect(preview.residuals).toMatchObject({ facts: 1, conversations: 1, done_marks: 1 });
+    expect(preview.details!.models).toEqual({ 'google:gemini-4-neon': 1 });
+    await approve(w, preview);
+    expect(await activeFacts(engine)).toEqual(text(LEAD));
+    configureGateway({ chat_model: 'google:gemini-4-neon', env: { GOOGLE_GENERATIVE_AI_API_KEY: 'test-only' } });
+    __setChatTransportForTests(async (): Promise<ChatResult> => ({ text: JSON.stringify({ facts: [{ fact: LATER.fact, entity: ALICE, kind: 'fact', confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end',
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'google:gemini-4-neon', providerId: 'google' }));
+    try {
+      const run = await capture(() => runExtractConversationFacts(engine, ['--source-id', 'default', '--slug', PRICE, '--override-disabled', '--json']));
+      expect(run.err).toMatch(/To take back what this run saves, also if it is stopped: gbrain repair conversation-run --since \S+Z --source default/);
+      const printed = JSON.parse(run.out).take_back_command as string;
+      expect(printed).toMatch(/^gbrain repair conversation-run --since \S+Z --until \S+Z --source default$/);
+      expect((await activeFacts(engine)).sort()).toEqual(text(LATER, LEAD).sort());
+      await approve(w, await repair(w, printed.split(' ').slice(3)));
+      expect(await activeFacts(engine)).toEqual(text(LEAD));
+    } finally { __setChatTransportForTests(null); resetGateway(); }
+  }), 120_000);
+});
+

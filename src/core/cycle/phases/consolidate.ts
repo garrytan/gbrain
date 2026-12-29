@@ -404,12 +404,14 @@ export async function runPhaseConsolidate(
         //
         // Deliberately NOT filtered on `active`: a superseded take still owns
         // this claim. Skipping it would send us down the INSERT path and
-        // resurrect a claim the user retired. `ORDER BY id` keeps the choice
+        // resurrect a claim the user retired. Only a take retired with the extraction
+        // run that said it (`write_origin.taken_back`) is passed over. `ORDER BY id` keeps the choice
         // deterministic if a page already holds more than one matching row
         // (duplicates minted by the pre-fix since_date lookup).
         const existing = await engine.executeRaw<{ id: number; resolved_at: Date | null }>(
           `SELECT id, resolved_at FROM takes
            WHERE page_id = $1 AND claim = $2 AND kind = 'fact' AND holder = 'self'
+             AND (active OR NOT COALESCE(write_origin ? 'taken_back', false))
            ORDER BY id
            LIMIT 1`,
           [pageId, best.fact],
