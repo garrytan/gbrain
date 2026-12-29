@@ -9,6 +9,7 @@
 - `--rollup` counts every fact in the window instead of only the printed ones, or says how many facts it counted.
 - A `--limit` above 100 now says that recall shows at most 100 facts, and `--json` marks a full page with `window_full: true`.
 - `gbrain recall` works again on a thin client whose connection serves the starter or core tool surface. The CLI no longer sends `include_expired` unless you ask for it.
+- A page a connected agent may not read no longer decides which facts `recall` returns for its name.
 
 ### Added
 - The `recall` tool takes `since_by: "saved"` and `after_fact_id`: with `since`, they return the facts saved since a point, oldest page first, with `resume_after` for the next page.
