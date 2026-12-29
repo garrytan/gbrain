@@ -41,6 +41,7 @@ export async function runInit(args: string[]) {
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
   if (args.includes('--json')) await flushInitJsonResult();
   if (process.env[SHOWN_BY_SETUP] !== '1') saveUsageCounts(usage);
+  if (usage) (await import('./setup-gskills.ts')).noteNewInstallForGskills();
 }
 
 async function runInitBranches(args: string[]) {

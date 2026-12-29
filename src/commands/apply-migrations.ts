@@ -260,6 +260,8 @@ Flags:
                                          budget for this run's schema migrations
                                          (default 10; 0 removes it). Each one holds
                                          its table locks that long, so writes wait.
+                                         Online index builds need no budget: they
+                                         have no limit on a direct connection.
                                          Use it only when a migration times out with
                                          nothing blocking it (doctor schema_version).
   --mode <always|pain_triggered|off>     Set minion_mode without prompting.
