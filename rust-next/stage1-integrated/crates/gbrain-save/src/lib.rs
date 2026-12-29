@@ -11,6 +11,7 @@ pub mod memory;
 pub mod page;
 mod pages;
 mod requests;
+mod timeline;
 pub mod time;
 
 use serde_json::{Value, json};
