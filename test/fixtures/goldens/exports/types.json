@@ -5194,6 +5194,13 @@
       },
       {
         "kind": "function",
+        "name": "loadConfigFileForSave",
+        "signature": [
+          "() => GBrainConfig | null"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "loadConfigFileOnly",
         "signature": [
           "() => GBrainConfig | null"
@@ -5204,6 +5211,13 @@
         "name": "loadConfigWithEngine",
         "signature": [
           "(engine: DbPlaneEngineReader, base?: GBrainConfig | null) => Promise<GBrainConfig | null>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "namesDefaultPglitePath",
+        "signature": [
+          "(file: Partial<GBrainConfig> | null | undefined) => boolean"
         ]
       },
       {

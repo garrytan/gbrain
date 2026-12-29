@@ -252,6 +252,35 @@ against the known-bad list before swapping. A version is recorded known-bad only
 was installed and then failed (the post-swap `gbrain --help` smoke, or a
 relaunch that did not come up on it), under the version actually installed.
 
+<a id="old-version-stays"></a>
+### An old version that stays put
+
+**Say to your agent:** *"gbrain upgrade finished, but `gbrain --version` still
+shows the old version. Replace it."*
+
+Old releases (0.52.1.0, for example) can't replace an install that is pinned to
+a release tag: `gbrain upgrade` says `Upgrade complete` and the version stays.
+On a Bun older than 1.4.4, `bun install -g github:garrytan/gbrain#stable` over
+an existing install does the same: it prints `installed gbrain` and changes
+nothing. Close every program that uses the brain, then run:
+
+```bash
+cp -a ~/.gbrain ~/.gbrain-before-upgrade   # the way back; on a Mac: cp -ac
+bun upgrade                                # current releases need Bun 1.4.4
+bun remove -g gbrain
+bun add -g --backend=copyfile github:garrytan/gbrain#stable
+gbrain --version
+gbrain post-upgrade                        # the brain's own migrations
+gbrain stats                               # compare the page count
+```
+
+To go back, reinstall the old release the same way (remove, then
+`bun add -g --backend=copyfile github:garrytan/gbrain#v<old version>`), move
+`~/.gbrain` aside and move the copy back to that name.
+
+An import that was cut off goes on when you run the same `gbrain import <folder>`
+again: files already in the brain are skipped.
+
 <a id="known-bad-never-installed"></a>
 ### A known-bad version that was never installed
 

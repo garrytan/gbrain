@@ -87,6 +87,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-push-health-relocated-root-12084.test.ts
+test/bootstrap-verify-id-collision.test.ts
 test/bound-dates-utc-days-12516-12809.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
@@ -1001,6 +1002,7 @@ test/page-text-scan-limit.test.ts
 test/page-write-crlf-checkout-13834.test.ts
 test/paged-read-tie-order.test.ts
 test/pages-move-after.test.ts
+test/pages-move-readers.test.ts
 test/pages-move.test.ts
 test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
