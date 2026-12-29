@@ -136,6 +136,7 @@ test/conversation-owner-guard-gst3216.test.ts
 test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
 test/correction-ends-own-fact-behind-copies-14603.test.ts
+test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
@@ -1509,6 +1510,7 @@ test/transcripts-archive-deleted-days.test.ts
 test/transcripts-archive-grok-growth-12639.test.ts
 test/transcripts-archive-left-out-report.test.ts
 test/transcripts-archive-long-sessions.test.ts
+test/transcripts-archive-source-choice.test.ts
 test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
