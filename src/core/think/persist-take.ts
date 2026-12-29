@@ -27,7 +27,7 @@
  *   - an answer made from something that not every reader of the anchor page
  *     sees is not appended (TAKE_SKIPPED_PRIVATE_INPUT): `--save` keeps such an
  *     answer on a private page, but a take has no visibility of its own.
- *   - no brain repo (resolveTakesRepoDir null) → TAKE_MIRROR_UNAVAILABLE
+ *   - no brain repo and no folder of the source → TAKE_MIRROR_UNAVAILABLE
  *     warning, nothing written (md is canonical; a DB-only take would be
  *     clobbered by the next reconcile).
  *
@@ -46,6 +46,7 @@ import { hasReaders } from '../access/principals.ts';
 import { isPrivacyPrivatePage, readHonorAliases } from '../search/private-visibility.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { derivedFileTarget } from '../cycle/derived-write-through.ts';
+import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { fileDatabaseDriftToken, mirroredBody, readStoredBody } from '../facts/file-body-guard.ts';
 import { stripTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { existsSync, readFileSync } from 'node:fs';
@@ -154,7 +155,8 @@ export async function persistTakeFromSynthesis(
     return { take_row: null, warnings };
   }
 
-  const brainDir = await resolveTakesRepoDir(engine);
+  // #13503: a source with its own folder keeps its takes there, with or without a brain-wide `sync.repo_path`.
+  const brainDir = await resolveTakesRepoDir(engine) ?? (await engine.readSourceLocalPath(sourceId))?.trim();
   if (!brainDir) {
     // md is canonical for takes — with no repo there is nothing durable to
     // write (a DB-only row would be deleted by the next fence reconcile).
@@ -163,13 +165,15 @@ export async function persistTakeFromSynthesis(
   }
 
   try {
-    await assertTakeFileCanonical(engine, opts.anchor, opts.sourceId ?? 'default');
+    const readOnly = await readOnlyCheckout(engine, sourceId);
+    if (readOnly) throw new TakesWriteError('mirror_unavailable', `source ${sourceId} is a read-only checkout (${readOnly}), so the take was not written.`);
+    await assertTakeFileCanonical(engine, opts.anchor, sourceId);
     const { rowNum, mirror } = await addTakeToPage(
       {
         engine,
         slug: opts.anchor,
         brainDir,
-        sourceId: opts.sourceId,
+        sourceId,
         trust: derivation.trust,
         ...(opts.lockTimeoutMs !== undefined ? { lockTimeoutMs: opts.lockTimeoutMs } : {}),
       },
@@ -181,7 +185,7 @@ export async function persistTakeFromSynthesis(
       try {
         await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: undefined, rows: (await tx.executeRaw<{ id: number }>(
           'SELECT k.id FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND p.slug=$2 AND k.row_num=$3',
-          [opts.sourceId ?? 'default', opts.anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId: opts.sourceId ?? 'default' })) }));
+          [sourceId, opts.anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId })) }));
       } catch (e) {
         warnings.push(`TAKE_LINEAGE_WARNING: the take was written at its derived trust tier but its input edges were not recorded: ${e instanceof Error ? e.message : String(e)}`);
       }
