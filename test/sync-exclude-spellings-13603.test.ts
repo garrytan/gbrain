@@ -73,6 +73,12 @@ describe('sync.exclude spellings', () => {
     await ok('sync', '--source', source, '--no-pull');
     expect(await has('notes/b', 'private/new', 'drafts/new', 'journal/new')).toEqual(['notes/b']);
 
+    await ok('config', 'set', 'sync.exclude', `["priv\\u0061te/","a, b/",'drafts/'],[journal/]`);
+    commit('notes/list.md', 'private/list.md', 'a, b/list.md', 'drafts/list.md', 'journal/list.md');
+    await ok('sync', '--source', source, '--no-pull');
+    expect(await ok('list', '--source', source, '--limit', '50')).toMatch(/notes\/list/);
+    expect(await has('notes/list', 'private/list', 'a-b/list', 'drafts/list', 'journal/list')).toEqual(['notes/list']);
+
     await ok('config', 'set', 'sync.exclude', '["/private/","drafts/","journal/"]');
     write('private/before.md', 'A later edit.');
     commit('notes/c.md', 'private/newer.md', 'drafts/newer.md');
@@ -106,5 +112,31 @@ describe('sync.exclude spellings', () => {
     for (const stored of ['["private/","drafts/"],latest.md', '[ "private/", "drafts/" ]\nlatest.md', 'private/,["drafts/"],latest.md', '["private/","drafts/","latest.md"', '"private/","drafts/","latest.md"']) {
       expect({ stored, globs: excludeGlobs(stored) }).toEqual({ stored, globs: ['private/**', 'drafts/**', 'latest.md'] });
     }
+  });
+
+  test.each([
+    ['escapes', '["caf\\u00e9/","private/"],scans/big.md', ['café/x.md', 'private/x.md', 'scans/big.md']],
+    ['escaped slashes', '["private\\/","drafts\\/"],scans/big.md', ['private/x.md', 'drafts/x.md', 'scans/big.md']],
+    ['a comma in a name', '["a, b/","private/"],scans/big.md', ['a, b/x.md', 'private/x.md', 'scans/big.md']],
+    ['quotes the shell took away', '[private/,drafts/],scans/big.md', ['private/x.md', 'drafts/x.md', 'scans/big.md']],
+    ['one folder without its quotes', '[private/],scans/big.md', ['private/x.md', 'scans/big.md']],
+    ['brackets in a name without quotes', '[docs/[0-9]/,drafts/,scans/[a-c]]', ['docs/[0-9]/x.md', 'drafts/x.md', 'scans/[a-c]']],
+    ['single quotes', "['private/','drafts/']", ['private/x.md', 'drafts/x.md']],
+    ['single quotes, a comma and a path', "['a, b/','it\\'s/','drafts/'],scans/big.md", ['a, b/x.md', "it's/x.md", 'drafts/x.md', 'scans/big.md']],
+    ['brackets in a name in single quotes', "['n[12]/','drafts/']", ['n[12]/x.md', 'drafts/x.md']],
+    ['a list in a list', '[["private/","drafts/"],"scans/big.md"]', ['private/x.md', 'drafts/x.md', 'scans/big.md']],
+    ['two lists', '["private/"],["drafts/"]', ['private/x.md', 'drafts/x.md']],
+    ['a path before the list', 'scans/big.md,["private/","drafts/"]', ['private/x.md', 'drafts/x.md', 'scans/big.md']],
+    ['a name that begins with an apostrophe', "'90s/,drafts/", ["'90s/x.md", 'drafts/x.md']],
+  ])('a list that is not clean JSON keeps out all it names: %s', (_, stored, paths) => {
+    const globs = excludeGlobs(stored);
+    expect({ stored, in: [...paths, 'notes/open.md'].filter(path => !matchesAnyGlob(path, globs)) }).toEqual({ stored, in: ['notes/open.md'] });
+  });
+
+  test('globs with brackets, plain lists and one JSON list read as before', () => {
+    for (const [stored, globs] of [
+      ['b,x[12].md', ['b', 'x[12].md']], ['[ab].md', ['[ab].md']], ['docs/[0-9]/,b', ['docs/[0-9]/**', 'b']],
+      ['private/,drafts/', ['private/**', 'drafts/**']], ['["private/","[c]/"]', ['private/**', '[c]/**']], ['["a, b/"]', ['a, b/**']], ['[]', []], ['', []],
+    ] as const) expect([stored, excludeGlobs(stored)]).toEqual([stored, [...globs]]);
   });
 });
