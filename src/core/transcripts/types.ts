@@ -139,6 +139,8 @@ export interface TranscriptSessionMeta {
   ownerBasis?: SpeakerOwnerBasis;
   /** The `ownerBasis` a page saved before #12768 and #12725 has, where it has none now. */
   savedOwnerBasis?: SpeakerOwnerBasis;
+  /** The owner's private notes were shown in the session (private-notes-mark.ts), so its pages are private. */
+  privateNotes?: true;
 }
 
 export interface ParsedSession {

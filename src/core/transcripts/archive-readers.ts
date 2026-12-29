@@ -10,6 +10,7 @@
 
 import { existsSync, lstatSync } from 'node:fs';
 import { basename } from 'node:path';
+import { showedPrivateNotes } from '../context/private-notes-mark.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { codexArchivedSibling, discoverTranscriptFiles } from './discover.ts';
@@ -194,8 +195,9 @@ export async function loadSession(
   if (!meta || messages.length === 0) return null;
   // GST-3216: the user turns are the owner's only when every file of the session says so on the same signal.
   const { ownerBasis: _own, ...rest } = meta, [basis] = bases;
+  const privateNotes = paths.some(path => showedPrivateNotes(harness, path));
   messages.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-  const session: ParsedSession = { meta: { ...rest, ...(bases.size === 1 && basis ? { ownerBasis: basis } : {}) }, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
+  const session: ParsedSession = { meta: { ...rest, ...(bases.size === 1 && basis ? { ownerBasis: basis } : {}), ...(privateNotes ? { privateNotes } : {}) }, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
   setScanOnlyTurns(session, turns);
   setFilteredMessages(session, removed.filter(m => !seen.has(archiveMessageId(m))));
   return { harness, conversationKey: sessionId, session, via: 'file' };

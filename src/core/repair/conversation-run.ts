@@ -89,6 +89,8 @@ const savedReading = (d: string) => `${d}.pipeline='conversation_facts' AND ${d}
 /** One page's rows by its index, which holds numbered rows (every row of the extractor has a number); a whole table is read per page otherwise. */
 const onPage = (f: string, slug: string) => `${f}.source_markdown_slug=${slug} AND ${f}.row_num IS NOT NULL`;
 const ofPage = (f: string, slug: string | null) => slug === null ? 'AND $6::text IS NULL' : `AND ${onPage(f, '$6::text')}`;
+/** SQL: the conversation of fact `f` still has its row, deleted or not. An erased one leaves its facts behind, ended, on an unmanaged brain; those stay gone. */
+const hasPage = (f: string) => `EXISTS (SELECT 1 FROM pages own WHERE own.source_id=${f}.source_id AND own.slug=${f}.source_markdown_slug)`;
 const withdrawn = (f: string, fp: string) => isWithdrawnFactSql({ factAlias: f, subjectSql: `(w.subject='*' OR w.subject=${f}.entity_slug)`, fpExpr: `${fp}.fp`, fpV1Expr: `${fp}.fp_v1` });
 /** `write_origin` with the group's marker; `extra` adds its fields. A marker of an earlier group is kept under `prev`. */
 const marked = (id: string, extra: string) => `COALESCE(write_origin,'{}'::jsonb) || jsonb_build_object('taken_back',
@@ -145,7 +147,7 @@ async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWi
        AND (f.write_origin->'taken_back' IS NULL OR f.write_origin->'taken_back' ? 'was')
        AND (EXISTS (SELECT 1 FROM run WHERE run.source_id=f.source_id AND run.source_markdown_slug=f.source_markdown_slug AND run.created_at=f.expired_at)
          OR ($5::text IS NULL AND (f.write_origin->'replaced'->>'at')::timestamptz=f.expired_at AND f.expired_at >= $3::timestamptz AND f.expired_at < $4::timestamptz))
-       AND NOT ${withdrawn('f', 'fp')}
+       AND NOT ${withdrawn('f', 'fp')} AND ${hasPage('f')}
      ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, window.model, page?.slug ?? null, MARKS, ...(page ? [page.older ?? []] : [])]);
   return rows.filter(row => (row.copies ?? []).every(copy => goes.has(Number(copy.id)) || claimMarks(copy.fact) !== claimMarks(row.fact))).map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact }));
 }
@@ -229,7 +231,7 @@ export const conversationRunRepair: RepairHandler = {
     const [row] = await ctx.engine.executeRaw<Record<string, number>>(`SELECT count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts,
         count(DISTINCT source_id||':'||source_markdown_slug)::int AS conversations, count(*) FILTER (WHERE source=ANY($4::text[]))::int AS done_marks,
         count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back
-      FROM facts WHERE source_id=ANY($1::text[]) AND source=ANY($4::text[] || $3::text) AND write_origin->'taken_back'->>'id'=$2`, [scope.source_ids, id, RUN_SOURCE, MARKS]);
+      FROM facts WHERE source_id=ANY($1::text[]) AND source=ANY($4::text[] || $3::text) AND write_origin->'taken_back'->>'id'=$2 AND ${hasPage('facts')}`, [scope.source_ids, id, RUN_SOURCE, MARKS]);
     return { ...(left.length ? { stopped: { reason: 'steps_left', message: `${left.length} page(s) could not be changed and are as they were: ${left.slice(0, EXAMPLES).join(', ')}${left.length > EXAMPLES ? ', …' : ''}. `
       + `The rest is done. Clear what \`failed\` names, then rerun \`${result.apply_command}\`; it does only what is left.` } } : {}),
     details: undo === undefined ? { id, taken_back: row, undo_command: `gbrain repair ${COMMAND} --undo ${id}` } : { id, left_taken_back: row } };
@@ -297,7 +299,7 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, sel
     SELECT g.*, EXISTS (${readAgainSql('g.source_id', 'g.slug', 'g.at')}) AS again, EXISTS (${laterGroupSql('g.source_id', 'g.slug', '$2')}) AS later FROM (
       SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids, count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts, count(*) FILTER (WHERE source<>$3)::int AS marks,
              count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back, min(expired_at) AS at
-        FROM facts WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin->'taken_back'->>'id'=$2 GROUP BY 1,2) g ORDER BY 1,2`, [scope.source_ids, id, RUN_SOURCE]);
+        FROM facts WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin->'taken_back'->>'id'=$2 AND ${hasPage('facts')} GROUP BY 1,2) g ORDER BY 1,2`, [scope.source_ids, id, RUN_SOURCE]);
   // Of a conversation with no fact and no mark yet, only the reading was taken back.
   for (const page of await engine.executeRaw<{ source_id: string; slug: string; later: boolean }>(`SELECT p.source_id, p.slug, EXISTS (${laterReadingSql('d')}) AS later FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id
     WHERE p.source_id=ANY($1::text[]) AND p.deleted_at IS NULL AND ${savedReading('d')} AND d.output->>'taken_back'=$2 ORDER BY 1,2`, [scope.source_ids, id])) {
@@ -307,7 +309,7 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, sel
   }
   if (!rows.length) {
     const known = await engine.executeRaw<{ id: string; at: string; facts: number }>(`SELECT write_origin->'taken_back'->>'id' AS id, min(${iso('expired_at')}) AS at, count(*)::int AS facts FROM facts
-      WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin ? 'taken_back' AND expired_at IS NOT NULL GROUP BY 1 ORDER BY 2 DESC NULLS LAST LIMIT 10`, [scope.source_ids]);
+      WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin ? 'taken_back' AND expired_at IS NOT NULL AND ${hasPage('facts')} GROUP BY 1 ORDER BY 2 DESC NULLS LAST LIMIT 10`, [scope.source_ids]);
     throw opError('invalid_params', `Nothing is left to undo under "${id}".`, known.length ? `Known: ${known.map(k => `${k.id} (${k.facts} facts, ${k.at})`).join('; ')}.` : 'No taken-back run is recorded here.');
   }
   const waiting = rows.filter(row => !row.again && !row.later);
@@ -472,7 +474,7 @@ async function restorePage(tx: BrainEngine, sourceId: string, id: string, page: 
   const { slug } = page;
   const rows = await tx.executeRaw<Record<KeptReason, boolean> & { id: number | string; source: string; expired: boolean; given_back: boolean; stays_gone: boolean }>(`SELECT f.id, f.source, f.expired_at IS NOT NULL AS expired,
       f.write_origin->'taken_back' ? 'was' AS given_back, f.superseded_by IS NOT NULL OR ${withdrawn('f', 'fp')} AS stays_gone, ${KEPT_COLUMNS}
-    FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3
+    FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3 AND ${hasPage('f')}
     ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id, page.rows ?? []]);
   const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(f.expired_at) AS at FROM facts f WHERE f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3) g
     WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})

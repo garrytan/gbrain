@@ -53,6 +53,7 @@ import { clientRequestUuid } from '../persistence/preconditions.ts';
 import { digest } from '../persistence/digest.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
 import { mayHaveLibrary } from '../engine-sql/libraries.ts';
+import { showedPrivateNotes } from '../context/private-notes-mark.ts';
 import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { strictest } from '../connectors/owner-labels.ts';
@@ -323,6 +324,7 @@ export async function runTranscriptsIngest(
       ? { ...(opts.maxBytes != null ? { maxBytes: opts.maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}) }
       : undefined;
     const gen = parseOpts ? detected.adapter.parse(path, parseOpts) : detected.adapter.parse(path);
+    let privateNotes: boolean | undefined;
     try {
       let step = await gen.next();
       while (!step.done) {
@@ -334,6 +336,7 @@ export async function runTranscriptsIngest(
         const session = step.value;
         // #12714: a page belongs to one file of a session, so from here on a resumed file goes by its own id.
         if (session.meta.segmentId) session.meta = { ...session.meta, sessionId: session.meta.segmentId };
+        if (privateNotes ??= showedPrivateNotes(session.meta.harness, path)) session.meta = { ...session.meta, privateNotes: true };
         result.sessionsSeen++;
         opts.onSession?.(session.unchecked?.safeId ?? session.meta.sessionId);
         if ((session.meta.raw as { unclear_removals?: number } | undefined)?.unclear_removals) result.unclearRemovals = (result.unclearRemovals ?? 0) + 1;

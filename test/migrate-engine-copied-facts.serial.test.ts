@@ -1,19 +1,19 @@
 /**
  * `gbrain migrate`'s legacy copier: every reader gets the same rows after the
  * move as before it, and nothing stored is lost. The same on Postgres 16:
- * test/e2e/migrate-engine-copied-facts-postgres.test.ts.
+ * test/e2e/migrate-engine-copied-facts-postgres.test.ts. Changes made during the
+ * move are in part 2; one file with both runs into the per-file time limit.
  */
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runMigrateEngine } from '../src/commands/migrate-engine.ts';
 import { loadConfigFileOnly, saveConfig } from '../src/core/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
-import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedWholeBrainMark, storedRows, takesAndFiles } from './helpers/migrate-copied-facts.ts';
+import { LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, storedRows, takesAndFiles } from './helpers/migrate-copied-facts.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const originalGetRawData = PGLiteEngine.prototype.getRawData;
@@ -154,171 +154,3 @@ test.each([
   expect(await migrate('--force')).toEqual({ exit: 0, engine: 'pglite' });
   expect(await onTarget(pagesOf)).toEqual(now);
 }, 240_000);
-
-test.each([
-  ['deleted', () => source.softDeletePage('notes/copied'), []],
-  ['edited', () => source.putPage('notes/copied', note({ visibility: 'private' })), []],
-  ['purged', () => source.executeRaw("DELETE FROM pages WHERE slug = 'notes/copied'"), ['--force']],
-  ['added', () => source.putPage('notes/added', note()), []],
-] as Array<[string, () => Promise<unknown>, string[]]>)('a page %s during the copy, after it was read, stops the switch, and the next run gets it right', async (_what, change, extra) => {
-  for (const slug of ['notes/copied', 'notes/in-trash']) { await source.putPage(slug, note()); await about(slug); }
-  await source.softDeletePage('notes/in-trash'); // copied after the live pages
-  await source.executeRaw("UPDATE pages SET updated_at = '2026-01-01' WHERE slug = 'notes/copied'");
-  let changed = false;
-  PGLiteEngine.prototype.getRawData = async function (this: PGLiteEngine, ...call: Parameters<typeof originalGetRawData>) {
-    if (call[0] === 'notes/in-trash' && !changed) { changed = true; await change(); }
-    return originalGetRawData.apply(this, call);
-  } as typeof originalGetRawData;
-  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-  const before = await readAsEveryone(source), now = await pagesOf(source);
-  expect(await migrate(...extra)).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget(readAsEveryone)).toEqual(before);
-  expect(await onTarget(pagesOf)).toEqual(now);
-}, 240_000);
-
-test('a page edited between the look at it and its copy is copied again by the next run', async () => {
-  await source.putPage('notes/copied', note());
-  const read = source.getPage;
-  source.getPage = async function (this: PGLiteEngine, ...call: Parameters<typeof read>) {
-    source.getPage = read;
-    await source.putPage('notes/copied', { ...note(), compiled_truth: 'the new text' });
-    return read.apply(this, call);
-  } as typeof read;
-  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget(async (target) => (await target.getPage('notes/copied'))?.compiled_truth)).toBe('the new text');
-}, 180_000);
-
-test.each([
-  ['made private', "UPDATE facts SET visibility = 'private'", []],
-  ['withdrawn', 'UPDATE facts SET expired_at = now()', []],
-  ['ended', "UPDATE facts SET valid_until = '2026-01-01'", []],
-  ['added', "INSERT INTO facts (source_id, fact, kind, entity_slug, visibility, source) VALUES ('default', 'a later fact', 'fact', 'notes/kept', 'world', 'test')", []],
-  ['removed', 'DELETE FROM facts', ['--force']],
-] as Array<[string, string, string[]]>)('a fact %s after the facts were copied stops the switch, and the next run gets it right', async (_what, change, extra) => {
-  await source.putPage('notes/kept', note());
-  await about('notes/kept');
-  const run = source.executeRaw;
-  source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
-    if (/FROM loop_suppressions/.test(call[0])) { source.executeRaw = run; await source.executeRaw(change); }
-    return run.apply(this, call);
-  } as typeof run;
-  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-  expect(source.executeRaw).toBe(run);
-  expect(output.join('\n')).toContain('facts changed on this brain while the move ran');
-  const before = await readAsEveryone(source);
-  expect(await migrate(...extra)).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget(readAsEveryone)).toEqual(before);
-}, 180_000);
-
-test('a source made owner-only while the move runs stops the switch, and the next run keeps it owner-only', async () => {
-  await source.putPage('notes/kept', note());
-  const run = source.executeRaw;
-  source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
-    if (/FROM loop_suppressions/.test(call[0])) { source.executeRaw = run; await source.executeRaw("UPDATE sources SET config = config || '{\"owner_only\": true}' WHERE id = 'default'"); }
-    return run.apply(this, call);
-  } as typeof run;
-  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-  expect(output.join('\n')).toContain('source default became owner-only on this brain while the move ran');
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget(async (target) => (await target.executeRaw<{ flag: string }>("SELECT config->>'owner_only' AS flag FROM sources WHERE id = 'default'"))[0]?.flag)).toBe('true');
-}, 180_000);
-
-test('a purged page is noticed when another page has its name in a different spelling', async () => {
-  await source.putPage('notes/same', note());
-  await source.executeRaw("UPDATE pages SET slug = 'notes/Same' WHERE slug = 'notes/same'");
-  for (const slug of ['notes/same', 'notes/stops-here']) await source.putPage(slug, note());
-  await interruptedAt('notes/stops-here');
-  await source.executeRaw("DELETE FROM pages WHERE slug = 'notes/same'");
-  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-  expect(output.join('\n')).toContain('such as default/notes/same');
-}, 180_000);
-
-test('a page that was in the trash and is purged between two runs leaves the target too', async () => {
-  for (const slug of ['notes/gone', 'notes/kept', 'notes/later-gone']) await source.putPage(slug, note());
-  for (const slug of ['notes/gone', 'notes/later-gone']) await source.softDeletePage(slug);
-  await interruptedAt('notes/later-gone');
-  await source.executeRaw("DELETE FROM pages WHERE slug = 'notes/gone'");
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget((target) => target.executeRaw('SELECT slug FROM pages ORDER BY slug'))).toEqual([{ slug: 'notes/kept' }, { slug: 'notes/later-gone' }]);
-}, 180_000);
-
-test('a page deleted on both brains is purged on the target with what was made from it', async () => {
-  for (const slug of ['notes/summary', 'notes/gone']) await source.putPage(slug, note());
-  const { id } = await about('notes/summary');
-  await source.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) SELECT 'facts', $1, 'pages', id::text, 'default' FROM pages WHERE slug = 'notes/gone'", [String(id)]);
-  await source.softDeletePage('notes/gone');
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  const purge = async (engine: PGLiteEngine) => {
-    await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug = 'notes/gone'");
-    expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toEqual(['notes/gone']);
-    return readAsEveryone(engine);
-  };
-  const after = await purge(source);
-  expect(after.anyone).toEqual(['page: notes/summary']);
-  expect(await onTarget(purge)).toEqual(after);
-}, 180_000);
-
-test('the mark that closes every derived row moves along', async () => {
-  await seedWholeBrainMark(source);
-  const before = await readAsEveryone(source);
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget(readAsEveryone)).toEqual(before);
-  expect(await onTarget(afterNewConcept)).toEqual(await afterNewConcept(source));
-}, 180_000);
-
-test('a deleted page purged while it is copied is on the target neither live nor deleted', async () => {
-  for (const slug of ['notes/kept', 'notes/gone']) await source.putPage(slug, note());
-  await source.softDeletePage('notes/gone');
-  PGLiteEngine.prototype.getRawData = async function (this: PGLiteEngine, ...call: Parameters<typeof originalGetRawData>) {
-    const rows = await originalGetRawData.apply(this, call);
-    if (call[0] === 'notes/gone') await source.executeRaw("DELETE FROM pages WHERE slug = 'notes/gone'");
-    return rows;
-  } as typeof originalGetRawData;
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget((target) => target.executeRaw('SELECT slug FROM pages'))).toEqual([{ slug: 'notes/kept' }]);
-}, 180_000);
-
-test('a page deleted only on the target since an interrupted run is not brought back', async () => {
-  for (const slug of ['notes/copied', 'notes/stops-here']) await source.putPage(slug, note());
-  await interruptedAt('notes/stops-here');
-  await onTarget((target) => target.softDeletePage('notes/copied'));
-  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-  expect(output.join('\n')).toContain('notes/copied: the copy in the new database changed too');
-  expect(await onTarget(pagesOf)).toEqual(['notes/stops-here']);
-}, 180_000);
-
-test('a target that has only deleted pages is not empty', async () => {
-  await source.putPage('notes/kept', note());
-  mkdirSync(join(root, 'target'), { recursive: true });
-  await onTarget(async (target) => { await target.initSchema(); await target.putPage('notes/other', note()); await target.softDeletePage('notes/other'); });
-  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
-  expect(output.join('\n')).toContain('its pages table has rows, though no live pages');
-}, 180_000);
-
-test.each([['in one run', ''], ['after an interrupted run', 'notes/stops-here']])('two pages whose source and name read the same when joined both move, %s', async (_when, stop) => {
-  await source.executeRaw("INSERT INTO sources (id, name) VALUES ('team', 'team')");
-  for (const slug of ['notes/stops-here', 'team::plan']) await source.putPage(slug, note());
-  await source.putPage('plan', { ...note({ visibility: 'private' }), title: 'Another' }, { sourceId: 'team' });
-  const pages = (engine: PGLiteEngine) => engine.executeRaw('SELECT source_id, slug, title, frontmatter FROM pages ORDER BY source_id, slug');
-  if (stop) await interruptedAt(stop);
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget(pages)).toEqual(await pages(source));
-}, 180_000);
-
-test.each([['in one run', ''], ['after an interrupted run', 'notes/stops-here']])('pages named like something every JavaScript object has move like any other, %s', async (_when, stop) => {
-  for (const slug of ['__proto__', 'constructor', 'notes/stops-here']) await source.putPage(slug, note());
-  if (stop) await interruptedAt(stop);
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(output.join('\n')).toContain(stop ? 'Migrating 1 pages (3 total, 2 already done)' : 'Migrating 3 pages (3 total, 0 already done)');
-  expect(await onTarget(pagesOf)).toEqual(await pagesOf(source));
-}, 180_000);
-
-test('a brain with folder rules is refused before anything is copied', async () => {
-  await source.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING");
-  await source.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('default', 'r1', 'partners/', ARRAY['member:bob-example'], 1)");
-  await source.putPage('partners/plan', note());
-  await expect(migrate()).rejects.toThrow('This brain has folder rules');
-  expect(await engineNow()).toBe('postgres');
-  expect(await onTarget((target) => target.executeRaw('SELECT slug FROM pages'))).toEqual([]);
-}, 180_000);
