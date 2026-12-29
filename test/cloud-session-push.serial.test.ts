@@ -169,6 +169,9 @@ describe('attached, but still not pushing', () => {
     ['a GitHub address', 'https://example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes.git`'],
     ['a GitHub address with a password', 'https://alice:example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes.git`'],
     ['another host', 'https://alice:example-login@git.example/alice-example/private-notes.git', 'set-url origin https://git.example/alice-example/private-notes.git`'],
+    ['a key after the path', 'https://git.example/alice-example/private-notes.git?token=example-login', 'set-url origin https://git.example/alice-example/private-notes.git`'],
+    ['SSH with a key after the path', 'ssh://git@git.example/alice-example/private-notes.git#example-login', 'set-url origin ssh://git@git.example/alice-example/private-notes.git`'],
+    ['another scheme with a login alone', 'git+https://example-login@git.example/alice-example/private-notes.git', "set-url origin 'git+https://git.example/alice-example/private-notes.git'`"],
     ['control: SSH, where the user is no secret', 'ssh://git@github.com/alice-example/private-notes.git', 'set-url origin ssh://git@github.com/alice-example/private-notes.git`'],
   ] as const) {
     test(`the login in the saved address is not shown: ${name}`, async () => {

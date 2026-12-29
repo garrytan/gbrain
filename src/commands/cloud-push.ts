@@ -56,8 +56,8 @@ export async function cloudPushOffNote(ws: string, { exec, repoPhaseComplete }: 
       if (origin === attached || (githubOwnerRepoString(attached) !== null && githubOwnerRepoString(origin) === githubOwnerRepoString(attached))) {
         return `${lost} Git would push it to another address than the repository it was attached to: \`git -C ${dir} remote get-url --push --all origin\` lists them. Remove the setting that adds it, usually with \`git -C ${dir} config --unset-all remote.origin.pushurl\`.`;
       }
-      const holdsLogin = /https?:\/\/[^/]*@|:\/\/[^/@]*:[^/]*@/i.test(attached); // over SSH a user alone is no secret
-      const url = shellQuote(holdsLogin ? stripUrlSecrets(attached) : attached);
+      const sshUser = /^ssh:\/\/([\w.-]+)@/i.exec(attached)?.[1]; // over SSH a user alone is no secret, and the address needs it
+      const url = shellQuote(stripUrlSecrets(attached).replace(/^ssh:\/\//i, m => sshUser ? `${m}${sshUser}@` : m));
       return `${lost} Its origin is not the repository it was attached to: run \`git -C ${dir} remote set-url origin ${url}\`.`;
     }
     if (opts.atStart && process.env.GBRAIN_STOP_PUSH === '0') {
