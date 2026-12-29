@@ -9,11 +9,13 @@
  * again next run.
  *
  * Protects: two numbers, statement counts (deterministic, unlike timings): the extra statements an unchanged re-run and
- * a first sync spend per extra contact, measured as the difference between an 18-contact and a 6-contact source so
+ * a first sync spend per extra contact, measured as the difference between a 54-contact and a 6-contact source so
  * fixed run costs cancel. Measured after the fix: about 40 per unchanged contact (52 before) and 195 per first write.
  * PGLite's WAL probe is left out: it runs by the clock, so a slow machine sends more of them for the same contacts (#14623
  * and that probe put `master` one over the budget). The background consumer sometimes needs one more round for the
- * same writes, about 22 statements, so a first sync counts as the smaller of two. The unchanged budget is about 10% over its measurement and well under the old count.
+ * same writes, about 22 statements, so a first sync counts as the smaller of two, and the difference is taken over 48
+ * contacts: over 12, one such round in one window moved the per-contact number by 1.8, more than the budget's room.
+ * The unchanged budget is about 10% over its measurement and well under the old count.
  * Fails when: a run-wide read starts going to the database more than once per connector call again.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -26,7 +28,7 @@ import { completeBaselineSweep, contact, createConnectorFixture, googleConfig, j
 const UNCHANGED_PER_CONTACT_BUDGET = 44;
 const FIRST_WRITE_PER_CONTACT_BUDGET = 199;
 const SMALL = 6;
-const LARGE = 18;
+const LARGE = 54;
 
 const { engines, env, boundSource, setup, teardown } = createConnectorFixture();
 beforeAll(setup, 120_000);
