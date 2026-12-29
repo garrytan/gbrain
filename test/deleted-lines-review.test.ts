@@ -137,14 +137,18 @@ async function quietly(run: () => Promise<void>): Promise<void> {
   try { await run(); } finally { console.log = log; }
 }
 /** `gbrain trust review --accept-all --waiting <note>`, with the owner typing the token; returns what he was shown. */
-async function acceptNote(b: Brain, slug = SLUG, asked = 1): Promise<string> {
+async function answered(b: Brain, args: [string, string[]]): Promise<string> {
   const input = new PassThrough(), output = new PassThrough();
   let prompt = '';
   output.on('data', chunk => { prompt += String(chunk); const token = /Type (\S+) to confirm/.exec(prompt)?.[1]; if (token) input.write(`${token}\n`); });
   __setConfirmationIoForTests({ probe: { stdinIsTTY: true, stdoutIsTTY: true, env: { GBRAIN_INTERACTIVE: '1' } }, input, output, timeoutMs: 3000 });
-  try { await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'review', ['--accept-all', '--waiting', slug])); }
+  try { await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), ...args)); }
   finally { __setConfirmationIoForTests(null); process.exitCode = 0; _resetCliExitVerdictForTests(); }
   await settleManagedGitEffects(b.engine);
+  return prompt;
+}
+async function acceptNote(b: Brain, slug = SLUG, asked = 1): Promise<string> {
+  const prompt = await answered(b, ['review', ['--accept-all', '--waiting', slug]]);
   expect(prompt.match(/to confirm/g) ?? []).toHaveLength(asked);
   return prompt;
 }
@@ -270,6 +274,22 @@ onEach('a fact reworded in the file does not come back in its old words while it
   const item = (await proposals(b)).find(p => p.status === 'pending' && p.target_table === 'facts');
   await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'drop', [`tp${item!.id}`]));
   await b.night();
+  expect(b.read()).toContain('She likes zebras');
+});
+
+onEach('a line reworded in the file and then put back is the same fact, and accepting its item afterwards does not lose it', async b => {
+  await b.agent('append_page', { slug: SLUG, text: 'One more line.' });
+  await b.settle();
+  const [, zebras] = await saved(b);
+  b.edit(text => text.replace('She likes zebras', 'She likes okapis'));
+  await b.sync();
+  b.edit(text => text.replace('She likes okapis', 'She likes zebras'));
+  await b.sync();
+  expect((await saved(b)).filter(f => /zebras|okapis/.test(f.fact)).map(f => [f.id, f.fact, f.row_num])).toEqual([[zebras!.id, 'She likes zebras', 2]]);
+  const waiting = (await proposals(b)).filter(p => p.status === 'pending' && p.target_table === 'facts');
+  for (const item of waiting) await answered(b, ['confirm', [`tp${item.id}`]]);
+  await b.night();
+  expect((await saved(b)).filter(f => /zebras|okapis/.test(f.fact)).map(f => f.fact)).toEqual(['She likes zebras']);
   expect(b.read()).toContain('She likes zebras');
 });
 
