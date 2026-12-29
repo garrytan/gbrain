@@ -206,3 +206,47 @@ fn a_backup_and_the_repositories_make_the_same_brain_on_another_machine() {
     let history = run("git", &new.join("team"), &["log", "-p", "--all"]);
     assert!(!history.contains("salary") && !history.contains("secret plan"), "{history}");
 }
+
+#[test]
+fn a_backup_and_a_restore_say_which_embeddings_have_to_be_made_again() {
+    let d = Folder(std::env::temp_dir().join(format!("gbrain-backup-embeddings-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&d.0);
+    repository(&d.0, "team");
+    repository(&d.0, "vault");
+    sources(&d.0);
+    let said = |args: &[&str]| -> Value { serde_json::from_str(&run(PROGRAM, &d.0, args)).unwrap() };
+    let backup = || said(&["backup", "brain", "--to", "copy"]);
+    let restore = || said(&["restore", "brain", "--from", "copy", "--columns", COLUMNS, "--sources", "sources.json"]);
+
+    run(PROGRAM, &d.0, &["create", "brain", "--columns", COLUMNS, "--sources", "sources.json"]);
+    std::fs::write(d.0.join("changes.jsonl"), json!({ "change": { "PutSource": { "id": "team" } } }).to_string()).unwrap();
+    std::fs::write(d.0.join("vectors.jsonl"), "").unwrap();
+    run(PROGRAM, &d.0, &["load", "brain", "--changes", "changes.jsonl", "--vectors", "vectors.jsonl"]);
+    let running = serve(&d.0);
+    let request = json!({ "slug": "town", "content": "The market is in the north.\n", "source_id": "team", "request_id": "put town" });
+    done(send(&d.0, &json!({ "op": "do", "caller": { "local": true }, "key": { "program": "gbrain" }, "name": "put_page", "params": request })));
+    let nothing = backup();
+    assert!(nothing["notice"].is_null() && nothing["embeddings_not_in_it"].is_null(), "{nothing}");
+
+    let left = send(&d.0, &json!({ "op": "unembedded", "column": "m", "most": 10 }));
+    let made: Vec<_> = left["passages"].as_array().unwrap().iter().map(|p| json!({ "which": p["which"], "vector": [0.6, 0.8] })).collect();
+    assert_eq!(send(&d.0, &json!({ "op": "embedded", "column": "m", "made": made }))["taken"], 1, "{left}");
+    let with = backup();
+    assert_eq!(with["embeddings_not_in_it"], 1, "{with}");
+    assert!(with["notice"].as_str().unwrap().contains("brain/search"), "{with}");
+
+    run(PROGRAM, &d.0, &["stop", "brain"]);
+    drop(running);
+    std::fs::rename(d.0.join("brain"), d.0.join("old")).unwrap();
+    let without = restore();
+    assert_eq!(without["embeddings_missing"], json!({ "m": { "passages": 1, "bytes": "The market is in the north.".len() } }), "{without}");
+    assert!(without["notice"].as_str().unwrap().starts_with("Passages without an embedding: 1, about 7 tokens."), "{without}");
+
+    // As the notice says.
+    std::fs::remove_dir_all(d.0.join("brain")).unwrap();
+    std::fs::create_dir(d.0.join("brain")).unwrap();
+    std::fs::rename(d.0.join("old/search"), d.0.join("brain/search")).unwrap();
+    let kept = restore();
+    assert_eq!(kept["embeddings_missing"], json!({ "m": { "passages": 0, "bytes": 0 } }), "{kept}");
+    assert!(kept["notice"].is_null(), "{kept}");
+}

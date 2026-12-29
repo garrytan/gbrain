@@ -80,6 +80,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/schema-pack/page-conversion.ts': 'soft-deletes a page once the link or alias that replaces it is stored (page-to-link.ts, page-to-alias.ts; lifecycle); the page text is not changed',
   'src/core/schema-pack/retype.ts': 'schema-pack retype of existing pages',
   'src/core/schema-pack/sync.ts': 'schema-pack sync of existing pages',
+  'src/core/sync-identity-downgrades.ts': 'sets only the entity_slug of existing facts no file holds after sync renamed their page, under withTrustKeep; no claim text is written, so there is nothing for the gate to judge',
   'src/core/sweep.ts': 're-derives links and timeline rows from stored page text',
   'src/core/takes-write.ts': 'shared fence helpers; the takes_* verbs gate in takes-prepare.ts',
   'src/core/timeline-dedup-repair.ts': 'owner repair deduplicating existing timeline rows',

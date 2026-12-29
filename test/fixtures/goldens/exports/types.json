@@ -13000,7 +13000,7 @@
         "kind": "function",
         "name": "showMatchingPassages",
         "signature": [
-          "(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts?: { maxChars?: number; fitted?: boolean; }) => Promise<{ results: SearchResult[]; passages: Set<number>; }>"
+          "(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts?: { maxChars?: number; fitted?: boolean; summarizeCalls?: boolean; }) => Promise<{ results: SearchResult[]; passages: Set<number>; }>"
         ]
       },
       {

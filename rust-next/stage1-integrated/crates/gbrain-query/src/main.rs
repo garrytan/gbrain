@@ -17,7 +17,7 @@ use gbrain_save::commands::Key;
 use gbrain_sources::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -240,7 +240,16 @@ fn run(args: &[String]) -> Result<()> {
             brain.flush()?;
             // Private pages and saves of such a source are here, and the rest of it isn't.
             let elsewhere: Vec<_> = brain.records.engine().store.newest().access.sources.iter().map(|s| s.id.clone()).filter(|id| places.iter().all(|p| p.source != *id)).collect();
-            println!("{}", json!({ "restored": dir, "sources_without_a_repository": elsewhere, "status": brain.status()? }));
+            let missing = brain.columns().keys().map(|c| Ok((c.clone(), brain.left(c)?))).collect::<Result<BTreeMap<_, _>>>()?;
+            let mut said = json!({ "restored": dir, "sources_without_a_repository": elsewhere, "embeddings_missing": missing, "status": brain.status()? });
+            if let Some(most) = missing.values().max_by_key(|l| l.passages).filter(|l| l.passages > 0) {
+                said["notice"] = format!(
+                    "Passages without an embedding: {}, about {} tokens. They are found only by their words until they have one. `gbrain embed --dry-run` says what making them costs, and `gbrain embed` makes them. \
+                     If you have the folder `search` of the old brain, you needn't pay: remove {}, make it again with only `search` in it, and restore once more.",
+                    most.passages, most.bytes.div_ceil(4), dir
+                ).into();
+            }
+            println!("{said}");
         }
         (Some("stop"), Some(dir)) => {
             let stopped = if let Ok(running) = UnixStream::connect(Path::new(dir).join(SOCKET)) {
@@ -640,7 +649,17 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         },
         Request::Backup { to } => {
             brain.back_up(&to)?;
-            json!({ "backed_up": to, "bytes": std::fs::metadata(&to)?.len() })
+            let mut said = json!({ "backed_up": to, "bytes": std::fs::metadata(&to)?.len() });
+            let most = brain.embeddings();
+            if most > 0 {
+                said["embeddings_not_in_it"] = most.into();
+                said["notice"] = format!(
+                    "The {most} embeddings aren't in this file. After a restore they have to be made again, which costs time, and money with a paid model. \
+                     To keep them, copy the folder {} too, while the engine is stopped (`gbrain-engine stop {}`).",
+                    dir.join("search").display(), dir.display()
+                ).into();
+            }
+            said
         }
         Request::Left { column } => json!({ "left": brain.left(&column)? }),
         Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),

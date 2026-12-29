@@ -724,6 +724,17 @@ export function neutralizeToolCalls(text: string, header = false): string {
 }
 
 /**
+ * `parts` (adjacent, in order: together one text) with the tool calls of the whole text summarized, one string per part:
+ * the first part a call touches gets its summary, and the parts inside it are empty. A line cut from inside a call has
+ * nothing that says it is one, so this comes before any cut.
+ */
+export function neutralizeParts(parts: readonly string[]): string[] {
+  const { text, map } = neutralizeWithMap(parts.join(''), false);
+  let at = 0;
+  return parts.map(part => { const from = at; at += part.length; return text.slice(from === 0 ? 0 : map(from, true), map(at, true)); });
+}
+
+/**
  * The text as a quoted excerpt of `slug`, in a fence no backtick run inside it can close; the slug cannot change the marker line.
  * With `header` (the delivery wrote a date header line first, DeliveryMeta.date_header), a first line that is that header stays first, ahead of the marker; anything else is fenced.
  */
