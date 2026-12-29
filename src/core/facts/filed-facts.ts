@@ -7,7 +7,7 @@ import { compareTrust, guessKeepsFact, maxTrust, storedTrustTier, type TrustTier
 
 export type Body = { compiled_truth?: string | null; timeline?: string | null; body_storage?: 'inline' | 'segmented' | null };
 export interface FiledFact { id: number; row_num: number; fact: string; visibility: string; source: string; /** Extracted by gbrain and touched by nobody since. */ automatic: boolean;
-  /** Extracted from this page's own text. */ own_text: boolean; /** Written by a whole-page save, so its program knows it without reading the page. */ by_save: boolean;
+  /** Extracted from this page's own text. */ own_text: boolean; /** Written by a whole-page save, or stated by one before the fact had a page, so its program knows it without reading the page. */ by_save: boolean;
   /** Not known to come from a whole-page save (remember, a file edit, a row edit), or confirmed by the owner. */ added: boolean;
   /** Confirmed by the owner now, so no page save expires it. */ trusted: boolean;
   /** The highest trust it had. A less trusted save lowers the page and the facts taken from it before this is asked, and they stay lowered (trust/propagation.ts). */ tier: TrustTier;
@@ -31,7 +31,9 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
       (COALESCE(f.write_origin->>'channel', '') ~ ':(put_page|put_pages|capture)$' OR EXISTS (SELECT 1 FROM persistence_requests a
         WHERE a.id = f.write_request_id AND f.write_origin IS NULL AND a.operation IN ('put_page', 'capture') AND a.intent IS NOT NULL))
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
-          OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') OR a.outcome->>'imported_file' = 'true')) AS by_save,
+          OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') OR a.outcome->>'imported_file' = 'true'))
+        OR EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = (f.write_origin->>'stated_by')::uuid AND a.operation IN ('put_page', 'capture')
+          AND NOT starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') AND a.outcome->>'imported_file' IS DISTINCT FROM 'true') AS by_save,
       COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed, f.write_origin->>'content_origin' AS origin, f.trust_tier IS NOT DISTINCT FROM 'user_confirmed' AS trusted,
       f.trust_tier AS now_tier, COALESCE(f.write_origin->'input_lowered'->>'highest', f.write_origin->'input_lowered'->>'from') AS highest_tier,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
@@ -45,12 +47,13 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
 /**
  * The facts among `ids` that a `remember` answered with: it states an existing fact again without changing its row, so
  * only its receipt shows that someone stands behind an automatic fact. Receipts have no index by page; ask only for
- * facts about to be dropped.
+ * facts about to be dropped. One answered before a page save stated the fact (`stated_by`) is the save's own by now.
  */
 export async function rememberedIds(engine: BrainEngine, sourceId: string, ids: readonly number[]): Promise<Set<number>> {
   if (!ids.length) return new Set();
-  return new Set((await engine.executeRaw<{ id: string }>(`SELECT DISTINCT outcome->>'id' AS id FROM persistence_requests
-    WHERE source_id = $1 AND operation = 'remember' AND state = 'committed' AND outcome->>'id' = ANY($2::text[])`, [sourceId, ids.map(String)])).map(row => Number(row.id)));
+  return new Set((await engine.executeRaw<{ id: string }>(`SELECT DISTINCT r.outcome->>'id' AS id FROM persistence_requests r
+    WHERE r.source_id = $1 AND r.operation = 'remember' AND r.state = 'committed' AND r.outcome->>'id' = ANY($2::text[])
+      AND NOT EXISTS (SELECT 1 FROM facts f JOIN persistence_requests s ON s.id = (f.write_origin->>'stated_by')::uuid WHERE f.source_id = $1 AND f.id::text = r.outcome->>'id' AND s.created_at >= r.created_at)`, [sourceId, ids.map(String)])).map(row => Number(row.id)));
 }
 
 /** Those of `ids` that someone added: every fact but an automatic one nobody stated. */

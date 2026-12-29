@@ -370,6 +370,24 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
     });
   }, 300_000);
 
+  test("a fact saved before its page is the save's own once it stated it, until the user states it again", async () => {
+    await brain(databaseUrl, async b => {
+      const row = ROW(1, OWNER), told = () => b.op('remember', { fact: OWNER, entity: SLUG, provenance: 'report-example', visibility: 'world', request_id: randomUUID() });
+      const first = await told();
+      await b.save(PAGE('First.', row), true);
+      expect(await b.active()).toEqual([OWNER]);
+      expect(String((await told()).id)).toBe(String(first.id));
+      expect((await b.save(PAGE('Second.', ROW(1, 'A program fact')), true)).facts_kept).toBeDefined();
+      expect(await b.active()).toEqual(['A program fact', OWNER].sort());
+    });
+    await brain(databaseUrl, async b => {
+      await b.op('remember', { fact: OWNER, entity: SLUG, provenance: 'report-example', visibility: 'world', request_id: randomUUID() });
+      await b.save(PAGE('First.', ROW(1, OWNER)), true);
+      expect((await b.save(PAGE('Second.', ROW(1, 'A program fact')), true)).facts_kept).toBeUndefined();
+      expect(await b.active()).toEqual(['A program fact']);
+    });
+  }, 180_000);
+
   test('a struck copy, a changed cell or a used row number does not cost an added fact', async () => {
     await brain(databaseUrl, async b => {
       const root = dirname(dirname(b.file)), imported = () => runImport(b.engine, [root, '--source', b.sourceId, '--no-embed']);
