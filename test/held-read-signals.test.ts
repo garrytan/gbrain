@@ -21,8 +21,9 @@ import { operations, type OperationContext } from '../src/core/operations.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { NOTICE_CODES } from '../src/core/error-registry.ts';
 import { PER_CALL_NOTICE_CODES } from '../src/core/notice-ledger.ts';
-import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { heldFilesNotice, readHeldCoverage, readHeldPages, stampHeldHits } from '../src/core/persistence/held-reads.ts';
+import { coverageRelevance } from '../src/core/engine-sql/retrieval-coverage.ts';
 import { makeGitFixture } from './helpers/git-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -180,6 +181,27 @@ test('search marks hits of held pages stale, reports held_files per source and e
   expect(notice.why).toContain('1 page(s) whose newer file is held');
   expect(NOTICE_CODES.held_files.kind).toBe('degraded');
   expect(PER_CALL_NOTICE_CODES.has('held_files')).toBe(true);
+}), 120_000);
+
+test('a page kept because it differs from its file (file_drift) says so when it is returned, and does not mark every other answer', () => eachEngine(async () => {
+  const s = await source({ 'notes/a.md': note('Alpha'), 'notes/garden.md': '---\ntitle: Garden roadmap\n---\nTulips and compost.\n' });
+  await sync(s.id, s.root);
+  commit(s.root, { 'notes/garden.md': BROKEN });
+  await sync(s.id, s.root);
+  await engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,code}','\"file_drift\"') WHERE op=$1 AND completed_keys->0->>'source_id'=$2", [GIT_HOLD_OP, s.id]);
+  await engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,drift}','1') WHERE op=$1 AND fingerprint LIKE $2 || ':%'", [GIT_HOLD_SUMMARY_OP, s.id]);
+  const ask = async (query: string) => {
+    const c = call(s.id, false), rows = await search.handler(c.ctx, { query }) as Array<Record<string, any>>;
+    return { slugs: rows.map(row => row.slug), notice: c.notices.some(n => n.code === 'held_files'), held: (c.meta.retrieval as Record<string, any>).coverage };
+  };
+  expect(await ask('quarterly widget')).toMatchObject({ slugs: ['notes/a'], notice: false, held: { held_files: 1, could_affect: { held_files: 0 } } });
+  expect(await ask('tulips compost')).toMatchObject({ slugs: ['notes/garden'], notice: true, held: { could_affect: { held_files: 1 } } });
+  // Its file may say what the question asks of it, so a question with its whole name counts it, also when only another page came back. One word of a longer name doesn't.
+  const alpha = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id=$1 AND slug='notes/a'", [s.id]);
+  const counted = async (query: string) => (await stampHeldHits(engine, [{ page_id: Number(alpha[0]!.id) }], { sourceId: s.id }, coverageRelevance([{ type: 'note', page_id: Number(alpha[0]!.id) }], query, undefined, new Set()))).couldAffect;
+  expect(await counted('garden budget')).toBe(1);
+  await engine.executeRaw("UPDATE pages SET slug='notes/garden-plan-2025' WHERE source_id=$1 AND slug='notes/garden'", [s.id]);
+  expect([await counted('garden budget'), await counted('budget of the garden plan 2025')]).toEqual([0, 1]);
 }), 120_000);
 
 test('a remote search payload carries counts and flags, never paths, and names the host operator command', () => eachEngine(async () => {
