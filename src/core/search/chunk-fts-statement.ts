@@ -106,7 +106,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
 
   const legacyVisibility = buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cc' });
   const legacyScore = `ts_rank(cc.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase)} * ${input.sourceFactorCase}`;
-  const legacyChunk = buildKeywordChunkMatch(input.ftsLang, input.opts?.excludePrivate);
+  const legacyChunk = buildKeywordChunkMatch(input.ftsLang, input.opts?.excludePrivate, `${input.afterDateClause} ${input.beforeDateClause}`);
   // Page-driven fallback uses content_chunks (preserving #7082 remote OFFSET 0 fence) because chunk_fts has no page_id index (1-index skinny design).
   const pageJoin = `SELECT p.id AS page_id, cc.id AS chunk_id, ${legacyScore} AS score
         FROM ${legacyChunk.from}
