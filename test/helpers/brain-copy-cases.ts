@@ -107,6 +107,19 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(sent.hidden_takes).toBe(2);
   });
 
+  test('a row that begins with a number too long for a fact stops nothing, and a held facts row stays held beside it', async () => {
+    const [id, stock] = [ids['people/held'], '\n| 2147483648 | Pencil |\n| 1234567890128 | Rubber |\n'];
+    await get().executeRaw('UPDATE content_chunks SET chunk_text = chunk_text || $2 WHERE page_id = $1', [id, stock]);
+    try {
+      const [{ text }] = (await read()).page('people/held').chunks as [Line];
+      expect(text).toContain(stock.trim());
+      expect(text).toContain('Zed works at Acme');
+      expect(text).not.toContain('leave quietly');
+    } finally {
+      await get().executeRaw('UPDATE content_chunks SET chunk_text = replace(chunk_text, $2, $3) WHERE page_id = $1', [id, stock, '']);
+    }
+  });
+
   test('what Postgres shows nobody, not even the owner, is kept where no search in the copy finds it', async () => {
     const { page, lines, sent } = await read();
     for (const slug of ['notes/remade', 'notes/outside']) {

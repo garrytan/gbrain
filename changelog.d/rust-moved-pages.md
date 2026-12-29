@@ -7,5 +7,7 @@
 ### Fixed
 - After a move, the source that a page left answers `page_not_found` for it, with `include_deleted` as well, and can't restore it. A page that was deleted there can still be restored.
 - A page in a source that is all the owner's (`owner_only`) isn't moved, as on the other engines.
+- `gbrain engine copy` no longer stops at a table row that begins with a long number, such as a barcode. On every engine, other people's searches now find the numbered rows that such a row kept out of all their results.
+- In a copy, taking out one of two similar lines, such as two timeline entries of one day with the same words, no longer takes the other's row from Postgres.
 
-Thanks to @DaCal90 for the report and the first version of the fix.
+Thanks to @DaCal90 for both reports and the first versions of the fixes.
