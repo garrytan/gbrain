@@ -4,7 +4,7 @@
 //! the same rows, so a log can be replayed.
 
 use crate::access::is_id;
-use crate::facts::{Made, withdrawn};
+use crate::facts::{Made, exactly, withdrawn};
 use crate::load::{is_copied, with_copied};
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
@@ -368,6 +368,7 @@ impl Writer<'_> {
             words_purged: false,
             ..new.clone()
         };
+        times(&mut new, old.as_ref(), at);
         let mut text = old.is_none();
         // What a private page of this name has said is private, also on a page that is open or new.
         let is_named = (old.as_ref()).is_some_and(|o| o.slug == new.slug && o.deleted_at.is_none());
@@ -389,6 +390,20 @@ impl Writer<'_> {
             }
             let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
             text = was != *body;
+            // On an open page the time is for all who read it, so a line that they don't see doesn't move it.
+            let is_open = !o.is_private() && !new.is_private();
+            let shown = |b: &Body| b.open.clone().filter(|_| is_open).unwrap_or_else(|| (b.truth.clone(), b.timeline.clone()));
+            // A file can call open what is private here, and that isn't shown either.
+            let private = if is_open { self.r.private_on(page)? } else { Default::default() };
+            let now = if private.is_empty() || self.pages.is_none() {
+                shown(body)
+            } else {
+                self.still_open(&new, body, &|c| private.contains(&exactly(c))).open
+            };
+            let says = |p: &Page| (p.title.clone(), p.kind.clone(), p.frontmatter.clone(), p.slug.clone());
+            if shown(&was) == now && says(o) == says(&new) {
+                new.updated_at.clone_from(&o.updated_at);
+            }
             if !o.is_private() && new.is_private() {
                 for slug in names_of(o) {
                     self.said_in_private(&o.source, slug, o, &was)?;
@@ -968,6 +983,24 @@ impl Writer<'_> {
         match self.r.get(page, 0)? {
             Some(p) => Ok(p),
             None => refuse(format!("no_such_page: {page}")),
+        }
+    }
+}
+
+/// When a page was made and last changed. One that is there keeps the first, and nothing makes the last earlier. A page from a time when the store didn't keep
+/// them says nothing of when it was made.
+fn times(new: &mut Page, old: Option<&Page>, at: &str) {
+    for t in [&mut new.created_at, &mut new.updated_at] {
+        if t.is_empty() {
+            *t = at.into();
+        }
+    }
+    if let Some(o) = old {
+        if new.created_at > o.created_at {
+            new.created_at.clone_from(&o.created_at);
+        }
+        if new.updated_at < o.updated_at {
+            new.updated_at.clone_from(&o.updated_at);
         }
     }
 }

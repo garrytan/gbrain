@@ -35,6 +35,7 @@
  * row layer; cost duplication is the visible tradeoff).
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import { existsSync } from 'fs';
 import type { BrainEngine, SourceRow } from '../core/engine.ts';
 import type { MinionQueue } from '../core/minions/queue.ts';
@@ -177,8 +178,7 @@ export async function readSupervisorConcurrency(queue = 'default'): Promise<numb
  */
 export async function resolveEffectiveFanoutMax(engine: BrainEngine, queue = 'default'): Promise<number> {
   const base = await resolveFanoutMax(engine);
-  const clampCfg = await engine.getConfig('autopilot.fanout_clamp_to_concurrency');
-  if (clampCfg === 'false' || clampCfg === '0') return base; // operator opt-out
+  if (!await readSwitch(engine, 'autopilot.fanout_clamp_to_concurrency', true)) return base; // operator opt-out
   try {
     const { inspectLock, isLockHolderLive } = await import('../core/db-lock.ts');
     const { supervisorLockId, SUPERVISOR_LOCK_TTL_MIN } = await import('../core/minions/supervisor.ts');

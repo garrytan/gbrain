@@ -11,6 +11,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { RESPONSE_SCHEMAS } from '../src/core/verbs.ts';
+import { validateAgainstSchema } from '../src/core/verbs/conformance.ts';
 import { parseFactsFenceFor, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
@@ -60,11 +62,17 @@ async function session(member: string | undefined, source?: string, more: string
 
 const SOURCES = ['team', 'default', 'alice', 'bob'];
 /** The tools that the engine answers without a command of its own for each. */
-const LINKS = ['resolve_slugs', 'get_backlinks', 'traverse_graph'];
+const LINKS = ['list_pages', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'entity', 'entity_timeline', 'get_recent_salience'];
 const READS = ['query', 'search', 'recall', ...LINKS];
 const repo = (source: string) => join(home, 'pages', source);
 const git = (source: string, ...args: string[]) => {
-  const p = Bun.spawnSync(['git', '-c', 'user.name=person', '-c', 'user.email=person@example.com', ...args], { cwd: repo(source) });
+  const run = () => Bun.spawnSync(['git', '-c', 'user.name=person', '-c', 'user.email=person@example.com', ...args], { cwd: repo(source) });
+  let p = run();
+  // The engine commits in there too, and Git lets only one of them in at a time.
+  for (let n = 0; n < 50 && p.stderr.toString().includes('index.lock'); n++) {
+    Bun.sleepSync(100);
+    p = run();
+  }
   expect(p.stderr.toString()).toBe('');
   return p.stdout.toString();
 };
@@ -356,7 +364,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
       const type = await who.call('get_backlinks', { slug, type: 'gloopnote' });
       return {
         links: rows(await who.call('get_backlinks', { slug })), all: rows(await who.call('get_backlinks', { slug, status: 'all' })), then: rows(await who.call('get_backlinks', { slug, as_of: '2022-01-01' })),
-        pages: (await who.call('get_backlinks', { slug, group: 'page' })).rows.map((r: any) => [r.slug, r.date]),
+        pages: (await who.call('get_backlinks', { slug, group: 'page' })).rows.map((r: any) => [r.slug, r.date_source, r.date.slice(0, 10)]),
         walk: rows(await who.call('traverse_graph', { slug })), into: rows(await who.call('traverse_graph', { slug, direction: 'in', depth: 1 })),
         names: await who.call('resolve_slugs', { partial: 'gloop' }), hidden: await who.call('get_backlinks', { slug: 'plans/gloop-merger' }), type: type.why ?? rows(type),
       };
@@ -364,7 +372,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     const before = await reads(alice);
     const [advises, attended, mentions, works] = ['people/pia-example advises companies/gloop-example', 'people/pia-example attended meetings/gloop-kickoff', 'meetings/gloop-kickoff mentions companies/gloop-example', 'people/pia-example works_at companies/gloop-example'];
     expect(before).toEqual({
-      links: [mentions, advises], all: [mentions, advises, works], then: [mentions, works], pages: [['meetings/gloop-kickoff', '2026-03-01T00:00:00.000000Z'], ['people/pia-example', null]],
+      links: [mentions, advises], all: [mentions, advises, works], then: [mentions, works], pages: [['people/pia-example', 'fallback', expect.any(String)], ['meetings/gloop-kickoff', 'date', '2026-03-01']],
       walk: [mentions, advises, attended], into: [mentions, advises], names: ['companies/gloop-example', 'meetings/gloop-kickoff'], hidden: [], type: 'get_backlinks: unknown type "gloopnote".',
     });
     expect(await reads(agent)).toEqual(before);
@@ -403,6 +411,97 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await Promise.all([bob.end(), alice.end(), agent.end(), olga.end()]);
   }, 60_000);
 
+  test('a card and a history say what each may read, and look in the session\'s own source first', async () => {
+    const [bob, agent, olga] = await Promise.all([session('bob', 'team'), session(undefined, 'team'), session('olga', 'team')]);
+    const put = async (who: typeof bob, slug: string, content: string, more = {}) => expect({ slug, ...(await who.call('put_page', { slug, content, ...more })) }).toMatchObject({ slug, status: 'created_or_updated' });
+    await put(bob, 'companies/zorg-example', '---\ntitle: Zorg Example\ntype: company\naliases: [ZORG]\n---\n# Zorg\n\nBuilds docks. It is old.\n');
+    const links = '## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| companies/zorg-example | works_at | manual | 2020-01-01 | 2024-06-30 |  |\n<!--- gbrain:links:end -->\n';
+    await put(bob, 'people/uma-example', `---\ntitle: Uma Example\ntype: person\n---\n# Uma\n\nUma welds.\n\n${links}\n---\n\n## Timeline\n\n- **2024-06-30** | notes — Left Zorg\n`);
+    for (let n = 1; n <= 12; n++) await put(bob, `meetings/zorg-${n + 10}`, `---\ntitle: Zorg ${n}\ntype: meeting\ndate: 2026-02-${n + 10}\n---\nAt [[companies/zorg-example]].\n\n---\n\n## Timeline\n\n- **2026-02-${n + 10}** | notes — ZORG met, ${n}\n`);
+    await bob.call('remember', { fact: 'Uma owes a report', entity: 'people/uma-example', kind: 'commitment', provenance: 'a talk', valid_from: '2026-02-01', visibility: 'world', source_id: 'team' });
+    // A session gives one answer at a time.
+    const each = async <T>(all: string[], ask: (one: string) => Promise<T>) => { const said: T[] = []; for (const one of all) said.push(await ask(one)); return said; };
+    const reads = async (who: typeof bob) => ({
+      cards: (await each(['uma example', 'zorg', 'Umma Exampel', 'plans/zorg-sale'], name => who.call('entity', { name, include_meta: true }))).map(({ latency_ms: _, ...said }: any) => said),
+      names: (await who.call('entity', { names: ['zorg', 'Uma Example', 'plans/zorg-sale'] })).results,
+      told: await each(['people/uma-example', 'companies/zorg-example', 'plans/zorg-sale'], slug => who.call('entity_timeline', { slug })),
+      lately: (await who.call('get_recent_salience', { slugPrefix: 'plans/zorg' })).map((r: any) => r.slug),
+    });
+    const before = await reads(agent);
+    const [uma, zorg, near, none] = before.cards;
+    expect(uma).toMatchObject({ protocol_version: 1, found: true, card: { entity: { slug: 'people/uma-example', source_id: 'team' }, summary: 'Uma welds.', relationship_note: 'ended: works_at zorg-example (2024-06-30)', open_threads: [{ kind: 'commitment', text: 'Uma owes a report', trust_tier: 'agent_written' }], recent_facts: [{ fact: 'Uma owes a report' }], coverage: { state: 'disabled' } } });
+    expect(zorg.card).toMatchObject({ aka: ['ZORG'], summary: 'Builds docks.', referenced_by_count: 13 });
+    expect({ near: near.suggestions[0], found: near.found }).toEqual({ near: { slug: 'people/uma-example', title: 'Uma Example', source_id: 'team', create_safety: expect.stringMatching(/^(probable|unknown)$/) }, found: false });
+    expect(none.found).toBe(false);
+    for (const args of [{ name: 'zorg' }, { name: 'zorg', include_meta: true }, { name: 'nobody' }]) expect(validateAgainstSchema(await agent.call('entity', args), RESPONSE_SCHEMAS.entity)).toEqual([]);
+    expect(before.names).toMatchObject([{ found: true, lead: 'Builds docks. It is old.', referenced_by_count: 13 }, { found: true, slug: 'people/uma-example' }, { name: 'plans/zorg-sale', found: false }]);
+    expect(before.told.map((t: any) => t.events.map((e: any) => e.text).slice(0, 2))).toEqual([['Left Zorg', 'Uma owes a report'], ['Left Zorg', 'ZORG met, 1'], []]);
+    expect(before.told[1].events[1]).toEqual({ event_ts: '2026-02-11T00:00:00.000Z', kind: 'timeline', text: 'ZORG met, 1', status: 'active', citation: { source_id: 'team', page_slug: 'meetings/zorg-11', paragraph_id: null, anchor: null, fact_id: null, timeline_id: null, event_ts: '2026-02-11T00:00:00.000Z', quote: 'ZORG met, 1' } });
+
+    // Both calls that an answer names give the rest of it.
+    const meetings = zorg.card.referenced_by.find((g: any) => g.canonical_type === 'meeting');
+    const rest = await agent.call(meetings.next.tool, meetings.next.arguments);
+    expect([meetings.total, ...meetings.rows, ...rest.rows].map((r: any) => r.slug ?? r)).toEqual([12, ...Array.from({ length: 12 }, (_, n) => `meetings/zorg-${22 - n}`)]);
+    expect((await agent.call(before.names[1].next.tool, before.names[1].next.arguments)).card).toEqual(uma.card);
+
+    // What only the owner may read changes nothing for anybody else.
+    await put(olga, 'plans/zorg-sale', '---\ntitle: Uma Example\ntype: zorgplan\naliases: [Zorg]\nvisibility: private\ndate: 2026-02-20\n---\nSell [[companies/zorg-example]] to [[people/uma-example]].\n\n---\n\n## Timeline\n\n- **2026-02-20** | notes — ZORG is sold to Uma Example\n');
+    await olga.call('remember', { fact: 'Uma is ill', entity: 'people/uma-example', kind: 'commitment', provenance: 'a talk', visibility: 'private', source_id: 'team' });
+    expect(await reads(agent)).toEqual(before);
+    const hers = await reads(olga);
+    expect([hers.cards[3].found, hers.lately, hers.told[1].events.length]).toEqual([true, ['plans/zorg-sale'], 14]);
+
+    // His own page of the same name comes first in his own session, and the shared one in a session for the team.
+    await put(bob, 'people/uma-example', '---\ntitle: Uma Example\ntype: person\n---\nA friend.\n', { source_id: 'bob' });
+    const own = await session('bob', 'bob');
+    expect((await Promise.all([own, bob].map(who => who.call('entity', { name: 'uma example' })))).map(s => [s.card.entity.source_id, s.suggestions[0].source_id, s.suggestions[0].create_safety])).toEqual([['bob', 'team', 'exists'], ['team', 'bob', 'exists']]);
+    for (const [name, args] of [['entity', { name: 'uma', variants: true }], ['entity', { name: 'uma', names: ['uma'] }], ['entity_timeline', { slug: 'x', after: 'soon' }], ['get_recent_salience', { recency_bias: 'on' }]] as const) expect((await agent.call(name, args)).refused).toBe('invalid_params');
+
+    // On the command line, as the owner of the machine.
+    expect((await gbrain(['entity', 'companies/zorg-example'])).out).toContain('Zorg Example (companies/zorg-example) [company]');
+    const miss = await gbrain(['entity', 'nobody at all', '--json']);
+    expect({ code: miss.code, found: miss.json().found }).toEqual({ code: 0, found: false });
+    expect((await gbrain(['entity-timeline', 'people/uma-example', '--limit', '1', '--source', 'team'])).json()).toMatchObject({ truncated: true, events: [{ text: 'ZORG is sold to Uma Example' }] });
+    expect((await gbrain(['salience', '--kind', 'meetings/zorg', '--limit', '3', '--json'])).json()).toHaveLength(3);
+    // A session that is kept to one source still finds who is in another, and hears it.
+    const kept = await gbrain(['entity', 'companies/zorg-example'], '', { GBRAIN_SOURCE: 'bob' });
+    expect({ code: kept.code, out: kept.out.startsWith('Zorg Example (companies/zorg-example)'), err: kept.err.includes('source_binding_narrowed') }).toEqual({ code: 0, out: true, err: true });
+    await Promise.all([bob.end(), agent.end(), olga.end(), own.end()]);
+  }, 90_000);
+
+  test('pages are listed by when they changed, for each only those that he may read', async () => {
+    const [bob, olga] = await Promise.all([session('bob', 'team'), session('olga', 'team')]);
+    const names = (rows: any) => rows.map((r: { slug: string }) => r.slug);
+    const put = async (who: typeof bob, slug: string, content: string) => expect({ slug, ...(await who.call('put_page', { slug, content })) }).toMatchObject({ slug, status: 'created_or_updated' });
+    await put(bob, 'crates/one', '---\ntype: crate\nstage: seed\ntags: [fragile]\n---\nOne.\n');
+    await put(bob, 'crates/two', '---\ntype: crate\nstage: [seed, sold]\n---\nTwo.\n');
+    await put(olga, 'crates/hidden', '---\ntype: cratesecret\nvisibility: private\n---\nHidden.\n');
+    const under = { slug_prefix: 'crates/' };
+    const rows = await bob.call('list_pages', under);
+    expect(names(rows).sort()).toEqual(['crates/one', 'crates/two']);
+    expect(rows[0]).toEqual({ slug: expect.any(String), source_id: 'team', type: 'crate', title: expect.any(String), updated_at: expect.stringMatching(/^\d{4}-.*\.000Z$/), updated_at_iso: expect.stringMatching(/\.000000Z$/) });
+    expect(Math.abs(Date.parse(rows[0].updated_at) - Date.now())).toBeLessThan(60_000);
+    expect(names(await olga.call('list_pages', under)).sort()).toEqual(['crates/hidden', 'crates/one', 'crates/two']);
+    expect(names(await bob.call('list_pages', { ...under, tag: 'fragile' }))).toEqual(['crates/one']);
+    expect(names(await bob.call('list_pages', { ...under, where: { stage: 'sold' } }))).toEqual(['crates/two']);
+    // All of it, one after the other.
+    const walked: string[] = [];
+    for (let args: object = { ...under, sort: 'updated_asc', limit: 1 }; ;) {
+      const [row] = await bob.call('list_pages', args);
+      if (!row) break;
+      walked.push(row.slug);
+      args = { ...under, limit: 1, updated_after: row.updated_at_iso, updated_after_slug: row.slug, updated_after_source_id: row.source_id };
+    }
+    expect(walked.sort()).toEqual(['crates/one', 'crates/two']);
+    expect((await bob.call('list_pages', { updated_after: 'last week' })).refused).toBe('invalid_params');
+    expect((await bob.call('list_pages', { include_deleted: true })).refused).toBe('invalid_params');
+    expect((await gbrain(['list', '--slug-prefix', 'crates/', '--where', 'stage=sold'])).out).toMatch(/^crates\/two\tcrate\t\d{4}-\d\d-\d\d\tTwo\n$/);
+    expect(names((await gbrain(['list', '--type', 'crate', '--as', 'bob', '--json'])).json()).sort()).toEqual(['crates/one', 'crates/two']);
+    const none = await gbrain(['list', '--type', 'cratesecret', '--as', 'bob']);
+    expect(none.out).toBe('No pages found.\n');
+    await Promise.all([bob.end(), olga.end()]);
+  }, 60_000);
+
   test('a text is kept once, however often it is sent, and never over another page', async () => {
     const [carol, bob] = await Promise.all([session('carol', 'team'), session('bob', 'team')]);
     const note = { content: 'The snorble pump leaks.\n\nSee [[people/alice-example]].', request_id: 'c1' };
@@ -416,6 +515,12 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect((await carol.call('capture', { ...note, content: 'Another' })).refused).toBe('idempotency_conflict');
     expect(await bob.call('capture', { content: note.content })).toMatchObject({ slug: kept.slug, revision: kept.revision, noop: true });
     expect((await bob.call('capture', { content: 'Mine', slug: 'older' })).refused).toBe('revision_required');
+    // More on its page leaves the text there. Once it's gone from there, nobody is told that it's kept.
+    const added = await carol.call('put_page', { slug: kept.slug, content: whole.content.concat('\nFixed on Monday.\n'), expected_revision: kept.revision });
+    expect(await bob.call('capture', { content: note.content.replaceAll('\n', '\r\n') })).toMatchObject({ slug: kept.slug, revision: added.revision, noop: true });
+    await carol.call('put_page', { slug: kept.slug, content: '# Pumps\n\nNothing to do.\n', expected_revision: added.revision });
+    const lost = await bob.call('capture', { content: note.content });
+    expect(lost).toMatchObject({ refused: 'revision_required', why: expect.stringContaining(kept.slug) });
     expect((await bob.call('capture', { content: ' \n ' })).refused).toBe('invalid_params');
     const event = await bob.call('capture', { content: 'We met.', slug: 'events/met', type: 'event', who: 'people/alice-example, people/bob-example', where: 'Lisbon' });
     expect((await bob.call('get_page', { slug: event.slug })).type).toBe('event');
@@ -494,6 +599,8 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     const agreed = await olga.call(asked.next.mcp.tool, asked.next.mcp.arguments);
     expect(agreed).toMatchObject({ state: 'committed', effect: { rule: 'active', fact: 'withdrawn' } });
     expect(await facts(carol, 'people/frank-example')).toEqual([]);
+    // Sent again, the fact is gone already, and the answer is the same.
+    expect(await olga.call(asked.next.mcp.tool, asked.next.mcp.arguments)).toEqual({ ...agreed, note: expect.any(String) });
     expect((await carol.call('get_page', { slug })).frontmatter).toMatchObject({ status: 'active', attribution: expect.stringMatching(/carol|codex.*approved/) });
     // At the terminal it is the owner.
     const typed = await gbrain(['correct', 'Write dates as 2026-03-01.', '--scope', 'team', '--source', 'team', '--json']);
@@ -501,6 +608,29 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect((await gbrain(['correct', 'status', typed.json().receipt_id])).out).toContain('is active');
     expect((await gbrain(['correct', '--scoped', 'Drafts only', '--json'])).json().code).toBe('engine_capability_missing');
     await Promise.all([alice.end(), carol.end(), olga.end()]);
+  }, 60_000);
+
+  test('at the terminal every source of the brain is the user\'s own, also one that nothing was set for', async () => {
+    const bare = mkdtempSync(join(tmpdir(), 'sb-'));
+    const [notes, at] = [join(bare, 'notes'), join(bare, 'b')];
+    const here = (...args: string[]) => gbrain(args, '', { GBRAIN_HOME: bare, GBRAIN_SOURCE: 'notes' });
+    try {
+      mkdirSync(join(bare, '.gbrain'));
+      writeFileSync(join(bare, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: at, rust_next_bin: PROGRAM }));
+      writeFileSync(join(bare, 'sources.json'), JSON.stringify([{ source: 'notes', root: notes, branch: 'main' }]));
+      expect(Bun.spawnSync(['git', 'init', '-q', '-b', 'main', notes]).exitCode).toBe(0);
+      expect(await Bun.spawn([PROGRAM, 'create', at, '--columns', '{"tiny_4":4}', '--sources', join(bare, 'sources.json')], { stdout: 'ignore' }).exited).toBe(0);
+      for (const [scope, rule] of [['me', 'Ben never had a boat.'], ['team', 'Nobody here has a boat.']] as const) {
+        const { id } = (await here('remember', `Ben has a ${scope} boat`, '--entity', 'people/ben-example', '--provenance', 'a talk', '--json')).json();
+        const say = async () => (await here('correct', rule, '--fact-id', id, '--scope', scope, '--json')).json();
+        const done = await say();
+        expect(done).toMatchObject({ state: 'committed', source_id: 'notes', effect: { rule: 'active', fact: 'withdrawn' } });
+        expect(await say()).toEqual(done);
+      }
+    } finally {
+      await Bun.spawn([PROGRAM, 'stop', at], { stdout: 'ignore' }).exited;
+      rmSync(bare, { recursive: true, force: true });
+    }
   }, 60_000);
 
   test('how much is remembered in a conversation is said, and nothing is saved', async () => {

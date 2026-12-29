@@ -372,13 +372,14 @@ impl Ask<'_> {
         let rights = self.rights()?;
         let member = self.who.caller.member.as_ref();
         let owner = &access.settings.owner;
-        let mut reads: Vec<&str> = (access.sources.iter())
-            .filter(|s| !s.archived && access.reads(&rights, &s.id))
-            .map(|s| &*s.id)
-            .collect();
-        reads.sort_unstable();
-        let owns = access.sources.iter().map(|s| &s.id);
-        let owns: Vec<&String> = owns.filter(|s| self.owns(&access, s)).collect();
+        let mut all: BTreeSet<String> = access.sources.iter().map(|s| s.id.clone()).collect();
+        if self.who.caller.local {
+            // One that nothing was ever set for has no row.
+            all.extend(self.host.sources());
+        }
+        let reads = |s: &&String| !access.is_archived(s) && access.reads(&rights, s);
+        let reads: Vec<&String> = all.iter().filter(reads).collect();
+        let owns: Vec<&String> = all.iter().filter(|s| self.owns(&access, s)).collect();
         let writes = self.usual(&access);
         Ok(json!({
             "member": member,
