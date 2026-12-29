@@ -1813,3 +1813,39 @@ fn a_purge_takes_what_somebody_made_of_the_open_text() {
         }
     }
 }
+
+/// Somebody has put the private page's own text into Git by hand, as it was or changed a little. A purge takes that too, also from an older version.
+#[test]
+fn a_purge_takes_the_private_text_that_somebody_put_into_git() {
+    let bare = "Alice earns 100.\nBob earns 90.\nEve earns 80.\nDan earns 70.\n";
+    let private = format!("---\nvisibility: private\n---\n{bare}");
+    let more = |text: &str| format!("{text}One more line.\n");
+    let all = [bare.to_string(), more(bare), private.clone(), more(&private)];
+    for (n, copy) in all.iter().enumerate() {
+        for later in [false, true] {
+            let mut t = start(&format!("harms-own-text-{n}-{later}"));
+            t.put("s1", "pay.md", Some(&private));
+            t.commits();
+            t.by_hand("pay.md", Some(copy));
+            t.commits();
+            if later {
+                t.by_hand("pay.md", Some(NOTES));
+                t.commits();
+            }
+            assert!(!t.sees("bob", "pay"), "{n}");
+            assert_eq!(t.others_files("s", "pay.md").unwrap().is_empty(), !later);
+            t.purge("s", t.newer("p1", "pay.md", None), Value::Null, &|_| Ok(()))
+                .unwrap();
+            for _ in 0..2 {
+                t.commits();
+                let there = t.text("pay");
+                assert_eq!((t.in_git("pay.md").is_some(), there.is_some()), (later, later), "{n}");
+                assert!(!there.unwrap_or_default().contains("earns"), "{n}");
+                t.made_again();
+            }
+            t.by_hand("pay.md", Some(copy));
+            t.commits();
+            assert!(!t.sees("bob", "pay") && t.text("pay").is_none(), "{n} {later}");
+        }
+    }
+}

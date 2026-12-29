@@ -1214,11 +1214,32 @@ impl Inner {
         };
         let mut out = Vec::new();
         for (name, there) in names.iter().zip(s.repo.read_all(at, &names)?) {
-            if there.is_some() && self.read(s, &base, name)?.is_none() {
+            if let Some(there) = there
+                && self.read(s, &base, name)?.is_none()
+                && !self.says_the_same(source, path, name, &there)?
+            {
                 out.push((name.clone(), base.clone()));
             }
         }
         Ok(out)
+    }
+    /// Whether this file has the text of the private page `path`, or a part of it, or is private itself. Then somebody has put the page there by hand, and
+    /// it's no page of others. The same if that can't be told.
+    fn says_the_same(&self, source: &str, path: &str, name: &str, bytes: &[u8]) -> Result<bool> {
+        let Ok(Some(t)) = self.pages.read(source, name, bytes) else {
+            return Ok(true);
+        };
+        let (page, body) = (&t.content.page, &t.content.body);
+        let v = self.engine.store.snapshot()?;
+        let r = v.unchecked();
+        let mut known = false;
+        for slug in [path, name].into_iter().filter_map(|n| self.pages.slug(n)) {
+            if r.is_private_text(source, &slug, page, body)? {
+                return Ok(true);
+            }
+            known |= r.has_private_texts(source, &slug)?;
+        }
+        Ok(!known || page.is_private())
     }
 
     /// What a purge notes of all that Git ever had of these files, by every name that they had.
@@ -1245,13 +1266,21 @@ impl Inner {
             let was = |p: &str| self.pages.slug(p).is_some_and(|s| earlier.contains(&s));
             let names = self.engine.look(|all| names(all, source, &f.path));
             for now in names.iter().filter(|n| self.pages.slug(n).is_some()) {
-                // What somebody else wrote under this name isn't the page's.
-                let until = match of_others.iter().find(|o| o.0 == *now) {
-                    Some((_, Base::Nothing)) => continue,
-                    Some((_, Base::Commit(c))) => c,
-                    _ => &at,
-                };
-                let all = s.repo.versions(until, now, was)?;
+                let mut all = s.repo.versions(&at, now, was)?;
+                // What somebody else wrote under this name isn't the page's, but its text can have been there too.
+                if let Some((_, base)) = of_others.iter().find(|o| o.0 == *now) {
+                    let before = match base {
+                        Base::Commit(c) => s.repo.versions(c, now, was)?,
+                        _ => Vec::new(),
+                    };
+                    let mut its = Vec::new();
+                    for v in all {
+                        if before.contains(&v) || self.says_the_same(source, &f.path, &v.0, &v.1)? {
+                            its.push(v);
+                        }
+                    }
+                    all = its;
+                }
                 let mut called: BTreeSet<String> = all.iter().map(|v| v.0.clone()).collect();
                 called.extend(names.iter().cloned());
                 called.extend(earlier.iter().map(|s| format!("{s}.md")));

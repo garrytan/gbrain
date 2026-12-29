@@ -403,8 +403,10 @@ impl Inner {
         let Some(at) = at.filter(|_| !paths.is_empty()) else {
             return Ok(());
         };
+        let paths: BTreeSet<&String> = paths.iter().collect();
+        let paths: Vec<String> = paths.into_iter().cloned().collect();
         let mut h = s.head(None, at, Vec::new());
-        for (path, bytes) in paths.iter().zip(s.repo.read_all(at, paths)?) {
+        for (path, bytes) in paths.iter().zip(s.repo.read_all(at, &paths)?) {
             h.files.push(OnDisk {
                 bytes,
                 ..gone(path)
