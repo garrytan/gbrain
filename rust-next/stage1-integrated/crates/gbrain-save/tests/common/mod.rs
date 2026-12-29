@@ -49,20 +49,23 @@ impl Test {
             b.git(source, &["init", "-q", "-b", "main", "."]);
         }
         b.open();
-        b.set(&Change::PutSettings(Settings {
+        b.lets_them_in();
+        b
+    }
+    fn lets_them_in(&self) {
+        self.set(&Change::PutSettings(Settings {
             owner: "olga".into(),
         }));
         for id in ["olga", "alice", "bob", "carol"] {
-            b.set(&Change::PutMember(Member {
+            self.set(&Change::PutMember(Member {
                 id: id.into(),
                 email: format!("{id}@example.com"),
                 ..Member::default()
             }));
         }
         for (id, owners) in [("team", &[][..]), ("alice", &["alice"]), ("bob", &["bob"])] {
-            b.source(id, owners, false);
+            self.source(id, owners, false);
         }
-        b
     }
     fn repo(&self, source: &str) -> PathBuf {
         self.dir.0.join(source)
@@ -102,6 +105,13 @@ impl Test {
         self.brain = None;
         std::fs::remove_file(self.dir.0.join("brain/records.redb")).unwrap();
         self.open();
+    }
+    /// The machine is lost, and an older backup had nothing that the repositories didn't have.
+    pub fn lost(&mut self) {
+        self.brain = None;
+        std::fs::remove_dir_all(self.dir.0.join("brain")).unwrap();
+        self.open();
+        self.lets_them_in();
     }
     pub fn brain(&self) -> &Brain {
         self.brain.as_ref().unwrap()
