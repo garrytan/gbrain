@@ -39,6 +39,10 @@ fn put(all: &mut Vec<Logged>, bodies: Vec<log::Logged>) -> Result<()> {
 }
 
 impl Rebuild {
+    /// Whether there is a store, whole or not.
+    pub fn has_store(dir: &Path) -> bool {
+        rows_in(dir).exists()
+    }
     /// `None` if the store is whole.
     pub fn begin(dir: &Path, o: &Options) -> Result<Option<Self>> {
         let Some(pages) = o.pages.clone() else {
