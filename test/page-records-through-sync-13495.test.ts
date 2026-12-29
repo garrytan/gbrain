@@ -1,0 +1,171 @@
+/**
+ * A real sync joins two pages (#13241: a file renamed in Git onto the name of a page that is already there; #13495: two
+ * pages that record one file). Everything that hung on the page that goes is on the page that stays, also after the
+ * nightly cleanup has erased the old one, and an agent finds it there.
+ *
+ * Real seams: performSync and performManagedSync on a Git checkout, the purge, and recall and takes_list as a remote
+ * caller; PGLite, and Postgres when DATABASE_URL is set. Synthetic data only.
+ */
+import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { performSync } from '../src/commands/sync.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { dropOriginIndex } from './helpers/origin-index.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+
+type Row = Record<string, any>;
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const commit = (root: string, message: string) => { git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', message); };
+const person = (title: string, body: string) => `---\ntype: person\ntitle: ${title}\n---\n\n${body}\n`;
+const GONE = 'people/alice', STAYS = 'people/alice-example', PEER = 'people/bob-example';
+const setup = ({ root }: { root: string }) => {
+  mkdirSync(join(root, 'people'), { recursive: true }); git(root, 'init', '-q');
+  writeFileSync(join(root, `${GONE}.md`), person('Alice', 'Alice runs the design team.'));
+  writeFileSync(join(root, `${PEER}.md`), person('Bob', 'Bob works with Alice.'));
+  commit(root, 'people');
+};
+const sync = async (engine: BrainEngine, root: string) => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-records-sync-'));
+  try {
+    return await withEnv({ GBRAIN_SYNC_FAILURES_DIR: home }, () => performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 }));
+  } finally { rmSync(home, { recursive: true, force: true }); }
+};
+const id = async (engine: BrainEngine, slug: string) => Number((await engine.executeRaw<Row>("SELECT id FROM pages WHERE source_id = 'default' AND slug = $1", [slug]))[0]!.id);
+const write = <T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => fn(tx), TEST_WRITE_ATTRIBUTION));
+const run = (engine: BrainEngine, sql: string, params: unknown[]) => write(engine, tx => tx.executeRaw<Row>(sql, params));
+
+/** What only the database knows about the page that goes, and a fact with the same row number on the page that stays. */
+async function records(engine: BrainEngine, gone: number, goneSlug: string, staysSlug: string): Promise<void> {
+  const peer = await id(engine, PEER);
+  const seeds: Array<[string, unknown[]]> = [
+    ["INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, source, visibility) VALUES ('default', $1, $1, 1, 'Lives in Lisbon', 'fact', 'test', 'world')", [goneSlug]],
+    ["INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, source, visibility) VALUES ('default', $1, $1, 1, 'Plays the cello', 'fact', 'test', 'world')", [staysSlug]],
+    ["INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, resolved_at, resolved_quality, resolved_outcome) VALUES ($1, 1, 'Ships in May', 'bet', 'world', 0.7, '2024-06-01', 'correct', true)", [gone]],
+    ["INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, page_slug, status, detector) VALUES ('default', 'k1', 'commitment_owed_by_me', 'Send the deck', $1, 'open', 'manual')", [goneSlug]],
+    ["INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, status, claim_text, kind, holder, weight, model_id, acted_by) VALUES ('default', $1, 'c', 'v', 'r', 'rejected', 'Raises in June', 'bet', 'world', 0.5, 'm', 'owner')", [goneSlug]],
+    ["INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer) VALUES ('default', $1, $2, 'advises', 'start', '2020-03-01', 'manual')", [gone, peer]],
+    ["INSERT INTO link_relationships (from_page_id, to_page_id, link_type, scope, source_id, semantics, valid_ranges, status_now, recorded_at, evidence_hash) VALUES ($1, $2, 'advises', 'all', 'default', 'state', '{}', 'live', '2020-03-02', 'x')", [gone, peer]],
+    ["INSERT INTO link_edge_proposals (source_id, from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash, status) VALUES ('default', $1, $1, $2, 'works_at', 'h1', 'rejected')", [gone, peer]],
+    ["INSERT INTO entity_identities (entity_id, source_id, page_id, established_by, canonical) VALUES ('person-alice', 'default', $1, 'manual', true)", [gone]],
+    ["INSERT INTO page_label_guards (page_id, tier) VALUES ($1, 'operator_curated')", [gone]],
+    ["INSERT INTO page_versions (page_id, compiled_truth, frontmatter) VALUES ($1, 'What the page said before', '{}')", [gone]],
+  ];
+  for (const seed of seeds) await run(engine, ...seed);
+}
+
+async function allThere(engine: BrainEngine, gone: number, slug: string): Promise<void> {
+  const old = await engine.executeRaw<Row>('SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE id = $1', [gone]);
+  expect(old).toEqual([{ deleted: true }]);
+  await run(engine, "UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = $1", [gone]);
+  await purgeDeletedPagesCoordinated(engine, 72);
+  expect(await engine.executeRaw('SELECT 1 FROM pages WHERE id = $1', [gone])).toEqual([]);
+  const now = await id(engine, slug);
+  const one = (sql: string, params: unknown[] = [now]) => engine.executeRaw<Row>(sql, params);
+  expect((await one("SELECT fact, row_num AS n FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND entity_slug = $1 AND expired_at IS NULL ORDER BY fact", [slug])).map(row => row.fact)).toEqual(['Lives in Lisbon', 'Plays the cello']);
+  expect(await one('SELECT claim, resolved_quality AS quality FROM takes WHERE page_id = $1')).toEqual([{ claim: 'Ships in May', quality: 'correct' }]);
+  expect(await one("SELECT summary, status FROM open_loops WHERE source_id = 'default' AND page_slug = $1", [slug])).toEqual([{ summary: 'Send the deck', status: 'open' }]);
+  expect(await one("SELECT claim_text AS claim, status FROM take_proposals WHERE source_id = 'default' AND page_slug = $1", [slug])).toEqual([{ claim: 'Raises in June', status: 'rejected' }]);
+  expect(await one("SELECT occurred_on::text AS day FROM link_transitions WHERE from_page_id = $1 AND producer = 'manual'")).toEqual([{ day: '2020-03-01' }]);
+  expect(await one("SELECT recorded_at < '2020-03-03' AS kept FROM link_relationships WHERE from_page_id = $1 AND link_type = 'advises' AND scope = 'all'")).toEqual([{ kept: true }]);
+  expect(await one('SELECT status FROM link_edge_proposals WHERE from_page_id = $1')).toEqual([{ status: 'rejected' }]);
+  expect(await one('SELECT entity_id AS entity FROM entity_identities WHERE page_id = $1')).toEqual([{ entity: 'person-alice' }]);
+  expect(await one('SELECT tier FROM page_label_guards WHERE page_id = $1')).toEqual([{ tier: 'operator_curated' }]);
+  expect(await one("SELECT 1 AS kept FROM page_versions WHERE page_id = $1 AND compiled_truth = 'What the page said before'")).toEqual([{ kept: 1 }]);
+  const asAgent = async (tool: string, params: Row) => JSON.stringify(await dispatchToolCall(engine, tool, params, { remote: true, sourceId: 'default', takesHoldersAllowList: ['world'] } as never));
+  const facts = await asAgent('recall', { entity: slug });
+  for (const fact of ['Lives in Lisbon', 'Plays the cello']) expect(facts).toContain(fact);
+  expect(await asAgent('takes_list', { page_slug: slug })).toContain('Ships in May');
+}
+
+for (const backend of testBackends()) {
+  const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
+  const managed = (body: Parameters<typeof managedBrain>[0]) => managedBrain(body, { ...(databaseUrl ? { databaseUrl } : {}), setup });
+
+  describe(`a sync that joins two pages keeps what hangs on them (${backend})`, () => {
+    /** The file is renamed onto the name of a page that only the database has. */
+    async function renamed(engine: BrainEngine, root: string): Promise<void> {
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await write(engine, tx => tx.putPage(STAYS, { type: 'person', title: 'Alice', compiled_truth: 'Alice runs the design team.', timeline: '', frontmatter: {} }, { sourceId: 'default' }));
+      const gone = await id(engine, GONE);
+      await records(engine, gone, GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      commit(root, 'rename');
+      expect((await sync(engine, root)).status).toBe('synced');
+      const again = await sync(engine, root);
+      expect([again.status, again.held]).toEqual(['up_to_date', undefined]);
+      await allThere(engine, gone, STAYS);
+    }
+
+    test('a file renamed onto a page that is there already, without managed writes', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'gbrain-records-root-'));
+      setup({ root });
+      const pglite = new PGLiteEngine();
+      const { engine, close } = databaseUrl ? await isolatedPersistencePostgres(databaseUrl) : { engine: pglite as BrainEngine, close: () => pglite.disconnect() };
+      try {
+        if (!databaseUrl) { await pglite.connect({}); await pglite.initSchema(); }
+        await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [root]);
+        await renamed(engine, root);
+      } finally { await close(); rmSync(root, { recursive: true, force: true }); }
+    }, 180_000);
+
+    test('a file renamed onto a page that is there already, with managed writes', () => managed(({ engine, root }) => renamed(engine, root)), 180_000);
+
+    test('a rename back and a rename again: the page keeps everything', () => managed(async ({ engine, root }) => {
+      await renamed(engine, root);
+      renameSync(join(root, `${STAYS}.md`), join(root, `${GONE}.md`));
+      commit(root, 'rename back');
+      const result = await sync(engine, root);
+      expect([result.status, result.renamed, result.held]).toEqual(['synced', 1, undefined]);
+      const page = await id(engine, GONE);
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [page])).toEqual([{ claim: 'Ships in May' }]);
+      expect((await engine.executeRaw<Row>("SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL ORDER BY fact", [GONE])).map(row => row.fact)).toEqual(['Lives in Lisbon', 'Plays the cello']);
+    }), 180_000);
+
+    test('a page with other readers at the new name gets nothing: the old page keeps its records past the cleanup, and the sync says so', () => managed(async ({ engine, root }) => {
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await write(engine, tx => tx.putPage(STAYS, { type: 'person', title: 'Alice', compiled_truth: 'Alice runs the design team.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'default' }));
+      const gone = await id(engine, GONE);
+      await records(engine, gone, GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`));
+      commit(root, 'rename');
+      const result = await sync(engine, root);
+      expect(result.identityDowngrades?.map(pair => [pair.from, pair.to, pair.reason])).toEqual([[`${GONE}.md`, `${STAYS}.md`, 'access_differs']]);
+      const purged = await purgeDeletedPagesCoordinated(engine, 0, { automatic: true });
+      expect(purged.slugs).toEqual([]);
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [gone])).toEqual([{ claim: 'Ships in May' }]);
+      expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [GONE])).toEqual([{ fact: 'Lives in Lisbon' }]);
+      expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL", [STAYS])).toEqual([{ fact: 'Plays the cello' }]);
+    }), 180_000);
+
+    test('two pages that record one file: the sync merges the copy into the page the file names', () => managed(async ({ engine, root }) => {
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await dropOriginIndex(engine);
+      const [page] = await engine.executeRaw<Row>("SELECT compiled_truth, timeline, trust_tier::text AS tier FROM pages WHERE source_id = 'default' AND slug = $1", [GONE]);
+      const copy = `${GONE}-copy`;
+      await write(engine, async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.write_trust_tier', $1, true)", [page!.tier]);
+        await tx.putPage(copy, { type: 'person', title: 'Alice', compiled_truth: page!.compiled_truth, timeline: page!.timeline ?? '', frontmatter: {}, content_hash: crypto.randomUUID() }, { sourceId: 'default' });
+        await tx.executeRaw("UPDATE pages SET source_path = $2 WHERE source_id = 'default' AND slug = $1", [copy, `${GONE}.md`]);
+      });
+      const gone = await id(engine, copy);
+      await records(engine, gone, copy, GONE);
+      writeFileSync(join(root, `${PEER}.md`), person('Bob', 'Bob works with Alice and Carol.'));
+      commit(root, 'edit another page');
+      const result = await sync(engine, root);
+      expect(result.origin_twins_resolved).toMatchObject({ twins_merged: 1, failed: 0 });
+      expect(result.origin_twins_resolved!.notice).toContain('facts, takes, open loops and history moved');
+      await allThere(engine, gone, GONE);
+    }), 180_000);
+  });
+}
