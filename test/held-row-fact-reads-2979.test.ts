@@ -177,8 +177,8 @@ for (const kind of testBackends()) {
 
     test("the owner's remote caller and the local caller read every held row, as before", async () => {
       for (const who of ['owner', 'local']) for (const p of [UNPAGED, OPEN, GONE, OWN, CHAIN]) {
-        const before = who === 'local' ? { ...every(p, true), delta: false, context_pack: false } : every(p, p !== OWN);
-        expect({ who, claim: p.claim, ...(await seen(who, p)) }).toEqual({ who, claim: p.claim, ...before });
+        const expected = every(p, who === 'local' || p !== OWN);
+        expect({ who, claim: p.claim, ...(await seen(who, p)) }).toEqual({ who, claim: p.claim, ...expected });
       }
     }, 120_000);
   });
