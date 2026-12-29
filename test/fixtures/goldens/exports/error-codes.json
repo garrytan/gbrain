@@ -786,6 +786,7 @@
     "rust_engine_addon_mismatch",
     "rust_engine_addon_missing",
     "rust_engine_retired",
+    "rust_engine_starting",
     "rust_snapshot_stopped",
     "rust_store_locked",
     "rust_store_unreadable",
