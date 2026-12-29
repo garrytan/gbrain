@@ -46,12 +46,12 @@ export async function waitingFactPages(engine: BrainEngine, sourceId: string): P
   return new Map(rows.map(row => [row.slug, Number(row.n)]));
 }
 
-/** What a waiting proposal's line says and the note it belongs to; `back`: that fact stands in a note again, and a forget goes by its claim. */
+/** What a waiting proposal's line says and the note it belongs to; `back`: that fact stands in a note again, and a forget goes by its claim (about its subject, or about anyone when it has none). */
 export async function readWaitingLine(engine: BrainEngine, id: number): Promise<{ slug: string | null; text: string | null; back: boolean }> {
   const { slug, text } = waitingLineSql('tp');
   const [row] = await engine.executeRaw<{ slug: string | null; text: string | null; back: boolean }>(`SELECT ${slug} AS slug, ${text} AS text,
       EXISTS (SELECT 1 FROM facts w JOIN facts b ON b.source_id = w.source_id AND b.id <> w.id AND b.expired_at IS NULL AND b.row_num IS NOT NULL
-          AND (b.source_markdown_slug = w.source_markdown_slug OR b.entity_slug = w.entity_slug) AND gbrain_fact_fingerprint(b.fact) = gbrain_fact_fingerprint(w.fact)
+          AND (b.source_markdown_slug = w.source_markdown_slug OR b.entity_slug = w.entity_slug OR w.entity_slug IS NULL) AND gbrain_fact_fingerprint(b.fact) = gbrain_fact_fingerprint(w.fact)
         WHERE tp.target_table = 'facts' AND w.id = tp.target_id) AS back
     FROM trust_proposals tp WHERE tp.id = $1`, [id]);
   return row ?? { slug: null, text: null, back: false };

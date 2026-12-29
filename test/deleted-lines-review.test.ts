@@ -137,15 +137,15 @@ async function quietly(run: () => Promise<void>): Promise<void> {
   try { await run(); } finally { console.log = log; }
 }
 /** `gbrain trust review --accept-all --waiting <note>`, with the owner typing the token; returns what he was shown. */
-async function acceptNote(b: Brain): Promise<string> {
+async function acceptNote(b: Brain, slug = SLUG, asked = 1): Promise<string> {
   const input = new PassThrough(), output = new PassThrough();
   let prompt = '';
   output.on('data', chunk => { prompt += String(chunk); const token = /Type (\S+) to confirm/.exec(prompt)?.[1]; if (token) input.write(`${token}\n`); });
   __setConfirmationIoForTests({ probe: { stdinIsTTY: true, stdoutIsTTY: true, env: { GBRAIN_INTERACTIVE: '1' } }, input, output, timeoutMs: 3000 });
-  try { await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'review', ['--accept-all', '--waiting', SLUG])); }
+  try { await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'review', ['--accept-all', '--waiting', slug])); }
   finally { __setConfirmationIoForTests(null); _resetCliExitVerdictForTests(); }
   await settleManagedGitEffects(b.engine);
-  expect(prompt.match(/to confirm/g)).toHaveLength(1);
+  expect(prompt.match(/to confirm/g) ?? []).toHaveLength(asked);
   return prompt;
 }
 
@@ -261,4 +261,20 @@ onEach('a sync never settles a confirmed fact that waits, whatever it reads late
   await b.sync();
   await b.night();
   expect((await b.rows()).facts).toContain('Agent saved a giraffe');
+});
+
+onEach('a fact without a subject that another note also holds is not deleted there', async b => {
+  await b.agent('remember', { fact: 'She likes zebras', provenance: 'chat', visibility: 'world' });
+  const [{ slug }] = await b.engine.executeRaw<{ slug: string }>('SELECT source_markdown_slug AS slug FROM facts WHERE entity_slug IS NULL AND expired_at IS NULL') as [{ slug: string }];
+  const file = join(b.root, `${slug}.md`);
+  git(b.root, 'add', '-A');
+  await b.settle();
+  await confirmAll(b);
+  writeFileSync(file, trim(readFileSync(file, 'utf8')));
+  await b.settle();
+  expect(await b.kept()).toEqual(['facts']);
+  await acceptNote(b, slug, 0); // its only item is refused, so there is nothing to confirm
+  expect(await b.kept()).toEqual(['facts']);
+  expect(b.read()).toContain('| She likes zebras |');
+  expect((await lines(b)).facts.filter(fact => fact === 'She likes zebras')).toHaveLength(2);
 });
