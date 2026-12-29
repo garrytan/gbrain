@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { autoFixFrontmatter } from '../src/core/brain-writer.ts';
-import { frontmatterCandidates } from '../src/core/repair/frontmatter.ts';
+import { frontmatterRewrite } from '../src/core/repair/frontmatter.ts';
 
 const filePath = 'notes/garden-plan.md';
 const EXAMPLE = '```yaml\nslug: first-post\ntitle: A post\n```\n';
@@ -43,8 +43,8 @@ for (const [name, eol] of [['LF', '\n'], ['CRLF', '\r\n']] as const) {
 }
 
 test('gbrain repair frontmatter --include-ambiguous proposes only the slug line', () => {
-  const { interpretive } = frontmatterCandidates(`---\ntitle: Garden plan\nslug: other/page\n---\n\n${EXAMPLE}\n${CODE}`, filePath, { expectedSlug: 'notes/garden-plan', slugExempt: () => false });
-  expect(interpretive?.content).toBe(`---\ntitle: Garden plan\n\n---\n\n${EXAMPLE}\n${CODE}`);
+  const rewrite = frontmatterRewrite(`---\ntitle: Garden plan\nslug: other/page\n---\n\n${EXAMPLE}\n${CODE}`, filePath, { expectedSlug: 'notes/garden-plan', slugExempt: () => false });
+  expect(rewrite?.content).toBe(`---\ntitle: Garden plan\n\n---\n\n${EXAMPLE}\n${CODE}`);
 });
 
 describe('gbrain frontmatter validate --fix', () => {
