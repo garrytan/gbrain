@@ -61,7 +61,7 @@ const PAGE = 500;
 
 export function googleContactsIdentityLinksValueRefusal(value: string): string | null {
   return onOffWord(value) !== undefined ? null
-    : `${IDENTITY_LINKS_CONFIG_KEY} must be on or off (also accepts true/false/1/0; default on: Google Contacts sync links exact-email/phone matches automatically; got "${value}"). Nothing was written.`;
+    : `${IDENTITY_LINKS_CONFIG_KEY} must be on or off (also accepts true/false, yes/no and 1/0; default on: Google Contacts sync links exact-email/phone matches automatically; got "${value}"). Nothing was written.`;
 }
 
 export async function identityLinksOn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
