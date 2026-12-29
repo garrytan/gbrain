@@ -5,7 +5,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { ChildWorkerSupervisor } from '../core/minions/child-worker-supervisor.ts';
-import { MIGRATE_PAUSE_MARKER_PREFIX, autopilotLockPath, autopilotPaused, autopilotPausedMarkerPath, endMigratePause, markerHolderAlive } from '../core/autopilot-paths.ts';
+import { MIGRATE_PAUSE_MARKER_PREFIX, autopilotLockPath, autopilotPaused, autopilotPausedMarkerPath, markerHolderAlive } from '../core/autopilot-paths.ts';
 import { OwnerProcessingState } from '../core/minions/processing-state.ts';
 import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import { gbrainPath as gbrainHomePath, loadConfig, loadConfigFileOnly } from '../core/config.ts';
@@ -336,14 +336,14 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
       // orphan parks this daemon forever. An operator's manual hold (no
       // migrate signature) is never touched, and a live migrate's marker
       // reads alive and is honored.
-      let orphaned = false, body = '';
+      let orphaned = false;
       try {
-        body = readFileSync(autopilotPausedMarkerPath(), 'utf-8');
+        const body = readFileSync(autopilotPausedMarkerPath(), 'utf-8');
         orphaned = body.startsWith(MIGRATE_PAUSE_MARKER_PREFIX) && markerHolderAlive(body) === 'dead';
       } catch { /* vanished or unreadable: fall through to the normal pause */ }
       if (orphaned) {
         console.log('[autopilot] clearing an orphaned pause marker (its migrate process is dead); resuming.');
-        try { endMigratePause(autopilotPausedMarkerPath(), body); } catch { /* already gone */ }
+        try { unlinkSync(autopilotPausedMarkerPath()); } catch { /* already gone */ }
       }
       if (autopilotPaused()) {
         if (!state.pausedAnnounced) {
