@@ -5,7 +5,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { CRMode } from '../types.ts';
-import { pageBodyBytesSql, pageBudgetLimitedFilter } from '../page-size-policy.ts';
+import { embeddablePageFilter, pageBodyBytesSql, pageBudgetLimitedFilter } from '../page-size-policy.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quoteIdentifier } from '../search/embedding-column.ts';
@@ -31,6 +31,7 @@ export type EmbedAllPageState = 'done' | 'left' | 'archived' | 'embed_skip' | 'q
 const PROJECTED = trustedSql(currentTextProjectionFilter('p'));
 const LIVE_CHUNK = trustedSql(chunkGenerationFilter('p', 'cc'));
 const BUDGET_LIMITED = trustedSql(pageBudgetLimitedFilter('p'));
+const EMBEDDABLE = trustedSql(embeddablePageFilter('p'));
 const BODY_BYTES = trustedSql(pageBodyBytesSql('p'));
 const NOT_QUARANTINED = trustedSql(quarantineFilterFragment('p'));
 const READABLE = trustedSql(rederiveHiddenSql('pages', 'p'));
@@ -54,7 +55,7 @@ export async function readEmbedAllRemainingText(raw: Raw, mark: EmbedAllMark, so
   const { text, params } = renderFragment(sqlFragment`SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
         COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
       FROM content_chunks c JOIN pages p ON p.id = c.page_id
-      WHERE p.deleted_at IS NULL${source} AND NOT (${embedAllDone(mark)})
+      WHERE p.deleted_at IS NULL${source} AND NOT (${embedAllDone(mark)}) AND ${EMBEDDABLE}
       GROUP BY p.id, p.title, p.contextual_retrieval_mode`);
   return await raw.executeRaw<EmbedAllTextRow>(text, params) ?? [];
 }
