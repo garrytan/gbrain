@@ -352,7 +352,7 @@ interface RetiredRecord { epochs: Set<number>; worktrees: Set<string>; roots: Se
 /** GBRA-133: `brain` is awaited only after the read is sent, so the caller's persistence_brain read shares its round trip. */
 async function readRetired(engine: BrainEngine, brain: Promise<{ brain_id: string }>): Promise<RetiredRecord> {
   const rowsRead = engine.executeRaw<{ outcome: { brain_id?: string; retired_mode_epoch?: number; worktrees?: Array<{ id: string; roots: string[] }>; source_roots?: string[] } }>(
-    "SELECT outcome FROM persistence_topology_changes WHERE operation='writer_deactivate' AND state='committed'");
+    "SELECT outcome FROM persistence_topology_changes WHERE operation IN ('writer_deactivate','writer_release') AND state='committed'");
   const [rows, { brain_id: brainId }] = await Promise.all([rowsRead, brain]);
   const retired: RetiredRecord = { epochs: new Set(), worktrees: new Set(), roots: new Set() };
   const canonical = (path: string) => { try { return canonicalFilesystemPath(path); } catch { return path; } };

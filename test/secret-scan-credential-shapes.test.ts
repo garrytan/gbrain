@@ -7,24 +7,21 @@
  * regex-expressed trailing trim, idempotence), CEO-12 ordering and the DX-5
  * `since` field, CRLF across every new line pattern (ENG-17).
  *
- * Every credential-shaped value is random and assembled at runtime from
+ * Every credential-shaped value is made up from a fixed seed and assembled at runtime from
  * parts (CEO-10): no literal secret, no literal URL with userinfo.
  */
-import { describe, expect, test } from 'bun:test';
-import { randomBytes } from 'crypto';
+import { beforeEach, describe, expect, test } from 'bun:test';
 import { correctedEntropy, patternSince, redactFindings, scanText, shannonEntropy } from '../src/core/secret-scan.ts';
 import { PROVIDER_KEY_SHAPES, PROVIDER_PREFIX_PROSE } from './helpers/provider-keys.ts';
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-/** Random alphanumeric string that always carries a digit (entropy rule input). */
-function rand(n: number): string {
-  const bytes = randomBytes(n);
-  let s = '';
-  for (let i = 0; i < n; i++) s += ALNUM[bytes[i]! % ALNUM.length];
-  return s.slice(0, n - 1) + String(bytes[0]! % 10);
-}
-const hex = (n: number) => randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n);
-/** Deterministic twin of rand(): the same shape from a seeded generator, so a case never flakes. */
+let seed = 0;
+/** Every test draws the same values on every run, alone or with the others, so none can fall below the entropy rule by chance. */
+beforeEach(() => { seed = 0; });
+/** Made-up alphanumeric string that always carries a digit (entropy rule input); each call in a test gives another one. */
+const rand = (n: number): string => seededRand(n, ++seed);
+const hex = (n: number): string => [...rand(n)].map(c => (c.charCodeAt(0) % 16).toString(16)).join('');
+/** The seeded generator behind `rand`. */
 function seededRand(n: number, seed: number): string {
   let a = seed >>> 0;
   const next = () => {

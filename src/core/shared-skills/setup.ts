@@ -4,6 +4,8 @@ import { spawnSync } from '../spawn.ts';
 import { gbrainPath, isThinClient } from '../config.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+import { hostIdFor } from '../persistence/identity.ts';
+import { lostOwnerHint } from '../persistence/owner-refusal.ts';
 import { claimWorktree, getWorktreeBinding, readPersistenceBrain } from '../persistence/ownership.ts';
 import { unboundBindCommand } from '../persistence/unbound-source.ts';
 import { activateSharedSkillPersistence } from '../persistence/skill-activation.ts';
@@ -210,6 +212,12 @@ export async function setupSharedBrainContent(ctx: OperationContext, options: Sh
     }
     throw opError('local_conflict', 'The canonical root changed after setup began.',
       `Content setup for source ${sourceId} began at ${prior.root}; resume it with --content-root ${prior.root}, or ask the user before abandoning that setup.`);
+  }
+  const owner = existingRoot && !existed ? (await getWorktreeBinding(ctx.engine, sourceId))?.owner_host_id : undefined;
+  if (owner && owner !== hostIdFor(ctx.engine)) {
+    // The folder is on the computer that owns the source. This one only opens the brain, so the owner's checkpoint stays as it is.
+    receipt.pending_actions = [`Source ${sourceId} has its folder on another computer (host ${owner}). Its pages can be read here, and saves from here wait for that computer.`, lostOwnerHint(owner)];
+    return receipt;
   }
   if (existingRoot && !existed) {
     throw opError('local_conflict', 'The registered content root is missing; restore it rather than creating a replacement.',

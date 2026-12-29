@@ -62,16 +62,18 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
   for (const rowsOfPage of Map.groupBy(placed, row => JSON.stringify([pageOf(row), row.source])).values()) {
     const page = pageOf(rowsOfPage[0]!)!;
     const held = (await engine.readPageSnapshot(page, { sourceId: input.sourceId }))?.page;
-    // A row that cannot be ended counts as failed and stays: a retirement that refuses would stop the whole sync.
-    const group = rowsOfPage.filter(row => row.row_num === null || held && !isSegmentedPage(held)
-      && endFactRow(held.compiled_truth ?? '', Number(row.row_num), fact => ({ ...fact, active: false }), { slug: page, fact: row }) !== null);
-    result.failed += rowsOfPage.length - group.length;
-    if (!group.length) continue;
-    const out = await retireConnectorFacts(engine, input.sourceId, page, { factSource: group[0]!.source!, factIds: group.map(row => Number(row.id)), note: `retired: ${input.reason}`, keep });
-    const retired = Number(out.facts_retired ?? 0);
-    result.retired += retired;
-    result.failed += group.length - retired;
-    if (retired && group.some(row => row.row_num !== null) && !result.pages.includes(page)) result.pages.push(page);
+    // The table a row stands in, above the timeline marker or below it (#13338): one write ends the rows of one table.
+    const tableOf = (row: FactRow) => row.row_num === null ? 'database' : held && !isSegmentedPage(held)
+      && (['compiled_truth', 'timeline'] as const).find(key => endFactRow(held[key] ?? '', Number(row.row_num), fact => ({ ...fact, active: false }), { slug: page, fact: row }) !== null) || null;
+    for (const [table, group] of Map.groupBy(rowsOfPage, tableOf)) {
+      // A row that cannot be ended counts as failed and stays: a retirement that refuses would stop the whole sync.
+      if (!table) { result.failed += group.length; continue; }
+      const out = await retireConnectorFacts(engine, input.sourceId, page, { factSource: group[0]!.source!, factIds: group.map(row => Number(row.id)), note: `retired: ${input.reason}`, keep });
+      const retired = Number(out.facts_retired ?? 0);
+      result.retired += retired;
+      result.failed += group.length - retired;
+      if (retired && table !== 'database' && !result.pages.includes(page)) result.pages.push(page);
+    }
   }
   return result;
 }

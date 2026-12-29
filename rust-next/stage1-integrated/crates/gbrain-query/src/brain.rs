@@ -576,13 +576,6 @@ impl Brain {
             }
             return Err(Error::Refused("no_sources: this brain has no repositories, so its pages can't be read or saved by name".into()));
         };
-        if self.is_copy && name == "move_page" {
-            return Ok(json!({ "refused": {
-                "code": "engine_capability_missing",
-                "message": "In a copy of another brain, pages can't move to another source yet. Nothing was moved.",
-                "suggestion": "Move them in the brain that this is a copy of, then make a new copy.",
-            } }));
-        }
         let named = |name: &str, caller: &Caller| {
             let readable = brain.engine().store.newest().readable(caller);
             self.lookup.named(&name_key(name), &readable).iter().map(u64::from).collect()
