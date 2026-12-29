@@ -37,7 +37,6 @@ import { storedTrustTier } from '../trust/tier.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { valueHash } from '../chronicle/ontology.ts';
 import { PROFILE_METRIC_SQL_PATTERN } from '../profile/facets.ts';
-import type { SqlFragment } from './fragment.ts';
 
 export type EmbeddingCast = '::vector' | '::halfvec';
 
