@@ -148,6 +148,10 @@ the output cap is not retried: the refresh fails with
 again until `cycle.standing_questions.max_output_tokens` is raised. A failed
 refresh never removes the previous answer.
 
+Removing a source removes its pins, their answers and their evidence. While a
+source is archived its pins are kept and not refreshed; they resume when the
+source is restored.
+
 ### What is read of a long page
 
 A refresh reads up to 1,500 characters of each page. A page that fits is read

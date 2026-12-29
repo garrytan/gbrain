@@ -55,6 +55,25 @@ test('the owner saves, looks at, replaces and removes a key, and every step is i
   await expect(page.getByRole('cell', { name: 'saved_key', exact: true })).toHaveCount(7);
 });
 
+test('a key shown right after it was replaced stays on the page while the list is slow to load', async ({ page, brain }) => {
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#credentials`);
+  await save(page, 'Doorbell', FIRST);
+  const list = '**/admin/api/v1/connections?store=vault';
+  await page.route(list, async route => { const response = await route.fetch(); await new Promise(done => setTimeout(done, 1_500)); await route.fulfill({ response }); });
+  const loaded = page.waitForResponse(list);
+  await page.getByRole('button', { name: 'Replace Doorbell', exact: true }).click();
+  const replace = page.getByRole('dialog', { name: 'Replace the key for Doorbell', exact: true });
+  await replace.getByLabel('New key', { exact: true }).fill(SECOND);
+  await replace.getByRole('button', { name: 'Replace key', exact: true }).click();
+  await expect(replace).toBeHidden();
+  await page.getByRole('button', { name: 'Show Doorbell', exact: true }).click();
+  await expect(page.locator('code')).toHaveText(SECOND);
+  await loaded;
+  await page.waitForTimeout(500);
+  await expect(page.locator('code')).toHaveText(SECOND);
+});
+
 test('a key GBrain can use has a switch, and a shown key hides by itself', async ({ page, brain }) => {
   await page.clock.install();
   await page.goto(await brain.loginLink());

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375408,
-    "stdoutSha256": "03ca87220e9be2d855beae91a0eb17d5bb60cbf0181d7855b296cf7c7963e89c",
+    "stdoutBytes": 375514,
+    "stdoutSha256": "9ff8bd5c4cfca63c054c3c6b3cd413ceb5b54195d577a99fa018e7ce51599976",
     "toolNames": [
       "remember",
       "entity",
@@ -1013,7 +1013,7 @@
         "scope": "write"
       },
       {
-        "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default 72), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
+        "description": "Admin-only. Hard-deletes pages whose deleted_at is older than older_than_hours (default purge.retention_hours, 72 unless set), in every source. Cascades through content_chunks, page_links, chunk_relations. Trusted local CLI only; the command is `gbrain pages purge-deleted`, which asks first (yes: true is the consent). Manual escape hatch alongside the autopilot purge phase.",
         "idempotent": false,
         "local_only": true,
         "mutating": true,
@@ -1031,7 +1031,7 @@
               "type": "string"
             },
             "older_than_hours": {
-              "description": "Age cutoff in hours. Default 72.",
+              "description": "Age cutoff in hours. Default purge.retention_hours, 72 unless set.",
               "type": "number"
             },
             "yes": {
@@ -8392,7 +8392,7 @@
         "schema": {
           "properties": {
             "dated_since": {
-              "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD).",
+              "description": "Only pages whose own date (authored effective date, else frontmatter date/start) is on/after this date (YYYY-MM-DD, or an age like 7d).",
               "type": "string"
             },
             "dry_run": {
@@ -8412,7 +8412,7 @@
               "type": "boolean"
             },
             "since": {
-              "description": "Only pages UPDATED on/after this date (YYYY-MM-DD). Use --dated-since for the page's own date.",
+              "description": "Only pages UPDATED on/after this date (YYYY-MM-DD, or an age like 7d). Use --dated-since for the page's own date.",
               "type": "string"
             },
             "yes": {
