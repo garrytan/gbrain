@@ -565,6 +565,7 @@ export function renderSessionParts(
         ...(opts.owner && (meta.ownerBasis ?? meta.savedOwnerBasis) && !owner && messages.some((m) => m.fromAgent) ? { owner_turns: 0 } : {}),
       },
     };
+    if (meta.privateNotes) fm.visibility = 'private';
     if (opts.provider !== undefined) fm.trust_tier = 'external_untrusted';
     if (owner) fm[SPEAKER_OWNER_KEY] = owner;
     const body = group.map((b) => b.text).join('\n\n');

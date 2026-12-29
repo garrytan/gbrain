@@ -27,7 +27,7 @@ import { makeContextPackIpcHandler } from '../src/mcp/context-pack-handler.ts';
 import { turnContextWithBrief } from '../src/mcp/resolve-ipc-binding.ts';
 import { stdioFirstSessionLane } from '../src/mcp/server.ts';
 import { __resetPrivateVisibilityCacheForTests, currentCallerAccess, withCallerAccess } from '../src/core/search/private-visibility.ts';
-import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
+import { __resetHotMemoryCacheForTests, getBrainHotMemoryMeta } from '../src/core/facts/meta-hook.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../src/core/context/turn-context-envelope.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import type { FolderRule } from '../src/core/access/folder-rules.ts';
@@ -340,6 +340,19 @@ for (const kind of testBackends()) {
         }
       }, 60_000);
 
+      test('the recent facts beside the owner\'s pack leave out what the pack leaves out', async () => {
+        const auth = await provider().verifyAccessToken(tokens.owner!) as unknown as AuthInfo;
+        const beside = async (op: string, params: Record<string, unknown>) => {
+          fresh();
+          const reply = await dispatchToolCall(engine, op, params, { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'], metaHook: getBrainHotMemoryMeta, includeMeta: true });
+          expect(reply.isError).toBeFalsy();
+          return JSON.stringify((reply._meta as Record<string, unknown> | undefined)?.brain_hot_memory ?? null).includes(PRIVATE_FACT);
+        };
+        for (const [op, params] of PULLS) expect([op, await beside(op, params), await beside(op, { ...params, include_private: false })]).toEqual([op, true, false]);
+        await engine.setConfig(PRIVATE_NOTES_KEY, 'off');
+        for (const [op, params] of PULLS) expect([op, await beside(op, params)]).toEqual([op, false]);
+      }, 60_000);
+
       test('a call the owner makes on someone\'s behalf keeps its own delta cursor while private notes are off', async () => {
         await engine.setConfig(PRIVATE_NOTES_KEY, 'off');
         fresh();
@@ -443,6 +456,7 @@ describe('which hook sessions claim to be the owner\'s own', () => {
   test('a terminal a script opened, or a tmux or screen nobody looks at, leaves GBrain unsure', () => {
     const claude = p('claude');
     const tmux = piped('tmux', 'new-session', '-d');
+    const init: AncestorProcess = { pid: 1, args: ['/sbin/init'] };
     for (const [why, ancestry, attached, expected] of [
       ['a Node script', [claude, shell, piped('node', 'drive-claude.js')], true, 'unsure'],
       ['a Python script, without a shell', [claude, piped('/usr/bin/python3.12', 'bot.py')], true, 'unsure'],
@@ -454,10 +468,29 @@ describe('which hook sessions claim to be the owner\'s own', () => {
       ['the VS Code server\'s terminal', [claude, shell, piped('node', '/x/bootstrap-fork', '--type=ptyHost')], true, 'owner'],
       ['a terminal written in Python', [claude, shell, piped('python3', '/usr/bin/terminator')], true, 'owner'],
       ['a remote login', [claude, shell, piped('sshd:', 'alice@pts/0')], true, 'owner'],
+      ['a compiled program', [claude, shell, piped('/opt/chat-bridge/bridge')], true, 'unsure'],
+      ['a script under the runtime\'s other name', [claude, shell, piped('nodejs', 'drive-claude.js')], true, 'unsure'],
+      ...['zellij', 'dtach', 'abduco', 'tmate', 'script', 'unbuffer'].map((name): [string, AncestorProcess[], boolean, SessionOwner] => [name, [claude, shell, piped(name)], true, 'unsure']),
+      ['a program that has ended', [claude, shell, init], true, 'unsure'],
+      ['a container that runs its agent first', [claude, { pid: 1, args: ['claude'] }], true, 'unsure'],
+      ...['alacritty', '/usr/libexec/gnome-terminal-server', 'wezterm-gui', '/usr/bin/konsole', '/usr/share/code/code', 'nvim', 'agetty', 'sshd: alice@pts/0', 'sshd-session: alice@pts/0'].map((name): [string, AncestorProcess[], boolean, SessionOwner] => [name, [claude, shell, piped(name)], true, 'owner']),
+      ['a macOS app', [claude, shell, p('login', '-pf', 'alice'), piped('/Applications/My', 'Terminal.app/Contents/MacOS/Terminal')], true, 'owner'],
+      ['iTerm\'s own server', [claude, shell, p('login'), piped('/Users/alice/Library/Application', 'Support/iTerm2/iTermServer-3.6.1', '/socket')], true, 'owner'],
+      ['a login at the console', [claude, shell, p('/bin/login', '-p', '--'), init], true, 'owner'],
+      ['a shell Windows opened in WSL', [claude, shell, { pid: 9, args: ['/init'] }, init], true, 'owner'],
+      ['a shell opened in a running container', [claude, shell, { ...init, args: ['node', 'server.js'], entered: true }], true, 'owner'],
+      ['an agent started in a running container without a shell', [claude, { ...init, entered: true }], true, 'unsure'],
     ] as Array<[string, AncestorProcess[], boolean, SessionOwner]>) {
       expect({ why, whose: whose(ancestry, CLI, attached) }).toEqual({ why, whose: expected });
       const codex = ancestry.map((a) => (a === claude ? p('codex') : a));
       expect({ why, whose: whose(codex, {}, attached) }).toEqual({ why, whose: expected });
+    }
+  });
+
+  test('the owner can vouch for a terminal GBrain does not know, never for one a script opened or nobody looks at', () => {
+    const vouched = { ...CLI, GBRAIN_SESSION_AGENT: 'owner' };
+    for (const [host, attached, expected] of [['/opt/new-terminal', true, 'owner'], ['node', true, 'unsure'], ['expect', true, 'unsure'], ['tmux', false, 'unsure']] as const) {
+      expect({ host, whose: whose([p('claude'), shell, piped(host, 'x')], vouched, attached) }).toEqual({ host, whose: expected });
     }
   });
 

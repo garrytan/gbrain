@@ -76,15 +76,33 @@ under OpenClaw or `GBRAIN_ENFORCED_MEMBER`, or when `GBRAIN_SESSION_AGENT` names
 agent.
 
 When GBrain can't tell whose session it is, it leaves the private notes out and says
-so in one line at the start. That is so for a tmux nobody is attached to, for
+so in one line at the start. That is so for a tmux nobody is attached to, for a terminal
+opened by a program GBrain doesn't know as a terminal, an editor or a login, for
 Codex's own desktop, editor and phone apps, and whenever it can't read what started the
 session. Codex 0.180 and later runs all terminal sessions in one background process, so
 GBrain looks at every Codex terminal you have open then: beside one it can't
 place, such as a worker in a detached tmux, your own Codex session gets the line too.
+If the line stands in a terminal you do type in, start the harness with
+`GBRAIN_SESSION_AGENT=owner`.
 
-**If you run a bot that other people write to,** and it types into a terminal it
-opened itself (tmux, a pseudo-terminal), GBrain can't tell it from you. Start it
-with `GBRAIN_SESSION_AGENT=<name>`, and it gets world-visible notes only.
+**If you run a bot that other people write to,** start it with
+`GBRAIN_SESSION_AGENT=<name>`, and it gets world-visible notes only. GBrain sees by
+itself that a script or an unknown program opened the bot's terminal, but not every way
+to run one: a script that logs in with a terminal of its own (`ssh -tt`) looks like you.
+
+**What is kept of such a session stays private.** When a hook showed one of your private
+notes in a Claude Code or Codex session, an answer can repeat it in other words. So the
+session's pages in the [conversation archive](conversation-archive.md), its page from
+`gbrain transcripts ingest`, the facts GBrain takes from it and what the dream cycle
+writes from it are all private: you find them, other people and their agents don't. A session
+that was shown only open notes is kept as before. A recent private fact comes into a
+prompt only when the prompt is about it. To open such a page, set `visibility: world`
+on it; the archive makes it private again when the session goes on with another private note.
+
+GBrain can't follow a note everywhere. It doesn't mark a session for a private page your agent
+opened with its own tools, for what your agent writes somewhere itself or passes on to
+another session or a subagent, for a resumed session whose new file no longer holds the
+hook's text, or for sessions archived before this version.
 
 On a brain that has or had another member, the harness's own gbrain connection must
 also be bound to the owner: name the owner, then run `gbrain setup claude-code --stdio-member
