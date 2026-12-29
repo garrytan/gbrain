@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import { resolveSourceLocalFilePath } from './markdown.ts';
 import { resolveSourceId } from './source-resolver.ts';
@@ -61,4 +61,17 @@ export function restoreFilePath(repo: string, slug: string, sourcePath: string |
   const recorded = resolveSourceLocalFilePath(repo, sourcePath, slug, slugRootMode);
   if (sourcePath && !recorded) throw new RestoreTargetError('The recorded restore file path is unsafe. Reconcile it before exporting.');
   return recorded ?? join(repo, slug + '.md');
+}
+
+/**
+ * Where a restore into the repository writes a missing page, relative to `repo`: `missing`, the file `restoreFilePath`
+ * looked for. An old row may record a bare file name for a page in a folder. `restoreFilePath` finds that file in the
+ * slug's folder too, so it goes there: at the repository root Git would track it.
+ */
+export function restoreWritePath(repo: string, slug: string, missing: string, slugRootMode: SlugRootMode): string {
+  const inRepo = (path: string) => relative(resolve(repo), resolve(path)).split(sep).join('/');
+  const path = inRepo(missing);
+  if (path.includes('/') || !slug.includes('/')) return path;
+  const inFolder = `${slug.slice(0, slug.lastIndexOf('/'))}/${path}`;
+  return inRepo(restoreFilePath(repo, slug, inFolder, Buffer.byteLength(inFolder), slugRootMode));
 }

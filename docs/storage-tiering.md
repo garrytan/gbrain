@@ -118,6 +118,8 @@ The `--restore-only` flag:
 - Resolves repoPath via the chain `--repo` → typed `sources.getDefault()` → hard error.
   Never falls through to the current directory.
 - Only exports pages that match `db_only` patterns AND are missing from disk.
+- Writes them back into the repository, each at the path its page records, and never over a file that is there.
+  `--dir <path>` writes them to that directory instead.
 - Ideal for container restart recovery and fresh clones.
 
 ### 3. `gbrain storage status` — storage-tier health dashboard
@@ -321,8 +323,18 @@ Normal export without `--source` includes every source, including archived sourc
 environment/dotfile defaults do not silently narrow it. An explicit source must be
 active and registered. Restore-only selects one source, uses its storage tiering
 configuration and checks the recorded file path before deciding a page is missing.
-An ambiguous repo requires an explicit source. Restore-only writes to `--dir`, not
-implicitly to `--repo`.
+An ambiguous repo requires an explicit source.
+
+Without `--dir`, restore-only writes back into that source's repository. It leaves
+no `.gbrain-export-status` and no raw-data sidecar there. It lists a page whose
+recorded file name is not portable, and it leaves out a page gbrain keeps in the
+database without a file; `--dir <fresh directory>` writes both. If it stops
+part-way, check the files it wrote, delete the repository's
+`.gbrain-export-status` and run the same command again.
+
+The file of a page without a date of its own gets the page's date as its
+modification time, because an import dates such a page by its file. A copy that
+sets new file times, such as `git clone`, loses that date.
 
 Source selection, page enumeration, canonical withdrawal overlays, tags and raw
 sidecars share one repeatable-read transaction. A withdrawal committed before the
