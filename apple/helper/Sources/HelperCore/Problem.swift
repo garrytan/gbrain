@@ -102,6 +102,9 @@ public struct Problem: Error, Equatable {
     public static let attachmentNotFound = Problem(code: "attachment_not_found", status: 404, title: "Attachment not found",
                                                    detail: "That thread has no message with that id and that attachment. A retracted message has none.",
                                                    fix: "Take thread_id, message_id and attachment_id from the same /v1/imessage/attachments answer.")
+    public static let livePhotoNotFound = Problem(code: "live_photo_not_found", status: 404, title: "No Live Photo clip",
+                                                  detail: "This attachment has no moving part on this Mac.",
+                                                  fix: "Leave out part to get the attachment itself. Only attachments with live_photo_bytes in the /v1/imessage/attachments answer have one.")
     public static let attachmentNotDownloaded = Problem(code: "attachment_not_downloaded", status: 409, title: "Attachment not on this Mac",
                                                         detail: "The file has not been downloaded from iCloud yet. The helper never starts a download.",
                                                         fix: "Open the chat in Messages on the Mac so it downloads the file, then ask again.")

@@ -471,6 +471,70 @@ let group = "chat900001"
         #expect(Data(piece(1, "&length=3").response.body) == Data(clip.reversed().prefix(3)))
     }
 
+    @Test func aLivePhotosClipComesWithItsPicture() throws {
+        let fixture = Fixture.withAttachments()
+        let picture = Data(repeating: 1, count: 300), clip = Data((0..<2000).map { UInt8($0 % 251) })
+        func photo(_ rowid: Int64, _ name: String, _ ending: String, message: Int64 = 1, listed: Int = 2300) -> String {
+            fixture.attach(rowid, to: message, path: fixture.file("\(name)/IMG_1.HEIC", picture), name: "IMG_1.HEIC", mime: "image/heic", uti: "public.heic")
+            fixture.exec("UPDATE attachment SET total_bytes = \(listed) WHERE ROWID = \(rowid)")
+            return fixture.file("\(name)/IMG_1.\(ending)", clip)
+        }
+        let path = photo(1, "upper", "MOV")
+        _ = photo(2, "lower", "mov")
+        let r = attachmentRouter(fixture, worker: "/nonexistent")
+        let listed = ask(r, "/v1/imessage/attachments?thread_id=\(friend)&message_id=GUID-1").body["data"] as? [[String: Any]] ?? []
+        #expect(listed.map { $0["live_photo_bytes"] as? Int } == [2000, 2000])
+        #expect(listed.map { $0["bytes"] as? Int } == [2300, 2300])
+        func piece(_ id: Int64, _ extra: String = "") -> Routed { send(r, request(fileTarget(friend, 1, id, extra), auth: "Bearer \(attachmentToken)")) }
+        #expect(Data(piece(1).response.body) == picture)
+        #expect(Data(piece(2, "&part=live_photo").response.body) == clip)
+        let first = piece(1, "&part=live_photo&length=1500").response
+        #expect(first.header("X-Attachment-Bytes") == "2000")
+        let version = try #require(first.header("X-Attachment-Version"))
+        #expect(Data(first.body + piece(1, "&part=live_photo&offset=1500&version=\(version)").response.body) == clip)
+        #expect(code(piece(1, "&offset=1&version=\(version)")) == "attachment_changed")
+        #expect(code(piece(1, "&part=other")) == "bad_param")
+        try clip.dropLast().write(to: URL(fileURLWithPath: path))
+        #expect(code(piece(1, "&part=live_photo&offset=1500&version=\(version)")) == "live_photo_not_found")
+    }
+
+    @Test func onlyTheClipThatMessagesCountedIsServed() {
+        let fixture = Fixture.withAttachments()
+        let picture = Data(repeating: 1, count: 300), clip = Data(repeating: 2, count: 2000)
+        func photo(_ rowid: Int64, message: Int64 = 1, listed: Int = 2300, picture name: String = "IMG_1.HEIC", clip other: String? = "IMG_1.MOV") {
+            fixture.attach(rowid, to: message, path: fixture.file("\(rowid)/\(name)", picture))
+            fixture.exec("UPDATE attachment SET total_bytes = \(listed) WHERE ROWID = \(rowid)")
+            if let other { fixture.file("\(rowid)/\(other)", clip) }
+        }
+        photo(1, listed: 300)
+        photo(2, listed: 2301)
+        photo(3, clip: "IMG_2.MOV")
+        photo(4, clip: "IMG_1.MP4")
+        photo(5, clip: nil)
+        photo(6, message: 6)
+        photo(7, clip: nil)
+        symlink(fixture.file("elsewhere/IMG_1.MOV", clip), fixture.attachments + "/7/IMG_1.MOV")
+        photo(8, clip: nil)
+        try! FileManager.default.removeItem(atPath: fixture.attachments + "/8/IMG_1.HEIC")
+        fixture.file("8/IMG_1.MOV", clip)
+        fixture.attach(9, to: 1, path: fixture.file("9/clip.mov", clip), name: "clip.mov", mime: "video/quicktime")
+        fixture.exec("UPDATE attachment SET total_bytes = 2000 WHERE ROWID = 9")
+        photo(12, message: 12)
+        fixture.attach(13, to: 1, path: fixture.attachments + "/1/../2/IMG_1.HEIC")
+        let r = attachmentRouter(fixture)
+        let expected: [(String, Int64, Int64, String)] = [
+            (friend, 1, 1, "live_photo_not_found"), (friend, 1, 2, "live_photo_not_found"), (friend, 1, 3, "live_photo_not_found"), (friend, 1, 4, "live_photo_not_found"),
+            (friend, 1, 5, "live_photo_not_found"), (friend, 1, 6, "attachment_not_found"), (friend, 6, 6, "attachment_not_found"), (friend, 1, 7, "attachment_refused"),
+            (friend, 1, 8, "attachment_missing"), (friend, 1, 9, "live_photo_not_found"), ("test@example.invalid", 12, 12, "attachment_not_found"), (friend, 1, 13, "attachment_refused"),
+        ]
+        for (thread, message, attachment, code) in expected {
+            #expect(ask(r, fileTarget(thread, message, attachment, "&part=live_photo")).code == code, "\(thread) \(message) \(attachment)")
+        }
+        #expect(send(r, request(fileTarget(group, 6, 6, "&part=live_photo"), auth: "Bearer \(attachmentToken)")).response.status == 200)
+        let listed = ask(r, "/v1/imessage/attachments?thread_id=\(friend)&message_id=GUID-1").body["data"] as? [[String: Any]] ?? []
+        #expect(listed.count == 8 + 1 && listed.allSatisfy { $0["live_photo_bytes"] == nil })
+    }
+
     @Test func aFileIsRefusedLikeItsText() {
         let fixture = Fixture.withAttachments()
         let path = fixture.file("a/1/image.png", png(["Secret"])), link = fixture.attachments + "/link.png", linkedFolder = fixture.attachments + "/linked"
