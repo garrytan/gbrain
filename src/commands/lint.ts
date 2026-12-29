@@ -569,7 +569,8 @@ async function resolveLintContentSanity(
         cs = lifted?.content_sanity ?? cs;
         await packFromEngine(engine);
         const source = await findRegisteredSourceRoot(engine, dir, undefined, await isManagedBrain(engine));
-        readOnly = source ? await readOnlyCheckout(engine, source.id) : null;
+        // A source found only here was not followed: the brain was busy when the command looked for one.
+        readOnly = source ? await readOnlyCheckout(engine, source.id) ?? 'unread' : null;
         return true;
       });
       unread = !read;

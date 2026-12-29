@@ -188,7 +188,7 @@ function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, 
   const wait = authority.wait ??= new MaintenanceWriteWait();
   // A mounted brain's own PGLite directory, never the host's: the consumer records this one as the brain's datastore.
   const datastore = managedFilesystemDatastorePath(engine);
-  return waitForWrite(engine, row, { ...(loadConfig() ?? {}), engine: engine.kind, ...(datastore ? { database_path: datastore } : {}) }, wait.ms(), signal).then(done => {
+  return waitForWrite(engine, row, { ...(loadConfig() ?? {}), engine: engine.kind, ...(datastore ? { database_path: datastore, database_url: undefined } : {}) }, wait.ms(), signal).then(done => {
     // A caller-budget abort returning a non-terminal row is not evidence of a stalled writer; do not poison authority.wait.
     const observed = signal?.aborted && !isTerminal(done) ? done : wait.observe(done);
     return writeResponse(observed);
