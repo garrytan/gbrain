@@ -759,7 +759,7 @@ function takeCollision(rows: number[], sections: Map<number, FenceSection>, slug
  * over the single-string ceiling) is read block by block (segmentedPriorView).
  */
 export async function prepareCanonicalProjections(engine: BrainEngine, page: ParsedPage, slug: string, sourceId: string,
-  prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
+  prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy, factsSettled = false): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
   // #7247: a fence row without a valid_from takes the page's stated date, as extract_facts does, never the import time.
   const factDate = pageFactDate({ slug, frontmatter: page.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   const { factRows, takes, quoted, sections, untilCells } = compileCanonicalProjections(page, slug, sourceId, factDate);
@@ -934,8 +934,8 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         return { timelineRowsRemoved: removedSummary(removedDates), ...(held.length ? { contested: held } : {}) };
       }
       // An automatic fact goes with the text it came from, also one no fence of the page ever held. A body without a facts fence
-      // publishes no generation, so there it is retired here.
-      const goneFacts = prior && !exampleAgain ? async (rows: readonly FactPreimage[]) => new Set(!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source)) ? []
+      // publishes no generation, so there it is retired here. With `factsSettled` the writer says itself which facts are over.
+      const goneFacts = prior && !exampleAgain && !factsSettled ? async (rows: readonly FactPreimage[]) => new Set(!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source)) ? []
         : (await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page, writer: await currentWriteTrust(tx) })).map(row => row.id)) : undefined;
       const retireGone = goneFacts && fenceReads.facts.state === 'absent' ? async (rows: readonly FactPreimage[]) => {
         const gone = await goneFacts(rows);

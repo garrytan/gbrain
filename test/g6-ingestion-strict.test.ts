@@ -120,5 +120,7 @@ for (const backend of testBackends()) describe(`[${backend}] G6: inbox-folder ca
     expect(git(root, 'status', '--porcelain', '--untracked-files=all')).toBe('');
     await expect(submitPageMutation({ ...ctx, remote: true }, { operation: 'put_page', params: { slug, content, keep_hidden_rows: true } }))
       .rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(submitPageMutation({ ...ctx, remote: true }, { operation: 'put_page', params: { slug, content, brought_back: true } }))
+      .rejects.toMatchObject({ code: 'invalid_params' });
   }, { databaseUrl, setup: ({ root }) => initStrictCheckout(root) }), 120_000);
 });
