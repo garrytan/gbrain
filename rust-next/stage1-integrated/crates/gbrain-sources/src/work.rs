@@ -292,20 +292,38 @@ impl Inner {
             if s.hides.lock().unwrap().0 == what {
                 return (what, Vec::new());
             }
-            let of = |w: &beside::Waiting, path: &String| {
-                let names = names(all, source, path);
-                let base = made_from(all, source, &names);
+            // A brain can have thousands of private pages, and most have one save. Only the others are worth a look at all that waits.
+            let mut saves: HashMap<&String, usize> = HashMap::new();
+            let not_held = all.values().filter(|w| w.held.is_none());
+            for path in not_held
+                .filter(|w| w.saving.source == *source)
+                .flat_map(|w| beside::paths(&w.saving))
+            {
+                *saves.entry(path).or_default() += 1;
+            }
+            let of = |w: &beside::Waiting, f: &File| {
+                let is_alone = f.from.is_none() && saves.get(&f.path) == Some(&1);
+                let (names, base) = if is_alone {
+                    (vec![f.path.clone()], Some(f.base.clone()))
+                } else {
+                    let names = names(all, source, &f.path);
+                    let base = made_from(all, source, &names);
+                    (names, base)
+                };
                 (w.saving.save.id.clone(), names, base)
             };
-            let all =
-                ours.flat_map(|(_, w)| w.saving.save.files.iter().map(move |f| of(w, &f.path)));
+            let of = &of;
+            let all = ours.flat_map(|(_, w)| w.saving.save.files.iter().map(move |f| of(w, f)));
             (what, all.collect())
         });
         let mut seen = s.hides.lock().unwrap();
         if seen.0 != numbers {
             let mut hides = BTreeMap::new();
+            // Together, because each time starts a program.
+            let paths: Vec<String> = all.iter().flat_map(|a| a.1.clone()).collect();
+            let mut in_git = s.repo.read_all(at, &paths)?.into_iter();
             for (id, names, base) in all {
-                for (path, there) in names.iter().zip(s.repo.read_all(at, &names)?) {
+                for (path, there) in names.iter().zip(in_git.by_ref()) {
                     let made_from = match &base {
                         // One that is gone can't be compared.
                         Some(Base::Commit(c)) if !s.repo.is_part_of(c, at) => continue,
@@ -396,12 +414,11 @@ impl Inner {
     /// Saves that take a page away whose new source has another one of that name in Git. So the page is back where it was, until somebody settles both.
     fn stays_after_all(&self, s: &Source) -> Vec<String> {
         self.engine.look(|all| {
-            let is_held = |id: &String| {
-                let mut all = all.values();
-                all.any(|w| w.held.is_some() && w.saving.save.id == *id)
-            };
+            let held = all.values().filter(|w| w.held.is_some());
+            let held: BTreeSet<&String> = held.map(|w| &w.saving.save.id).collect();
             let ours = all.values().filter(|w| {
-                w.saving.source == s.place.source && w.held.is_none() && is_held(&w.saving.after)
+                let is_ours = w.saving.source == s.place.source && w.held.is_none();
+                is_ours && held.contains(&w.saving.after)
             });
             ours.map(|w| w.saving.save.id.clone()).collect()
         })

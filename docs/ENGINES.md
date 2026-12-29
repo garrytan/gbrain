@@ -258,7 +258,7 @@ GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon
 - **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
 - **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
 
-The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)).
+The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it.
 
 ## Internals and contributor reference
 

@@ -33,7 +33,7 @@ mysql -u root -p!lettuce1@tulip.example appdb
 docker login -u sam -p "lettuce1@tulip.example"
 export http_proxy="google:lettuce1@proxy.example.test"
 ${CURL} --proxy google:lettuce1@proxy.example.test http://example.test
-curl --user 'email:lettuce1@tulip.example' https://api.example.test
+${CURL} --user 'email:lettuce1@tulip.example' https://api.example.test
 SMTP_PASS_PROD=lettuce1@tulip.example
 DBPASS=lettuce1@tulip.example
 {"dbPassStaging":"lettuce1@tulip.example"}

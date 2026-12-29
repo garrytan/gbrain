@@ -138,6 +138,7 @@ for (const kind of testBackends()) {
         await installFixtureChunks(engine, page.slug, page.chunks.map((chunk_text, chunk_index) => ({ chunk_index, chunk_text, chunk_source: 'compiled_truth' })));
       }
       await engine.executeRaw(`UPDATE pages SET created_at = $1::timestamptz, updated_at = $1::timestamptz, effective_date = NULL`, [PAGE_DATE]);
+      await engine.setConfig('search.long_page_unit', 'off');
       await engine.executeRaw('ANALYZE pages');
       await engine.executeRaw('ANALYZE content_chunks');
       setSystemTime(NOW);

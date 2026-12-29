@@ -81,7 +81,11 @@ import { paidCallerId, paidCallsOffAtStart, paidCallsOffNotice, withPaidCallsOff
 import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
+import { readHomeSource } from '../core/source-id.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { fitRows, FITTED_TOOLS, moreMatchesLine, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
+import { answerBytes, namesSize } from '../core/search/answer-size.ts';
+import { targetInPart, type ExplainTargetDiagnosis } from '../core/search/explain-target.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
 import { episodeRefusal } from './episode-admission.ts';
@@ -479,7 +483,7 @@ export function summarizeMcpParams(opName: string, params: unknown): ParamSummar
  * facts that match the query, search's keyword count line, the remote page cap line and the row-date label. Each rides as its own text block after the
  * results (content[0] stays the bare result array for thin clients).
  */
-export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool = 'search'): string[] {
+export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool = 'search', question?: string): string[] {
   if (retrieval === null || typeof retrieval !== 'object') return [];
   const empty = Array.isArray(result) && result.length === 0 ? buildEmptyRetrievalBlock(retrieval) : null;
   const r = retrieval as {
@@ -496,7 +500,7 @@ export function retrievalNoticeBlocks(result: unknown, retrieval: unknown, tool 
       r.other_names.map(n => `${n.alias} = ${n.name} (declared in ${n.slug})`), '; ', OTHER_NAMES_NOTICE_MAX_CHARS);
     blocks.push(`${text}${more ? ` (+${more} more)` : ''}.`);
   }
-  const factsBlock = savedFactsNoticeBlock(r.saved_facts);
+  const factsBlock = savedFactsNoticeBlock(r.saved_facts, question);
   if (factsBlock) blocks.push(factsBlock);
   // F2: which set the rows are and which set the keyword count covers, on every search call.
   const countLine = searchCountLine(result, retrieval, tool);
@@ -1174,7 +1178,7 @@ export function audienceRefusal(op: string, opts: Pick<DispatchOpts, 'auth' | 't
 }
 
 /** The response-meta hook's keys, or its failure message; never rejects (a hook failure degrades to no keys). */
-// The hot-memory hook reads ctx.sourceId only, so a call that names its own sources gets no ambient-source payload.
+// The hot-memory hook reads the connection's own source only (readHomeSource), so a call that names its own sources gets no ambient-source payload.
 function namesOwnSources(params: Record<string, unknown>, sourceId: string | undefined): boolean {
   const ids = params.source_ids;
   if (Array.isArray(ids) ? ids.length > 0 : typeof ids === 'string' && ids.trim() !== '') return true;
@@ -1210,6 +1214,45 @@ async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Not
   }
   return null;
 }
+
+/** The body and text blocks of one answer, sized for the agent's client (answer-fit.ts), and `meta.retrieval` brought in line with its rows; every other tool's pass unchanged. */
+async function fitAnswer(name: string, result: unknown, params: Record<string, unknown>, at: RowsCursor | null, notices: readonly Notice[], meta: { retrieval?: unknown }, ctx: OperationContext, opts: DispatchOpts): Promise<{ body: unknown; blocks: (retrieval: unknown) => string[] }> {
+  const { retrieval } = meta;
+  const question = typeof params.query === 'string' ? params.query : undefined;
+  const whole = { body: result, blocks: (r: unknown) => retrievalNoticeBlocks(result, r, name, question) };
+  if (!FITTED_TOOLS.has(name)) return whole;
+  const maxBytes = await answerBytes(ctx, params);
+  if (name === 'recall') {
+    if (maxBytes === null && !at) return whole;
+    let reached: RowsCursor | null = null;
+    const body = budgetMcpRecallResult(result, params, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page'),
+      maxBytes: maxBytes === null ? Number.MAX_SAFE_INTEGER : maxBytes - RECALL_BLOCKS_BYTES, wholeRows: namesSize(params), enough: maxBytes === null || namesSize(params) ? undefined : RECALL_ENOUGH, after: at ?? undefined, onLeft: r => { reached = r; } });
+    const line = recallLine(body, params, at, reached, result);
+    const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, (body as { results?: unknown[] }).results ?? []) : null;
+    return { body, blocks: r => [...(line ? [line] : []), ...(more ? [more] : []), ...retrievalNoticeBlocks(body, r, name, question)] };
+  }
+  if (!Array.isArray(result) || result.length === 0) return whole;
+  const beside = [...whole.blocks(retrieval), ...notices.map(n => JSON.stringify(n))].reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0);
+  const fitted = fitRows(name, result, params, retrieval, at, maxBytes, beside + JSON.stringify(params).length + NEXT_LINE_BYTES);
+  // A later part repeats nothing the first one said: only its place in the list.
+  const blocks = (r: unknown) => (at ? [searchCountLine(fitted.rows, (r as { match?: unknown } | undefined)?.match === 'keyword' ? r : null, name)].filter(line => line !== null) : retrievalNoticeBlocks(fitted.rows, r, name, question));
+  const from = at?.rows ?? 0;
+  const { explain: _e, explain_target: _t, ...search } = params;
+  const seen = fitted.retrieval as { explain_target?: ExplainTargetDiagnosis } | null | undefined;
+  const target = targetInPart(seen?.explain_target, result, from, from + fitted.rows.length, name as 'search' | 'query', row => nextRowsCall(search, String(row)));
+  if (target !== seen?.explain_target) meta.retrieval = { ...seen, explain_target: target };
+  else if (fitted.retrieval !== retrieval) meta.retrieval = fitted.retrieval;
+  const part = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? partOfPageLine(name, fitted.rows) : null;
+  const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, fitted.rows) : null;
+  return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...(more ? [more] : []), ...blocks(r)] };
+}
+
+/** One part of a `recall` that names no size: the answer stands in the first pages, and every row is paid for. Short pages leave room for more of them. */
+const RECALL_ENOUGH = { results: 8, bytes: 9_700 };
+/** Room for recall's notices beside its body. */
+const RECALL_BLOCKS_BYTES = 1_000;
+/** Room for the lines that name the next part and the whole page behind a truncated row. */
+const NEXT_LINE_BYTES = 1_150;
 
 function assembleToolResult(
   call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
@@ -1305,7 +1348,7 @@ async function dispatchResolvedCall(
     }
   }
 
-  const safeParams = normalizeOptionalParams(op, params || {});
+  const { params: safeParams, at: rowsAt } = takeRowsCursor(name, normalizeOptionalParams(op, params || {}));
   const offSurface = opts.remote === false ? null : paramNotOnSurface(op, safeParams, toolConnection(opts), isVerb ? MEMORY_VERBS_VERSION : undefined); if (offSurface) { logVerb(false); return errorResult(offSurface, opts, { op: name }); } // #9669
   const validationFailure = findInvalidParam(op, safeParams);
   if (validationFailure) {
@@ -1418,7 +1461,7 @@ async function dispatchResolvedCall(
     // #5575 CEO-18: a floored connection only reaches read ops that enforce its floor.
     enforceReadTrustFloor(ctx.auth, op);
     // GBRA-156: a read op does not change what the hook reads, so it runs beside the handler (a degraded engine's reconnect stays the handler's).
-    const metaHook = namesOwnSources(safeParams, ctx.sourceId) ? undefined : opts.metaHook;
+    const metaHook = namesOwnSources(safeParams, readHomeSource(ctx)) ? undefined : opts.metaHook;
     const earlyMeta = metaHook && op.mutating === false && !isEngineDegraded(engine) ? runMetaHook(metaHook, name, ctx) : undefined;
     const sharedStdio = ctx.transport === 'stdio' && !ctx.auth &&
       (op.requiredScopes?.length || ['list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack'].includes(name));
@@ -1464,7 +1507,7 @@ async function dispatchResolvedCall(
     if (emptyBlock && !closed.length && !currentScopedGrant()) notices.push({ code: 'empty_retrieval', kind: emptyBlock.includes('degraded:') ? 'degraded' : 'info', why: emptyBlock });
     // Cat 40 (#5932) evidence blocks (type-filter notice, other names, saved facts) are retrieval
     // data, not advice: they stay plain extra text blocks right after content[0], as measured.
-    const evidence = (retrieval: unknown) => retrievalNoticeBlocks(result, retrieval, name).slice(emptyBlock ? 1 : 0);
+    const evidence = (retrieval: unknown) => fit.blocks(retrieval).slice(emptyBlock ? 1 : 0);
     // Lane F (F3): degraded recall and a source binding that narrowed an empty read.
     const rerankDegradedCalls = recordRerankDegradation(responseMeta, opts);
     if (!currentScopedGrant()) notices.push(...recallInteropNotices(name, result, responseMeta, safeParams,
@@ -1490,7 +1533,7 @@ async function dispatchResolvedCall(
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) notices.push(...await mcpOnboardingNotices({ engine, op: name, result, meta: responseMeta, config: ctx.config, render: dispatchRenderContext(opts) }));
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const drain = takeFactsDrainNotice(); if (drain) notices.push(drain); } // Lane D facts drain
     if (!batchError && !currentScopedGrant()) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
-    const budgeted = name === 'recall' ? budgetMcpRecallResult(result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }) : result;
+    const fit = await fitAnswer(name, result, safeParams, rowsAt, notices, responseMeta, ctx, opts), budgeted = fit.body;
     let { hookOut, room } = !currentScopedGrant() && opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>

@@ -431,6 +431,7 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
     if (err) { console.error(`[config] ${err}`); process.exit(1); }
   }
   if (key.startsWith('loops.')) (await import('./config/loops-values.ts')).refuseInvalidLoopsConfigValue(key, value);
+  if (key === 'mcp.answer_bytes') { const err = (await import('../core/search/answer-size.ts')).answerBytesValueProblem(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'mcp.paid_calls_off') { const err = await (await import('./config/paid-calls-off-value.ts')).paidCallsOffValueRefusal(engine, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'google.gmail.redact_credentials') { const err = (await import('../core/google/gmail-redact.ts')).gmailRedactValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'google_contacts.identity_links') { const err = (await import('../core/google/contact-identity.ts')).googleContactsIdentityLinksValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }

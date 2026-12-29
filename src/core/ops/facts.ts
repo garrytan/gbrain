@@ -6,7 +6,10 @@ import { markSearchOutcomeCacheHit, recordSearchOutcomeRetrievalMeta, withSearch
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
-import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
+import { refuseUnknownCursor, ROWS_CURSOR_PARAM } from './rows-cursor.ts';
+import { fittedBudget } from '../search/answer-size.ts';
+import { RECALL_PASSAGES } from '../search/question-passages.ts';
+import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, showMatchingPassages, withLongPagePolicy, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
 import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
 import { attachChunkDateHeaders, withFactDateHeaders } from '../search/evidence-date.ts';
 import { contentChunkDate } from '../search/chunk-header.ts';
@@ -69,6 +72,7 @@ import type { DateBounds } from '../search/date-bounds.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { readHomeSource } from '../source-id.ts';
 import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, recallPeriod, requirePagesForUntil, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
@@ -299,11 +303,11 @@ function recallBudgetPacking<F extends { fact: string }>(policy: unknown, queryT
  * keeps legacy chunk packing (facts pack first, so a whole session would
  * otherwise lose to them).
  */
-function recallEvidencePlan(ctx: OperationContext, p: Record<string, unknown>): Promise<EvidencePlan | null> {
+async function recallEvidencePlan(ctx: OperationContext, p: Record<string, unknown>): Promise<EvidencePlan | null> {
   return resolveEvidencePlan(ctx.engine, {
     legacyBudget: p.budget_policy !== undefined || (typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0),
     remote: ctx.remote, viaSubagent: ctx.viaSubagent, returnUnit: p.return_unit, returnWindow: p.return_window,
-    budget: p.budget_tokens, snippetChars: undefined, snippetCap: 0, op: 'recall',
+    budget: p.budget_tokens, snippetChars: undefined, snippetCap: 0, op: 'recall', fitted: await fittedBudget(ctx, p),
   });
 }
 
@@ -334,6 +338,7 @@ const recall: Operation = {
     return_window: { type: 'number', description: 'Window 1-3.', fullSurfaceOnly: true },
     include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
+    cursor: ROWS_CURSOR_PARAM,
     max_chars: { type: 'integer', minimum: MEMORY_RECALL_MAX_CHARS.min, description: `Cap on fact (then results) text, ${MEMORY_RECALL_MAX_CHARS.min}-${MEMORY_RECALL_MAX_CHARS.max}; whole items only, truncated says if cut.`, fullSurfaceOnly: true },
     ...LIBRARY_QUERY_PARAMS,
   },
@@ -341,6 +346,7 @@ const recall: Operation = {
   verb: true,
   annotations: { title: 'recall (memory read)', readOnlyHint: true },
   handler: async (ctx, p) => {
+    refuseUnknownCursor(ctx, 'recall', p);
     const maxChars = p.max_chars === undefined || p.max_chars === null ? null : parseMaxChars(p.max_chars);
     const sourceId = ctx.sourceId ?? 'default';
     const limit = clampRecallLimit(p.limit);
@@ -571,9 +577,12 @@ const recall: Operation = {
       const pageCleanQuery = queryOps?.cleanQuery ?? pageQuery;
       ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, pageDates, queryOps));
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
+      const readScope = { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
+      let passages: ReadonlySet<number> | undefined;
+      if ((await withLongPagePolicy(ctx.engine, evidencePlan))?.passages) ({ results: searchResults, passages } = await showMatchingPassages(ctx.engine, searchResults, pageCleanQuery, readScope, RECALL_PASSAGES, { fitted: evidencePlan?.answerTokens !== undefined, summarizeCalls: appliesRemoteReadPolicy(ctx.remote) }));
       const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
       if (applied) {
-        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) }, { query: pageCleanQuery }));
+        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, readScope, { query: pageCleanQuery, ...(passages ? { passages } : {}) }));
         if (queryOps?.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps, delivery?.date_header === true);
       }
       searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote), delivery?.date_header === true);
@@ -674,6 +683,8 @@ const recall: Operation = {
                 ...(contentDate ? { effective_date: contentDate, effective_date_source: r.effective_date_source } : {}),
                 ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
                 ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
+                ...(r.matched_alias ? { matched_alias: r.matched_alias } : {}),
+                ...(r.more_matches ? { more_matches: r.more_matches } : {}),
                 ...(r.relational ? { relational: r.relational } : {}),
                 ...(r.superseded ? { superseded: true, ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}) } : {}), ...(r.superseded_claim ? { superseded_claim: r.superseded_claim } : {}),
                 ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
@@ -793,7 +804,7 @@ const context_pack: Operation = {
     const { ambientMissNotice, entityRefs, entitySources } = await import('../verbs/entity-source.ts');
     const walk = await entitySources(ctx, p, 'context_pack');
     const named = (await import('../access/scope-read.ts')).currentReadMode() !== undefined;
-    const sourceId = named ? walk.home : ctx.sourceId ?? 'default';
+    const sourceId = named ? walk.home : readHomeSource(ctx);
     const allRefs = await entityRefs(ctx, p.entity_refs, PACK_DEFAULT_MAX_ENTITIES);
     const refs = allRefs.slice(0, PACK_DEFAULT_MAX_ENTITIES - names.length);
     const entities = [...names, ...refs.map((r) => r.name)];
@@ -1025,7 +1036,7 @@ const delta: Operation = {
       await import('../context/turn-context.ts');
     const { readDeltaSessionState, upsertSessionContextState, gcSessionContextState } = await import('../context/session-state.ts');
     const cur = await import('../context/delta-cursor.ts');
-    const sourceId = ctx.sourceId ?? 'default';
+    const sourceId = readHomeSource(ctx);
     const rawSince = typeof p.since === 'string' && p.since.trim() ? p.since : null;
     // NORMALIZE to ISO immediately (red-team F4): the raw string is echoed
     // into the injectable `text` block, so an attacker-shaped-but-parseable
@@ -1487,7 +1498,7 @@ async function recallKeywordOnlyReason(ctx: OperationContext): Promise<string | 
 
 /**
  * recall's page arm: keyword-only when the brain opted out of embedding or has no provider (`keywordOnly` names
- * why), otherwise hybrid. GBRA-200: its degraded stages (an embed timeout, a failed arm, the keyword rank bound)
+ * why), otherwise hybrid, plus the pages that use another name of the subject asked about, like search. GBRA-200: its degraded stages (an embed timeout, a failed arm, the keyword rank bound)
  * ride _meta.retrieval.degraded like search's, so a partial recall is stamped instead of silent.
  */
 async function recallPageRows(
@@ -1507,10 +1518,15 @@ async function recallPageRows(
       onMeta: m => { stages.push(...(m.degraded ?? [])); if (m.cache?.status === 'hit') markSearchOutcomeCacheHit(); },
     })
     : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, { ...searchScope, ...bounds }, stages, operators, takesHoldersAllowList);
+  const cleanQuery = operators?.cleanQuery ?? queryText;
+  const { recallRowsUnderOtherNames } = await import('./recall-collapse.ts');
+  const { startEntityResolution } = await import('./search.ts');
+  const resolving = startEntityResolution(ctx, cleanQuery, { ...searchScope, excludePrivate });
   let rows = await search({});
   if (searched && rows.some(r => r.superseded && r.superseded_by)) {
     rows = await (await import('./recall-collapse.ts')).promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
   }
+  rows = await recallRowsUnderOtherNames(ctx, rows, cleanQuery, limit, excludePrivate, searchScope, resolving, operators);
   if (dates.beforeDate) rows = (await import('./recall-collapse.ts')).periodFirst(await search(dates), rows, limit);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length) recordSearchOutcomeRetrievalMeta({ degraded: stages }); if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });

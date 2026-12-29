@@ -30,8 +30,8 @@ async function gbrain(args: string[], stdin = '', more: Record<string, string> =
 }
 
 /** An open session with `gbrain serve`. */
-async function session(member: string | undefined, source?: string, more: string[] = []) {
-  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', ...(member ? ['--stdio-member', member] : []), ...(source ? ['--save-to', source] : []), ...more], { env: env(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+async function session(member: string | undefined, source?: string, more: string[] = [], vars: Record<string, string> = {}) {
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', ...(member ? ['--stdio-member', member] : []), ...(source ? ['--save-to', source] : []), ...more], { env: env(vars), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
   const lines = p.stdout.getReader();
   let text = '', id = 0;
   const ask = async (method: string, params: object): Promise<any> => {
@@ -59,6 +59,9 @@ async function session(member: string | undefined, source?: string, more: string
 }
 
 const SOURCES = ['team', 'default', 'alice', 'bob'];
+/** The tools that the engine answers without a command of its own for each. */
+const LINKS = ['resolve_slugs', 'get_backlinks', 'traverse_graph'];
+const READS = ['query', 'search', 'recall', ...LINKS];
 const repo = (source: string) => join(home, 'pages', source);
 const git = (source: string, ...args: string[]) => {
   const p = Bun.spawnSync(['git', '-c', 'user.name=person', '-c', 'user.email=person@example.com', ...args], { cwd: repo(source) });
@@ -187,6 +190,14 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     expect((await table()).match(/~~The office.*/g)).toEqual([expect.stringContaining('companies/volt-example')]);
     expect((await alice.call('forget', { fact_id: '999999' })).refused).toBe('not_found');
     expect(await carol.call('remember', { ...say, share: true })).toMatchObject({ refused: 'invalid_params', why: expect.stringContaining('fact_withdrawn') });
+    // An agent that is kept to one source hears where else his fact is.
+    const kept = await session('alice', undefined, [], { GBRAIN_SOURCE: 'team' });
+    const [own, open] = [await kept.call('remember', { ...say, fact: 'She has the keys' }), await kept.call('remember', { ...say, fact: 'He has a map', share: true })];
+    const elsewhere = (said: { notices?: Array<{ code: string; why?: string }> }) => (said.notices ?? []).filter(n => n.code === 'saved_elsewhere');
+    expect({ in: own.source_id, says: elsewhere(own), open: elsewhere(open) }).toEqual({ in: 'alice', says: [{ code: 'saved_elsewhere', why: expect.stringContaining('source_id: alice') }], open: [] });
+    expect((await kept.call('recall', { grep: 'the keys' })).facts).toEqual([]);
+    expect((await kept.call('recall', { grep: 'the keys', source_id: 'alice' })).facts).toHaveLength(1);
+    await kept.end();
     // With its id as it is, on the command line too.
     const typed = await gbrain(['remember', 'It opens in May', '--provenance', 'chat', '--source', 'team', '--json']);
     const forgotten = await gbrain(['forget', typed.json().id, '--reason', 'it moved', '--json']);
@@ -282,15 +293,122 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await Promise.all([bob.end(), agent.end()]);
   }, 60_000);
 
+  test('what is remembered is recalled, by whoever may, in a session of his own', async () => {
+    const [bob, alice, agent] = await Promise.all([session('bob', 'team'), session('alice', 'team'), session(undefined, 'team')]);
+    await bob.call('put_page', { slug: 'people/jo-example', content: '---\ntitle: Jo Example\naliases: [Joey]\n---\n# Jo Example\n\nShe builds the plimsoll bridge.\n' });
+    const say = (fact: string, more: object = {}) => bob.call('remember', { fact, provenance: 'chat with Jo', entity: 'people/jo-example', valid_from: '2026-01-02', content_origin: 'user_said', share: true, ...more });
+    const [tea, secret] = [await say('Jo drinks smoky tea', { kind: 'preference' }), await say('Jo has a hidden dorbel', { share: undefined, source_id: 'bob', visibility: 'private' })];
+    const said = async (who: typeof bob, args: object) => (await who.call('recall', args)).facts.map((f: { fact: string }) => f.fact).sort();
+
+    // By its page, its title and what else it is called. The private one is Bob's alone.
+    for (const entity of ['people/jo-example', 'Jo Example', 'joey']) {
+      expect({ entity, facts: await said(bob, { entity }) }).toEqual({ entity, facts: ['Jo drinks smoky tea', 'Jo has a hidden dorbel'] });
+      for (const other of [alice, agent]) expect({ entity, facts: await said(other, { entity }) }).toEqual({ entity, facts: ['Jo drinks smoky tea'] });
+    }
+    for (const args of [{ grep: 'dorbel' }, { question: 'who has a dorbel' }]) {
+      expect(await said(bob, args)).toEqual(['Jo has a hidden dorbel']);
+      for (const other of [alice, agent]) expect(await said(other, args)).toEqual([]);
+    }
+    expect((await alice.call('recall', { entity: 'people/jo-example' })).facts[0]).toMatchObject({
+      fact_id: tea.id, kind: 'preference', source_id: 'team', entity_slug: 'people/jo-example', page: 'people/jo-example', visibility: 'world', provenance: 'chat with Jo', valid_from: '2026-01-02T00:00:00.000Z', superseded_by: null,
+    });
+    const asked = await alice.call('recall', { question: 'plimsoll bridge' });
+    expect({ facts: asked.facts, pages: asked.results.map((r: { slug: string }) => r.slug) }).toEqual({ facts: [], pages: ['people/jo-example'] });
+    expect((await alice.call('search', { query: 'plimsoll', match: 'keyword' })).map((r: { slug: string }) => r.slug)).toEqual(['people/jo-example']);
+
+    // Kept to a source, and one that he may not read is like one that isn't there.
+    expect(await said(alice, { entity: 'people/jo-example', source_id: 'team' })).toEqual(['Jo drinks smoky tea']);
+    expect(await said(alice, { entity: 'people/jo-example', source_ids: ['alice', 'default'] })).toEqual([]);
+    expect(await alice.call('search', { query: 'plimsoll', source_id: 'alice' })).toEqual([]);
+    for (const name of ['query', 'search', 'recall']) expect((await alice.call(name, { query: 'plimsoll', source_id: 'nowhere' })).refused).toBe('unknown_source');
+    const [hidden, missing] = [await alice.call('recall', { source_id: 'bob' }), await alice.call('recall', { source_id: 'nowhere' })];
+    expect(hidden).toEqual(JSON.parse(JSON.stringify(missing).replaceAll('nowhere', 'bob')));
+    const pinned = await gbrain(['search', 'plimsoll', '--json'], '', { GBRAIN_SOURCE: 'alice' });
+    expect({ code: pinned.code, found: pinned.json() }).toEqual({ code: 0, found: [] });
+
+    // It no longer holds, and then it is taken back.
+    const coffee = await say('Jo drinks coffee', { replaces: tea.id, valid_from: '2026-02-03' });
+    expect(await said(agent, { entity: 'joey' })).toEqual(['Jo drinks coffee']);
+    expect(await said(agent, { entity: 'joey', include_expired: true })).toEqual(['Jo drinks coffee', 'Jo drinks smoky tea']);
+    const typed = await gbrain(['recall', 'Jo Example', '--json']);
+    expect(typed.json().facts.map((f: { id: string }) => f.id).sort()).toEqual([coffee.id, secret.id].sort());
+    expect((await gbrain(['recall', 'coffee'])).out).toContain('Jo drinks coffee');
+    await bob.call('forget', { fact_id: coffee.id });
+    expect(await said(agent, { entity: 'joey' })).toEqual([]);
+    expect((await agent.call('recall', { max_chars: 200, limit: 1, grep: 'Jo' })).facts).toHaveLength(0);
+    await Promise.all([bob.end(), alice.end(), agent.end()]);
+  }, 60_000);
+
+  test('links lead from page to page, for each only over pages that he may read', async () => {
+    const [bob, alice, agent] = await Promise.all([session('bob', 'team'), session('alice', 'team'), session(undefined, 'team')]);
+    const put = async (slug: string, content: string) => expect({ slug, ...(await bob.call('put_page', { slug, content })) }).toMatchObject({ slug, status: 'created_or_updated' });
+    const row = (to: string, type: string, from = '', until = '') => `| ${to} | ${type} | manual | ${from} | ${until} |  |\n`;
+    await put('companies/gloop-example', '---\ntitle: Gloop Example\ntype: company\n---\n# Gloop\n');
+    await put('people/pia-example', `---\ntitle: Pia Example\ntype: person\n---\n# Pia\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n${row('companies/gloop-example', 'works_at', '2020-01-01', '2024-06-30')}${row('companies/gloop-example', 'advises', '2024-07-01')}<!--- gbrain:links:end -->\n`);
+    await put('meetings/gloop-kickoff', '---\ntitle: Gloop kickoff\ntype: meeting\ndate: 2026-03-01\nattendees: [people/pia-example]\n---\n# Kickoff\n\nAt [[companies/gloop-example]].\n');
+    const reads = async (who: typeof bob) => {
+      const slug = 'companies/gloop-example';
+      const rows = (said: any) => said.map((l: any) => `${l.from_slug} ${l.link_type} ${l.to_slug}`);
+      const type = await who.call('get_backlinks', { slug, type: 'gloopnote' });
+      return {
+        links: rows(await who.call('get_backlinks', { slug })), all: rows(await who.call('get_backlinks', { slug, status: 'all' })), then: rows(await who.call('get_backlinks', { slug, as_of: '2022-01-01' })),
+        pages: (await who.call('get_backlinks', { slug, group: 'page' })).rows.map((r: any) => [r.slug, r.date]),
+        walk: rows(await who.call('traverse_graph', { slug })), into: rows(await who.call('traverse_graph', { slug, direction: 'in', depth: 1 })),
+        names: await who.call('resolve_slugs', { partial: 'gloop' }), hidden: await who.call('get_backlinks', { slug: 'plans/gloop-merger' }), type: type.why ?? rows(type),
+      };
+    };
+    const before = await reads(alice);
+    const [advises, attended, mentions, works] = ['people/pia-example advises companies/gloop-example', 'people/pia-example attended meetings/gloop-kickoff', 'meetings/gloop-kickoff mentions companies/gloop-example', 'people/pia-example works_at companies/gloop-example'];
+    expect(before).toEqual({
+      links: [mentions, advises], all: [mentions, advises, works], then: [mentions, works], pages: [['meetings/gloop-kickoff', '2026-03-01T00:00:00.000000Z'], ['people/pia-example', null]],
+      walk: [mentions, advises, attended], into: [mentions, advises], names: ['companies/gloop-example', 'meetings/gloop-kickoff'], hidden: [], type: 'get_backlinks: unknown type "gloopnote".',
+    });
+    expect(await reads(agent)).toEqual(before);
+
+    // A page of the owner's alone: he finds it on every way, and nobody else notices that it's there.
+    expect((await gbrain(['put', 'plans/gloop-merger', '--source', 'team'], '---\ntitle: Gloop merger\ntype: gloopnote\nvisibility: private\n---\n# Merger\n\nBuy [[companies/gloop-example]].\n')).json().visibility).toBe('private');
+    const olga = await session('olga', 'team');
+    const hers = await reads(olga);
+    expect([hers.links, hers.walk, hers.into, hers.type].map(rows => rows.includes('plans/gloop-merger mentions companies/gloop-example'))).toEqual([true, true, true, true]);
+    expect(hers.names).toContain('plans/gloop-merger');
+    for (const other of [bob, alice, agent]) expect(await reads(other)).toEqual(before);
+    expect((await gbrain(['backlinks', 'companies/gloop-example', '--as', 'alice', '--json'])).json()).toHaveLength(2);
+
+    // One row at a time, as the answer says it goes on.
+    const seen: string[] = [];
+    let page = await alice.call('get_backlinks', { slug: 'companies/gloop-example', limit: 1 });
+    for (; seen.length < 9; page = await alice.call('get_backlinks', { slug: 'companies/gloop-example', limit: 1, cursor: page.at(-1).next_cursor })) {
+      seen.push(...page.map((l: any) => l.link_type));
+      if (!page.at(-1)?.next_cursor) break;
+    }
+    expect(seen).toEqual(['mentions', 'advises']);
+    const cursor = (await alice.call('get_backlinks', { slug: 'companies/gloop-example', limit: 1 })).at(-1).next_cursor;
+    expect((await alice.call('get_backlinks', { slug: 'people/pia-example', limit: 1, cursor })).why).toContain('cursor is not one this listing returned');
+    for (const source_id of ['bob', 'nowhere']) expect((await alice.call('get_backlinks', { slug: 'companies/gloop-example', source_id })).refused).toBe('unknown_source');
+
+    // On the command line, as the owner of the machine.
+    const typed = await gbrain(['backlinks', 'companies/gloop-example', '--limit', '1', '--all', '--json']);
+    expect({ code: typed.code, from: typed.json().map((l: any) => l.from_slug) }).toEqual({ code: 0, from: ['meetings/gloop-kickoff', 'people/pia-example', 'plans/gloop-merger'] });
+    expect(typed.err).toContain('former_relationships_hidden');
+    const walked = await gbrain(['graph', 'people/pia-example', '--depth', '1', '--json']);
+    expect(walked.json().map((p: any) => [p.slug, p.depth])).toEqual([['people/pia-example', 0], ['companies/gloop-example', 1], ['meetings/gloop-kickoff', 1]].slice(0, walked.json().length));
+
+    expect(await alice.call('whoami', {})).toMatchObject({ transport: 'stdio', scopes: ['read', 'write'], write_source: 'team', read_sources: ['alice', 'default', 'team'], access: { member: 'alice', bound_by: 'stdio_registration' } });
+    expect((await agent.call('whoami', {})).access).toMatchObject({ member: null, bound_by: 'none' });
+    expect((await gbrain(['whoami', '--json'])).json()).toMatchObject({ transport: 'local', access: { member: null } });
+    await Promise.all([bob.end(), alice.end(), agent.end(), olga.end()]);
+  }, 60_000);
+
   test('the engine takes every argument that a tool shows', async () => {
     const agent = await session(undefined, 'team');
-    for (const { name, inputSchema } of (await agent.tools()).filter(t => t.name !== 'query')) {
+    for (const { name, inputSchema } of (await agent.tools()).filter(t => !READS.includes(t.name))) {
       for (const argument of Object.keys(inputSchema.properties)) {
         const { why = '' } = await agent.call(name, { [argument]: 'x' });
         expect({ name, argument, taken: !why.includes("doesn't take") }).toEqual({ name, argument, taken: true });
       }
       expect((await agent.call(name, { other: 'x' })).why).toContain("doesn't take other");
     }
+    for (const name of READS) expect((await agent.call(name, { ...(LINKS.includes(name) ? {} : { query: 'x' }), other: 'x' })).why).toContain("doesn't support other");
     await agent.end();
   }, 60_000);
 

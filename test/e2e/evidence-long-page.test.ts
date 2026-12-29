@@ -28,6 +28,8 @@ import { DECIDING, LONG_SLUG, MEDIUM_SLUG, mcpCall, opCall, seedLongPages, withC
 
 const GOLDEN = join(import.meta.dir, '../fixtures/goldens/evidence-delivery/long-page-on-path.json');
 const KEY = 'search.long_page_unit';
+/** Which text delivery picks, with no limit on how big an answer gets (test/mcp-answer-fit.test.ts covers the limit). */
+const ANY_SIZE = { 'mcp.answer_bytes': '0' };
 const run = process.env.DATABASE_URL ? describe : describe.skip;
 let engine: PostgresEngine;
 let close: () => Promise<void> = async () => {};
@@ -68,12 +70,15 @@ run('long-page delivery on Postgres', () => {
     await expectOffPathIsChunk();
   });
 
-  test('unset is the section default: the long hit is widened, with the same bytes as the key set to section', async () => {
+  test('unset shows the long hit by the passages that match, where `off` keeps the ranked chunk and `section` widens it', async () => {
     expect(await engine.getConfig(KEY)).toBeNull();
     for (const [name, params] of [['search', { query: 'renewal fee' }], ['query', { query: 'renewal fee', expand: false }]] as const) {
       const unset = await mcpCall(engine, name, params);
-      expect(long(unset.rows).delivered).toEqual({ unit: 'section', reason: 'long_page' });
-      expect(unset.bytes).toBe((await withConfig(engine, { [KEY]: 'section' }, () => mcpCall(engine, name, params))).bytes);
+      const section = await withConfig(engine, { [KEY]: 'section' }, () => mcpCall(engine, name, params));
+      expect(long(section.rows).delivered).toEqual({ unit: 'section', reason: 'long_page' });
+      expect(long(unset.rows).delivered).toBeUndefined();
+      expect(String(long(unset.rows).chunk_text)).toContain(DECIDING);
+      expect(String(long((await offCall(name, params)).rows).chunk_text)).not.toContain(DECIDING);
     }
   });
 
@@ -94,12 +99,12 @@ run('long-page delivery on Postgres', () => {
   test('on: the frozen golden holds, and the lean long row carries delivered {unit, reason}', async () => {
     const want = JSON.parse(readFileSync(GOLDEN, 'utf8')) as Record<string, string>;
     for (const unit of ['window', 'section', 'page'] as const) {
-      const on = await withConfig(engine, { [KEY]: unit }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
+      const on = await withConfig(engine, { ...ANY_SIZE, [KEY]: unit }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
       expect(long(on.rows).delivered).toEqual({ unit, reason: 'long_page' });
       const ids = (bytes: string) => bytes.replace(/\\"chunk_id\\":\d+/g, '\\"chunk_id\\":0');
       expect(ids(on.bytes)).toBe(ids(want[`mcp-search:${unit}`]));
     }
-    const page = await withConfig(engine, { [KEY]: 'page' }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
+    const page = await withConfig(engine, { ...ANY_SIZE, [KEY]: 'page' }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
     expect(String(long(page.rows).chunk_text)).toContain(DECIDING);
   });
 
@@ -109,7 +114,7 @@ run('long-page delivery on Postgres', () => {
     expect(long(on.rows).delivered).toEqual({ unit: 'section', reason: 'long_page' });
     expect(on.rows.map(r => r.slug)).toEqual(expect.arrayContaining([MEDIUM_SLUG, 'notes/short-example']));
     for (const r of on.rows.filter(r => r.slug !== LONG_SLUG)) expect(JSON.stringify(r)).toBe(JSON.stringify(off.rows.find(o => o.slug === r.slug)));
-    const lowered = await withConfig(engine, { [KEY]: 'section', 'search.long_page_min_chars': '5000' }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
+    const lowered = await withConfig(engine, { ...ANY_SIZE, [KEY]: 'section', 'search.long_page_min_chars': '5000' }, () => mcpCall(engine, 'search', { query: 'renewal fee' }));
     expect(lowered.rows.find(r => r.slug === MEDIUM_SLUG)!.delivered).toEqual({ unit: 'section', reason: 'long_page' });
   });
 

@@ -29,6 +29,7 @@ import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { selectClaimableCheckoutEffect } from '../engine-sql/persistence-effect-scans.ts';
 import { holdPaidCallsOffPage } from '../page-embedding-budget.ts';
+import { leavesPageAsIs } from './git-declared.ts';
 
 const NON_BODY_COVERAGE_ADVANCE_OPERATIONS = new Set([
   'add_tag', 'remove_tag',
@@ -110,8 +111,8 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
       }
     }
     // facts_in_place (#13031): this version changes a facts table line by line. An effect without it may have left a rendered table (unimported-file.ts).
-    // A connector's page that only gained or lost a database fact has nothing to commit and may have no file at all.
-    const untouched = !prepared?.file && prepared?.databaseOnlyReason === 'connector_page';
+    // A page that only gained or lost a database fact has nothing to commit and may have no file at all.
+    const untouched = leavesPageAsIs(prepared);
     queue('git', { version: 2, targets: untouched ? opts.pageTargets.filter(target => target.slug !== row.slug) : opts.pageTargets, facts_in_place: true, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   } else if (prepared?.file && row.worktree_id) {

@@ -1763,6 +1763,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "number",
         "description": "Rows to skip."
       },
+      "cursor": {
+        "type": "string",
+        "description": "From the \"Next part\" line.",
+        "fullSurfaceOnly": true
+      },
       "types": {
         "type": "array",
         "items": {
@@ -3081,7 +3086,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "revert_version",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Restore a page to an earlier version from its history (a new revision; history is kept). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.",
+    "description": "Restore a page to an earlier version from its history (a new revision; history is kept). Facts, takes, links and timeline lines saved since stay (saved_since_kept names them). Use when an edit must be undone. Needs write scope. On a revision conflict: re-read the page with get_page and resubmit with its revision.",
     "params": {
       "source_id": {
         "type": "string",
@@ -8174,6 +8179,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "external_untrusted"
         ],
         "description": "Lowest trust tier to return (the connection floor still applies).",
+        "fullSurfaceOnly": true
+      },
+      "cursor": {
+        "type": "string",
+        "description": "From the \"Next part\" line.",
         "fullSurfaceOnly": true
       },
       "max_chars": {

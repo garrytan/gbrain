@@ -351,6 +351,9 @@ export function autopilotDisableStrikesPath(): string {
  */
 export const MIGRATE_PAUSE_MARKER_PREFIX = 'paused by gbrain migrate';
 
+/** First words of the pause a finished backup restore leaves (core/backup/snapshot.ts). No process holds it; a person lifts it. */
+export const RESTORE_HOLD_PREFIX = 'Paused by backup restore ';
+
 /**
  * Is the pid recorded in a pause-marker body still a live process?
  * ESRCH = provably dead. EPERM = exists but owned by another user: alive.
