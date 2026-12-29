@@ -275,7 +275,8 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
       after = some.next ?? null;
     }
   }
-  const there: There = { changes: () => all('changed', 'changed'), pages: () => all('pages', 'pages'), privateFacts: () => all('private_facts', 'private_facts'), held: async () => (await session.ask({ held: {} })).held as never };
+  const there: There = { changes: () => all('changed', 'changed'), pages: () => all('pages', 'pages'), privateFacts: () => all('private_facts', 'private_facts'), withdrawals: () => all('withdrawals', 'withdrawals'),
+    areForgotten: async claims => (await session.ask({ are_forgotten: { claims } })).are_forgotten as boolean[], held: async () => (await session.ask({ held: {} })).held as never };
   say('Bringing back what was saved on the Rust engine.');
   const keep = (name: string, bytes: Uint8Array) => {
     const path = join(configDir(), 'moved-back', `${name}.md`);

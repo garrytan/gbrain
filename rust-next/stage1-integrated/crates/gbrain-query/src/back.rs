@@ -143,11 +143,35 @@ fn held(brain: &Brain) -> Value {
     };
     let mut all = Vec::new();
     for source in files.sources() {
-        for file in files.held(&source).into_iter().filter_map(|k| k.save).flat_map(|s| s.files) {
+        for file in files
+            .held(&source)
+            .into_iter()
+            .filter_map(|k| k.save)
+            .flat_map(|s| s.files)
+        {
             all.push(json!({ "source": source, "path": file.path, "text": file.bytes }));
         }
     }
     json!({ "held": all })
+}
+/// What was forgotten here, each with a print of the words and never the words, after the first `from` of them.
+fn withdrawals(brain: &Brain, from: usize, most: usize) -> Result<Value> {
+    let now = brain.records.store().snapshot()?;
+    let mut all = now.unchecked().all_withdrawals()?;
+    let next = from + most.clamp(1, 10_000);
+    let is_end = next >= all.len();
+    let some = all.drain(from.min(all.len())..next.min(all.len()));
+    let some = some.map(|w| json!({ "source": w.source, "visibility": w.visibility, "subject": w.subject, "fact_hash": w.fingerprint, "withdrawn_on": w.withdrawn_on }));
+    Ok(json!({ "withdrawals": some.collect::<Vec<_>>(), "next": (!is_end).then_some(next) }))
+}
+/// Whether each of these claims was forgotten, so that nobody can say it again here.
+fn are_forgotten(brain: &Brain, claims: &[Claim]) -> Result<Value> {
+    let now = brain.records.store().snapshot()?;
+    let is = |c: &Claim| {
+        let r = now.unchecked();
+        r.would_be_withdrawn(&c.source, &c.subject, &c.visibility, &c.text)
+    };
+    Ok(json!({ "are_forgotten": claims.iter().map(is).collect::<Result<Vec<_>>>()? }))
 }
 /// Every private fact after this number.
 fn private_facts(brain: &Brain, after: u64, most: usize) -> Result<Value> {
@@ -165,6 +189,15 @@ fn private_facts(brain: &Brain, after: u64, most: usize) -> Result<Value> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    source: String,
+    subject: String,
+    visibility: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Wish {
     Changed {
@@ -179,6 +212,13 @@ enum Wish {
     PrivateFacts {
         after: u64,
         most: usize,
+    },
+    Withdrawals {
+        after: usize,
+        most: usize,
+    },
+    AreForgotten {
+        claims: Vec<Claim>,
     },
     Held {},
     /// The other brain has it all now, so nobody may save here any more.
@@ -213,6 +253,8 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::Changed { after, most } => tell(out, &changed(&brain, after, most)?)?,
             Wish::Pages { after, most } => tell(out, &pages(&brain, after, most)?)?,
             Wish::PrivateFacts { after, most } => tell(out, &private_facts(&brain, after, most)?)?,
+            Wish::Withdrawals { after, most } => tell(out, &withdrawals(&brain, after, most)?)?,
+            Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
             Wish::Held {} => tell(out, &held(&brain))?,
             Wish::Done {} => {
                 keep(dir, MOVED_BACK, b"{}")?;

@@ -289,6 +289,77 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect(rows.every(l => l.includes('~~'))).toBe(isForgotten || ends);
   }, 300_000);
 
+  const factsOf = (home: string) => inOld(home, e => e.executeRaw<Row>('SELECT id, fact, visibility, source_id, expired_at IS NOT NULL AS ended FROM facts ORDER BY id'));
+  const forgetThere = async (home: string, page: string, text: string) => {
+    const { facts } = JSON.parse(await done(home, ['recall', '--entity', page, '--json'])) as { facts: Array<{ id: string; fact: string }> };
+    await done(home, ['forget', String(facts.find(f => f.fact === text)!.id)]);
+  };
+  const remember = (page: string, text: string, ...more: string[]) => ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default', ...more];
+  const shownOf = async (home: string, page: string, ...more: string[]) => (await done(home, ['get', page, ...more])).replace(/^\[gbrain\].*\n/gm, '');
+
+  test('what was forgotten on the Rust engine is forgotten for good, although its row was taken out or its file here was changed by hand', async () => {
+    const home = await empty(), page = 'companies/widget-co', other = 'companies/acme-example';
+    for (const slug of [page, other]) await put(home, slug, `---\ntitle: ${slug}\ntype: company\n---\n\nSells paper.\n`);
+    await done(home, remember(page, 'Widget moves in May'));
+    await done(home, remember(other, 'Acme closes on Sundays'));
+    expect((await over(home)).code).toBe(0);
+    await done(home, remember(page, 'Widget hires in June'));
+    for (const text of ['Widget moves in May', 'Widget hires in June']) await forgetThere(home, page, text);
+    await put(home, page, (await shownOf(home, page)).replace(/^.*~~Widget.*\n/gm, ''));
+    await forgetThere(home, other, 'Acme closes on Sundays');
+    await put(home, other, (await shownOf(home, other)).replace(/^.*~~Acme.*$/m, '| 1 | Acme closes on Sundays | fact | 1.0 | world | medium |  |  | chat | since June |'));
+    writeFileSync(join(folder(home), `${other}.md`), '# By hand\n\nSomebody wrote this.\n');
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.err]).toEqual([0, expect.any(String)]);
+    expect((await factsOf(home)).filter(f => !f.ended)).toEqual([]);
+    for (const [slug, text] of [[page, 'Widget moves in May'], [page, 'Widget hires in June'], [other, 'Acme closes on Sundays']] as const) {
+      const again = await gbrain(home, remember(slug, text));
+      expect([text, again.code === 0, again.err + again.out]).toEqual([text, false, expect.stringContaining('fact_withdrawn')]);
+    }
+  }, 300_000);
+
+  test('a private fact that was forgotten before the move doesn\'t open by a table that can\'t be read whole', async () => {
+    const home = await empty(), page = 'companies/widget-co', text = 'Widget gives an 8% discount';
+    await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
+    await done(home, remember(page, text, '--visibility', 'private'));
+    await done(home, ['forget', String((await factsOf(home))[0]!.id)]);
+    expect((await over(home)).code).toBe(0);
+    const repo = join(home, 'rust', 'files', 'default'), file = join(repo, `${page}.md`);
+    const table = (between: string) => '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n'
+      + `| 2 | ${text} | fact | 1.0 | world | medium |  |  | chat | told in confidence |\n${between}<!--- gbrain:facts:end -->\n`;
+    const start = readFileSync(file, 'utf8').split('## Facts')[0]!;
+    // The first one takes the number away that the fact had there, and the second one can't be read whole.
+    for (const [between, ink] of [['', 'ink'], ['A note between the rows.\n', 'glue']]) {
+      writeFileSync(file, `${start.replace('sells paper', `sells ${ink}`)}\n${table(between!)}`);
+      const p = Bun.spawnSync(['git', '-c', 'user.name=A', '-c', 'user.email=a@example.com', '-C', repo, 'commit', '-qm', 'by hand', '--', `${page}.md`]);
+      expect(p.exitCode, p.stderr.toString()).toBe(0);
+      for (let i = 0; i < 100 && !(await shownOf(home, page)).includes(`sells ${ink}`); i++) await Bun.sleep(200);
+      expect(await shownOf(home, page)).toContain(`sells ${ink}`);
+    }
+    const back = await gbrain(home, ['engine', 'back', '--keep-beside']);
+    expect([back.code, back.err]).toEqual([0, expect.stringContaining(`default/${page}: this brain doesn't take it`)]);
+    const [now] = await inOld(home, e => e.executeRaw<Row>(`SELECT compiled_truth AS text FROM pages WHERE slug = '${page}'`));
+    expect(now!.text).not.toContain('told in confidence');
+    expect(String(now!.text).split('\n').filter(l => l.includes(text) && !l.includes('| private |'))).toEqual([]);
+    expect((await factsOf(home)).filter(f => !f.ended)).toEqual([]);
+  }, 300_000);
+
+  test('a fact that got another number while its page took the place of another one isn\'t forgotten', async () => {
+    const home = await empty('--db-only'), page = 'companies/widget-co', text = 'Widget moves in May';
+    for (const id of ['desk', 'shelf']) await done(home, ['sources', 'add', id]);
+    await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
+    await done(home, remember(page, text));
+    await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells ink.\n', 'desk');
+    expect((await over(home)).code).toBe(0);
+    await move(home, page, 'desk', 'shelf');
+    await move(home, page, 'default', 'desk');
+    await put(home, page, (await shownOf(home, page, '--source', 'desk')).replace('| 1 |', '| 2 |'), 'desk');
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.err]).toEqual([0, expect.any(String)]);
+    expect((await factsOf(home)).filter(f => !f.ended)).toEqual([expect.objectContaining({ fact: text, source_id: 'desk' })]);
+    expect(await inOld(home, e => e.executeRaw('SELECT 1 FROM fact_withdrawals'))).toEqual([]);
+  }, 300_000);
+
   test('comes back the same when it is killed on the way', async () => {
     const home = await brain();
     expect((await over(home)).code).toBe(0);
