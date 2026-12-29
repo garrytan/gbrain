@@ -591,6 +591,8 @@ export function inspectPgliteDataDir(dataDir: string): PgliteDirDiagnosis {
   if (!validation.ok) {
     return { ...base, verdict: 'unsupported-layout', detail: validation.detail };
   }
+  const cutShort = cutShortRepairBackup(dataDir);
+  if (cutShort) return { ...base, verdict: 'wal-corruption-likely', detail: `a repair was cut short; the next command that opens the brain starts it over from the copy at ${cutShort}` };
   if (base.postmasterPid || sidecar.episodeStartedAt !== null) {
     return {
       ...base,
@@ -643,7 +645,7 @@ export async function repairPgliteWal(path: string): Promise<WalRepairReceipt> {
     await writeFileAtomicSynced(dataDir, RESETTING_MARKER, Buffer.from(basename(backupPath)));
     writeFileSync(join(dataDir, REBUILD_MARKER), '');
     const result = await resetWal(dataDir, { skipSegments: SKIPPED_WAL_SEGMENTS });
-    rmSync(join(dataDir, RESETTING_MARKER));
+    removeResettingMarker(dataDir);
     receipt.resetSegment = result.resetSegment;
     receipt.timelineId = result.timelineId;
     receipt.walSegSize = result.walSegSize;
@@ -654,6 +656,15 @@ export async function repairPgliteWal(path: string): Promise<WalRepairReceipt> {
     throw new WalRepairError(String((err as Error)?.message ?? err), receipt, restore);
   }
   return receipt;
+}
+
+/** Synced: if a power cut brought the marker back, the copy would replace what was saved since. */
+function removeResettingMarker(dataDir: string): void {
+  rmSync(join(dataDir, RESETTING_MARKER), { force: true });
+  try {
+    const dir = openSync(dataDir, 'r');
+    try { fsyncSync(dir); } finally { closeSync(dir); }
+  } catch { /* some platforms can't sync a folder */ } // silent-read-ok: nothing is read
 }
 
 /** Copied under another name first: a copy cut short is never taken for a backup. */
@@ -712,7 +723,7 @@ async function putBack(dataDir: string, backupPath: string): Promise<void> {
   // postmaster.pid is of a process that is gone.
   const ours = readdirSync(backupPath).filter(name => /^(pg_wal\.reset-aside-.*|pg_control|postmaster\.pid)$/.test(name));
   copyTree(backupPath, dataDir, new Set([...ours, UNRESOLVED_BACKUP]));
-  rmSync(join(dataDir, RESETTING_MARKER), { force: true });
+  removeResettingMarker(dataDir);
 }
 
 /** The copy that comes before a repair could not be made: nothing was changed. */
@@ -742,7 +753,7 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
 
     // Mtime guard: any foreign WAL segment newer than this repair's start?
     const backupTs = Date.parse(receipt.repairedAt);
-    if (existsSync(walDir)) {
+    if (receipt.resetSegment && existsSync(walDir)) { // before that only this process wrote there
       for (const f of readdirSync(walDir)) {
         if (!isWalSegmentName(f) || f === receipt.resetSegment) continue;
         try {

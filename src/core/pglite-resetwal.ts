@@ -279,11 +279,11 @@ async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitt
       const one = await onDisk(member);
       if (!one && end !== 0) return null;
       if (!one) break;
-      // Where the last number on disk ends is unknown. It has two members or more, so four can be those of two numbers.
-      if (end === 0 && found.length === 3) return null;
+      // Where the last number on disk ends is unknown. It has two members or more, so a third can be the next number's.
+      if (end === 0 && found.length === 2) return null;
       found.push(one);
     }
-    return found.length ? found : null;
+    return found.length > 1 ? found : null;
   };
 
   const start = next - file * MULTIS_PER_FILE;

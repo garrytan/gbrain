@@ -11,7 +11,7 @@ import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { attemptWalRepairAndRetry, listRepairBackups, readRepairFailedMarker, REBUILD_MARKER, repairPgliteWal } from '../src/core/pglite-repair.ts';
+import { attemptWalRepairAndRetry, inspectPgliteDataDir, listRepairBackups, readRepairFailedMarker, REBUILD_MARKER, repairPgliteWal } from '../src/core/pglite-repair.ts';
 import { finishWalRepair } from '../src/core/pglite-repair-rebuild.ts';
 
 const TIMEOUT = 180_000;
@@ -176,10 +176,11 @@ describe('a repaired brain keeps its rows (#14037)', () => {
 
   const LOCKED_ONLY = `BEGIN; SELECT * FROM ledger WHERE id = 5 FOR UPDATE; SAVEPOINT s; UPDATE ledger SET v = 'undone' WHERE id = 5; ROLLBACK TO s; COMMIT`;
   const UPDATED = `BEGIN; SELECT * FROM ledger WHERE id = 3 FOR UPDATE; SAVEPOINT s; UPDATE ledger SET v = 'nested' WHERE id = 3; RELEASE s; COMMIT`;
-  test.each([
-    ['none of the numbers reached the disk, their members did', [UPDATED, LOCKED_ONLY], 0],
-    ['the first number reached the disk, the second did not', [LOCKED_ONLY, UPDATED], 2],
-  ] as const)('a locked row is never taken for another row that was updated: %s', async (_, changes, kept) => {
+  test.each<[string, string[], number, boolean]>([
+    ['none of the numbers reached the disk, their members did', [UPDATED, LOCKED_ONLY], 0, false],
+    ['the first number reached the disk, the second did not', [LOCKED_ONLY, UPDATED], 2, false],
+    ['the first number and one member of the second reached the disk', [LOCKED_ONLY, UPDATED], 2, true],
+  ])('a locked row is never taken for another row that was updated: %s', async (_, changes, kept, oneMember) => {
     const { dir, engine } = await newBrain();
     await engine.db.exec(LEDGER);
     await engine.db.exec('CHECKPOINT');
@@ -194,6 +195,13 @@ describe('a repaired brain keeps its rows (#14037)', () => {
     const bytes = readFileSync(offsets);
     expect([bytes.readUInt32LE(4), bytes.readUInt32LE(8)]).toEqual([1, 3]); // numbers 1 and 2, with two members each
     writeFileSync(offsets, bytes.fill(0, kept * 4));
+    if (oneMember) {
+      const members = join(crashed, 'pg_multixact', 'members', '0000');
+      const group = readFileSync(members); // members 0 to 3: four status bytes, four transaction numbers; then the same for 4 to 7
+      group[3] = group[20]!; // the update, which an update that is locked afterwards has first
+      group.copy(group, 16, 24, 28);
+      writeFileSync(members, group.fill(0, 20));
+    }
     tearLog(crashed);
 
     const repaired = await openRepaired(crashed);
@@ -245,13 +253,25 @@ describe('a repaired brain keeps its rows (#14037)', () => {
     expect(differing(asFound, dir)).toEqual([]);
     expect(filesOf(dir).filter(name => !existsSync(join(asFound, name)))).toEqual(['.wal-repair-attempt.json']);
     expect(differing(asFound, listRepairBackups(dir)[0]!)).toEqual([]);
+
+    // Cut short, then done again without success: a control file whose checksum is wrong can't be reset.
+    writeFileSync(join(dir, '.wal-repair-resetting'), basename(listRepairBackups(dir)[0]!));
+    expect(inspectPgliteDataDir(dir)).toMatchObject({ verdict: 'wal-corruption-likely', detail: expect.stringContaining('cut short') });
+    for (const folder of [asFound, listRepairBackups(dir)[0]!]) {
+      const control = readFileSync(join(folder, 'global', 'pg_control'));
+      control[288] = control[288]! ^ 1;
+      writeFileSync(join(folder, 'global', 'pg_control'), control);
+    }
+    await expect(repairPgliteWal(dir)).rejects.toMatchObject({ restore: { restored: true } });
+    expect(differing(asFound, dir)).toEqual([]);
   }, TIMEOUT);
 
   test('an id counter moves past the stored ids when the index over them could not be rebuilt', async () => {
     const { dir, engine } = await newBrain();
-    await engine.db.exec(`CREATE TABLE counted (id serial PRIMARY KEY, v text); INSERT INTO counted (v) SELECT 'x' FROM generate_series(1, 5000);
-      CREATE TABLE other (id int, v text); INSERT INTO other SELECT g, 'x' FROM generate_series(1, 6000) g; INSERT INTO other VALUES (1, 'twice')`);
-    await engine.db.exec('ANALYZE counted; CHECKPOINT');
+    await engine.db.exec(`CREATE TABLE counted (id serial PRIMARY KEY, v text); INSERT INTO counted (v) SELECT repeat('x', 500) FROM generate_series(1, 5000);
+      CREATE TABLE other (id int, v text); INSERT INTO other SELECT g, repeat('x', 500) FROM generate_series(1, 6000) g; INSERT INTO other VALUES (1, 'twice')`);
+    await engine.db.exec('VACUUM ANALYZE counted');
+    await engine.db.exec('CHECKPOINT');
     const [counted, other] = [await filePath(engine, 'counted'), await filePath(engine, 'other')];
     await engine.disconnect();
     writeFileSync(join(dir, counted), readFileSync(join(dir, other)));

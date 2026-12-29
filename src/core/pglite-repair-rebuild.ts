@@ -89,10 +89,11 @@ export async function finishWalRepair(dataDir: string, db: Database): Promise<vo
   const { rows: indexes } = await db.query<{ name: string }>(INDEXES_SQL);
   console.warn(`[pglite] WAL repair: rebuilding ${indexes.length} indexes from their tables and reading every row once. If this is interrupted, the next command goes on from here.`);
   for (const { name } of indexes) await step(`index ${name}`, async () => { await db.exec(`REINDEX INDEX ${name}`); });
-  // `+ 0`: read from the rows, not from an index that could not be rebuilt.
+  // From here on everything is read from the tables: an index that could not be rebuilt is still used otherwise.
+  await db.exec('SET enable_indexscan = off; SET enable_indexonlyscan = off; SET enable_bitmapscan = off');
   const { rows: sequences } = await db.query<{ name: string; table_name: string | null; column_name: string | null }>(SEQUENCES_SQL);
   for (const { name, table_name, column_name } of sequences) {
-    const top = table_name && column_name ? `(SELECT max(${column_name}::bigint + 0) AS id FROM ${table_name})` : `(SELECT last_value + ${LOST_VALUES} AS id FROM ${name})`;
+    const top = table_name && column_name ? `(SELECT max(${column_name})::bigint AS id FROM ${table_name})` : `(SELECT last_value + ${LOST_VALUES} AS id FROM ${name})`;
     await step(`id counter ${name}`, async () => { await db.query(`SELECT setval($1::regclass, top.id) FROM ${top} top, ${name} s WHERE top.id > s.last_value OR (top.id = s.last_value AND NOT s.is_called)`, [name]); });
   }
   const { rows: tables } = await db.query<{ name: string }>(`SELECT c.oid::regclass::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -101,6 +102,7 @@ export async function finishWalRepair(dataDir: string, db: Database): Promise<vo
     const found = await unreadableRows(db, name);
     if (found.length) return `can't be read: ${found.slice(0, 50).join('; ')}${found.length > 50 ? `; and ${found.length - 50} more` : ''}`;
   });
+  await db.exec('RESET enable_indexscan; RESET enable_indexonlyscan; RESET enable_bitmapscan');
   const problems = [...done].filter(([, problem]) => problem).map(([name, problem]) => `${name}: ${problem}`);
   console.warn(problems.length
     ? `[pglite] WAL repair: these could not be read or put right, and stay as they are. The copy of the old folder has them too:\n  ${problems.join('\n  ')}`
