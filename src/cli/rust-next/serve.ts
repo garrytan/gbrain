@@ -1,5 +1,5 @@
 /**
- * `gbrain serve` on the opt-in Rust engine: `query`, `search`, `recall` and the commands in save.ts, over stdio or HTTP. The caller comes from how the server was started
+ * `gbrain serve` on the opt-in Rust engine: `query`, `search`, `recall`, the lookups in links.ts and the commands in save.ts, over stdio or HTTP. The caller comes from how the server was started
  * (`--stdio-member`) or from the connection's token, never from a request. A caller nobody named is the owner's own agent on this machine: it reads
  * and writes what isn't private.
  */
@@ -18,8 +18,12 @@ import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } fr
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
 import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
+import { budgetMcpRecallResult } from '../../mcp/recall-inline-budget.ts';
+import { DEFAULT_ANSWER_BYTES, MAX_ANSWER_BYTES, namesSize } from '../../core/search/answer-size.ts';
 import { armsOf, noticesOf, pinnedSource, runRustNextQuery, runRustNextSearch, type Caller } from './query.ts';
 import { runRustNextRecall } from './recall.ts';
+import { isLinksOp, runRustNextLinks, runRustNextWhoami } from './links.ts';
+import { toolResultWithNotices, type Transport } from '../../core/agent-output.ts';
 
 const INSTRUCTIONS = 'Ask `query` before answering from memory, and `recall` for what is known about a person or thing and what the user said before. Every result of query and search cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates. Save what the user asks you to remember, and say in which source it is.';
 const SOURCES = {
@@ -69,6 +73,27 @@ const TOOLS = [
     max_chars: { type: 'integer', description: 'Most characters of the whole answer.' },
     ...SOURCES,
   }),
+  reads('resolve_slugs', 'Find the page that a part of a slug or title means. Returns up to 5 slugs, the likeliest first.', {
+    partial: { type: 'string', description: 'A part of a slug or title.' }, source_id: SOURCES.source_id,
+  }, ['partial']),
+  reads('get_backlinks', 'What links to a page: who works there, who attended, what mentions it. group: "page" gives one row for each page that links there, newest first.', {
+    slug: { type: 'string', description: 'The page, such as companies/acme-example.' },
+    status: { type: 'string', enum: ['live', 'all'], description: 'all: also what ended, with its dates. Default live.' },
+    as_of: { type: 'string', description: 'What was true on this day: YYYY-MM-DD.' },
+    type: { type: 'string', description: 'Only links from pages of this type, such as meeting.' },
+    group: { type: 'string', enum: ['page'], description: 'One row for each page.' },
+    limit: { type: 'integer', description: 'Most rows, up to 5000, or 500 with group. Default 500, or 50.' },
+    cursor: { type: 'string', description: 'next_cursor, or with group cursor, of the last answer.' },
+    source_id: SOURCES.source_id,
+  }, ['slug']),
+  reads('traverse_graph', 'Follow links from a page to those around it, step by step.', {
+    slug: { type: 'string', description: 'Where to start.' },
+    depth: { type: 'integer', description: 'How many steps, up to 10. Default 2, or 5 with direction.' },
+    link_type: { type: 'string', description: 'Only links of this type, such as works_at.' },
+    direction: { type: 'string', enum: ['in', 'out', 'both'], description: 'Default both.' },
+    source_id: SOURCES.source_id,
+  }, ['slug']),
+  reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
 ];
 
 /** What a harness sends when the answer isn't for the caller alone, in `_meta` or as a header. */
@@ -79,43 +104,7 @@ let running = 0;
 /** Tells whoever embeds that there may be something to do. */
 let unembedded = () => {};
 
-/** An engine that opens at once, or a config that can't work, is known by then. Some clients wait only 10 seconds for a server. */
-const FIRST_MS = 3000;
-/** Until the engine is ready, however long that takes: each try starts the program again. */
-const TRY_MS = 3_600_000;
-const PAUSE_MS = 10_000;
-/** What a tool waits for before it asks the engine. */
-let ready = async () => {};
-
-/** Keeps the engine running. If it needs long to start, the server answers meanwhile, and its tools say that they wait for it. */
-async function holdWhenReady(engine: RustNextConfig, begin: () => void): Promise<() => void> {
-  const first = hold(engine, TRY_MS);
-  let letGo = await Promise.race([first, Bun.sleep(FIRST_MS)]);
-  if (letGo) { begin(); return letGo; }
-  process.stderr.write('[gbrain serve] The rust-next engine is still getting this brain ready. Until then the tools say so.\n');
-  let isOpen = true, failure: OperationError | null = null;
-  const held = (async () => {
-    for (let now = first; isOpen; now = hold(engine, TRY_MS)) {
-      try {
-        letGo = await now;
-        if (!isOpen) return letGo();
-        ready = async () => {};
-        return begin();
-      } catch (e) {
-        failure = (e as OperationError).code === 'rust_engine_starting' ? null : e as OperationError;
-        if (failure) process.stderr.write(`[gbrain serve] ${failure.message}\n`);
-      }
-      await Bun.sleep(PAUSE_MS);
-    }
-  })();
-  ready = async () => {
-    if (failure) throw failure;
-    await Promise.race([held, Bun.sleep(START_MS).then(() => { throw failure ?? stillStarting(); })]);
-  };
-  return () => { isOpen = false; letGo?.(); };
-}
-
-function server(config: GBrainConfig, caller: Caller, key: Key, { header, pinned }: { header?: string; pinned?: string }): Server {
+function server(config: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -128,13 +117,28 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { header, pinned
       await ready();
       if (!isSearch) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
+        if (params.name === 'remember' && pinned !== undefined && answer.source_id !== pinned) {
+          answer.notices = [...(answer.notices as object[] | undefined ?? []), { code: 'saved_elsewhere', why: `This fact is in the source ${answer.source_id}, and questions here go only to ${pinned}. To find it, ask with source_id: ${answer.source_id}.` }];
+        }
         if (!isRead(params.name)) unembedded();
         return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
       }
       if (params.name === 'recall') {
         const { answer, notices, meta } = await runRustNextRecall(config, caller, params.arguments ?? {}, pinned);
         if (meta && lacksEmbeddings(meta)) unembedded();
-        return { content: [JSON.stringify(answer), ...notices].map(text => ({ type: 'text' as const, text })), ...(meta ? { _meta: { retrieval: meta } } : {}) };
+        // As on the other engines, an answer is as long as a client shows it.
+        const asked = params.arguments ?? {};
+        const room = (namesSize(asked) ? MAX_ANSWER_BYTES : DEFAULT_ANSWER_BYTES) - notices.reduce((n, text) => n + Buffer.byteLength(text), 1_000);
+        const shown = budgetMcpRecallResult(answer, asked, { remote: true, maxBytes: room, wholeRows: namesSize(asked) });
+        return { content: [JSON.stringify(shown), ...notices].map(text => ({ type: 'text' as const, text })), ...(meta ? { _meta: { retrieval: meta } } : {}) };
+      }
+      if (params.name === 'whoami') {
+        return { content: [{ type: 'text' as const, text: JSON.stringify(await runRustNextWhoami(config, caller, key, params.arguments ?? {}, transport)) }] };
+      }
+      if (isLinksOp(params.name)) {
+        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned);
+        const result = toolResultWithNotices(answer, notices, { transport, isCallable: name => TOOLS.some(t => t.name === name), preapproved: () => false });
+        return { ...result, _meta: { ...result._meta, ...meta } };
       }
       const answer = await (params.name === 'search' ? runRustNextSearch : runRustNextQuery)(config, caller, params.arguments ?? {}, pinned);
       if (lacksEmbeddings(answer.meta)) unembedded();
@@ -177,7 +181,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, { member: token.member }, token.key, { header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
+      const mcp = server(config, { member: token.member }, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
@@ -189,6 +193,42 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
   });
   await new Promise<void>((resolve, reject) => { http.once('error', reject); http.listen(port, '127.0.0.1', resolve); });
   process.stderr.write(`[gbrain serve] rust-next engine, http://127.0.0.1:${port}/mcp\n`);
+}
+
+/** An engine that opens at once, or a config that can't work, is known by then. Some clients wait only 10 seconds for a server. */
+const FIRST_MS = 3000;
+/** Until the engine is ready, however long that takes: each try starts the program again. */
+const TRY_MS = 3_600_000;
+const PAUSE_MS = 10_000;
+/** What a tool waits for before it asks the engine. */
+let ready = async () => {};
+
+/** Keeps the engine running. If it needs long to start, the server answers meanwhile, and its tools say that they wait for it. */
+async function holdWhenReady(engine: RustNextConfig, begin: () => void): Promise<() => void> {
+  const first = hold(engine, TRY_MS);
+  let letGo = await Promise.race([first, Bun.sleep(FIRST_MS)]);
+  if (letGo) { begin(); return letGo; }
+  process.stderr.write('[gbrain serve] The rust-next engine is still getting this brain ready. Until then the tools say so.\n');
+  let isOpen = true, failure: OperationError | null = null;
+  const held = (async () => {
+    for (let now = first; isOpen; now = hold(engine, TRY_MS)) {
+      try {
+        letGo = await now;
+        if (!isOpen) return letGo();
+        ready = async () => {};
+        return begin();
+      } catch (e) {
+        failure = (e as OperationError).code === 'rust_engine_starting' ? null : e as OperationError;
+        if (failure) process.stderr.write(`[gbrain serve] ${failure.message}\n`);
+      }
+      await Bun.sleep(PAUSE_MS);
+    }
+  })();
+  ready = async () => {
+    if (failure) throw failure;
+    await Promise.race([held, Bun.sleep(START_MS).then(() => { throw failure ?? stillStarting(); })]);
+  };
+  return () => { isOpen = false; letGo?.(); };
 }
 
 /** `--save-to` names the source that saves go to if they name none. `--surface`, `--advertise` and `--fail-fast` change nothing here: every tool is shown, and it never starts half open. */
@@ -232,7 +272,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     process.exit(0);
   }
 
-  const mcp = server(config, member === undefined ? {} : { member }, { source: values.get('--save-to') ?? pinned, read_only: values.get('--access') === 'read-only' }, { pinned });
+  const mcp = server(config, member === undefined ? {} : { member }, { source: values.get('--save-to') ?? pinned, read_only: values.get('--access') === 'read-only' }, { transport: 'stdio', pinned });
   let closing = false;
   const mcpStdio = process.env.MCP_STDIO === '1';
   const triggers = installStdioShutdownTriggers({
