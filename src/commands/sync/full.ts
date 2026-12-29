@@ -67,6 +67,8 @@ import type { SyncActivePack } from './sync-run.ts';
 import { hasCommit } from '../../core/sync-upstream-rewrite.ts';
 import { hasSyncedCommit, recordLostHistory } from '../../core/synced-history.ts';
 import { stalePageOrigins } from './stale-page-origins.ts';
+import { splitDbOnly } from './db-only.ts';
+import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
 import { OperationError } from '../../core/ops/contract.ts';
@@ -621,7 +623,11 @@ async function reconcileFullSyncDeletes(
     // renamed file imports; its file being gone does not make it stale.
     const heldOrigins = await heldRenameOrigins(engine, sid);
     const filePages = await livePagesWithFile(engine, sid);
-    const rows = filePages.filter(row => !heldOrigins.has(row.source_path));
+    // #13034: a db_only page whose file is gone is no missing page, for the delete limits either.
+    const onDisk = new Set(currentFiles.map(file => file.replace(/\\/g, '/')));
+    const dbOnly = classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, scopeGitPath, !!slugRoot);
+    const { gone: rows } = splitDbOnly(filePages.filter(row => !heldOrigins.has(row.source_path)),
+      row => !company && !onDisk.has(row.source_path.replace(/\\/g, '/')) && dbOnly(row.source_path, row.slug), row => row.slug);
     // #13778: before the bookmark moves on, fetch the history the synced commit is in, or remember that it is lost.
     let mayFetch = !opts.noPull;
     if (!company && previousCommit && !hasCommit(gitContextRoot, previousCommit)) {

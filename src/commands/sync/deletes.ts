@@ -19,11 +19,12 @@ import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
+import { splitDbOnly } from './db-only.ts';
 import { resolveOwnPages } from './stale-page-origins.ts';
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'lastCommit'>,
+  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'lastCommit'>,
 ): Promise<number> {
   const { opts, manifest, inScope, isSelectedForRun, syncOpts, modePath } = plan;
   //
@@ -74,7 +75,7 @@ export async function sweepUnsyncableModified(
     const resolution = await resolveOwnPages(engine, plan, opts.sourceId, [modePath(path)], 'changed and isn\'t synced');
     for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
     const slug = resolution.slugs.get(modePath(path));
-    if (slug === undefined) continue;
+    if (slug === undefined || plan.dbOnly(modePath(path), slug) !== false) continue;
     try {
       const existing = await engine.getPage(slug, pageOpts);
       if (existing) {
@@ -100,7 +101,7 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'modePath'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'modePath'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
@@ -187,7 +188,12 @@ export async function runDeletesPhase(
           await markCompleted(run, p);
           filtered.deleted.splice(filtered.deleted.indexOf(p), 1);
         }
-        const deletable = batch.filter(p => resolution.slugs.has(p) && !kept.has(p));
+        // #13034: a page whose own slug is in a db_only folder, whatever its file was called.
+        const { gone: deletable, kept: dbOnly } = splitDbOnly(batch.filter(p => resolution.slugs.has(p) && !kept.has(p)), p => plan.dbOnly(p, resolution.slugs.get(p)), p => resolution.slugs.get(p)!);
+        for (const p of dbOnly) {
+          await markCompleted(run, p);
+          filtered.deleted.splice(filtered.deleted.indexOf(p), 1);
+        }
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
         // Phase B: batch soft-delete (1 round-trip per batch). #4587: the

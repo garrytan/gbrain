@@ -57,6 +57,8 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
+import { splitDbOnly } from './db-only.ts';
+import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
@@ -333,7 +335,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     metafileBackfill, syncScopeRelPath,
   });
   if ('done' in delta) return delta;
-  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
+  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, dbOnly, heldRenames, bytePaths } = delta;
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
@@ -365,7 +367,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     plan: {
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
-      uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, dbOnly, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
@@ -1158,7 +1160,7 @@ async function computeFilteredDelta(
   },
 ): Promise<
   | { done: SyncResult }
-  | { manifest: SyncManifest; filtered: SyncManifest; malformedSkipped: string[]; syncImportRoot: string; modePath: (p: string) => string; totalChanges: number;
+  | { manifest: SyncManifest; filtered: SyncManifest; malformedSkipped: string[]; syncImportRoot: string; modePath: (p: string) => string; dbOnly: SyncPlan['dbOnly']; totalChanges: number;
       heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths }
 > {
   const {
@@ -1283,6 +1285,10 @@ async function computeFilteredDelta(
       : { ...r, from: scopeRel(r.from), to: scopeRel(r.to) });
   }
 
+  // A company source follows its own manifest.
+  const dbOnly = company ? () => false : classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, syncScopeRelPath, !sourceRootMode);
+  filtered.deleted = splitDbOnly(filtered.deleted, path => dbOnly(path), path => path).gone;
+
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
   // full-reconcile valve (#2828), but the hazard is the same — a transient
   // uncommitted tree state (mid-rebase checkout, accidental rm -rf) hit by a
@@ -1352,7 +1358,7 @@ async function computeFilteredDelta(
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],
     gone: [...delta.gone, ...(importWorkingTree ? workingTreeBytes.gone : [])], gitlinks: delta.gitlinks,
   }, { inScope, excluded, selected: p => isSelectedForRun(p, syncOpts), modeRel: modePath });
-  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths };
+  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, dbOnly, totalChanges, heldRenames, bytePaths };
 }
 
 function dryRunResult(input: {
