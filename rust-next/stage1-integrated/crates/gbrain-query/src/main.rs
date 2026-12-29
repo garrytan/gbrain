@@ -156,6 +156,12 @@ enum Request {
         made: Vec<Made>,
     },
     Finish,
+    /// In a copy: what isn't as it was copied, after this number.
+    Changed {
+        #[serde(default)]
+        after: u64,
+        most: usize,
+    },
     Stop,
 }
 
@@ -675,6 +681,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         }
         Request::Left { column } => json!({ "left": brain.left(&column)? }),
         Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),
+        Request::Changed { after, most } => gbrain_query::back::changed(brain, after, most)?,
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
         Request::Stop => json!({ "stopping": true }),

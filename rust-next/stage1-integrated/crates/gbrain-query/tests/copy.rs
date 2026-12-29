@@ -1586,3 +1586,167 @@ fn a_page_of_a_copy_waits_until_an_older_one_of_its_name_has_gone_from_git() {
     }
     assert_eq!(all_of_it(&b, "t")["page"], 3);
 }
+
+/// What `changed` says, asked for in answers of `most` each.
+fn changed(b: &Brain, most: usize) -> std::collections::BTreeMap<u64, Value> {
+    let (mut all, mut after) = (std::collections::BTreeMap::new(), 0);
+    loop {
+        let said = gbrain_query::back::changed(b, after, most).unwrap();
+        assert_eq!(said["copied_to"], 15, "{said}");
+        for one in said["changed"].as_array().unwrap() {
+            let number = one["number"].as_u64().unwrap();
+            assert!(all.insert(number, one.clone()).is_none(), "{number} twice");
+        }
+        let Some(next) = said["next"].as_u64() else {
+            return all;
+        };
+        assert!(next > after, "{said}");
+        after = next;
+    }
+}
+
+#[test]
+fn a_copy_names_all_that_is_no_longer_as_it_was_copied() {
+    let dir = folder("changed");
+    let mut all = brain_with("s");
+    for (id, slug) in [
+        (2, "notes/hidden"),
+        (4, "notes/deleted"),
+        (5, "notes/purged"),
+        (6, "notes/moved"),
+    ] {
+        let next = |l: &Value| l["page"]["id"].as_u64() > Some(id);
+        let at = all.iter().position(next).unwrap();
+        all.insert(at, page(id, slug, false, slug));
+    }
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    for _ in 0..2 {
+        assert!(changed(&Brain::open(&dir.0).unwrap(), 5).is_empty());
+    }
+
+    let b = Brain::open(&dir.0).unwrap();
+    let b = &b;
+    let ask = |name: &str, more: Value| {
+        let mut ask = json!({});
+        if name != "forget" {
+            ask["source_id"] = "s".into();
+        }
+        if name != "get_page" {
+            ask["request_id"] = more.to_string().into();
+        }
+        ask.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let key = serde_json::from_value(json!({})).unwrap();
+        let said = b.command(Caller::local(), key, name, &ask).unwrap();
+        assert!(!said["answer"].is_null(), "{name}: {said}");
+        said["answer"].clone()
+    };
+    let has = |numbers: &[u64]| {
+        let now = changed(b, 1);
+        assert_eq!(now.keys().copied().collect::<Vec<_>>(), numbers, "{now:?}");
+        assert_eq!(changed(b, 1000), now);
+        now
+    };
+    let was = |slug: &str| ask("get_page", json!({ "slug": slug, "include_content": true }));
+
+    let hidden = was("notes/hidden");
+    let text = hidden["content"]
+        .as_str()
+        .unwrap()
+        .replace("rating: 7", "rating: 7\nvisibility: private")
+        + "\nMore.\n";
+    ask(
+        "put_page",
+        json!({ "slug": "notes/hidden", "expected_revision": hidden["revision"], "content": text }),
+    );
+    let now = has(&[2]);
+    assert_eq!(now[&2]["private"], true);
+    assert_eq!(now[&2]["file"], was("notes/hidden")["content"]);
+    assert_eq!(
+        now[&2]["versions"][0][1]["truth"], "notes/hidden",
+        "{now:?}"
+    );
+
+    let deleted = was("notes/deleted");
+    ask(
+        "delete_page",
+        json!({ "slug": "notes/deleted", "expected_revision": deleted["revision"] }),
+    );
+    let now = has(&[2, 4]);
+    assert!(!now[&4]["page"]["deleted_at"].is_null(), "{now:?}");
+    assert_eq!(now[&4]["file"], deleted["content"]);
+
+    ask(
+        "delete_page",
+        json!({ "slug": "notes/purged", "purge": true, "force": true }),
+    );
+    let now = has(&[2, 4, 5]);
+    assert_eq!(now[&5], json!({ "number": 5, "gone": true }));
+
+    ask(
+        "put_page",
+        json!({ "slug": "notes/new", "content": "New here.\n" }),
+    );
+    let now = has(&[2, 4, 5, 16]);
+    assert!(now[&16]["file"].as_str().unwrap().contains("New here."));
+
+    let revision = was("notes/moved")["revision"].clone();
+    ask(
+        "move_page",
+        json!({ "slug": "notes/moved", "to": "t", "open": false, "expected_revision": revision }),
+    );
+    let now = has(&[2, 4, 5, 6, 16]);
+    assert_eq!(now[&6]["page"]["source"], "t");
+
+    // Its other facts are as they were.
+    ask(
+        "remember",
+        json!({ "fact": "She plays chess.", "entity": MOVED, "provenance": "chat", "share": true }),
+    );
+    let now = has(&[2, 3, 4, 5, 6, 16, 17]);
+    assert!(
+        now[&3]["file"]
+            .as_str()
+            .unwrap()
+            .contains("| She plays chess. |")
+    );
+    assert_eq!(
+        (&now[&17]["fact"]["text"], &now[&17]["fact"]["page"]),
+        (&"She plays chess.".into(), &3.into())
+    );
+    let store = b.records.store();
+    let tuba = store
+        .snapshot()
+        .unwrap()
+        .unchecked()
+        .get::<Fact>(12, 0)
+        .unwrap()
+        .unwrap();
+    ask(
+        "forget",
+        json!({ "id": gbrain_save::memory::fact_id(store, 12, &tuba) }),
+    );
+    let now = has(&[2, 3, 4, 5, 6, 12, 16, 17]);
+    // The struck line in the file is all there is of it.
+    assert_eq!(now[&12]["gone"], true);
+    assert!(
+        now[&3]["file"]
+            .as_str()
+            .unwrap()
+            .contains("~~She plays the tuba~~")
+    );
+}
+
+#[test]
+fn a_brain_that_is_no_copy_cannot_say_what_to_bring_back() {
+    let dir = folder("no-copy");
+    drop(gbrain_records::store::Store::open(&dir.0, 1 << 20).unwrap());
+    std::fs::write(dir.0.join("search-columns.json"), "{}").unwrap();
+    let b = Brain::open(&dir.0).unwrap();
+    let said = gbrain_query::back::changed(&b, 0, 9)
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("not_a_copy"), "{said}");
+}
