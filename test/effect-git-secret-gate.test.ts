@@ -22,7 +22,12 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { commitGitTargets, pushGitRoot } from '../src/core/persistence/effect-git.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
-import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { FENCE_REPAIR_ACTOR } from '../src/core/fence-repair/receipt.ts';
+import { submitPurgeFactMutation } from '../src/core/facts/purge.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { localHostId, registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
@@ -555,4 +560,127 @@ describe('#8896 the Git effect commit is made by plumbing', () => {
     expect(outcome.get('notes/a.md')).toEqual({ git: 'committed' });
     expect(shim.calls()).toEqual(['maintenance run --auto --quiet --detach', 'maintenance run --auto --quiet']);
   }, 60_000);
+});
+
+describe('a write over a file whose frontmatter was edited by hand', () => {
+  type Write = (w: { ctx: OperationContext; slug: string; sourceId: string; factId: number }) => Promise<unknown>;
+  /** A managed page, committed and pushed; `edit` changes its file by hand before one `remember` about it, or before `other`, made once a remembered fact is pushed. */
+  async function rememberOver(edit: (text: string) => string, run: (r: { c: Checkout; before: string; effect: () => Promise<{ state: string; error_code: string | null }>; committed: () => string }) => Promise<void>, other?: Write) {
+    const c = checkout();
+    await withEnv({ ...childEnv(c), GBRAIN_AUDIT_DIR: join(c.home, 'audit'), GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined }, async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(undefined);
+      try {
+        const slug = 'people/alice-example', sourceId = `edited-${randomUUID().slice(0, 8)}`;
+        const registration = await registerLocalWriter(engine, 'cli');
+        await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, c.root]);
+        await importFromContent(engine, slug, `---\ntype: person\ntitle: Alice Example\ncity: Lisbon\n---\n\nAlice works at acme-example.\n`, { noEmbed: true, sourceId, sourcePath: `${slug}.md` });
+        const stored = (await engine.readPageSnapshot(slug, { sourceId }))!;
+        const file = join(c.root, `${slug}.md`);
+        scriptCommit(c.root, `${slug}.md`, serializePageToMarkdown(stored.page, stored.tags));
+        git(c.root, 'push', '-q');
+        await engine.executeRaw('UPDATE sources SET last_commit=$2 WHERE id=$1', [sourceId, git(c.root, 'rev-parse', 'HEAD').trim()]);
+        const claimed = await claimWorktree(engine, sourceId, c.root, localHostId());
+        await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled' WHERE worktree_id=$1::uuid", [claimed.worktree_id]);
+        const ctx: OperationContext = { engine, config, remote: false, dryRun: false, sourceId, logger: { info() {}, warn() {}, error() {} } };
+        const effect = async () => (await engine.executeRaw<{ state: string; error_code: string | null }>("SELECT state,error_code FROM persistence_effects WHERE kind='git' ORDER BY id DESC LIMIT 1"))[0]!;
+        const settle = async () => {
+          // The write's own worker may hold the effect for a moment.
+          for (let i = 0; i < 60; i++) {
+            const now = await effect();
+            if (now.state === 'committed' || now.error_code) return;
+            if (now.state === 'running') { await Bun.sleep(250); continue; }
+            await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now() WHERE state<>'committed'");
+            await runPersistenceEffects(engine, config, { hostId: localHostId(), limit: 10 });
+          }
+        };
+        const write = (run: () => Promise<unknown>) => withVerifiedLocalRegistration(engine, registration, run);
+        const remember = async () => {
+          const saved = await write(() => operationsByName.remember!.handler(ctx, { fact: 'Prefers morning reviews.', provenance: 'Example conversation', entity: slug, request_id: randomUUID() }));
+          expect(saved).toMatchObject({ status: 'inserted', state: 'committed' });
+          await settle();
+        };
+        const target = { ctx, slug, sourceId, factId: 0 };
+        if (other) {
+          await write(() => put(target, ['works at acme-example', 'works at widget-co']));
+          await settle();
+          await remember();
+          expect(await effect()).toMatchObject({ state: 'committed' });
+        }
+        const before = remoteTip(c);
+        writeFileSync(file, edit(readFileSync(file, 'utf8')));
+        if (!other) await remember();
+        else {
+          const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 ORDER BY id DESC LIMIT 1', [sourceId]);
+          await write(() => other({ ...target, factId: Number(fact!.id) }));
+          await settle();
+        }
+        await run({ c, before, effect, committed: () => git(c.root, 'show', `HEAD:${slug}.md`) });
+      } finally { await disposePersistenceConsumer(engine); await close(); }
+    });
+  }
+
+  for (const [name, edit] of [
+    ['a value', (text: string) => text.replace('city: Lisbon', `city: Porto\ndeploy_note: ${token}`)],
+    ['a comment', (text: string) => text.replace('city: Lisbon', `city: Porto # ${token}`)],
+  ] as const) {
+    test(`${name} is checked before the push, as the edit's own commit is`, async () => {
+      await rememberOver(edit, async r => {
+        expect(r.committed()).toContain('Prefers morning reviews.');
+        expect(await r.effect()).toMatchObject({ state: 'queued', error_code: 'publish_secret_found' });
+        expect(remoteTip(r.c)).toBe(r.before);
+      });
+    }, 180_000);
+  }
+
+  const forget: Write = ({ ctx, factId }) => operationsByName.forget_fact!.handler(ctx, { id: factId });
+  const purge: Write = async ({ ctx, factId }) => {
+    const preview = await submitPurgeFactMutation(ctx, { id: factId, dry_run: true });
+    return submitPurgeFactMutation(ctx, { id: factId, request_id: preview.request_id, confirm: preview.confirm_token, expected_revision: preview.expected_revision });
+  };
+  const put = async ({ ctx, slug, sourceId }: Parameters<Write>[0], body: [string, string], more: Record<string, unknown> = {}) => {
+    const held = (await ctx.engine.readPageSnapshot(slug, { sourceId }))!;
+    return submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: serializePageToMarkdown(held.page, held.tags).replace(...body),
+      expected_revision: held.revision, request_id: randomUUID(), ...more } });
+  };
+  const repair: Write = w => put(w, ['works at widget-co', 'works at fund-a'], { fence_repair: { actor: FENCE_REPAIR_ACTOR, tier: 'deterministic', classes: ['no_header'], rows: [], columns: [],
+    model: null, cost_usd: null, before_sha256: 'a'.repeat(64), after_sha256: 'b'.repeat(64) } });
+  for (const [name, write, shows] of [
+    ['a forgotten fact', forget, 'city: Porto'],
+    ['a purged fact', purge, 'city: Porto'],
+    ['a repaired table', repair, 'Alice works at fund-a.'],
+  ] as const) {
+    for (const [where, line] of [['a value', `city: Porto\ndeploy_note: ${token}`], ['a comment', `city: Porto # ${token}`]] as const) {
+      test(`${name}: ${where} is checked before the push too`, async () => {
+        await rememberOver(text => text.replace('city: Lisbon', line), async r => {
+          expect(r.committed()).toContain(shows);
+          expect(await r.effect()).toMatchObject({ state: 'queued', error_code: 'publish_secret_found' });
+          expect(remoteTip(r.c)).toBe(r.before);
+        }, write);
+      }, 180_000);
+    }
+    test(`${name}: an ordinary edit goes out with it`, async () => {
+      await rememberOver(text => text.replace('city: Lisbon', 'city: Porto'), async r => {
+        expect(await r.effect()).toMatchObject({ state: 'committed', error_code: null });
+        expect(git(r.c.remote, 'show', 'main:people/alice-example.md')).toContain('city: Porto');
+      }, write);
+    }, 180_000);
+  }
+
+  test('an ordinary edit goes out with the write, which stays gbrain\'s own', async () => {
+    await rememberOver(text => text.replace('city: Lisbon', 'city: Porto'), async r => {
+      expect(await r.effect()).toMatchObject({ state: 'committed', error_code: null });
+      expect(git(r.c.remote, 'show', 'main:people/alice-example.md')).toContain('city: Porto');
+      expect(git(r.c.root, 'log', '-1', '--format=%B')).not.toContain('gbrain-adopted');
+    });
+  }, 180_000);
+
+  test('with secrets.on_push redact the push takes the value out and keeps the rest', async () => {
+    await withEnv({ GBRAIN_SECRETS_ON_PUSH: undefined }, () => rememberOver(text => text.replace('city: Lisbon', `city: Porto\ndeploy_note: ${token}`), async r => {
+      expect(await r.effect()).toMatchObject({ state: 'committed', error_code: null });
+      const published = git(r.c.remote, 'show', 'main:people/alice-example.md');
+      expect(published).not.toContain(token);
+      expect(published).toContain('city: Porto');
+      expect(published).toContain('Prefers morning reviews.');
+    }));
+  }, 180_000);
 });
