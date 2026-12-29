@@ -48,6 +48,7 @@ import { noteBelief } from '../belief/ledger.ts';
 import { compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 export const DECIDE_PROPOSAL_OPERATION = 'decide_proposal';
 
@@ -315,6 +316,7 @@ const proposalDrift = (slug: string, sourceId: string, when: 'before' | 'during'
 
 function publishFile(filePath: string, body: string, expected: string, slug: string, sourceId: string): void {
   if (!existsSync(filePath) || readFileSync(filePath, 'utf-8') !== expected) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'during'));
+  if (lossyRewriteRefusal(filePath, body)) throw new ProposalFileDrift(proposalDrift(slug, sourceId, 'before'));
   const tmp = `${filePath}.tmp`;
   assertSourceFilesystemActive();
   writeFileSync(tmp, body, 'utf-8');

@@ -35,6 +35,7 @@ import { withdrawnFact } from './withdrawal-overlay.ts';
 import { endFactRow } from './fence-in-place.ts';
 import { keptFactSql, type KeepFacts } from '../trust/tier.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 export interface ForgetFactResult {
   /** True iff the row was found AND a forget was applied (fence or DB). */
@@ -387,6 +388,7 @@ export async function forgetFactInFence(
       // succeeds; doctor surfaces the drift separately.
       const newBody = endRow(body, targetRowNum);
       if (newBody === null) return legacyExpire(true);
+      if (lossyRewriteRefusal(filePath, newBody)) return held('before');
 
       // Atomic .tmp + parse-validate + rename.
       assertSourceFilesystemActive();

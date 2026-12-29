@@ -50,6 +50,7 @@ import { loadFenceChunkOverlay, withRestoredFenceRows } from '../eligibility/fen
 import { rebuildDue } from '../search/safe-chunks.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
@@ -570,9 +571,15 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   const before: Buffer | FileBytes | null = !existsSync(path) ? null
     : piecewise || statSync(path).size > LARGE_FILE_MIN_BYTES ? FileBytes.open(path) : readFileSync(path);
   try {
-    return await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    const target = await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    if (target && target.content !== null && !isStreamedContent(target.content) && lossyRewriteRefusal(path, target.content)) throw fileNotUtf8(row);
+    return target;
   } finally { if (before instanceof FileBytes) before.close(); }
 }
+
+/** #11623: the page holds U+FFFD for each byte gbrain couldn't read, so it matches its file, and writing it back would destroy those letters. */
+const fileNotUtf8 = (row: Pick<WriteRequest, 'source_id' | 'slug'>) => opError('source_changed', `The file of ${row.slug} is not UTF-8 text (often a Windows-1252 or Latin-1 save), so it was left unchanged and nothing was saved.`,
+  `Save the file as UTF-8, run gbrain sync --source ${row.source_id}, then send this again.`, { detail: 'file_not_utf8' });
 
 /** prepareFileTarget's comparison of the file at `path` (`before`, its bytes or a piecewise reading) with the snapshot. */
 /** Whether a sync that kept old pages (its withheld record) already saw this page's file gone: absent from HEAD and from the commit it judged. */
