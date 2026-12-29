@@ -30,7 +30,7 @@ import { isWindowsColonTarget } from '../../core/persistence/native-file-target.
 import { ERROR_CATALOGUE } from '../../core/error-catalogue.ts';
 import { enginePoolStats } from '../../core/postgres-engine/pool-stats.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { clearLegacyHold, holdClassicFile, holdRefusedImport, holdWaitingFile, noteScreenedImport, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, holdClassicFile, holdRefusedImport, holdWaitingFile, limitedPagesOf, noteScreenedImport, type LegacyHolds } from './holds.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { partial, markCompleted, noteTypeWarning, maybeYield } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -115,6 +115,7 @@ export async function runImportsPhase(
     // so the join base moves to syncScopeRoot with it.
     const syncRepoPath = syncImportRoot;
     const pacer = await createImportPacer(engine);
+    if (holds) await limitedPagesOf(engine, holds);
     const watchdog = startStallWatchdog(run, opts);
     opts = watchdog.opts;
     const { stallTimer, progressAt } = watchdog;

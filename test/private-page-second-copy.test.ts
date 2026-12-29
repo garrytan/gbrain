@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { setOwner } from '../src/core/access/owner.ts';
+import { proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
@@ -106,6 +107,34 @@ for (const backend of testBackends()) describe(`[${backend}] a private page save
     expect((await call('owner', 'put_page', { slug: UNMARKED, content: page('Own', 'Changed again.'), expected_revision: own.revision })).isError).toBe(false);
     expect(await inMain(UNMARKED)).toContain('Changed again.');
   }, 120_000);
+
+  test('a page that only some people may read, or only the owner, makes no open copy either', async () => {
+    const seed = async (sourceId: string, slug: string, extra = '') => {
+      const out = await dispatchToolCall(engine, 'put_page', { slug, content: page(slug, 'The yarrow plan.', extra), source_id: sourceId }, { remote: false, sourceId });
+      expect(out.isError ?? false).toBe(false);
+    };
+    await engine.executeRaw(`INSERT INTO sources(id, name, config) VALUES ('mail', 'mail', '{"owner_only":true}')`);
+    await seed('team', 'notes/some-readers', `readable_by: [${OWNER}]\n`);
+    await seed('team', 'closed/by-folder');
+    await proposeRevision(engine, 'team', [{ id: 'closed', prefix: 'closed/', readable_by: [`member:${OWNER}`] }], { origin: 'cli', store: 'database' });
+    await seed('mail', 'notes/of-the-owner');
+    await seed('team', 'notes/made-from-it');
+    await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+      SELECT 'pages', d.id::text, 'pages', i.id::text, 'mail' FROM pages d, pages i WHERE d.slug = 'notes/made-from-it' AND i.slug = 'notes/of-the-owner'`);
+    tokens['owner-all'] = await mintMemberToken(engine, 'owner-all', OWNER, ['default', 'team', 'mail']);
+    tokens['colleague-all'] = await mintMemberToken(engine, 'colleague-all', COLLEAGUE, ['default', 'team', 'mail']);
+    for (const slug of ['notes/some-readers', 'closed/by-folder', 'notes/of-the-owner', 'notes/made-from-it']) {
+      expect((await call('owner-all', 'get_page', { slug })).body).toMatchObject({ slug });
+      expect((await call('colleague-all', 'get_page', { slug })).body).toMatchObject({ error: 'page_not_found' });
+      const saved = await call('owner-all', 'put_page', { slug, content: page(slug, 'The yarrow plan, changed.') });
+      expect({ slug, detail: saved.body.detail, copy: await inMain(slug) }).toEqual({ slug, detail: 'slug_in_other_source', copy: null });
+      expect(JSON.stringify((await call('colleague-all', 'get_page', { slug })).body)).not.toContain('yarrow');
+      // Somebody who can't read the page saves his own as before and learns nothing.
+      const own = await call('colleague-all', 'put_page', { slug, content: page('Mine', 'My own page.') });
+      expect(own).toMatchObject({ isError: false, body: { source_id: 'default' } });
+      expect(JSON.stringify(own.body)).not.toMatch(/"(team|mail)"/);
+    }
+  }, 180_000);
 
   test('an open page in another source stops nobody', async () => {
     expect((await call('owner', 'put_page', { slug: OPEN, content: page('Open here', 'Main has its own.') })).body).toMatchObject({ source_id: 'default' });

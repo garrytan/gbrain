@@ -114,7 +114,9 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   deletes all of one note after one typed confirmation. `gbrain trust drop
   tp<N>` keeps a line, which may then be written back into the file. Until you
   decide, a waiting line stays in answers and out of the file, and no later
-  sync decides it for you. A tag you delete there stays without being listed,
+  sync decides it for you. Typing the same line into the table again takes its
+  fact back, with its trust, and it no longer waits; marked `private` there, the
+  fact turns private too. A tag you delete there stays without being listed,
   and so do the facts of a Facts section you delete as a whole: those can be
   written back, so delete the lines and keep the table.
 

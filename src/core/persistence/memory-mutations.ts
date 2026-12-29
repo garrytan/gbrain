@@ -357,7 +357,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     let defaultedVisibility = await rememberVisibility(ctx, call, plan.snapshot?.page);
     // This source has no page for the subject (a held fact's snapshot is the page that holds it), but the caller keeps a private one elsewhere.
     if (call.visibilityDefaulted && defaultedVisibility === 'world' && p.share !== true && entitySlug !== null && (plan.heldFor || !plan.snapshot)) {
-      const page = await (await import('./private-fork.ts')).privatePageElsewhere(ctx, sourceId, entitySlug);
+      const page = await (await import('./private-fork.ts')).privatePageElsewhere(ctx, sourceId, entitySlug, entity ?? undefined);
       if (page) { defaultedVisibility = 'private'; keptElsewhere = privatePageElsewhereNotice(sourceId, entitySlug, page); }
     }
     visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
