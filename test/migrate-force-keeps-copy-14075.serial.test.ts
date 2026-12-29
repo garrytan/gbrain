@@ -18,6 +18,8 @@ describe('gbrain migrate --to pglite --force keeps the old brain (#14075)', () =
       await t.putPage('notes/old', page('Old'));
       await t.executeRaw("INSERT INTO facts (source_id, fact, source) VALUES ('default', 'only copy of this fact', 'cli:remember')");
     });
+    // A gbrain serve that was killed leaves its socket behind.
+    using _socket = Bun.listen({ unix: join(targetPath, '.gbrain-persistence.sock'), socket: { data() {} } });
     await migrate('--force');
     expect(currentExitCode()).toBe(0);
     expect(await onTarget(async t => [(await t.getPage('notes/new'))?.title, await t.getPage('notes/old')])).toEqual(['New', null]);

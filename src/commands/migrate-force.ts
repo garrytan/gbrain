@@ -3,7 +3,7 @@
  * named before it is deleted (#14075). A PGLite target keeps a copy of its
  * folder beside it, a Postgres target a schema of its own in the database.
  */
-import { constants, cpSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { constants, cpSync, lstatSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
@@ -21,7 +21,7 @@ async function keepFolder(target: PGLiteEngine, config: EngineConfig): Promise<s
   const lock = await target.closeRetainingLock();
   try {
     cpSync(from, partial, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true, errorOnExist: true, force: false,
-      filter: path => basename(path) !== '.gbrain-lock' });
+      filter: path => basename(path) !== '.gbrain-lock' && !lstatSync(path).isSocket() }); // a killed `gbrain serve` leaves its sockets behind
     renameSync(partial, kept);
   } catch (error) {
     rmSync(partial, { recursive: true, force: true });
