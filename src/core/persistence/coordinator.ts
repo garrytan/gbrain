@@ -191,15 +191,16 @@ function unexpectedRecoveryBytes(message: string, row: WriteRequest, when: strin
     `A canonical file of request ${row.request_id} in source ${row.source_id} ${when} matches neither its prior nor its published bytes, so recovery left it untouched and the worktree stays blocked. Inspect the owner and ask the user which version to keep; do not delete the file to unblock it.`,
     { fix: ownerStatusFix(row.source_id) });
 }
-/** Creates the file's parent directories, confined to its source root. */
 /** The checkout moved after the files were prepared (checkout-copy.ts followed it): the write is prepared again for the new place. */
 export function preparedElsewhere(files: ReadonlyArray<{ root: string }>, binding: Pick<WorktreeBinding, 'local_path'>): boolean {
   return files.some(file => !isWriteTargetContained(file.root, binding.local_path!));
 }
-function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMode'>): void {
+/** Check confinement on deletes too, without recreating a folder that was moved away. */
+function prepareParent(file: PageMutationFile): void {
   if (!isWriteTargetContained(file.path, file.root)) throw opError('storage_error', 'Canonical file target escapes its source root.',
     `The file path resolves outside its source's canonical root (a symlinked directory or a moved checkout), so the file was not written. ${confinementCheck}`,
     { fix: ownerStatusFix() });
+  if (file.content === null) return;
   if (file.publishMode === undefined) mkdirSync(dirname(file.path), { recursive: true });
   else mkdirPrivate(dirname(file.path), file.root);
   if (!isWriteTargetContained(file.path, file.root)) throw opError('storage_error', 'Canonical parent path changed during publication.',
@@ -212,7 +213,10 @@ function publishFile(file: PageMutationFile, stagingPath?: string, afterStagingF
   // #13398: a file that already holds these bytes is not replaced, so its inode, times and links stay its owner's.
   if (openMode === undefined && file.content !== null && !isStreamedContent(file.content) && fileHash(file.path) === fileContentHash(file.content)) return;
   if (file.content === null) {
-    try { unlinkSync(file.path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    try { unlinkSync(file.path); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
   } else if (isStreamedContent(file.content)) publishStagedContent(file.path, file.content, stagingPath, afterStagingFlush);
   else atomicWriteFileSync(file.path, file.content, { durable: true, stagingPath, ...(openMode === undefined ? {} : { mode: openMode }), afterStagingFlush });
   flushDirectory(dirname(file.path));

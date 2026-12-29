@@ -6,7 +6,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -147,6 +147,17 @@ describe('managed purge artifact and receipt boundaries', () => {
       expect(await rowState()).toBe('absent');
     });
   }
+  test('purging a tombstone leaves a moved folder in its new location only', async () => {
+    await seedPageWithFile('archive/notes/original.md');
+    await engine.softDeletePage(SLUG, { sourceId: 'default' });
+    const archive = join(brainDir, 'archive');
+    renameSync(archive, join(brainDir, 'moved'));
+
+    expect((await purge()).status).toBe('purged');
+    expect(await rowState()).toBe('absent');
+    expect(existsSync(archive)).toBe(false);
+    expect(readFileSync(join(brainDir, 'moved/notes/original.md'), 'utf8')).toBe(CONTENT);
+  });
   test('same-ID committed replay survives hard deletion and never purges a recreated page', async () => {
     const file = await seedPageWithFile();
     const original = (await engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
