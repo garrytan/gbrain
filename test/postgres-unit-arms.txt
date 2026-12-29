@@ -1208,6 +1208,7 @@ test/read-only-nowrite-guard.test.ts
 test/readers-label-setter.test.ts
 test/readers-noncanonical-owner-reads.test.ts
 test/readers-noncanonical.test.ts
+test/reads-follow-the-read-list.test.ts
 test/reason-trailers-gbra217.test.ts
 test/recall-other-names.test.ts
 test/recall-page-fill.test.ts
