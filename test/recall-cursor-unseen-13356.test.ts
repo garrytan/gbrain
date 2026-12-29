@@ -60,6 +60,8 @@ for (const backend of testBackends()) describe(`recall never passes a fact it di
 
   async function recall(...args: string[]): Promise<{ reply: Reply; texts: string[]; err: string }> {
     let out = '', err = '';
+    // A fact saved in the very millisecond a run starts is shown again by the next run rather than missed.
+    await Bun.sleep(2);
     process.stdout.write = ((chunk: string | Uint8Array) => { out += chunk.toString(); return true; }) as typeof process.stdout.write;
     process.stderr.write = ((chunk: string | Uint8Array) => { err += chunk.toString(); return true; }) as typeof process.stderr.write;
     try {
