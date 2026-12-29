@@ -31,6 +31,7 @@ function stubEngine(body: string, chunks: ChunkWindowPage['chunks'], extra: Reco
       return [{ page_id: PAGE_ID, slug: SLUG, source_id: 'default', type: 'note', revision: 'rev-1', sealed: true, max_chunk_index: chunks.length - 1,
         row_limited: false, compiled_truth: body, timeline: '', chunks }];
     },
+    executeRaw: async () => [], // no withdrawn or purged facts
     ...extra,
   } as unknown as BrainEngine;
 }
