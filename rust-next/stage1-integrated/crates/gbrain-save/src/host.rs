@@ -30,6 +30,7 @@ impl From<Error> for Refusal {
             "name_taken" if about.starts_with("a private page was") => return name_taken::<()>().unwrap_err(),
             // Of a page that goes to another source.
             "private_fact" if about.contains("Take the fact out") => ("visibility_not_applied", format!("{about}. Nothing was moved."), "Change the page with put_page, then move it.".into()),
+            "git_waits" => ("writer_busy", format!("Git can't take the page into its new source now: {about}. Nothing was moved."), "Finish or commit in that source's folder what is in the way, then move the page again.".into()),
             "is_held" => ("revision_conflict", format!("A save of this page waits to be merged: {about}. Nothing was moved."), "list_write_conflicts shows it. Merge it into the page and cancel it, then move the page.".into()),
             "private_fact" => (
                 "visibility_not_applied",

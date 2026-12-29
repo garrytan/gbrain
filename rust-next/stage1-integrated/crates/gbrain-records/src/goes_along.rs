@@ -3,8 +3,8 @@
 
 use crate::change::stay_private;
 use crate::facts::{fact_of, text_notes};
-use crate::load::is_copied;
-use crate::rows::{Fact, Link, Page, Source, Version};
+use crate::load::{OnPage, is_copied};
+use crate::rows::{Fact, Link, Page, Source, Take, TimelineEntry, Version};
 use crate::store::{Reader, Result, STORE, Tables, Writer, refuse};
 use crate::trust::lower;
 use serde_json::{Value, json};
@@ -94,6 +94,9 @@ impl Writer<'_> {
                 v.frontmatter["visibility"] = Value::from("private");
                 self.put(id, n, &v)?;
             }
+            self.only_for_the_owner::<Link>(id)?;
+            self.only_for_the_owner::<TimelineEntry>(id)?;
+            self.only_for_the_owner::<Take>(id)?;
         }
         let cap = self
             .r
@@ -135,6 +138,19 @@ impl Writer<'_> {
                 new.about = about;
             }
             self.fact_is_there(fact, new)?;
+        }
+        Ok(())
+    }
+    /// What the page's file doesn't say was open only there. It's as if the other database had shown it to nobody but the owner.
+    fn only_for_the_owner<R: OnPage>(&mut self, page: u64) -> Result<()> {
+        for (n, mut row) in self.r.children::<R>(page)? {
+            if *row.stays() {
+                if !row.kept_of().is_object() {
+                    *row.kept_of() = json!({});
+                }
+                row.kept_of()["private"] = true.into();
+                self.put(page, n, &row)?;
+            }
         }
         Ok(())
     }

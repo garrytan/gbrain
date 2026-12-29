@@ -124,25 +124,31 @@ impl Inner {
             save.asked = hash(&serde_json::to_vec(&what)?)[..16].into();
         }
         // Otherwise a save of the old file could be on its way to Git, or be there and not in the store.
-        // What came with a copied page is in no file, so it has nothing to come back from. Git takes that move now, or there is none: nobody gets in between.
-        let is_copied = m.from != m.to && self.is_from_a_copy(m)?;
         let mut both = vec![from];
-        both.extend(is_copied.then_some(to));
+        both.extend((m.from != m.to).then_some(to));
         both.sort_by_key(|s| &s.place.source);
         let _both: Vec<_> = both.iter().map(|s| s.one.lock().unwrap()).collect();
         let at = self.catch_up(from)?;
-        if is_copied {
-            self.catch_up(to)?;
-        }
         let _locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
         if let Some(known) = self.asked_before(&m.to, &save)? {
             return Ok(known);
         }
-        let (it, with) = self.moved(m, save, answer, at.as_deref())?;
-        let known = self.write(&it, &with, check)?;
-        if !is_copied {
-            return Ok(known);
+        // What came with a copied page is in no file, so it has nothing to come back from. Git takes that move now, or there is none: nobody gets in between.
+        if !self.is_from_a_copy(m)? {
+            let (it, with) = self.moved(m, save, answer, at.as_deref())?;
+            return self.write(&it, &with, check);
         }
+        // What waits there goes first.
+        let there = self.round_of(to).and_then(|_| self.followed(&m.to));
+        let there = there.or_else(|why| refuse(format!("git_waits: {why}")))?;
+        let (it, with) = self.moved(m, save, answer, at.as_deref())?;
+        if it.private.is_empty() || self.for_private().contains(&m.to) {
+            let waits = to.repo.would_wait(&it.save, there.as_deref());
+            if let Some(why) = waits.unwrap_or_else(|why| Some(why.to_string())) {
+                return refuse(format!("git_waits: {why}"));
+            }
+        }
+        let known = self.write(&it, &with, check)?;
         self.round_of(to).ok();
         Ok(self.known(&known.id)?.unwrap_or(known))
     }

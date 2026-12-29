@@ -2,7 +2,7 @@
 
 ### Changed
 - `gbrain pages move` works in a copy that `gbrain engine copy` made. All that came with a page goes along: its facts, takes, links, timeline entries and older versions, also what is kept beside its file. What you had withdrawn stays withdrawn in the new source. Before, moving was refused there.
-- When a page leaves a source that only one person reads, it's marked private unless you add `--open`. Its older versions and the facts beside it stay private with `--open` too, and so does what Postgres showed only to you.
+- When a page leaves a source that only one person reads, it's marked private unless you add `--open`. Its older versions and all that its file doesn't have stay private with `--open` too, and so does what Postgres showed only to you.
 
 ### Fixed
 - After a move, the source that a page left answers `page_not_found` for it, with `include_deleted` as well, and doesn't restore it while the brain has it elsewhere. A page that was deleted there can still be restored.

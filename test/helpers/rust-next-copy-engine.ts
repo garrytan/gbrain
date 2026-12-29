@@ -255,6 +255,11 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       // A private fact is beside the others, on a page that only its owner opens.
       expect([(await get('companies/memory/unattributed')).out, (await get('companies/memory/unattributed', '--as', 'bob')).err]).toEqual([expect.stringContaining('a walrus'), expect.stringContaining('page_not_found')]);
       expect(await answer('Acme walrus', 'bob', mine)).not.toContain('a walrus');
+      const facts = async (who: string) => (JSON.parse((await gbrain(mine, ['recall', '--entity', 'companies/acme-example', '--as', who, '--json'])).out) as { facts: Array<{ fact: string }> }).facts.map(f => f.fact);
+      expect(await facts('alice')).toEqual(expect.arrayContaining(['Acme sells pelican feed', 'Acme is in debt to a walrus']));
+      expect(await facts('bob')).toContain('Acme sells pelican feed');
+      expect(await facts('bob')).not.toContain('Acme is in debt to a walrus');
+      expect([(await gbrain(mine, ['search', 'saffron', '--as', 'bob'])).out, (await gbrain(mine, ['search', 'walrus', '--as', 'bob'])).out]).toEqual([expect.stringContaining('people/alice-example'), expect.not.stringContaining('a walrus')]);
 
       const secret = await get('meetings/secret');
       expect(secret.out).toContain('Nobody may know about the lighthouse.');

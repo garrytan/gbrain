@@ -3,7 +3,7 @@
 use gbrain_query::brain::Brain;
 use gbrain_query::records::Records;
 use gbrain_records::access::Caller;
-use gbrain_records::rows::{Fact, Link, Page, Take, TimelineEntry, Version};
+use gbrain_records::rows::{Change, Fact, Link, Page, Source, Take, TimelineEntry, Version};
 use gbrain_records::store::Way;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -1139,6 +1139,13 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
                         f[1]["visibility"] = "private".into();
                     }
                 }
+                for part in ["links", "entries", "takes"] {
+                    for row in want[part].as_array_mut().unwrap() {
+                        if row[1]["stays"] == true {
+                            row[1]["kept"]["private"] = true.into();
+                        }
+                    }
+                }
             }
             let mut now = all_of_it(&b, to);
             // What it said before may be spaced in another way than its file.
@@ -1205,16 +1212,37 @@ fn a_page_of_a_copy_goes_to_another_source_with_all_that_came_with_it() {
 #[test]
 fn what_a_page_said_in_a_private_source_stays_private_when_it_is_opened_later() {
     for from in ["ours", "hers"] {
-        stays_private_when_opened_later(from);
+        for marked in [true, false] {
+            stays_private_when_opened_later(from, marked);
+        }
     }
 }
-fn stays_private_when_opened_later(from: &str) {
-    let dir = folder(&format!("move-opened-{from}"));
+/// How many of the rows that no file has Alice and Bob see, and the entry that the file has.
+fn rows_seen(b: &Brain) -> [[usize; 3]; 2] {
+    let bob = Caller {
+        member: Some("bob".into()),
+        ..Caller::default()
+    };
+    let now = b.records.store().snapshot().unwrap();
+    [Caller::local(), bob].map(|c| {
+        let links = now.read_links(&c, 3, Way::From, &[], 99).unwrap().items;
+        [
+            links.iter().filter(|l| l.1.kind == "founded").count(),
+            now.read_entries(&c, 3).unwrap().len(),
+            now.read_takes(&c, 3).unwrap().len(),
+        ]
+    })
+}
+/// `marked`: the other database already showed them to the owner alone. If not, they were open only because nobody else was in the source.
+fn stays_private_when_opened_later(from: &str, marked: bool) {
+    let dir = folder(&format!("move-opened-{from}-{marked}"));
     let mut all = brain_with(from);
     let its = |l: &&mut Value| l["page"]["id"] == 3;
     let one = &mut all.iter_mut().find(its).unwrap()["page"];
     for (rows, n) in [("links", 1), ("entries", 1), ("takes", 0)] {
-        one[rows][n][1]["kept"]["private"] = true.into();
+        if marked {
+            one[rows][n][1]["kept"]["private"] = true.into();
+        }
     }
     let (_, why, ok) = run("copy", &dir.0, &all);
     assert!(ok, "{why}");
@@ -1255,16 +1283,21 @@ fn stays_private_when_opened_later(from: &str) {
     };
     let now = b.records.store().snapshot().unwrap();
     assert_eq!(now.read_versions(&bob, 3).unwrap(), []);
-    // What the other database showed only the owner of the page.
-    let seen = |c: &Caller| {
-        let links = now.read_links(c, 3, Way::From, &[], 99).unwrap().items;
-        [
-            links.iter().filter(|l| l.1.kind == "founded").count(),
-            now.read_entries(c, 3).unwrap().len(),
-            now.read_takes(c, 3).unwrap().len(),
-        ]
-    };
-    assert_eq!((seen(&Caller::local()), seen(&bob)), ([1, 2, 1], [0, 1, 0]));
+    assert_eq!(rows_seen(&b), [[1, 2, 1], [0, 1, 0]], "{from} {marked}");
+}
+
+/// Its text is open from then on. The rows beside it were read by one person, and the text doesn't say them.
+#[test]
+fn a_page_of_one_person_that_moves_open_shows_others_only_what_its_file_says() {
+    for from in ["ours", "hers"] {
+        let dir = folder(&format!("move-open-{from}"));
+        let (_, why, ok) = run("copy", &dir.0, &brain_with(from));
+        assert!(ok, "{why}");
+        let b = Brain::open(&dir.0).unwrap();
+        moves(&b, from, "s", true);
+        assert_eq!(rows_seen(&b), [[1, 2, 1], [0, 1, 0]], "{from}");
+        assert_eq!(bobs(&b, "s")["page"], true);
+    }
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -1283,6 +1316,13 @@ fn by_hand(repo: &Path) {
     git(repo, &["commit", "-qm", "another", "--", "people"]);
 }
 
+/// In this folder and those in it.
+fn may_write(dir: &Path, may: bool) {
+    let mode = if may { "u+w" } else { "a-w" };
+    let done = Command::new("chmod").args(["-R", mode]).arg(dir).status();
+    assert!(done.unwrap().success());
+}
+
 /// Bob could read it before, so he reads as much of it afterwards.
 #[test]
 fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
@@ -1292,12 +1332,12 @@ fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
         assert!(ok, "{why}");
         let b = Brain::open(&dir.0).unwrap();
         let (before, his) = (all_of_it(&b, "s"), bobs(&b, "s"));
-        // Another program keeps that repository to itself until somebody has made a page of that name in it.
+        // Git can't write there until somebody has made a page of that name.
         let repo = dir.0.join("files").join(to);
-        let lock = repo.join(".git/index.lock");
-        std::fs::write(&lock, "").unwrap();
+        let objects = repo.join(".git/objects");
+        may_write(&objects, false);
         moves(&b, "s", to, false);
-        std::fs::remove_file(&lock).unwrap();
+        may_write(&objects, true);
         by_hand(&repo);
         let Records::Followed(brain) = &b.records else {
             panic!("no files")
@@ -1367,4 +1407,73 @@ fn what_was_withdrawn_before_the_copy_stays_withdrawn_where_its_page_goes() {
     assert_eq!(bobs(&b, "t"), before);
     moves(&b, "t", "s", false);
     assert_eq!(bobs(&b, "s"), before);
+}
+
+/// The move would wait then, and others could make a page of that name before Git has it.
+#[test]
+fn a_page_of_a_copy_stays_where_it_is_while_git_would_not_take_it() {
+    let dir = folder("move-waits");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let before = all_of_it(&b, "s");
+    let repo = dir.0.join("files/t");
+    let file = repo.join(format!("{MOVED}.md"));
+    let merge = repo.join(".git/MERGE_HEAD");
+    let lock = repo.join(".git/index.lock");
+    let refused = |id: &str| {
+        let seen = goes(&b, "s", "t", false, &json!({ "preview": true }));
+        let was = &seen["answer"]["was"]["revision"];
+        let ask = json!({ "expected_revision": was, "request_id": id });
+        let said = goes(&b, "s", "t", false, &ask);
+        assert_eq!(said["refused"]["code"], "writer_busy", "{id}: {said}");
+        assert_eq!(all_of_it(&b, "s"), before, "{id}");
+    };
+    std::fs::create_dir_all(repo.join("people")).unwrap();
+    std::fs::write(&file, "Somebody else.\n").unwrap();
+    refused("not-committed");
+    assert_eq!(std::fs::read(&file).unwrap(), b"Somebody else.\n");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&merge, git(&repo, &["rev-parse", "HEAD"])).unwrap();
+    refused("merge");
+    std::fs::remove_file(&merge).unwrap();
+    git(&repo, &["checkout", "-qb", "other"]);
+    refused("branch");
+    git(&repo, &["checkout", "-q", "-"]);
+    std::fs::write(&lock, "").unwrap();
+    refused("locked");
+    std::fs::remove_file(&lock).unwrap();
+    moves(&b, "s", "t", false);
+    // Whoever asks again hears what was done, whatever Git is at by now.
+    std::fs::write(&merge, git(&repo, &["rev-parse", "HEAD"])).unwrap();
+    let ask = json!({ "expected_revision": "gone", "request_id": "s-t-false" });
+    let again = goes(&b, "s", "t", false, &ask);
+    assert!(again["refused"]["code"] != "writer_busy", "{again}");
+}
+
+/// A page that is marked private waits beside the other source's repository for as long as others read that one.
+#[test]
+fn a_page_of_a_copy_that_has_moved_is_not_back_where_it_was_much_later() {
+    let dir = folder("move-later");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("ours"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    moves(&b, "ours", "t", false);
+    let Records::Followed(brain) = &b.records else {
+        panic!("no files")
+    };
+    brain.round("ours").unwrap();
+    by_hand(&dir.0.join("files/t"));
+    brain.round("t").unwrap();
+    let alone = Source {
+        id: "t".into(),
+        private_to: "alice".into(),
+        ..Source::default()
+    };
+    b.save(&Change::PutSource(alone), &[].into()).unwrap();
+    brain.round("t").unwrap();
+    assert!(!brain.held("t").is_empty());
+    let now = b.records.store().snapshot().unwrap();
+    let at = |source: &str| now.unchecked().page_at(source, MOVED).unwrap();
+    assert_eq!((at("ours"), at("t")), (None, Some(3)));
 }

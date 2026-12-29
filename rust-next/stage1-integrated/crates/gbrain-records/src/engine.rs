@@ -513,11 +513,16 @@ impl Inner {
         }
         let ours = |b: Beside| b.brain().is_ok_and(|b| b == self.store.id());
         if to.exists() && !Beside::read(to).is_ok_and(|b| b.is_some_and(ours)) {
-            return refuse(format!("not_a_backup: {} is another file or of another brain, and stays as it is", to.display()));
+            return refuse(format!(
+                "not_a_backup: {} is another file or of another brain, and stays as it is",
+                to.display()
+            ));
         }
         let _one = self.checkpointing.lock().unwrap();
         // The log isn't there to make up for it, so no save may be between the store and those that wait.
-        let all = self.store.between_saves(|| Beside::of(&self.store, || self.waiting.lock().unwrap().clone()))?;
+        let all = self
+            .store
+            .between_saves(|| Beside::of(&self.store, || self.waiting.lock().unwrap().clone()))?;
         // Then only a restart, which reads the log, knows what was saved.
         if self.stopped.load(SeqCst) {
             return Err(Error::Storage("stopped after a disk error".into()));
@@ -615,6 +620,9 @@ impl Inner {
         self.with_git(|s| {
             s.with_git(|w, lsn| {
                 let mut waiting = self.waiting.lock().unwrap();
+                // Once Git has taken the page out of its old source, others can have made one of that name there.
+                let is_there = |w: &beside::Waiting| w.held.is_none() && w.saving.after == id;
+                let is_back = waiting.values().any(is_there);
                 let Some((&n, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
                     return Ok(None);
                 };
@@ -640,7 +648,9 @@ impl Inner {
                 for slug in closed.iter().filter_map(|p| pages.slug(p)) {
                     w.closes(source, &slug, lsn)?;
                 }
-                w.comes_back(&moved, &*pages, lsn)?;
+                if is_back {
+                    w.comes_back(&moved, &*pages, lsn)?;
+                }
                 let mut now = now.to_vec();
                 now.retain(|f| !newer.contains_key(&f.path));
                 let read = files::read(&*pages, source, &now);
