@@ -32,6 +32,7 @@ const COMMANDS = [
   '`auth` (create, list, revoke)',
   '`transcripts archive`',
   '`google` (connect, status, calendars, disconnect)',
+  '`autopilot`',
   '`config` for the settings of search and briefs',
   '`serve`',
 ];

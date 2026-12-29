@@ -43,7 +43,7 @@ export interface CarryBlock extends Failure { slug: string | null }
 const failureOf = (error: unknown): Failure => ({ code: typeof (error as { code?: unknown } | null)?.code === 'string' ? (error as { code: string }).code : null,
   reason: error instanceof Error ? error.message : String(error) });
 
-async function dependentsOf(engine: BrainEngine, origins: Origin[]): Promise<Dependent[]> {
+export async function dependentsOf(engine: BrainEngine, origins: Origin[]): Promise<Dependent[]> {
   const rows = await engine.executeRaw<{ id: number; cleared_id: number; source_id: string; slug: string; deleted: boolean }>(
     `SELECT d.id, d.cleared_id, p.source_id, p.slug, p.deleted_at IS NOT NULL AS deleted FROM (${dependentsSql('remove')}) d
       JOIN LATERAL (SELECT pages.source_id, pages.slug, pages.deleted_at FROM pages WHERE pages.id = d.id OFFSET 0) p ON true ORDER BY d.id`,

@@ -172,6 +172,9 @@ describe('a member updates its own facts whatever other members saved (pglite, r
     for (const member of CROWD) expect((await remember(member, { fact: 'Acme Example plans a harbor sale soon ' + member, entity: ACME })).isError).toBe(false);
     const out = await remember('bob-example', { fact: 'Acme Example plans a harbor sale this quarter canarynewbob', entity: ACME, content_origin: 'user_said' });
     expect(out.isError).toBe(false);
+    const [old] = await active('canaryoldbob');
+    expect(out.json.similar_fact_ids.map(String)).toEqual([old]); // #14809: a save names a fact that sounds alike, and `replaces` ends it
+    expect((await remember('bob-example', { fact: 'Acme Example plans a harbor sale this quarter canarynewbob', entity: ACME, content_origin: 'user_said', replaces: old })).isError).toBe(false);
     expect(await active('canaryoldbob')).toEqual([]);
     expect(await active('canarynewbob')).toHaveLength(1);
   }, 120_000);
