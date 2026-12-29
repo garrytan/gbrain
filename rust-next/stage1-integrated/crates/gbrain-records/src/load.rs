@@ -62,6 +62,10 @@ pub(crate) fn print(row: &impl Serialize) -> Result<Value> {
 pub(crate) fn still_says(kept: &Value, print: &Value) -> bool {
     is_copied(kept) && kept.get(SAID) == Some(print)
 }
+/// Whether it's still as it was copied, and the file says of it what it did then.
+pub(crate) fn is_as_copied(kept: &Value) -> bool {
+    is_copied(kept) && has_print(kept)
+}
 pub(crate) fn has_print(kept: &Value) -> bool {
     kept.get(SAID).is_some()
 }
@@ -175,8 +179,8 @@ on_page!(
     Link,
     true,
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
-    // The two don't call each kind the same.
-    [a, b].iter().all(|l| FOUND.contains(&&*l.source)) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    // The two don't call each kind the same. What is in the table of links is there as it was written, and one from elsewhere names another page that says it, or none.
+    if [a, b].iter().all(|l| FOUND.contains(&&*l.source)) { (a.to, &a.to_slug) == (b.to, &b.to_slug) } else { a.is(b) && a.source == b.source && a.origin != 0 && [0, a.origin].contains(&b.origin) },
     (a.source == "frontmatter") == (b.source == "frontmatter"),
     |_, _| None,
     // What somebody wrote into the table of links is always there.
@@ -294,7 +298,7 @@ pub(crate) fn with_copied<T: OnPage + Clone>(
 }
 
 /// Links that a program finds in a text. The two don't call each kind the same.
-const FOUND: [&str; 5] = [
+pub(crate) const FOUND: [&str; 5] = [
     "frontmatter",
     "markdown",
     "mentions",
@@ -482,6 +486,7 @@ impl<T: Tables> Reader<T> {
             links.push(Link {
                 to: to.unwrap_or(0),
                 to_slug: to.map_or(slug.clone(), |_| String::new()),
+                origin: page,
                 ..link.clone()
             });
         }
