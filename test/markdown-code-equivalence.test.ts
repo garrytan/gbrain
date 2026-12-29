@@ -38,13 +38,13 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
       // CommonMark 0.31. First on its line after indent and list or quote markers, or later on the line an HTML
       // block's comment ended on, <!-- opens a block comment, to the next --> or the end. Elsewhere: escaped is
       // text, <!--> and <!---> are empty comments, and a comment needs --> before the paragraph ends (a blank line,
-      // or a line starting a heading or a code fence).
+      // or a line starting a heading, fence, quote, bullet or `1.` item, or comment block).
       const lineStart = Math.max(content.lastIndexOf('\n', i - 1), content.lastIndexOf('\r', i - 1)) + 1;
       const block = i < htmlLineEnd
         || (i - lineStart <= 64 && /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*$/.test(content.slice(lineStart, i)));
       const slashes = block ? 0 : /\\*$/.exec(content.slice(0, i))![0].length;
       const close = content.indexOf('-->', i + 4);
-      const paragraphEnd = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)))/.exec(content.slice(i));
+      const paragraphEnd = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|>|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/.exec(content.slice(i));
       let end: number;
       if (slashes % 2 === 1) end = -1;
       else if (content.startsWith('<!-->', i)) end = i + 5;

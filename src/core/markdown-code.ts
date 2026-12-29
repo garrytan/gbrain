@@ -40,9 +40,10 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
   // The end of the line an HTML block's comment ended on: the rest of that line is raw HTML too, so a `<!--` there
   // opens another comment the way a browser reads it.
   let htmlLineEnd = -1;
-  // A paragraph ends at a blank line, or where a heading or a code fence starts a line (an approximation of
-  // CommonMark's block starts, enough that an inline comment never closes inside a following code block).
-  const blankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)))/g;
+  // A paragraph ends at a blank line, or where a line starts a block that interrupts it in CommonMark: a heading,
+  // a code fence, a quote, a bullet or `1.` list item, or an HTML comment block. Setext headings and thematic
+  // breaks are not checked.
+  const blankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|>|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
   const lineBreak = /[\r\n]/g;
   // Where the comment a `<!--` at `at` opens ends, or -1 when that `<!--` is text. Without commonMarkComments: the
   // next `-->`, else the end. With it (CommonMark 0.31): text when escaped, or inside a line with no `-->` before

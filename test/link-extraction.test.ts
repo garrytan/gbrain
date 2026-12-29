@@ -283,7 +283,12 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('a <!-- x\r\r[[people/alice-example]]\r-->\r')).toEqual(['people/alice-example']);
   });
 
-  test('a comment inside a line ends with its paragraph: a heading or a code fence closes it, so it never ends inside code', () => {
+  test('a comment inside a line ends with its paragraph: a heading, fence, quote, list item or comment block closes it', () => {
+    expect(slugsOf('Intro <!--\n- [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('Intro <!--\n> [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('Intro <!--\n2. [[people/hidden-example]] -->\n')).toEqual([]);
+    expect(slugsOf('Draft <!--\n<!-- old --> <!-- [[people/hidden-example]]\n')).toEqual([]);
+    expect(slugsOf('Note <!--\n> <!-- x --> <!-- [Bob](people/hidden-example.md)\n')).toEqual([]);
     expect(slugsOf('a <!-- x\n# H [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
     expect(slugsOf('a <!-- x\n```\n-->\n```\n[[people/alice-example]]\n')).toEqual(['people/alice-example']);
   });
