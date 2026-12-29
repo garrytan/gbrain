@@ -81,6 +81,7 @@ const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   'migrate.graduation', 'doctor.default_budget_ms', // #6803: the CLI doctor reads it pre-connect (commands/doctor/default-budget.ts)
   'minions.terminal_hook', // #7242: a command the worker runs; local file plane only, never the shared DB plane (minions/terminal-hook.ts)
   'spend.hook', // a program every paid model call asks first; local file plane only (core/spend-hook/setting.ts)
+  'gskills.install', // setup and post-upgrade read it engine-free (commands/setup-gskills.ts)
   'mcp_surface', 'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: serve / setup read them engine-free
   // GST-3849: the Google token socket reads them engine-free; the broker's own uid owns this file (core/google-socket/config.ts)
   'google.mint_socket', 'google.broker_act', 'google.broker_allow_root_gateway', 'google.socket_peers', 'google.broker_joint_probe',
@@ -603,6 +604,14 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
       process.exit(1);
     }
     cfg.secrets = { ...(cfg.secrets ?? {}), on_write: value };
+    saveConfig(cfg);
+    console.log(`Set ${key} = ${value} (file plane: ~/.gbrain/config.json)`);
+  } else if (key === 'gskills.install') {
+    if (value !== 'on' && value !== 'off') {
+      console.error(`[config] ${key} must be on (the default: a new install gets GSkills, an existing one is offered it once) or off (gbrain never adds or offers it)`);
+      process.exit(1);
+    }
+    cfg.gskills = { ...(cfg.gskills ?? {}), install: value };
     saveConfig(cfg);
     console.log(`Set ${key} = ${value} (file plane: ~/.gbrain/config.json)`);
   } else if (key === 'backup.check_enabled') {
