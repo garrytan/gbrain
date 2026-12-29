@@ -164,19 +164,42 @@ pub fn came_later(s: &Source, r: &Rebuild, head: &str) -> Result<BTreeSet<String
     Ok(out)
 }
 
-pub fn start(inner: &Arc<Inner>, every: Duration, push: Duration) -> Vec<JoinHandle<()>> {
-    let mut threads = Vec::new();
-    for name in inner.sources.keys() {
-        let (me, source) = (inner.clone(), name.clone());
-        threads.push(std::thread::spawn(move || me.commit_all(&source, every)));
-        let (me, source) = (inner.clone(), name.clone());
-        threads.push(std::thread::spawn(move || {
-            while me.sleep(push) {
-                let _ = me.push(&source);
-            }
-        }));
+pub fn start(inner: &Arc<Inner>, name: &str, every: Duration, push: Duration) -> [JoinHandle<()>; 2] {
+    let (me, source) = (inner.clone(), name.to_string());
+    let commits = std::thread::spawn(move || me.commit_all(&source, every));
+    let (me, source) = (inner.clone(), name.to_string());
+    let pushes = std::thread::spawn(move || {
+        while me.sleep(push) {
+            let _ = me.push(&source);
+        }
+    });
+    [commits, pushes]
+}
+
+/// What `Inner::sync` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Synced {
+    /// Why the remote's commits aren't here, if so. `None` if nobody asked for them.
+    pub pulled: Option<std::result::Result<(), String>>,
+    /// The commits the store was at and is at.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// How many files of pages are different between them.
+    pub added: usize,
+    pub changed: usize,
+    pub deleted: usize,
+}
+/// Why the two sides aren't together, if they aren't.
+fn not_there(remote: &Remote, done: Pushed) -> std::result::Result<(), String> {
+    match done {
+        Pushed::Done(_) | Pushed::Nothing => Ok(()),
+        Pushed::Waits(why) => Err(why),
+        Pushed::Conflict(files) => Err(format!(
+            "changed here and in {}, merge them with git: {}",
+            remote.name,
+            files.join(", ")
+        )),
     }
-    threads
 }
 
 impl Inner {
@@ -209,7 +232,7 @@ impl Inner {
 
     /// Follows what others have committed, and commits what waits and can go. `true` if something went.
     pub fn round(&self, source: &str) -> Result<bool> {
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
         let _one = s.one.lock().unwrap();
         self.round_of(s)
     }
@@ -231,8 +254,12 @@ impl Inner {
             )));
         }
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
+            if let Some(at) = &at {
+                s.knows(at)?;
+            }
             self.follow(s, at.as_deref(), head)?;
         }
+        *s.older.lock().unwrap() = None;
         self.free(s)?;
         Ok(head)
     }
@@ -876,20 +903,61 @@ impl Inner {
             .hold(&s.place.source, id, &now, &crate::work::now())
     }
 
+    /// The store is at the branch's newest commit once this returns. `pull` takes in what the remote has first, and sends the source's own commits only if
+    /// its place says so. Without a remote there is nothing to pull, and it's no trouble.
+    pub fn sync(&self, source: &str, pull: bool) -> Result<Synced> {
+        let s = &*self.source(source)?;
+        let before = self.followed(source)?;
+        if pull {
+            // What waits goes along.
+            self.round(source)?;
+        }
+        let pulled = match pull && !s.repo.remotes()?.is_empty() {
+            true if s.place.push == Push::Never => Some(match s.repo.upstream()? {
+                Ok(remote) => {
+                    let _away = s.away.lock().unwrap();
+                    let done = s.repo.pull(&remote).map_err(|e| e.to_string());
+                    done.and_then(|p| not_there(&remote, p))
+                }
+                Err(why) => Err(why),
+            }),
+            true => {
+                self.push(source)?;
+                Some(s.now.lock().unwrap().push.clone().map_or(Ok(()), Err))
+            }
+            false => None,
+        };
+        self.round(source)?;
+        let after = self.followed(source)?;
+        let mut done = Synced { pulled, added: 0, changed: 0, deleted: 0, before, after };
+        if let Some(to) = done.after.as_ref().filter(|to| done.before.as_ref() != Some(to)) {
+            for (path, was, is) in s.repo.names_between(done.before.as_deref(), to)? {
+                if self.pages.slug(&path).is_some() {
+                    match (was, is) {
+                        (false, _) => done.added += 1,
+                        (_, true) => done.changed += 1,
+                        _ => done.deleted += 1,
+                    }
+                }
+            }
+        }
+        Ok(done)
+    }
+
     /// Sends the source's commits to its remote, and takes in the ones there.
     pub fn push(&self, source: &str) -> Result<()> {
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
+        let _away = s.away.lock().unwrap();
+        // Not held while it's pushed: that takes long, and a hook can ask for a new source.
+        let all = self.sources.read().unwrap().clone();
         let mut why = match s.find_remote() {
             Ok(None) => None,
             Err(why) => Some(why),
-            Ok(Some(remote)) => match s.repo.push(&remote) {
-                Ok(Pushed::Done(_) | Pushed::Nothing) => None,
-                Ok(Pushed::Waits(why)) => Some(why),
-                Ok(Pushed::Conflict(files)) => Some(format!(
-                    "changed here and in {}, merge them with git: {}",
-                    remote.name,
-                    files.join(", ")
-                )),
+            Ok(Some(remote)) => match self.pushed_alike(&all, s) {
+                Ok(()) => match s.repo.push(&remote) {
+                    Ok(done) => not_there(&remote, done).err(),
+                    Err(e) => Some(e.to_string()),
+                },
                 Err(e) => Some(e.to_string()),
             },
         };

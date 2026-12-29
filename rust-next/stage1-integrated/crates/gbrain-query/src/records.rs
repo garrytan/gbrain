@@ -3,7 +3,7 @@
 
 use gbrain_records::engine::{Engine, Options};
 use gbrain_records::rebuild::Rebuild;
-use gbrain_records::rows::{Body, Change, Chunk, Fact, Page};
+use gbrain_records::rows::{Body, Change, Chunk, Fact, Page, Unread};
 use gbrain_records::store::{Error, Result, Snapshot, Store};
 use gbrain_sources::Place;
 use serde_json::Value;
@@ -99,6 +99,11 @@ impl Now<'_> {
 
     pub fn fact(&self, fact: u64) -> Result<Option<Fact>> {
         self.0.unchecked().get(fact, 0)
+    }
+
+    /// Files of this source that should be pages and aren't, or not wholly.
+    pub fn unread(&self, source: &str) -> Result<Vec<Unread>> {
+        self.0.unchecked().unread(source)
     }
 
     /// Every fact, also those that no longer hold.
