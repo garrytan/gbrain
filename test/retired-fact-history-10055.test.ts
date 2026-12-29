@@ -76,7 +76,7 @@ for (const kind of testBackends()) {
       const [old] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_markdown_slug = $1 AND superseded_by IS NOT NULL', [SLUG]);
       const before = await retired(Number(old!.id));
       const body = await content();
-      const noted = body.replace(/\| superseded by #(\d+) \|/, '| superseded by #$1, she moved on |');
+      const noted = body.replace(/\| superseded by #(\d+) \\\| met at a call \|/, '| superseded by #$1, she moved on |');
       expect(noted).not.toBe(body);
       await put(noted);
       const after = await retired(Number(old!.id));

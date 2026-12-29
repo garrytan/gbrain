@@ -5,7 +5,7 @@ import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { storedBodyChunks } from './read-quote-guard.ts';
 import { pipelined } from '../page-state/transactions.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, onlySupersededMarkerSql, parseFactsFence } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence } from '../takes-fence.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
@@ -28,6 +28,7 @@ import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fen
 import type { FenceSection } from '../fence-repair/types.ts';
 import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
 import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows, withheldTimelineRows } from '../trust/fence-guard.ts';
+import { waitingTimelineRows } from '../trust/deleted-lines.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
 import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
@@ -581,7 +582,8 @@ export async function assertTimelineRowsShown(tx: BrainEngine, rows: readonly nu
  * Write the writer's `materialize` rows back into the page's timeline section,
  * after existing bullets in date-then-row-id order, one bullet per normalized
  * tuple. Called during preparation, before the body is imported, rendered and
- * digested, by writers that render the canonical file from the database.
+ * digested, by writers that render the canonical file from the database. A row
+ * the owner deleted in the file waits for his decision and stays out.
  */
 export async function materializeTimeline(engine: BrainEngine, body: CanonicalBody, slug: string,
   prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<TimelineMaterialization> {
@@ -590,10 +592,10 @@ export async function materializeTimeline(engine: BrainEngine, body: CanonicalBo
   const rows = await storedTimeline(engine, prior.page.id);
   const { pinned } = await classifyTimeline(engine, rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
   const blocks: string[] = [], written: number[] = [];
-  const seen = new Set<string>();
+  const seen = new Set<string>(), waiting = await waitingTimelineRows(engine, pinned.filter(row => row.action === 'materialize').map(row => Number(row.id)));
   let unrenderable = 0;
   for (const row of pinned) {
-    if (row.action !== 'materialize' || seen.has(row.key)) continue;
+    if (row.action !== 'materialize' || seen.has(row.key) || waiting.has(Number(row.id))) continue;
     const block = renderMaterializedBullet(row, slug);
     if (!block) { unrenderable++; continue; }
     seen.add(row.key);
@@ -608,10 +610,10 @@ export async function materializeTimeline(engine: BrainEngine, body: CanonicalBo
 /** Database-only timeline rows on one page, split by whether they can be materialized. */
 export async function pendingTimelineRows(engine: BrainEngine, page: { id: number; slug: string } & CanonicalBody, exclude: ReadonlySet<number> = new Set()) {
   const { pinned } = await classifyTimeline(engine, await storedTimeline(engine, page.id), page, viewRows(timelineView(page, page.slug)), page.slug, 'editing');
-  const renderable = new Set<string>();
+  const renderable = new Set<string>(), waiting = await waitingTimelineRows(engine, pinned.filter(row => row.action === 'materialize').map(row => Number(row.id)));
   let unrenderable = 0;
   for (const row of pinned) {
-    if (row.action !== 'materialize' || exclude.has(Number(row.id))) continue;
+    if (row.action !== 'materialize' || exclude.has(Number(row.id)) || waiting.has(Number(row.id))) continue;
     if (renderMaterializedBullet(row, page.slug)) renderable.add(row.key);
     else unrenderable++;
   }
@@ -829,7 +831,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const projectedTakes = heldRowNums.size ? takes.filter(take => !heldRowNums.has(take.rowNum)) : takes;
     const contestHeld = async () => [
       ...await contestHeldRows(tx, { sourceId, slug, table: 'timeline_entries', proposer: 'fence_projection',
-        rows: [...heldTimeline].map(([rowId, tier]) => ({ id: rowId, tier, change: deletionRows.some(row => Number(row.id) === rowId) ? 'removed' as const : 'detail_changed' as const })) }),
+        rows: [...heldTimeline].map(([rowId, tier]) => ({ id: rowId, tier, change: deletionRows.some(row => Number(row.id) === rowId) ? 'removed' as const : 'detail_changed' as const, gone: deletionRows.some(row => Number(row.id) === rowId && row.removed) })) }),
       ...await contestHeldRows(tx, { sourceId, slug, table: 'takes', proposer: 'fence_projection', rows: heldTakes }),
     ];
     const exampleAgain = !!quoted && projectFences && await refuseQuotedFenceLoss(tx, id, quoted, takeRowsGone, factRows, fenceReads.facts.state, strayFence, slug, sourceId);
@@ -859,7 +861,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     // edit as a write of the archived row. A changed valid_until or an explicit note in the context cell still updates it. Every row keeps a stored valid_from that
     // its cell renders to the second, so the sub-second instant `remember` stored survives an unrelated edit.
     const retired = 'f.expired_at IS NOT NULL AND r.expired_at IS NOT NULL';
-    const context = `CASE WHEN ${retired} AND f.superseded_by IS NOT NULL AND r.context ~* '^superseded by #[0-9]+$' THEN f.context ELSE r.context END`;
+    const context = `CASE WHEN ${retired} AND f.superseded_by IS NOT NULL AND ${onlySupersededMarkerSql('r.context', 'f.context')} THEN f.context ELSE r.context END`;
     const validUntil = `CASE WHEN ${retired} AND (NOT r.until_cell OR date_trunc('second', f.valid_until) = r.valid_until::timestamptz) THEN f.valid_until ELSE r.valid_until::timestamptz END`;
     const expiredAt = 'CASE WHEN r.expired_at IS NULL THEN NULL ELSE COALESCE(f.expired_at, r.expired_at::timestamptz) END';
     const validFrom = `CASE WHEN r.valid_from IS NULL OR date_trunc('second', f.valid_from) = r.valid_from::timestamptz THEN f.valid_from ELSE r.valid_from::timestamptz END`;
