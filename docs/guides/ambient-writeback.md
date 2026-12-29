@@ -107,7 +107,13 @@ the file's claim and before any provider call:
   places the off-period turns (they are skipped by hash, not only as a leading
   run). Dream synthesis reads the same transcripts without those turns, and
   skips a transcript that holds nothing else. A record written by another
-  brain sharing the corpus directory is ignored.
+  brain sharing the corpus directory is ignored. What counts is the setting at
+  the moment the session is saved (closed or compacted), not at the moment
+  something was said: if you turn writeback off in the middle of a session and
+  on again before that session is saved, what was said in between is read too.
+  Close the session before you turn writeback back on. A session forked from
+  one saved under `off` is a new session, and its copy of those turns is read
+  if writeback is on when the fork is saved.
 - **In-flight calls.** Facts from a capture lane carry their provenance into
   the fact request, and admission re-checks the gate (code
   `ambient_capture_off`). `off` applies to every capture-lane request admitted

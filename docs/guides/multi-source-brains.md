@@ -1019,7 +1019,8 @@ gbrain sources harden wiki --pat-file ~/.secrets/wiki-pat
 # Pull on demand (the cron calls the --path form, which never opens the DB):
 gbrain sources pull wiki
 
-# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`):
+# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`).
+# From then on no gbrain hook pushes this repository, also when another brain shares its hooks folder; harden takes it up again:
 gbrain sources unharden wiki
 ```
 
@@ -1102,7 +1103,11 @@ does. With `--json`, `remove`, `unharden` and `set-path` return the same as
   command, because the worktrees share these Git settings and a change for one
   could change what the other pushes.
 - **The hook is in a folder other repositories share** (`core.hooksPath`): there is
-  no command, because moving the hook would turn it off for them too.
+  no command, because moving the hook would turn it off for them too. When the source
+  is the whole repository and gbrain knows no other source that uses the hook, the hook
+  stays and skips this repository from then on, until you run `gbrain sources harden`.
+  When it does know one, you can do the same by hand in the repository:
+  `git config --local gbrain.unhardened true`.
 
 gbrain can't see other brains or tools that rely on the hook, so ask before you run
 the commands. `gbrain doctor` shows `backup_still_on` until it's off.
