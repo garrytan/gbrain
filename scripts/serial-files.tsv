@@ -569,3 +569,4 @@ test/hook-long-sessions.serial.test.ts	R1	R1: the hooks read GBRAIN_HOME, GBRAIN
 test/typed-cost-cap-13605.serial.test.ts	R2	R2: mock.module(../src/core/skillopt/orchestrator.ts) replaces modules for every file in the process
 test/migrate-after-backup-restore.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (init, backup, migrate) that each open one on-disk PGLite brain, and moves it into its own Postgres database
 test/own-session-server-turn.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME); starts serve --http on a local port and ends it with process.emit(SIGINT)
+test/autopilot-stop-pglite.serial.test.ts	global-state	global-state: spawns autopilot children that each run one on-disk PGLite brain and end themselves with SIGKILL after a short silence; a busy neighbour in the same process group would change when that silence is noticed
