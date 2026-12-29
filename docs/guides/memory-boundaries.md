@@ -538,7 +538,8 @@ and verify a restore into a separate location:
   sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres.
   The dump holds no files: copy each source's folder and a local attachment store as well.
   The restored brain's sources still name the original's content folders, so keep
-  only one of the two brains writing to them. For a planned server cutover using a fresh,
+  only one of the two brains writing to them. On a new computer, saves wait for the old one until you
+  [release it](move-to-postgres.md#lost-computer). For a planned server cutover using a fresh,
   quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow
   [Moving between Postgres servers](move-to-postgres.md#moving-between-postgres-servers);
   for inspecting or rehearsing an older backup copy alongside a live brain, see
