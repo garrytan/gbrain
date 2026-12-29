@@ -88,7 +88,8 @@ export async function ownSessionAccess(engine: BrainEngine, claim: OwnSessionCla
 export async function withHookSession<T>(engine: BrainEngine, claim: OwnSessionClaim | undefined | false, lane: FirstSessionLane | undefined, read: (own: boolean, unsure: boolean, worldTools: boolean) => Promise<T>): Promise<T> {
   const access = claim && typeof claim === 'object' ? await ownSessionAccess(engine, claim, lane) : null;
   if (!claim || !access || access === 'unsure') return read(false, access === 'unsure', false);
-  const worldTools = claim.member === undefined && !(await engine.getConfig((await import('../access/caller.ts')).STDIO_MEMBER_KEY))?.trim();
+  const { STDIO_MEMBER_KEY } = await import('../access/caller.ts');
+  const worldTools = claim.member === undefined && !(await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
   return withCallerAccess(access, () => read(true, false, worldTools));
 }
 
