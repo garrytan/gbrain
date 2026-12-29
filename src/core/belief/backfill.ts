@@ -29,6 +29,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { parseFactsFence } from '../facts-fence.ts';
+import { parseValidDate, parseValidUntil } from '../facts/extract-from-fence.ts';
 import { parseTakesFence, TAKE_RESERVATION_SOURCE } from '../takes-fence.ts';
 import { opError } from '../ops/contract.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
@@ -66,7 +67,7 @@ export async function bodySubjects(engine: BrainEngine, lifetime: string, text: 
     const existing = groups.get(key);
     if (existing) { existing.count++; continue; }
     groups.set(key, { count: 1, raw: { id: 0, entity_slug: null, sms: '', entity_page_id: null, fact: f.claim, fp, kind: f.kind, visibility: f.visibility,
-      notability: f.notability, context: f.context ?? null, confidence: f.confidence, valid_from: dateIso(f.validFrom), valid_until: dateIso(f.validUntil),
+      notability: f.notability, context: f.context ?? null, confidence: f.confidence, valid_from: parseValidDate(f.validFrom)?.toISOString() ?? null, valid_until: parseValidUntil(f.validUntil)?.toISOString() ?? null,
       claim_metric: null, claim_value: null, claim_unit: null, claim_period: null, event_type: null, dimension: null, value: null, value_hash: null, row_num: f.rowNum, tier: '' } });
   }
   const subjects: Keyed[] = [...groups].map(([key, { raw, count }]) => {
