@@ -118,7 +118,9 @@ for (const backend of testBackends()) describe(`[${backend}] full sync without t
     await sync();
     git(repo, 'reset', '-q', '--hard', 'HEAD~1');
     await sync({ full: true });
-    await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, 'foxtrot-example', repo)); // PGLite claims the folder with the first write; Postgres waits for the owner
+    // PGLite claims the folder with the first write and still syncs it; on Postgres the owner claims it, and classic sync then stops.
+    if (backend === 'postgres') await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, 'foxtrot-example', repo));
+    const syncs = backend === 'pglite';
     const call = async (op: string, slug: string, params: Record<string, unknown>) => {
       const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'foxtrot-example' }))!;
       const result = await withEnv({ GBRAIN_HOME: home }, () => dispatchToolCall(engine, op, { slug, expected_revision: revision, request_id: randomUUID(), ...params }, { remote: false, sourceId: 'foxtrot-example' } as never));
@@ -128,13 +130,14 @@ for (const backend of testBackends()) describe(`[${backend}] full sync without t
     await call('append_page', 'notes/idea', { text: 'One more line.' });
     await call('add_tag', 'notes/tagged', { tag: 'red' });
     await call('delete_page', 'notes/gone', {});
-    await sync({ full: true });
+    if (syncs) await sync({ full: true });
     expect(git(repo, 'status', '--porcelain')).toBe('');
     expect(await live()).toEqual(['notes/idea', 'notes/plan', 'notes/tagged']);
     const text = (await engine.getPage('notes/idea', { sourceId: 'foxtrot-example' }))!.compiled_truth;
     expect(text).toContain('The new text of Idea.');
     expect(text).toContain('One more line.');
     expect(await engine.getTags('notes/tagged', { sourceId: 'foxtrot-example' })).toEqual(['red']);
+    if (!syncs) return;
     commit(repo, { 'notes/idea.md': 'Idea' }, 'the note comes back');
     await sync();
     expect((await engine.getPage('notes/idea', { sourceId: 'foxtrot-example' }))!.source_path).toBe('notes/idea.md');
