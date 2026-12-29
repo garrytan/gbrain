@@ -8,6 +8,7 @@ mod moves;
 mod work;
 
 pub use moves::Move;
+pub use work::Synced;
 
 use gbrain_git::{Base, Bytes, File, Remote, Repo, Save, Step, Who};
 use gbrain_records::access::Access;
@@ -23,7 +24,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -160,8 +161,12 @@ pub(crate) struct Source {
     now: Mutex<Now>,
     /// One round at a time.
     one: Mutex<()>,
+    /// One at a time with the remote.
+    away: Mutex<()>,
     /// What `hides` found last, for which commit and saves.
     hides: Mutex<(SeenAt, BTreeMap<String, String>)>,
+    /// Its folder is an older copy, and somebody said that it counts from this commit on.
+    older: Mutex<Option<String>>,
 }
 #[derive(Default)]
 pub(crate) struct News {
@@ -172,7 +177,9 @@ pub(crate) struct News {
 pub struct Inner {
     engine: Engine,
     pages: Arc<dyn Pages>,
-    sources: BTreeMap<String, Source>,
+    sources: RwLock<BTreeMap<String, Arc<Source>>>,
+    /// Those whose repository couldn't be opened, and why. Their pages are read as they were last.
+    gone: Mutex<BTreeMap<String, (Place, String)>>,
     /// Whoever saves a file holds one of these from reading its newest text until the save is on disk.
     locks: [Mutex<()>; 64],
     keep: Duration,
@@ -181,7 +188,10 @@ pub struct Inner {
 }
 pub struct Brain {
     inner: Arc<Inner>,
-    threads: Vec<JoinHandle<()>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    every: Option<Duration>,
+    push: Duration,
+    step: Step,
 }
 impl std::ops::Deref for Brain {
     type Target = Inner;
@@ -193,7 +203,7 @@ impl Drop for Brain {
     fn drop(&mut self) {
         self.news.lock().unwrap().closing = true;
         self.wake.notify_all();
-        for t in self.threads.drain(..) {
+        for t in self.threads.get_mut().unwrap().drain(..) {
             let _ = t.join();
         }
     }
@@ -252,6 +262,46 @@ fn names(all: &AllWaiting, source: &str, path: &str) -> Vec<String> {
     names
 }
 
+impl Source {
+    /// A backup, or a copy that was made earlier, lacks what was saved since. That was never taken out by anybody, so it doesn't go from the brain unless
+    /// somebody says so. What `git reset` takes out was once here.
+    fn knows(&self, commit: &str) -> Result<()> {
+        if self.repo.has_had(commit)? {
+            return Ok(());
+        }
+        let older = self.older.lock().unwrap().clone();
+        if let (Some(older), Some(head)) = (older, self.repo.head()?)
+            && self.repo.is_part_of(&older, &head)
+        {
+            return Ok(());
+        }
+        refuse(format!(
+            "older_copy: {} doesn't have the commit {commit}, which the brain's pages of {} are from. It looks like an older copy, and what was saved since would go from the brain, so nothing was read from it. Bring the newer commits there, or add the folder again with --older-copy",
+            self.place.root.display(),
+            self.place.source
+        ))
+    }
+    fn at(p: &Place, step: &Step) -> Result<Self> {
+        let repo = Repo::open(&p.root, &p.branch, step.clone())?;
+        let now = Now {
+            pushes: p.push != Push::Never,
+            skipped_hooks: repo.skipped_hooks()?,
+            ..Now::default()
+        };
+        let source = Self {
+            remote: Mutex::default(),
+            place: p.clone(),
+            repo,
+            now: now.into(),
+            one: Mutex::default(),
+            away: Mutex::default(),
+            hides: Mutex::default(),
+            older: Mutex::default(),
+        };
+        source.now.lock().unwrap().push = source.find_remote().err();
+        Ok(source)
+    }
+}
 impl Brain {
     /// Opens the brain in `dir`, or makes its store first if there is none: the first time, or because it was deleted.
     pub fn open(dir: &Path, places: &[Place], o: &Options) -> Result<Self> {
@@ -260,28 +310,30 @@ impl Brain {
                 "no_pages: a brain that follows Git needs something that reads its files",
             );
         };
-        let mut sources = BTreeMap::new();
+        let (mut sources, mut gone, mut first) = (BTreeMap::new(), BTreeMap::new(), None);
         for p in places {
-            let repo = Repo::open(&p.root, &p.branch, o.step.clone())?;
-            let now = Now {
-                pushes: p.push != Push::Never,
-                skipped_hooks: repo.skipped_hooks()?,
-                ..Now::default()
-            };
-            let source = Source {
-                remote: Mutex::default(),
-                place: p.clone(),
-                repo,
-                now: now.into(),
-                one: Mutex::default(),
-                hides: Mutex::default(),
-            };
-            source.now.lock().unwrap().push = source.find_remote().err();
-            if sources.insert(p.source.clone(), source).is_some() {
-                return refuse(format!("same_source_twice: {}", p.source));
+            let name = p.source.clone();
+            if sources.contains_key(&name) || gone.contains_key(&name) {
+                return refuse(format!("same_source_twice: {name}"));
+            }
+            match Source::at(p, &o.step) {
+                Ok(source) => drop(sources.insert(name, Arc::new(source))),
+                Err(e) => {
+                    gone.insert(name, (p.clone(), e.to_string()));
+                    first.get_or_insert(e);
+                }
             }
         }
+        // Without all repositories a store that is made again would lack pages, and nobody would know.
+        if !Rebuild::has_store(dir)
+            && let Some(why) = first
+        {
+            return Err(why);
+        }
         if let Some(mut r) = Rebuild::begin(dir, &o.engine)? {
+            if let Some(why) = first {
+                return Err(why);
+            }
             for s in sources.values() {
                 if let Some(head) = s.repo.head()? {
                     let changed = s.repo.changed(None, &head)?;
@@ -304,17 +356,111 @@ impl Brain {
         let inner = Arc::new(Inner {
             engine: Engine::with(dir, &o.engine)?,
             pages,
-            sources,
+            sources: sources.into(),
+            gone: gone.into(),
             locks: std::array::from_fn(|_| Mutex::default()),
             keep: o.keep,
             news: Mutex::default(),
             wake: Condvar::new(),
         });
-        let threads = o
-            .every
-            .map_or_else(Vec::new, |every| work::start(&inner, every, o.push));
-        Ok(Self { inner, threads })
+        let brain = Self {
+            inner,
+            threads: Mutex::default(),
+            every: o.every,
+            push: o.push,
+            step: o.step.clone(),
+        };
+        for name in brain.sources() {
+            brain.start(&name);
+        }
+        Ok(brain)
     }
+    /// Whether the repository of this source is there. One that was gone is looked for again.
+    pub fn is_there(&self, name: &str) -> Result<()> {
+        let gone = self.gone.lock().unwrap().get(name).cloned();
+        let Some((place, _)) = gone else {
+            return self.source(name).map(drop);
+        };
+        self.add(&place).inspect_err(|e| {
+            if let Some(it) = self.gone.lock().unwrap().get_mut(name) {
+                it.1 = e.to_string();
+            }
+        })
+    }
+    fn start(&self, name: &str) {
+        if let Some(every) = self.every {
+            let two = work::start(&self.inner, name, every, self.push);
+            self.threads.lock().unwrap().extend(two);
+        }
+    }
+    /// Follows another repository from now on, without a new start. Its pages are read by the next round, or by `sync`. A source whose repository was gone
+    /// has this one from now on.
+    pub fn add(&self, p: &Place) -> Result<()> {
+        self.follow(self.ready(p, false)?)
+    }
+    /// Whether this one can be followed. Nothing has changed yet, so the host can put it in its own list first.
+    /// `is_older`: also if it lacks the commit that the brain's pages of this source are from, and then the pages it doesn't have go away.
+    pub fn ready(&self, p: &Place, is_older: bool) -> Result<Ready> {
+        let new = Source::at(p, &self.step)?;
+        self.fits(&self.inner.sources.read().unwrap(), &new)?;
+        if is_older {
+            *new.older.lock().unwrap() = new.repo.head()?;
+        }
+        if let Some(at) = self.followed(&p.source)? {
+            new.knows(&at)?;
+        }
+        Ok(Ready(new))
+    }
+    /// This source's folder is an older copy, and the brain goes on from there: pages that it doesn't have go away.
+    pub fn goes_on_from_older(&self, source: &str) -> Result<()> {
+        let s = self.source(source)?;
+        *s.older.lock().unwrap() = s.repo.head()?;
+        Ok(())
+    }
+    pub fn follow(&self, Ready(new): Ready) -> Result<()> {
+        let name = new.place.source.clone();
+        let mut all = self.inner.sources.write().unwrap();
+        self.fits(&all, &new)?;
+        all.insert(name.clone(), Arc::new(new));
+        self.gone.lock().unwrap().remove(&name);
+        drop(all);
+        self.start(&name);
+        Ok(())
+    }
+    /// Its pages would be there twice if a source here has its folder, and what is one person's alone or stays on this machine would go along with a
+    /// repository or a branch that isn't.
+    fn fits(&self, all: &BTreeMap<String, Arc<Source>>, new: &Source) -> Result<()> {
+        let name = &new.place.source;
+        if all.contains_key(name) {
+            return refuse(format!("same_source_twice: {name}"));
+        }
+        let gone = self.gone();
+        let gone = gone.values().map(|(p, _)| p).filter(|p| p.source != *name);
+        let ours = real(&new.place.root);
+        for p in all.values().map(|s| &s.place).chain(gone) {
+            let there = real(&p.root);
+            if there.starts_with(&ours) || ours.starts_with(&there) {
+                return refuse(format!(
+                    "overlapping_path: {} and the folder of the source {}, {}, are one inside the other, so their pages would be there twice",
+                    ours.display(),
+                    p.source,
+                    there.display()
+                ));
+            }
+        }
+        self.apart(all, new, false)?;
+        self.pushed_alike(all, new)
+    }
+}
+/// One that can be followed.
+pub struct Ready(Source);
+
+/// The folder without links. Of one that isn't there, as much as is there is without them.
+fn real(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| match (root.parent(), root.file_name()) {
+        (Some(above), Some(name)) => real(above).join(name),
+        _ => root.into(),
+    })
 }
 
 impl Inner {
@@ -323,13 +469,20 @@ impl Inner {
         &self.engine
     }
     pub fn sources(&self) -> Vec<String> {
-        self.sources.keys().cloned().collect()
+        self.sources.read().unwrap().keys().cloned().collect()
+    }
+    /// Those whose repository couldn't be opened, where it should be, and why.
+    pub fn gone(&self) -> BTreeMap<String, (Place, String)> {
+        self.gone.lock().unwrap().clone()
+    }
+    pub fn place(&self, source: &str) -> Result<Place> {
+        Ok(self.source(source)?.place.clone())
     }
     pub fn now(&self, source: &str) -> Result<Now> {
         Ok(self.source(source)?.now.lock().unwrap().clone())
     }
-    fn source(&self, name: &str) -> Result<&Source> {
-        let s = self.sources.get(name);
+    fn source(&self, name: &str) -> Result<Arc<Source>> {
+        let s = self.sources.read().unwrap().get(name).cloned();
         s.ok_or_else(|| {
             Error::Refused(format!(
                 "source_not_found: this brain has no checkout of {name}"
@@ -344,30 +497,50 @@ impl Inner {
     }
     /// A source that is for one person alone puts private pages into its repository. So nobody else's source may be in there.
     fn has_its_own(&self, s: &Source) -> Result<()> {
+        self.apart(&self.sources.read().unwrap(), s, true)
+    }
+    /// `only_ours`: it counts only if this one is for one person alone, and not if the other is.
+    fn apart(&self, all: &BTreeMap<String, Arc<Source>>, s: &Source, only_ours: bool) -> Result<()> {
         let access = self.engine.store.newest().access.clone();
-        let whose = |s: &Source| {
-            let mut all = access.sources.iter();
-            let it = all.find(|a| a.id == s.place.source);
+        let whose = |name: &str| {
+            let it = access.sources.iter().find(|a| a.id == name);
             it.map_or("", |a| &a.private_to)
         };
-        let ours = whose(s);
-        let is_there = |o: &&Source| {
-            o.repo.repository() == s.repo.repository() && !ours.is_empty() && whose(o) != ours
-        };
-        match self.sources.values().find(is_there) {
+        let name = &*s.place.source;
+        let ours = whose(name);
+        if only_ours && ours.is_empty() {
+            return Ok(());
+        }
+        let beside = self.beside(all, s);
+        let Some(other) = beside.iter().map(|p| &*p.source).find(|o| whose(o) != ours) else { return Ok(()) };
+        let (alone, with) = if ours.is_empty() { (other, name) } else { (name, other) };
+        refuse(format!("repository_shared: {alone} is for one person alone, and its repository is that of {with} too. Give it one of its own"))
+    }
+    /// A branch is pushed as a whole. So one source's commits would go along with another's that is pushed.
+    fn pushed_alike(&self, all: &BTreeMap<String, Arc<Source>>, s: &Source) -> Result<()> {
+        let is_unlike = |p: &&Place| p.branch == s.place.branch && p.push != s.place.push;
+        match self.beside(all, s).iter().find(is_unlike) {
             None => Ok(()),
-            Some(o) => refuse(format!(
-                "repository_shared: {} is for one person alone, and its repository is that of {} too. Give it one of its own",
-                s.place.source, o.place.source
+            Some(p) => refuse(format!(
+                "push_differs: {} and {} are on the same branch of one repository, so their commits are pushed together or not at all",
+                s.place.source, p.source
             )),
         }
+    }
+    /// The other sources in this one's repository, also those that are gone.
+    fn beside(&self, all: &BTreeMap<String, Arc<Source>>, s: &Source) -> Vec<Place> {
+        let is_same = |repository: &Path| repository == s.repo.repository();
+        let here = all.values().filter(|o| is_same(o.repo.repository())).map(|o| o.place.clone());
+        let gone = self.gone().into_values().map(|(p, _)| p);
+        let gone = gone.filter(|p| gbrain_git::repository_of(&p.root).is_some_and(|r| is_same(&r)));
+        here.chain(gone).filter(|p| p.source != s.place.source).collect()
     }
     /// Before anything else, so that whoever may not save learns nothing from the answer.
     fn ask(&self, check: &dyn Fn(&Access) -> Result<()>) -> Result<()> {
         let access = self.engine.store.newest().access.clone();
         check(&access)
     }
-    fn followed(&self, source: &str) -> Result<Option<String>> {
+    pub fn followed(&self, source: &str) -> Result<Option<String>> {
         self.engine.store.snapshot()?.unchecked().followed(source)
     }
 
@@ -386,7 +559,7 @@ impl Inner {
         Ok(last.map_or_else(|| format!("{slug}.md"), |l| l.2))
     }
     pub fn file(&self, source: &str, path: &str) -> Result<Newest> {
-        self.newest(self.source(source)?, path)
+        self.newest(&*self.source(source)?, path)
     }
     fn newest(&self, s: &Source, path: &str) -> Result<Newest> {
         let go = self.for_private();
@@ -435,7 +608,7 @@ impl Inner {
         {
             State::Private
         } else {
-            let s = self.sources.get(&w.saving.source);
+            let s = self.source(&w.saving.source).ok();
             State::Waiting(
                 s.and_then(|s| s.now.lock().unwrap().waits.get(&w.saving.save.id).cloned()),
             )
@@ -451,7 +624,7 @@ impl Inner {
 
     /// What a deleted file last said. Nothing if that was purged.
     pub fn last(&self, source: &str, path: &str) -> Result<Option<Vec<u8>>> {
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
         let at = self.followed(source)?;
         let waiting = self.engine.look(|all| {
             let (_, w, bytes) = newest_save(all, source, path)?;
@@ -497,12 +670,12 @@ impl Inner {
         let source = text("source").unwrap_or_default();
         let state = match text("commit") {
             None => State::Over,
-            Some(commit) => match self.sources.get(&source) {
-                None => State::InGit {
+            Some(commit) => match self.source(&source) {
+                Err(_) => State::InGit {
                     commit,
                     pushed: false,
                 },
-                Some(s) => {
+                Ok(s) => {
                     let at = self.followed(&source)?;
                     if at.is_none_or(|at| s.repo.is_part_of(&commit, &at)) {
                         State::InGit {
@@ -578,7 +751,7 @@ impl Inner {
     ) -> Result<Known> {
         save.check().or_else(refuse)?;
         self.ask(check)?;
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
         self.has_its_own(s)?;
         let _locks = self.lock(files_of(source, &save));
         if let Some(known) = self.asked_before(source, &save)? {
@@ -946,7 +1119,7 @@ impl Inner {
     ) -> Result<Known> {
         save.check().or_else(refuse)?;
         self.ask(check)?;
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
         // Every older text of it too, so that none of them comes back. That takes a while in a long history.
         let before = self.followed(source)?;
         let mut purged = self.prints_of(s, &save)?;

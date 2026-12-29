@@ -19,6 +19,7 @@ pub mod lookup;
 pub mod recall;
 pub mod records;
 pub mod rerank;
+pub mod sources;
 pub mod steps;
 
 use fuse::{Arm, Entry, Ranked, Vote, alike, fuse};
