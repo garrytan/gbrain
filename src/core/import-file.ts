@@ -1885,6 +1885,12 @@ export async function importImageFile(
   const hash = createHash('sha256').update(buf).digest('hex');
 
   const existing = await engine.getPage(imageSlug, { ...sourceOpts, includeDeleted: true });
+  // Mirror importFromContent/importCodeFile: when a different live file already
+  // owns this slug (a markdown page at `<slug>.md`, or a case-only sibling on a
+  // case-sensitive filesystem), skip with slug_collision instead of silently
+  // overwriting its page. importImageFile derives the root itself, as importFromFile does.
+  const collision = slugCollisionSkip(existing, imageSlug, sourceOpts.sourceId, importRootOf(filePath, relativePath), relativePath);
+  if (collision) return collision;
   const hadProtectedOcr = !!existing && hasProtectedBody(existing.compiled_truth + '\n' + (existing.timeline || ''));
   if (existing?.content_hash === hash) {
     if (hadProtectedOcr) {
