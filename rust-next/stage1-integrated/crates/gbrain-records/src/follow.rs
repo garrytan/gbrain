@@ -306,7 +306,7 @@ impl Writer<'_> {
             if let Some(now) = &f.now
                 && matches!(d.outcome, Outcome::AsInGit | Outcome::StaysPrivate)
             {
-                self.what_is_on_it(d.page, &at_most(now, &cap), lsn)?;
+                self.what_is_on_it(d.page, &at_most(now, &cap), at, lsn)?;
             }
         }
         Ok(done)
@@ -523,21 +523,23 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn what_is_on_it(&mut self, page: u64, now: &Content, lsn: u64) -> Result<()> {
+    fn what_is_on_it(&mut self, page: u64, now: &Content, at: &str, lsn: u64) -> Result<()> {
         let row = self.loaded(page)?;
         self.put_links(page, &row, &now.links)?;
         self.put_entries(page, &row, &now.entries)?;
         if let Some(takes) = &now.takes {
             self.put_takes(page, &row, takes, lsn)?;
         }
-        self.facts_in_file(page, &row, &now.facts, lsn)
+        self.facts_in_file(page, &row, &now.facts, at, lsn)
     }
-    /// A fact that is there already keeps its number, also if it was saved before the file had it.
+    /// A fact that is there already keeps its number, also if it was saved before the file had it. A file doesn't say when a fact was written, so a new one
+    /// is from `at`.
     fn facts_in_file(
         &mut self,
         page: u64,
         row: &Page,
         facts: &[(Fact, Option<String>)],
+        at: &str,
         lsn: u64,
     ) -> Result<()> {
         let mut had = BTreeMap::new();
@@ -555,6 +557,7 @@ impl Writer<'_> {
                 source: row.source.clone(),
                 in_file: true,
                 superseded_by: 0,
+                created_at: at.into(),
                 ..fact.clone()
             };
             let on = Some((&*row.slug, page));
@@ -627,6 +630,7 @@ impl Writer<'_> {
                     old.superseded_by
                 },
                 taken_from: old.taken_from.clone(),
+                created_at: old.created_at.clone(),
                 updated_lsn: old.updated_lsn,
                 ..new
             };

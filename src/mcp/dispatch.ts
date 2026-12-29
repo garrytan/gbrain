@@ -81,6 +81,7 @@ import { paidCallerId, paidCallsOffAtStart, paidCallsOffNotice, withPaidCallsOff
 import { withSpendRun } from '../core/spend-hook/setting.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
+import { readHomeSource } from '../core/source-id.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
 import { fitRows, FITTED_TOOLS, moreMatchesLine, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
 import { answerBytes, namesSize } from '../core/search/answer-size.ts';
@@ -1177,7 +1178,7 @@ export function audienceRefusal(op: string, opts: Pick<DispatchOpts, 'auth' | 't
 }
 
 /** The response-meta hook's keys, or its failure message; never rejects (a hook failure degrades to no keys). */
-// The hot-memory hook reads ctx.sourceId only, so a call that names its own sources gets no ambient-source payload.
+// The hot-memory hook reads the connection's own source only (readHomeSource), so a call that names its own sources gets no ambient-source payload.
 function namesOwnSources(params: Record<string, unknown>, sourceId: string | undefined): boolean {
   const ids = params.source_ids;
   if (Array.isArray(ids) ? ids.length > 0 : typeof ids === 'string' && ids.trim() !== '') return true;
@@ -1460,7 +1461,7 @@ async function dispatchResolvedCall(
     // #5575 CEO-18: a floored connection only reaches read ops that enforce its floor.
     enforceReadTrustFloor(ctx.auth, op);
     // GBRA-156: a read op does not change what the hook reads, so it runs beside the handler (a degraded engine's reconnect stays the handler's).
-    const metaHook = namesOwnSources(safeParams, ctx.sourceId) ? undefined : opts.metaHook;
+    const metaHook = namesOwnSources(safeParams, readHomeSource(ctx)) ? undefined : opts.metaHook;
     const earlyMeta = metaHook && op.mutating === false && !isEngineDegraded(engine) ? runMetaHook(metaHook, name, ctx) : undefined;
     const sharedStdio = ctx.transport === 'stdio' && !ctx.auth &&
       (op.requiredScopes?.length || ['list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack'].includes(name));
