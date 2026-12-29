@@ -25,7 +25,7 @@ use std::sync::{Mutex, PoisonError};
 
 pub(crate) const COLUMNS: &str = "search-columns.json";
 /// Where the files of its pages are. Only a brain that follows Git has it.
-const SOURCES: &str = "sources.json";
+pub(crate) const SOURCES: &str = "sources.json";
 pub(crate) const RECORDS: &str = "records.redb";
 /// A start that has much to index writes it down each time it has read this much. The words take several times as much memory until then.
 const TEXT_AT_ONCE: usize = 8 << 20;
@@ -90,6 +90,8 @@ pub struct Brain {
     columns: Columns,
     pub(crate) saving: Mutex<()>,
     pub(crate) embedding: Mutex<()>,
+    /// It's a copy of another brain.
+    is_copy: bool,
     /// Saves since the last flush.
     pub unflushed: AtomicU64,
 }
@@ -127,6 +129,9 @@ impl Brain {
 
     /// Writes all that the repositories don't have into one file: private pages, saves that wait for Git, who is in, and what was purged.
     pub fn back_up(&self, to: &Path) -> Result<()> {
+        if self.is_copy {
+            return Err(Error::Refused("copy_not_backed_up: this brain is a copy of another one, and such a file would leave out rows that only came with the copy. Nothing was written. Stop the engine and back up the whole folder".into()));
+        }
         self.records.engine().copy_beside(to)
     }
 
@@ -170,6 +175,7 @@ impl Brain {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
+        crate::copy::is_ready(dir)?;
         let columns: Columns = match std::fs::read(dir.join(COLUMNS)) {
             Ok(kept) => listed(COLUMNS, &kept)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.join(RECORDS).exists() => {
@@ -184,11 +190,18 @@ impl Brain {
             }
             Err(e) => return Err(e.into()),
         };
-        let places: Option<Vec<Place>> = match std::fs::read(dir.join(SOURCES)) {
+        let mut places: Option<Vec<Place>> = match std::fs::read(dir.join(SOURCES)) {
             Ok(kept) => Some(listed(SOURCES, &kept)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
+        // A copy's files are in its own folder, wherever somebody moves that.
+        let is_copy = dir.join(crate::copy::COPY_OF).exists();
+        if is_copy {
+            for p in places.iter_mut().flatten() {
+                p.root = dir.join(&p.root);
+            }
+        }
         let records = Records::open(dir, places.as_deref())?;
         let named: Vec<(&str, usize)> = columns
             .iter()
@@ -205,6 +218,7 @@ impl Brain {
             columns,
             saving: Mutex::default(),
             embedding: Mutex::default(),
+            is_copy,
             unflushed: AtomicU64::new(0),
         };
         brain.compare()?;
@@ -502,9 +516,10 @@ impl Brain {
     /// member. The store reads nothing for a caller without a name or a list of sources, and never opens it one that is for the owner only.
     pub fn unnamed(&self) -> Caller {
         let mut sources = self.lookup.sources();
-        for s in &self.records.store().newest().access.sources {
+        let access = self.records.store().newest().access.clone();
+        for s in &access.sources {
             // One that has no page yet is there too, so that something can be saved in it.
-            if s.owners.is_empty() { sources.insert(s.id.clone()) } else { sources.remove(&s.id) };
+            if access.is_everybodys(&s.id) { sources.insert(s.id.clone()) } else { sources.remove(&s.id) };
         }
         Caller { sources: Some(sources), ..Caller::default() }
     }
@@ -512,8 +527,22 @@ impl Brain {
     /// Answers a command with which somebody reads or saves a page or a fact. What it has saved is found from then on.
     pub fn command(&self, caller: Caller, key: Key, name: &str, params: &Value) -> Result<Value> {
         let Records::Followed(brain) = &self.records else {
+            if self.is_copy {
+                return Ok(json!({ "refused": {
+                    "code": "engine_capability_missing",
+                    "message": "This copy was made by an older release and has no files of its pages, so it can only be searched. Nothing was opened or changed.",
+                    "suggestion": "Make a new copy in an empty folder: gbrain engine copy --to <folder>",
+                } }));
+            }
             return Err(Error::Refused("no_sources: this brain has no repositories, so its pages can't be read or saved by name".into()));
         };
+        if self.is_copy && name == "move_page" {
+            return Ok(json!({ "refused": {
+                "code": "engine_capability_missing",
+                "message": "In a copy of another brain, pages can't move to another source yet. Nothing was moved.",
+                "suggestion": "Move them in the brain that this is a copy of, then make a new copy.",
+            } }));
+        }
         let named = |name: &str, caller: &Caller| {
             let readable = brain.engine().store.newest().readable(caller);
             self.lookup.named(&name_key(name), &readable).iter().map(u64::from).collect()

@@ -5,6 +5,8 @@
 
 use crate::change::stay_private;
 use crate::facts::exactly;
+use crate::files::Shown;
+use crate::load::{is_copied, keep_copied, print_of, row_num, still_says};
 use crate::rows::{
     Body, Chunk, Fact, FollowedTo, Link, OtherName, Page, Source, Take, TimelineEntry, Version,
 };
@@ -469,12 +471,10 @@ impl Writer<'_> {
         self.hide_in_versions(id, &row, &private)?;
         let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
         let is_private = |claim: &str| private.contains(&exactly(claim));
-        let pages = self.pages.clone();
-        let shown = pages.map(|p| p.without(&row, &body, &is_private));
-        if let Some(shown) = &shown {
+        let shown = self.still_open(&row, &body, &is_private);
+        if self.pages.is_some() {
             self.put_entries(id, &row, &shown.entries)?;
         }
-        let shown = shown.unwrap_or_default();
         let body = Body {
             open: Some(shown.open),
             ..body
@@ -489,6 +489,23 @@ impl Writer<'_> {
         self.save_page(id, Some(&row), &new)?;
         self.put_links(id, &new, &shown.links)
     }
+    /// What others get of a text without these claims. What they didn't get of it before, such as somebody's own takes in a copied page, they don't get now.
+    fn still_open(&self, row: &Page, body: &Body, is_private: &dyn Fn(&str) -> bool) -> Shown {
+        let (truth, timeline) = body.open.clone().unwrap_or_else(|| {
+            let Body {
+                truth, timeline, ..
+            } = body.clone();
+            (truth, timeline)
+        });
+        let body = Body {
+            truth,
+            timeline,
+            open: None,
+        };
+        let shown = self.pages.as_ref();
+        let shown = shown.map(|p| p.without(row, &body, is_private));
+        shown.unwrap_or_default()
+    }
     /// What the page said before can have the claim as an open one.
     fn hide_in_versions(&mut self, id: u64, row: &Page, private: &BTreeSet<String>) -> Result<()> {
         let is_private = |claim: &str| private.contains(&exactly(claim));
@@ -496,11 +513,9 @@ impl Writer<'_> {
             let body = Body {
                 truth: v.truth.clone(),
                 timeline: v.timeline.clone(),
-                open: None,
+                open: v.open.clone(),
             };
-            let pages = self.pages.clone();
-            let shown = pages.map(|p| p.without(row, &body, &is_private));
-            let open = Some(shown.unwrap_or_default().open);
+            let open = Some(self.still_open(row, &body, &is_private).open);
             if open != v.open {
                 self.put(id, n, &Version { open, ..v })?;
             }
@@ -535,6 +550,7 @@ impl Writer<'_> {
         let mut closed = false;
         for (fact, about) in facts {
             let by = fact.superseded_by;
+            let print = print_of(fact)?;
             let fact = Fact {
                 source: row.source.clone(),
                 in_file: true,
@@ -552,13 +568,22 @@ impl Writer<'_> {
                 self.only_here()?;
                 hides = true;
             }
+            // A copied row is the one with its number. What isn't in the file stays beside it, or it would go with this one.
+            let number = row_num(&fact.kept);
             let mut same = None;
             for (id, (said, f)) in &had {
-                if *said == words && self.r.subject_of(f)?.is(&subject) {
-                    same = Some(*id);
-                    break;
+                let is_copied = is_copied(&f.kept);
+                let is_another = match row_num(&f.kept).filter(|_| is_copied) {
+                    _ if is_copied && !f.in_file => true,
+                    Some(n) => Some(n) != number,
+                    None => false,
+                };
+                if !is_another && *said == words && self.r.subject_of(f)?.is(&subject) {
+                    let order = (!is_copied || !still_says(&f.kept, &print), *id);
+                    same = Some(same.map_or(order, |s: (bool, u64)| s.min(order)));
                 }
             }
+            let same = same.map(|s| s.1);
             let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
@@ -571,6 +596,20 @@ impl Writer<'_> {
             };
             if let Some(n) = new.kept["row_num"].as_u64() {
                 rows.insert(n, id);
+            }
+            // The file says of it what it said when it was copied.
+            if let Some((id, old)) = &found
+                && still_says(&old.kept, &print)
+            {
+                if new.is_private() && !old.is_private() {
+                    let new = Fact {
+                        visibility: new.visibility,
+                        updated_lsn: lsn,
+                        ..old.clone()
+                    };
+                    self.put(*id, 0, &new)?;
+                }
+                continue;
             }
             if by != 0 {
                 replaced.push((id, by));
@@ -593,6 +632,9 @@ impl Writer<'_> {
             };
             if new.kept.is_null() {
                 new.kept.clone_from(&old.kept);
+            } else if is_copied(&old.kept) {
+                keep_copied(&mut new.kept, &old.kept);
+                new.created_at.clone_from(&old.created_at);
             }
             if new != old {
                 new.updated_lsn = lsn;

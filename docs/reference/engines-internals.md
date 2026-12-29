@@ -1195,8 +1195,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
 - **From Postgres.** `gbrain engine copy --to <folder>` fills a new folder from a Postgres brain and compares both, row by row ([guide](../guides/copy-to-rust-engine.md)).
-  The copy can only be searched: its pages are in no repository, so nothing opens them by name or changes them. `src/core/brain-copy/` reads Postgres and knows nothing about the
-  engine. It sends one JSON line per page, with its versions, links, entries and takes, and one per fact, source and member, to `gbrain-engine copy` and then to `gbrain-engine compare`.
+  Each page that can have one gets a file: `files/<source>` is a repository without a remote, and what is private stays out of its commits, as below. The files are written and committed after the last row is saved, in one step that starts
+  again if it was cut short, and nothing opens the folder before that. Each row that came with a page remembers what the page's file said of it, so a later change to the file leaves it alone unless it changes just that line.
+  A row the file never had stays beside the page. `src/core/brain-copy/` reads Postgres and knows nothing about the
+  engine. It sends one JSON line per page, with its file, versions, links, entries and takes, and one per fact, source and member, to `gbrain-engine copy` and then to `gbrain-engine compare`.
   A new table must be put in one list of `src/core/brain-copy/tables.ts`: until then a brain with rows in it is refused.
 - **Purging.** A `purge` line in a file for `load` erases the page of that name, or if there is none, the deleted ones that had it (`were_deleted` says how many), without asking
   again. Pages the brain had made from its words are deleted for good with it, and are in no answer and no index from then on. `load` names them
@@ -1292,6 +1294,8 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Who saves where.** The command line on the brain's machine saves anywhere; `--source`, GBRAIN_SOURCE or `.gbrain-source` names the usual source. A member saves to the source of his key and to those that belong to him.
   `gbrain serve` over stdio saves to the source that `--save-to` names. If it names no member, it can save to every source that belongs to nobody, and nothing private. GBRAIN_SOURCE doesn't do it here, because `serve` answers from every source.
   A source needs a line for `load` before anybody but the command line can use it: `{"change": {"PutSource": {"id": "team"}}}`, with `"owners": ["alice"]` if it's a member's own.
+  With `"readers": ["bob"]` it's shared: they read and save what is open there, nobody else does, and what is private there is for the brain's owner alone. A source that Postgres binds to a member is one in a copy.
+  With `"all_private": true` whatever is saved there gets the private mark, and nothing takes it off.
 - **Private pages.** `visibility: private` between the `---` lines keeps a page to the owner of its source. A person or his agent sets it. A later save without the line keeps it, and only `visibility: world` lifts it.
   Whoever doesn't own the source can't save anything private there, because he couldn't read it himself. A private page stays on this machine and in no commit, unless its source is for private pages (`"private_to": "alice"`,
   or `"owner"` for the brain's owner). Everything in such a source is private and is committed in its own repository. If the page was open before, its older text stays in Git's history, and the notice `still_in_git` says so.
@@ -1300,7 +1304,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
   doesn't own the source can't change the facts table of a page with `put` or `edit`, whether or not something in it is hidden from him: he sends it back as he read it, and uses `remember` and `forget` for facts. Rows he can't see stay where they are.
 - **A page saved without its tables.** If the new text has no facts table, or no takes table, the page keeps the one it had, as on the other engines, and the notice `facts_kept` or `takes_kept` says so. It goes back where it was, or before the timeline.
   A table in the new text counts: the source's owner takes one fact away by leaving out its row, and all of them with a table without rows. A table that can't be read any more, such as one with a marker missing, is refused with `invalid_fence`, and nothing is saved.
-  A commit made outside GBrain counts as it is, also without its table.
+  A commit made outside GBrain counts as it is, also without its table. If a private page is opened with a text that leaves a table out, the save is refused with `visibility_not_applied`: send the rows that everybody may read, or the table without rows.
 - **Who wrote a page.** A save by an agent adds `trust_tier: agent_written` to the page's fields, as today. An agent can't take the line away or raise it.
 - **Names.** A page is called what its file is called: `Notes/Café` is saved as `notes/cafe.md`. A name whose file wouldn't be read as a page, such as `log` or `build/plan`, is refused.
   Whoever changes a page uses the name it has now. With an older one he is told the new name. Reading works with both.

@@ -12,7 +12,8 @@
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
 src/commands/pages-kept.ts	runPagesKept	field	STREAM	prints a kept copy, whose body is JSON text: a segmented page's from its copied segments, any other page's from its copied row
-src/core/brain-copy/read-postgres.ts	mayHideText	sql	META	a segmented row counts as hiding something, whatever its text; an inline one is only looked through for a fence
+src/core/brain-copy/read-postgres.ts	fileOf	call:serializePageToMarkdown	STREAM	a page's file for the copy, from the whole text that pages has already put together
+src/core/brain-copy/read-postgres.ts	fileOf	field	STREAM	gets the row after pages has filled it from its segments
 src/core/brain-copy/read-postgres.ts	nextPages	sql	META	octet_length/body_bytes add up what the next pages weigh; no body is read
 src/core/brain-copy/read-postgres.ts	pages	field	STREAM	a segmented page's or version's body is put together from its segments first (pieces), and one with a missing segment stops the copy
 src/core/brain-copy/read-postgres.ts	pages	sql	STREAM	the whole-brain copy; a segmented row's empty body columns are filled from its segments before anything is sent

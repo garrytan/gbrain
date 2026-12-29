@@ -370,6 +370,10 @@ impl Writer<'_> {
         self.answer(&s.save.id, &payload, lsn, &answer)
     }
 
+    /// For one that was never asked for here.
+    pub(crate) fn waits_for_git_as(&mut self, id: &str) -> Result<()> {
+        self.note(&self.r.waits_key(id), Held::number(None))
+    }
     /// The save doesn't wait any more.
     pub(crate) fn lands(&mut self, id: &str) -> Result<()> {
         self.unnote(&self.r.waits_key(id))
