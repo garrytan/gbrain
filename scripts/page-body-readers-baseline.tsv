@@ -432,6 +432,7 @@ src/core/generations/fence-evidence.ts	factsFenceHeld	sql	INLINE	page_versions r
 src/core/generations/fence-evidence.ts	fenceRowKeys	field	INLINE	inline arm only: a segmented body yields no rows here (pageFenceRowKeys reads it from its marker segments)
 src/core/generations/fence-evidence.ts	pageFenceRowKeys	field	INLINE	inline arm; a segmented page reads its fence from its marker segments (segmentedFactsFenceView)
 src/core/generations/fence-lost.ts	reservedTakeRows	field	SEGW	materializedSnapshot within the single-string ceiling; over it no number is read and the restore is refused (fence_unreadable)
+src/core/generations/fence-lost.ts	stoodOutsideCode	field	INLINE	stored versions that hold a body copy; a segmented version is skipped, so it never proves that the table stood outside code
 src/core/generations/fence-restore.ts	activeClaims	field	NONE	reads the fence block strings a generation recorded on the ledger, never a stored page body
 src/core/generations/fence-restore.ts	planFenceRestore	call:serializePageToMarkdown	INLINE	a segmented page is refused segmented_unsupported before the page is serialized for the guarded restore write
 src/core/generations/fence-restore.ts	planFenceRestore	field	INLINE	a segmented page is refused segmented_unsupported before its fence blocks are read
