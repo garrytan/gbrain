@@ -496,7 +496,9 @@ it, and a `--full` continues until every path it covers is settled.
   did not; the sub-labels `pending`, `db_only` and `unproven` are
   informational, and `gbrain repair file-drift --prefer database` writes one
   back to its file if the owner wants it: its preview names any file change
-  sync never imported, and its apply asks for the owner's consent).
+  sync never imported, and its apply asks for the owner's consent). A page
+  whose last write was in the file and was undone there (`git restore`) is
+  `drift` instead: `--prefer file` takes that write off the page.
 - `owner`, sync finishes it by itself: `in_flight` (admitted, not yet
   published), `import`, `reparse` (an unchanged file whose page is imported
   again because its parser or schema pack changed, its origin moved, or an

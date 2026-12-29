@@ -117,11 +117,11 @@ export function embeddingDimensionMismatchError(opts: { column: string; source: 
   const docs = GRADUATION_DOCS.graduation_embedding_dimension_mismatch;
   const why = `${opts.column} is ${opts.source} on this brain but ${opts.target} in the existing database at ${opts.host}; vectors cannot be copied into a column of another size, and gbrain never drops a vector silently.`;
   return opError('graduation_embedding_dimension_mismatch', `The target's ${opts.column} (${opts.target}) does not match this brain (${opts.source}).`,
-    'Ask the user for an empty database, or whether to preview wiping this one (fix); nothing changed.',
+    'Ask the user for an empty database, then preview the move into it (fix); nothing changed.',
     { why, docs,
-      fix: { argv: planArgv(opts.spelling ?? {}, ['--force']), consent: ['destructive'], actor: 'agent', requires_exclusive: false, docs, verify: planVerify(opts.spelling ?? {}),
-        why: `${why} An empty database always matches (gbrain sizes it from this brain). The --force preview lists exactly what a wipe of ${opts.host} deletes.`,
-        user_message: `The Postgres database at ${opts.host} already holds embeddings of a different size than your brain's. Do you have an empty database I can use instead, or should I show you what wiping this one would delete? ${NOTHING_CHANGED}` } });
+      fix: { argv: planArgv(opts.spelling ?? {}), consent: ['egress'], actor: 'agent', requires_exclusive: false, docs, verify: planVerify(opts.spelling ?? {}),
+        why: `${why} An empty database always matches (gbrain sizes it from this brain). --force does not change that.`,
+        user_message: `The Postgres database at ${opts.host} already holds embeddings of a different size than your brain's. Do you have an empty database I can use instead? ${NOTHING_CHANGED}` } });
 }
 
 /** The structured next step for one drain blocker (DX amendment "Blocker actions"). */
@@ -149,16 +149,16 @@ export function drainTimeoutError(opts: { blockers: readonly GraduationBlocker[]
 }
 
 /** `graduation_target_not_empty`: the target holds data that is not this run's. */
-export function targetNotEmptyError(opts: { host: string; tables: readonly { relation: string; rows: number }[]; spelling?: GraduationCommandSpelling }): OperationError {
+export function targetNotEmptyError(opts: { host: string; tables: readonly { relation: string; rows?: number }[]; spelling?: GraduationCommandSpelling }): OperationError {
   const docs = GRADUATION_DOCS.graduation_target_not_empty;
-  const listed = opts.tables.slice(0, 5).map(t => `${t.relation} (${t.rows})`).join(', ');
+  const listed = opts.tables.slice(0, 5).map(t => t.rows === undefined ? t.relation : `${t.relation} (${t.rows})`).join(', ');
   const why = `The database at ${opts.host} already holds data (${listed}${opts.tables.length > 5 ? ', …' : ''}). Graduation copies only into an empty database, or one holding just this run's rows, so another brain is never overwritten.`;
   return opError('graduation_target_not_empty', `The target database at ${opts.host} is not empty.`,
-    'Ask the user for an empty database, or whether to preview wiping this one (fix); nothing changed.',
+    'Ask the user for an empty database, or whether to preview replacing what this one holds (fix); nothing changed.',
     { why, docs,
       fix: { argv: planArgv(opts.spelling ?? {}, ['--force']), consent: ['destructive'], actor: 'agent', requires_exclusive: false, docs, verify: planVerify(opts.spelling ?? {}),
-        why: `${why} The --force preview lists every table and row count a wipe deletes; the wipe itself then needs --yes --expect with that plan's hash.`,
-        user_message: `The Postgres database at ${opts.host} already has data in it. Do you have an empty database I can use instead, or should I show you exactly what wiping this one would delete? ${NOTHING_CHANGED}` } });
+        why: `${why} The --force preview lists every table and row count it replaces; the move first copies them into a schema of their own in that database, and needs --yes --expect with that plan's hash.`,
+        user_message: `The Postgres database at ${opts.host} already has data in it. Do you have an empty database I can use instead, or should I show you exactly what the move would replace in this one? It keeps a copy of that first. ${NOTHING_CHANGED}` } });
 }
 
 /** `graduation_foreign_host_binding`: a source's worktree is owned by another host. */
@@ -319,6 +319,8 @@ const REQUIREMENT_FIX: Readonly<Record<string, string>> = {
   vector: 'the `vector` extension (`CREATE EXTENSION vector;`)',
   halfvec: 'a `vector` extension version with halfvec support (0.7 or newer)',
   create_privilege: 'the CREATE privilege on the database for this user',
+  other_tables: 'a database that only gbrain uses',
+  kept_copy_privilege: 'the CREATE privilege on the database for this user (`GRANT CREATE ON DATABASE ... TO ...;`), or an empty database',
   column: 'a target schema whose columns match this brain',
   env_override: 'GBRAIN_DATABASE_URL / DATABASE_URL unset or equal to the target (otherwise the routing flip has no effect)',
 };

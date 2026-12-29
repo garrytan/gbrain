@@ -255,6 +255,11 @@ fn a_request_it_does_not_know_is_refused_by_name() {
         .success()
     );
     let (mut child, socket) = serve(&dir.0);
+    let release = std::fs::read_to_string("../../../../VERSION").unwrap();
+    assert_eq!(
+        ask(&socket, &json!({ "op": "version" }))["engine"]["release"],
+        release.trim()
+    );
     for (request, named) in [
         (
             json!({ "op": "query", "ask": { "text": "kettle", "limit": 5, "boost": true } }),
