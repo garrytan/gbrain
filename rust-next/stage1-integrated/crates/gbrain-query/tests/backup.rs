@@ -226,6 +226,7 @@ fn a_backup_and_a_restore_say_which_embeddings_have_to_be_made_again() {
     let request = json!({ "slug": "town", "content": "The market is in the north.\n", "source_id": "team", "request_id": "put town" });
     done(send(&d.0, &json!({ "op": "do", "caller": { "local": true }, "key": { "program": "gbrain" }, "name": "put_page", "params": request })));
     let nothing = backup();
+    assert_eq!(nothing["commits_only_on_this_machine"]["sources"], json!(["team", "vault"]), "{nothing}");
     assert!(nothing["notice"].is_null() && nothing["embeddings_not_in_it"].is_null(), "{nothing}");
 
     let left = send(&d.0, &json!({ "op": "unembedded", "column": "m", "most": 10 }));
@@ -240,6 +241,7 @@ fn a_backup_and_a_restore_say_which_embeddings_have_to_be_made_again() {
     std::fs::rename(d.0.join("brain"), d.0.join("old")).unwrap();
     let without = restore();
     assert_eq!(without["embeddings_missing"], json!({ "m": { "passages": 1, "bytes": "The market is in the north.".len() } }), "{without}");
+    assert!(without["from_the_backup"].as_str().unwrap().starts_with("Who is in, who reads which source"), "{without}");
     assert!(without["notice"].as_str().unwrap().starts_with("Passages without an embedding: 1, about 7 tokens."), "{without}");
 
     // As the notice says.
@@ -249,4 +251,70 @@ fn a_backup_and_a_restore_say_which_embeddings_have_to_be_made_again() {
     let kept = restore();
     assert_eq!(kept["embeddings_missing"], json!({ "m": { "passages": 0, "bytes": 0 } }), "{kept}");
     assert!(kept["notice"].is_null(), "{kept}");
+}
+
+/// A restored brain is the same one by its number, and goes on by itself. It takes the place of no backup that another machine made.
+#[test]
+fn a_restored_brain_leaves_the_backups_of_the_first_one_alone() {
+    let d = Folder(std::env::temp_dir().join(format!("gbrain-backup-lines-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&d.0);
+    let machines = ["one", "two", "three"].map(|m| d.0.join(m));
+    let [one, two, three] = &machines;
+    for m in &machines {
+        repository(m, "team");
+        repository(m, "vault");
+        sources(m);
+    }
+    let restore = |m: &Path, from: &str| run(PROGRAM, m, &["restore", "brain", "--from", from, "--columns", COLUMNS, "--sources", "sources.json"]);
+    let page = |m: &Path, slug: &str| {
+        let private = "---\nvisibility: private\n---\nOnly here.\n";
+        let request = json!({ "slug": slug, "content": private, "source_id": "team", "request_id": format!("put {slug}"), "force": true });
+        done(send(m, &json!({ "op": "do", "caller": { "local": true }, "key": { "program": "gbrain" }, "name": "put_page", "params": request })));
+    };
+    let has = |m: &Path, slug: &str| {
+        let get = json!({ "slug": slug, "source_id": "team" });
+        send(m, &json!({ "op": "do", "caller": { "local": true }, "key": { "program": "gbrain" }, "name": "get_page", "params": get }))["answer"].is_object()
+    };
+    let backup = |m: &Path, to: &str| run(PROGRAM, m, &["backup", "brain", "--to", to]);
+
+    run(PROGRAM, one, &["create", "brain", "--columns", COLUMNS, "--sources", "sources.json"]);
+    std::fs::write(one.join("changes.jsonl"), json!({ "change": { "PutSource": { "id": "team" } } }).to_string()).unwrap();
+    std::fs::write(one.join("vectors.jsonl"), "").unwrap();
+    run(PROGRAM, one, &["load", "brain", "--changes", "changes.jsonl", "--vectors", "vectors.jsonl"]);
+    let _one = serve(one);
+    page(one, "first");
+    backup(one, "../kept");
+    // Somebody tries it out.
+    let said: Value = serde_json::from_str(&restore(two, "../kept")).unwrap();
+    assert!(said["next_backups"].as_str().unwrap().contains("another file"), "{said}");
+    let running = serve(two);
+    page(one, "second");
+    backup(one, "../kept");
+    let newest = std::fs::read(d.0.join("kept")).unwrap();
+    for n in 0..5 {
+        page(two, &format!("trial-{n}"));
+    }
+    refused(two, &["backup", "brain", "--to", "../kept"], "backup_of_another_machine");
+    assert_eq!(std::fs::read(d.0.join("kept")).unwrap(), newest);
+    // It has one of its own, also after its store was made again, and the first one leaves that alone.
+    backup(two, "../kept-two");
+    run(PROGRAM, two, &["stop", "brain"]);
+    drop(running);
+    std::fs::remove_file(two.join("brain/records.redb")).unwrap();
+    let _two = serve(two);
+    backup(two, "../kept-two");
+    refused(two, &["backup", "brain", "--to", "../kept"], "backup_of_another_machine");
+    refused(one, &["backup", "brain", "--to", "../kept-two"], "backup_of_another_machine");
+    backup(one, "../kept");
+
+    // A link leads to the backup still, and what it leads to is the new one.
+    std::os::unix::fs::symlink("kept", d.0.join("link")).unwrap();
+    page(one, "third");
+    let said: Value = serde_json::from_str(&backup(one, "../link")).unwrap();
+    assert!(std::fs::symlink_metadata(d.0.join("link")).unwrap().is_symlink(), "{said}");
+    restore(three, "../kept");
+    let _three = serve(three);
+    for (slug, is_there) in [("first", true), ("second", true), ("third", true), ("trial-0", false)] {
+        assert_eq!(has(three, slug), is_there, "{slug}");
+    }
 }

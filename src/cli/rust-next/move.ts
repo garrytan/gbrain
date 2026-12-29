@@ -15,8 +15,8 @@ const MOST = 200;
 const OF_ALL = ['unknown_source', 'permission_denied', 'internal_error', 'config_error', 'engine_capability_missing'];
 const isOfOnePage = (e: unknown): e is OperationError => e instanceof OperationError && !OF_ALL.includes(e.code);
 
-interface Shown { slug: string; path: string; facts: number; marks_private: boolean; revision: string; was: { revision: string; visibility: string; marked: boolean } }
-type Plan = ShownPlan & { pages: Array<ShownPlan['pages'][number] & { was: string; becomes: string }> };
+interface Shown { slug: string; path: string; facts: number; marks_private: boolean; revision: string; was: { revision: string; visibility: string; marked: boolean }; notices?: Array<{ why: string }> }
+type Plan = ShownPlan & { notes: string[]; pages: Array<ShownPlan['pages'][number] & { was: string; becomes: string }> };
 
 export async function runRustNextMove(config: GBrainConfig, args: string[]): Promise<void> {
   if (process.env.GBRAIN_ENFORCED_MEMBER) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
@@ -29,12 +29,13 @@ export async function runRustNextMove(config: GBrainConfig, args: string[]): Pro
       if (from === to) throw opError('invalid_params', `Both sources are ${from}.`, 'Name another source with --to. Nothing was moved.');
       const names = [...new Set(slugs)];
       if (names.length > MOST) throw opError('invalid_params', `${names.length} pages are more than the ${MOST} that move in one run.`, 'Move them in smaller groups. Nothing was moved.');
-      const plan: Omit<Plan, 'hash'> = { from, to, open, pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [] };
+      const plan: Omit<Plan, 'hash'> = { from, to, open, pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [], notes: [] };
       for (const slug of names) {
         try {
           const page = await move({ slug, source_id: from, to, open, preview: true }) as unknown as Shown;
           plan.pages.push({ slug: page.slug, old_file: { path: page.path, hash: page.was.revision }, new_path: page.path, made_from: null, private: page.was.visibility === 'private', was: page.was.revision, becomes: page.revision,
             marks_private: !page.marks_private ? null : page.was.marked ? 'mark_missing' : 'leaves_private_source', counts: { facts: page.facts } });
+          for (const { why } of page.notices ?? []) if (!plan.notes.includes(why)) plan.notes.push(why);
         } catch (e) {
           if (!isOfOnePage(e)) throw e;
           if (e.code === 'already_moved') plan.already_moved.push(slug);

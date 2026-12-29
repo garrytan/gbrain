@@ -7,7 +7,7 @@ use crate::records::{Now, Records, put_back};
 use crate::{Search, TITLE};
 use gbrain_records::LOGS;
 use gbrain_records::access::Caller;
-use gbrain_records::beside::NAME as NOT_IN_GIT;
+use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
 use gbrain_records::rows::{Change, Chunk, Page};
 use gbrain_records::store::{Error, Result};
 use gbrain_save::commands::{Key, answer};
@@ -153,7 +153,7 @@ impl Brain {
             ));
         }
         // What is undone below is only what is written here.
-        if let Some(name) = [SOURCES, NOT_IN_GIT, LOGS[0], LOGS[1]].iter().find(|f| backup.is_some() && dir.join(f).exists()) {
+        if let Some(name) = [SOURCES, NOT_IN_GIT, RESTORED_AS, LOGS[0], LOGS[1]].iter().find(|f| backup.is_some() && dir.join(f).exists()) {
             return Err(Error::Refused(format!("a_brain_is_there: {name} is in this folder. Restore into an empty one")));
         }
         std::fs::create_dir_all(dir)?;
@@ -172,7 +172,7 @@ impl Brain {
         Self::open(dir).inspect_err(|_| {
             // Nothing is made yet if a repository isn't as the list says.
             if !dir.join(RECORDS).exists() {
-                let restored = backup.map_or(&[][..], |_| &[NOT_IN_GIT, LOGS[0], LOGS[1]]);
+                let restored = backup.map_or(&[][..], |_| &[NOT_IN_GIT, RESTORED_AS, LOGS[0], LOGS[1]]);
                 for f in [COLUMNS, SOURCES].iter().chain(restored) {
                     let _ = std::fs::remove_file(dir.join(f));
                 }
