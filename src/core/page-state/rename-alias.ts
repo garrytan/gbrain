@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
@@ -115,6 +116,7 @@ export async function moveSlugBindings(
     try {
       await tx.transaction(savepoint => savepoint.executeRaw(`UPDATE ${table} r SET ${column} = $3 WHERE r.source_id = $1 AND r.${column} = $2 ${free}`, [sourceId, oldSlug, newSlug]));
     } catch (error) {
+      rethrowCapabilityRefusal(error);
       if (!isMissingSchemaObject(error, 'table', table)) throw error;
     }
   }
