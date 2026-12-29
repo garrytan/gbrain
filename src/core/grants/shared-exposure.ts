@@ -36,6 +36,7 @@ import type { PrincipalGrant } from './model.ts';
 import { expandReadShared } from './read-shared.ts';
 import { sqlQueryForEngine } from '../sql-query.ts';
 import { brainServes } from '../access/serves.ts';
+import { ownerMemberId } from '../access/owner.ts';
 import { isSourceFederated } from '../sources-load.ts';
 import { memberFloorScope, type ReadScopeOpts } from '../access/member-sources.ts';
 import { STDIO_MAY_ACT_FOR_KEY } from '../access/audience.ts';
@@ -116,16 +117,16 @@ export async function federateReaders(engine: BrainEngine, sourceId: string): Pr
 }
 
 /** Every live token and OAuth client with the sources it reads (credentialReadSources). */
-async function liveCredentialReads(engine: BrainEngine): Promise<Array<{ kind: 'tokens' | 'clients'; name: string; reads: string[] }>> {
+async function liveCredentialReads(engine: BrainEngine): Promise<Array<{ kind: 'tokens' | 'clients'; name: string; member: string | null; reads: string[] }>> {
   const { grantFromTokenRow, grantFromRow, grantFromClient } = await import('./model.ts');
-  const out: Array<{ kind: 'tokens' | 'clients'; name: string; reads: string[] }> = [];
+  const out: Array<{ kind: 'tokens' | 'clients'; name: string; member: string | null; reads: string[] }> = [];
   const member = (row: Record<string, unknown>) => typeof row.member_id === 'string' ? row.member_id : null;
   for (const row of await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY name, id')) {
-    out.push({ kind: 'tokens', name: String(row.name), reads: await credentialReadSources(engine, grantFromTokenRow(row), member(row)) });
+    out.push({ kind: 'tokens', name: String(row.name), member: member(row), reads: await credentialReadSources(engine, grantFromTokenRow(row), member(row)) });
   }
   for (const row of await engine.executeRaw<Record<string, unknown>>("SELECT * FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL ORDER BY client_name, client_id")) {
     const grant = grantFromRow(row);
-    out.push({ kind: 'clients', name: grant.clientName || grant.clientId, reads: await credentialReadSources(engine, grantFromClient(grant), member(row)) });
+    out.push({ kind: 'clients', name: grant.clientName || grant.clientId, member: member(row), reads: await credentialReadSources(engine, grantFromClient(grant), member(row)) });
   }
   return out;
 }
@@ -133,16 +134,17 @@ async function liveCredentialReads(engine: BrainEngine): Promise<Array<{ kind: '
 /**
  * Who reads source `to` and not source `from`, as the subject and verb of a sentence ("the connection x reads"), or null when nobody
  * does: everyone, when only `to` is on the floor of the connections without a source list; the people `from` is
- * reserved for being fewer (access_member_sources); or single connections with a list. This is what a page gains by
- * moving from one to the other (persistence/page-move.ts).
+ * reserved for being fewer (access_member_sources); or single connections with a list. The brain's owner doesn't
+ * count: he reads private pages too. This is what a page gains by moving from one to the other (persistence/page-move.ts).
  */
 export async function readersGained(engine: BrainEngine, from: { id: string; config: unknown }, to: { id: string; config: unknown }): Promise<string | null> {
   const floor = (source: { id: string; config: unknown }) => source.id === 'default' || isSourceFederated(source.config);
   if (floor(to) && !floor(from)) return 'every connection without its own list of sources reads';
+  const owner = await ownerMemberId(engine);
   const bound = await engine.executeRaw<{ source_id: string; member_id: string }>('SELECT source_id, member_id FROM access_member_sources WHERE source_id IN ($1, $2) ORDER BY member_id', [from.id, to.id]);
   const [own, theirs] = [from.id, to.id].map(id => bound.filter(row => row.source_id === id).map(row => row.member_id)) as [string[], string[]];
-  if (own.length && (!theirs.length || theirs.some(member => !own.includes(member)))) return `more people than ${own.join(', ')} can read`;
-  const gained = (await liveCredentialReads(engine)).filter(({ reads }) => reads.includes(to.id) && !reads.includes(from.id)).map(({ name }) => name);
+  if (own.length && (theirs.length ? theirs.some(member => member !== owner && !own.includes(member)) : floor(to))) return `more people than ${own.join(', ')} can read`;
+  const gained = (await liveCredentialReads(engine)).filter(({ member, reads }) => (member === null || member !== owner) && reads.includes(to.id) && !reads.includes(from.id)).map(({ name }) => name);
   if (!gained.length) return null;
   return gained.length === 1 ? `the connection ${gained[0]} reads` : `${gained.length} connections (${gained.slice(0, 3).join(', ')}${gained.length > 3 ? ', ...' : ''}) read`;
 }

@@ -4,7 +4,8 @@
  * and a move the other way waits for the first. PGLite, and with DATABASE_URL also Postgres.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runPages } from '../src/commands/pages.ts';
 import { setOwner } from '../src/core/access/owner.ts';
@@ -14,9 +15,11 @@ import { sha256 } from '../src/core/persistence/digest.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
 import { PAGE_MOVE_CLEANUP_INTENT, preparePageMoveCleanup } from '../src/core/persistence/page-move.ts';
-import { nearFacts, rehomeRows } from '../src/core/persistence/page-move-rows.ts';
-import { settleManagedGitEffects } from './helpers/managed-brain.ts';
-import { cli, move, page, twoSources, where } from './helpers/pages-move.ts';
+import { rehomeRows } from '../src/core/persistence/page-move-rows.ts';
+import { writeSlugRootMode } from '../src/core/sync-anchor.ts';
+import { durableGitRepo } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { cli, move, op, page, PRIVATE, twoSources, where } from './helpers/pages-move.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { callWithToken, mintMemberToken } from './helpers/token-caller.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
@@ -102,6 +105,70 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move a
     } finally { release(); installFaultHook(undefined); restore(); }
   }), 240_000);
 
+  test('a page file of a source kept in a folder of its repository stays while a page lives on it', () => managedBrain(async ({ engine, ctx, root }) => {
+    await writeSlugRootMode(engine, 'default', 'git-root');
+    await op('put_page').handler({ ...ctx }, { slug: 'notes/plan', content: page('Plan', 'The plan.'), request_id: randomUUID(), wait_ms: 30_000 });
+    await settleManagedGitEffects(engine);
+    expect((await where(engine, 'notes/plan'))[0]!.source_path).toBe('brain/notes/plan.md');
+    const [row] = await engine.executeRaw<Record<string, unknown>>("SELECT * FROM persistence_requests WHERE source_id='default' AND slug='notes/plan' ORDER BY sequence DESC LIMIT 1");
+    const target = { path: 'notes/plan.md', hash: sha256(readFileSync(join(root, 'brain/notes/plan.md'))), moved_to: 'private' };
+    const cleanup = { ...row, worktree_id: 'any', authority: { ...(row!.authority as object), remote: false }, intent: { kind: PAGE_MOVE_CLEANUP_INTENT, target } } as never;
+    await expect(preparePageMoveCleanup(engine, cleanup)).rejects.toMatchObject({ code: 'source_changed' });
+    await engine.executeRaw("UPDATE pages SET source_path='brain/notes/other.md' WHERE slug='notes/plan'");
+    const prepared = await preparePageMoveCleanup(engine, cleanup);
+    await engine.executeRaw("UPDATE pages SET source_path='brain/notes/plan.md' WHERE slug='notes/plan'");
+    await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject({ code: 'source_changed' });
+  }, { databaseUrl, sourceDir: 'brain', setup: ({ root }) => { writeFileSync(join(root, 'README.md'), 'notes\n'); durableGitRepo(root, ['README.md']); } }), 240_000);
+
+  test('somebody\'s private source has readers too: a connection that only reads that one gains the page, its owner\'s does not', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await put('default', 'notes/plan', page('Plan', 'The plan.'));
+    await settleManagedGitEffects(engine);
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
+    await setOwner(engine, 'owner-example');
+    const preview = async () => (await cli(engine, 'notes/plan', '--from', 'default', '--to', 'private')).doc;
+    await mintMemberToken(engine, 'own-example', 'owner-example', ['private']);
+    expect(await preview()).toMatchObject({ new_readers: null, pages: [{ marks_private: null }] });
+    await mintMemberToken(engine, 'reader-example', 'alice-example', ['private']);
+    expect(await preview()).toMatchObject({ new_readers: 'the connection reader-example reads', pages: [{ marks_private: 'more_readers' }] });
+    await move(engine, ['notes/plan'], 'default', 'private');
+    expect(await mark(engine, 'notes/plan')).toBe('private');
+  }), 240_000);
+
+  test('a connection made after the preview, while the page is on its way, stops the move', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await put('private', 'notes/a', page('A', 'First.'));
+    await settleManagedGitEffects(engine, 'private');
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('alice-example')");
+    const { doc } = await cli(engine, 'notes/a', '--from', 'private', '--to', 'default');
+    expect(doc).toMatchObject({ new_readers: null, pages: [{ marks_private: null }] });
+    let minted = false;
+    installFaultHook(async point => { if (point === 'consumer:prepared' && !minted) { minted = true; await mintMemberToken(engine, 'reader-example', 'alice-example', ['default']); } });
+    try {
+      expect((await cli(engine, 'notes/a', '--from', 'private', '--to', 'default', '--apply', '--expect', doc.hash)).doc).toMatchObject({ pages: [{ status: 'failed', code: 'source_changed' }] });
+    } finally { installFaultHook(undefined); }
+    expect(minted).toBe(true);
+    expect(await where(engine, 'notes/a')).toMatchObject([{ source_id: 'private' }]);
+    await move(engine, ['notes/a'], 'private', 'default');
+    expect(await mark(engine, 'notes/a')).toBe('private');
+  }, { default: { federated: true }, private: { private_to: null, federated: true } }), 240_000);
+
+  test('a fact about a private page that lands while the page is on its way is marked too', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    await put('private', 'people/carol-example', page('Carol', 'A person.', PRIVATE));
+    const [{ id }] = await engine.executeRaw<{ id: string }>("SELECT nextval(pg_get_serial_sequence('facts', 'id'))::text AS id") as [{ id: string }];
+    await remembered(engine, 'Something else', 'people/dan-example');
+    await settleManagedGitEffects(engine, 'private');
+    let written = false;
+    installFaultHook(async point => {
+      if (point !== 'consumer:prepared' || written) return;
+      written = true;
+      await remembered(engine, 'Carol leaves in May', 'carol-example');
+      // Its number was taken before the move looked, as by a write that was still open then.
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['private'], () => tx.executeRaw("UPDATE facts SET id=$1 WHERE fact='Carol leaves in May'", [id]), TEST_WRITE_ATTRIBUTION));
+    });
+    try { await move(engine, ['people/carol-example'], 'private', 'default'); } finally { installFaultHook(undefined); }
+    expect(written).toBe(true);
+    expect(await engine.executeRaw("SELECT DISTINCT visibility FROM facts WHERE fact='Carol leaves in May'")).toEqual([{ visibility: 'private' }]);
+  }, UNSAID), 240_000);
+
   test('what a move reads of the facts does not grow with the source', () => twoSources(databaseUrl, async ({ engine, put }) => {
     await put('default', 'notes/plan', page('Plan', 'The plan.'));
     await settleManagedGitEffects(engine);
@@ -115,17 +182,17 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move a
     const [source] = await engine.executeRaw<{ a: string; b: string }>("SELECT (SELECT incarnation::text FROM sources WHERE id='default') AS a, (SELECT incarnation::text FROM sources WHERE id='private') AS b");
     const [at] = await where(engine, 'notes/plan');
     const keys = { from: 'default', to: 'private', from_incarnation: source!.a, to_incarnation: source!.b, slug: 'notes/plan', page_id: Number(at!.id), opens: false };
-    const near = await nearFacts(engine, keys);
     let read = -1;
     await engine.transaction(async tx => {
       await tx.executeRaw("SELECT set_config('session_replication_role','replica',true), set_config('enable_seqscan','off',true)");
       const count = async () => Number((await tx.executeRaw<{ n: string }>("SELECT coalesce(seq_tup_read,0) + coalesce(idx_tup_fetch,0) AS n FROM pg_stat_xact_user_tables WHERE relname='facts'"))[0]!.n);
       const start = await count();
-      await rehomeRows(tx, { ...keys, near });
+      await rehomeRows(tx, keys);
       read = await count() - start;
       throw new Error('undo');
     }).catch(error => { if (error.message !== 'undo') throw error; });
     expect(read).toBeGreaterThanOrEqual(0);
-    expect(read).toBeLessThan(old);
+    // Once to find the page's own; every statement after that asks for those alone.
+    expect(read).toBeLessThan(2 * old);
   }), 240_000);
 });

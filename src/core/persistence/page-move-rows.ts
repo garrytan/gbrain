@@ -21,9 +21,7 @@ import { LIMITED_SQL } from './kept-pages.ts';
 import { followRename } from './moved-on.ts';
 
 /** `opens`: the page leaves someone's private source and is opened on purpose. `near`: the facts to look at (nearFacts). */
-export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number; opens: boolean; near: NearFacts }
-/** Every fact of the two sources that can have to do with the page, found when the highest fact id was `up_to`. */
-export interface NearFacts { ids: number[]; up_to: number }
+export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number; opens: boolean; near: number[] }
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 type Row = Record<string, unknown>;
 const FACTS_PER_STATEMENT = 1000;
@@ -32,7 +30,7 @@ const FACTS_PER_STATEMENT = 1000;
 function bind(sql: string, keys: MoveKeys): [string, unknown[]] {
   const params: unknown[] = [], at = new Map<string, number>();
   const text = sql.replace(/(?<!:):(from_incarnation|to_incarnation|from|to|slug|page_id|near)\b/g, (_, name: Exclude<keyof MoveKeys, 'opens'>) => {
-    if (!at.has(name)) at.set(name, params.push(name === 'near' ? keys.near.ids : keys[name]));
+    if (!at.has(name)) at.set(name, params.push(keys[name]));
     return `$${at.get(name)}::${name === 'near' ? 'bigint[]' : name === 'page_id' ? 'bigint' : name.endsWith('incarnation') ? 'uuid' : 'text'}`;
   });
   return [text, params];
@@ -59,30 +57,17 @@ const madeFromSql = (f: string) => `(${f}.id = ANY(:near) AND ${f}.source_id = :
   OR ${f}.id::text IN (SELECT d.derived_id ${MADE_FACTS})))`;
 
 /**
- * The facts every statement below looks at. No index finds an expired fact by what it is about, so this one query reads the
- * facts of both sources once. It runs before the publication, whose statements have five seconds and whose locks other
- * writes wait for; `nearNow` adds what came since, by index.
+ * The facts every statement below looks at: all of the two sources that can have to do with the page. No index finds an
+ * expired fact, or one under a bare name, by what it is about, so this one query reads the facts of both sources once
+ * instead of every statement doing it. In the transaction it sees what was written up to then.
  */
-export async function nearFacts(exec: Exec, page: Omit<MoveKeys, 'near'>): Promise<NearFacts> {
-  const keys = { ...page, near: { ids: [], up_to: 0 } };
-  const [last] = await exec.executeRaw<{ id: string }>('SELECT COALESCE(max(id), 0) AS id FROM facts');
+export async function nearFacts(exec: Exec, page: Omit<MoveKeys, 'near'>): Promise<number[]> {
   const rows = await exec.executeRaw<Row>(...bind(`WITH names AS MATERIALIZED (SELECT array_agg(n.slug) AS all_names FROM (${NAMES}) n(slug))
     SELECT f.id FROM facts f, names WHERE f.source_id IN (:from, :to) AND (f.source_markdown_slug = :slug OR f.entity_slug = :slug
       OR ${contextHeadSql('f')} = ANY(all_names) OR ${factProvenanceSlugSql('f')} = ANY(all_names)
       OR (strpos(f.entity_slug, '/') = 0 AND :slug = ANY(${nameKeyPagesSql('f.entity_slug')})))
-    UNION SELECT d.derived_id::bigint ${MADE_FACTS}`, keys));
-  return { ids: rows.map(row => Number(row.id)), up_to: Number(last!.id) };
-}
-
-/** `keys` with the facts written or renamed since `nearFacts` as well. */
-async function nearNow(tx: Exec, keys: MoveKeys): Promise<MoveKeys> {
-  const live = (column: string, values: string) => `SELECT f.id FROM facts f WHERE f.source_id IN (:from, :to) AND f.expired_at IS NULL AND f.${column} IN (${values})`;
-  const rows = await tx.executeRaw<Row>(...bind(`${live('source_markdown_slug', ':slug')} UNION ${live('entity_slug', ':slug')}
-    UNION ${live('source_session', `SELECT lane || n.slug FROM (${NAMES}) n(slug), unnest(ARRAY['put_page:', 'sync:']) lane`)}
-    UNION SELECT f.id FROM facts f WHERE f.source_id IN (:from, :to) AND f.source_markdown_slug IS NULL AND md5(${contextHeadSql('f')}) IN (SELECT md5(n.slug) FROM (${NAMES}) n(slug))
-    UNION SELECT d.derived_id::bigint ${MADE_FACTS}
-    UNION SELECT f.id FROM facts f WHERE f.id > ${keys.near.up_to} AND f.source_id IN (:from, :to)`, keys));
-  return { ...keys, near: { ...keys.near, ids: [...new Set([...keys.near.ids, ...rows.map(row => Number(row.id))])] } };
+    UNION SELECT d.derived_id::bigint ${MADE_FACTS} AND d.derived_id ~ '^[0-9]{1,18}$'`, { ...page, near: [] }));
+  return rows.map(row => Number(row.id));
 }
 
 const GENERATION_KEYS = "ARRAY['source_slug:' || :slug, 'depth:' || :slug, 'page:' || :slug || ':conversation']";
@@ -175,7 +160,7 @@ export async function targetLeftovers(exec: Exec, keys: MoveKeys): Promise<strin
   const rows = await exec.executeRaw<{ what: string }>(...bind(`SELECT 'facts' AS what WHERE EXISTS (SELECT 1 FROM facts f WHERE f.id = ANY(:near) AND f.source_id = :to AND (f.source_markdown_slug = :slug OR ${readFromPageAloneSql('f', ':slug')}))
     UNION ALL SELECT 'generated notes' WHERE EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id = :to AND g.owner_key = ANY(${GENERATION_KEYS}))
     UNION ALL SELECT 'proposed takes' WHERE EXISTS (SELECT 1 FROM take_proposals p WHERE p.source_id = :to AND p.page_slug = :slug)
-    UNION ALL SELECT 'aliases' WHERE EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = :to AND a.slug = :slug)`, await nearNow(exec, keys)));
+    UNION ALL SELECT 'aliases' WHERE EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = :to AND a.slug = :slug)`, keys));
   return rows.map(row => row.what);
 }
 
@@ -191,14 +176,14 @@ export async function moveCounts(exec: Exec, keys: MoveKeys): Promise<MoveCounts
  * Puts the page and its rows in the target source. The caller holds both page keys, writes as the coordinator of both
  * sources and keeps the stored trust tiers: nothing here authors text.
  */
-export async function rehomeRows(tx: BrainEngine, planned: MoveKeys): Promise<{ facts: number[] }> {
-  const keys = await nearNow(tx, planned);
+export async function rehomeRows(tx: BrainEngine, move: Omit<MoveKeys, 'near'>): Promise<{ facts: number[] }> {
+  const keys: MoveKeys = { ...move, near: await nearFacts(tx, move) };
   const run = (sql: string) => tx.executeRaw<Row>(...bind(sql, keys));
   // A person who is on every page can have thousands of facts, and each one is checked, so a statement takes FACTS_PER_STATEMENT of them.
   const runByFacts = async (sql: string) => {
     const rows: Row[] = [];
-    for (let at = 0; at === 0 || at < keys.near.ids.length; at += FACTS_PER_STATEMENT) {
-      rows.push(...await tx.executeRaw<Row>(...bind(sql, { ...keys, near: { ...keys.near, ids: keys.near.ids.slice(at, at + FACTS_PER_STATEMENT) } })));
+    for (let at = 0; at === 0 || at < keys.near.length; at += FACTS_PER_STATEMENT) {
+      rows.push(...await tx.executeRaw<Row>(...bind(sql, { ...keys, near: keys.near.slice(at, at + FACTS_PER_STATEMENT) })));
     }
     return rows;
   };

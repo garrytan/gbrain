@@ -26,6 +26,7 @@ import type { BrainEngine } from '../engine.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
 import { readersGained } from '../grants/shared-exposure.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
@@ -156,9 +157,12 @@ const keysOf = (from: MoveSource, to: MoveSource, page: { slug: string; page_id:
 const leavesPrivate = (from: Pick<MoveSource, 'config'>, to: Pick<MoveSource, 'config'>): boolean =>
   privateSourceOwner(from.config) !== null && privateSourceOwner(from.config) !== privateSourceOwner(to.config);
 
-/** Who can read a page of `from` once it is in `to`, and couldn't before; null when nobody. A private source's readers are its owner's choice. */
-const gainedReaders = async (engine: BrainEngine, from: MoveSource, to: MoveSource): Promise<string | null> =>
-  leavesPrivate(from, to) || privateSourceOwner(to.config) !== null ? null : readersGained(engine, from, to);
+/** Can more people read a page of `from` once it is in `to`? Read again in the transaction: a source can be opened, and a connection made, after the plan. */
+async function widens(tx: BrainEngine, from: string, to: string): Promise<boolean> {
+  const rows = await tx.executeRaw<{ id: string; config: unknown }>('SELECT id, config FROM sources WHERE id IN ($1, $2)', [from, to]);
+  const [old, next] = [from, to].map(id => ({ id, config: parseSourceConfig(rows.find(row => row.id === id)?.config) })) as [Pick<MoveSource, 'id' | 'config'>, Pick<MoveSource, 'id' | 'config'>];
+  return leavesPrivate(old, next) || await readersGained(tx, old, next) !== null;
+}
 
 const textOf = ({ page, tags }: PageSnapshot): string => {
   const { visibility: _, ...frontmatter } = page.frontmatter ?? {};
@@ -256,7 +260,7 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     'gbrain sources writer activate --dry-run shows what turning them on does. Nothing was moved.');
   assertMovable(from, 'from'); assertMovable(to, 'to');
   for (const source of [from, to]) if (await sourceMirrorReadOnly(engine, source.id)) throw opError('invalid_params', `Source ${source.id} is a read-only copy of another repository.`, 'GBrain writes and removes no files there. Nothing was moved.');
-  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, new_readers: await gainedReaders(engine, from, to), pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [] };
+  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, new_readers: leavesPrivate(from, to) ? null : await readersGained(engine, from, to), pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [] };
   const unfinished = await unfinishedMoves(engine, from.id, to.id, slugs), opposite = await unfinishedMoves(engine, to.id, from.id, slugs);
   const add = async (slug: string, madeFrom: string | null) => {
     if (opposite.has(slug)) {
@@ -292,6 +296,8 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
 
 interface MoveIntent extends Record<string, unknown> {
   kind: typeof PAGE_MOVE_INTENT; expected_revision: null; path: string | null; opens: boolean;
+  /** The person said --open. A request from before this was kept has `opens` alone. */
+  open?: boolean;
   from: { source_id: string; incarnation: string; page_id: number; revision: string; file: OldFile | null };
   cleanup: { request_id: string; authority: WriteAuthority; worktree_id: string; topology_generation: string } | null;
 }
@@ -345,7 +351,7 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan, onPage:
       const source = await maintenancePreflight(engine, plan.from, undefined, { requireOwner: now.file !== null });
       if (!target || !source || (now.file && !source.binding)) throw opError('owner_unavailable', 'One of the two sources has no writer on this host.', `gbrain sources writer status --source ${plan.from} --json`);
       const intent: MoveIntent = { kind: PAGE_MOVE_INTENT, expected_revision: null, path: page.new_path,
-        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file }, opens: plan.open && (leavesPrivate(from, to) || plan.new_readers !== null),
+        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file }, open: plan.open, opens: plan.open && (leavesPrivate(from, to) || plan.new_readers !== null),
         cleanup: now.file ? { request_id: randomUUID(), authority: source.writer, worktree_id: source.binding!.worktree_id, topology_generation: String(source.binding!.topology_generation) } : null };
       const receipt = await ifSettled(bound ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
       if (receipt?.state !== 'committed') { lost.add(page.slug); outcomes.push({ slug: page.slug, status: 'pending', request_id: requestId, new_path: page.new_path, git_state: null }); continue; }
@@ -429,7 +435,9 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
   const publicationId = randomUUID(), beliefs = { appended: 0 };
   const attribution = publicationAttribution(row);
   const old = { sourceId: from.source_id, slug: row.slug };
-  const moving = moveKeys(row, intent), keys = { ...moving, near: await nearFacts(engine, moving) };
+  const keys = moveKeys(row, intent);
+  // The transaction reads the facts of both sources itself. Read here first, they are in the database's memory by then, and the read there is short.
+  await nearFacts(engine, keys);
   return {
     // Its vectors move with it, and a page that has none yet is left to the backfill: nobody asked to pay for it here.
     observedRevision: null, file, embeddingCurrent: true, additionalPageKeys: [old],
@@ -438,9 +446,12 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
       if (!source || source.archived || source.incarnation !== from.incarnation) throw changedSince(row, 'its source was archived or replaced');
       const { page } = await readMoving(tx, row, intent);
       // The plan marks a page that is private only through its origin; one still unmarked here turned private since, and the target doesn't know the origin.
-      if (await withoutCallerAccess(() => privacyClassOf(tx, from.source_id, { ...page, id: from.page_id })) === 'lineage_private') throw changedSince(row, 'the page it was made from is private now');
+      const privacy = await withoutCallerAccess(() => privacyClassOf(tx, from.source_id, { ...page, id: from.page_id }));
+      if (privacy === 'lineage_private') throw changedSince(row, 'the page it was made from is private now');
       if ((await tx.executeRaw(`SELECT 1 FROM pages p WHERE p.id=$1 AND ${RULED_SQL}`, [from.page_id])).length) throw changedSince(row, 'an access rule covers it now');
-      if ((await targetLeftovers(tx, keys)).length || await sharedSecret(tx, keys)) throw changedSince(row, 'the target source got rows with its name');
+      if (privacy === null && !(intent.open ?? intent.opens) && await widens(tx, from.source_id, row.source_id)) throw changedSince(row, `it isn't private, and somebody who couldn't read it before could read it in ${row.source_id}`);
+      const now = { ...keys, near: await nearFacts(tx, keys) };
+      if ((await targetLeftovers(tx, now)).length || await sharedSecret(tx, now)) throw changedSince(row, 'the target source got rows with its name');
     },
     apply: tx => withCoordinatedWrite(tx, [row.source_id, from.source_id], () => withBeliefBatch(tx, { sourceId: from.source_id, slugs: [row.slug], publicationId, op: PAGE_MOVE_INTENT, remote: false, report: beliefs,
       cause: { moved_to: row.source_id } }, () => withTrustKeep(tx, ['pages', 'facts'], async () => {
@@ -499,9 +510,13 @@ export async function preparePageMoveCleanup(engine: BrainEngine, row: WriteRequ
   const present = existsSync(path);
   if (present && sha256(readFileSync(path)) !== pin.hash) throw opError('source_changed', `${pin.path} was edited after ${row.slug} moved to ${pin.moved_to}, so it was left in ${row.source_id}.`,
     `Put the edit into the page in ${pin.moved_to}, then delete the file, or keep it: the next sync of ${row.source_id} reads it as a page of its own.`);
-  const [lives] = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND source_path=$2 AND deleted_at IS NULL', [row.source_id, pin.path]);
-  if (lives) throw opError('source_changed', `${pin.path} belongs to the page ${lives.slug} in ${row.source_id} again, so it was left there.`, 'Nothing to do: the page came back after it moved away.');
+  const recorded = scannerSourcePath(root, path, await scannerSlugRootMode(engine, row.source_id, root));
+  const unclaimed = async (tx: BrainEngine) => {
+    const [lives] = await tx.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND source_path=$2 AND deleted_at IS NULL', [row.source_id, recorded]);
+    if (lives) throw opError('source_changed', `${pin.path} belongs to the page ${lives.slug} in ${row.source_id} again, so it was left there.`, 'Nothing to do: the page came back after it moved away.');
+  };
+  await unclaimed(engine);
   const committed = await headBlob(root, path) !== null;
-  return { observedRevision: null, ...(present || committed ? { file: { root, path, content: null, expectedBeforeHash: present ? pin.hash : null } } : { noop: true }),
+  return { observedRevision: null, ...(present || committed ? { file: { root, path, content: null, expectedBeforeHash: present ? pin.hash : null } } : { noop: true }), validate: unclaimed,
     apply: async () => ({ status: present || committed ? 'old_file_removed' : 'old_file_already_gone', slug: row.slug, source_id: row.source_id, path: pin.path, moved_to: pin.moved_to }) };
 }
