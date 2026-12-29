@@ -9,9 +9,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
-import { previewPagePurge } from '../src/core/belief/purge-gate.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -59,8 +59,11 @@ for (const backend of testBackends()) describe(`[${backend}] an image at the pat
       expect(await attached()).toEqual([sha(attachment)]);
       expect(said.mock.calls.flat().join('')).toContain('saved without a file record');
 
-      const slug = pages[0]!.slug, { expected_revision } = await previewPagePurge(engine, owner, slug);
-      await operationsByName.delete_page!.handler(ctx(owner), { slug, source_id: owner, purge: true, expected_revision });
+      const slug = pages[0]!.slug;
+      rmSync(join(repos[owner]!, 'people', 'alice-example', 'photo.png'));
+      await sync(owner);
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '200 hours' WHERE source_id = $1 AND slug = $2`, [owner, slug]);
+      expect((await purgeDeletedPagesCoordinated(engine, 72)).slugs).toContain(slug);
       const stored = join(store, 'people', 'alice-example', 'photo.png');
       expect(existsSync(stored) && sha(readFileSync(stored))).toBe(sha(attachment));
       expect(await attached()).toEqual([sha(attachment)]);
