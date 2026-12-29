@@ -113,16 +113,26 @@ async function lastRender(engine: BrainEngine, page: Page, connector: ConnectorK
 
 const messageIds = (frontmatter: Record<string, unknown> | undefined) => [frontmatter?.message_ids].flat().filter(id => typeof id === 'string');
 
-/** What somebody wrote on a stored page that `render` replaces. */
-async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, connector: ConnectorKind): Promise<string[]> {
-  const { provider, section } = split(bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth ?? '');
-  const last = await lastRender(engine, page, connector);
+/** What somebody wrote on `page` that `render` replaces. `last`: the text the connector last wrote ('page': `page` is it). */
+export function ownTextBeside(page: Rendered, render: Rendered, last: { sure: boolean; text: Rendered } | 'page' | null): string[] {
+  const { provider, section } = split(page.compiled_truth ?? '');
   const found: string[] = [];
   if (last !== 'page' && (last || messageIds(page.frontmatter).every(id => messageIds(render.frontmatter).includes(id)))) {
     const known = [...(last ? [last.text] : []), ...(last?.sure ? [] : [render])];
-    found.push(...added(provider, known.map(k => split(k.compiled_truth).provider)), addedFields(page as Rendered, last?.sure ? [last.text, render] : known));
+    found.push(...added(provider, known.map(k => split(k.compiled_truth).provider)), addedFields(page, last?.sure ? [last.text, render] : known));
   }
   return [section, ...found].filter(Boolean);
+}
+
+async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, connector: ConnectorKind): Promise<string[]> {
+  const compiled_truth = bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth;
+  return ownTextBeside({ ...page, compiled_truth } as Rendered, render, await lastRender(engine, page, connector));
+}
+
+/** `body` with `own` in one section at its end. */
+export function withOwnTextSection(body: string, own: string[]): string {
+  const text = withoutMarkLines([...new Set(own)].join('\n\n'));
+  return text ? `${body.trimEnd()}\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\n${text}\n${OWN_TEXT_END}` : body;
 }
 
 /**
@@ -139,8 +149,7 @@ export async function carryOwnText(engine: BrainEngine, connector: ConnectorKind
   }
   const own: string[] = [];
   for (const page of pages) own.push(...await ownTextOf(engine, page, render, connector));
-  const text = withoutMarkLines([...new Set(own)].join('\n\n'));
-  return text ? `${body.trimEnd()}\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\n${text}\n${OWN_TEXT_END}` : body;
+  return withOwnTextSection(body, own);
 }
 
 /**

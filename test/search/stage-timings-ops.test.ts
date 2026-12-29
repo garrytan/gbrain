@@ -64,13 +64,21 @@ async function withEmbedTransport<T>(transport: (input: { values: string[] }) =>
   try { return await fn(); } finally { __setEmbedTransportForTests(stubTransport); }
 }
 
+/** When one delayed call started and finished. */
+interface Span { from: number; to: number }
+async function spanned<T>(spans: Span[], work: () => Promise<T>): Promise<T> {
+  const span = { from: performance.now(), to: Infinity };
+  spans.push(span);
+  try { return await work(); } finally { span.to = performance.now(); }
+}
+
 /** Delay both lexical engine reads on this engine instance; restore after. */
-async function withSlowLexicalArms<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+async function withSlowLexicalArms<T>(ms: number, fn: () => Promise<T>, spans: { keyword: Span[]; title: Span[] } = { keyword: [], title: [] }): Promise<T> {
   const keyword = engine.searchKeyword.bind(engine);
   const titles = engine.searchTitles.bind(engine);
   const delay = () => new Promise(resolve => setTimeout(resolve, ms));
-  engine.searchKeyword = (async (...args: Parameters<typeof keyword>) => { await delay(); return keyword(...args); }) as typeof engine.searchKeyword;
-  engine.searchTitles = (async (...args: Parameters<typeof titles>) => { await delay(); return titles(...args); }) as typeof engine.searchTitles;
+  engine.searchKeyword = ((...args: Parameters<typeof keyword>) => spanned(spans.keyword, async () => { await delay(); return keyword(...args); })) as typeof engine.searchKeyword;
+  engine.searchTitles = ((...args: Parameters<typeof titles>) => spanned(spans.title, async () => { await delay(); return titles(...args); })) as typeof engine.searchTitles;
   try { return await fn(); } finally { engine.searchKeyword = keyword; engine.searchTitles = titles; }
 }
 
@@ -165,15 +173,19 @@ describe('critical-path accounting', () => {
   test('the query embed runs alongside the lexical arms: one delay of wall time, not two', async () => {
     withEmbeddings();
     const DELAY = 300;
-    const slowEmbed = async (input: { values: string[] }) => {
+    const embed: Span[] = [];
+    const arms = { keyword: [] as Span[], title: [] as Span[] };
+    const slowEmbed = (input: { values: string[] }) => spanned(embed, async () => {
       await new Promise(resolve => setTimeout(resolve, DELAY));
       return { embeddings: input.values.map(stubVector) };
-    };
-    const t = expectTimings((await withEmbedTransport(slowEmbed, () => withSlowLexicalArms(DELAY, () => run('search', { query: 'widget pricing' })))).timings);
+    });
+    const t = expectTimings((await withEmbedTransport(slowEmbed, () => withSlowLexicalArms(DELAY, () => run('search', { query: 'widget pricing' }), arms))).timings);
     expect(t.stages_ms.lexical).toBeGreaterThanOrEqual(DELAY - 5);
     expect(t.overlapped_ms!.embed).toBeGreaterThanOrEqual(DELAY - 50);
     expect(t.stages_ms.embed! + t.overlapped_ms!.embed).toBeGreaterThanOrEqual(DELAY - 5);
-    expect(t.total_ms).toBeLessThan(2 * DELAY - 50);
+    // All three were in flight at once. A wall-time bound also counted whatever a busy machine added.
+    const first = [embed[0]!, arms.keyword[0]!, arms.title[0]!];
+    expect(Math.max(...first.map(s => s.from))).toBeLessThan(Math.min(...first.map(s => s.to)));
   });
 
   test('degraded stamps keep the sequential order when the vector side fails first', async () => {

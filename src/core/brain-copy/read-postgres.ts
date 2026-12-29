@@ -5,6 +5,7 @@
  * Every row comes twice: in the fields the other side has, and whole, as the text of its JSON, in `kept.postgres`. So whatever has no field there isn't
  * lost, and only the brain's owner gets it. Who may read what is asked with the SQL that Postgres itself answers a remote reader by.
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { heldRowsForCaller, worldLinkContexts } from '../eligibility/fence-overlay.ts';
@@ -14,6 +15,8 @@ import { PRIVATE_NOTES, SEARCH_SETTINGS } from '../rust-next/search-settings.ts'
 import { LATEST_VERSION } from '../migrate.ts';
 import { noteSchemaVersion } from '../migrate-pending.ts';
 import { opError } from '../ops/contract.ts';
+import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
+import type { PageWithdrawal } from '../page-state/types.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { isSourceFederated } from '../sources-load.ts';
@@ -29,7 +32,7 @@ import {
 } from '../search/private-visibility.ts';
 import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
 import { chunkGenerationFilter, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
-import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, REFUSED } from './tables.ts';
+import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, ONLY_OURS, REFUSED } from './tables.ts';
 
 type Raw = Record<string, unknown>;
 type Reader = BrainEngine;
@@ -51,9 +54,8 @@ export interface Survey {
   searchSettings: Record<string, string>;
   /** Things the owner should know, each with a count. */
   notes: Record<string, number>;
-  /** The number of the first fact is one more than this. */
   highestPage: number;
-  /** Facts are numbered from here on. A comparison takes the number the copy was made with, or one new page would make every fact another. */
+  /** The number of a fact there is this and its own number here, so what is said about it there can be brought back. A comparison takes the number the copy was made with, or one new page would make every fact another. */
   factsAfter: number;
   column: { name: string; dims: number; model: string };
 }
@@ -123,6 +125,11 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     else if (fate === 'not_needed') notNeeded.push({ table, rows: there });
     else if (typeof fate === 'object') left.set(fate.leave_out, (left.get(fate.leave_out) ?? 0) + there);
   }
+  for (const [kind, isOurs] of Object.entries(ONLY_OURS)) {
+    if (!left.has(kind) || leaveOut.includes(kind) || (await tx.executeRaw<{ ours: boolean }>(`SELECT ${isOurs} AS ours`))[0]?.ours !== true) continue;
+    left.delete(kind);
+    notNeeded.push(...LEFT_OUT[kind]!.tables.flatMap(table => (rows.has(table) ? [{ table, rows: rows.get(table)! }] : [])));
+  }
   if (!rows.has('sources')) refusals.push('It has no source, so nothing in it belongs anywhere.');
   const readers = await count(`pages p WHERE ${namesReadersSql('p')} OR cardinality(p.page_readers) > 0 OR cardinality(p.folder_rule_ids) > 0`);
   if (readers) refusals.push(`${readers} pages that name who may read them. The copy knows open pages and private ones, nothing between.`);
@@ -161,16 +168,27 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     (SELECT max(id) FROM page_versions)::text AS versions, (SELECT max(id) FROM links)::text AS links, (SELECT max(id) FROM timeline_entries)::text AS entries, (SELECT max(id) FROM content_chunks)::text AS chunks`);
   const copied = Object.fromEntries([...rows].filter(([t]) => FATES.get(t) === 'copied' || FATES.get(t) === 'kept'));
   return {
-    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 2 },
+    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 3 },
     columns: model ? { [columnName(model, dims)]: dims } : {},
     rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there })), notNeeded, settings: [...said.keys()],
-    searchSettings: Object.fromEntries(SEARCH_SETTINGS.flatMap(key => { const value = said.get(key); return value === undefined ? [] : [[key, value]]; }).map(([key, value]) => [key, key === PRIVATE_NOTES ? String(!['off', 'false', '0', 'no'].includes(value!.trim().toLowerCase())) : /abled$/.test(key!) ? String(value === '1' || value!.toLowerCase() === 'true') : value])),
+    searchSettings: searchSettingsOf(key => said.get(key)),
     notes: {
       'embeddings of facts and takes, which are made again from their text': await count('facts WHERE embedding IS NOT NULL') + await count('takes WHERE embedding IS NOT NULL'),
       'chunks of older texts, which no search reads': await count(`content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE NOT ${chunkGenerationFilter('p', 'cc')}`),
     },
     highestPage: n(brain?.pages), factsAfter: n(brain?.pages), column: { name: active.name, dims, model },
   };
+}
+
+/** What this brain's config table says about searching, in the words of the Rust engine. */
+export function searchSettingsOf(said: (key: string) => string | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of SEARCH_SETTINGS) {
+    const value = said(key);
+    if (value == null) continue;
+    out[key] = key === PRIVATE_NOTES ? String(!['off', 'false', '0', 'no'].includes(value.trim().toLowerCase())) : /abled$/.test(key) ? String(value === '1' || value.toLowerCase() === 'true') : value;
+  }
+  return out;
 }
 
 /** How many of each kind the other side has to have, counted by the database alone. */
@@ -188,18 +206,15 @@ export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0,
 /** All lines after the first. `after` is the number of the last page or fact the other side has already. */
 export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: Sent): AsyncGenerator<string> {
   const line = (what: Raw) => `${JSON.stringify(what)}\n`;
-  const [owner] = await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'");
-  if (owner?.value) yield line({ settings: { owner: owner.value } });
+  const owner = await ownerOf(tx);
+  if (owner) yield line({ settings: { owner } });
   const closed = new Set<string>();
   const policy = await resolveReadEligibility({ engine: tx });
   for await (const source of sources(tx, seen)) {
     if (source.owner_only) closed.add(s(source.id));
     yield line({ source });
   }
-  for (const m of await tx.executeRaw<Raw>(`SELECT m.id, COALESCE(m.email, '') AS email, m.disabled_at IS NOT NULL OR m.tombstoned_at IS NOT NULL AS disabled, to_jsonb(m)::text AS row,
-      ARRAY(SELECT group_id FROM access_group_members g WHERE g.member_id = m.id ORDER BY 1) AS groups FROM access_members m ORDER BY m.id`)) {
-    yield line({ member: { ...filled({ id: m.id, email: m.email, groups: m.groups, disabled: m.disabled }), kept: kept(m.row) } });
-  }
+  for (const member of await members(tx)) yield line({ member });
   for (let last = after; last < seen.highestPage;) {
     const ids = await nextPages(tx, last);
     if (ids.length === 0) break;
@@ -211,6 +226,21 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
   for (const w of await tx.executeRaw<Raw>(`SELECT source_id AS source, subject, fact_hash AS fingerprint FROM fact_withdrawals
     UNION SELECT source_id, subject, fact_hash FROM fact_purges ORDER BY 1, 2, 3`)) yield line({ withdrawn: { source: s(w.source), subject: s(w.subject), fingerprint: s(w.fingerprint) } });
   yield line({ end: {} });
+}
+
+const ownerOf = async (tx: Reader) => s((await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'"))[0]?.value);
+async function members(tx: Reader): Promise<Raw[]> {
+  return (await tx.executeRaw<Raw>(`SELECT m.id, COALESCE(m.email, '') AS email, m.disabled_at IS NOT NULL OR m.tombstoned_at IS NOT NULL AS disabled, to_jsonb(m)::text AS row,
+      ARRAY(SELECT group_id FROM access_group_members g WHERE g.member_id = m.id ORDER BY 1) AS groups FROM access_members m ORDER BY m.id`))
+    .map(m => ({ ...filled({ id: m.id, email: m.email, groups: m.groups, disabled: m.disabled }), kept: kept(m.row) }));
+}
+/** Who may read what, as the copy is told. */
+export interface Access { sources: Raw[]; members: Raw[]; owner: string }
+export const sameAccess = (a: Raw, b: Raw) => isDeepStrictEqual(filled({ ...a, kept: null }), filled({ ...b, kept: null }));
+export async function readAccess(tx: Reader, seen: Survey): Promise<Access> {
+  const all: Raw[] = [];
+  for await (const source of sources(tx, seen)) all.push(source);
+  return { sources: all, members: await members(tx), owner: await ownerOf(tx) };
 }
 
 /** The rows of `table` as text whose page or row isn't there any more, by the source they are kept beside. */
@@ -281,6 +311,16 @@ async function pieces(tx: Reader, of: Array<{ page: number; generation: number; 
   return all;
 }
 
+/** Postgres keeps the row of a forgotten fact in the stored text and strikes it whenever somebody reads the page, and leaves out one that was purged. The other side reads the text as it is. */
+async function withoutForgotten(tx: Reader, page: Raw): Promise<{ compiled_truth: string; timeline: string }> {
+  const [truth, timeline] = [s(page.compiled_truth), s(page.timeline)];
+  if (!`${truth}${timeline}`.includes('gbrain:facts:begin')) return { compiled_truth: truth, timeline };
+  const own = await tx.executeRaw<PageWithdrawal>(`SELECT visibility, fact_hash, ${time('withdrawn_at')} AS withdrawn_at, false AS purged FROM fact_withdrawals WHERE (source_id, subject) = ($1, $2)
+    UNION ALL SELECT visibility, fact_hash, ${time('purged_at')}, true FROM fact_purges WHERE (source_id, subject) = ($1, $2) ORDER BY 1, 2`, [page.source_id, page.slug]);
+  const ofAll = { count: 1, latest: null, world_only: false };
+  return overlayCanonicalBodies((sql, params) => tx.executeRaw(sql, params), truth, timeline, own, { sourceId: s(page.source_id), marker: ofAll, withdrawalMarker: ofAll });
+}
+
 /** What everybody who may read the page gets of its text, as get_page answers it. Null if that is all of it. */
 async function openText(tx: Reader, page: Raw, truth: string, timeline: string, openTakes?: ReadonlySet<number>): Promise<[string, string] | null> {
   if (!`${truth}${timeline}`.includes('gbrain:')) return null;
@@ -301,6 +341,39 @@ async function fileOf(tx: Reader, p: Raw, tags: string[], openTakes: ReadonlySet
 }
 const isPlainObject = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** These pages as they would be sent now, but for `open`: who may read their source isn't asked. */
+export async function readPages(tx: Reader, seen: Survey, ids: number[]): Promise<Raw[]> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return ids.length ? pages(tx, seen, ids, new Set(), await resolveReadEligibility({ engine: tx }), nothingSent()) : [];
+}
+
+/** The facts on this page, and whether everybody who may read it gets them. */
+export async function factsOn(tx: Reader, page: { source: string; slug: string }): Promise<Array<{ id: number; text: string; subject: string; open: boolean; private: boolean; ended: boolean }>> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT f.id, f.fact, f.entity_slug, ${openFact(await resolveReadEligibility({ engine: tx }))} AS open, f.visibility, f.expired_at IS NOT NULL AS ended FROM facts f WHERE (f.source_id, f.source_markdown_slug) = ($1, $2)`, [page.source, page.slug]))
+    .map(f => ({ id: n(f.id), text: s(f.fact), subject: s(f.entity_slug), open: f.open === true, private: f.visibility !== 'world', ended: f.ended === true }));
+}
+
+/** The pages of these names, and whether everybody who may read its source reads each. `hidden` is one that nobody gets, the owner included. */
+export interface Named { id: number; source: string; slug: string; deleted: boolean; hidden: boolean; open: boolean }
+export async function pagesNamed(tx: Reader, names: ReadonlyArray<{ source: string; slug: string }>): Promise<Named[]> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT p.id, p.source_id, p.slug, p.deleted_at IS NOT NULL AS deleted, NOT ${pageShown(await resolveReadEligibility({ engine: tx }))} AS hidden, ${openPage('p')} AS open
+    FROM unnest($1::text[], $2::text[]) AS n(source_id, slug) JOIN pages p ON (p.source_id, p.slug) = (n.source_id, n.slug)`, [names.map(x => x.source), names.map(x => x.slug)]))
+    .map(p => ({ id: n(p.id), source: s(p.source_id), slug: s(p.slug), deleted: p.deleted === true, hidden: p.hidden === true, open: p.open === true }));
+}
+/** Those of these facts that everybody who may read their source gets. */
+export async function openFacts(tx: Reader, ids: number[]): Promise<number[]> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT f.id::text AS id FROM facts f WHERE f.id = ANY($1::bigint[]) AND ${openFact(await resolveReadEligibility({ engine: tx }))}`, [ids])).map(f => n(f.id));
+}
+/** What the page said before, each with a hash of its text, and whether whoever may read the page gets it. */
+export async function versionsOf(tx: Reader, page: number): Promise<Array<{ id: number; at: string; text: string; open: boolean }>> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT v.id, ${time('v.snapshot_at')} AS at, md5(COALESCE(v.compiled_truth, '') || E'\\n' || COALESCE(v.timeline, '')) AS text, ${openVersion()} AS open FROM page_versions v WHERE v.page_id = $1 ORDER BY v.id`, [page]))
+    .map(v => ({ id: n(v.id), at: s(v.at), text: s(v.text), open: v.open === true }));
+}
+
 async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
@@ -315,6 +388,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     if (!text) throw opError('internal_error', `The text of ${s(p.source_id)}/${s(p.slug)} is stored in pieces and one is missing, so nothing after it was copied.`, 'Run gbrain doctor on the Postgres brain, then the copy again.');
     p.compiled_truth = text.truth; p.timeline = text.timeline;
   }
+  for (const p of rows) Object.assign(p, await withoutForgotten(tx, p));
   const tags = group(await read(`SELECT page_id, tag FROM tags WHERE page_id = ANY($1::int[]) ORDER BY page_id, tag`), 'page_id');
   const names = group(await read(`WITH RECURSIVE was AS (
       SELECT p.id, p.source_id, h.old_slug AS slug FROM pages p JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[])
@@ -358,15 +432,13 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     const passages = (chunks.get(id) ?? []).map((c): Raw & { shown: string } => ({ ...c, shown: c.served === true ? s(c.chunk_text) : '' }));
     // Search in Postgres shows nobody a passage of an older text.
     sent.hidden_passages += passages.filter(c => c.served !== true).length;
-    if (everybody) {
-      // It leaves out of a passage what this reader may not see, and shows none that was cut before private rows were taken out first.
-      const left = new Map((await dropHeldFenceRows(tx, passages.filter(c => c.sealed === true && c.served === true).map(c => ({ slug: s(c.slug), source_id: s(c.source_id), chunk_text: c.shown, of: c })))).map(c => [c.of, s(c.chunk_text)]));
-      for (const c of passages) {
-        const shown = left.get(c) ?? '';
-        if (shown === c.shown) continue;
-        c.shown = shown;
-        sent.hidden_passages++;
-      }
+    // It leaves out of a passage what this reader may not see and the rows of forgotten claims, and shows everybody none that was cut before private rows were taken out first.
+    const left = new Map((await dropHeldFenceRows(tx, passages.filter(c => c.served === true && (!everybody || c.sealed === true)).map(c => ({ slug: s(c.slug), source_id: s(c.source_id), chunk_text: c.shown, of: c })), false, everybody)).map(c => [c.of, s(c.chunk_text)]));
+    for (const c of passages) {
+      const shown = left.get(c) ?? '';
+      if (shown === c.shown) continue;
+      c.shown = shown;
+      sent.hidden_passages++;
     }
     const vectors: Array<[number, string]> = [];
     for (const [i, c] of passages.entries()) {
@@ -423,16 +495,18 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
   return all;
 }
 
-/** Facts and pages share their numbers on the other side, so the first fact comes after the last page. */
+/** Facts and pages share their numbers on the other side, so the first fact comes after the last page. `after` is the last fact that is there already. */
 async function* facts(tx: Reader, seen: Survey, after: number, closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): AsyncGenerator<string> {
   if (!seen.rows.has('facts')) return;
   const all = await tx.executeRaw<{ id: string; shown: boolean }>(`SELECT f.id::text AS id, ${factShown(policy)} AS shown FROM facts f ORDER BY f.id`);
   const ids = all.map(f => f.id);
   // The other side shows a fact's text only together with the one that took its place. So one that Postgres shows nobody names none here, and none names it.
   const hidden = new Set(all.filter(f => f.shown !== true).map(f => f.id));
-  const numbers = new Map(ids.map((id, i) => [id, seen.factsAfter + i + 1]));
-  for (let at = after; at < ids.length; at += FACTS_AT_ONCE) {
-    const batch = ids.slice(at, at + FACTS_AT_ONCE);
+  const there = new Set(ids);
+  const number = (id: unknown) => (there.has(s(id)) ? seen.factsAfter + n(id) : 0);
+  const left = ids.filter(id => n(id) > after);
+  for (let at = 0; at < left.length; at += FACTS_AT_ONCE) {
+    const batch = left.slice(at, at + FACTS_AT_ONCE);
     const beside = new Map<string, Record<string, string[]>>();
     for (const [table, on] of Object.entries(WITH_ROW)) {
       if (!seen.rows.has(table)) continue;
@@ -449,9 +523,9 @@ async function* facts(tx: Reader, seen: Survey, after: number, closed: ReadonlyS
       const open = f.open === true;
       const alone = hidden.has(s(f.id)) || hidden.has(s(f.superseded_by));
       if (hidden.has(s(f.id))) sent.hidden_facts++; else if (!open) sent.private_facts++;
-      yield `${JSON.stringify({ fact: { id: numbers.get(s(f.id)), open: open && !closed.has(s(f.source_id)), fact: { ...filled({
+      yield `${JSON.stringify({ fact: { id: number(f.id), open: open && !closed.has(s(f.source_id)), fact: { ...filled({
         source: f.source_id, page: n(f.page), about: n(f.about), subject: f.entity_slug, on: f.source_markdown_slug, text: f.fact, kind: f.kind, visibility: open ? 'world' : 'private', trust: f.trust_tier,
-        valid_from: f.valid_from, valid_until: f.valid_until, superseded_by: alone ? 0 : numbers.get(s(f.superseded_by)) ?? 0, created_at: f.created_at, expired_at: f.expired_at, in_file: f.row_num != null,
+        valid_from: f.valid_from, valid_until: f.valid_until, superseded_by: alone ? 0 : number(f.superseded_by), created_at: f.created_at, expired_at: f.expired_at, in_file: f.row_num != null,
       }), confidence: n(f.confidence), kept: kept(f.row, beside.get(s(f.id))) } } })}\n`;
     }
   }

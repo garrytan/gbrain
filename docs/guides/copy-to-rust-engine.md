@@ -1,7 +1,7 @@
 # Copy a Postgres brain into the new Rust engine
 
 > **This is a copy, not a moved brain.** You can search it, open and change its pages and save facts in it, and nothing you change there
-> reaches the Postgres brain. Keep that one, and keep saving there.
+> reaches the Postgres brain. Keep that one, and keep saving there. To go on with the new one, and be able to return, [move the brain](move-to-rust-engine.md).
 
 `gbrain engine copy` reads a whole Postgres brain, writes it into a new folder of the [opt-in Rust engine](../reference/engines-internals.md#the-rust-next-engine-a-preview),
 and then compares both sides, row by row. It is for trying the new engine on what you really have. Postgres stays your engine, and the
@@ -48,8 +48,8 @@ With that home, `gbrain query`, `search`, `recall`, `get`, `put`, `edit`, `delet
 Nothing is dropped without a word. The copy holds pages with all their versions, links, timelines, takes, facts, sources, members, names and embeddings. What the engine has no field for
 stays beside its page, fact or source as the row it was, for the brain's owner only.
 
-- **Kinds the engine can't hold yet**, such as tasks, attached files, sign-ins or shared skills. Every brain that `gbrain init` made has a few shared skills of gbrain's own, so most
-  brains need `--leave-out skills` at least. If your brain has any of these kinds, the command stops before it writes, and names each kind
+- **Kinds the engine can't hold yet**, such as tasks, attached files, sign-ins or shared skills. The few skills that gbrain
+  itself put into the brain don't count, nor does its empty list of episodes. If your brain has any of these kinds, the command stops before it writes, and names each kind
   with its number of rows. To copy the rest, name them: `--leave-out tasks,connections`.
 - **Pages, folders or members limited to certain readers.** Such a brain is always refused, because the copy would show those pages to more people.
 - **Logs, jobs, caches and settings.** Only Postgres needs them. The end lists them by name, and gives the search settings that the copy knows too, such as the search mode and the reranker, as `gbrain config set` commands to run with the copy's home. Without them a reranker you turned off is on in the copy once its key is there.

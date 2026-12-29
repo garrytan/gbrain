@@ -317,6 +317,7 @@ const OWN_VALIDATOR = ['decide.', 'integrations.memorable.enabled'];
 
 /** The scan cannot follow these to the words they are compared with. The first group only asks whether a value is stored; the second has its own parser for all eight words. */
 const READ_BY_HAND = [
+  'src/commands/engine-move.ts', // hands the words on as they are to readSetting (core/rust-next/search-settings.ts), which reads them with parseBoolKnob
   'src/commands/decide.ts', 'src/commands/init.ts', 'src/commands/upgrade.ts', 'src/core/feedback/upgrade-notice.ts',
   'src/commands/migrations/v0_12_0.ts', 'src/commands/setup-codex-default.ts', 'src/core/core-memory.ts', 'src/core/facts/rule-resolution.ts', 'src/core/memory-moment/pre-action-check.ts',
   'src/core/persistence/git-declared.ts', 'src/core/persistence/page-mutations.ts', 'src/core/repair/origin-twins-heal.ts', 'src/core/repair/slug-autoheal.ts',

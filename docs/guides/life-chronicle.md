@@ -105,7 +105,15 @@ the brain timezone (`chronicle.tz`, default UTC), and `<hash>` is derived from
 who, what and the source page, so re-extracting the same content updates the
 same page.
 
+To correct an event, save its page with a new `event.what` or `event.when`. The
+day view shows the new text, and moves the event to the day `event.when` names
+(a time counts on its day in `chronicle.tz`). Extraction leaves an edited event
+alone. A page corrected before this release still has its old line in the day
+view; save it once more, unchanged, to refresh it.
+
 When sync recognizes a rename, the page keeps its events and timeline entries.
+If an earlier release renamed the page, the first nightly run after the upgrade
+moves its events to the new name before it removes anything.
 The event pages keep the source slug they were written with. The next complete
 extraction writes new event pages under the new slug and retires the old ones. A
 partial extraction, for example of a page too long to read whole, can add events
@@ -154,6 +162,9 @@ purged.
    `chronicle_backstop: { "pending": "next_cycle", "daily_remaining": <n> }`.
    A skip carries `chronicle_backstop: { "skipped": "<code>", "why": ..., "fix": ... }`
    (codes below). Ordinary notes have no `chronicle_backstop` field.
+   A tag, link, timeline entry or lint fix before the phase runs keeps the page
+   in the queue. Earlier releases dropped it; `gbrain doctor` names such pages
+   of the last 30 days under `auto_chronicle`, with the backfill that reads them.
 2. Wait for the next autopilot cycle, or run the phase now (paid):
    ```bash
    gbrain dream --phase chronicle

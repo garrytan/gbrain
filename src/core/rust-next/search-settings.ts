@@ -49,6 +49,18 @@ export function givenSettings(config: GBrainConfig): Record<string, unknown> {
   return out;
 }
 
+/** `config` with these settings and none of the others. */
+export function withSettings<T extends GBrainConfig>(config: T, settings: Record<string, unknown>): T {
+  const all = structuredClone(config) as unknown as Record<string, unknown>;
+  for (const key of SEARCH_SETTINGS) {
+    const path = key.split('.'), leaf = path.pop()!, value = settings[key];
+    let at: Record<string, unknown> | undefined = all;
+    for (const part of path) at = at?.[part] === undefined && value === undefined ? undefined : at && ((at[part] ??= {}) as Record<string, unknown>);
+    if (at && value === undefined) delete at[leaf]; else if (at) at[leaf] = value;
+  }
+  return all as unknown as T;
+}
+
 const checked = (key: string, given: unknown) => {
   const read = readSetting(key, String(given));
   if ('problem' in read) throw opError('config_error', read.problem, `Correct it with \`gbrain config set ${key} ${read.example}\`, or take it out with \`gbrain config unset ${key}\`.`);

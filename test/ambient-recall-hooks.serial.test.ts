@@ -604,6 +604,8 @@ describe('documented hook payload shapes (extra fields tolerated)', () => {
 // ── the owner's own session ─────────────────────────────────────────────────
 
 describe("the hook's own-session claim", () => {
+  const shell = { pid: 10, args: ['/bin/zsh'], terminal: true };
+
   test('both blocks are asked for as the owner\'s own session only when the owner types in it', async () => {
     const dataDir = join(tmp, 'data');
     writePgliteConfig(dataDir);
@@ -617,8 +619,8 @@ describe("the hook's own-session claim", () => {
       context_pack: async (req) => { asked.push(['pack', claimed(req)]); return { text: 'P', pointers: [], factsCount: 0, mode: 'pack' as const }; },
       turn_context: async (req) => { asked.push(['turn', claimed(req)]); return { text: 'T', pointers: [], volunteered: [], facts: [] } as never; },
     }, { secret }))!);
-    const typed = [{ pid: 20, args: ['claude'], terminal: true }, { pid: 10, args: ['/bin/zsh'], terminal: true }];
-    const codex = [{ pid: 20, args: ['codex'], terminal: true }];
+    const typed = [{ pid: 20, args: ['claude'], terminal: true }, shell];
+    const codex = [{ pid: 20, args: ['codex'], terminal: true }, shell];
     const entry = (member?: string) => ({ command: 'gbrain', args: ['serve', ...(member ? ['--stdio-member', member] : [])] });
     type Entry = ReturnType<typeof entry>;
     const claude = (user: Entry[], project: Entry[] = []) => {
@@ -662,7 +664,7 @@ describe("the hook's own-session claim", () => {
     const bound = (member: string) => ({ command: 'gbrain', args: ['serve', '--stdio-member', member] });
     const toml = (path: string, member: string) => writeFileSync(path, `[mcp_servers.gbrain]\ncommand = "gbrain"\nargs = ["serve", "--stdio-member", "${member}"]\n`);
     const claim = (harness: string, cwd: string, env: Record<string, string> = {}) => ownSessionClaim({
-      harness, env: { CLAUDE_CODE_ENTRYPOINT: 'cli', ...env }, processAncestry: () => [{ pid: 20, args: [harness === 'codex' ? 'codex' : 'claude'], terminal: true }],
+      harness, env: { CLAUDE_CODE_ENTRYPOINT: 'cli', ...env }, processAncestry: () => [{ pid: 20, args: [harness === 'codex' ? 'codex' : 'claude'], terminal: true }, shell],
     }, cwd);
     await withEnv({ CLAUDE_CONFIG_DIR: tmp, CODEX_HOME: tmp }, async () => {
       writeFileSync(join(tmp, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: bound('owner-example') } }));
@@ -695,7 +697,7 @@ describe("the hook's own-session claim", () => {
     const owner = { command: 'gbrain', args: ['serve', '--stdio-member', 'owner-example'] };
     const claim = async (user: Record<string, unknown>, project: Record<string, unknown> = {}) => {
       writeFileSync(join(tmp, '.claude.json'), JSON.stringify({ mcpServers: user, projects: { [tmp]: { mcpServers: project } } }));
-      return ownSessionClaim({ harness: 'claude-code', env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, processAncestry: () => [{ pid: 20, args: ['claude'], terminal: true }] }, tmp);
+      return ownSessionClaim({ harness: 'claude-code', env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, processAncestry: () => [{ pid: 20, args: ['claude'], terminal: true }, shell] }, tmp);
     };
     await withEnv({ CLAUDE_CONFIG_DIR: tmp }, async () => {
       const http = { type: 'http', url: 'http://127.0.0.1:3131/mcp', headers: { Authorization: 'Bearer example' } };

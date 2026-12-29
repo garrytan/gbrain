@@ -230,7 +230,7 @@ the page then stays there. Between two sources with the same readers nothing
 is marked.
 
 **Facts saved later.** When you save a fact in another source about somebody
-whose page is private here, `remember` saves it private and says so. To keep it
+whose page here is private or limited to some people, `remember` saves it private and says so. To keep it
 with the page, pass this source as `source_id`; to share it, pass
 `visibility: "world"`. `gbrain repair visibility --class other-source` lists the
 open facts other sources already hold about such pages.
@@ -1080,6 +1080,36 @@ credential helper is reused when present), and it never appears in the repo,
 the remote URL, logs, or the JSON report. For a self-hosted git server
 reachable only over a filesystem path, set `GBRAIN_GIT_ALLOW_FILE_TRANSPORT=1`
 (default is HTTPS-only).
+
+### Backup stays on after a source is removed
+
+The push hook and the saved credential belong to the whole Git repository. When a
+source is a folder inside a larger repository, or when anyone else could be using
+the hook, `gbrain sources remove`, `unharden`, `purge` and `set-path` change neither.
+The first line says that commits there are still pushed, or that gbrain couldn't
+tell. The rest names the hook, the credential and the folder, lists the other
+sources that use them, and gives the commands to turn them off with what each one
+does. With `--json`, `remove`, `unharden` and `set-path` return the same as
+`backup_still_on`; its `fix.next` is `ask_user`.
+
+- **Nobody else uses it:** the commands move the hook to `post-commit.gbrain-off`,
+  so a copy stays, and take gbrain's credential out of the repository's Git config.
+- **Another source uses it:** one command takes only this folder out of what gets
+  pushed (`gbrain.sourceRoot`), and the other source's backup stays on. If someone
+  later commits a change in that folder, gbrain holds back that push and the ones
+  after it until you decide.
+- **The other source is in a linked worktree of the same repository:** there is no
+  command, because the worktrees share these Git settings and a change for one
+  could change what the other pushes.
+- **The hook is in a folder other repositories share** (`core.hooksPath`): there is
+  no command, because moving the hook would turn it off for them too.
+
+gbrain can't see other brains or tools that rely on the hook, so ask before you run
+the commands. `gbrain doctor` shows `backup_still_on` until it's off.
+
+When the source is the whole repository and gbrain knows nobody else who uses it,
+removing it turns backup off, as before. A pull script or macOS job that isn't what
+this gbrain version writes is kept as `<file>.removed`.
 
 ## Upgrading an existing brain
 

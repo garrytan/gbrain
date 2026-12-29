@@ -146,8 +146,8 @@ export function assertAddNamesSource(ctx: OperationContext, target: string, p: R
 }
 
 function privateForkRefusal(slug: string, holder: string, target: string) {
-  const why = `Without source_id this call writes to source ${target}. It would make a second page there, readable by everyone who reads ${target} unless it is marked private too, and leave the private page in ${holder} unchanged.`;
-  return opError('invalid_params', `The private page ${slug} lives in source ${holder}, and this call names no source, so nothing was written.`,
+  const why = `Without source_id this call writes to source ${target}. It would make a second page there, readable by everyone who reads ${target} unless it is marked too, and leave the page in ${holder} unchanged.`;
+  return opError('invalid_params', `The private or limited page ${slug} lives in source ${holder}, and this call names no source, so nothing was written.`,
     `To change that page, send the same call with source_id ${holder} and its current revision as expected_revision; if this connection may not write there, use one that may. For a separate page in ${target}, pass source_id ${target}.`,
     { detail: 'slug_in_other_source', why, fix: readFix(`Reads page ${slug} in source ${holder}, with its revision.`,
       { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }) });
@@ -189,7 +189,7 @@ export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<
 }
 
 /**
- * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private page the
+ * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private or limited page the
  * caller can read there (remote, `privateForkSource`).
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
  * target already has a row (for a remote caller: a live page); without it (a dry run, which has no admission) a slug-restricted writer is left alone.

@@ -24,6 +24,7 @@
  */
 
 import { appendRelationshipNotes } from '../link-relationship-notes.ts';
+import { appendOwnRelationshipNotes, markPrivate, namesInWindow, namesOfEntities, OpenNotes, PRIVATE_NOTES_MARK_BYTES, unfitPrivateFact } from './own-notes.ts';
 import { callerIsOwner } from '../search/private-visibility.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../operations.ts';
@@ -210,6 +211,8 @@ export interface TurnContextResult {
   sectionAck?: { recorded: 'new' | 'already' | 'refused'; reason?: string };
   /** Session-start requests: the line that says private notes were left out because GBrain can't tell whose session it is (own-session.ts). */
   ownSessionNote?: string;
+  /** Session-start requests of the owner's own session: something in this answer isn't open to every reader (own-notes.ts), so the hook marks what it shows. */
+  privateNotes?: boolean;
   /** Reflex pointers that survived suppression + budget. */
   pointers: ReflexPointer[];
   /**
@@ -453,6 +456,7 @@ export async function assembleTurnContext(
   const own = opts.ownSession === true && callerIsOwner();
   const readPush: StrictWorldReader = own ? async (fn) => fn() : strictWorldReader(engine);
   const tagPush = <T extends object>(record: T): T => (own ? record : tagRecordVisibility(record, 'world'));
+  const open = own ? new OpenNotes(engine) : null;
   let withheldFacts = 0;
   const armFailures: BoundedMemoryCoverageFailure[] = [];
   const onWithheld = (keys: string[]) => { for (const k of keys) withheldPages.add(k); };
@@ -515,7 +519,7 @@ export async function assembleTurnContext(
       armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
       volunteered = [];
     }
-    await readPush(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
+    await (open ? appendOwnRelationshipNotes(engine, open, [...pointers, ...volunteered]) : readPush(() => appendRelationshipNotes(engine, [...pointers, ...volunteered])));
     return { pointers, volunteered };
   })();
 
@@ -543,8 +547,9 @@ export async function assembleTurnContext(
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
       const suppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine);
-      const isExcluded = matchesPrior || suppressRuleMeta
-        ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
+      const unfit = open ? unfitPrivateFact(namesInWindow(window), open) : undefined;
+      const isExcluded = matchesPrior || suppressRuleMeta || unfit
+        ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || Boolean(unfit?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
         : undefined;
       const meta = await readPush(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
@@ -556,6 +561,7 @@ export async function assembleTurnContext(
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
+      await open?.check([], all);
       return isExcluded ? all.filter((f) => !isExcluded(f)) : all;
     } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'hot_facts'));
@@ -587,7 +593,8 @@ export async function assembleTurnContext(
     [reflex, rawFacts, correctionLines] = await Promise.all([pointersVolunteerArm, factsArm, correctionsArm]);
   }
   const snappedCorrections = [...correctionLines];
-  const contentBudget = Math.max(0, maxBytes - reserveDraftOnlyCorrectionBytes(snappedCorrections, maxBytes));
+  const textBytes = own ? Math.max(0, maxBytes - PRIVATE_NOTES_MARK_BYTES) : maxBytes;
+  const contentBudget = Math.max(0, textBytes - reserveDraftOnlyCorrectionBytes(snappedCorrections, textBytes));
   let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, contentBudget, own && opts.toolsReadWorldOnly === true);
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
@@ -596,6 +603,7 @@ export async function assembleTurnContext(
       startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
     }))).catch(() => null); // silent-read-ok: without the recall arm the turn keeps its first block
   if (s6?.window) {
+    await open?.check([...s6.window.pointers, ...s6.window.volunteered]);
     budget = renderWithinBudget(
       s6.window.pointers.map(tagPush),
       s6.window.volunteered.map(tagPush),
@@ -604,11 +612,11 @@ export async function assembleTurnContext(
       own && opts.toolsReadWorldOnly === true,
     );
   }
-  const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, maxBytes);
+  const mergedCorrections = mergeDraftOnlyCorrectionsIntoTurnText(snappedCorrections, budget.text, textBytes);
   const degradedReason = budget.degradedReason ?? (armsTimedOut || correctionsCut || correctionsTimedOut ? 'server_budget' : mergedCorrections.truncated ? 'budget_trimmed' : undefined);
 
   const baseResult: TurnContextResult = {
-    text: mergedCorrections.text,
+    text: !open || (!snappedCorrections.length && open.allOpen([...budget.pointers, ...budget.volunteered], budget.facts)) ? mergedCorrections.text : markPrivate(mergedCorrections.text, maxBytes),
     pointers: budget.pointers,
     // Post-trim survivors: exactly the set present in `text` — never the
     // pre-budget pool (logging a trimmed-out page would corrupt precision stats).
@@ -792,17 +800,20 @@ async function fetchHotFacts(
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
     const suppressRuleMeta = suppressRuleMetaOverride ?? await shouldSuppressRuleMetaInHotMemory(engine);
-    const excludeRuleMeta = (f: { context?: string | null }) => suppressRuleMeta && isRuleMetaFact(f);
+    const open = opts.ownSession === true && callerIsOwner() ? new OpenNotes(engine) : undefined;
+    const unfit = open ? unfitPrivateFact(namesOfEntities(opts.entities ?? []), open) : undefined;
+    const excludeRuleMeta = (f: Pick<TurnContextFact, 'id' | 'fact' | 'entity_slug' | 'context'>) => (suppressRuleMeta && isRuleMetaFact(f)) || Boolean(unfit?.(f));
     const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
       onIncomplete: () => { incomplete = true; },
       ...(strictWorld ? { forceExcludePrivate: true } : {}),
-      ...(suppressRuleMeta ? { excludeFact: excludeRuleMeta } : {}),
+      ...(suppressRuleMeta || unfit ? { excludeFact: excludeRuleMeta } : {}),
     });
     const meta = strictWorld ? await strictWorld(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
+    if (Array.isArray(hot?.facts)) await open?.check([], hot.facts);
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => (!floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) && !excludeRuleMeta(f)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0, incomplete };
   } catch (err) { // silent-read-ok: pack hot-facts error empties arm and surfaces coverage failure

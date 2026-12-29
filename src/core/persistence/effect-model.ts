@@ -64,12 +64,19 @@ export function localEditAdoptionCommit(path: string, blob: string, revision: st
   return { subject: `gbrain: adopt local edit to ${safe(path)}`, line: `${safe(path)} (adopted local edit)`,
     trailers: [`${ADOPTED_TRAILER_KEY}: ${safe(path)}: worktree blob ${blob} over revision ${revision}`, 'gbrain-author: unknown'] };
 }
+/** The note of a write that keeps a frontmatter edit made in the file outside gbrain; its commit is checked like that edit's own would be. */
+export function keptFrontmatterCommit(path: string): GitCommitNote {
+  return { subject: '', line: `${safe(path)} (kept local frontmatter)`, trailers: [`${ADOPTED_TRAILER_KEY}: ${safe(path)}: frontmatter edited outside gbrain`] };
+}
+/** `note` with the trailers of `kept` as well. */
+export const withNoteOf = (kept: GitCommitNote | undefined, note: GitCommitNote): GitCommitNote =>
+  kept?.trailers ? { ...note, trailers: [...note.trailers ?? [], ...kept.trailers] } : note;
 /** The `gbrain-adopted:` values among a commit's notes, for its ledger line. */
 export function adoptedBy(trailers: Iterable<string>): string[] {
   const key = `${ADOPTED_TRAILER_KEY}: `;
   return [...trailers].filter(trailer => trailer.startsWith(key)).map(trailer => trailer.slice(key.length));
 }
-/** `rule`: for `git_target_ignored`, the .gitignore rule that excludes the file (`<file>:<line>: <pattern>`). */
+/** `rule`: for `git_target_ignored`, the .gitignore rule that excludes the file (`<file>:<line>: <pattern>`); for `git_hook_refused`, the hook and what it said. */
 export interface ParkedTarget { slug?: string; error_code: string; rule?: string }
 /** #7423 / #7378: a settled target: under a declared db_only dir (`declared`), or its current bytes proved on the fetched remote (effect-settle.ts). */
 export type SettledTarget = { slug: string; declared: string }

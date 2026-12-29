@@ -15,9 +15,12 @@
 
 import { readPressureGate } from '../core/context/pressure.ts';
 import { existsSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
+import { withStrictWorldAccess } from '../core/context/context-pack-bounded.ts';
+import { OpenNotes } from '../core/context/own-notes.ts';
+import { withTimeout } from '../core/timeout.ts';
 import type { ContextPackHandler } from '../core/context/resolve-ipc.ts';
 import { CONTEXT_PACK_SERVER_BUDGET_MS } from '../core/context/resolve-ipc.ts';
 import { assembleContextPack } from '../core/context/turn-context.ts';
@@ -28,7 +31,8 @@ import {
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
-import { corpusSpoolDir, parseWbFileName } from '../core/context/corpus-segments.ts';
+import { corpusSpoolDir, parseWbFileName, sessionSourceFileName } from '../core/context/corpus-segments.ts';
+import { sessionCorpusDirs } from '../core/context/session-corpus-dirs.ts';
 import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -51,20 +55,16 @@ async function atRiskSessionSection(engine: BrainEngine, sourceId: string, own: 
  * can't absorb the pull path's 8-card ceiling on a cold cache. */
 export const PUSH_PACK_MAX_ENTITIES = 4;
 
+/** What the check for private notes leaves of the budget, so that a slow one never cuts the owner's own pack. */
+const OPEN_CHECK_MARGIN_MS = 50;
+
 /** Segment basenames only: no separators, no traversal, `.txt` suffix. */
 const SAFE_CORPUS_BASENAME = /^[A-Za-z0-9._-]{1,240}\.txt$/;
 
-/** Corpus dir resolved the SERVE way (sweep.ts precedent) — the hook resolves
- * its own from file config; under a misconfigured split a flushed basename
- * may not exist here, answered with a typed not_found skip (the sweep
- * backstop covers wherever the hook actually wrote). */
-async function serveCorpusDir(engine: BrainEngine): Promise<string> {
-  const configured = await engine.getConfig('dream.synthesize.session_corpus_dir');
-  // isAbsolute parity with the hook/engine resolvers (pre-landing review):
-  // a relative config value must never resolve against the serve cwd.
-  if (configured && isAbsolute(configured)) return configured;
-  const { configDir } = await import('../core/config.ts');
-  return join(configDir(), 'transcripts', 'corpus');
+/** The corpus folder holding `name`, in its spool or at its top level: the setting's folder, or the one the hook writes to (#13376). The first folder when neither has it, null when this brain has no folder. */
+async function serveCorpusDir(engine: BrainEngine, name: string): Promise<string | null> {
+  const dirs = await sessionCorpusDirs(engine);
+  return dirs.find(dir => existsSync(join(corpusSpoolDir(dir), name)) || existsSync(join(dir, name))) ?? dirs[0] ?? null;
 }
 
 /** The session's core block for the push path; null on any failure (fail-open, never blocks a pack). */
@@ -188,7 +188,10 @@ export function makeContextPackIpcHandler(
     // binding; an UNRESOLVED corpus record it already wrote is frozen to it,
     // so its unresolved-stamped files follow the source this lane serves.
     if (sessionId && !req.sourceId) {
-      try { freezeSessionSource(await serveCorpusDir(engine), sessionId, sessionSource, 'serve', { onlyExisting: true }); } catch { /* best effort */ }
+      try {
+        const dir = await serveCorpusDir(engine, sessionSourceFileName(sessionId));
+        if (dir) freezeSessionSource(dir, sessionId, sessionSource, 'serve', { onlyExisting: true });
+      } catch { /* best effort */ }
     }
     if (req.bankOnly === true) {
       const bankState = sessionId
@@ -215,12 +218,11 @@ export function makeContextPackIpcHandler(
         } else if (!sessionId) {
           checkpointFlush = { status: 'skipped', reason: 'no_session' };
         } else {
-          const dir = await serveCorpusDir(engine);
+          const dir = await serveCorpusDir(engine, base);
           // #6268: stamped files live in the spool; a pre-stamp hook flushes a top-level name.
-          const spool = corpusSpoolDir(dir);
-          const location = existsSync(join(spool, base)) ? 'spool' as const : existsSync(join(dir, base)) ? 'legacy' as const : null;
-          const fileSource = location ? await resolveCorpusFileSource(engine, dir, base, location).catch(() => null) : null;
-          if (!location) {
+          const location = !dir ? null : existsSync(join(corpusSpoolDir(dir), base)) ? 'spool' as const : existsSync(join(dir, base)) ? 'legacy' as const : null;
+          const fileSource = dir && location ? await resolveCorpusFileSource(engine, dir, base, location).catch(() => null) : null;
+          if (!dir || !location) {
             checkpointFlush = { status: 'skipped', reason: 'not_found' };
           } else if (!fileSource || !fileSource.ok) {
             checkpointFlush = { status: 'skipped', reason: fileSource ? fileSource.reason : 'corpus_source_error' };
@@ -239,7 +241,7 @@ export function makeContextPackIpcHandler(
             const lane = parseWbFileName(base) !== null ? ('writeback' as const) : ('compact' as const);
             checkpointFlush = scheduleCheckpointHarvest({
               engine, sourceId: fileSource.sourceId, sourceIncarnation: fileSource.incarnation, sessionId,
-              corpusDir: location === 'spool' ? spool : dir, file: base, lane,
+              corpusDir: location === 'spool' ? corpusSpoolDir(dir) : dir, file: base, lane,
             });
           }
         }
@@ -275,7 +277,7 @@ export function makeContextPackIpcHandler(
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
     const checkpointLinks = sessionId ? (sessionRead?.checkpointLinks ?? []) : undefined;
 
-    const result = await assembleContextPack(engine, {
+    const packOpts: Parameters<typeof assembleContextPack>[1] = {
       sourceId: sessionSource,
       // Only the names this pack looks up, each once: the rest of the bank is mostly words of the conversation, and the pack would count them as not loaded (#13257).
       entities: [...new Map(entities.map((name) => [name.trim().toLowerCase(), name])).values()].slice(0, PUSH_PACK_MAX_ENTITIES),
@@ -292,12 +294,16 @@ export function makeContextPackIpcHandler(
       // post-compaction SessionStart renders them (fail-open []; links that
       // missed this pack surface on the next boundary — at-least-once).
       ...(checkpointLinks !== undefined ? { checkpointLinks } : {}),
-    });
+    };
+    const result = await assembleContextPack(engine, packOpts);
+    // An answer that is cut short, or whose check below fails, counts as one with private notes.
+    if (own) result.privateNotes = true;
     if (result.bounded_memory?.outcome === 'opaque_unknown') {
       if (progress && !progress.timedOut) progress.assembled = result;
       return result;
     }
     if (isSessionStart && (unsure || (req.ownSessionUnsure === true && await privateNotesEnabled(engine)))) result.ownSessionNote = ownSessionNote(req.harness, unsure && opts.firstSessionLane === 'owner');
+    const packText = result.text;
     if (worldTools && result.text) result.text += `\n\n${OWN_SESSION_CUE.replaceAll('below', 'above')}`;
     if (first) {
       result.sections = firstSections;
@@ -351,6 +357,21 @@ export function makeContextPackIpcHandler(
           .catch(() => null)
       : Promise.resolve(null);
 
+    // The same reads as any other reader gets them: what differs is a private note, and the session is then kept private.
+    // They come after the owner's own on a single connection, so that they never use up its time.
+    const openLinks = async () => {
+      const notes = new OpenNotes(engine);
+      await notes.check((checkpointLinks ?? []).map((link) => ({ source_id: sessionSource, slug: link.slug })));
+      return checkpointLinks?.filter((link) => notes.isOpen({ source_id: sessionSource, slug: link.slug }));
+    };
+    const readOpen = () => withStrictWorldAccess(() => Promise.all([
+      openLinks().then((links) => assembleContextPack(engine, { ...packOpts, ownSession: false, ...(links ? { checkpointLinks: links } : {}) })),
+      isSessionStart ? coreForSession(engine, sessionSource, true) : null,
+      wantsSections ? atRiskPromise.then((mine) => (mine ? atRiskSessionSection(engine, sessionSource, true) : null)) : null,
+      rulesPromise.then(async (mine) => (mine ? (await import('../core/rules/section.ts')).rulesSectionFor(engine, { remote: true, sourceId: sessionSource }) : null)),
+    ])).catch(() => null); // silent-read-ok: without this answer the notes count as private
+    const openEarly = own && !engine.capabilities?.has('single_owner') ? readOpen() : null;
+
     const [core, , learned, atRisk, rules] = await Promise.all([
       corePromise,
       upsertPromise,
@@ -376,13 +397,19 @@ export function makeContextPackIpcHandler(
       if (rules) sections.push({ name: 'standing_rules', text: rules.text });
       result.sections = fitSessionStartSections(sections).kept;
     }
+    if (own) {
+      const open = await withTimeout(openEarly ?? readOpen(), deadlineAt - OPEN_CHECK_MARGIN_MS - Date.now(), 'context_pack open notes')
+        .catch(() => null); // silent-read-ok: not answered in time, the notes count as private and the pack goes out whole
+      if (open && !open[0].degradedReason) result.privateNotes = open[0].text !== packText || open[1]?.text !== core?.text || open[2]?.text !== atRisk?.text || open[3]?.text !== rules?.text;
+      if (progress?.timedOut) return result;
+    }
     // Wave 5 D5 "Before you start" (default off): SessionStart only, after the
     // pack, inside what is left of a request-start cutoff.
     if (isSessionStart && await briefEnabled(engine)) {
       const clock = { now: Date.now(), stopAt: startedAt + SESSION_BRIEF_CUTOFF_MS };
       const brief = await withBriefDeadline(proactiveEligibility({ engine }, 'context_pack').then((eligibility) =>
         sessionStartBrief(engine, { sourceId: sessionSource, sessionId: sessionId ?? undefined, eligibility, clock })), clock);
-      return attachBrief(result, brief);
+      return attachBrief(own && brief ? { ...result, privateNotes: true } : result, brief);
     }
     return result;
   });

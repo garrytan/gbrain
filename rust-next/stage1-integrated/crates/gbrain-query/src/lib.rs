@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod back;
 pub mod brain;
 pub mod cards;
 pub mod catalog;
@@ -46,6 +47,8 @@ const REPLACED: usize = 5;
 const OFFSET_MOST: usize = 10 * LIMIT_MOST;
 /// How often a question is asked while what it reads changes under it. After that the answer is empty, and says why.
 const TRIES: usize = 4;
+/// The most pages with one title that come first when the question is that title.
+const ONE_TITLE: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -315,11 +318,23 @@ impl<'a> Search<'a> {
                 Err(_) => answer.failed("names_failed", "provider_error"),
             }
         }
+        let mut titles_alone = 0;
+        if let Some(seen) = &seen {
+            match self.titled(seen, gate, ask, &within) {
+                Ok(titled) => {
+                    alone.retain(|page| !titled.contains(page));
+                    titles_alone = titled.len();
+                    alone.splice(0..0, titled);
+                }
+                Err(_) => answer.failed("names_failed", "provider_error"),
+            }
+        }
         let mut ranked = fuse::beside(fuse(&lists, pool), fuse(&other, pool));
         if let Some(asked) = ask.rerank.as_ref().filter(|r| ask.offset < r.first + alone.len()) {
             answer.passages = rerank::rerank(gate, asked, &mut ranked, &pages)?;
         }
-        // Another name typed alone finds its page, also where the text never says it.
+        // A title or another name typed alone finds its page, also where the text never says it. Pages with one title stay in the order search gave them.
+        alone[..titles_alone].sort_by_key(|page| ranked.iter().position(|e| e.page == *page).unwrap_or(usize::MAX));
         for page in alone.into_iter().rev().filter(|p| within.contains(*p)) {
             let first = match ranked.iter().position(|e| e.page == page) {
                 Some(at) => ranked.remove(at),
@@ -373,6 +388,22 @@ impl<'a> Search<'a> {
         let checked_at = gate.unchanged()?;
         answer.checked_at = checked_at.unwrap_or_default();
         Ok((answer, checked_at.is_none()))
+    }
+
+    /// The pages whose title is the whole question, without those that a newer page replaced. None if it is the title of too many: then it says
+    /// nothing about which of them is meant.
+    fn titled(&self, seen: &Seen, gate: &Gate, ask: &Ask, within: &Pages) -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        for page in called::titled(seen, &ask.text)?.into_iter().filter(|p| within.contains(*p)) {
+            if gate.superseded(page)? {
+                continue;
+            }
+            if out.len() == ONE_TITLE {
+                return Ok(vec![]);
+            }
+            out.push(page);
+        }
+        Ok(out)
     }
 
     /// Searches again for what the question names, among the pages that use another name for it: with the question's embedding, and with its

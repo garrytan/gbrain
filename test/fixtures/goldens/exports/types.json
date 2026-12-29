@@ -487,7 +487,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
@@ -2561,7 +2561,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
@@ -6357,7 +6357,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
@@ -8756,7 +8756,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; settleFacts?: (page: { compiled_truth: string; timeline: string; }) => Promise<SettledPageFacts | null>; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; screening?: boolean; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; replacesPage?: boolean; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean; settleFacts?: (page: { compiled_truth: string; timeline: string; }) => Promise<SettledPageFacts | null>; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions & ImportCodePageOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -11196,7 +11196,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<cliReadsOpsImpl.ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<cliReadsOpsImpl.ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: exportReadsImpl.ExportPageKeyQuery) => Promise<exportReadsImpl.ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<exportReadsImpl.ExportWithdrawalRow[]>",

@@ -48,6 +48,8 @@ import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextRe
 import { recordLiveTurnContextEpisodeFireAndForget } from '../core/episodes/live-hooks.ts';
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
 import { withHookSession } from '../core/context/own-session.ts';
+import { markPrivate } from '../core/context/own-notes.ts';
+import { PRIVATE_NOTES_MARK } from '../core/context/turn-context-envelope.ts';
 import { classifyOpenClawSessionKeyClass } from '../core/context/session-scope.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
@@ -270,6 +272,8 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
           clock,
         ),
       );
+  // The brief isn't checked note by note, so in the owner's own session it counts as private (own-notes.ts).
+  if (own && result.brief && !result.text.startsWith(PRIVATE_NOTES_MARK)) result.text = markPrivate(result.text);
   if (!shuttingDownShadowEngines.has(engine) && prompt.trim().length > 0) {
     const isRemote = isRemotePostgresEngine(engine as BrainEngine & { connectedDatabaseUrl?: string });
     const baseModeTimeout = isRemote ? 150 : 20;

@@ -196,6 +196,7 @@ impl Saving {
             opens: Vec::new(),
             private: Vec::new(),
             undone: false,
+            restores: false,
             answer: Value::Null,
             purges: Vec::new(),
             purged: Vec::new(),
@@ -317,6 +318,11 @@ impl Writer<'_> {
                 for f in files.iter().filter(is_private) {
                     self.private_texts_go((source, &slug), (&s.source, &f.slug))?;
                 }
+            }
+        }
+        if s.restores {
+            for f in &mut files {
+                f.number = self.r.copied_and_deleted(&s.source, &f.slug)?;
             }
         }
         let mut purged = Vec::new();

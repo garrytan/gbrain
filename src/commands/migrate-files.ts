@@ -622,13 +622,15 @@ export const targetHasFileRows = (target: BrainEngine): Promise<boolean> => tabl
  * attachments whose owning source page is soft-deleted are excluded because legacy
  * engine migration omits soft-deleted pages). Orphaned `files.page_id` rows stay
  * counted so `verifyTarget` cannot report parity when they fail to copy.
+ * `left_behind` counts the excluded ones instead.
  */
-export async function countMigrationFiles(engine: BrainEngine): Promise<number> {
+export async function countMigrationFiles(engine: BrainEngine, which: 'copied' | 'left_behind' = 'copied'): Promise<number> {
   const fileCols = await tableColumns(engine, 'files');
   if (fileCols.length === 0) throw new Error('files table is missing; cannot count files');
   const pageCols = await tableColumns(engine, 'pages');
-  const { eligiblePredicate } = buildLiveFilesClauses(fileCols, pageCols);
-  const whereClause = eligiblePredicate === 'TRUE' ? '' : ` WHERE ${eligiblePredicate}`;
+  const { eligiblePredicate, softDeletedPredicate } = buildLiveFilesClauses(fileCols, pageCols);
+  const predicate = which === 'copied' ? eligiblePredicate : softDeletedPredicate;
+  const whereClause = predicate === 'TRUE' ? '' : ` WHERE ${predicate}`;
   const rows = await engine.executeRaw<{ count: string }>(
     `SELECT count(*)::text AS count FROM files f${whereClause}`,
   );

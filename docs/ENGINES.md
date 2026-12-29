@@ -81,6 +81,11 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 4. **Start over (catalog corruption / 58P01 without a backup):** `gbrain reinit-pglite` moves the brain to `brain.pglite.bak`, never deletes it, and creates an empty one. It imports nothing: it lists the note folders it could still find, says what may come back when you add them (pages you purged, files your old rules kept out), prints the next commands and a way back, and exits 1. A brain that can still be read is left alone; use `gbrain migrate embeddings` to change its model or width.
 5. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
 
+<a id="native-lock-addon-refused"></a>
+### When the operating system refuses the writer-lock addon
+
+PGLite keeps to one writer with a small native addon (`native/locks/prebuilds/`). Windows 11 with Smart App Control or another Application Control policy may refuse to load it (`ERR_DLOPEN_FAILED`). Reinstalling the same version brings the same file, which is refused again. What helps: run GBrain in WSL2, or allow the file in your policy. A Postgres brain opens without this lock, but `gbrain export`, `gbrain git commit-push` and shared skills still use it.
+
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)
 
@@ -258,7 +263,7 @@ GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon
 - **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
 - **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
 
-The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). It is a choice on Mac and Linux: [what it does, and how to switch and go back](guides/rust-engine.md). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it.
+The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). It is a choice on Mac and Linux: [what it does, and how to switch and go back](guides/rust-engine.md). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it. To go on with the new engine, and return with all you saved, [move the brain](guides/move-to-rust-engine.md).
 
 ## Internals and contributor reference
 

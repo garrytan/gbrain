@@ -12,12 +12,25 @@
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
 src/commands/pages-kept.ts	runPagesKept	field	STREAM	prints a kept copy, whose body is JSON text: a segmented page's from its copied segments, any other page's from its copied row
+src/core/brain-copy/bring-back.ts	addVersion	field	STREAM	a version from the Rust engine's answer, or from readPages, whole both times
+src/core/brain-copy/bring-back.ts	addVersion	sql	STREAM	writes a page_versions row from a text that was read whole; reads no row of pages
+src/core/brain-copy/bring-back.ts	canonical	field	NONE	the parts of a file that parseMarkdown gave back; no row of pages is read
+src/core/brain-copy/bring-back.ts	differs	field	NONE	compares the parsed parts of two files; no row of pages is read
+src/core/brain-copy/bring-back.ts	giveUp	field	STREAM	a deleted page's texts, whole from readPages, before the page goes
+src/core/brain-copy/bring-back.ts	textOf	field	STREAM	the whole text that read-postgres.ts readPages has put together from its segments
+src/core/brain-copy/bring-back.ts	textsOf	field	NONE	a version from the Rust engine's answer, which always has its whole text; no row of pages is read
+src/core/brain-copy/bring-back.ts	wholeFile	call:serializePageToMarkdown	STREAM	a page's file to compare, from the whole text that readPages has put together
+src/core/brain-copy/bring-back.ts	wholeFile	field	STREAM	gets the whole text that readPages has put together from its segments
+src/core/brain-copy/bring-check.ts	versionsAgainst	call:serializePageToMarkdown	NONE	a version from the Rust engine's answer, written to a file beside the brain; no row of pages is read
+src/core/brain-copy/bring-check.ts	versionsAgainst	field	NONE	a version from the Rust engine's answer and the parts of a file; no row of pages is read
 src/core/brain-copy/read-postgres.ts	fileOf	call:serializePageToMarkdown	STREAM	a page's file for the copy, from the whole text that pages has already put together
 src/core/brain-copy/read-postgres.ts	fileOf	field	STREAM	gets the row after pages has filled it from its segments
 src/core/brain-copy/read-postgres.ts	nextPages	sql	META	octet_length/body_bytes add up what the next pages weigh; no body is read
 src/core/brain-copy/read-postgres.ts	pages	field	STREAM	a segmented page's or version's body is put together from its segments first (pieces), and one with a missing segment stops the copy
 src/core/brain-copy/read-postgres.ts	pages	sql	STREAM	the whole-brain copy; a segmented row's empty body columns are filled from its segments before anything is sent
 src/core/brain-copy/read-postgres.ts	pieces	field	STREAM	the segment reader of the copy: joins a body's segments and checks their length against body_bytes
+src/core/brain-copy/read-postgres.ts	withoutForgotten	field	STREAM	gets the row after pages has filled it from its segments
+src/core/brain-copy/read-postgres.ts	versionsOf	sql	STREAM	a hash of each version's inline text; one in segments matches none, so its text is kept once more and stays the owner's
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
@@ -57,6 +70,8 @@ src/cli/main.ts	formatResult	field	STREAM	renders a get_page result body; segmen
 src/cli/page-render.ts	asOfExitCode	field	NONE	not the page body: tests whether a get_page as_of reply carries compiled_truth (a wire result, not a Page); a segmented edition replies with window, tested first
 src/cli/page-render.ts	formatGetPage	call:serializeMarkdown	SEGW	
 src/cli/page-render.ts	formatGetPage	field	STREAM	
+src/cli/rust-next/google.ts	pagesOf	call:serializeMarkdown	INLINE	the new render with the notes of the page it replaces; the Rust engine has no segmented pages
+src/cli/rust-next/google.ts	pagesOf	field	INLINE	the body of the new render, for the page it is saved to; the Rust engine has no segmented pages
 src/commands/brainstorm.ts	runBrainstormCli	call:serializeMarkdown	SEGW	
 src/commands/brainstorm.ts	withLabels	call:serializeMarkdown	NONE	not a stored page body: the markdown of an idea page this save just composed
 src/commands/brainstorm.ts	withLabels	field	NONE	not a stored page body: the markdown of an idea page this save just composed
@@ -134,6 +149,7 @@ src/core/by-mention.ts	scanStaleMentions	sql	STREAM
 src/core/chronicle/backfill.ts	runChronicleBackfill	field	STREAM	
 src/core/chronicle/execute.ts	executeChronicleRow	field	LEAD	
 src/core/chronicle/extract-events.ts	chronicleJudgeContext	field	LEAD	
+src/core/chronicle/extract-events.ts	typedJudgePage	field	INLINE	the inline body chronicleJudgeContext already read, less its pastes (#13335); executeChronicleRow sends a segmented page to segmentedJudgePage, and in a direct runChronicleExtract the getter throws page_body_segmented as before
 src/core/chronicle/ledger.ts	decideChronicle	field	LEAD	
 src/core/chronicle/publish.ts	publishChronicleGeneration	call:serializeMarkdown	INLINE	
 src/core/code-chunks.ts	prepareCodeChunks	field	INLINE	
@@ -431,6 +447,7 @@ src/core/generations/fence-evidence.ts	factsFenceHeld	sql	INLINE	page_versions r
 src/core/generations/fence-evidence.ts	fenceRowKeys	field	INLINE	inline arm only: a segmented body yields no rows here (pageFenceRowKeys reads it from its marker segments)
 src/core/generations/fence-evidence.ts	pageFenceRowKeys	field	INLINE	inline arm; a segmented page reads its fence from its marker segments (segmentedFactsFenceView)
 src/core/generations/fence-lost.ts	reservedTakeRows	field	SEGW	materializedSnapshot within the single-string ceiling; over it no number is read and the restore is refused (fence_unreadable)
+src/core/generations/fence-lost.ts	stoodOutsideCode	field	INLINE	stored versions that hold a body copy; a segmented version is skipped, so it never proves that the table stood outside code
 src/core/generations/fence-restore.ts	activeClaims	field	NONE	reads the fence block strings a generation recorded on the ledger, never a stored page body
 src/core/generations/fence-restore.ts	planFenceRestore	call:serializePageToMarkdown	INLINE	a segmented page is refused segmented_unsupported before the page is serialized for the guarded restore write
 src/core/generations/fence-restore.ts	planFenceRestore	field	INLINE	a segmented page is refused segmented_unsupported before its fence blocks are read
@@ -440,12 +457,15 @@ src/core/generations/fence.ts	readFenceBlocks	field	INLINE	a segmented page read
 src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block strings of a FenceRead (already parsed), never a stored page body
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
+src/core/google/own-text.ts	ownTextBeside	field	SEGW	texts the caller has read whole; ownTextOf reads a stored segmented page with materializeSegmentedBody
 src/core/guests/promote.ts	promoteGuestNote	call:serializeMarkdown	INLINE	assertInlineBody refuses a guest note stored in segments (page_body_segmented) before its body is copied into the owner page
 src/core/guests/promote.ts	promoteGuestNote	field	INLINE	assertInlineBody before the body is read
 src/core/identity/speaker-backfill-proof.ts	proveStoredSpeakerOwner	field	INLINE	GST-3216 PR 2b: checks body_storage === 'segmented' first and skips segmented pages (segmented_unsupported) before scanning inline connector turns
 src/core/identity/speaker-backfill.ts	markedHash	call:contentHash	INLINE	GST-3216 PR 2b: computes the marked content_hash only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
 src/core/identity/speaker-backfill.ts	markedHash	field	INLINE	GST-3216 PR 2b: reads compiled_truth/timeline only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
 src/core/identity/speaker-backfill.ts	storedSelect	sql	INLINE	GST-3216 PR 2b: selects body_storage alongside inline columns so proveStoredSpeakerOwner skips segmented pages before reading body text
+src/core/exported-code-page.ts	codeIndexOf	field	INLINE	a segmented stored page answers no before its body is read; an inline body is compared with the text the import just parsed
+src/core/exported-code-page.ts	exportedCodeFile	field	INLINE	the page is the text an import just parsed, never a stored row; codeIndexOf answers no for a segmented stored page
 src/core/import-file.ts	applyImportTransaction	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importCodeFile	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importFromContent	call:contentHash	META	lane 1d file
@@ -562,6 +582,7 @@ src/core/page-state/snapshot.ts	overlayCanonicalBodies	field	STREAM	overlays a c
 src/core/page-state/snapshot.ts	overlayCanonicalBodies	sql	STREAM	normalizes the caller-supplied body
 src/core/page-state/snapshot.ts	readSnapshotStatement	field	STREAM	withdrawal overlay runs on inline pages only; segmented page skips it (per-window overlay in PR 2)
 src/core/page-state/snapshot.ts	readSnapshotStatement	sql	STREAM	p.* feeds rowToPage (projects body_storage/body_bytes); the fingerprint over a NULL body is empty
+src/core/page-state/snapshot.ts	strikeWithdrawnFacts	field	STREAM	inline pages only (readEvidencePages leaves a segmented page out): the same withdrawal overlay as readSnapshotStatement, over a body already read
 src/core/page-state/text-seal.ts	sealPageTextProjection	field	STREAM	moved from projections.ts unchanged; BrainEngine.sealChunks reuses it after refusing a segmented page
 src/core/page-state/versions.ts	createPageVersion	field	SEGW	lane 1e file: segmented versions reference a generation
 src/core/page-state/versions.ts	createPageVersion	sql	SEGW	lane 1e file: segmented versions reference a generation
