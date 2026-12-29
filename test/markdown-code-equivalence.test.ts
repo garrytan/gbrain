@@ -23,8 +23,23 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
       }
     }
     if (opts.onHtmlComment && content.startsWith('<!--', i)) {
+      // CommonMark 0.31, written the plain way: escaped or empty comments, an HTML block at a line start
+      // (to the next --> or the end), and inside a line only a comment --> closes before a blank line.
+      const slashes = /\\*$/.exec(content.slice(0, i))![0].length;
       const close = content.indexOf('-->', i + 4);
-      const end = close === -1 ? content.length : close + 3;
+      const lineStart = content.lastIndexOf('\n', i - 1) + 1;
+      const paragraphEnd = /\n[ \t]*(?:\r?\n|$)/.exec(content.slice(i));
+      let end: number;
+      if (slashes % 2 === 1) end = -1;
+      else if (content.startsWith('<!-->', i)) end = i + 5;
+      else if (content.startsWith('<!--->', i)) end = i + 6;
+      else if (/^ {0,3}$/.test(content.slice(lineStart, i))) end = close === -1 ? content.length : close + 3;
+      else end = close !== -1 && (!paragraphEnd || close < i + paragraphEnd.index) ? close + 3 : -1;
+      if (end === -1) {
+        out += '<!--';
+        i += 4;
+        continue;
+      }
       opts.onHtmlComment(i, end);
       out += content.slice(i, end).replace(/[^\r\n]/g, ' ');
       i = end;

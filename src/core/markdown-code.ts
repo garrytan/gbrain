@@ -9,6 +9,8 @@ import { inlineCodeEndAt, scanMarkdownCode, type MarkdownCodeMap } from './fence
  * ``a `b` c`` is one span; a bare CR does not end the line here.
  * Runs between newlines, backticks and (with onHtmlComment) `<!--` are copied
  * as whole slices, so cost is linear in the text rather than per character.
+ * With onHtmlComment, HTML comments are blanked too, as CommonMark 0.31 reads
+ * them (see commentEnd); a `<!--` CommonMark renders as text stays text.
  */
 export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start: number, end: number) => void } = {}): string {
   const fenceMarker = / {0,3}(`{3,}|~{3,})([^\n]*)/y;
@@ -17,6 +19,29 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
   let inline: MarkdownCodeMap | undefined;
   let out = '';
   let i = 0;
+  // The next `-->` and the next blank line at or after a position, cached so many `<!--` stay linear.
+  let close = -2, blank = -2;
+  const blankLine = /\n[ \t]*(?:\r?\n|$)/g;
+  // Where the comment a `<!--` at `at` opens ends (CommonMark 0.31), or -1 when that `<!--` is text: escaped, or
+  // inside a line with no `-->` before the paragraph ends. At the start of a line it opens an HTML block, which
+  // runs to the next `-->` or the end of the text.
+  const commentEnd = (at: number): number => {
+    let slashes = 0;
+    while (content[at - 1 - slashes] === '\\') slashes++;
+    if (slashes % 2) return -1;
+    if (content.startsWith('<!-->', at)) return at + 5;
+    if (content.startsWith('<!--->', at)) return at + 6;
+    if (close !== -1 && close < at + 4) close = content.indexOf('-->', at + 4);
+    let indent = 0;
+    while (indent < 4 && content[at - 1 - indent] === ' ') indent++;
+    if (indent < 4 && (at - indent === 0 || content[at - indent - 1] === '\n')) return close === -1 ? content.length : close + 3;
+    if (close === -1) return -1;
+    if (blank !== -1 && blank < at) {
+      blankLine.lastIndex = at;
+      blank = blankLine.exec(content)?.index ?? -1;
+    }
+    return blank === -1 || close < blank ? close + 3 : -1;
+  };
   while (i < content.length) {
     if (i === 0 || content[i - 1] === '\n') {
       fenceMarker.lastIndex = i;
@@ -43,8 +68,12 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
       continue;
     }
     if (next[0] === '<!--') {
-      const close = content.indexOf('-->', i + 4);
-      const end = close === -1 ? content.length : close + 3;
+      const end = commentEnd(i);
+      if (end === -1) {
+        out += '<!--';
+        i += 4;
+        continue;
+      }
       opts.onHtmlComment!(i, end);
       out += content.slice(i, end).replace(/[^\r\n]/g, ' ');
       i = end;

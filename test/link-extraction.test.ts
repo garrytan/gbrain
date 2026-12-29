@@ -252,10 +252,28 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('```\n[[fake-link]]\n```\n<!-- [[people/hidden-example]] -->\nReal: [[real-link]].')).toEqual(['real-link']);
   });
 
-  test('an unclosed comment hides the rest, a stray --> hides nothing, and <!-- inside code opens no comment', () => {
-    expect(slugsOf('[[people/alice-example]] <!-- [[people/hidden-example]]\n[[companies/acme-example]]')).toEqual(['people/alice-example']);
+  test('an unclosed comment at the start of a line hides the rest, a stray --> hides nothing, and <!-- inside code opens no comment', () => {
+    expect(slugsOf('[[people/alice-example]]\n<!-- [[people/hidden-example]]\n\n[[companies/acme-example]]')).toEqual(['people/alice-example']);
     expect(slugsOf('--> [[people/alice-example]]')).toEqual(['people/alice-example']);
     expect(slugsOf('Write `<!--` to start a comment. [[people/alice-example]]')).toEqual(['people/alice-example']);
+  });
+
+  // CommonMark 0.31: inside a line, <!-- opens a comment only when --> closes it in the same paragraph;
+  // <!--> and <!---> are complete empty comments; an escaped \<!-- is text. The links stay visible, so they stay edges.
+  test('a <!-- that CommonMark renders as text hides no link', () => {
+    expect(slugsOf('Note: the arrow <!-- is not closed, see [[people/c-example]]\n\nNext [[people/d-example]]\n'))
+      .toEqual(['people/c-example', 'people/d-example']);
+    expect(slugsOf('a <!-- not closed here [[people/c-example]]\n\nb [[people/d-example]] -->\n')).toEqual(['people/c-example', 'people/d-example']);
+    expect(slugsOf('x <!--> [[people/e-example]]\n')).toEqual(['people/e-example']);
+    expect(slugsOf('x <!---> [[people/f-example]]\n')).toEqual(['people/f-example']);
+    expect(slugsOf('x \\<!-- [[people/g-example]] -->\n')).toEqual(['people/g-example']);
+    expect(slugsOf('x <!-- a --!> [[people/l-example]]\n')).toEqual(['people/l-example']);
+    expect(slugsOf('see <http://x.example/<!--> [[people/s-example]]\n')).toEqual(['people/s-example']);
+  });
+
+  test('a comment inside a line may span lines of one paragraph, and a doubled backslash does not escape it', () => {
+    expect(slugsOf('a <!-- one\n[[people/hidden-example]] two --> b [[people/alice-example]]\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('x \\\\<!-- [[people/hidden-example]] --> [[people/alice-example]]\n')).toEqual(['people/alice-example']);
   });
 });
 
