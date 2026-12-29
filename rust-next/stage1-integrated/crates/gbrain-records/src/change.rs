@@ -389,8 +389,11 @@ impl Writer<'_> {
             }
             let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
             text = was != *body;
-            let says = |p: &Page| (p.title.clone(), p.kind.clone(), p.frontmatter.clone(), p.content_hash.clone(), p.slug.clone());
-            if !text && says(o) == says(&new) {
+            // On an open page the time is for all who read it, so a line that they don't see doesn't move it.
+            let is_open = !o.is_private() && !new.is_private();
+            let shown = |b: &Body| b.open.clone().filter(|_| is_open).unwrap_or_else(|| (b.truth.clone(), b.timeline.clone()));
+            let says = |p: &Page| (p.title.clone(), p.kind.clone(), p.frontmatter.clone(), p.slug.clone());
+            if shown(&was) == shown(body) && says(o) == says(&new) {
                 new.updated_at.clone_from(&o.updated_at);
             }
             if !o.is_private() && new.is_private() {
