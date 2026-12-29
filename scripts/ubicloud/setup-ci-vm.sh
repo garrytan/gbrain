@@ -33,7 +33,7 @@
 # Knobs: SLOTS (default nproc), BUN_VERSION (default 1.4.4), NODE_VERSION
 # (default 24.18.0), GITLEAKS=0|1,
 # CHECKOUT (default .), CHECKOUT_MARKER (default: none, checkout present),
-# PG_IMAGE (default pgvector/pgvector:pg16 pinned to the digest CI shadow jobs
+# PG_IMAGE (default pgvector/pgvector:pg16 pinned to the digest CI jobs
 # use, because the shadow seed suites compare text folding against the server;
 # ci-ubicloud.ts --pg-image, e.g.
 # pgvector/pgvector:pg15 for the #7112 compatibility audit),

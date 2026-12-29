@@ -7,9 +7,8 @@
  * trust-floor, quarantine, holder, redaction, and budget caps have run.
  * Zero DB queries, zero LLM calls, zero engine-specific behavior.
  *
- * Honest naming: `missing_from_results` reports query content terms absent from
- * every returned row (NOT proof of corpus absence — full batched 3-engine
- * `corpus_missing` lands post-Rust Parts 5–9).
+ * Honest naming: `missing_from_results` reports query content terms absent from every returned
+ * row.
  *
  * Zero-bloat contract:
  *   - Omit `term_evidence` completely when `missing_from_results.length === 0`

@@ -25,8 +25,8 @@ function isValidPagesUpdated(raw: unknown): raw is string[] {
 /** Row kinds whose source_ref and summary name one page while pages_updated stays empty. */
 const PAGE_REF_TYPES = new Set(['facts:absorb', 'write-verify-guard']);
 
-/** A file URL or an absolute, home-relative, relative or Windows path token in a free-form source_ref. */
-const HOST_PATH_RE = /(^|\s)(?:file:\/\/|\.{1,2}[\\/]|~?\/|[A-Za-z]:[\\/])\S*/g;
+/** A file URL or an absolute, home-relative, relative or Windows path in a free-form source_ref, to the end: a path may hold spaces. */
+const HOST_PATH_RE = /(^|\s)(?:file:\/\/|\.{1,2}[\\/]|~?\/(?=\S)|[A-Za-z]:[\\/])[\s\S]*/;
 
 /** A source_ref as a remote reader sees it: a sync row keeps only its commit, an import row names no directory. */
 function remoteSourceRef(sourceType: string, ref: string): string {

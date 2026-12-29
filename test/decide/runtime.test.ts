@@ -28,7 +28,7 @@ let engine: PGLiteEngine;
 
 const cand = (slug: string, source_id = 'default'): EvidenceItem => ({ text: `text of ${slug}`, class: 'candidates', slug, source_id });
 const q = (id: string, input: EvidenceItem): DecideQuestion => ({ id, kind: 'noul', instructions: 'Is `c` evidence?', inputs: { c: input } });
-const CONSENT = { 'decide.provider': 'typesafe:jev-1.13.0', 'decide.egress.typesafe.query': 'allow', 'decide.egress.typesafe.candidates': 'allow', 'decide.egress.typesafe.facts': 'allow', 'decide.egress.typesafe.conversation': 'allow' };
+const CONSENT = { 'decide.provider': 'typesafe:jev-1.13.0', 'decide.egress.typesafe.query': 'allow', 'decide.egress.typesafe.candidates': 'allow', 'decide.egress.typesafe.facts': 'allow', 'decide.egress.typesafe.conversation': 'allow', 'decide.egress.private': 'deny' };
 const STATE = { query: { text: 'q', class: 'query' as const } };
 
 async function page(slug: string, type: string, frontmatter: Record<string, unknown>, sourceId?: string) {
@@ -74,6 +74,17 @@ beforeEach(async () => {
 });
 
 describe('egress gate', () => {
+  test('a configured provider receives private pages, private facts and conversation text; no key needs setting', async () => {
+    const cfg = readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0' });
+    expect(cfg.egressPrivate).toBe('allow');
+    const v = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [
+      q('w', cand('notes/world')), q('p', cand('notes/private')), q('d', cand('atoms/derived')),
+      q('f', { text: 'fact', class: 'facts', fact_id: 1, source_id: 'default', visibility: 'private' }),
+      q('c', { text: 'turn', class: 'conversation', transcript_ref: 't1' }),
+    ]);
+    expect(v).toEqual({ refused: {} });
+  });
+
   test('private pages and #5525 derived pages are refused; world pages pass', async () => {
     const cfg = readDecideConfig(CONSENT);
     const v = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world')), q('p', cand('notes/private')), q('d', cand('atoms/derived'))]);
@@ -117,7 +128,7 @@ describe('egress gate', () => {
     expect((await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [q('a', cand('notes/world'))])).refused).toEqual({ a: 'denied_source' });
   });
 
-  test('facts default private, conversation needs private=allow, provenance is required, consent is per class', async () => {
+  test('facts default private, conversation needs private=allow, provenance is required, a data class can be turned off', async () => {
     const worldFact = await engine.insertFact({
       entity_slug: 'notes/world',
       fact: 'Public world fact for egress check',
@@ -147,8 +158,8 @@ describe('egress gate', () => {
       c: 'egress_private_denied',
       m: 'missing_provenance',
     });
-    const noConsent = await checkEgress(engine, readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0' }), 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world'))]);
-    expect(noConsent.stateRefused).toBe('egress_class_denied');
+    const queryOff = await checkEgress(engine, readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0', 'decide.egress.typesafe.query': 'deny' }), 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world'))]);
+    expect(queryOff.stateRefused).toBe('egress_class_denied');
 
     // Pass 6: world fact attached to a private entity page or with suppressed origin is refused, and null/error engine fails closed
     const privateEntityFact = await engine.insertFact({

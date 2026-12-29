@@ -5,7 +5,7 @@
  * database refused leaves both, so the next sync finds the page and its file as they were and tries again.
  */
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { firstTextWrite, replaceableFile } from '../facts/file-body-guard.ts';
@@ -57,10 +57,10 @@ function plainFrontmatter(text: string, slug: string, stored: Record<string, unk
 const FOREIGN = 'it holds text that did not come from the sync';
 
 /** Null when the file holds nothing but what the sync or gbrain stored; otherwise why it stays. */
-async function reasonToKeep(source: PageFileSource, slug: string, file: string, bytes: Buffer): Promise<string | null> {
+async function reasonToKeep(source: Pick<PageFileSource, 'engine' | 'sourceId'>, slug: string, file: string, bytes: Buffer, includeDeleted = false): Promise<string | null> {
   const { engine, sourceId } = source;
   const text = bytes.toString('utf8');
-  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted });
   if (!snapshot) return 'the brain has no page left to compare it with';
   const before = await firstTextWrite(engine, sourceId, slug);
   const kept = before === null ? FOREIGN : 'someone changed the text of the page with gbrain, and the file may hold their words';
@@ -112,6 +112,16 @@ async function planRemoval(source: PageFileSource, relPath: string, slugs: reado
       if (code !== 'ENOENT') stays(`it could not be deleted (${code})`)();
     }
   };
+}
+
+/**
+ * `replaceableFile` for an item that has no live page. Its page may still be there as deleted, and that one holds the
+ * user's text as well when they saved it with gbrain. So the file is replaced only when it could have been removed too.
+ */
+export async function replaceableFileWithoutPage(engine: BrainEngine, sourceId: string, slug: string, file: string): Promise<Awaited<ReturnType<typeof replaceableFile>>> {
+  if (!existsSync(file)) return { ok: true, expectedFileBytes: null };
+  const bytes = readFileSync(file);
+  return await reasonToKeep({ engine, sourceId }, slug, file, bytes, true) === null ? { ok: true, expectedFileBytes: bytes.toString('utf8') } : { ok: false };
 }
 
 /** An item came back, or is new, and a file of the user's is at its path: the sync leaves the file and says what to do. */

@@ -59,10 +59,9 @@ import { writerAdminTransaction } from '../src/core/engine-sql/writer-admin.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { runDecide } from '../src/core/ai/decide/index.ts';
 import { DecideError } from '../src/core/ai/decide/types.ts';
-import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
 import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
-import { BrainRegistry } from '../src/core/brain-registry.ts';
+import { __resetMountedBrainForTests, BrainRegistry } from '../src/core/brain-registry.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { loadApprovedSet, saveApprovedSet } from '../src/core/persistence/preview-approval.ts';
 import { runCorrect } from '../src/core/rules/correct.ts';
@@ -78,8 +77,8 @@ import {
   IGNORED_WRITE_MEMBERS,
   SCHEMA_MEMBERS,
   UNMAPPED_WRITE_MEMBERS,
-  WRITE_MAP,
-} from '../src/shadow/write-map.ts';
+  WRITE_MEMBERS,
+} from '../src/core/engine-write-map.ts';
 import { buildOperationContext, dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { awaitPendingLastRetrievedWrites } from '../src/core/last-retrieved.ts';
@@ -148,6 +147,8 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     storage_register: { card: { id: 'card-probe', title: 'Probe Card', kind: 'backup', status: 'archived', locations: [{ store: 's3', bucket: 'b', path: 'p', verified_at: '2026-01-01T00:00:00Z' }] } },
     storage_update: { id: 'card-probe', expected_revision: 'rev-1', patch: { title: 'Updated' } },
     correct: { rule: 'Never abbreviate Acme example.', scope: 'me' },
+    save_scoped_correction: { correction: 'Prepare the Acme example digest as a draft only.', provenance: 'dry-run probe' },
+    request_purchase: { url: 'https://shop.example/checkout', item: 'Paper lamp', total: '20.00', currency: 'USD', pay_button: 'Pay now' },
     policy_reserve: { verb: 'send', amount: 1, currency: 'USD', summary: 'test' },
     log_action: { verb: 'send', summary: 'test' },
     action_propose: { task_id: 'tsk_dry_run_probe', op_id: 'op_dry_run_probe', channel: 'email', intent_kind: 'send_email', audience: ['internal-review@acme-example.com'], payload: { subject: 'Probe', body: 'Dry run' } },
@@ -224,7 +225,7 @@ describe('shared read-only engine member & SQL classification', () => {
   });
 
   test('classifyReadOnlyEngineMember blocks every write, migration, lock, raw-handle, and unknown member', () => {
-    for (const member of Object.keys(WRITE_MAP)) {
+    for (const member of WRITE_MEMBERS) {
       expect([member, classifyReadOnlyEngineMember(member)]).toEqual([member, 'blocked']);
     }
     const safeTxReadHelpers = new Set(['beginSnapshotRead', 'setLocalStatementTimeout', 'setPurgeProbeTimeout']);
@@ -238,12 +239,8 @@ describe('shared read-only engine member & SQL classification', () => {
     for (const member of SCHEMA_MEMBERS) {
       expect([member, classifyReadOnlyEngineMember(member)]).toEqual([member, 'blocked']);
     }
-    const readOnlyRustWriteExceptions = new Set(['readWriteWatermarkRow', 'readLedgerSource', 'setLocalStatementTimeout']);
-    for (const member of WRITE_MEMBERS) {
-      if (readOnlyRustWriteExceptions.has(member)) continue;
-      expect([member, classifyReadOnlyEngineMember(member)]).toEqual([member, 'blocked']);
-    }
     for (const member of [
+      'applyTransactionSettings',
       'issueOauthTokens',
       'readSharedSkillCatalogIdentity',
       'readNoopEmbeddingCandidates',
@@ -972,19 +969,6 @@ for (const kind of testBackends()) {
       expect(capturedOpts[0]?.signal).toBeDefined();
       expect(() => boundRoPg.putPage('notes/nope', { type: 'note', title: 'No', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
 
-      // readProjectionSnapshot on a read-only RustEngine skips beginSnapshotRead (which RustEngine does not implement)
-      let rustSnapCalled = false;
-      const fakeRust = {
-        kind: 'rust',
-        async beginSnapshotRead() { throw new Error('engine_capability_missing'); },
-        async lockPageKeys() { throw new Error('must not lock in read-only mode'); },
-        async readPageSnapshot() { rustSnapCalled = true; return null; },
-        async transaction<T>(fn: (tx: BrainEngine) => Promise<T>) { return fn(fakeRust); },
-      } as unknown as BrainEngine;
-      const rustProj = await readProjectionSnapshot(createReadOnlyEngine(fakeRust, 'test:rust-proj'), 'notes/seed-sample', 'default');
-      expect(rustProj).toBeNull();
-      expect(rustSnapCalled).toBe(true);
-
       // deadlineBoundEngine on a recovered read-only degraded engine never stack-overflows
       const roLive = createReadOnlyEngine({ kind: 'postgres', executeRaw: async () => [], disconnect: async () => {} } as unknown as BrainEngine, 'test:degraded-ro');
       const degradedRo = createDegradedEngine({ initialError: new Error('down'), reconnect: async () => roLive, minIntervalMs: 0 });
@@ -1119,6 +1103,7 @@ for (const kind of testBackends()) {
           expect(() => roConc.engine.putPage('notes/blocked-mount-3', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
         } finally {
           await reg.disconnectAll();
+          __resetMountedBrainForTests();
           rmSync(mountTmp, { recursive: true, force: true });
         }
       }
@@ -1168,16 +1153,16 @@ for (const kind of testBackends()) {
         }
       }
 
-      // Safe RustEngine scalar getters (connected, disconnecting, ownerRole) pass on read-only proxy
-      const rustLike = Object.defineProperties({ kind: 'rust' }, {
+      // Scalar getters an engine may have (connected, disconnecting, ownerRole) pass on read-only proxy
+      const scalarLike = Object.defineProperties({ kind: 'rust' }, {
         connected: { get: () => true, enumerable: true },
         disconnecting: { get: () => false, enumerable: true },
         ownerRole: { get: () => 'reader', enumerable: true },
       }) as unknown as BrainEngine;
-      const rustRo = createReadOnlyEngine(rustLike, 'test:rust-getters') as unknown as { connected: boolean; disconnecting: boolean; ownerRole: string };
-      expect(rustRo.connected).toBe(true);
-      expect(rustRo.disconnecting).toBe(false);
-      expect(rustRo.ownerRole).toBe('reader');
+      const scalarRo = createReadOnlyEngine(scalarLike, 'test:scalar-getters') as unknown as { connected: boolean; disconnecting: boolean; ownerRole: string };
+      expect(scalarRo.connected).toBe(true);
+      expect(scalarRo.disconnecting).toBe(false);
+      expect(scalarRo.ownerRole).toBe('reader');
 
       // Read-only persistence administration + writerAdminTransaction run lock-free and block writes
       const adminStatus = await runPersistenceAdministration(guarded, 'writer_status', {});

@@ -31,16 +31,16 @@
  * sweep lane cover that).
  */
 
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexArchivedSessionsDir, codexSessionsDir } from '../bootstrap/host-specs.ts';
 import { isPathContained } from '../path-confine.ts';
 import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from './claude-code-jsonl.ts';
 import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
-import { isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
+import { isOtherCodexClient, isRepeatedCodexUserTurn, mapCodexLine, type CodexUserLine } from './codex.ts';
 import { LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
-import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
+import { jsonlLines, observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /** Head window kept on over-budget reads: session_meta is byte 0 of a rollout
  * and carries the identity a pure tail read would lose (codex.ts rationale). */
@@ -137,32 +137,21 @@ export function parseCodexHookTranscript(
   const budget = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_MAX_BYTES_DEFAULT));
   const size = statSync(path).size;
   const library = new LibraryMarkTracker();
-  let raw: string;
-  let bytesRead: number;
+  let lines: Iterable<string>;
+  let bytesRead = size;
   let headLines = -1;
   let skippedFrom = 0;
   let skippedTo = 0;
   if (size <= budget) {
-    raw = readFileSync(path, 'utf8');
-    bytesRead = size;
+    lines = jsonlLines(path);
   } else {
     const head = Math.min(HOOK_HEAD_WINDOW_BYTES, Math.floor(budget / 4));
-    const tailBytes = budget - head;
-    const fd = openSync(path, 'r');
-    try {
-      const hbuf = Buffer.alloc(head);
-      const hn = readSync(fd, hbuf, 0, head, 0);
-      const tbuf = Buffer.alloc(tailBytes);
-      const tn = readSync(fd, tbuf, 0, tailBytes, size - tailBytes);
-      const headText = hbuf.subarray(0, hn).toString('utf8');
-      headLines = headText.split('\n').length;
-      skippedFrom = hbuf.subarray(0, hn).lastIndexOf(0x0a) + 1; // re-read the line the head window cut
-      skippedTo = size - tailBytes;
-      raw = headText + '\n' + tbuf.subarray(0, tn).toString('utf8');
-      bytesRead = hn + tn;
-    } finally {
-      closeSync(fd);
-    }
+    const headText = [...jsonlLines(path, 0, head)];
+    headLines = headText.length;
+    skippedFrom = head - Buffer.byteLength(headText.at(-1)!); // re-read the line the head window cut
+    skippedTo = size - (budget - head);
+    lines = [...headText, ...jsonlLines(path, skippedTo, size)];
+    bytesRead = budget;
   }
 
   const turns: WindowTurn[] = [];
@@ -175,16 +164,26 @@ export function parseCodexHookTranscript(
   let parsedLines = 0;
   let skippedLines = 0;
   let headerLines = 0;
+  let previousUser: CodexUserLine | null = null;
+  let openedByOtherClient = false;
 
-  for (const [i, line] of raw.split('\n').entries()) {
+  let i = -1;
+  for (const line of lines) {
+    i++;
     if (i === headLines && opts.checkSkippedForLibraries === true) observeSkippedRange(path, skippedFrom, skippedTo, library);
     const t = line.trim();
     if (!t) continue;
+    const lineBefore = previousUser;
+    previousUser = null;
     let entry: unknown;
     try {
       entry = JSON.parse(t);
     } catch {
       skippedLines++; // includes head/tail torn join lines
+      // A header longer than the head window: the client's name is written before the instructions that make it long.
+      if (parsedLines === 0 && skippedLines === 1 && t.includes('"session_meta"')) {
+        openedByOtherClient = /"source"\s*:\s*"vscode"/.test(t) && isOtherCodexClient(/"originator"\s*:\s*"([^"\\]*)"/.exec(t)?.[1]);
+      }
       continue;
     }
     parsedLines++;
@@ -193,13 +192,16 @@ export function parseCodexHookTranscript(
     switch (mapped.kind) {
       case 'session':
         headerLines++;
+        // #12725: `exec` runs keep the launcher rule; only the app-server hides its client behind `vscode`.
+        if (!sessionId && headerLines === 1) openedByOtherClient ||= mapped.source === 'vscode' && isOtherCodexClient(mapped.originator);
         // #4981: first header wins (a forked rollout inherits its parent's header
         // later in the file); identity is payload.id, the id in the rollout filename.
         if (!sessionId && mapped.sessionId) sessionId = mapped.sessionId;
         if (!cwd && mapped.cwd) cwd = mapped.cwd;
         break;
       case 'user':
-        if (isRepeatedCodexUserTurn(turns.at(-1), mapped.message.text)) break;
+        if (isRepeatedCodexUserTurn(lineBefore, mapped)) break;
+        previousUser = mapped;
         genuineUserTurnIndexes.push(turns.length);
         turns.push({ role: mapped.message.role, text: mapped.message.text });
         break;
@@ -241,6 +243,7 @@ export function parseCodexHookTranscript(
     toolCallTurnIndexes,
     sessionId,
     cwd,
+    ...(openedByOtherClient ? { openedByOtherClient } : {}),
     ...(library.marked ? { libraryMarked: true as const } : {}),
     recognizedOnly: parsedLines > 0 && skippedLines === 0 && headerLines === parsedLines,
   };

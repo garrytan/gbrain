@@ -14,7 +14,7 @@ import { assembleContextPack, assembleTurnContext } from '../src/core/context/tu
 import { makeContextPackIpcHandler } from '../src/mcp/context-pack-handler.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { formatGetPage, printPagedPage, readWholePageMarkdown } from '../src/cli/page-render.ts';
-import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { fencePageText, fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { createHash } from 'node:crypto';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { asOwner } from './helpers/owner-tier.ts';
@@ -340,17 +340,17 @@ describe('item 6: the thin client\'s paged read of a quoted page prints it insid
     let out = '';
     await printPagedPage(host, { slug }, async text => { out += text; });
     expect(cell(out, CODE.body)).toBe('fenced');
-    expect(out).toBe(fenceTranscriptText(total, slug));
+    expect(out).toBe(fencePageText(total, slug));
     let json = '';
     await printPagedPage(host, { slug, json: true }, async text => { json += text; });
-    expect(JSON.parse(json).content).toBe(fenceTranscriptText(total, slug));
+    expect(JSON.parse(json).content).toBe(fencePageText(total, slug));
     expect((await readWholePageMarkdown(host, { slug })).markdown).toBe(total);
   });
 
   test('a read through an alias prints the fence naming the page the host returned', async () => {
     let out = '';
     await printPagedPage(host, { slug: 'notes/old-name-alias' }, async text => { out += text; });
-    expect(out).toBe(fenceTranscriptText(total, slug));
+    expect(out).toBe(fencePageText(total, slug));
   });
   test('a text with a million backtick runs is fenced without overflowing the stack', () => {
     expect(fenceTranscriptText('`x'.repeat(1_000_000), slug).endsWith('\n```')).toBe(true);

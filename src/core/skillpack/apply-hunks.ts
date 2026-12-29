@@ -10,9 +10,10 @@
  * conflicts — skip it and report.
  *
  * Two-way diff against gbrain's CURRENT bundle (no scaffold-time base
- * tracking). Conflicting hunks are skipped, not merged — the agent
- * picks them up via the conflict report and merges by hand. This is
- * the explicit "agent is the merge driver" contract.
+ * tracking). Conflicting hunks are skipped, not merged. Both callers
+ * diff the live file against the bundle, so they write the bundle's own
+ * text when every hunk applies and nothing at all when one conflicts
+ * (#12344); the agent merges a conflicting file by hand.
  *
  * No system `patch(1)` dependency — portable to every gbrain target.
  */
@@ -37,6 +38,8 @@ export interface Hunk {
 export interface ParsedDiff {
   hunks: Hunk[];
 }
+
+const NO_NEWLINE_MARKER = '\\ No newline at end of file';
 
 export class ApplyHunksError extends Error {
   constructor(message: string, public code: 'parse_error') {
@@ -82,17 +85,17 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
     let oldNoNewlineAtEnd = false;
     let newNoNewlineAtEnd = false;
 
-    // Collect body lines until we hit the next hunk header, file header,
-    // or end of input. Track `\ No newline at end of file` markers and
-    // attribute them to the line they follow. Don't break early on
-    // line-counts being met — a `\` marker can legitimately follow the
-    // last body line.
+    // The header's line counts say where the body ends: a removed `---` rule
+    // or an added `++i` reads like a file header but is body text (#12344).
+    // Only a `\ No newline at end of file` marker may follow the last body
+    // line; it is attributed to the line it follows.
     let aSeen = 0;
     let bSeen = 0;
     while (i < lines.length) {
       const ln = lines[i];
-      if (ln.startsWith('@@') || ln.startsWith('---') || ln.startsWith('+++')) break;
-      if (ln === '\\ No newline at end of file') {
+      const complete = aSeen >= oldCount && bSeen >= newCount;
+      if (ln.startsWith('@@') || (complete && ln !== NO_NEWLINE_MARKER)) break;
+      if (ln === NO_NEWLINE_MARKER) {
         // Attribute to the previous body line — was it from a or b?
         if (body.length > 0) {
           const prev = body[body.length - 1].charAt(0);
@@ -119,15 +122,6 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
       }
       body.push(ln);
       i += 1;
-      // Once counts are met, peek ahead: if the next line is a `\`
-      // marker, keep going to consume it. Otherwise we're done with
-      // this hunk.
-      if (aSeen >= oldCount && bSeen >= newCount) {
-        if (i >= lines.length || lines[i] !== '\\ No newline at end of file') {
-          break;
-        }
-        // else loop continues and consumes the marker
-      }
     }
 
     hunks.push({

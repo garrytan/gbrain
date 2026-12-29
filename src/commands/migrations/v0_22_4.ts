@@ -213,7 +213,7 @@ export const v0_22_4: Migration = {
         `report to ${auditReportPath()}, and queues a TODO with the exact fix ` +
         'command for malformed frontmatter only. Missing frontmatter is treated as optional metadata ' +
         'coverage for broad document sources. Run `gbrain frontmatter validate <source-path> --fix` ' +
-        `to repair (creates centralized backups under ${gbrainPath('backups', 'frontmatter')}). Ships frontmatter-guard.`
+        `to see the repair, and add --yes to write it (creates centralized backups under ${gbrainPath('backups', 'frontmatter')}). Ships frontmatter-guard.`
       );
     },
   },

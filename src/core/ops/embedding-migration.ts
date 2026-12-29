@@ -25,7 +25,7 @@ const migrate_embeddings: Operation = {
     dim: { type: 'number', description: "Target dimensions. Defaults to the provider recipe's declared width; required when the recipe declares none." },
     dry_run: { type: 'boolean', description: 'Plan + cost estimate only; change nothing.' },
     yes: { type: 'boolean', description: 'Confirm the re-embed spend + destructive schema change. Required for a live run.' },
-    max_cost_usd: { type: 'number', description: 'Finite total paid authorization. Required for new work and must cover plan.worst_case_authorization (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume preserves debits. Increase explicitly to renew.' },
+    max_cost_usd: { type: 'number', description: 'Finite total paid authorization. Optional: yes=true alone authorizes plan.worst_case_authorization. When given it must cover that worst case (else refused with embedding_budget_below_worst_case before any change); requests settle to reported usage, resume keeps the stored total and its debits. Increase explicitly to renew.' },
     retarget: { type: 'boolean', description: 'Abandon a DIFFERENT in-flight migration target and start this one (the abandoned target is recorded in the marker history).' },
     reranker: { type: 'string', description: 'Reranker companion action: auto (default), off, keep, or an explicit provider:model (e.g. voyage:rerank-2.5). Reranker config lives on the DB plane.' },
   },
@@ -75,6 +75,7 @@ const migrate_embeddings: Operation = {
     const result = await executeMigrationFlow(ctx.engine, planCtx, {
       to,
       maxCostUsd: p.max_cost_usd as number | undefined,
+      approved: true,
       ...(dim !== undefined && { dim }),
       ...(p.retarget === true && { retarget: true }),
       ...(typeof p.reranker === 'string' && { reranker: p.reranker }),

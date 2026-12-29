@@ -36,10 +36,12 @@ import { newestCommitMs } from '../../core/source-health.ts';
 import { gitRelativePath } from '../../core/sync-git.ts';
 import {
   readSyncAnchor,
+  sourceCommitAnchorAllowed,
   writeSyncAnchor,
   writeChunkerVersion,
   type SlugRootMode,
 } from '../../core/sync-anchor.ts';
+import { detachPages } from '../../core/persistence/detached-pages.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import {
@@ -50,6 +52,7 @@ import {
   listSkipWorktreePaths,
   massReconcileAllowed,
   pagesBeforeArrivals,
+  pathsMaybeCommitted,
   readSyncDeleteCaps,
   syncDeleteTripOf,
   syncDeleteTripText,
@@ -322,7 +325,8 @@ export async function performFullSync(
   if (!opts.noEmbed) {
     try {
       const { runEmbedCore } = await import('../embed.ts');
-      await runEmbedCore(engine, { stale: true });
+      // This source only: what other sources still wait for was put off on purpose, and no estimate counted it.
+      await runEmbedCore(engine, { stale: true, sourceId: fullSourceId });
       embedded = result.imported;
     } catch (e: unknown) {
       const { EmbeddingDimMismatchError } = await import('../embed.ts');
@@ -451,7 +455,7 @@ async function reportBlockedFullSync(
       serr(
         `\nFull sync blocked: ${fileFailCount} file(s) failed:\n` +
         `${codeBreakdown}\n${formatFailedFileList(result.failures)}\n\n` +
-        `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix auto-repairs), ` +
+        `Pinpoint a file with 'gbrain frontmatter validate <path>' (--fix shows the repair), ` +
         `fix the YAML and re-run, or use '--skip-failed'. A file ` +
         `that keeps failing auto-skips after ${resolveAutoSkipThreshold()} consecutive syncs.`,
       );
@@ -708,7 +712,7 @@ async function reconcileFullSyncDeletes(
       const everCommitted = company ? null : listEverCommittedPaths(gitContextRoot);
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
-      const dbOnlySlugs: string[] = [];
+      let dbOnlySlugs: string[] = [];
       const toGitPath = (p: string): string => {
         const norm = p.replace(/\\/g, '/');
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
@@ -734,6 +738,21 @@ async function reconcileFullSyncDeletes(
           `No pages were deleted. Check the checkout first; if the removal is intended, raise the cap (gbrain config set ${trip === 'max_deletes' ? 'sync.max_deletes' : 'sync.max_delete_ratio'}.source.${sid} <value>) or re-run with GBRAIN_ALLOW_MASS_RECONCILE=1.`);
         deletableSlugs = [];
         withheld = true;
+      }
+      // Where the last synced commit is in no branch any more (rewritten history, another repository, another computer's unpushed
+      // commits), "never committed" isn't proven: such a page is kept in the database only and named, and no file is written.
+      if (dbOnlySlugs.length > 0 && previousCommit) {
+        const unproven = new Set(pathsMaybeCommitted(gitContextRoot, previousCommit, dbOnlySlugs.map(slug => toGitPath(pathBySlug.get(slug)!))));
+        const isUnproven = (slug: string) => unproven.has(toGitPath(pathBySlug.get(slug)!));
+        const kept = dbOnlySlugs.filter(isUnproven);
+        if (kept.length > 0) {
+          dbOnlySlugs = dbOnlySlugs.filter(slug => !isUnproven(slug));
+          const own = (await sourceCommitAnchorAllowed(engine, sid, gitContextRoot)).owns; // a sync of any other directory changes nothing about them
+          if (own) await detachPages(engine, sid, kept);
+          serr(`\n  Kept ${kept.length} page(s) of source '${sid}' ${own ? 'in the database only' : 'as they are'} and wrote no file: ${kept.slice(0, 10).join(', ')}${kept.length > 10 ? ', ...' : ''}.\n` +
+            `  Their files are gone, and the last synced commit ${previousCommit.slice(0, 8)} is not in this checkout's branches (rewritten history, another repository, or commits not pulled yet).\n` +
+            `  If a file comes back, the next sync links its page to it again. Delete a page you removed on purpose with gbrain delete <slug>.`);
+        }
       }
       if (dbOnlySlugs.length > 0) {
         let reExported = 0;

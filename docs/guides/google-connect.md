@@ -517,23 +517,61 @@ deep backfill carries on. A thread that keeps failing is held (see
 source synced after its first sync; a source that has never synced stays idle
 until you run `gbrain sync --source <id>` once.
 
+### What an email page keeps
+
+Each message is stored as its sender's own words. Quoted text of the message
+being answered is left out, and answers written above, below or between the
+quoted lines are kept. When inline attachments split a message into several
+pieces, every piece is kept.
+
+A thread's messages share 500,000 bytes. When they need more, the longest ones
+are cut to one common length of about 8,000 characters or more, so a thread of
+very many long messages can still pass that size. A cut message ends with
+`[truncated]` and its page has `thread_incomplete: true`. The sync log and
+`messages_truncated` in the sync result (also with `--json`) count the messages
+that run cut.
+
+Some text is still left out:
+
+- comments typed inside an Outlook `-----Original Message-----` block
+- anything under a reply header when the mail program did not mark the quoted
+  lines
+- everything from a signature line (`-- `) down, when the reply was written
+  above the quote and the signature is the first thing below it
+
+A page is written when its thread is read, and a thread is read again only
+when it changes. Pages that an earlier version stored with missing text stay
+that way, also after `--full`, until the thread changes in Gmail: a new message,
+or a label such as a star. On a gbrain.io source only a new message counts. That
+sync reads the whole thread again.
+
 ### When an item is deleted in Google
 
 A deleted contact, a cancelled event and, with `--full`, a mail thread that is
-gone take their page out of the brain; facts saved about them stay. The page's
-file goes with the page, unless it holds text of your own. On a brain without
+gone take their page out of the brain.
+
+The page is hidden together with what you added to it: takes, timeline entries,
+tags and the facts saved in it. For 72 hours `gbrain restore <slug>` brings it back. After that
+GBrain keeps a copy that only you can read: `gbrain pages kept` lists it,
+`gbrain pages kept restore <id>` brings it back, and `gbrain pages kept erase <id>`
+deletes it for good ([what a deletion keeps](memory-boundaries.md)). A sync that
+finds the item still gone may hide a restored page again.
+
+The page's file goes with the page, unless it holds text of your own. On a brain without
 managed writes, such a file stays on disk and the sync names it:
 
 `[google] the page of people/alice-example.md left the brain. Its file … stays: it holds text that did not come from the sync.`
 
 The same happens to the old file when a page moves to a new name, for example
-because an event got another date: the new page doesn't have your notes, the
-old file does. Delete the file yourself once you no longer need it. If the item
+because an event got another date: notes you typed into the old file stay in
+that file and are not on the new page. Delete the file yourself once you no longer need it. If the item
 comes back, the sync leaves the file alone and asks you to move or delete it
 first.
 
-An edit you made with `gbrain put` is in the brain only, not in this file, and
-leaves with the page.
+An edit you made with `gbrain put` is in the brain only, not in this file. It
+goes along when the page moves to a new name. When the item is deleted, it is
+hidden with the page and is in its copy, and it is on the page again when the
+item comes back within those 72 hours.
 
 Two limits:
 
@@ -563,7 +601,14 @@ calendar pages."*
   source has no checkout), source-scoped and bounded by the cycle's 3-minute
   stale-drain budget; a large backlog finishes over later cycles. The cycle
   reports `extract: ok` with `database_only: true`. On demand:
-  `gbrain extract --stale`.
+  `gbrain extract --stale`. Notes you add to a page's timeline stay when the
+  connector updates that page.
+- **Your own text on a page.** What you or your agent write into the page of an
+  email thread, event or contact stays when the item changes. The sync writes
+  the item's part anew and moves your text, with any title or header field you
+  changed, to "Notes added to this page" at the end. Edit or delete it there.
+  It also goes along when the page gets another name. Text the item itself no
+  longer has, such as a deleted message, doesn't come back as a note.
 - **Open loops.** Every Gmail sweep queues commitment extraction for the
   threads it touched, on managed and unmanaged brains. The sync result carries
   `loops_enqueue` (`enqueued`, `deferred`, `skipped_reason`), and every skip is
@@ -624,7 +669,8 @@ skipped silently:
   check;
 - the sync summary prints the held count and the retry command;
 - for Gmail, `gbrain waiting` returns `completeness: "partial"` and names each
-  held thread from the last 14 days (or with an unknown date).
+  held thread from the last 14 days (or with an unknown date). It is partial
+  too while saved mail was not read for promises (`unread_mail`).
 
 Contacts and Calendar items are held the same way, keyed
 `contact:<resource name>` and `event:<calendar id>:<event id>`. One failing

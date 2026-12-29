@@ -83,7 +83,7 @@ host, then `gbrain connect https://host/mcp --token gbrain_xxx --install` on
 each client.
 
 **Listing:** `--advertise verbs` (gbrain's registrations) lists the verbs
-plus `request_tools`, which describes the rest; all of `--surface` stays callable.
+plus `get_page`, `correct` and `request_tools`, which describes the rest; all of `--surface` stays callable.
 
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
@@ -114,7 +114,7 @@ have no per-client row: they serve the server-resolved surface directly.
 
 ## The verbs
 
-### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, session_id?, limit?, …) — read
+### recall(query?, question?, entity?, budget_tokens?, budget_policy?, source_id?, since?, until?, session_id?, limit?, …) — read
 
 Retrieve saved facts and (with `query`) budget-packed page snippets.
 
@@ -126,9 +126,20 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   of the frozen contract.) The window
   is measured on event time (`valid_from`); a fact with an unknown event date
   is left out unless `include_undated: true` (additive, full surface, #10288),
-  which also returns undated facts saved inside the window. It composes with
+  which also returns undated facts saved inside the window. `since_by: "saved"`
+  (additive, full surface, #13356) measures the window on when each fact was
+  saved, returns the oldest page first and echoes `since_by` and `read_at`; a
+  full page adds `resume_after: { since, after_fact_id }`, which the caller
+  passes back for the next page. It is refused with `max_chars`, `budget_tokens`,
+  `question` or `supersessions`. `since` composes with
   `entity` and `session_id` in the same query, before the per-arm limit. An
   unparseable value is rejected with `invalid_params`.
+- `until` (additive): the last day of a period, in the same date forms as
+  `query`. The pages dated from `since` to `until` come first and the normal
+  results fill the rest of `limit`. The facts then come back as if no period was
+  given, each with its own `valid_from`: a fact from before the period can still
+  hold in it. A call that searches no pages, or the supersession log, is refused
+  with `invalid_params`.
 - `limit` is a PER-ARM cap (facts and search results each).
 - `question`: optional string (at most 2,000 characters). The FACTS arm then
   returns active facts (every fact, expired and superseded included, with
@@ -198,10 +209,10 @@ Response — an additive SUPERSET of the plain facts envelope on EVERY call
 | `protocol_version` | int | always present (every verb, every call) |
 | `facts[]` | array | the base fact fields, PLUS per fact: `fact_id` (opaque STRING — the value `forget` accepts; the numeric `id` remains alongside it for compatibility) and `provenance` (the stored source attribution) |
 | `total` | int | count of facts returned |
-| `results[]` | array | search arm only: `slug`, `title`, `chunk`, `evidence`, `create_safety`, `provenance` (origin page slug), `source_id` (additive since #4830: the source the hit came from; on a federated read each hit names its own source, and a hit that carries none is labeled only when the read's scope is a single source, never a blind `default`) |
+| `results[]` | array | search arm only: `slug`, `title`, `chunk`, `evidence`, `create_safety`, `provenance` (origin page slug), `source_id` (additive since #4830: the source the hit came from; on a federated read each hit names its own source, and a hit that carries none is labeled only when the read's scope is a single source, never a blind `default`), `matched_alias` (additive: the other name of the subject, such as its code or nickname, by which the page was found), `more_matches` (additive: how many other passages of the page match about as well as the ones in `chunk`; `get_page` reads them). Over MCP a call that names no size holds 8 pages, more when they are short; a line after the answer names the rest and gives the call that returns them |
 | `search_degraded` | string? | present when keyword-only fallback fired |
 | `facts_order` | string | `relevance` (question passed, or query with no fact selector) or `newest` |
-| `facts[].relevance` | number? | question calls only: the ranking score (about 0 to 2.1); not a probability and not comparable across calls. When two facts about the same entity answer the same question (two jobs, two cities), the newer one is placed directly ahead of the older one even if its score is lower or below the admission rule, so the list is not strictly in score order; `valid_from` tells them apart |
+| `facts[].relevance` | number? | question calls only: the ranking score (about 0 to 2.1); not a probability and not comparable across calls. When two facts about the same entity answer the same question (two jobs, two cities), the newer one is placed directly ahead of the older one even if its score is lower or below the admission rule, and a newer fact that holds the same words of the question comes ahead of an older one it nearly ties with, so the list is not strictly in score order; `valid_from` and `created_at` tell them apart |
 | `facts_degraded` | object? | question calls only: `reason` (`keyword_only_no_embedding_provider`, `keyword_only_embedding_disabled`, `embed_timeout`, `embed_unavailable`, `no_query_terms`, `facts_embedding_column_missing`) and `unembedded` (facts in scope without a comparable embedding; the `facts_unembedded` notice carries the `gbrain embed --stale --facts` preview) |
 | `facts_calibration` | object? | question calls only, informational (additive since #6590): present when semantic matching ranked the facts on an embedding model whose fact admission floors were never measured; `status` (`unmeasured`) and `model_key` (`provider:model@dims`, the key doctor `fact_admission_floors` reports). A short or empty `facts[]` is then weaker evidence of "nothing matched". It never replaces `facts_degraded`; one `facts_calibration_unmeasured` notice (kind `info`) per brain per session explains it |
 | `budget_tokens` / `budget_used` / `dropped_count` | int? | present for a positive finite numeric budget, including when its floor is zero |
@@ -333,7 +344,10 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   never on `status_text`** (the human rendering). Supersession is
   implementation-defined; the reference rule: same entity + same kind +
   similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example").
+  supersedes the old ("X at acme-example" → "X left acme-example"), unless
+  the new one [may not end it](#what-may-end-a-fact-additive). When gbrain
+  had only extracted the same fact from a page, the response is `superseded` too:
+  the caller's fact replaces that one, so a change of the page can't remove it.
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -403,6 +417,9 @@ text equal to the target is `status: duplicate` and changes nothing. On success
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
 the same publication. Every `superseded` response carries `superseded_fact_id`.
+Other active copies with exactly the target's words, about the same entity in the
+same source, end with it, except copies more trusted than the writer. A remote
+caller ends only copies it can read, and no response mentions the others.
 `replaces` is left out of the starter surface's schema, but a starter client
 that passes it (per call or per `items[]` entry) is honored under the same
 target checks, so the `remember {fact, replaces}` call that `correct`'s
@@ -418,14 +435,38 @@ and `status_text` says there is nothing to forget. When `replaces` would refuse
 #### remember content_origin (additive)
 
 `content_origin` (string: `user_said`, `tool_output` or `inferred`): where the
-fact's text came from. `tool_output` (a web page, email, file or other tool's
-text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
+fact's text came from. `tool_output` (anything the user pasted, forwarded or
+attached without saying they checked it, and any tool's text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
 it at the agent tier (`agent_written`), so `user_said` never confers owner
 authority. Any other value is `invalid_params` listing the accepted values.
-Optional, and safety never depends on it. Like `replaces`, it is advertised on
-the verbs and full surfaces but left out of the starter surface's schema (to
-keep that tool list inside its size budget); a starter client that passes it
-is still honored. `put_page` and `capture` take the same parameter.
+Optional, and safety never depends on it. `remember` lists it on every
+surface, and each `items[]` entry takes its own. `put_page` and `capture` take
+the same parameter, listed on the full surface only.
+
+#### What may end a fact (additive)
+
+What the user said is ended only by the user, or by a save that names it.
+`content_origin` decides, on both facts:
+
+| New fact | Old fact `user_said`, or with no `content_origin` | Old fact `inferred` or `tool_output` |
+|---|---|---|
+| `user_said` | superseded | superseded |
+| no `content_origin` | both stay; superseded when `replaces` names it | superseded |
+| `inferred`, `tool_output` | both stay, `replaces` or not | superseded |
+
+When both stay, `status` is `inserted`, `contested` names the older fact and
+`status_text` says that they disagree. `recall` marks both as `contested`, and
+nothing waits for an approval. If the user said the new one, remember it again
+with `content_origin: "user_said"`: that ends the older fact and the unmarked
+copy together. A fact saved without `content_origin` counts as something the
+user may have said, because most facts saved before agents saw the field carry
+none. A save that only repeats the same text and adds an entity or a typed
+claim still links the copy as above, and the trust tiers still apply: a fact
+from outside never ends one an agent saved.
+
+The same rule holds for a page write that changes or drops rows of the
+`## Facts` table while marked `inferred` or `tool_output`, and for the nightly
+consolidation, which dates no end for a fact from a later one that may not end it.
 
 #### remember entity attribution fields (additive)
 
@@ -446,8 +487,9 @@ Optional response fields; clients must ignore any they do not know.
 Optional response fields; clients must ignore any they do not know.
 
 - `page: string`: the page whose `## Facts` table now holds the fact. It is
-  absent when the fact is on no page: an `entity` slug that has no page, or a
-  fact with no entity on a source that cannot hold `memory/unattributed`.
+  absent when the fact is on no page: an `entity` slug that has no page, a page
+  a connector writes, or a fact with no entity on a source that cannot hold
+  `memory/unattributed`.
   `remember` never creates an entity page.
 - `visibility`: `world` or `private`, as saved.
 - `persistence: { mode }`: `filesystem` when the write changed a page file,
@@ -457,6 +499,7 @@ Optional response fields; clients must ignore any they do not know.
   has no page to take the fact. `no_repo_configured`: the source has no
   checkout, so the database is its record. `disabled_by_config` and
   `subagent_sandbox`: write-through is off for the brain or for this caller.
+  `connector_page`: the entity is a page a connector writes (see below).
   `held_for: string`: on a source whose pages are canonical in Git, the
   entity a fact was saved for while it has no page; the fact is a row of a
   holding page (`page`) whose `entity` column names it, until maintenance
@@ -465,16 +508,33 @@ Optional response fields; clients must ignore any they do not know.
   `<folder>/memory/unattributed`; under a database-only folder that page has
   no file (`persistence.mode` `database`, `skipped: db_only`).
 
+- `database_only: true` and `note: string`: the fact is in the database and in
+  no file, on purpose. `note` says why, that rebuilding the brain from its files
+  would lose the fact, and that a database backup keeps it; relay it to the
+  user. Sent when `entity` is a page a connector writes (Google, GitHub,
+  meetings, Slack, iMessage, Apple Contacts, published works): gbrain adds no
+  fact to such a page's `## Facts` table. `entity_slug` still names the page,
+  and `recall`, `forget` and `replaces` work as for any fact.
+
 A fact saved for an entity with no page is stored and recalled like any
-other. Where the source's pages are in Git, the reply also carries one
+other. If the call sets no `visibility` and the caller can read a private page
+about the entity in another source, the fact is saved private and a
+`private_page_elsewhere` notice says how to save it on that page (`source_id`)
+or for everyone (`visibility: "world"`). Where the source's pages are in Git, the reply also carries one
 `entity_page_missing` notice per entity per session. While the fact is in the
 database only, the notice's step is `next: ask_user`: its `user_message` says
 the fact is saved in the database only and asks whether to create a page for
 the entity, and its fix is the `put_page` call to make once the user agrees.
 When the fact is held in Git (`write_through.held_for`), the notice only says
 where it is and that it moves once the page exists; it has no fix. Once the
-page exists, the next maintenance cycle can move the entity's facts into its
-Facts table and file. A brain with no Git repository gets no such notice.
+page exists, the next maintenance cycle writes the facts saved under its slug
+into its Facts table and file; facts saved under a bare name move with
+`gbrain repair facts-rehome`, after the user agrees. An `entity` slug that a
+page was renamed away from, and that no other page ever had, names that page, so
+`entity_slug` and `page` in the reply carry its current slug. A
+bare name that used to be a page's name is not resolved to it: the fact keeps
+the name, and the notice names the page and asks whether the fact is about it.
+A brain with no Git repository gets no such notice.
 
 #### remember items: several facts in one call (additive)
 
@@ -719,6 +779,10 @@ output_tokens, usd_estimate}, protocol_version }`.
 - The `cost` block is a BEST-EFFORT AGGREGATE (retries/multi-call flows sum;
   cache hits may undercount; token fields are `null` when a provider returns
   no accounting). Honest signal, not an invoice.
+- It is a model call of gbrain's own, paid by the key gbrain is configured
+  with, on top of what the calling agent spends: about $0.07 to $0.12 a call in
+  nine questions over long chats (Claude Opus 5.5, December 2026). An agent's own
+  cost total, Claude Code's included, does not contain it; read `cost`.
 - No LLM configured ⇒ the protocol error `unavailable` with a fix — never a
   fake answer.
 
@@ -972,7 +1036,7 @@ gbrain put notes/example --request-id 7f3c0e9a-0000-4000-8000-000000000001 --wai
 <a id="partial-page-edits-edit_page"></a>
 #### Partial page edits: edit_page (additive)
 
-`edit_page {slug, expected_revision, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
+`edit_page {slug, expected_revision?, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
 changes part of an existing page without resending it; agents should prefer it
 over `put_page` for small changes. Pass either `edits` or `section` (mutually
 exclusive) with `expected_revision` from `get_page`. Each `edits[]` item
@@ -993,12 +1057,35 @@ against their sanitized view, so private facts and non-world takes are never
 matched, echoed or diffed. The write goes through the same receipts, revision check,
 fences, write-through and grants as `put_page`, with revision-bound editing
 semantics: removing a materialized timeline bullet removes its timeline row.
+A `<REDACTED:pattern>` in the new text stands for the secret the page holds
+there: the secret stays, the receipt says so in `secrets_kept`, and a
+placeholder that fits more than one is refused with nothing saved
+([placeholders in saved text](../guides/write-refusals.md#placeholders-in-saved-text)).
+
+To add text under a heading, omit `expected_revision`: a `section` with `mode`
+`append` or `prepend` and no `occurrence` adds to the page as it is when the
+write lands. Agents that add at the same moment, to one section or to several,
+all keep their text; nothing is replaced. Such a call needs a `request_id`
+(repeating it adds once) and, when the connection reads several sources, a
+`source_id`. A missing heading is refused with the page's headings, unless
+`create_if_missing: true`. Every other edit still needs `expected_revision`.
+
+```json
+→ edit_page {"slug": "projects/example", "source_id": "default", "request_id": "c41d…",
+             "section": {"heading": "Status", "mode": "append", "content": "- Tests are green"}}
+```
 
 Success returns the committed receipt with the new `revision` and `diff`, a
 unified diff of your view capped at 8 KB (`diff_truncated: true` when cut).
 On a large page only the changed region is diffed; when that region is over
 4 million old-by-new line pairs the diff is one hunk replacing it whole and
 the receipt says `diff_coarse: true`.
+A page below the connection's read floor (`gbrain auth create --min-trust`,
+`trust.read_policy filter`) takes only a section append or prepend without
+`expected_revision`; the receipt says that it was saved and
+`diff_withheld: true`, without a line, date or type of the page, and a refusal
+lists no headings. Every other edit of it answers `page_not_found`, as
+`get_page` does, also when the connection wrote the page itself.
 Refusals name the edit and never include protected text:
 
 | Error | `detail` | Fix |
@@ -1032,7 +1119,7 @@ entities — entity cards + open threads + hot facts. Built for **session
 boundaries**: call it at session start and right after compaction. Never
 calls an LLM.
 
-`entities` accepts a string array or comma-separated string, capped at 8 (the response echoes the capped list). `budget_tokens` packs
+`entities` accepts a string array, the same array as JSON text, or a comma-separated string, capped at 8 (the response echoes the capped list); text that starts like a JSON array and isn't one of strings is refused with `invalid_params`. `budget_tokens` packs
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters
@@ -1045,6 +1132,13 @@ remote caller never widens (fail-closed).
 Response: `{ protocol_version, entities, cards[], open_threads[], facts[], entity_facts[], text,
 degraded_reason?, budget_tokens?, budget_used?, dropped_count?, core?, pinned_questions?, withheld?, brief? }`. `text` is the
 envelope-wrapped injectable block, rendered from the packed sets within `budget_tokens`.
+
+When a read failed or ran out of time, or a name is past the limit of 8, one line right
+after the envelope says what is missing from `text` and which call gets it, for example
+`## Not loaded: saved facts (call \`recall\`); cards for 2 of 5 names (call \`entity\` with a name). GBrain may still hold them.`
+Names are counted, never given. A name that was looked up and has no page isn't counted,
+and neither is one whose page the caller may not see: the two always read the same. What was read but did not fit `budget_tokens` is counted in `dropped_count`. A
+budget too small for the line itself gets none.
 
 `entities` scopes cards, threads and `entity_facts`, not the hot facts (the session's recent
 memory), so other facts can appear; `recall` with `entity` reads one entity

@@ -22,7 +22,6 @@ SETUP
                                      Postgres-first install ladder (env URL >
                                      Supabase token > local PG > docker > PGLite)
   engine status [--json] [--probe]   Which engine + URL source, engine-free
-  engine swap --to rust --plan       Preview moving the brain to the Rust engine (read only)
   db-repair [--yes] [--json]         Diagnose/fix Postgres access, engine-free
                                      (--yes --apply-rewrites for config rewrites)
   migrate --to <postgres|pglite>     Move the brain between engines (PGLite -> Postgres graduates: plan, then --yes --expect)
@@ -161,7 +160,8 @@ OPEN LOOPS (Gmail/Calendar/Contacts connector — v0.47)
   rules list|show|approve|check      Standing rules your agents load (also retire)
   household due|add|mark|list        Bills, supplies, birthdays and school dates: what is at risk at home
   core list|show|status|add|remove   Always-loaded core memory (also diff|ack|init|suggest)
-  creds list|set|status|use|remove|export|import  Generic credential vault (redacted output; encrypted bundles)
+  creds list|set|status|use|remove|export|import|encrypt|decrypt  Generic credential vault (redacted output; encrypted bundles)
+  custody init|put|get|backup|restore  Encrypted SSH keys and secret files, with backups one recovery key opens
   services add|login|allow|list|serve  Connect a service once and choose which agents may read it (also deny|logout|remove|tools|allow-unencrypted)
 
 BRAIN (capture / ideate / explore — v0.37/v0.38)
@@ -180,7 +180,7 @@ SOURCES (multi-repo / multi-brain)
   sources list                       Show registered sources
   sources add <id> --path <p>        Register a source (id = short name, e.g. 'wiki')
   sources remove <id>                Remove a source + its pages (--confirm-destructive)
-  sources archive <id>               Soft-delete: hide from search, recoverable for 72h
+  sources archive <id>               Hide from search; stays stored until you purge it
   sources restore <id>               Un-archive a soft-deleted source
   sources archived                   List soft-deleted sources and their purge expiry
   sources purge [<id>]               Permanently delete archived sources
@@ -206,7 +206,7 @@ CODE INDEXING (v0.19.0 / v0.20.0 Cathedral II)
   reindex-code [--source id] [--yes] [--force] Explicit code-page reindex (v0.20.0; --force re-chunks unchanged pages)
   reindex-search-vector [--dry-run] [--yes] [--json]
                                 Recreate FTS triggers + backfill under
-                                $GBRAIN_FTS_LANGUAGE (default 'english')
+                                $GBRAIN_FTS_LANGUAGE (default: the brain's)
   sync --strategy code               Sync code files into the brain
 
 JOBS (Minions)

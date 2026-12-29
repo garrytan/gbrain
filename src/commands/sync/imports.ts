@@ -36,7 +36,6 @@ import { partial, markCompleted, noteTypeWarning, maybeYield } from './sync-run.
 import { fileHistory } from './reasons.ts';
 import type { SyncPlan, SyncProgress, SyncRun } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
-import { wrapShadowSibling } from '../../shadow/state.ts';
 
 type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
 
@@ -356,7 +355,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     const result = await observed(pacer, () =>
       isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId })
-        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }));
+        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), beforeCommit: run.owed?.record }));
     noteTypeWarning(run, result.type_warning);
     noteScreenedImport(holds, path, result);
     if (await holdRefusedImport(eng, holds, path, filePath, result)) {
@@ -477,7 +476,7 @@ async function drainImports(
           for (let i = 0; i < workerCount; i++) {
             const eng = new PostgresEngine();
             await connectWithRetry(eng, { database_url: databaseUrl, poolSize: workerPoolSize }, { retryConnectTimeout: true });
-            workerEngines.push(wrapShadowSibling(engine, eng)); // shadow mode samples, follows and observes a worker's writes as the primary's
+            workerEngines.push(eng);
           }
 
           // Atomic queue index — JS is single-threaded; the read-then-increment

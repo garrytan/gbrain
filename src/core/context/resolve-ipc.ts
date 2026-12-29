@@ -169,6 +169,8 @@ export interface ResolveRequest {
    * `false` wins; otherwise the server applies its own file-config gate.
    */
   lexicalArms?: boolean;
+  /** Ask for these pages by exact slug instead of `candidates` (reflex.ts pagesStillShown). An older serve ignores it and finds nothing. */
+  slugs?: string[];
 }
 
 export interface TurnContextRequest {
@@ -415,7 +417,6 @@ function hash12(value: string): string {
 
 /** Minimal config slice the engine-uniform path resolvers key on (loadConfig's shape). */
 export interface IpcPathConfig {
-  /** `rust` keys like PGLite: one store directory, sockets inside it (rust-engine/owner-ipc/). */
   engine?: 'postgres' | 'pglite' | 'rust';
   database_path?: string;
   database_url?: string;
@@ -543,7 +544,7 @@ function validLocalIpcDataDir(cfg: IpcPathConfig): string | null {
 
 export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined, kind: 'resolve' | 'persistence' | 'read' = 'resolve', sourceId?: string): string | null {
   if (!cfg) return null;
-  if (cfg.engine === 'pglite' || cfg.engine === 'rust') {
+  if (cfg.engine === 'pglite') {
     const dir = validLocalIpcDataDir(cfg);
     return dir && kind !== 'read' ? localIpcSocketPath(join(dir, `.gbrain-${kind}.sock`)) : null;
   }

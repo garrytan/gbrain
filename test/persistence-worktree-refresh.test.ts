@@ -721,13 +721,13 @@ test('7r. GST-1457: a recovery_required refresh whose member synced to the targe
   expect((await f.refreshRows()).map(r => r.state)).toEqual(['recovery_required']);
   expect(resume.error?.code).toBe('refresh_recovery_required');
   expect(resume.error!.suggestion).not.toContain('--abandon');
-  expect(resume.error!.suggestion).toContain(`merge --ff-only ${target}`);
+  expect(resume.error!.suggestion).toContain(`--ff-only --no-overwrite-ignore ${target}`);
   expect(abandon.error?.code).toBe('refresh_recovery_required');
   expect(abandon.error!.message).toContain(f.alpha);
-  expect(abandon.error!.suggestion).toContain(`merge --ff-only ${target}`);
+  expect(abandon.error!.suggestion).toContain(`--ff-only --no-overwrite-ignore ${target}`);
   expect(abandon.error!.suggestion).not.toContain(old);
   for (const refusal of [resume.error!, abandon.error!]) {
-    expect(refusal.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--ff-only', target],
+    expect(refusal.fix).toMatchObject({ ask_user: true, argv: ['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', target],
       preview_argv: ['git', '-C', f.root, 'status', '--short'], then: { argv: ['gbrain', 'sources', 'refresh', f.alpha, '--resume'] } });
     expect(refusal.fix!.user_message).toContain(f.alpha);
   }
@@ -802,8 +802,8 @@ test('7u. GST-1457 review: a member a cycle sync carried past the target keeps i
   expect(synced.some(slug => slug.endsWith('three'))).toBe(true);
   git(f.root, 'reset', '-q', '--hard', old);
   const resume = await refusedWith(refreshWorktree(f.engine, f.alpha, { resume: true }), 'refresh_recovery_required') as { suggestion?: string; fix?: Record<string, any> };
-  expect(resume.fix).toMatchObject({ argv: ['git', '-C', f.root, 'merge', '--ff-only', past] });
-  expect(resume.suggestion).not.toContain(`merge --ff-only ${target}`);
+  expect(resume.fix).toMatchObject({ argv: ['git', '-C', f.root, 'merge', '--ff-only', '--no-overwrite-ignore', past] });
+  expect(resume.suggestion).not.toContain(`--no-overwrite-ignore ${target}`);
   await refusedWith(refreshWorktree(f.engine, f.alpha, { abandon: true }), 'refresh_recovery_required');
   git(f.root, 'merge', '-q', '--ff-only', past);
   expect(await refreshWorktree(f.engine, f.alpha, { resume: true })).toMatchObject({ refresh_id: orphan.id, status: 'completed' });
@@ -825,7 +825,7 @@ test('7v. GST-1457 review: at an unrelated HEAD with a member synced, writer sta
   git(f.root, 'commit', '-q', '--allow-empty', '-m', 'unrelated');
   const resume = await refusedWith(refreshWorktree(f.engine, f.alpha, { resume: true }), 'refresh_recovery_required');
   expect(resume.message).toContain(f.alpha);
-  expect(resume.suggestion).toContain(`merge --ff-only ${target}`);
+  expect(resume.suggestion).toContain(`--ff-only --no-overwrite-ignore ${target}`);
   expect(resume.suggestion).toContain(`reset --hard ${target}`);
   expect(resume.suggestion).not.toContain('--abandon');
   const status = await writerStatusRow(f);
@@ -1028,21 +1028,35 @@ test('13. drain starvation: a writer every 50 ms is refused during draining and 
   // The git effect the refresh drains becomes runnable once the writer has been refused four times (not after a fixed
   // delay), so the draining window always spans several writer attempts however slow one write is on the host.
   const effect = await requeueGitEffect(f, 60_000);
-  let stop = false;
   const outcomes: string[] = [];
-  const writer = (async () => {
-    while (!stop) {
+  const inFlight = new Set<Promise<void>>();
+  let requeued = false;
+  let cadence: ReturnType<typeof setInterval> | undefined;
+  let stop = false;
+  // Before the fence one slow admission would otherwise stretch the loop to one attempt every several seconds, so hold a
+  // single attempt until the first refusal. After the fence every attempt is refused and queues nothing, so a steady
+  // 50 ms cadence can overlap them.
+  const attempt = (): Promise<void> => {
+    const pending = (async () => {
       try { await f.put(f.alpha, `notes/w-${randomUUID().slice(0, 8)}`, page('W', 'steady traffic')); outcomes.push('accepted'); }
       catch (error) { outcomes.push((error as { code?: string }).code ?? 'error'); }
-      if (outcomes.filter(code => code === 'worktree_refreshing').length === 4) await f.engine.executeRaw('UPDATE persistence_effects SET next_attempt_at=now() WHERE id=$1', [effect]);
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+      if (!cadence && outcomes.includes('worktree_refreshing')) cadence = setInterval(attempt, 50);
+      if (!requeued && outcomes.filter(code => code === 'worktree_refreshing').length >= 4) {
+        requeued = true;
+        await f.engine.executeRaw('UPDATE persistence_effects SET next_attempt_at=now() WHERE id=$1', [effect]);
+      }
+    })().finally(() => { inFlight.delete(pending); });
+    inFlight.add(pending);
+    return pending;
+  };
+  const drive = (async () => {
+    while (!cadence && !stop) { await attempt(); if (!cadence) await new Promise(resolve => setTimeout(resolve, 50)); }
   })();
   let result;
   try {
     await new Promise(resolve => setTimeout(resolve, 120));
     result = await refreshWorktree(f.engine, f.alpha, { waitDrainMs: 15_000 });
-  } finally { stop = true; await writer; }
+  } finally { stop = true; clearInterval(cadence); await drive; await Promise.all([...inFlight]); }
   expect(result.status).toBe('completed');
   expect(result.target_head).toBe(target);
   expect(outcomes.filter(code => code === 'worktree_refreshing').length).toBeGreaterThan(3);

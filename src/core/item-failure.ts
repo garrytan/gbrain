@@ -68,6 +68,8 @@ export interface ClassifiedItemFailure {
   message: string;
   /** An accepted write's request id (scope `pending`), or the failed receipt's. */
   requestId: string | null;
+  /** The item's own text is the cause, so however many fail this way, ItemRun's breaker does not count them. */
+  ownFault?: boolean;
 }
 
 /** Codes that mean the writer, the database, the budget or the run itself is unavailable: never one item's fault. */
@@ -114,6 +116,7 @@ const AI_ERROR_NAMES = new Set(['AIServiceError', 'AITransientError', 'AIConfigE
 /** Typed refusals of one item raised as plain errors: content, because the item fails the same way until it or its source changes. */
 const ITEM_ERROR_NAMES: Record<string, string> = {
   PageSourceMissingError: 'unknown_source',
+  TextScanLimitError: 'unreadable_item',
   ExtractorTruncatedError: 'output_truncated',
   ExtractorUnparseableError: 'malformed',
 };
@@ -122,7 +125,7 @@ function classifyOne(error: unknown): ClassifiedItemFailure | null {
   const message = error instanceof Error ? error.message : String(error);
   const name = (error as { name?: unknown } | null)?.name;
   if (typeof name === 'string' && RUN_ERROR_NAMES[name]) return { code: RUN_ERROR_NAMES[name]!, scope: 'run', class: 'transient', message, requestId: null };
-  if (typeof name === 'string' && ITEM_ERROR_NAMES[name]) return { code: ITEM_ERROR_NAMES[name]!, scope: 'item', class: 'content', message, requestId: null };
+  if (typeof name === 'string' && ITEM_ERROR_NAMES[name]) return { code: ITEM_ERROR_NAMES[name]!, scope: 'item', class: 'content', message, requestId: null, ...(name === 'TextScanLimitError' ? { ownFault: true } : {}) };
   const pending = acceptedPendingReceipt(error);
   if (pending) return { code: 'write_pending', scope: 'pending', class: 'transient', message, requestId: pending.request_id };
   if (error instanceof OperationError) {
@@ -210,8 +213,9 @@ export class ItemRun {
     if (classified.scope === 'run') throw error;
     const failure: ItemFailure = { ...classified, key, message: classified.message.slice(0, 500) };
     if (classified.scope === 'pending') { this.pendingItems.push(failure); return { failure, systemic: null }; }
-    this.attempted++;
     this.failed.push(failure);
+    if (failure.ownFault) return { failure, systemic: null };
+    this.attempted++;
     return { failure, systemic: this.systemic() };
   }
 
@@ -224,16 +228,17 @@ export class ItemRun {
   /** Holds are recorded only for runs whose failures look like the items' own: call before persisting any hold. */
   systemic(): OperationError | null {
     const min = this.opts.minItems ?? ITEM_BREAKER_MIN_ITEMS;
-    if (this.attempted < min || this.failed.length === 0) return null;
-    const transient = this.failed.filter(f => f.class === 'transient').length;
+    const failed = this.failed.filter(f => !f.ownFault);
+    if (this.attempted < min || failed.length === 0) return null;
+    const transient = failed.filter(f => f.class === 'transient').length;
     const byCode = new Map<string, number>();
-    for (const f of this.failed) byCode.set(f.code, (byCode.get(f.code) ?? 0) + 1);
+    for (const f of failed) byCode.set(f.code, (byCode.get(f.code) ?? 0) + 1);
     const [topCode, sameCode] = [...byCode.entries()].sort((a, b) => b[1] - a[1])[0]!;
     const tripped = this.successes === 0 || transient * 2 >= this.attempted || (sameCode >= min && sameCode * 2 >= this.attempted);
     if (!tripped) return null;
-    const sample = this.failed.slice(0, 3).map(f => `${f.key} (${f.code})`).join(', ');
+    const sample = failed.slice(0, 3).map(f => `${f.key} (${f.code})`).join(', ');
     const error = opError('item_failures_systemic',
-      `${this.failed.length} of ${this.attempted} items failed at ${this.site} (most often ${topCode}: ${sameCode}); this looks systemic, so no item was held. First failures: ${sample}.`,
+      `${failed.length} of ${this.attempted} items failed at ${this.site} (most often ${topCode}: ${sameCode}); this looks systemic, so no item was held. First failures: ${sample}.`,
       'Fix the shared cause the first failures name, then rerun; run `gbrain doctor --json` if the cause is unclear.',
       { detail: this.site, reason: topCode });
     return error;

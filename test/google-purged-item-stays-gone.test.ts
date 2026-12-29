@@ -1,0 +1,305 @@
+/**
+ * An email thread, event or contact whose page its owner purged stays out of the brain when it changes at Google or its page
+ * would get another name, and comes back when the owner says so. Managed writes on and off. PGLite, and PostgreSQL when
+ * DATABASE_URL is set. Synthetic data only, no network.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { purgeMirrorPath } from '../src/core/belief/purge-mirror.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { unpurgePage } from '../src/core/persistence/page-purge.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixture.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const HOUR = 3_600_000;
+const NOW = Math.floor(Date.now() / 1000) * 1000;
+const OWNER = 'owner@example.invalid';
+const CONTACT = 'people/c1';
+
+/** One item of the provider: `say` changes its text, `move` gives its page another name, `add` lists another one that has the same name. */
+interface Item { services: string; id: Record<string, string>; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; add?(): void }
+
+const items: Record<string, () => Item> = {
+  gmail: () => {
+    const fake = fakeGmail(OWNER);
+    const id = '19bb0000000d0001';
+    let edits = 0;
+    addThread(fake, id, NOW - 72 * HOUR, 'The first message.', 'Alpha planning');
+    const thread = fake.threads.get(id)!;
+    const changed = () => { fake.profileHistoryId = String(100 + ++edits * 10); fake.historyResponseId = String(Number(fake.profileHistoryId) + 5); fake.history = [id]; };
+    return { services: 'gmail', id: { thread_id: id }, fetch: gmailFetch(fake) as never,
+      say: text => { thread.messages.push({ ...thread.messages[0]!, id: `19bb0000000d1${String(thread.messages.length).padStart(3, '0')}`, ms: NOW - 48 * HOUR + edits * HOUR, body: text }); changed(); },
+      move: () => { thread.messages[0]!.subject = 'Beta planning'; changed(); } };
+  },
+  calendar: () => {
+    let edits = 0, day = 1;
+    const event: Record<string, unknown> = { id: 'evt00000000000002', status: 'confirmed', summary: 'Alpha review', organizer: { email: OWNER } };
+    const at = () => Object.assign(event, { start: { dateTime: new Date(NOW + day * 24 * HOUR).toISOString() }, end: { dateTime: new Date(NOW + day * 24 * HOUR + HOUR).toISOString() },
+      etag: String(++edits), updated: new Date(NOW + edits * HOUR).toISOString() });
+    at();
+    return { services: 'calendar', id: { event_id: 'evt00000000000002' }, fetch: async () => json({ items: [event], nextSyncToken: `next-${edits}` }),
+      say: text => { event.description = text; at(); }, move: () => { day = 3; at(); } };
+  },
+  contacts: () => {
+    const contact: Record<string, unknown> = { resourceName: CONTACT, names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'bob@example.invalid' }] };
+    const connections = [contact];
+    return { services: 'contacts', id: { google_contact_id: CONTACT },
+      fetch: async url => json(new URL(url).pathname.endsWith('/people/me/connections') ? { connections, nextSyncToken: 'next' } : { contactGroups: [] }),
+      say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; },
+      add: () => { connections.push({ resourceName: 'people/c2', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'other@example.invalid' }], organizations: [{ name: 'Widget Co' }] }); } };
+  },
+};
+
+for (const backend of testBackends()) describe(`a purged Google item stays out of the brain [${backend}]`, () => {
+  let engine: BrainEngine;
+  let home: string;
+  let close: () => Promise<void>;
+  let n = 0;
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), 'gbrain-purged-item-'));
+    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { engine = await connectTemplateBrain(join(home, 'database')); close = () => engine.disconnect(); }
+  }, 180_000);
+  afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); });
+
+  async function start(item: Item, managed: boolean) {
+    const id = `purged-item-${++n}`;
+    const dir = join(home, id);
+    mkdirSync(dir);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Test Example');
+    git('config', 'user.email', 'test@example.invalid');
+    git('commit', '-q', '--allow-empty', '-m', 'init');
+    const config = { ...googleConfig, g_services: item.services, federated: false };
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, dir, JSON.stringify(config)]);
+    if (managed) {
+      await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, id, dir));
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+    const lines: string[] = [];
+    const quietly = async <T>(work: () => Promise<T>): Promise<T> => {
+      const error = console.error, write = process.stderr.write;
+      console.error = (...args) => { lines.push(args.join(' ')); };
+      process.stderr.write = ((text: string) => { lines.push(String(text)); return true; }) as never;
+      try { return await withEnv({ GBRAIN_HOME: home, CONNECTOR_TEST_TOKEN: 'synthetic' }, work); } finally { console.error = error; process.stderr.write = write; }
+    };
+    const ctx = { engine, sourceId: id, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const live = async () => (await engine.executeRaw<{ slug: string; text: string }>("SELECT slug, title || ' ' || compiled_truth || ' ' || frontmatter::text AS text FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug", [id]));
+    /** Changes the item, syncs and answers the live pages. The run itself is clean either way. */
+    const sync = (change: () => void, settled = () => settleConnectorWrites(engine, id), flags: { full?: boolean; resetCheckpoint?: boolean } = {}) => quietly(async () => {
+      change();
+      const result = await runGoogleSync(engine, id, parseGoogleSourceConfig(config, dir), { ...options, sourceId: id, ...flags } as never, withGoogleAccount(item.fetch as never, OWNER));
+      expect(result.failedFiles ?? 0).toBe(0);
+      expect(result.status).not.toBe('partial');
+      if (managed) await settled();
+      return live();
+    });
+    /** Runs the commands the last line about a purged item names. */
+    const letIn = async (change = () => {}) => {
+      const flag = managed ? '--reset-checkpoint' : '--full (an email thread comes back with its next message)';
+      const line = lines.filter(text => text.includes('gbrain pages unpurge')).at(-1)!;
+      const [, slug, named] = /: gbrain pages unpurge (\S+) --source \S+, then (.*?)$/m.exec(line)!;
+      expect(named).toBe(`gbrain sync --source ${id} ${flag}`);
+      expect((await unpurge(slug!)).next).toContain(named!);
+      return sync(change, undefined, managed ? { resetCheckpoint: true } : { full: true });
+    };
+    const mutate = (operation: 'delete_page' | 'put_page', params: Record<string, unknown>) => quietly(async () => {
+      await submitPageMutation(ctx, { operation, params } as never);
+      if (managed) await settleConnectorWrites(engine, id);
+    });
+    const purge = async (slug: string) => mutate('delete_page', { slug, purge: true, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: id, includeDeleted: true }))!.revision });
+    /** Without managed writes a purge leaves the page's file, and only the owner takes it away (#8644). */
+    const unpurge = (slug: string) => { if (!managed) rmSync(join(dir, `${slug}.md`), { force: true }); return quietly(() => unpurgePage(ctx, { slug, source_id: id })); };
+    /** Leaves the purges as a gbrain from before this change stored them. */
+    const asBefore = () => engine.executeRaw("DELETE FROM page_purges WHERE source_id=$1 AND starts_with(content_hash, 'item:')", [id]);
+    const files = () => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('.md') && !path.startsWith('.git')).map(path => readFileSync(join(dir, path), 'utf8')).join('\n');
+    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files };
+  }
+
+  for (const [name, make] of Object.entries(items)) for (const managed of [true, false]) describe(`${name}, managed writes ${managed ? 'on' : 'off'}`, () => {
+    test('its next text and its next name bring nothing back; unpurge does, and later changes arrive', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      expect(await s.sync(item.move)).toEqual([]);
+      expect(await s.sync(() => item.say('zebracorn three'))).toEqual([]);
+      expect(s.files()).not.toMatch(/zebracorn (two|three)/);
+      expect(s.lines.join('\n')).toContain(`gbrain pages unpurge ${first!.slug} --source ${s.id}`);
+      expect(readFileSync(await withEnv({ GBRAIN_HOME: home }, async () => purgeMirrorPath()), 'utf8')).toMatch(/item:[0-9a-f]{64}/);
+
+      expect(await s.unpurge(first!.slug)).not.toMatchObject({ cleared: 0 });
+      const [back, ...more] = await s.sync(() => item.say('zebracorn four'));
+      expect(more).toEqual([]);
+      expect(back!.text).toContain('zebracorn four');
+      expect((await s.sync(() => item.say('zebracorn five')))[0]!.text).toContain('zebracorn five');
+    }, 240_000);
+
+    for (const before of [false, true]) test(`the commands the sync names bring it back without another change${before ? ', after a purge from before this change' : ''}`, async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      if (before) await s.asBefore();
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      const back = await s.letIn(name === 'gmail' && !managed ? () => item.say('zebracorn three') : undefined);
+      expect(back.map(page => page.slug)).toEqual([first!.slug]);
+      expect(back[0]!.text).toContain('zebracorn two');
+    }, 240_000);
+
+    test('a purge from before this change holds too', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      await s.asBefore();
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      if (!managed) rmSync(join(s.dir, `${first!.slug}.md`), { force: true });
+      await s.mutate('put_page', { slug: first!.slug, content: '---\ntitle: Mine\ntype: note\n---\n\nMy own words.\n' });
+      await s.purge(first!.slug);
+      expect(await s.sync(() => item.say('zebracorn two and a half'))).toEqual([]);
+      if (name !== 'contacts') expect(await s.sync(item.move)).toEqual([]);
+      expect(await s.unpurge(first!.slug)).not.toMatchObject({ cleared: 0 });
+      expect((await s.sync(() => item.say('zebracorn three')))[0]!.text).toContain('zebracorn three');
+    }, 240_000);
+
+    test('purging the page it left at its old name keeps its page', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const [second] = await s.sync(item.move);
+      expect(second!.slug).not.toBe(first!.slug);
+      await s.purge(first!.slug);
+      const after = await s.sync(() => item.say('zebracorn two'));
+      expect(after.map(page => page.slug)).toEqual([second!.slug]);
+      expect(after[0]!.text).toContain('zebracorn two');
+      if (item.add) expect((await s.sync(item.add)).map(page => page.slug)).toEqual([first!.slug, second!.slug].sort());
+    }, 240_000);
+
+    test('a purge while a sync already runs holds too', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const listed = item.fetch;
+      let purging: Promise<unknown> | undefined;
+      item.fetch = async url => { await (purging ??= s.purge(first!.slug)); return listed(url); };
+      // With managed writes the item's write was accepted before anybody could see the purge: its publication is refused, and its receipt keeps no text.
+      expect(await s.sync(item.move, async () => {
+        const refused = await engine.executeRaw<{ state: string; error_code: string; intent: unknown }>("SELECT state, error_code, intent FROM persistence_requests WHERE source_id=$1 AND state<>'committed'", [s.id]);
+        expect(refused).toEqual([{ state: 'failed', error_code: 'purged_content', intent: null }]);
+      })).toEqual([]);
+      item.fetch = listed;
+      expect(purging).toBeDefined();
+      const writes = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='connector_v2_import'", [s.id]))[0]!.n;
+      const before = await writes();
+      expect(await s.sync(() => item.say('zebracorn two'), async () => expect(await writes()).toBe(before))).toEqual([]);
+    }, 240_000);
+
+    test('its pages of two names are purged one after the other, and unpurging the one the sync names brings it back', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const [second] = await s.sync(item.move);
+      await s.purge(first!.slug);
+      await s.purge(second!.slug);
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      expect(s.lines.join('\n')).toContain(`gbrain pages unpurge ${second!.slug} --source ${s.id}`);
+      await s.unpurge(second!.slug);
+      const after = await s.sync(() => item.say('zebracorn three'));
+      expect(after.map(page => page.slug)).toEqual([second!.slug]);
+      expect(after[0]!.text).toContain('zebracorn three');
+    }, 240_000);
+
+    test('a page its owner writes for it again gets its changes', async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      const [[key, value]] = Object.entries(item.id) as [[string, string]];
+      if (!managed) rmSync(join(s.dir, `${first!.slug}.md`), { force: true });
+      await s.mutate('put_page', { slug: first!.slug, content: `---\ntitle: ${name === 'contacts' ? 'Bob Example' : 'Again'}\ntype: ${name === 'contacts' ? 'person' : name === 'gmail' ? 'email' : 'meeting'}\n${key}: ${value}\n---\n\nWanted again.\n` });
+      const after = await s.sync(() => item.say('zebracorn two'));
+      expect(after.map(page => page.slug)).toEqual([first!.slug]);
+      expect(after[0]!.text).toContain('zebracorn two');
+
+      const [second] = await s.sync(item.move);
+      expect(second!.slug).not.toBe(first!.slug);
+      await s.purge(second!.slug);
+      expect(await s.sync(() => item.say('zebracorn three'))).toEqual([]);
+      await s.unpurge(second!.slug);
+      expect((await s.sync(() => item.say('zebracorn four')))[0]!.text).toContain('zebracorn four');
+    }, 240_000);
+
+    test("somebody's own page about it neither counts as its page nor brings it back", async () => {
+      const item = make();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const [[key, value]] = Object.entries(item.id) as [[string, string]];
+      await s.mutate('put_page', { slug: 'notes/mine', content: `---\ntitle: Mine\ntype: note\n${key}: ${value}\n---\n\nMy own words.\n` });
+      await s.purge(first!.slug);
+      expect((await s.sync(() => item.say('zebracorn two'))).map(page => page.slug)).toEqual(['notes/mine']);
+      await s.purge('notes/mine');
+      await s.unpurge(first!.slug);
+      expect((await s.sync(() => item.say('zebracorn three')))[0]!.text).toContain('zebracorn three');
+    }, 240_000);
+  });
+
+  for (const managed of [true, false]) describe(`contacts of one name, managed writes ${managed ? 'on' : 'off'}`, () => {
+    test('another contact with the name of a purged one comes in', async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      item.add!();
+      const after = await s.sync(() => item.say('zebracorn two'));
+      expect(after).toHaveLength(1);
+      expect(after[0]!.text).toContain('people/c2');
+      expect(after[0]!.text).not.toContain('zebracorn');
+    }, 240_000);
+
+    test('after a purge from before this change the sync says that it cannot tell them apart, and how the other one gets in', async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.purge(first!.slug);
+      await s.asBefore();
+      if (!managed) rmSync(join(s.dir, `${first!.slug}.md`));
+      item.add!();
+      expect(await s.sync(() => item.say('zebracorn two'))).toEqual([]);
+      expect(s.lines.join('\n')).toContain('a page of this name was purged by an earlier version, which did not record whose it was');
+      expect(s.lines.join('\n')).toContain('If the purged one is still there, it comes back too: purge its page again');
+      const both = await s.letIn();
+      expect(both).toHaveLength(2);
+      await s.purge(both.find(page => page.text.includes('zebracorn'))!.slug);
+      const after = await s.sync(() => item.say('zebracorn three'));
+      expect(after).toHaveLength(1);
+      expect(after[0]!.text).toContain('people/c2');
+    }, 240_000);
+
+    test("purging somebody's own page about a person keeps no contact out", async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      await s.mutate('put_page', { slug: 'people/bob-example', content: '---\ntitle: Bob Example\ntype: person\n---\n\nMy own words.\n' });
+      await s.purge('people/bob-example');
+      expect(existsSync(join(s.dir, 'people/bob-example.md'))).toBe(false);
+      const after = await s.sync(() => item.say('zebracorn one'));
+      expect(after.map(page => page.slug)).toEqual(['people/bob-example']);
+      expect(after[0]!.text).toContain('zebracorn one');
+    }, 240_000);
+  });
+});

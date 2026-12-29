@@ -3,7 +3,8 @@ name: Apple helper
 # Builds and tests the macOS helper under apple/helper/ (Swift), then runs the
 # headless signing probe (apple/helper/scripts/signing-probe.sh), whose answer
 # lands in the job summary, then installs the signed app and reads made-up
-# attachments through it (apple/helper/scripts/attachment-e2e.sh). Not a
+# attachments through it (apple/helper/scripts/attachment-e2e.sh) and includes
+# HelperCore in a second app (apple/helper/scripts/second-app-e2e.sh). Not a
 # required check, and kept out of test.yml so full-suite reuse is unchanged for
 # every other change. Uses no secrets.
 
@@ -96,3 +97,7 @@ jobs:
         timeout-minutes: 20
         working-directory: .
         run: bash apple/helper/scripts/attachment-e2e.sh
+      - name: HelperCore in a second app
+        timeout-minutes: 15
+        working-directory: .
+        run: bash apple/helper/scripts/second-app-e2e.sh

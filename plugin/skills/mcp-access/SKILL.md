@@ -19,6 +19,8 @@ brain_first: exempt
 when_to_use: "Use when the user asks: \"GBrain admin login link\", \"open the MCP admin panel\", \"manage MCP clients\", \"register an MCP client\", \"set up MCP OAuth\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # MCP access and administration
 
 Use [MCP administration](https://github.com/garrytan/gbrain/blob/master/docs/mcp/ADMIN.md) for the exact commands and

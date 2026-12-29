@@ -17,7 +17,8 @@
  *   trusted non-world fact of the page at any row number, is inserted at that
  *   row's visibility and its proposal carries the widening, which only the
  *   owner's accept applies (GST-2511); until then later writes of the same
- *   fence keep that contested row narrower.
+ *   fence keep that contested row narrower. A private row that came from a
+ *   page no longer there to be checked is kept private the same way.
  * - Operator open (#8194): only inside `gbrain repair open-facts`
  *   (persistence/context.ts withOpenFacts), a named private row whose cell is
  *   now world at the same row number and claim is guarded at any tier and
@@ -25,7 +26,8 @@
  *   widening keeps the rules above.
  * - Row gate (ENG-1): every new fence row is gated like other fact writers at
  *   the writer's tier; a held row is not inserted (the hold keeps it), a
- *   flagged row records its receipt after insert.
+ *   flagged row records its receipt after insert. A row that states a fact
+ *   saved before the page existed is that fact (#14735), not a new row.
  * - Held removals (W1 #6783 §12 (a)): the same rule for a page's takes and
  *   timeline rows. A row more trusted than the writer is never deleted,
  *   replaced or deactivated by it; it stays as it is and a `forget` proposal
@@ -33,13 +35,16 @@
  *   (trust/held-removals.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { adoptStatedFacts } from '../facts/adopt-stated-facts.ts';
+import { factInputGoneSql } from '../facts/private-fact-pages.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
 import { gateInput } from './gate-outcomes.ts';
+import { readsFile } from './deleted-lines.ts';
 import { insertTrustProposal } from './proposals.ts';
 import { recordContestedFact } from './supersede-handlers.ts';
-import { compareTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
+import { compareTrust, guessKeepsFactSql, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
@@ -48,6 +53,16 @@ import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pendin
 
 type FenceFact = NewFact & { row_num: number };
 const WRITER_RANK = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
+
+/** Fact `f` keeps its narrower visibility though its fence row says `world`: an unanswered widening proposal holds it, or a page it came from is no longer there to be checked. */
+const heldWideningSql = (f: string) => `${f}.visibility <> 'world' AND (EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
+      AND tp.related_id = ${f}.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL) OR ${factInputGoneSql(f)})`;
+
+/** The facts among `ids` that `heldWideningSql` holds. */
+export async function heldWidenings(db: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<Set<number>> {
+  if (!ids.length) return new Set();
+  return new Set((await db.executeRaw<{ id: number }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.id = ANY($2::bigint[]) AND ${heldWideningSql('f')}`, [sourceId, [...ids]])).map(r => Number(r.id)));
+}
 
 export interface FenceGuard<T extends FenceFact> {
   /** The fence rows to insert (held and rejected rows removed, moved rows removed). */
@@ -68,29 +83,33 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // GST-2511: a contested row a widening proposal stored narrower (pending, rejected or undone) is held at its visibility
   // while the fence still asks for world at its position. GST-2891: whatever the writer's tier: re-deriving the unchanged
   // row (a sync after an unrelated edit, a re-put) is not the owner's accept, which alone applies the widening.
-  const held = `f.visibility <> 'world' AND EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
-      AND tp.related_id = f.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL)
+  // So is a private row that came from a page no longer there to be checked (factInputGoneSql).
+  const held = `${heldWideningSql('f')}
     AND EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS w(row_num integer, fact text, visibility text)
       WHERE w.row_num = f.row_num AND w.fact = f.fact AND w.visibility = 'world')`;
   // #8194: a row `gbrain repair open-facts` opens (withOpenFacts: only private to world, same row number and claim) is guarded at
   // any tier, so it is detached before the expiry and moves back in place as world, keeping its id and tier.
   const opened = openedFactRowSql('f', '$3');
+  // A more trusted row, or one a guess may not end (guessKeepsFact).
+  const above = `(${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR ${guessKeepsFactSql('f')})`;
   const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean }>(
-    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${trustRankSql('f.trust_tier')} > ${WRITER_RANK} AS above, ${opened} AS opened FROM facts f
+    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${above} AS above, ${opened} AS opened FROM facts f
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
         AND (COALESCE(f.source, '') NOT LIKE 'cli:extract-conversation-facts%'
           OR EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS c(row_num integer) WHERE c.row_num = f.row_num))
         AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, fact text, visibility text)
           WHERE n.row_num = f.row_num AND n.fact = f.fact AND n.visibility = f.visibility)
-        AND (${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR (${held}) OR ${opened})
+        AND (${above} OR (${held}) OR ${opened})
       ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming])).filter(row => !input.kept?.includes(Number(row.id)));
   if (guarded.length) await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE id = ANY($1::bigint[])', [guarded.map(g => Number(g.id))]);
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
   if (!input.rows.length && !guarded.length) return { rows: [], async finish() { return []; } };
-  const occupied = new Set((await tx.executeRaw<{ row_num: number }>(
-    'SELECT row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL', [sourceId, slug]))
-    .map(r => Number(r.row_num)));
+  // One row more, with no number, when a fact of this page has no row yet: only then is there one to adopt (#14735).
+  const taken = await tx.executeRaw<{ row_num: number | null }>(
+    `SELECT row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL
+      UNION ALL SELECT NULL::integer WHERE EXISTS (SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND source_markdown_slug IS NULL AND row_num IS NULL AND expired_at IS NULL)`, [sourceId, slug]);
+  const occupied = new Set(taken.flatMap(r => r.row_num == null ? [] : [Number(r.row_num)]));
   let rows = input.rows;
   const contested: typeof guarded = [];
   const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
@@ -120,6 +139,10 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
   if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
     WHERE f.id = m.id`, [JSON.stringify(moves)]);
+  // #14735: a fact saved before its page existed is the fact a new row states; it takes the row instead of a second copy.
+  const adopted = taken.some(r => r.row_num == null) ? await adoptStatedFacts(tx, sourceId, slug, rows.filter(r => !occupied.has(r.row_num)), above) : new Set<number>();
+  for (const rowNum of adopted) occupied.add(rowNum);
+  if (adopted.size) rows = rows.filter(r => !adopted.has(r.row_num));
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];
   const inserted: T[] = [];
   // Only new rows are gated; owner-tier writers (tool_observed and above) never are, so they read no gate config.
@@ -171,7 +194,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
             ...(widened.has(Number(g.row_num)) ? { visibility: { from: widened.get(Number(g.row_num))!.from, to: 'world' } } : {}) })).proposal_ref);
         } else {
           const { id } = await insertTrustProposal(db, { action: 'forget', sourceId, target: { table: 'facts', id: Number(g.id) }, proposer: 'fence_projection',
-            before: { guard: 'fence_projection', fact: { id: Number(g.id), tier: storedTrustTier(g.trust_tier) }, writer_tier: (await writerTrust(db)).tier, slug } });
+            before: { guard: 'fence_projection', fact: { id: Number(g.id), tier: storedTrustTier(g.trust_tier) }, writer_tier: (await writerTrust(db)).tier, slug, ...(readsFile(await writerTrust(db)) ? { from_file: true } : {}) } });
           refs.push(`tp${id}`);
         }
       }
@@ -200,7 +223,8 @@ export async function factsAboveWriter(tx: BrainEngine, sourceId: string, slug: 
 /** What a lower-tier write would have done to a held take or timeline row. */
 export type HeldChange = 'removed' | 'replaced' | 'deactivated' | 'detail_changed';
 export type HeldTable = 'takes' | 'timeline_entries';
-export interface HeldRow { id: number; tier: TrustTier; change: HeldChange }
+/** `gone` false: a removed row whose line the page still has in another form. */
+export interface HeldRow { id: number; tier: TrustTier; change: HeldChange; gone?: boolean }
 
 const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'forget'
   AND tp.target_table = '${table}' AND tp.target_id = x.id)`;
@@ -269,14 +293,14 @@ export async function guardTakeRows(tx: BrainEngine, incoming: ReadonlyArray<{ p
   return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), tier: storedTrustTier(r.trust_tier), change: r.change }));
 }
 
-/** Files the owner's `forget` proposal for each held row (an open one is reused); returns their tp refs. */
+/** Files the owner's `forget` proposal for each held row (an open one is reused); returns their tp refs. A row a file read finds removed waits as `from_file` (trust/deleted-lines.ts). */
 export async function contestHeldRows(tx: BrainEngine, input: { sourceId: string; slug: string; table: HeldTable; proposer: string; writer?: TrustTier; rows: readonly HeldRow[] }): Promise<string[]> {
   if (!input.rows.length) return [];
-  const writer = input.writer ?? (await currentWriteTrust(tx))?.tier ?? 'unknown';
+  const trust = await currentWriteTrust(tx), writer = input.writer ?? trust?.tier ?? 'unknown', fromFile = input.proposer === 'fence_projection' && readsFile(trust);
   const refs: string[] = [];
   for (const row of input.rows) {
     const { id } = await insertTrustProposal(tx, { action: 'forget', sourceId: input.sourceId, target: { table: input.table, id: row.id }, proposer: input.proposer,
-      before: { guard: input.proposer, change: row.change, row: { id: row.id, tier: row.tier }, writer_tier: writer, slug: input.slug } });
+      before: { guard: input.proposer, change: row.change, row: { id: row.id, tier: row.tier }, writer_tier: writer, slug: input.slug, ...(fromFile && row.change === 'removed' && row.gone !== false ? { from_file: true } : {}) } });
     refs.push(`tp${id}`);
   }
   return refs;

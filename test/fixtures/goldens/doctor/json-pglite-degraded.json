@@ -256,6 +256,14 @@
               "session_end": "extract",
               "writeback": "retire"
             },
+            "corpus_backlog": {
+              "held": 0,
+              "oldest_pending_days": null,
+              "past_retention": 0,
+              "pending": 0,
+              "retention_days": 30,
+              "source_missing": 0
+            },
             "corpus_source_holds": {
               "legacy_unstamped": 0,
               "sessions": 0,
@@ -528,16 +536,6 @@
           "message": "No agent dead ends in the last 7 days (0 non-success event(s) logged).",
           "name": "agent_contract",
           "priority": "hygiene",
-          "status": "ok"
-        },
-        {
-          "category": "ops",
-          "elapsed_ms": "<volatile>",
-          "message": "Not applicable: Rust engine shadow mode is off for this brain.",
-          "name": "rust_engine_addon",
-          "priority": "hygiene",
-          "readiness_state": "not_applicable",
-          "severity": "info",
           "status": "ok"
         },
         {
@@ -1358,6 +1356,14 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
+          "message": "Nothing left of shadow mode here",
+          "name": "shadow_leftovers",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "ops",
+          "elapsed_ms": "<volatile>",
           "message": "Skipped (PGLite is always UTF8)",
           "name": "database_encoding",
           "priority": "hygiene",
@@ -1374,7 +1380,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1598 column(s) verified against live schema",
+          "message": "1611 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1382,7 +1388,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 215 table(s) the applied migrations create exist.",
+          "message": "All 217 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -1398,7 +1404,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+          "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
           "name": "schema_pack_active",
           "priority": "hygiene",
           "status": "ok"
@@ -1489,8 +1495,7 @@
             ],
             "command": "bun <repo>/scripts/eval-c2-candidate-fusion.ts calibrate openai:text-embedding-3-large 3072 <tmp>/gbrain-supersession-openai-text-embedding-3-large-3072.json.gz",
             "consent": [
-              "paid",
-              "egress"
+              "paid"
             ],
             "docs": "https://github.com/garrytan/gbrain/blob/master/docs/eval/decisions/supersession-threshold-dev/README.md",
             "next": "ask_user",
@@ -2694,7 +2699,6 @@
               "chronicle",
               "facts_drain",
               "conversation_facts_backfill",
-              "enrich_thin",
               "skillopt",
               "embed"
             ],
@@ -3377,8 +3381,7 @@
                     "true"
                   ],
                   "consent": [
-                    "paid",
-                    "egress"
+                    "paid"
                   ],
                   "requires_exclusive": false,
                   "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3442,8 +3445,7 @@
                 "true"
               ],
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "requires_exclusive": false,
               "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -3474,8 +3476,7 @@
             ],
             "command": "gbrain config set auto_chronicle true --brain host",
             "consent": [
-              "paid",
-              "egress"
+              "paid"
             ],
             "next": "ask_user",
             "requires_exclusive": false,
@@ -4531,6 +4532,11 @@
               "total": 0
             },
             "uncommitted_repairs": 0,
+            "unfiled_facts": {
+              "complete": true,
+              "sources": [],
+              "total": 0
+            },
             "unrenderable_legacy_facts": {
               "complete": true,
               "pages": [],
@@ -4734,7 +4740,7 @@
             "counts": {
               "global": 20,
               "mixed": 2,
-              "source": 12
+              "source": 11
             },
             "phase_scope_map": {
               "backlinks": "source",
@@ -4748,7 +4754,6 @@
               "drift": "global",
               "edge_contradictions": "global",
               "embed": "global",
-              "enrich_thin": "source",
               "extract": "source",
               "extract_atoms": "source",
               "extract_facts": "source",
@@ -4774,7 +4779,7 @@
             }
           },
           "elapsed_ms": "<volatile>",
-          "message": "Phase taxonomy: 12 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
+          "message": "Phase taxonomy: 11 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
           "name": "cycle_phase_scope",
           "priority": "hygiene",
           "status": "ok"
@@ -4847,7 +4852,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+          "message": "Active pack gbrain-base-v2@1.9.0+1c128f37 is current (no successor declared)",
           "name": "pack_upgrade_available",
           "priority": "hygiene",
           "status": "ok"

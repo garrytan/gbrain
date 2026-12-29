@@ -31,6 +31,7 @@ import {
   filterOpsForSurface,
 } from '../src/mcp/surface.ts';
 import { toolAnnotations } from '../src/mcp/tool-defs.ts';
+import { shownLine } from './lib/check-shown.ts';
 
 export const TOOL_REFERENCE_PATH = 'docs/mcp/TOOL_REFERENCE.md';
 export const TOOL_REFERENCE_NOTES_PATH = 'scripts/tool-reference-notes.json';
@@ -282,7 +283,7 @@ export function main(
   try {
     resolvedNotes = notes ?? loadToolReferenceNotes(root);
   } catch (err) {
-    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`FAIL: ${(err instanceof Error ? err.message : String(err)).replace(/\s*[\r\n]+\s*/g, ' ')}`);
     return 1;
   }
 
@@ -296,6 +297,7 @@ export function main(
     }
     console.error(`FAIL: ${TOOL_REFERENCE_PATH} is stale or missing.`);
     console.error('Fix:  bun run build:tool-reference (or bun run regen:all), then commit it.');
+    console.error(shownLine('bun run build:tool-reference'));
     return 1;
   }
 

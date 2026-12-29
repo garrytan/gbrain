@@ -43,7 +43,11 @@ An existing registered source root wins. Isolated in-agent setup keeps its
 recorded `<installation-root>/memory` root. Thin clients do not create a second
 host repository. New local setup accepts `--content-root /absolute/new-root`,
 `--db-only`, or `--git` for explicit Git initialization in a newly owned empty
-directory. DB-only mode cannot detach an existing canonical root. No GitHub
+directory. A `--content-root` that already holds files is refused before init
+creates anything: run `gbrain init` without it, then
+`gbrain sources add <id> --path <folder>`. When a first `gbrain init` was
+stopped or refused and nothing was saved since, the next one finishes the setup.
+DB-only mode cannot detach an existing canonical root. No GitHub
 repository, commit, push, or off-host backup is implicit. Check the setup
 receipt's `root`, `repository_kind`, `stage`, and `pending_actions`; a
 `content_directory` is not a Git repository, and `backup: not_verified` is not
@@ -753,7 +757,10 @@ applicable, review restored content, claim the correct restored roots, recheck
 writer quiescence, establish publication policy, and issue new credentials
 before serving. A backup with unresolved file recovery fails with
 `restore_recovery_required`; preserve the archive/source installation, reconcile
-recovery with its current owner, and make a new backup.
+recovery with its current owner, and make a new backup. `gbrain backup create`
+says so when it makes such an archive (`restore_blockers` with `--json`). If the
+source installation is lost, [read the pages from the refused
+restore](in-agent-setup.md#read-a-backup-that-a-restore-refuses).
 
 ### Recover the same brain identity
 

@@ -83,7 +83,7 @@ for (const backend of testBackends()) {
     let out: string[];
     let spies: Array<{ mockRestore(): void }>;
 
-    const isolated = <T>(body: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, body);
+    const isolated = <T>(body: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, body);
     const importDir = (dir: string, ...flags: string[]) => isolated(() => runImport(target, [dir, '--no-embed', ...flags]));
     const slugs = async (engine: BrainEngine) =>
       (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE deleted_at IS NULL ORDER BY slug')).map(row => row.slug);

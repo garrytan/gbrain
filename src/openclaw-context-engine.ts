@@ -26,9 +26,10 @@
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, type ContextEngine } from './core/context-engine.ts';
+import { createGBrainContextEngine, delegateCompactionToHost, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, type ContextEngine } from './core/context-engine.ts';
 import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
 import type { ResolveEntitiesFn } from './core/context/reflex.ts';
+import { KeptTurnStore } from './core/context/kept-turns.ts';
 import { injectDynamicTailIntoModelRequest } from './core/context/model-request-tail.ts';
 import { classifySessionOwnerScope, readScopeContextFromRecords, sessionScopePolicyFromPluginConfig, type PluginSessionScopeConfigInput, type SessionScopePolicy } from './core/context/session-scope.ts';
 import { extractExplicitTurnId, resolvePromptCacheModeWithSource, TurnTailCoordinator, type EphemeralDeliveryMode, type PromptCacheMode } from './core/context/turn-tail.ts';
@@ -220,8 +221,8 @@ function createPassThroughContextEngine(): ContextEngine {
         estimatedTokens: estimatePassThroughTokens(safeMessages),
       };
     },
-    async compact() {
-      return { ok: true, compacted: false, reason: 'gbrain_context_disabled' };
+    async compact(params) {
+      return delegateCompactionToHost(params, { ok: true, compacted: false, reason: 'gbrain_context_disabled' });
     },
     async unfold(params) {
       const id = typeof params?.id === 'string' ? params.id : '';
@@ -468,6 +469,7 @@ export function register(api: PluginApi) {
     registerTailEphemeralHooks(api, tailCoordinator, hookCaps, sessionScopePolicy, isExcluded);
   }
 
+  const keptTurns = new KeptTurnStore();
   const factory = (ctx: PluginCtx = {}): ContextEngine => {
     const workspaceDir = ctx.workspaceDir ?? configuredWorkspace;
     if (isExcluded([ctx], workspaceDir)) {
@@ -525,6 +527,7 @@ export function register(api: PluginApi) {
       defaultAgentId: typeof ctx.agentId === 'string' && ctx.agentId.trim() ? ctx.agentId.trim() : undefined,
       defaultSessionKey: typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
+      keptTurns,
       logger: api.logger,
     });
   };

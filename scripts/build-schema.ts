@@ -52,6 +52,7 @@ import { LEARNING_ITEMS_SCHEMA_SQL } from '../src/core/learning/schema.ts';
 import { EPISODE_SCHEMA_SQL } from '../src/core/episodes/schema.ts';
 import { CONTINUITY_SCHEMA_SQL } from '../src/core/continuity/schema.ts';
 import { LIBRARIES_SCHEMA_SQL } from '../src/core/libraries/schema.ts';
+import { KEPT_PAGES_SCHEMA_SQL } from '../src/core/persistence/kept-pages-schema.ts';
 import { GIT_CANONICAL_SCHEMA_SQL } from '../src/core/persistence/git-canonical-schema.ts';
 import { FUNCTION_SEARCH_PATH_HARDENING_SQL } from '../src/core/function-search-path.ts';
 
@@ -129,6 +130,7 @@ export const FRAGMENTS: readonly Fragment[] = [
   { source: 'src/core/episodes/schema.ts', expr: 'EPISODE_SCHEMA_SQL', postgres: EPISODE_SCHEMA_SQL, pglite: EPISODE_SCHEMA_SQL },
   { source: 'src/core/continuity/schema.ts', expr: 'CONTINUITY_SCHEMA_SQL', postgres: CONTINUITY_SCHEMA_SQL, pglite: CONTINUITY_SCHEMA_SQL },
   { source: 'src/core/libraries/schema.ts', expr: 'LIBRARIES_SCHEMA_SQL', postgres: LIBRARIES_SCHEMA_SQL, pglite: LIBRARIES_SCHEMA_SQL },
+  { source: 'src/core/persistence/kept-pages-schema.ts', expr: 'KEPT_PAGES_SCHEMA_SQL', postgres: KEPT_PAGES_SCHEMA_SQL, pglite: KEPT_PAGES_SCHEMA_SQL },
   // Its region must stay the last statement of src/schema.sql (regions render where their markers sit, not in this
   // array's order): a replay's CREATE OR REPLACE resets each function's search_path, so pg_temp is appended after every one (#7632).
   { source: 'src/core/function-search-path.ts', expr: 'FUNCTION_SEARCH_PATH_HARDENING_SQL', postgres: FUNCTION_SEARCH_PATH_HARDENING_SQL, pglite: FUNCTION_SEARCH_PATH_HARDENING_SQL },

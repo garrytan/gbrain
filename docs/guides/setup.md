@@ -137,7 +137,10 @@ table with its `trusted_hash`, otherwise Codex lists it and silently skips it.
 - the top-level `mcp_optional_startup_grace_ms = 0`, only when the key is
   unset, so Codex 0.151 and newer wait for gbrain to start instead of leaving
   its tools out of the session after one second ([Codex guide](../mcp/CODEX.md)).
-  A value you set is kept, and `--remove` deletes the key only while it is still setup's `0`.
+  A value you set is kept, and `--remove` deletes the key only while it is still setup's `0`;
+- `mcp_lazy_stdio_startup = false` under `[features]`, by the same rules, so
+  Codex 0.180 and newer start gbrain with the session and its hooks can answer
+  the first prompt.
 
 Each of these entries is owned by its sha256 fingerprint (canonical JSON of the
 exact parsed entry), stored per entry in
@@ -392,7 +395,8 @@ Registering MCP makes the tools available; it does not make agents use them.
 Without a line in the harness's own instructions, sessions rarely call the
 brain. So setup also writes one short marked block (`<!-- gbrain:brain-first:begin -->`
 … `<!-- gbrain:brain-first:end -->`) into the file the harness loads every
-session: before answering any turn, search the brain first, read the best hit,
+session: before answering any turn, search the brain first (a message that needs no
+knowledge, like thanks, needs no search), read the best hit,
 fill gaps with other tools, apply your own access rules (`source_ids` narrows a
 search to what the current requester may see), then finish the task. On a brain
 that serves several people, once this harness's stdio server is bound to a member,

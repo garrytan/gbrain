@@ -88,9 +88,10 @@ const CROSS_SOURCE_EDGES = [...EDGES,
   'alpha:notes/origin > beta:topics/beta-only mentions markdown',
   'alpha:notes/origin > beta:topics/shared mentions markdown',
 ];
+// #12528 (contract change): a renamed page's old slug (`projects/gadget`) is looked up under its new slug everywhere, never as a missing target.
 const resolutions = (betaOnly: string, betaOnlyQualified: string, sharedQualified: string) => [
   'alice-example  missing_target', 'bob-example  missing_target', 'ideas/unwritten  missing_target', 'people/alice-example  alpha>alpha',
-  'projects/gadget  missing_target', 'projects/widget  alpha>alpha', 'shared  missing_target', `topics/beta-only  ${betaOnly}`,
+  'projects/widget  alpha>alpha', 'shared  missing_target', `topics/beta-only  ${betaOnly}`,
   `topics/beta-only beta ${betaOnlyQualified}`, 'topics/shared  alpha>alpha', `topics/shared beta ${sharedQualified}`,
 ];
 const wanted = (...rows: string[]) => rows.map(row => ({ slug: row.split(':')[1], source_id: row.split(':')[0] }));

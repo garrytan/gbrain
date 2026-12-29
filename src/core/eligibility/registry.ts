@@ -61,6 +61,8 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   get_action: 'labeled',
   ledger_entries: 'labeled',
   onboarding_status: 'text_free',
+  // The connection's own purchases, from files outside the brain: shop, total, the item in its own words, and the result.
+  purchase_status: 'text_free',
   // Job proposals cite page slugs (an email slug carries its subject) and count rows the floor would hide: refused under a floor.
   propose_jobs: 'labeled',
   // Held at the unlisted default (refused under a token floor) pending a trust-posture call: it returns config-derived

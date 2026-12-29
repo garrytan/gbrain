@@ -1,11 +1,11 @@
 /** Post-sync `.gitignore` management for db_only directories. */
 import { assertManagedFilesystemWrite } from '../../core/persistence/filesystem-guard.ts';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { serr } from '../../core/console-prefix.ts';
 import { loadStorageConfig, findDbOnlyCollisions } from '../../core/storage-config.ts';
 import { getConfiguredCollectorOutputs } from '../integrations.ts';
-import { discoverGitRoot } from '../../core/sync-git.ts';
+import { discoverGitRoot, gitRelativePath } from '../../core/sync-git.ts';
 
 /**
  * #753/#774: `.gitignore` must be managed at the git ROOT — when a source's
@@ -14,10 +14,10 @@ import { discoverGitRoot } from '../../core/sync-git.ts';
  * consult for the repo-level db_only rules. Best-effort: falls back to the
  * given path when git discovery fails (manageGitignore no-ops on non-repos).
  */
-export function manageGitignoreAtGitRoot(path: string, engineKind?: 'pglite' | 'postgres' | 'rust'): void {
+export function manageGitignoreAtGitRoot(path: string, engineKind?: 'pglite' | 'postgres'): void {
   let root = path;
   try { root = discoverGitRoot(path); } catch { /* best-effort */ }
-  try { manageGitignore(root, engineKind); }
+  try { manageGitignore(root, engineKind, path); }
   catch (error) {
     // Managed sync already committed through its canonical owner. Ancillary
     // legacy housekeeping must neither write outside that journal nor turn
@@ -59,7 +59,8 @@ export function __resetPGLiteTierWarn(): void {
 
 export function manageGitignore(
   repoPath: string,
-  engineKind?: 'pglite' | 'postgres' | 'rust',
+  engineKind?: 'pglite' | 'postgres',
+  sourcePath: string = repoPath,
 ): void {
   if (process.env.GBRAIN_NO_GITIGNORE === '1') {
     return;
@@ -103,19 +104,26 @@ export function manageGitignore(
     }
   }
 
-  let storageConfig;
-  try {
-    storageConfig = loadStorageConfig(repoPath);
-  } catch (error) {
-    // StorageConfigError (overlap) or read error — surface, don't manage.
-    console.warn(
-      `Skipped .gitignore update: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return;
+  // Both files count: the source's own gbrain.yml (docs/guides/shared-checkout-git.md) and the one at the Git root
+  // (docs/storage-tiering.md). The lines go in the root's .gitignore, so the source's directories get its folder in front.
+  const dbOnly = new Set<string>();
+  const inSource = new Set<string>(); // as declared: a collector's output_path is relative to the source
+  for (const dir of new Set([repoPath, sourcePath])) {
+    try {
+      const folder = dir === repoPath ? '' : folderBelow(repoPath, dir);
+      if (folder === null) continue;
+      for (const declared of loadStorageConfig(dir)?.db_only ?? []) {
+        inSource.add(declared);
+        dbOnly.add(folder ? `${folder}/${declared}` : declared);
+      }
+    } catch (error) {
+      // StorageConfigError (overlap) or read error — surface, don't manage.
+      console.warn(
+        `Skipped .gitignore update for ${dir}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
-  if (!storageConfig || storageConfig.db_only.length === 0) {
-    return;
-  }
+  if (dbOnly.size === 0) return;
 
   // #2788: a configured collector whose output dir sits inside a db_only
   // path dies silently — the dir is auto-gitignored below, the git-walking
@@ -123,7 +131,7 @@ export function manageGitignore(
   // Warn at the moment the config takes effect. Recipe scan failure never
   // blocks the gitignore housekeeping.
   try {
-    for (const c of findDbOnlyCollisions(getConfiguredCollectorOutputs(), storageConfig.db_only)) {
+    for (const c of findDbOnlyCollisions(getConfiguredCollectorOutputs(), [...new Set([...inSource, ...dbOnly])])) {
       console.warn(
         `WARNING: collector '${c.id}' writes to '${c.output_path}', which is inside db_only path ` +
           `'${c.db_only_dir}'. db_only dirs are auto-gitignored, so gbrain sync and gbrain import ` +
@@ -164,7 +172,7 @@ export function manageGitignore(
   const existingLines = new Set(gitignoreContent.split('\n').map((line) => line.trim()));
   const linesToAdd: string[] = [];
 
-  for (const dir of storageConfig.db_only) {
+  for (const dir of dbOnly) {
     // #10102: a pattern without an inner slash matches at every depth (`decisions/` also ignores docs/decisions/), so a single-segment dir is anchored to the root.
     const entry = dir.replace(/\/+$/, '').includes('/') ? dir : `/${dir}`;
     if (!existingLines.has(dir) && !existingLines.has(`/${dir}`) && !existingLines.has(entry)) {
@@ -188,4 +196,12 @@ export function manageGitignore(
         `please add db_only directories manually:\n  ${linesToAdd.join('\n  ')}`,
     );
   }
+}
+
+/** A source's folder below the Git root as a `.gitignore` pattern (`brain`), '' for the root itself, null outside it. */
+function folderBelow(root: string, source: string): string | null {
+  let rel: string;
+  try { rel = gitRelativePath(realpathSync(root), realpathSync(source)); } catch { return null; }
+  if (rel === '..' || rel.startsWith('../')) return null;
+  return rel.replace(/[\\*?[\]]/g, '\\$&').replace(/^[#!]/, '\\$&');
 }

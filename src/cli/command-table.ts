@@ -202,6 +202,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // + waiting (usage blocks in loops.ts). All engine-free or help-before-engine; the generic stub
   // would hide the [SHOW USER] setup contract agents depend on.
   { name: 'google', phase: 'pre-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/google.ts') },
+  { name: 'custody', phase: 'pre-connect-own-engine', thinClient: 'none', selfHelp: true, skipStartupHooks: true, load: () => import('./commands/custody.ts') },
   { name: 'creds', phase: 'pre-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/creds.ts') },
   // GBrain Connect: the owner's rules for connected services, and the stdio server an agent starts (`services serve`); engine-free.
   { name: 'services', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/services.ts') },
@@ -349,9 +350,6 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // splitting + checkpointing + budget caps + the unified types config story. Route around the
   // generic short-circuit.
   { name: 'extract-conversation-facts', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/extract-conversation-facts.ts') },
-  // selfHelp: v0.41.39 (#1700) — enrich ships its own detailed HELP (ordering, budget best-effort
-  // caveat, provenance, --reenrich-after). Route around the stub.
-  { name: 'enrich', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, routes_source: true, load: () => import('./commands/enrich.ts') },
   { name: 'features', phase: 'post-connect', thinClient: 'none', selfHelp: true, load: () => import('./commands/features.ts') },
   { name: 'autopilot', phase: 'post-connect', thinClient: 'none', help: () => import('./help/autopilot.ts'), load: () => import('./commands/autopilot.ts') },
   { name: 'graph-query', phase: 'post-connect', thinClient: 'none', selfHelp: true, routes_source: true, load: () => import('./commands/graph-query.ts') },
@@ -449,7 +447,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // refused, because the owner signing key and the helper route live on the brain host, never behind a remote brain.
   { name: 'apple-contacts', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/apple-contacts.ts') },
   // selfHelp: one iMessage attachment's text through GBrain Helper (commands/imessage-attachment.ts HELP), docs/guides/apple-setup.md.
-  // Thin client: refused, because the helper answers only on the Mac itself.
+  // Thin client: refused, because the helper's port and token live on the brain host.
   { name: 'imessage-attachment', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/imessage-attachment.ts') },
   // selfHelp: published-works catalog CLI (commands/works.ts WORKS_HELP), docs/guides/published-works.md.
   // Thin client: refused on registration/sync/management; remote agents read published works via search and get_page.

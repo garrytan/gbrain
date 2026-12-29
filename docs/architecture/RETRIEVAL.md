@@ -143,10 +143,8 @@ written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../../internal/docs/incidents/RE
   exactly one page the caller can read claims it, that page leads, stamped
   `qualified_alias_hit`; two claimants suppress the hop. The stamp keeps the
   row past autocut and the remote page cap but never sets evidence
-  `alias_hit`, and the rerank gate does not grade it. A common three-word
-  alias can lead a query about something else, so confirm on your own eval
-  before turning it on: `gbrain config set search.qualified_aliases true`
-  (`false` turns it back off).
+  `alias_hit`, and the rerank gate does not grade it. It will be removed on or
+  after 19 January 2027.
 - **Evidence contract** — every result carries `evidence`
   (`alias_hit | exact_title_match | high_vector_match | keyword_exact |
   weak_keyword | weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
@@ -344,7 +342,7 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   `crag.ts`), so default-shape callers never pay a second expansion call for
   a near-identical candidate set. `search.crag_think=true` (local callers)
   escalates a still-weak result to `think`.
-- **Entity-anchored retrieval (default off).** With `search.entity_anchoring=true`,
+- **Entity-anchored retrieval (default off, removed on or after 19 January 2027).** With `search.entity_anchoring=true`,
   a `query` or `search` that asks for a current state ("now", "currently",
   "latest" and similar) and names exactly one readable entity page by title
   gets that page first, then the pages that link to it or name it, newest

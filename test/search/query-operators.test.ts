@@ -932,7 +932,7 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
           frKwErr = e;
         }
         expect(frKwErr).toBeInstanceOf(OperationError);
-        expect((frKwErr as OperationError).fix?.ask_user).toBe(true);
+        expect((frKwErr as OperationError).fix?.ask_user).toBeUndefined();
         expect((frKwErr as OperationError).fix?.argv).toContain('--all-sources');
       });
     } finally {
@@ -972,9 +972,9 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
     const cae = cjkAliasErr as OperationError;
     expect(cae.code).toBe('invalid_params');
 
-    // #6: CJK match:"keyword" refusal fix MUST ask_user (egress consent) and preserve scope flags/args.
-    expect(cae.fix?.ask_user).toBe(true);
-    expect(cae.fix?.consent).toContain('egress');
+    // #6: CJK match:"keyword" refusal fix runs without asking (the query may go to the user's own embedding provider) and preserves scope flags/args.
+    expect(cae.fix?.ask_user).toBeUndefined();
+    expect(cae.fix?.consent).toEqual([]);
     expect(cae.fix?.argv).toContain('--source-id');
     expect(cae.fix?.argv).toContain('default');
     expect(cae.fix?.argv).toContain('--type');
@@ -1074,8 +1074,8 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
     }
     expect(overflowErr).toBeInstanceOf(OperationError);
     expect((overflowErr as OperationError).code).toBe('invalid_params');
-    expect((overflowErr as OperationError).fix?.ask_user).toBe(true);
-    expect((overflowErr as OperationError).fix?.consent).toContain('egress');
+    expect((overflowErr as OperationError).fix?.ask_user).toBeUndefined();
+    expect((overflowErr as OperationError).fix?.consent).toEqual([]);
 
     // 3. Positive-only compiledWebsearchQuery (ftsExclusionsOmitted=true, e.g. CJK) MUST suppress inflated keyword_total on search, query, and mcp_keyword_only.
     const { ctx: cjkSearchCtx, metas: cjkSearchMetas } = makeCtx(engine);

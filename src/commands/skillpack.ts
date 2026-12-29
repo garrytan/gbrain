@@ -1179,6 +1179,7 @@ async function cmdPack(args: string[]): Promise<void> {
       console.log(`  File count:     ${result.tarball.fileCount}`);
       console.log(`  Compressed:     ${result.tarball.compressedBytes} bytes`);
       console.log(`  Tier eligible:  ${result.tarball.tier_eligibility}`);
+      if (result.tarball.left_out.length) console.log(`  Left out:       ${result.tarball.left_out.join(', ')} (hidden files stay out of a pack; rename one that belongs in it)`);
     } else {
       console.log(`pack (dry-run): ${result.pack_name}@${result.pack_version} — doctor verdict ${result.doctor?.tier_eligibility ?? '(skipped)'}`);
     }

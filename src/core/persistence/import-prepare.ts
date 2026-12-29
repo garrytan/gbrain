@@ -20,7 +20,7 @@ import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { isWriteTargetContained, realpathOrResolve } from '../path-confine.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
-import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { materializedSnapshot, sealAppliedPage } from './segmented-apply.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import { importStreamedMarkdownFile, type StreamedPreparedImport } from '../page-body/streamed-import.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES, readPageBodyPolicy, type PageBodyPolicy } from '../page-body/limits.ts';
@@ -44,6 +44,9 @@ import { isQuarantined } from '../quarantine.ts';
 import { assertPlainDirectoryFileInStep, recordImportedFile, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
+import { folderImportRefusal, mergeFolderImport, type FolderImport } from './folder-import-merge.ts';
+import { storedPageTier } from '../trust/page-write.ts';
+import { minTrust } from '../trust/tier.ts';
 import { keptImportFile, lacksTag, missesOverlay, secretOnlyInRawText } from './kept-import-file.ts';
 import { committedBlob } from './pending-import.ts';
 import { belongsToGitCheckout } from './root-registry.ts';
@@ -58,6 +61,8 @@ export interface ManagedImportIntent extends Record<string, unknown> {
   ownerEpoch: string; expected_revision?: string; noEmbed: boolean; activePack?: ImportPack;
   /** #8079: a plain-directory sync's import, which never replaces a page a database-only write made (plain-directory-drift.ts). */
   plainDirectorySync?: true;
+  /** #13720: a folder import from outside the source root, which keeps what the brain added or changed (folder-import-merge.ts). */
+  folder?: FolderImport;
 }
 
 const reimportFix = (inputPath: string, sourceId: string): Action => ({
@@ -274,8 +279,10 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const code = isCodeFilePath(p.sourcePath);
   const image = isImageFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
+  let merge: ReturnType<typeof mergeFolderImport> | undefined;
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
-  const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
+  const ownFile = realpathOrResolve(p.inputPath) === realpathOrResolve(path);
+  const externalOriginUri = !ownFile
     && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
     ? pathToFileURL(realpathOrResolve(p.inputPath)).href
     : undefined;
@@ -283,7 +290,9 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
-    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
+    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true,
+      prepareFrontmatter: page => { merge = mergeFolderImport(page, snapshot, p.inputHash, p.folder, parseMarkdown(content, row.slug), dbOnly, part => folderImportRefusal(row.slug, row.source_id, p.inputPath, { part })); },
+      writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
@@ -304,7 +313,8 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ...(snapshot ? withoutBody(snapshot.page) : { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage,
   } as Page, tags));
   // #13398: a canonical file that already holds the imported bytes is not re-rendered; it keeps them, plus at most what only the page holds.
-  const onDisk = p.targetHash === p.inputHash ? readImportBytes(path) : null;
+  // #13720: a page that kept something of the brain says more than the imported bytes, so its file is rendered.
+  const onDisk = p.targetHash === p.inputHash && !merge?.kept ? readImportBytes(path) : null;
   if (onDisk && sha256(onDisk) !== p.targetHash) throw targetChanged();
   const kept = !onDisk || code || image || dbOnly ? onDisk
     : keptImportFile(onDisk, { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage!, beforeOverlay: ready.beforeOverlay, tags, snapshot, activePack: p.activePack, infers: true });
@@ -319,8 +329,12 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     { fix: { ...reimportFix(p.inputPath, row.source_id), ask_user: true, actor: 'user', user_message: `${p.sourcePath} holds ${holds} and is not committed yet. Can you remove it, or commit the file yourself ${harmless}? Then the import can run again.` } });
   const project = code || image ? undefined : await prepareCanonicalProjections(engine, ready.parsedPage!, row.slug, row.source_id, snapshot, 'file');
   const dbOnlyNoop = dbOnly && ready.noop;
+  const trust = await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath);
+  // The bytes the brain's file has after this import.
+  const disk = dbOnlyNoop || ownerCommits ? p.targetHash : sha256(published);
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(published)),
-    trust: await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath), deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
+    // What an agent wrote stays on the page, so the page stays at the agent's tier.
+    trust: merge?.kept ? { ...trust, tier: minTrust(trust.tier, await storedPageTier(engine, row.source_id, row.slug) ?? trust.tier) } : trust, deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
     ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
     ...(dbOnlyNoop ? { databaseOnlyReason: 'db_only' as const } : ownerCommits ? {} : { file: { root, path, content: published, expectedBeforeHash: p.targetHash } }),
     apply: async tx => {
@@ -337,7 +351,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
         if (!ready.noop) {
           await verifyPageReadable(tx, row.slug, ready.contentHash!, row.source_id, 'importFromContent', live?.page ?? null);
           await project(tx, final?.page.id);
-          if (applied?.segmented) { if (applied.segmented.complete && live) await sealSegmentedPage(tx, Number(live.page.id)); }
+          if (applied?.segmented) { if (live) await sealAppliedPage(tx, Number(live.page.id), applied.segmented); }
           else if (applied?.chunkerSeal !== undefined) await sealImportedPage(tx, row.slug, row.source_id, live, applied.chunkerSeal, applied.pageId);
           else if (live && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id, live);
         }
@@ -345,7 +359,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
         mutation.postimage = final;
       } else if (!ready.noop && !image && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id);
       // #6188: the page is normalized; the outcome reports what Tier 1 rewrote.
-      return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id,
+      return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id, ...(ownFile ? { own_file: true } : merge && mutation.postimage ? { import_base: { ...merge.record((await materializedSnapshot(tx, mutation.postimage))!.page), ...(disk ? { disk } : {}) } } : {}),
         ...(ready.noop ? {} : segmentedOutcome(applied?.segmented, isQuarantined(ready.parsedPage?.frontmatter ?? {}))), fences_normalized: result.fences_normalized?.length
         ? pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: result.fences_normalized, writer: row.principal_kind, path: p.sourcePath, remote: false }) : undefined };
     } };
@@ -412,7 +426,7 @@ async function prepareStreamedManagedImport(engine: BrainEngine, row: WriteReque
     apply: async tx => {
       const applied = await prepared.apply(tx);
       mutation.postimage = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-      return { ...result, imported_file: true, source_id: row.source_id, ...segmentedOutcome(applied?.segmented, isQuarantined(prepared.frontmatter)) };
+      return { ...result, imported_file: true, own_file: true, source_id: row.source_id, ...segmentedOutcome(applied?.segmented, isQuarantined(prepared.frontmatter)) };
     } };
   return mutation;
 }

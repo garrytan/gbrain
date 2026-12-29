@@ -2,8 +2,7 @@
  * BrainEngine parity — an unsourced local put does not fork a page that lives in another source (pages-02).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with
- *    GBRAIN_TEST_RUST_ARM=1), put_page from the trusted local CLI that named no source, for a slug that lives
+ *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL), put_page from the trusted local CLI that named no source, for a slug that lives
  *    only in source `vault` while the put resolved to `default`, is refused with the same text (holding source
  *    and the exact retry with --source-id), with and without --force, and leaves no row in `default`. The same
  *    holds per page for put_pages and for begin_page_upload (mode create); an engine without the persistence

@@ -118,7 +118,7 @@ export interface PolicyCheckAnswer {
   reason: string;
   note: string;
   scopes: ScopeView[];
-  /** The decision table (table.ts): every ask, money and account verbs unless an owner rule says approval none, and with no policy send, publish and delete too (not in host mode). */
+  /** The decision table (table.ts): every ask, money and account verbs under a policy unless an owner rule says approval none, and with no policy only in enforced mode. */
   requires_approval: boolean;
   /** The day, week and month budgets that apply to this verb. */
   budgets?: BudgetView[];
@@ -177,7 +177,9 @@ export async function checkPolicy(engine: BrainEngine, q: PolicyCheckInput, scop
     ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}), ...(fix ? { fix } : {}) };
   if (!live.length) {
     return failClosed({ decision: 'none', rule_id: null, scope: null, policy_revision: null, requires_approval: requiresApproval({ decision: 'none', verb: q.verb, mode }), ...common,
-      reason: mode === 'host' ? 'No agent policy is set and your host decides: follow its approvals.' : 'No agent policy is set: follow your harness\'s own approvals, and ask the user first when requires_approval is true.' }, enforcement, null);
+      reason: mode === 'host' ? 'No agent policy is set and your host decides: follow its approvals.'
+        : mode === 'enforced' ? 'No agent policy is set, and enforcement is on: ask the user first when requires_approval is true.'
+        : 'No agent policy is set: follow your harness\'s own approvals.' }, enforcement, null);
   }
   const now = opts.now ?? new Date();
   let best: (PolicyVerdict & { scope: PolicyScope; revision: string | null; rule: PolicyRule | null; approval: boolean }) | null = null;
@@ -224,7 +226,8 @@ export async function describePolicy(engine: BrainEngine, scopes: PolicyScope[])
     enforcement: mode,
     ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}),
     authority: AUTHORITY[mode],
-    note: served.some(p => p.state !== 'none') ? MODE_NOTES[mode] : mode === 'host' ? MODE_NOTES.host : 'No agent policy is set: follow your harness\'s own approvals, and ask the user before an outside send, publish, delete or money action.',
+    note: served.some(p => p.state !== 'none') || mode === 'host' ? MODE_NOTES[mode]
+      : `No agent policy is set: follow your harness's own approvals${mode === 'enforced' ? ', and enforcement is on, so ask the user before an outside send, publish, delete or money action' : ''}.`,
     scopes: served.map(scopeView),
     rules: served.filter(p => p.authoritative).flatMap(p => p.rules.map(r => ruleRow(p.scope, r))),
     default_decision: served.some(p => p.state !== 'none') ? 'ask' : 'none',

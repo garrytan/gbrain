@@ -13,15 +13,14 @@
  *    and has a row in test/postgres-unit-arms.txt, so its Postgres arm runs
  *    in CI (the unit lanes unset DATABASE_URL and run only the PGLite arm).
  *    Also self-tests test/engine-parity/arm-capabilities.ts: no arm lacks
- *    raw_sql yet, so the harness's refusal check has no live caller until the
- *    Rust arm lands, and these assertions keep it honest meanwhile.
+ *    raw_sql, so the harness's refusal check has no live caller and these
+ *    assertions keep it honest.
  *  - Seam: none (pure file generation).
  */
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildCoverage, COVERAGE_FILE, FAMILIES, interfaceMethods, parityDeclarations } from './coverage.ts';
-import { DOCTOR_MEMBERS } from '../../src/core/rust-engine/members/doctor.ts';
 import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
 
 describe('engine parity coverage list', () => {
@@ -37,13 +36,12 @@ describe('engine parity coverage list', () => {
     expect(new Set(assigned).size).toBe(assigned.length);
   });
 
-  test('receipt members live in the canonical doctor interface and member map', () => {
+  test('receipt members live in the canonical doctor interface', () => {
     const methods = interfaceMethods();
     for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions',
       'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
       'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'] as const) {
       expect(methods).toContain(member);
-      expect(DOCTOR_MEMBERS[member as keyof typeof DOCTOR_MEMBERS]).toBe('persistence_journal');
     }
   });
 
@@ -105,9 +103,9 @@ describe('engine parity coverage list', () => {
     }
   });
 
-  test('arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet', () => {
+  test('arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock', () => {
     expect(PARITY_ARMS.map((arm) => [arm, [...armCapabilities(arm)].sort()])).toEqual([
-      ['pglite', ['managed_persistence', 'raw_sql']], ['postgres', ['managed_persistence', 'raw_sql', 'schema_migration_lock']], ['rust', []],
+      ['pglite', ['managed_persistence', 'raw_sql']], ['postgres', ['managed_persistence', 'raw_sql', 'schema_migration_lock']],
     ]);
     expect([missingCapability('raw_sql'), missingCapability('schema_migration_lock')]).toEqual([
       { kind: 'refuses', label: 'refuses:raw_sql' }, { kind: 'n/a', label: 'n/a:postgres-only' },

@@ -1,7 +1,6 @@
 /**
  * The managed write journal's upkeep statements that ran through `executeRaw`, as one typed engine member,
- * `persistenceUpkeepStore()`: SQL once for both SQL engines, served by the Rust store from its request, effect and
- * counter records (rust/crates/gbrain-store/src/persistence/upkeep.rs, rust/docs/store/persistence.md "Upkeep").
+ * `persistenceUpkeepStore()`, one SQL text for both engines.
  *
  * - Receipt compaction (persistence/journal.ts `compactReceipt`, `newestSyncReceipt`): the transaction-local waits, the
  *   locked receipt with its open-cursor and open-pass checks, the unfinished-effect probe, the newest sync receipt of a

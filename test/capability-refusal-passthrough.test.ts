@@ -10,7 +10,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { seedPage } from './helpers/keyword-paging-fixture.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 import { assertGraduationConnectAllowed } from '../src/core/persistence/graduation-custody.ts';
 import { readGraduationConnectRow } from '../src/core/persistence/graduation-schema.ts';
 import { hybridSearch } from '../src/core/search/hybrid.ts';

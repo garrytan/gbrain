@@ -224,7 +224,7 @@ async function runCycleFreshnessMaintenance(
         source_id: sourceId,
         brain_dir: brainDir,
         cycle_status: report.status,
-        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status })),
+        phases: report.phases.map((p) => ({ phase: p.phase, status: p.status, ...(Array.isArray(p.details?.changed) ? { changed: p.details.changed } : {}) })),
         held_phases: held,
       },
     });
@@ -385,6 +385,7 @@ async function runUnattendedCli(engine: BrainEngine, opts: MaintainOptions): Pro
   for (const step of outcome.record?.steps ?? []) {
     if (outcome.status !== 'ran') break;
     console.log(`  ${step.status}: ${step.name} (${step.scope})${step.code ? ` ${step.code}` : step.reason ? ` ${step.reason}` : ''}`);
+    for (const page of step.changed ?? []) console.log(`      changed ${page}`);
   }
   if (outcome.status === 'skipped' && outcome.code) printNotice(outcome.code, outcome.message, outcome.fix);
   return outcome;
@@ -442,7 +443,7 @@ async function runPurgeCli(engine: BrainEngine, opts: MaintainOptions): Promise<
     return;
   }
   const previewed = new Set(pages.map((p) => `${p.source_id}/${p.slug}`));
-  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`), ...(opts.allowBulkPurge ? { allowBulkPurge: true } : {}) });
+  const result = await purgeDeletedPagesCoordinated(engine, retention, { automatic: true, byOrder: true, only: (p) => previewed.has(`${p.source_id}/${p.slug}`), ...(opts.allowBulkPurge ? { allowBulkPurge: true } : {}) });
   if (result.error) setCliExitVerdict(1);
   if (opts.json) { console.log(JSON.stringify({ mode: 'applied', purged: result.count, slugs: result.slugs, blocked: result.blocked, deferred: result.deferred, ...(result.error ? { error: result.error } : {}) }, null, 2)); return; }
   console.log(`Purged ${result.count} page(s).${result.blocked.length ? ` ${result.blocked.length} blocked; see --json.` : ''}`);

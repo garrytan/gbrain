@@ -6,7 +6,7 @@
  * template does exactly what a postgres.js tagged template did on master:
  *
  *   - a nested `SqlFragment` is spliced in place (its values follow in order);
- *   - `trustedSql(text)` splices constant SQL text with no values (identifier
+ *   - `trustedSql(text)` splices constant SQL text, with its values if any (identifier
  *     and ORDER BY allowlists, vetted fragment builders; the engine-sql
  *     dynamic-SQL scanner restricts what may be passed);
  *   - anything else becomes the next positional parameter.
@@ -70,10 +70,20 @@ export function sqlFragment(template: TemplateStringsArray, ...args: unknown[]):
 /**
  * Constant SQL text spliced verbatim (no values). Only for constant
  * identifier / ORDER BY allowlists and the vetted builders registered in
- * `scripts/check-engine-sql-dynamic.ts`.
+ * `scripts/check-engine-sql-dynamic.ts`. A builder that numbers its own
+ * placeholders passes their values as `params` (`$1` is `params[0]`); the
+ * render numbers them again where the text is spliced.
  */
-export function trustedSql(text: string): TrustedText {
-  return { [TRUSTED]: text };
+export function trustedSql(text: string, params: readonly unknown[]): SqlFragment;
+export function trustedSql(text: string): TrustedText;
+export function trustedSql(text: string, params?: readonly unknown[]): TrustedText | SqlFragment {
+  if (!params) return { [TRUSTED]: text };
+  const pieces = text.split(/\$(\d+)/);
+  return {
+    [FRAGMENT]: true,
+    strings: pieces.filter((_, i) => i % 2 === 0),
+    values: pieces.filter((_, i) => i % 2 === 1).map((n) => params[Number(n) - 1]),
+  };
 }
 
 /** Join fragments with constant separator text (e.g. `, ` or ` AND `). */

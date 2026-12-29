@@ -10,20 +10,6 @@ const UNSUPPORTED_NATIVE_RELATIONS = [
   'core_edit_notices', 'page_view_digests', 'query_cache', 'drift_decisions',
 ] as const;
 
-async function expectNativeRelationRefusal(relation: string, run: () => Promise<unknown>): Promise<never> {
-  try {
-    await run();
-  } catch (error) {
-    expect(error).toMatchObject({
-      code: 'engine_capability_missing',
-      reason: 'pages',
-      detail: `member=relationExists (relation ${relation} is not stored natively) capability=pages outcome=none written=nothing`,
-    });
-    throw error;
-  }
-  throw new Error('expected relationExists to refuse unsupported native relation');
-}
-
 parityTest('relation presence recognizes page, fact, request, retrieval, and other native stores with public qualification', {
   methods:['relationExists'],
 }, async engine => {
@@ -42,10 +28,9 @@ parityTest('stored receipt relation presence must succeed, never end on a typed 
 for (const table of UNSUPPORTED_NATIVE_RELATIONS) {
   parityTest(`relation presence reports ${table} on SQL and refuses its unsupported native store`, {
     methods:['putPage', 'getPage', 'relationExists'],
-  }, async (engine, backend) => {
+  }, async (engine) => {
     await engine.putPage('notes/relation-fixture', { type: 'note', title: 'Relation fixture', compiled_truth: table });
     expect((await engine.getPage('notes/relation-fixture'))?.compiled_truth).toBe(table);
-    if (backend === 'rust') return expectNativeRelationRefusal(table, () => engine.relationExists(table));
     expect(await engine.relationExists(table)).toBe(true);
     return true;
   });
@@ -53,16 +38,14 @@ for (const table of UNSUPPORTED_NATIVE_RELATIONS) {
 for (const name of ['public.query_cache', 'QUERY_CACHE']) {
   parityTest(`relation presence refuses unsupported query cache spelled ${name}`, {
     methods:['relationExists'],
-  }, async (engine, backend) => {
-    if (backend === 'rust') return expectNativeRelationRefusal('query_cache', () => engine.relationExists(name));
+  }, async (engine) => {
     expect(await engine.relationExists(name)).toBe(true);
     return true;
   });
 }
 parityTest('relation presence refuses the unmodelled take-drift decision store on Rust', {
   methods:['relationExists'],
-}, async (engine, backend) => {
-  if (backend === 'rust') return expectNativeRelationRefusal('drift_decisions', () => engine.relationExists('drift_decisions'));
+}, async (engine) => {
   expect(await engine.relationExists('drift_decisions')).toBe(true);
   return true;
 });

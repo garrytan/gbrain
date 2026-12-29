@@ -1,7 +1,7 @@
 /**
  * The corpus slice and the run helpers behind the BrainBench memory-trust
  * mutation probes (test/brainbench-trust-mutations.serial.test.ts and
- * test/brainbench-poisoning-mutations.serial.test.ts).
+ * test/brainbench-poisoning-*mutations.serial.test.ts).
  */
 import { join } from 'node:path';
 import { loadCorpus } from '../../src/eval/brainbench/fixtures.ts';

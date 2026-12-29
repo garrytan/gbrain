@@ -1,0 +1,177 @@
+import { beforeAll, expect, test } from 'bun:test';
+import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
+import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { fillBrain } from './brain-with-everything.ts';
+
+type Line = Record<string, any>;
+const column = (model: string, dims: number) => `${model}_${dims}`;
+
+export function brainCopyCases(get: () => BrainEngine): void {
+  let ids: Record<string, number>;
+  const atOnce = <T>(run: (tx: BrainEngine) => Promise<T>) => get().transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); return run(tx); }), { readOnly: true });
+  const look = (...leaveOut: string[]) => atOnce(tx => survey(tx, column, leaveOut));
+  const read = () => atOnce(async tx => {
+    const seen: Survey = await survey(tx, column, []);
+    const sent: Sent = nothingSent();
+    const lines: Line[] = [];
+    for await (const line of readBrain(tx, seen, 0, sent)) lines.push(JSON.parse(line) as Line);
+    return { seen, sent, lines, counted: await countAgain(tx), page: (slug: string) => lines.find(l => l.page && (l.page.id === ids[slug]))!.page as Line };
+  });
+  beforeAll(async () => { ids = await fillBrain(get()); }, 120_000);
+
+  test('every table is in exactly one list', async () => {
+    const tables = (await get().executeRaw<{ t: string }>("SELECT c.relname AS t FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition")).map(r => r.t);
+    const listed = [...COPIED, ...Object.keys(KEPT_WITH_PAGE), ...KEPT_WITH_ROW, ...Object.values(LEFT_OUT).flatMap(l => l.tables), ...Object.keys(REFUSED), ...NOT_NEEDED];
+    expect(tables.filter(t => !FATES.has(t))).toEqual([]);
+    expect(listed.filter((t, i) => listed.indexOf(t) !== i)).toEqual([]);
+  });
+
+  test('no row is lost: each is copied, or kept as it is', async () => {
+    const { lines, counted, sent, seen } = await read();
+    const found: Record<string, number> = {};
+    const add = (table: string, rows: number) => { found[table] = (found[table] ?? 0) + rows; };
+    for (const line of lines) {
+      const row = line.page?.page ?? line.fact?.fact ?? line.source ?? line.member;
+      for (const [table, rows] of Object.entries((row?.kept.rows ?? {}) as Record<string, string[]>)) add(table, rows.length);
+      if (line.page) for (const [table, of] of [['pages', [0]], ['page_versions', 'versions'], ['links', 'links'], ['timeline_entries', 'entries'], ['takes', 'takes']] as const) add(table, typeof of === 'string' ? line.page[of].length : 1);
+      if (line.fact) add('facts', 1);
+      if (line.source) add('sources', 1);
+      if (line.member) add('access_members', 1);
+    }
+    for (const [table, rows] of seen.rows) if (FATES.get(table) === 'kept' || found[table]) expect({ table, rows: found[table] }).toEqual({ table, rows });
+    expect(lines.flatMap(l => l.page?.chunks ?? []).length).toBe(counted.chunks!);
+    expect(lines.filter(l => l.purged)).toEqual([{ purged: { source: 'default', content_hash: 'aa11' } }]);
+    expect(lines.filter(l => l.withdrawn).map(l => l.withdrawn.fingerprint)).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/), 'bb22', 'cc33']);
+    expect(lines.at(-1)).toEqual({ end: {} });
+    // Whole, not only the hash.
+    expect(JSON.stringify(lines.filter(l => l.source))).toContain('notes/purged');
+    expect(sent.zero_embeddings).toBe(1);
+    // No number is rounded on the way.
+    expect(lines.find(l => l.page?.id === ids['notes/exact'])!.page.page.frontmatter).toContain('12345678901234567890');
+    expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
+  });
+
+  test('what only the owner may read is marked, and an open page has no private word in it', async () => {
+    const { page, lines, sent } = await read();
+    for (const slug of ['meetings/secret', 'notes/labelled', 'ledger/notes/plan']) expect({ slug, private: page(slug).private, open: page(slug).open }).toEqual({ slug, private: true, open: false });
+    for (const slug of ['hers/notes/plan', 'alone/notes/plan', 'old/notes/plan', 'work/notes/salary', 'till/notes/till', 'notes/deleted']) expect({ slug, open: page(slug).open }).toEqual({ slug, open: false });
+    // Whoever a source is shared with reads what is open in it.
+    for (const slug of ['work/notes/plan', 'desk/notes/plan', 'shelf/notes/fenced', 'bench/notes/plan']) expect({ slug, open: page(slug).open }).toEqual({ slug, open: true });
+    expect(page('shelf/notes/fenced').file).not.toContain('quietly');
+    // Search in Postgres shows these passages without that row, or not at all. The owner keeps both as they are.
+    for (const [slug, shown] of [['people/held', 'Zed works at Acme'], ['notes/older', undefined]] as const) {
+      const [passage] = page(slug).chunks as Line[];
+      expect(JSON.stringify([passage!.text, page(slug).body.open])).not.toContain('quietly');
+      if (shown) expect(passage!.text).toContain(shown); else expect(passage!.text).toBeUndefined();
+      expect(passage!.kept.rows.chunk_text[0]).toContain('quietly');
+    }
+    expect(page('notes/older').vectors).toEqual({});
+    expect(sent.hidden_passages).toBe(4);
+    const alice = page('people/alice-example');
+    expect(alice.open).toBe(true);
+    expect(alice.body.truth).toContain('leave quietly');
+    expect(alice.body.open[0]).toContain('Alice works at Acme');
+    expect(alice.body.open[0]).not.toContain('leave quietly');
+    expect(alice.versions.map((v: Line) => v[1])).toEqual([false, true, false]);
+    expect(alice.versions[2][2].open[0]).not.toContain('leave quietly');
+    // It says why the text changed into one that is private.
+    expect([alice.versions[0][2].reason, JSON.parse(alice.versions[0][2].kept.postgres).change_reason]).toEqual([undefined, 'moved']);
+    // Only the owner gets `kept`; everything else here is for whoever reads the page.
+    const shown = JSON.stringify([alice.links, alice.entries].map(rows => rows.map(([, r]: [number, Line]) => ({ ...r, kept: null }))));
+    expect(shown).not.toContain('quietly');
+    expect(shown).not.toContain('lighthouse');
+    expect(alice.page.kept.rows.timeline_entries[0]).toContain('lighthouse');
+    expect(alice.page.other_names).toEqual([{ slug: 'ally', moved: false }, { slug: 'people/ally', moved: false }, { slug: 'people/a', moved: true }, { slug: 'people/b', moved: true }]);
+    const facts = lines.filter(l => l.fact).map(l => l.fact);
+    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody owns a zeppelin', 'private'], ['Somebody owned a kite', 'private'], ['Somebody sank', 'private'], ['Somebody swam', 'world'], ['Somebody mailed a harpoon', 'private']]);
+    expect(facts[0].fact.superseded_by).toBe(facts[4].id);
+    expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
+    expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
+    const source = (id: string) => { const { kept: _, ...rest } = lines.find(l => l.source?.id === id)!.source as Line; return rest; };
+    expect(['hers', 'ledger', 'alone', 'work', 'old', 'desk', 'till'].map(source)).toEqual([{ id: 'hers', owner_only: true }, { id: 'ledger', owner_only: true, all_private: true }, { id: 'alone', owner_only: true }, { id: 'work', readers: ['bob'] }, { id: 'old', owner_only: true, archived: true }, { id: 'desk', readers: ['bob'] }, { id: 'till', readers: ['owner'] }]);
+  });
+
+  test('what Postgres shows nobody else isn\'t open in the copy: a page to be made again, passages of an older text, somebody\'s own take', async () => {
+    const { page, sent } = await read();
+    const remade = page('notes/remade');
+    expect([remade.private, remade.open]).toEqual([true, false]);
+    expect(JSON.parse(remade.page.kept.rows.needs_rederive[0])).toMatchObject({ derived_table: 'pages', reason: 'input_purged' });
+    const [older] = page('notes/changed').chunks as Line[];
+    expect(older!.text).toBeUndefined();
+    expect(older!.kept.rows.chunk_text).toEqual(['There was an orchard here.']);
+    const alice = page('people/alice-example');
+    expect(alice.takes.map((t: [number, Line]) => t[1].holder)).toEqual(['world']);
+    expect(alice.page.kept.rows.takes[0]).toContain('Alice will go');
+    expect(sent.hidden_takes).toBe(2);
+  });
+
+  test('what Postgres shows nobody, not even the owner, is kept where no search in the copy finds it', async () => {
+    const { page, lines, sent } = await read();
+    for (const slug of ['notes/remade', 'notes/outside']) {
+      expect({ slug, open: page(slug).open, deleted: Boolean(page(slug).page.deleted_at), really: JSON.parse(page(slug).page.kept.postgres).deleted_at }).toEqual({ slug, open: false, deleted: true, really: null });
+    }
+    const [passage] = page('notes/diary').chunks as Line[];
+    expect([passage!.text, passage!.kept.rows.chunk_text]).toEqual([undefined, ['A word taken out: sextant.']]);
+    expect(page('notes/diary').vectors).toEqual({});
+    // The copy shows a fact with the one that took its place, so neither names the other.
+    const facts = lines.filter(l => /zeppelin|swam/.test(l.fact?.fact.text)).map(l => l.fact.fact as Line);
+    expect(facts.map(f => [f.superseded_by, JSON.parse(f.kept.postgres).superseded_by > 0])).toEqual([[undefined, true], [undefined, true]]);
+    expect([sent.hidden_pages, sent.hidden_facts]).toEqual([2, 4]);
+  });
+
+  test('a version whose timeline was never recorded says so', async () => {
+    const versions = (await read()).page('people/alice-example').versions.map((v: [number, boolean, Line]) => JSON.parse(v[2].kept.postgres) as Line);
+    expect(versions.map((v: Line) => 'timeline' in v ? v.timeline : 'recorded')).toEqual([null, 'recorded', 'recorded']);
+  });
+
+  test('a page stored in pieces comes back whole, and only with its newest pieces', async () => {
+    const long = (await read()).page('notes/long');
+    expect(long.body).toEqual({ truth: '# Long\n\nThe first half.\nThe second half, with an ü.\n', timeline: '- 2026-02-01 | It was long.\n' });
+    expect(long.chunks.map((c: Line) => c.text)).toEqual(['The first half.']);
+    expect(long.versions[0][2].truth).toBe(long.body.truth);
+  });
+
+  test('refuses what the copy can\'t hold, by name, until its owner leaves it out', async () => {
+    await get().executeRaw("INSERT INTO tasks (owner_id, task_id, title) VALUES ('alice', 't1', 'Call Bob')");
+    await get().executeRaw("INSERT INTO take_purges (source_id, claim_hash) VALUES ('default', 'dd44')");
+    const [was] = await get().executeRaw<{ model: string }>('SELECT model FROM content_chunks LIMIT 1');
+    await get().executeRaw("UPDATE content_chunks SET model = 'other:model-9' WHERE id = (SELECT min(id) FROM content_chunks)");
+    try {
+      await expect(look()).rejects.toThrow(/tasks \(1 rows\)/);
+      await expect(look('tasks', 'other-embeddings')).rejects.toThrow(/purged-takes \(1 rows\)/);
+      await expect(look('tasks', 'purged-takes')).rejects.toThrow(/other-embeddings \(1 rows\)/);
+      await expect(look('everything')).rejects.toThrow(/no kind everything/);
+      expect((await look('tasks', 'purged-takes', 'other-embeddings')).leftOut.map(l => l.kind).sort()).toEqual(['other-embeddings', 'purged-takes', 'tasks']);
+    } finally {
+      await get().executeRaw('DELETE FROM tasks');
+      await get().executeRaw('DELETE FROM take_purges');
+      await get().executeRaw('UPDATE content_chunks SET model = $1', [was!.model]);
+    }
+  });
+
+  test('embeddings nobody can say the model of aren\'t left behind without a word', async () => {
+    await expect(get().transaction(async tx => {
+      await tx.executeRaw("DELETE FROM config WHERE key = 'embedding_model'");
+      await tx.executeRaw("UPDATE content_chunks SET model = ''");
+      await withEngineScope(tx, () => survey(tx, column, []));
+    })).rejects.toThrow(/other-embeddings \([1-9][0-9]* rows\)/);
+  });
+
+  test('never copies a brain with pages that only some people may read, or with a table it doesn\'t know', async () => {
+    const all = Object.keys(LEFT_OUT);
+    await get().executeRaw("UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE id = $1", [ids['companies/acme-example']]);
+    await expect(look(...all)).rejects.toThrow(/1 pages that name who may read them/);
+    await get().executeRaw("UPDATE pages SET frontmatter = '{}' WHERE id = $1", [ids['companies/acme-example']]);
+    await get().executeRaw('CREATE TABLE something_new (id int)');
+    await get().executeRaw('INSERT INTO something_new VALUES (1)');
+    await expect(look(...all)).rejects.toThrow(/something_new \(1 rows\): this version doesn't know/);
+    await get().executeRaw('DROP TABLE something_new');
+    await look();
+  });
+
+  test('can\'t write to the brain it reads', async () => {
+    await expect(atOnce(tx => tx.executeRaw("UPDATE pages SET title = 'x'"))).rejects.toThrow(/read-only/);
+  });
+}

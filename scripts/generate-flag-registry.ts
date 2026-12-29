@@ -58,7 +58,7 @@ const EXTRA_FLAGS: Record<string, string[]> = {
   'reindex-search-vector': ['--yes'],
   // Deferred persistence routing reaches runForget in recall.ts two levels deep;
   // `forget --purge` hands off from there to src/commands/forget-purge.ts.
-  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--match', '--status', '--vacuum', '--all-subjects'],
+  forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--expected-revision', '--match', '--status', '--vacuum', '--all-subjects'],
   // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set).
   sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip'],
   // transcripts archive setup-import (setup's history import) parses its flags in src/commands/transcripts-archive-setup-import.ts (two levels deep).
@@ -234,7 +234,7 @@ function facadeExpansion(p: string): string[] {
     // ordinary deps, so globbing it would widen jobs' surface.
     const peeledHandlers = [
       'autopilot-cycle.ts', 'autopilot-global-maintenance.ts', 'backlinks.ts', 'chronicle-extract.ts',
-      'cycle-phase.ts', 'embed-catch-up.ts', 'embed.ts', 'enrich.ts', 'extract-atoms-drain.ts',
+      'cycle-phase.ts', 'embed-catch-up.ts', 'embed.ts', 'extract-atoms-drain.ts',
       'extract-conversation-facts.ts', 'extract-ner.ts', 'extract-takes-from-pages.ts',
       'extract-timeline-from-meetings.ts', 'extract.ts', 'facts-absorb.ts', 'import.ts',
       'integrity-auto.ts', 'integrity.ts', 'job-pull.ts', 'lint-fix.ts', 'lint.ts', 'loops-extract.ts',
@@ -439,7 +439,7 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
   // standalone literal (`includes('--dry-run')`, `has('--dry-run')`,
   // `=== '--dry-run'`). Prose bleed embeds the flag inside a longer string, so
   // it never has quotes on both sides of the bare flag.
-  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root']);
+  const SAFETY_FLAGS = new Set(['--dry-run', '--allow-noncanonical-root', '--retry-paused']);
   // Reindex scope/mode flags can bleed through upgrade's imported modules even
   // though upgrade does not forward them. Require direct consumption on the
   // affected dispatch surfaces so callers never get silently ignored selectors.
@@ -451,6 +451,11 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     'bundled-skill': ['--skill-loading', '--skills-index-only', '--install'],
     // propose's job hints name other commands' flags (skillify scaffold's --description); propose never reads it.
     propose: ['--description'],
+    // the messages about a purge record name `gbrain forget --purge --match`; these commands print them and never read it.
+    ...Object.fromEntries(['backup', 'doctor', 'migrate'].map(command => [command, ['--match']])),
+    // decide prints commands for other brains and for remember; it reads none of these itself, and an ignored source
+    // selector would sweep every source, or let its value be taken for a proposal id.
+    decide: ['--source-id', '--sources', '--all-sources', '--visibility'],
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);

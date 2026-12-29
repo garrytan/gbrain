@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
-import { isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
@@ -8,6 +8,7 @@ import { loadGbrainEnvFile } from './gbrain-env-file.ts';
 import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
 import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
 import { bunMergedCwdDotenv, cwdDotenvMayProduce, dotenvValuesForKey } from './env-trust.ts';
+import { isRustNext } from './rust-next/kind.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
 import { mergeServeCliSocket, mergeServeVectorPrewarm } from './published-config.ts';
@@ -46,6 +47,8 @@ export interface GBrainConfig {
   secrets?: { on_push?: 'redact' | 'refuse'; on_write?: 'off' | 'redact' | 'block' };
   /** #7242 terminal hook (minions/terminal-hook.ts): file plane only, read by `gbrain jobs work`. */
   minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number } };
+  /** The user's spending hook (spend-hook/setting.ts): file plane only, asked before every paid model call this machine makes. */
+  spend?: { hook?: string[] };
   /** GST-3849 Google token socket (core/google-socket/config.ts): file plane only, read engine-free by both start paths. */
   google?: { mint_socket?: boolean; broker_act?: boolean; broker_allow_root_gateway?: boolean; socket_peers?: number[]; broker_joint_probe?: number };
   /** Ambient-writeback MIRROR of the DB-plane `memory.*` keys — `gbrain
@@ -360,6 +363,7 @@ export interface GBrainConfig {
    * reverts on the next turn with a config edit, no redeploy.
    */
   retrieval_reflex_lexical_arms?: boolean;
+  retrieval_reflex_surname_push?: boolean; // GST-7076: `true` pushes a page again when a last name is its only match (default off). File-plane only.
   /**
    * 2026-08 fix wave — kill switch for the reflex's volunteer arm (Arm 2:
    * confidence-gated volunteered pages fused after the pointer budget, parity
@@ -731,6 +735,23 @@ export function envShadowDetected(dir: string = process.cwd()): boolean {
   return url !== '' && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 
+/**
+ * The database beside the config file, when the recorded absolute `database_path` is gone and this directory is the one it
+ * lay in, now at another path: `persistence/host.json` was made at that old place. A path on another disk never matches.
+ */
+function databaseBesideConfig(config: GBrainConfig): string | undefined {
+  const recorded = config.database_path;
+  if (typeof recorded !== 'string' || !isAbsolute(recorded) || basename(dirname(recorded)) !== basename(getConfigDir()) || existsSync(recorded)) return undefined;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- basename of the path in the user's own config, below GBrain's own directory
+  const beside = join(getConfigDir(), basename(recorded));
+  if (!existsSync(beside)) return undefined;
+  try {
+    const made = JSON.parse(readFileSync(join(getConfigDir(), 'persistence', 'host.json'), 'utf8'))?.minted_under;
+    const home = made?.gbrain_home?.trim() || made?.home;
+    return typeof home === 'string' && join(home, basename(getConfigDir())) === dirname(recorded) ? beside : undefined;
+  } catch { return undefined; } // silent-read-ok: without a readable host identity nothing shows that this directory moved
+}
+
 export function loadConfig(): GBrainConfig | null {
   // #3893 (reimplemented from @y2688): fill process.env from the
   // operator-owned ~/.gbrain/.env BEFORE the env-over-file merge below, so
@@ -743,7 +764,8 @@ export function loadConfig(): GBrainConfig | null {
   const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
   // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
-  const dbUrl = effectiveEnvDatabaseUrl();
+  // Env vars (cwd-.env-origin DATABASE_URL excluded, #427 guard above) never replace a file that names the retired Rust engine: every open then refuses.
+  const dbUrl = isRustNext(fileConfig) || fileConfig?.engine === 'rust' ? undefined : effectiveEnvDatabaseUrl();
 
   if (!fileConfig && !dbUrl) return null;
   // GBRA-377: a file holding only skills.resolver settings (or GST-2988's secrets.on_push) is no brain; every other file keeps its file-plane reads.
@@ -759,10 +781,15 @@ export function loadConfig(): GBrainConfig | null {
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
 
+  // A brain whose whole directory was copied to another path (a new computer, another user name) still names its old database
+  // path; opening that would create an empty brain there and save into it. The database beside this config is the one it means.
+  const movedDatabase = fileConfig ? databaseBesideConfig(fileConfig) : undefined;
+
   // Merge: env vars override config file. READ only — never mutate process.env.
   const merged = {
     ...fileConfig,
     engine: inferredEngine,
+    ...(movedDatabase ? { database_path: movedDatabase } : {}),
     ...(dbUrl ? { database_url: dbUrl } : {}),
     ...(dbUrl ? { database_path: undefined } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
@@ -1468,7 +1495,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.return_budget_conversation',
   'search.return_budget_max_remote',
   'search.auto_packing',
-  'search.long_page_unit', 'search.long_page_min_chars', // F2: delivery unit for long (rendered body >= min_chars, default 20000) non-conversation hits under an implied auto: off | window | section (default) | page (search/evidence-delivery.ts)
+  'search.long_page_unit', 'search.long_page_min_chars', // F2: delivery unit for long (rendered body >= min_chars, default 20000) non-conversation hits under an implied auto: unset shows matching passages; off | window | section | page (search/evidence-delivery.ts)
   'search.evidence_date_header', // C1: one-line date header per delivered block (default on; explicit false/off/0/no opts out; search/evidence-date.ts)
   'search.evidence_titles', 'search.query_budget_unit', // GBRA-205, default off: titles on page date headers and think <page> tags (search/evidence-date.ts); query token_budget as the delivery hard cap, chunk | auto (search/evidence-packing.ts)
   'search.evidence_tail_trim', // GBRA-156: protected top-3 tail trim of auto conversation blocks (default off; search/evidence-tail-trim.ts)
@@ -1705,6 +1732,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',
+  'mcp.answer_bytes', // how large a search/query/recall answer to an agent gets (default 24000, 0 = never cut); src/core/search/answer-size.ts
   'mcp.result_rows', // C1 row shape, read dual-plane by src/mcp/result-rows.ts
   'mcp.allow_session_widen', // stdio request_tools session widening (default on), read dual-plane by src/mcp/surface.ts
   'entity.name_variants', // #7160 entity card name-variant arm and possible_duplicates (default on; verbs/entity-variants.ts)

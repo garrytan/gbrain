@@ -7,7 +7,7 @@ An agent policy tells your agents when they may act for you outside the brain: s
 | `allow` | Goes ahead. |
 | `ask` | Asks you first. |
 | `deny` | Does not do it. |
-| `none` | No policy is set. It asks you first before a send, publish, delete, spend, cancel, sign-up or dispute (in `host` mode, only before the money and account ones), and uses its own judgment for anything else. |
+| `none` | No policy is set, so gbrain adds nothing: the agent follows its harness's own approvals. If you turned enforcement on without a policy, it asks you first before a send, publish, delete, spend, cancel, sign-up or dispute. |
 
 Every answer also carries `requires_approval`, which says whether the agent asks you before acting. One table decides it:
 
@@ -16,7 +16,7 @@ Every answer also carries `requires_approval`, which says whether the agent asks
 | `ask` | Always. |
 | `allow` | For spend, cancel, sign_up and dispute, unless your allow rule was added with `--no-approval`. Otherwise no. |
 | `deny` | For spend, cancel, sign_up and dispute (the action does not run either way). |
-| `none` | For send, publish, delete, spend, cancel, sign_up and dispute. In `host` mode, only for spend, cancel, sign_up and dispute. |
+| `none` | No. In `enforced` mode: for send, publish, delete, spend, cancel, sign_up and dispute. |
 
 What the policy adds is one place where your rules live, that every agent reads the same way. Whether gbrain also refuses actions depends on the enforcement mode below.
 
@@ -26,7 +26,7 @@ What the policy adds is one place where your rules live, that every agent reads 
 |---|---|
 | `advisory` (default) | `policy_check` answers advice. Your harness (Claude Code, Codex, OpenClaw) keeps its own approvals, and gbrain refuses nothing. |
 | `enforced` | gbrain refuses its own outside actions that the policy denies, asks about or has no budget left for, until you approve that one action. Today these are a page purge run from an agent session (`gbrain delete --purge`, or `gbrain pages purge-deleted` or `gbrain jobs submit purge` with a cutoff inside the 72-hour restore window; all count as delete), and `policy_reserve` past a budget. |
-| `host` | Your host decides. gbrain answers advice only and never overrides it, and with no policy set it has no opinion on sends, publishes and deletes. |
+| `host` | Your host decides. gbrain answers advice only and never overrides it, and with no policy set it has no opinion. |
 
 ```bash
 gbrain policy enforce enforced   # turn enforcement on (also: on, off, advisory, host)
@@ -73,9 +73,9 @@ Each change asks you to type a short code from the terminal, so you see what cha
 |---|---|
 | `gbrain policy init [--preset <name>] [--scope owner\|company]` | Adds a preset's rules (default `ask-all`) under your own; see [Presets](#presets). |
 | `gbrain policy presets` | Lists presets: `ask-all` and `gskills-level-0` to `gskills-level-3`, which match gskills' action levels. Every level still asks before send, spend, delete and publish. |
-| `gbrain policy allow\|ask\|deny <verb> [options]` | Adds or replaces one rule. `--no-approval` (allow only) lets an allowed spend, cancel, sign_up or dispute go ahead without asking you first. Verbs: send, publish, spend, delete, sign_up, call, book, cancel, dispute, submit, return, use, renew, remind, other. Options: `--amount 60 --currency USD` (or `--amount 60USD`), `--merchant <name>`, `--to self\|household\|known\|new`, `--window per_action\|day\|week\|month`, `--id <rule-id>`, `--note <text>`. |
+| `gbrain policy allow\|ask\|deny <verb> [options]` | Sets one rule. It replaces the rule that says the same thing (see [Changing a rule](#changing-a-rule)) and the reply names what it replaced. `--no-approval` (allow only) lets an allowed spend, cancel, sign_up or dispute go ahead without asking you first. Verbs: send, publish, spend, delete, sign_up, call, book, cancel, dispute, submit, return, use, renew, remind, other. Options: `--amount 60 --currency USD` (or `--amount 60USD`), `--merchant <name>`, `--to self\|household\|known\|new`, `--window per_action\|day\|week\|month`, `--id <rule-id>`, `--note <text>`. |
 | `gbrain policy edit` | Opens the rules table in your editor. Needs your own terminal. |
-| `gbrain policy show [--check] [--json]` | Prints the rules; `--check` also checks the page parses and is approved. |
+| `gbrain policy show [--check] [--json]` | Prints the rules, and a `Check:` line for a rule that still answers although a later one replaced what it says; `--check` also checks the page parses and is approved. |
 | `gbrain policy check <verb> [options] [--json]` | The answer an agent gets, with the rule that decided it. |
 | `gbrain policy accept <revision>` | Approves a pending revision (see below). |
 | `gbrain policy enforce advisory\|enforced\|host` | Sets the [enforcement mode](#enforcement-modes). |
@@ -86,6 +86,21 @@ Each change asks you to type a short code from the terminal, so you see what cha
 | `gbrain policy test <tool> [--input <json>] [--harness <h>]` | What the harness hook answers for that call, with `gbrain serve` and from `served.json`. Reads only. |
 
 How rules combine: a rule that names a merchant wins, then a rule with a condition (amount or recipient), then the verb's plain rule. When two rules match at the same level, deny beats ask and ask beats allow. A verb with no rule answers ask, and so does a check that leaves out the merchant, recipient or amount a deny or ask rule depends on. An amount in a currency the rule does not name answers ask. On a shared brain the owner policy and the company policy both apply, and the stricter answer wins; a member, group or guest credential, or an audience of several people, reads only the company policy.
+
+### Changing a rule
+
+Run `allow`, `ask` or `deny` again to change a rule. A new rule replaces the one with the same verb, merchant, recipient, currency and window, so `allow spend --amount 50` ends `allow spend --amount 200`. A limit also ends an allow without one. The reply names each rule it replaced, and the terminal shows the same line before you type the code. A rule about another merchant, recipient, currency or window is never touched.
+
+Two amounts for the same thing stay side by side when each still says something:
+
+- A smaller amount with a looser answer: up to 10 USD without asking, and up to 60 USD with asking.
+- An `ask` or `deny` that reaches further than the new rule.
+
+A more specific rule still answers first where it applies, so `deny send` doesn't end `allow send --to known`. The reply lists what is left beside the new rule: rules that answer more loosely or more strictly, rules that allow more than the new limit, and limits or budgets the new rule goes past. It says so when the new rule changes no answer yet. To end one of those rules, set it again or remove it with `gbrain policy edit`.
+
+`--id <rule-id>` replaces the rule with that id, whatever it says.
+
+Before this rule was in place, a lower limit was added beside the higher one and the higher one kept answering. gbrain doesn't guess which of the two you meant: it keeps both, `gbrain policy show` prints a `Check:` line and `gbrain doctor` warns (`policy_valid`). Set the rule you want again and it replaces the other.
 
 ## Budgets
 
@@ -184,7 +199,7 @@ The `approval_id` sent with the call does not cover it: it was never approved, i
 
 ### policy_upgrade_reapproval
 
-The stored approval of a scope does not verify in this gbrain version, so agents ask before every outside action in that scope until you approve the page again. Run the `gbrain policy accept <revision>` line in the answer, or from `gbrain policy status`, in your own terminal. Approvals made by earlier versions that verify stay valid with no step.
+The stored approval of a scope does not verify in this gbrain version, so agents ask before every outside action in that scope until you approve the page again. Run the `gbrain policy accept <revision>` line in the answer, or from `gbrain policy status`, in your own terminal. Approvals made by earlier versions that verify stay valid with no step. Until then `gbrain policy allow`, `ask` and `deny` refuse with this code, because a change to a policy gbrain can't verify would drop the rules already in it.
 
 The same code marks a stored enforcement mode that no longer verifies (`enforcement_unverified` in `policy_check`). In `enforced` mode every outside action asks until you run the `gbrain policy enforce <mode>` line it names; in `advisory` and `host` mode nothing else changes.
 

@@ -216,7 +216,9 @@ export async function runRelayV2Mailbox(args: string[]): Promise<void> {
   if (sub === 'keygen') {
     const outKeyFile = readFlagValue(rest, '--out-key-file');
     const overwrite = hasFlag(rest, '--force');
-    const kp = generateRelayV2X25519Keypair();
+    // A public key that begins with `-` looks like a flag on the command line (`relay grant create --x25519-pubkey`), so draw again.
+    let kp = generateRelayV2X25519Keypair();
+    while (kp.publicKeyB64Url.startsWith('-')) kp = generateRelayV2X25519Keypair();
     if (outKeyFile) {
       const savedPath = writePrivateKeyFileAtomic(outKeyFile, kp.privateKeyPem, overwrite);
       await emitOutput(

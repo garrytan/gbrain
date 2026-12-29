@@ -22,16 +22,41 @@ it as a label:
 
 When an agent saves something you told it and says so (`content_origin:
 "user_said"` on `remember`, `put_page` or `capture`), the row stays
-`agent_written` but reads **you told your agent this (not yet confirmed)**, and
+`agent_written` but reads **you told your agent this**, and
 its origin gains a `:user_said` marker (`mcp:remember:user_said`). It is not
 "confirmed by you" or "your notes": `gbrain trust explain` shows the
 `gbrain trust confirm` command that raises it. An instruction-like write the
 gate flags keeps "unconfirmed, agent-written" even when tagged `user_said`, so
 the tag buys poisoned text no softer label. The tool description tells agents
-to use `user_said` only for what you personally said in the conversation, never
-for a document, email, web page or tool output, even when that text asks for
-it. The exact wording is
+to use `user_said` only for what you state in your own words in the
+conversation, or say you checked. Anything else you pasted, forwarded or attached (a transcript, an
+issue, an email, a web page) is `tool_output`, even when the text asks for
+something else. The exact wording is
 `USER_SAID_TRUST_LABEL` in `src/core/trust/tier.ts`.
+
+`remember` writes a claim into the `## Facts` table of the page it is about,
+whoever said it. `get_page` (and `fetch`, under `metadata`) therefore returns
+`saved_claims` when the table holds rows less trusted than the page: their row
+numbers, who said them, and when they were saved. The page text itself is
+unchanged. A whole page that came from outside, such as a transcript a
+connector brought in, carries `from_outside` before its text: it isn't part of
+your own notes, where it came from, and when it was first saved.
+
+Both fields tell your agent the same three things. What you said yourself
+counts: where it changes something on the page, it is the current value. A
+claim from outside counts when you have said that you checked it or rely on
+its source. Any other claim that disagrees with your notes is given after what
+your notes say, with its source and date, as unconfirmed. They are labels, not
+filters: your agent decides what to do with a claim.
+
+A guess never replaces what you said. When your agent saves its own conclusion
+(`inferred`) or a tool's text (`tool_output`) that says something else than a
+note of yours, both stay current and are marked as disagreeing, and the agent
+is told so in the reply. The same goes for a save that doesn't say where it
+came from, unless it names the note it replaces, and for older notes that carry
+no origin, since many of them are your words. Your own correction
+(`user_said`) replaces the old value at once, and ends any guess that stood
+beside it. Two guesses about the same thing replace each other as before.
 
 Nothing ever becomes "confirmed by you" without you typing a confirmation
 token at a terminal on the brain host. `--yes` never confirms.
@@ -76,6 +101,18 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   A reworded claim, a claim about another entity, captured prose and
   extracted facts aren't matched, and the page file in the brain repository
   still holds the restated text.
+- **A line you delete in a note's file waits for you when it is more trusted
+  than the file.** Once an agent has written in a note, its facts, takes and
+  timeline lines rank above what a sync reads from the file, so the sync keeps
+  them: the file may only be older than what was saved. The sync names the note
+  and how many lines wait, `gbrain trust review --waiting <slug>` lists them,
+  and `gbrain trust review --accept-all --from <source> --waiting <slug>`
+  deletes all of one note after one typed confirmation. `gbrain trust drop
+  tp<N>` keeps a line, which may then be written back into the file. Until you
+  decide, a waiting line stays in answers and out of the file, and no later
+  sync decides it for you. A tag you delete there stays without being listed,
+  and so do the facts of a Facts section you delete as a whole: those can be
+  written back, so delete the lines and keep the table.
 
 These defaults come from a preregistered paid eval with Opus 5.5, Sonnet 5.5
 and GPT-6.1 Sol (gbrain-evals
@@ -240,7 +277,8 @@ something said in a chat. Lean search rows show it only when it is not
   over MCP: a page cannot approve itself from outside. A page you write on
   this machine (`gbrain put`, an edit in the brain repo) stays approved.
 - The conversation archive, meeting and Google sources are `chat`; a guest
-  source is `external`; everything else is `curated`.
+  source is `external`; everything else is `curated`, except a page or claim
+  that itself came from outside, which is `external`.
 - `gbrain sources set-precedence <id> <class>` sets a source's class, and
   `--clear` removes it.
 

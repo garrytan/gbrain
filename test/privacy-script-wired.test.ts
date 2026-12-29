@@ -41,6 +41,36 @@ function runPrivacy(root: string, args: string[] = [], env: Record<string, strin
 
 describe('check-privacy.sh', () => {
 
+  it('scans every text type this repository publishes, not only docs and TypeScript', () => {
+    for (const ext of ['rs', 'toml', 'html', 'tsv', 'jsonl', 'ndjson', 'template', 'sql', 'swift', 'cfg']) {
+      for (const text of [bannedName, bannedPath]) {
+        const root = privacyFixture({ [`src/sample.${ext}`]: `first line\n${text}\n` });
+        try {
+          const r = runPrivacy(root);
+          expect(r.status, ext).toBe(1);
+          expect(r.stderr).toContain(`src/sample.${ext}`);
+          expect(r.stderr).toContain('2:');
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    }
+  });
+
+  it('stops when git cannot list the files, instead of passing with nothing scanned', () => {
+    const root = privacyFixture({ 'src/a.rs': `${bannedName}\n` });
+    try {
+      writeFileSync(join(root, '.git/index'), 'broken');
+      for (const args of [[], ['--staged']]) {
+        const r = runPrivacy(root, args);
+        expect(r.status, r.stderr).toBe(2);
+        expect(r.stderr).toContain('nothing was scanned');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reports every name and path violation with its original line number', () => {
     const root = privacyFixture({
       'docs/a file.md': `safe\n${bannedName.toUpperCase()}\n${bannedPath}\n`,

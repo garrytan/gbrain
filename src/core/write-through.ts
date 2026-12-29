@@ -1,3 +1,4 @@
+import { pageFolderUnder } from './page-folder.ts';
 import { hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesystemActive } from './minions/source-filesystem.ts';
 /**
  * Shared disk write-through for the canonical ingestion path.
@@ -429,7 +430,7 @@ export async function resolvePageWriteTarget(
     if (!isHostAbsolutePath(repoPath) || !existsSync(repoPath) || !statSync(repoPath).isDirectory()) {
       return { ok: false, skipped: 'repo_not_found' };
     }
-    const pageRoot = sourceId === 'default' ? repoPath : join(repoPath, '.sources', sourceId);
+    const pageRoot = pageFolderUnder(repoPath, sourceId);
     const knownPath = recordedPath ?? recordedPathFromFileUri(recordedUri, pageRoot);
     filePath = knownPath ? join(pageRoot, knownPath) : resolvePageFilePath(repoPath, slug, sourceId);
     // Leak guard: refuse a file inside some OTHER source's own working tree

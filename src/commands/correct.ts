@@ -3,6 +3,7 @@
  *
  *   gbrain correct "<rule>" [--fact-id N] [--corrected-fact "<text>"] [--entity <slug>] [--scope me|team]
  *                  [--question "<q>" --expect a,b --reject c] [--source <id>] [--request-id <id>] [--json]
+ *   gbrain correct --scoped "<correction>" [--sends draft-only|ask-first|never] [--replaces <fact number>] [--entity <slug>] [--provenance "<where>"] [--source <id>] [--json]
  *   gbrain correct status <receipt>
  *   gbrain correct resume <receipt>
  *
@@ -13,6 +14,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
+import { rustNextRefusal } from '../core/rust-next/refusal.ts';
 import { ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
 
 export { CORRECT_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
@@ -24,6 +26,9 @@ export function printUsage(): void {
     '                   [--question "<q>" --expect a,b --reject c] [--source <id>] [--request-id <id>] [--json]',
     '      writes the rule (proposed), supersedes fact N with --corrected-fact or withdraws it (never purges),',
     '      then makes the rule active; at your own terminal it asks for a short code so your agents load it',
+    '  correct --scoped "<correction>" [--sends draft-only|ask-first|never] [--replaces <fact number>] [--entity <slug>] [--provenance "<where>"] [--json]',
+    '      your own brain only: once you type the short code, later Claude Code and Codex prompts it fits show it',
+    '      with its date and source; --sends also holds matching sends, --replaces retires the saved correction you name',
     '  correct status <receipt> [--json]   where a correction stands and what is next',
     '  correct resume <receipt> [--json]   run the steps a stopped correction has not committed',
     '  correct explain [--project <id>] [--entity <slug>] [--room <key>] [--action <class>] [--limit N] [--json]',
@@ -36,6 +41,10 @@ export function printUsage(): void {
 const CORRECT_FLAGS: Readonly<Record<string, string>> = {
   '--fact-id': 'fact_id', '--corrected-fact': 'corrected_fact', '--entity': 'entity', '--scope': 'scope', '--question': 'question',
   '--expect': 'expect', '--reject': 'reject', '--source': 'source_id', '--request-id': 'request_id', '--provenance': 'provenance',
+};
+
+const SCOPED_FLAGS: Readonly<Record<string, string>> = {
+  '--entity': 'entity', '--provenance': 'provenance', '--source': 'source_id', '--request-id': 'request_id', '--sends': 'sends', '--replaces': 'replaces',
 };
 
 const EXPLAIN_FLAGS: Readonly<Record<string, string>> = {
@@ -69,8 +78,9 @@ function firstPositionalWord(args: string[]): string | undefined {
 function humanExplain(r: Record<string, any>): string {
   const shadow = r.shadow_telemetry ?? {};
   const lines = [
+    ...(r.eligible ? [] : [`This brain isn't eligible for private owner corrections, because ${r.ineligible_why}. None are saved or shown here.`]),
     `Correction mode: ${r.mode} (source: ${r.source_id}, personal_tenancy_ok: ${r.personal_tenancy_ok})`,
-    `Active owner-direct rules: ${r.active_rule_count ?? 0}${r.diagnostic ? ` (${r.diagnostic})` : ''}`,
+    `Active corrections: ${r.active_rule_count ?? 'not counted'}${r.diagnostic ? ` (${r.diagnostic})` : ''}`,
     `Shadow telemetry: turns=${shadow.total_turns ?? 0} would_inject=${shadow.would_inject_turns ?? 0} silent=${shadow.silent_turns ?? 0} wrong_room=${shadow.wrong_room_blocked_turns ?? 0} non_personal=${shadow.non_personal_blocked_turns ?? 0} degraded=${shadow.degraded_turns ?? 0} p95_ms=${shadow.p95_duration_ms ?? 0}`,
   ];
   for (const rule of Array.isArray(r.active_rules) ? r.active_rules : []) {
@@ -79,23 +89,28 @@ function humanExplain(r: Record<string, any>): string {
   return lines.join('\n');
 }
 
-function human(r: Record<string, any>): string {
+export function human(r: Record<string, any>): string {
   const lines = [`Correction ${r.receipt_id}: ${r.state}${r.step ? ` at the ${r.step} step` : ''}. Rule ${r.rule_id} is ${r.effect?.rule}; fact ${r.effect?.fact}.`];
+  if (r.scoped) lines.push(r.scoped.saved ? `Later Claude Code and Codex sessions show it with ${r.scoped.shown_with} (fact ${r.scoped.fact_id}). Undo: ${r.scoped.undo.join(' ')}` : 'It is not shown to your agents until you approve it.');
   if (r.effect?.standing) lines.push('Your agents load it in their standing rules.');
   if (r.next) lines.push(`Next (${r.next.who}): ${r.next.argv?.join(' ') ?? ''}${r.next.why ? ` — ${r.next.why}` : ''}`);
   return lines.join('\n');
 }
 
-export async function runCorrectCli(engine: BrainEngine, args: string[]): Promise<void> {
+/** `call` runs `correct` where there is no SQL engine. */
+export async function runCorrectCli(engine: BrainEngine | null, args: string[], call?: (params: Record<string, unknown>) => Promise<Record<string, unknown>>): Promise<void> {
   const json = args.includes('--json');
   if (!args.length || subcommandHelpRequested(args, ROUTERS.correct)) { printUsage(); return; }
   let invokeStartedAt: number | null = null;
   let isStatusRead = false;
   try {
-    const filtered = args.filter(a => a !== '--json');
+    const isScoped = args.includes('--scoped');
+    const filtered = args.filter(a => a !== '--json' && !(isScoped && a === '--scoped'));
     const isExplain = firstPositionalWord(filtered) === 'explain';
-    const { values, words } = parse(filtered, isExplain ? EXPLAIN_FLAGS : CORRECT_FLAGS);
+    const { values, words } = parse(filtered, isExplain ? EXPLAIN_FLAGS : isScoped ? SCOPED_FLAGS : CORRECT_FLAGS);
     let params: Record<string, unknown>;
+    const other = isExplain ? 'explain' : isScoped ? '--scoped' : words[0] === 'resume' ? 'resume' : values.question !== undefined ? '--question' : undefined;
+    if (call && other) throw rustNextRefusal(`\`gbrain correct ${other}\``);
     if (words[0] === 'explain') {
       let parsedLimit: number | undefined;
       if (values.limit !== undefined) {
@@ -115,11 +130,15 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
         ...(values.action_class ? { action_class: values.action_class } : {}),
         ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
       };
-      const result = await handleToolCall(engine, 'correct_explain', explainParams) as Record<string, unknown>;
+      const result = await handleToolCall(engine!, 'correct_explain', explainParams) as Record<string, unknown>;
       process.stdout.write((json ? JSON.stringify(result, null, 2) : humanExplain(result)) + '\n');
       return;
     }
-    if (words[0] === 'status' || words[0] === 'resume') {
+    if (isScoped) {
+      const correction = words.join(' ').trim();
+      if (!correction) throw usageError('gbrain correct --scoped needs the correction in your words.', 'Example: gbrain correct --scoped "Prepare the weekly update as a draft only, never send it automatically."');
+      params = { correction, ...values };
+    } else if (words[0] === 'status' || words[0] === 'resume') {
       if (!words[1]) throw usageError(`gbrain correct ${words[0]} needs a receipt id.`, `Usage: gbrain correct ${words[0]} <receipt>`);
       isStatusRead = words[0] === 'status';
       params = { receipt_id: words[1], ...(words[0] === 'resume' ? { resume: true } : {}) };
@@ -131,10 +150,10 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
       params = { rule, ...rest, ...(question ? { checks: [{ question, expect: list(expect), reject: list(reject) }] } : {}) };
     }
     invokeStartedAt = Date.now();
-    const result = await handleToolCall(engine, 'correct', params) as Record<string, unknown>;
+    const result = call ? await call(params) : await handleToolCall(engine!, isScoped ? 'save_scoped_correction' : 'correct', params) as Record<string, unknown>;
     process.stdout.write((json ? JSON.stringify(result, null, 2) : human(result)) + '\n');
     const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
-    if (!enforced) {
+    if (!enforced && engine) {
       await import('../core/episodes/live-hooks.ts').then((m) => m.recordCorrectCliEpisodeOutcome({
         enforced: false,
         engine,
@@ -145,7 +164,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
       })).catch(() => undefined); // silent-read-ok: best-effort CLI hook
     }
   } catch (e) {
-    if (invokeStartedAt !== null && process.env.GBRAIN_ENFORCED_MEMBER === undefined) {
+    if (engine && invokeStartedAt !== null && process.env.GBRAIN_ENFORCED_MEMBER === undefined) {
       await import('../core/episodes/live-hooks.ts').then(async (m) => {
         m.recordCorrectCliEpisodeOutcome({
           enforced: false,

@@ -4,6 +4,7 @@ import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from './connectors/connector-hold-session.ts';
 import { connectorDryRunResult } from './connectors/api-source.ts';
+import { carryStoredFences, storedConnectorPage } from './connectors/fence-carry.ts';
 import { gitHubStateFile, parseGitHubState, SweepLedger, type GitHubState } from './github-sweep-state.ts';
 export { isValidRepoName, parseGitHubSourceConfig } from './github-source-config.ts';
 export { AppTokenProvider, mintAppInstallationToken } from './github-app-token.ts';
@@ -51,12 +52,14 @@ import { isWriteTargetContained } from './path-confine.ts';
 import { createProgress, startHeartbeat } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { replaceableFile } from './facts/file-body-guard.ts';
-import { fileWithoutPage, planPageFileRemovals } from './connectors/page-file-removal.ts';
-import { assertInlineBody } from './page-body/page-shape.ts';
+import { withStoredLabels } from './connectors/owner-labels.ts';
+import { markRendered, renderWithOwnText } from './google/own-text.ts';
+import { purgedItemSkipped, purgedPageOfItem } from './connectors/purged-item.ts';
+import { fileWithoutPage, planPageFileRemovals, replaceableFileWithoutPage } from './connectors/page-file-removal.ts';
 import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
 import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
-import { keepDeletedPages } from './persistence/sync-delete-tombstones.ts';
+import { hideGonePages } from './persistence/sync-delete-tombstones.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -897,7 +900,7 @@ interface StoredFrontmatter {
 function readStoredUpdatedAt(filePath: string): string | null {
   try {
     const raw = readFileSync(filePath, 'utf-8');
-    const m = raw.match(/^updated_at:\s*"([^"]+)"/m);
+    const m = raw.match(/^updated_at:\s*["']([^"']+)["']/m);
     return m ? m[1] : null;
   } catch {
     return null;
@@ -949,11 +952,19 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   content = connectorRender(content, { path: rel });
   if (deps.managed) return deps.managed.importMarkdown(rel, content);
   const slug = slugifyPath(rel);
+  const purged = await purgedPageOfItem(deps.engine, deps.sourceId, content, slug);
+  if (purged) {
+    deps.client.log?.(`[github] ${purgedItemSkipped(deps.sourceId, slug, purged, 'github', false)}`);
+    return { slug, chunks: 0, status: 'skipped' as const, created: false };
+  }
+  content = await withStoredLabels(deps.engine, deps.sourceId, content, slug);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
-  if (existing) assertInlineBody(existing, 'GitHub connector materialization');
+  content = await carryStoredFences(deps.sourceId, slug, rel, existing ?? await storedConnectorPage(deps.engine, deps.sourceId, slug, 'GitHub connector materialization', true), content, 'GitHub connector materialization');
+  const own = await renderWithOwnText(deps.engine, 'github', deps.sourceId, slug, rel, existing, content);
+  content = own.markdown;
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
-  if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content), created: !existing };
-  const guard = await replaceableFile(deps.engine, deps.sourceId, slug, filePath);
+  if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, own.content_author, content), created: !existing };
+  const guard = await (existing ? replaceableFile : replaceableFileWithoutPage)(deps.engine, deps.sourceId, slug, filePath);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
     'Import the newer file with gbrain sync, or ask the user which version to keep; the item is held until then.');
@@ -963,7 +974,7 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const tmpPath = `${filePath}.tmp`;
   writeFileSync(tmpPath, content, 'utf-8');
   try {
-    const result = await importPage(deps, tmpPath, activePack, rel);
+    const result = await importPage(deps, tmpPath, activePack, rel, own.content_author);
     const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
     if (current !== guard.expectedFileBytes) throw drift();
     renameSync(tmpPath, filePath);
@@ -985,15 +996,17 @@ async function importPage(
   deps: GitHubSyncDeps,
   filePath: string,
   activePack: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string> }> } | undefined,
-  relPathOverride?: string,
+  rel: string,
+  content_author: string | null,
   content?: string,
 ): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped' }> {
   const { importFile, importFromContent } = await import('./import-file.ts');
-  const rel = relPathOverride ?? relative(deps.cfg.dir, filePath).replace(/\\/g, '/');
   const opts = {
     noEmbed: true, // embeddings handled by the size gate below, like sync
     sourceId: deps.sourceId,
     activePack,
+    content_author,
+    beforeCommit: async (tx: BrainEngine, slug: string, unchanged?: boolean) => { if (!unchanged) await markRendered(tx, 'github', deps.sourceId, slug); },
   };
   const result = content === undefined ? await importFile(deps.engine, filePath, rel, opts)
     : await importFromContent(deps.engine, slugifyPath(rel), content, { ...opts, sourcePath: rel, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
@@ -1050,7 +1063,7 @@ async function deleteStalePages(
     // We own these files (unlike git sources): remove them so a re-add of
     // the same number starts from a clean page.
     const removeFiles = await planItemFileRemovals(deps, batch.flatMap(slug => bySlug.get(slug) ? [{ relPath: bySlug.get(slug)!, slugs: [slug] }] : []));
-    if (!await keepDeletedPages(deps.engine, deps.sourceId, batch)) await deps.engine.deletePages(batch, { sourceId: deps.sourceId });
+    await hideGonePages(deps.engine, deps.sourceId, batch);
     removeFiles();
   }
   summary.deleted += plan.staleSlugs.length;
@@ -1422,7 +1435,7 @@ async function refreshSingleItem(
     }
     const removeFile = await planItemFileRemovals(deps, [{ relPath: relative(deps.cfg.dir, filePath).replace(/\\/g, '/'), slugs: [slug] }]);
     if (rows.length > 0) {
-      if (!await keepDeletedPages(deps.engine, deps.sourceId, [slug])) await deps.engine.deletePages([slug], { sourceId: deps.sourceId });
+      await hideGonePages(deps.engine, deps.sourceId, [slug]);
       summary.deleted += rows.length;
     }
     removeFile();

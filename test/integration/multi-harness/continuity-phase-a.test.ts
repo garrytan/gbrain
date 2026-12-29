@@ -1563,6 +1563,7 @@ for (const kind of testBackends()) {
         title: 'Owner private task',
         constraints: { allowed_audiences: ['ops@acme-example.com'] },
       }, clock);
+      await addMember(engine, 'bob-member');
       const bobRead = await dispatchToolCall(
         engine,
         'task_context',

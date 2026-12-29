@@ -40,8 +40,8 @@ use gbrain_next_domain::{
     SCHEMA_FORMAT_VERSION, SafeText, SalienceEntry, SourceNamespace, SuccessEnvelope, TimestampUs,
     TrustCaller, TxToken, VectorSpace, WireAccessScope, WireCallerAccess, WireEnvelope,
     compare_timestamp_tie_bytes, compute_salience_score, default_recency_decay_map, inert_text,
-    redact_secrets_and_urls, resolve_active_facts_with_chain, should_exclude_briefing,
-    validate_supersession_dag, wire_schema_fingerprint,
+    resolve_active_facts_with_chain, should_exclude_briefing, validate_supersession_dag,
+    wire_schema_fingerprint,
 };
 
 static NEXT_CORRELATION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -83,13 +83,11 @@ fn install_isolated_panic_hook() {
 /// Maximum number of vector spaces registered on a single kernel handle.
 pub const MAX_VECTOR_SPACES: usize = 64;
 
-/// Panic-safe wrapper around secret redaction and agent-marker neutralization.
-pub fn safe_redact_inert(input: &str) -> String {
+/// Panic-safe wrapper around agent-marker neutralization.
+pub fn safe_inert(input: &str) -> String {
     let _panic_guard = IsolatedPanicGuard::enter();
-    catch_unwind(AssertUnwindSafe(|| {
-        inert_text(&redact_secrets_and_urls(input))
-    }))
-    .unwrap_or_else(|_| "redacted diagnostic message".to_owned())
+    catch_unwind(AssertUnwindSafe(|| inert_text(input)))
+        .unwrap_or_else(|_| "diagnostic message unavailable".to_owned())
 }
 
 fn safe_sanitize_error(error: &KernelError) -> KernelError {
@@ -97,7 +95,7 @@ fn safe_sanitize_error(error: &KernelError) -> KernelError {
     catch_unwind(AssertUnwindSafe(|| error.sanitized())).unwrap_or_else(|_| {
         KernelError::InternalInvariant {
             correlation_id: "gnx-sanitize-fallback".to_owned(),
-            message: "internal diagnostic redacted".to_owned(),
+            message: "internal diagnostic unavailable".to_owned(),
             write_in_progress: false,
         }
     })
@@ -169,7 +167,7 @@ struct LifecycleState {
 }
 
 /// Zero-Bun standalone M0 kernel implementing immutable `HandleTrustCeiling`,
-/// panic isolation + kernel poisoning, secret/URL redaction, and non-spoofable
+/// panic isolation + kernel poisoning, and non-spoofable
 /// `AtomicU64` native execution counters.
 pub struct StandaloneKernel {
     trust_ceiling: HandleTrustCeiling,
@@ -411,7 +409,7 @@ impl StandaloneKernel {
     }
 
     /// Runs standalone M0 self-diagnostics proving schema integrity, fail-closed
-    /// defaults, multi-space vector readiness, and secret redaction.
+    /// defaults, and multi-space vector readiness.
     pub fn doctor(&self) -> DoctorReport {
         let mut checks = Vec::new();
 
@@ -464,18 +462,6 @@ impl StandaloneKernel {
             ),
         });
 
-        let probe = format!(
-            "connect {}://{}:{}@db.example/prod",
-            "postgres", "demo", "samplepw"
-        );
-        let redacted = safe_redact_inert(&probe);
-        let redact_ok = !redacted.contains("samplepw") && redacted.contains("***@db.example/prod");
-        checks.push(DoctorCheck {
-            name: "secret_url_redaction".to_owned(),
-            ok: redact_ok,
-            detail: "URL userinfo and credentials redacted before wire emission".to_owned(),
-        });
-
         let healthy = !self.is_poisoned() && !self.is_closed() && spaces_lock_ok;
         checks.push(DoctorCheck {
             name: "kernel_handle_healthy".to_owned(),
@@ -504,7 +490,7 @@ impl StandaloneKernel {
 
     /// Executes an arbitrary closure under full panic isolation (`catch_unwind`),
     /// atomic lifecycle gating (preventing close/start TOCTOU races), poisoning
-    /// the kernel and redacting any panic payload on unwind.
+    /// the kernel and neutralizing any panic payload on unwind.
     pub fn execute_isolated<F, T>(&self, write_in_progress: bool, op: F) -> Result<T, KernelError>
     where
         F: FnOnce() -> Result<T, KernelError>,
@@ -624,7 +610,7 @@ impl StandaloneKernel {
                     NativeCounters::record_invocation();
                     Err(KernelError::invalid_argument(
                         "command_json",
-                        safe_redact_inert(&err.to_string()),
+                        safe_inert(&err.to_string()),
                     ))
                 }
             },
@@ -648,7 +634,7 @@ impl StandaloneKernel {
             Err(error) => {
                 let sanitized_error = safe_sanitize_error(&error);
                 let mapping = sanitized_error.error_mapping();
-                let message = safe_redact_inert(&sanitized_error.to_string());
+                let message = safe_inert(&sanitized_error.to_string());
                 WireEnvelope::Error(ErrorEnvelope {
                     ok: false,
                     mapping,
@@ -1170,7 +1156,7 @@ impl StandaloneKernel {
             HandleTrustCeiling::RemoteOnly => {
                 "internal kernel invariant failed; see correlation_id on host".to_owned()
             }
-            HandleTrustCeiling::LocalFull => safe_redact_inert(&raw_msg),
+            HandleTrustCeiling::LocalFull => safe_inert(&raw_msg),
         };
 
         KernelError::InternalInvariant {

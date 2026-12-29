@@ -21,6 +21,7 @@ import {
 import { SKILLOPT_HELP_TEXT } from '../core/skillopt/help.ts';
 import { runSkillOpt, parseSplit } from '../core/skillopt/orchestrator.ts';
 import { checkpointOptimizerMode, checkpointPath, loadCheckpoint } from '../core/skillopt/checkpoint.ts';
+import { noteRemoval } from '../core/announced-removals.ts';
 import { noteSkillOptLoopDeprecated } from '../core/skillopt/loop-deprecation.ts';
 import { formatModelsUsedTable } from '../core/budget/models-used.ts';
 import { parsePositiveInt } from '../core/skillopt/output-cap.ts';
@@ -100,6 +101,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
     process.exit(0);
   }
 
+  noteRemoval('skillopt');
   if (parsed.maxCostFlag === '--max-cost-usd' && parsed.maxCostUsd === 0) {
     process.stderr.write('gbrain skillopt: --max-cost-usd 0 is deprecated; it still means uncapped, but write --max-usd off.\n');
   }
@@ -170,7 +172,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
         engine,
         skillsDir,
         perSkillMaxCostUsd: parsed.maxCostUsd,
-        maxCostSource: parsed.maxCostSource === 'user' || parsed.brainWideMaxCostUsd !== undefined ? 'user' : 'default',
+        maxCostSource: (parsed.maxCostSource === 'user' && parsed.maxCostUsd > 0) || parsed.brainWideMaxCostUsd !== undefined ? 'user' : 'default',
         brainWideMaxCostUsd: parsed.brainWideMaxCostUsd ?? 10.0,
         optimizerModel,
         targetModel,
@@ -195,6 +197,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
       } else {
         process.stderr.write(`[skillopt --all] Scanned ${result.skills_scanned} skills, ran ${result.skills_run}\n`);
         process.stderr.write(`[skillopt --all] Accepted: ${result.accepted}, no_improvement: ${result.no_improvement}, errored: ${result.errored}\n`);
+        for (const skill of result.per_skill) if (skill.reason) process.stderr.write(`[skillopt --all] ${skill.skill}: ${skill.outcome} (${skill.reason})\n`);
         process.stderr.write(`[skillopt --all] Total cost: $${result.cumulative_cost_usd.toFixed(2)} (cap $${(parsed.brainWideMaxCostUsd ?? 10).toFixed(2)})\n`);
       }
       // Exit code: 0 if at least one accepted, 1 if scanned but none accepted, 2 if errored.

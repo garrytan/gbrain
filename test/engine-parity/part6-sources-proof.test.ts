@@ -7,7 +7,6 @@
  */
 import { describe, expect } from 'bun:test';
 import { runSources } from '../../src/commands/sources.ts';
-import { RustEngine } from '../../src/core/rust-engine.ts';
 import { initGuestSource } from '../../src/core/guests/sources.ts';
 import { archiveSource, createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -25,10 +24,6 @@ const note = (title: string, sourcePath?: string) => ({ type: 'note' as const, t
   ...(sourcePath === undefined ? {} : { source_path: sourcePath }) });
 
 async function setSynopsisMode(engine: Parameters<typeof createSource>[0], backend: Parameters<typeof createSource>[1], sourceId: string): Promise<void> {
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('part6 source mode fixture').brain.setSourceContextualMode(sourceId, 'per_chunk_synopsis');
-    return;
-  }
   await engine.executeRaw("UPDATE sources SET contextual_retrieval_mode = 'per_chunk_synopsis' WHERE id = $1", [sourceId]);
 }
 
@@ -41,25 +36,13 @@ const sourceView = (row: { id: string; local_path?: string | null; last_commit?:
 });
 
 async function createHistoricalSource(engine: Parameters<typeof createSource>[0], backend: Parameters<typeof createSource>[1], id: string, lastSyncAt: string): Promise<void> {
-  if (backend === 'rust') {
-    await (engine as RustEngine).openStore('part6-sources-proof stale fixture').brain.upsertSource({ id, name: id, config: {}, last_sync_at: lastSyncAt });
-    return;
-  }
   await createSource(engine, backend, id);
   await engine.executeRaw('UPDATE sources SET last_sync_at=$2::timestamptz WHERE id=$1', [id, lastSyncAt]);
 }
 
 async function createAdoptedPack(engine: Parameters<typeof createSource>[0], backend: Parameters<typeof createSource>[1], sourceId: string): Promise<void> {
-  const incarnation = (engine instanceof RustEngine ? await engine.openStore('source incarnation fixture').brain.readSourceState(sourceId) : await engine.readSourceState(sourceId))?.incarnation;
+  const incarnation = (await engine.readSourceState(sourceId))?.incarnation;
   if (!incarnation) throw new Error(`fixture source ${sourceId} has no incarnation`);
-  if (backend === 'rust') {
-    const brain = (engine as RustEngine).openStore('part6-sources-proof shared skill fixture').brain;
-    await brain.activateSharedSkillPublication(false);
-    await brain.writeSharedSkillPack({ sourceId, incarnation, packId: PACK.packId, revision: PACK.revision, manifest: {}, manifestHash: 'source-proof-hash' });
-    await brain.writeSharedSkillRevision({ sourceId, incarnation, packId: PACK.packId, name: 'source-proof', revision: PACK.headRevision,
-      metadata: {}, files: [], deleted: false, policyEpoch: '33333333-2222-4333-8444-555555555555', requestId: '44444444-2222-4333-8444-555555555555' });
-    return;
-  }
   await engine.transaction(async tx => {
     await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true),set_config('gbrain.writer_quiesced','true',true),set_config('gbrain.topology_change','on',true),set_config('gbrain.write_sources',$1,true)", [JSON.stringify([sourceId])]);
     await tx.executeRaw('UPDATE persistence_brain SET enabled=true,skill_bundles_enabled=true,writer_protocol_floor=2 WHERE singleton=1');
@@ -76,11 +59,7 @@ describe('Part 6a sources capability proof', () => {
     async (engine, backend) => {
       await createSource(engine, backend, 'guest-config', { guest: true, label: 'fixture' });
       await createSource(engine, backend, 'guest-row');
-      if (engine instanceof RustEngine) {
-        await engine.openStore('guest row fixture').brain.upsertGuestSource('guest-row', ['writer-a', 'writer-z'], 'external_untrusted');
-        await engine.updateSourceConfig('guest-row', { guest: true, federated: true, trust_ceiling: 'external_untrusted' });
-      }
-      else await initGuestSource(engine, 'guest-row', ['writer-z', 'writer-a']);
+      await initGuestSource(engine, 'guest-row', ['writer-z', 'writer-a']);
       await createSource(engine, backend, 'repo-live', { role: 'checkout' }, '/srv/parity/live');
       await createSource(engine, backend, 'repo-archived', { role: 'checkout' }, '/srv/parity/archived');
       await archiveSource(engine, backend, 'repo-archived');
@@ -196,7 +175,7 @@ parityTest('checkout roots include only the requested host bindings, preserve nu
   const first = await seedWorktree(engine, hostA);
   await seedHostBinding(engine, first, hostA, '/fixture/shared');
   await seedHostBinding(engine, first, hostB, '/fixture/foreign');
-  await seedSourceBinding(engine, 'repo-live', (engine instanceof RustEngine ? await engine.openStore('source incarnation fixture').brain.readSourceState('repo-live') : await engine.readSourceState('repo-live'))!.incarnation, first);
+  await seedSourceBinding(engine, 'repo-live', (await engine.readSourceState('repo-live'))!.incarnation, first);
   await seedHostBinding(engine, await seedWorktree(engine, hostA), hostA, '/fixture/shared');
   await seedHostBinding(engine, await seedWorktree(engine, hostA), hostA, '/fixture/host-only');
   const view = (rows: Array<{ root: string; source_id: string | null }>) => rows
@@ -220,7 +199,7 @@ parityTest('pending roster reads committed sync anchors and host roots for live 
   await createSource(engine, backend, 'other-source', {}, '/fixture/other');
   const worktree = await seedWorktree(engine, host);
   await seedHostBinding(engine, worktree, host, '/fixture/managed');
-  await seedSourceBinding(engine, 'bound-source', (engine instanceof RustEngine ? await engine.openStore('source incarnation fixture').brain.readSourceState('bound-source') : await engine.readSourceState('bound-source'))!.incarnation, worktree);
+  await seedSourceBinding(engine, 'bound-source', (await engine.readSourceState('bound-source'))!.incarnation, worktree);
   await engine.advanceSourceCommit('bound-source', 'anchor-one');
   const rows = await engine.listPendingRoster(['bound-source'], host);
   expect(rows.map(sourceView)).toEqual([{ id: 'bound-source', last_commit: 'anchor-one', managed: true, root: '/fixture/managed' }]);

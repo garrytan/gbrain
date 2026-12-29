@@ -13,14 +13,15 @@ import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
 import { inspectRemoteInitState, isFreshInitHome, preserveConversionConfig, readInitConfigState, printInAgentReady } from '../core/agent-install/init-state.ts';
 import { prepareInitPglitePath, warnEnvDatabaseOverride } from './init-env-override.ts';
-import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
+import { contentSetupSourceId, isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
 import { ensureSoloDeclaredAudience } from '../core/facts/writeback-audience.ts';
-import { resolveSourceId } from '../core/source-resolver.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
+import { noteDatabaseWasEmpty, saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, usageCounts } from './usage-counts.ts';
+import { takeFirstRunNote } from '../core/telemetry/new-install.ts';
+import { keptEngineConfig, refuseKeptRustBrain } from './init-existing-engine.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
@@ -31,10 +32,15 @@ import type { McpSurface } from '../mcp/surface.ts';
 /** D2: `--json` writes exactly one document, after whichever branch ran (see init-json.ts). */
 export async function runInit(args: string[]) {
   const fresh = isFreshInitHome();
+  takeFirstRunNote();
   await runInitBranches(args);
   await (await import('./init-first-value.ts')).finishFirstRun(args.includes('--json'));
+  const usage = usageCounts();
+  if (usage && args.includes('--json')) setInitJsonResult({ usage_counts: usage });
+  else if (usage) await showUsageCounts(usage);
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
   if (args.includes('--json')) await flushInitJsonResult();
+  if (process.env[SHOWN_BY_SETUP] !== '1') saveUsageCounts(usage);
 }
 
 async function runInitBranches(args: string[]) {
@@ -117,10 +123,10 @@ async function runInitBranches(args: string[]) {
     return initMigrateOnly({ jsonOutput });
   }
 
-  // An existing rust/pglite config is the engine when no engine flag says otherwise: a Rust brain is reported
-  // and left unchanged (the store is never opened here); --non-interactive routing for a kept local config is split out.
+  // An existing rust/pglite config is the engine when no engine flag says otherwise: a brain on the retired Rust engine
+  // is refused and left unchanged; --non-interactive routing for a kept local config is split out.
   const kept = keptEngineConfig(fileState, isPGLite || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
-  if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput);
+  if (kept?.engine === 'rust') return refuseKeptRustBrain(jsonOutput);
 
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)
@@ -194,7 +200,7 @@ async function runInitBranches(args: string[]) {
     case undefined: break; // no config: the routing below is unchanged
     case 'pglite': if (!effectiveEnvDatabaseUrl()) keptPglitePath = keptCfg?.database_path ?? gbrainPath('brain.pglite'); break;
     case 'postgres': keptPostgresUrl = keptCfg?.database_url ?? null; break;
-    case 'rust': break; // a kept Rust brain was reported and returned above
+    case 'rust': break; // refused above
     default: { const unknownEngine: never = keptEngine; void unknownEngine; }
   }
 
@@ -214,7 +220,7 @@ async function runInitBranches(args: string[]) {
       }
     }
 
-    // A kept config here is PGLite (a kept Rust brain returned above): it keeps its database_path unless --path names another.
+    // A kept config here is PGLite: it keeps its database_path unless --path names another.
     const pglitePath = customPath ?? keptPglitePath ?? kept?.database_path ?? null;
     return initPGLite({ jsonOutput, apiKey, customPath: pglitePath, aiOpts, schemaPack, skipEmbedCheck, content });
   }
@@ -1164,7 +1170,8 @@ export async function initPGLite(opts: {
   try {
     await engine.connect({ database_path: dbPath, engine: 'pglite' });
     await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('pglite', engine); // #13352
-    const freshContentDatabase = await isNewContentDatabase(engine);
+    noteDatabaseWasEmpty(await engine.readFreshContentDatabase());
+    const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
     if (opts.aiOpts?.implicitKeyless) console.log(kept ? keptEmbeddingNotice(kept) : deferredEmbeddingHint({ engine: 'pglite', database_path: dbPath, embedding_disabled: true }));
@@ -1275,7 +1282,7 @@ export async function initPGLite(opts: {
     warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
-    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
+    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await contentSetupSourceId(engine, freshContentDatabase), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
       ...opts.content, fresh: freshContentDatabase,
       ...(process.env.GBRAIN_IN_AGENT_SETUP === '1' && !opts.content?.root ? { root: join(dirname(configPath()), '..', 'memory') } : {}),
     });
@@ -1451,7 +1458,8 @@ export async function initPostgresCore(opts: {
 
     await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource ?? null });
     await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('postgres', engine); // #13352
-    const freshContentDatabase = await isNewContentDatabase(engine);
+    noteDatabaseWasEmpty(await engine.readFreshContentDatabase());
+    const freshContentDatabase = await isNewContentDatabase(engine, opts.content?.root);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
     if (opts.aiOpts?.implicitKeyless) console.log(kept ? keptEmbeddingNotice(kept) : deferredEmbeddingHint({ engine: 'postgres', database_url: databaseUrl, embedding_disabled: true }));
@@ -1589,7 +1597,7 @@ export async function initPostgresCore(opts: {
     warnEnvDatabaseOverride(config, { source: 'init' });
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
-    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
+    const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await contentSetupSourceId(engine, freshContentDatabase), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
     if (!opts.jsonOutput) console.error(`[init] Content: ${contentReceipt.root ?? contentReceipt.repository_kind} (${contentReceipt.repository_kind}; ${contentReceipt.status}). ${contentReceipt.pending_actions.join(' ')}`);
     console.log('Config saved to ~/.gbrain/config.json');
     if (opts.schemaPack) {
@@ -1851,7 +1859,7 @@ OPTIONS
   --git                 Authorize Git init in the new owned empty content directory
   --no-git              Keep a content directory without Git (default)
   --path <DIR>          Override default brain path (PGLite only)
-  --key <APIKEY>        Provide an API key non-interactively (Supabase only)
+  --key <APIKEY>        OpenAI API key for embeddings, saved as openai_api_key (not a Supabase key)
   --embedding-model <PROVIDER:MODEL>
                         e.g. openai:text-embedding-3-large, voyage:voyage-multimodal-3
   --model <PROVIDER>    Shorthand: pick recipe default for a provider

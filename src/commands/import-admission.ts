@@ -5,6 +5,7 @@ import { basename, extname, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { importFromContent, type ImportResult } from '../core/import-file.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
+import { DOCUMENT_IMPORT_AUTHOR, verifiedContentAuthor } from '../core/persistence/content-author-schema.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { submitPageMutation } from '../core/persistence/page-mutations.ts';
@@ -170,21 +171,20 @@ export async function admitConvertedDocumentFile(
   const existing = snapshot?.page ?? (await engine.getPage(targetSlug, { sourceId: sid, includeDeleted: true }));
 
   const observedRevision: string | null = snapshot?.revision ?? existing?.knowledge_revision ?? null;
-  let expectedRevision: string | undefined;
+  const fm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
+  const existingConvertedFrom = typeof fm.converted_from === 'string' && fm.converted_from.length > 0 ? fm.converted_from : null;
+  const existingOriginalFilename = typeof fm.original_filename === 'string' && fm.original_filename.length > 0 ? fm.original_filename : null;
+  const existingOriginId = typeof fm.original_origin_id === 'string' && fm.original_origin_id.length > 0 ? fm.original_origin_id : null;
+  const existingOriginalSha = typeof fm.original_sha256 === 'string' ? fm.original_sha256 : null;
+
+  const ownedBySameDocument =
+    existingConvertedFrom !== null &&
+    existingOriginalFilename !== null &&
+    existingOriginalFilename === serialized.originalFilename &&
+    existingOriginId !== null &&
+    existingOriginId === expectedOriginId;
+
   if (existing && !existing.deleted_at) {
-    const fm = (existing.frontmatter ?? {}) as Record<string, unknown>;
-    const existingConvertedFrom = typeof fm.converted_from === 'string' && fm.converted_from.length > 0 ? fm.converted_from : null;
-    const existingOriginalFilename = typeof fm.original_filename === 'string' && fm.original_filename.length > 0 ? fm.original_filename : null;
-    const existingOriginId = typeof fm.original_origin_id === 'string' && fm.original_origin_id.length > 0 ? fm.original_origin_id : null;
-    const existingOriginalSha = typeof fm.original_sha256 === 'string' ? fm.original_sha256 : null;
-
-    const ownedBySameDocument =
-      existingConvertedFrom !== null &&
-      existingOriginalFilename !== null &&
-      existingOriginalFilename === serialized.originalFilename &&
-      existingOriginId !== null &&
-      existingOriginId === expectedOriginId;
-
     if (!ownedBySameDocument) {
       throw opError(
         'slug_conflict',
@@ -201,8 +201,25 @@ export async function admitConvertedDocumentFile(
       return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
     }
 
-    expectedRevision = observedRevision ?? undefined;
+    // The page's author is this importer only while its text is still what the last import wrote.
+    const author = observedRevision === null ? null : await verifiedContentAuthor(engine, existing.id, observedRevision);
+    if (author !== DOCUMENT_IMPORT_AUTHOR) {
+      if (existingOriginalSha !== serialized.originalSha256) {
+        throw opError(
+          'slug_conflict',
+          `The note "${targetSlug}" in source "${sid}" was edited after "${serialized.originalFilename}" was imported. The note was kept, and the document was not imported. To have both, import this file again with the same options and --slug <new slug>. To replace the note instead, copy what you need from it, delete it, and import the document again.`,
+          'Ask the user whether to import the document into a second note, or to delete the edited note and import the document again.',
+          { reason: 'note_edited' },
+        );
+      }
+      process.stderr.write(
+        `[import-document] Kept the note "${targetSlug}": it was edited after "${serialized.originalFilename}" was imported, and the document has not changed.\n`,
+      );
+      return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
+    }
   }
+  // A deleted note of this document is replaced at the revision read here, as a live one is.
+  const expectedRevision = ownedBySameDocument ? observedRevision ?? undefined : undefined;
 
   const managed = await managedPersistenceEnabled(engine);
   if (managed) {
@@ -220,13 +237,14 @@ export async function admitConvertedDocumentFile(
     };
     const response = await submitPageMutation(ctx, {
       operation: 'put_page',
+      documentImport: true,
       params: {
         slug: targetSlug,
         content: serialized.markdown,
         content_origin: 'tool_output',
         source_kind: 'document-import',
         source_uri: serialized.originalFilename,
-        ingested_via: 'import-document',
+        ingested_via: DOCUMENT_IMPORT_AUTHOR,
         ...(opts.noEmbed ? { defer_embedding: true } : {}),
         ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
         request_id: randomUUID(),
@@ -246,9 +264,10 @@ export async function admitConvertedDocumentFile(
     sourceId: opts.sourceId,
     source_kind: 'document-import',
     source_uri: serialized.originalFilename,
-    ingested_via: 'import-document',
+    ingested_via: DOCUMENT_IMPORT_AUTHOR,
     remote: false,
     expectedBaseRevision: observedRevision,
+    replacesPage: true,
     holdNoncanonicalPrivate: true,
     writeGate: {
       tier: 'external_untrusted',

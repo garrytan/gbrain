@@ -96,6 +96,9 @@ const ALLOWED_EXTERNAL_EXACT = new Set<string>([
   'src/core/net-guard.ts',
   'src/core/spawn.ts',
   'src/core/bun-start-flags.ts',
+  'src/core/creds/errors.ts',
+  'src/core/creds/vault-seal.ts',
+  'src/core/custody/key-file.ts',
   'src/core/timing-safe.ts',
   'src/core/secret-scan.ts',
   'src/core/page-size-policy.ts',
@@ -910,7 +913,7 @@ function runCanarySanitizerCheck(
   );
   const bareUrlNeedles = buildEnvSecretNeedles({ OPENAI_BASE_URL: 'https://api.openai.com/v1' });
 
-  const streamer = new RelayV2StreamSanitizer({ env: canaryEnv });
+  const streamer = new RelayV2StreamSanitizer({ env: canaryEnv, extraNeedles: [splitJwt] });
   const p1 = streamer.push(splitJwt.slice(0, 60), nowMs);
   const idle = streamer.checkIdle(nowMs + 2500);
   const p2 = streamer.push(splitJwt.slice(60), nowMs + 2600);

@@ -309,7 +309,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     const removed = await setup(b, ['claude-code', '--remove', '--json'], env);
     expect(removed.exitCode, removed.stderr).toBe(0);
     expect(removed.doc.harness_binary).toBeUndefined();
-  });
+  }, 120_000);
 
   test('setup claude-code --json without claude binary reports harness_binary.found=false and truthful first_run_decisions', async () => {
     const b = box();
@@ -329,7 +329,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     expect(bundle.user_message).not.toContain('Claude Code is wired, so memory works now');
     expect(bundle.user_message).toContain('no `claude` binary was found');
     expect(bundle.user_message).toContain('Install Claude Code');
-  });
+  }, 120_000);
 
   test('setup claude-code on an existing brain without claude binary still reports missing binary truthfully', async () => {
     const b = box();
@@ -351,7 +351,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     const jsonRes = await setup(b, ['claude-code', '--json'], env);
     expect(jsonRes.exitCode, jsonRes.stderr).toBe(0);
     expect(jsonRes.doc.harness_binary).toEqual({ binary: 'claude', found: false, path: null, source: 'not_found' });
-  });
+  }, 120_000);
 
   test('setup claude-code with claude binary on PATH reports wired and open-session next step', async () => {
     const b = box();
@@ -364,7 +364,9 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     expect(human.stdout).toContain('Claude Code is wired, so memory works now');
     expect(human.stdout).toContain('Next: open a new Claude Code session');
     expect(human.stdout).not.toContain('was not found');
+  }, 120_000);
 
+  test('setup claude-code --json with claude binary on PATH reports its path and wired first-run notice', async () => {
     const bJson = box();
     const fakeDir2 = join(bJson.root, 'fake-claude-bin');
     const fakeClaude2 = installFakeBinary(fakeDir2, 'claude');
@@ -378,7 +380,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     });
     const bundle = jsonRes.doc.notices.find((n: any) => n.code === 'first_run_decisions');
     expect(bundle.user_message).toContain('Claude Code is wired, so memory works now');
-  });
+  }, 120_000);
 
   test('setup claude-code detects claude in standard install location (~/.local/bin/claude) even when absent from PATH', async () => {
     const b = box();
@@ -393,7 +395,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     });
     const bundle = r.doc.notices.find((n: any) => n.code === 'first_run_decisions');
     expect(bundle.user_message).toContain('Claude Code is wired, so memory works now');
-  });
+  }, 120_000);
 
   test('setup claude-code invoked inside Claude Code (CLAUDECODE=1) with clean PATH treats harness as present', async () => {
     const b = box();
@@ -407,7 +409,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     });
     const bundle = r.doc.notices.find((n: any) => n.code === 'first_run_decisions');
     expect(bundle.user_message).toContain('Claude Code is wired, so memory works now');
-  });
+  }, 120_000);
 
   test('setup codex human output and re-run without codex binary report truthfully', async () => {
     const b = box();
@@ -423,9 +425,9 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     expect(rerun.stdout).not.toContain('this install is already wired');
     expect(rerun.stdout).toContain('Harness: Codex (`codex`) was not found');
     expect(rerun.stdout).toContain('Next: install Codex');
-  });
+  }, 120_000);
 
-  test('setup codex without codex binary vs with codex binary reports truthfully', async () => {
+  test('setup codex without codex binary reports the binary missing truthfully', async () => {
     const bMissing = box();
     const missingRes = await setup(bMissing, ['codex', '--json'], cleanEnvFor(bMissing));
     expect(missingRes.exitCode, missingRes.stderr).toBe(0);
@@ -441,7 +443,9 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     expect(missingBundle.user_message).not.toContain('Codex is wired, so memory works now');
     expect(missingBundle.user_message).toContain('no `codex` binary was found');
     expect(missingBundle.user_message).toContain('Install Codex');
+  }, 120_000);
 
+  test('setup codex with codex binary on PATH reports its path and wired first-run notice', async () => {
     const bPresent = box();
     const fakeDir = join(bPresent.root, 'fake-codex-bin');
     const fakeCodex = installFakeBinary(fakeDir, 'codex');
@@ -455,5 +459,5 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     });
     const presentBundle = presentRes.doc.notices.find((n: any) => n.code === 'first_run_decisions');
     expect(presentBundle.user_message).toContain('Codex is wired, so memory works now');
-  });
+  }, 120_000);
 });

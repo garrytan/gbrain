@@ -7,6 +7,15 @@ import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { ServeHttpContext } from './serve-http.ts';
 
+/** One built page of admin/dist by its file name, from the same place the dashboard is served from. */
+export async function builtPage(name: string): Promise<Buffer | null> {
+  const path = await import('path'), fs = await import('fs');
+  const own = path.join(process.cwd(), 'src', 'commands', 'serve-http-spa.ts'), dev = path.join(process.cwd(), 'admin', 'dist', name);
+  if (fileURLToPath(import.meta.url) === own && fs.existsSync(dev)) return fs.readFileSync(dev);
+  const { ADMIN_ASSETS } = await import('../admin-embedded.ts'), asset = ADMIN_ASSETS[`/admin/${name}`];
+  return asset ? fs.readFileSync(asset.path) : null;
+}
+
 export async function mountSpa(app: Express, ctx: ServeHttpContext): Promise<void> {
   const { oauthProvider } = ctx;
   // ---------------------------------------------------------------------------

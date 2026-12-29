@@ -7,6 +7,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { runThink, persistSynthesis, stripGapsSection } from '../core/think/index.ts';
+import { privateSaveRequested } from '../core/trust/page-write.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
@@ -15,7 +16,7 @@ import { embedQueryWithPrefix } from '../core/search/query-prefix.ts';
 import { keylessThinkNotice, modelOverrideIgnoredNotice } from '../core/interop-notices.ts';
 import { applyCliOpNotices, captureOpNotice } from '../cli/op-notices.ts';
 import { exitCliError, writeCliError } from '../cli/cli-error.ts';
-import { OperationError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
 
 function flagValue(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -56,7 +57,12 @@ Options:
   --anchor <slug>          Pull the entity subgraph around this slug
   --rounds N               Multi-pass synthesis (default 1; gap-driven loop ships in v0.29)
   --save                   Persist a synthesis page under synthesis/<slug>-<date>.md
-  --take                   Append a take row to the anchor page (requires --anchor)
+  --visibility private     With --save: only the brain's owner can read the saved
+                           page through gbrain. A --take row stays as readable
+                           as its anchor page
+  --take                   Append a take row to the anchor page (requires --anchor).
+                           Not written when the answer was made from something
+                           that page's readers can't see; the answer still prints
   --model <name>           Override the model: provider:model (preferred) or
                            provider/model or a bare alias. An explicit --model that
                            can't be resolved is a hard error (exit 1) — never a
@@ -94,7 +100,7 @@ prints what would have been the input (exit 0).
   // #4508: --source and --calibration-holder were MISSING here — the flag and
   // its value joined the positional question, so `think "q" --source X`
   // echoed `# --source X q` and silently ignored the scope.
-  const flagNames = ['--anchor', '--rounds', '--model', '--since', '--until', '--source', '--calibration-holder', '--reference-date'];
+  const flagNames = ['--anchor', '--rounds', '--model', '--since', '--until', '--source', '--calibration-holder', '--reference-date', '--visibility'];
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -127,6 +133,15 @@ prints what would have been the input (exit 0).
   // below where a real engine is available.
   const source = flagValue(args, '--source');
 
+  let privatePage: boolean;
+  try {
+    privatePage = args.map((arg, i) => arg === '--visibility' && privateSaveRequested(args[i + 1] ?? '', arg)).some(Boolean);
+    if (privatePage && !save) throw opError('invalid_params', '--visibility private needs --save, because only a saved page has a visibility.', 'Add --save, or leave --visibility out.');
+    if (privatePage && isThinClient(tryLoadConfig())) throw opError('invalid_params', 'This machine uses a remote brain, where think saves no page, so --visibility private has nothing to mark.', 'Leave --save and --visibility out, and save the answer with put_page and visibility: private in its frontmatter; or run the command on the brain host.');
+  } catch (e) {
+    return exitCliError(e, 'think', { json });
+  }
+
   if (take && !anchor) {
     console.error('--take requires --anchor (the take row needs a target page)');
     process.exit(1);
@@ -141,6 +156,7 @@ prints what would have been the input (exit 0).
   let evidenceInserted = 0;
   // #2556: --take persistence outputs.
   let takeRow: number | null = null;
+  let takeRefused: string | null = null;
   let takePath: string | undefined;
   // GST-3612: a managed save or take accepted but still publishing: the answer still prints, then the CLI exits 10 with
   // the receipt and its poll command (the write publishes under that request id). A later refusal still prints every
@@ -228,7 +244,7 @@ prints what would have been the input (exit 0).
 
       // Persist if --save (the runThink path doesn't auto-persist; CLI does it explicitly)
       if (save) {
-        const persisted = await persistSynthesis(engine, result, { sourceId, allowedSources }).catch(deferPending);
+        const persisted = await persistSynthesis(engine, result, { sourceId, allowedSources, ...(privatePage ? { private: true } : {}) }).catch(deferPending);
         savedSlug = persisted?.slug || undefined;  // '' = persist-skip signal (#10)
         evidenceInserted = persisted?.evidenceInserted ?? 0;
         for (const w of persisted?.warnings ?? []) result.warnings.push(w);
@@ -256,12 +272,9 @@ prints what would have been the input (exit 0).
         takeRow = persisted?.take_row ?? null;
         takePath = persisted?.path;
         for (const w of persisted?.warnings ?? []) result.warnings.push(w);
+        // The answer is made and paid for: it prints first, then the reason (failTake).
         if (persisted && persisted.take_row === null) {
-          console.error(
-            `think: --take requested but no take row was appended (${persisted.warnings.join(', ') || 'unknown reason'}).`,
-          );
-          reportPending(pending);
-          process.exit(1);
+          takeRefused = `think: --take requested but no take row was appended (${persisted.warnings.join(', ') || 'unknown reason'}).`;
         }
       }
     } catch (e) {
@@ -290,7 +303,15 @@ prints what would have been the input (exit 0).
     evidence_inserted: evidenceInserted,
     take_row: takeRow,
   }, json, { op: 'think', retrieval: null });
+  const failTake = () => {
+    if (takeRefused === null) return;
+    console.error(takeRefused);
+    reportPending(pending);
+    process.exit(1);
+  };
   if (json) {
+    if (takeRefused !== null) console.log(JSON.stringify(jsonDoc, null, 2));
+    failTake();
     reportPending(pending.slice(0, -1));
     if (pending.length) process.exit(writeCliError(pending.at(-1), 'think', { json: true, extra: jsonDoc as Record<string, unknown> }));
     console.log(JSON.stringify(jsonDoc, null, 2));
@@ -320,6 +341,7 @@ prints what would have been the input (exit 0).
   if (result.warnings.length > 0) {
     console.error(`Warnings: ${result.warnings.join(', ')}`);
   }
+  failTake();
   reportPending(pending.slice(0, -1));
   if (pending.length) exitCliError(pending.at(-1), 'think', { json: false });
 }

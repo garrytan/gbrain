@@ -56,8 +56,10 @@ import {
 import { locateOutsideCode } from '../fence-scan.ts';
 import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown } from '../markdown.ts';
+import { slugifySegment } from '../sync.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
+import { keepFactReadersWithoutLinks } from '../facts/gone-page-readers.ts';
 import { logPhantomEvent, type PhantomOutcome } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { preserveWithdrawnFenceRows } from '../facts/withdrawal.ts';
@@ -68,12 +70,15 @@ import { OperationError } from '../ops/contract.ts';
 import { absentCanonicalPath, findLiveFileClaimants } from '../persistence/file-claims.ts';
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
+import { renewSlugAlias } from '../engine-sql/links-fence-targets.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
 import { phantomHasUnmovedRows, recordPhantomRedirectTombstone, repointMovedFactDerivationInputs } from '../engine-sql/phantom-residue.ts';
+import { markMovedOn } from '../persistence/moved-on.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -170,6 +175,13 @@ export function emptyPhantomPassResult(): PhantomPassResult {
  * still gates as empty residue.
  */
 export function stripFenceAndFrontmatterAndLeadingH1(body: string): string {
+  return withoutFactsBlock(body).replace(LEADING_H1_RE, '').trim();
+}
+
+/** The leading H1 (`# text` at the very top); phantom stubs open with `# <slug>`. */
+const LEADING_H1_RE = /^\s*#\s+([^\n]*)\n?/;
+
+function withoutFactsBlock(body: string): string {
   if (!body) return '';
   let working = body;
 
@@ -185,8 +197,10 @@ export function stripFenceAndFrontmatterAndLeadingH1(body: string): string {
     let headingStart = beginIdx;
     // Skip whitespace-only lines before the marker.
     while (headingStart > 0 && working[headingStart - 1] !== '\n') headingStart--;
+    const besideMarker = working.slice(headingStart, beginIdx).trim() !== '';
+    if (besideMarker) headingStart = beginIdx;
     // Walk back over the blank line(s).
-    while (headingStart > 0) {
+    while (!besideMarker && headingStart > 0) {
       const prevLineEnd = headingStart - 1;
       const prevLineStart = working.lastIndexOf('\n', prevLineEnd - 1) + 1;
       const prevLine = working.slice(prevLineStart, prevLineEnd);
@@ -194,7 +208,7 @@ export function stripFenceAndFrontmatterAndLeadingH1(body: string): string {
         headingStart = prevLineStart;
         continue;
       }
-      if (/^#{1,6}\s+facts\b/i.test(prevLine)) {
+      if (/^#{1,6}\s+facts\s*:?\s*$/i.test(prevLine)) {
         headingStart = prevLineStart;
       }
       break;
@@ -202,13 +216,19 @@ export function stripFenceAndFrontmatterAndLeadingH1(body: string): string {
     working = working.slice(0, headingStart)
       + working.slice(endIdx + FACTS_FENCE_END.length);
   }
+  return working;
+}
 
-  // 2. Strip the leading H1 (` # text\n` at the very top — phantom stubs
-  //    open with `# <slug>`).
-  working = working.replace(/^\s*#\s+[^\n]*\n?/, '');
-
-  // 3. Whitespace-trim. Empty (or only whitespace) is the gate.
-  return working.trim();
+/**
+ * The title and first heading of a page that are more than its own name or the canonical page's: a redirect would
+ * delete them with the page (`# Alice moved out, door code 4512` in `alice.md`). A name can have signs of its own
+ * (`# Harbor & Sons`, `# **Bella**`); any other sign beside it says something (`# Alice?`, `# Alice ❌`).
+ */
+function ownHeadline(page: Page, canonical: Page | null): string[] {
+  const names = [page.slug, canonical?.slug.split('/').pop() ?? '', canonical?.title ?? ''].map(slugifySegment);
+  const isName = (text: string) => names.includes(slugifySegment(text)) && !/[^\p{L}\p{M}\p{N}\s'’‘"“”„«»`*&/()!.,_-]/u.test(text);
+  return [page.title ?? '', LEADING_H1_RE.exec(withoutFactsBlock(page.compiled_truth ?? ''))?.[1] ?? '']
+    .filter(text => text.trim() && !isName(text) && text.trim() !== canonical?.title.trim());
 }
 
 /**
@@ -458,6 +478,8 @@ async function commitPhantomRedirectTx(
       await mergePhantomLinks(tx, page.id, canonicalPage.id);
       await tx.softDeletePage(page.slug, { sourceId });
       await recordPhantomRedirectTombstone(tx, page.id, sourceId, page.slug);
+      await renewSlugAlias(tx, sourceId, page.slug);
+      await markMovedOn(tx, page.id, canonicalPage.id);
       await recordRenameAlias(tx, sourceId, page.slug, canonical);
 
       if (plan.mode === 'file') {
@@ -607,6 +629,7 @@ export async function movePhantomFacts(
  * soft-deleted phantom.
  */
 export async function mergePhantomLinks(engine: BrainEngine, phantomId: number, canonicalId: number): Promise<void> {
+  await keepFactReadersWithoutLinks(engine, phantomId);
   await engine.executeRaw(
     `UPDATE links l SET to_page_id = $2
       WHERE l.to_page_id = $1 AND l.from_page_id <> $2
@@ -864,6 +887,12 @@ export async function tryRedirectPhantom(
     return { outcome: 'ambiguous', canonical };
   }
 
+  if (ownHeadline(page, await engine.getPage(canonical, { sourceId })).length > 0) {
+    logPhantomEvent({ phantom_slug: page.slug, canonical_slug: canonical, outcome: 'not_phantom_has_residue', source_id: sourceId,
+      reason: 'its title or heading says more than a name' });
+    return { outcome: 'not_phantom' };
+  }
+
   // Only parsed rows move and the phantom is then deleted, so a phantom fence
   // the parser skipped rows of would lose them: leave it for a person.
   if (fenceRewriteWarnings(parseFactsFence(page.compiled_truth ?? '')).length > 0) {
@@ -874,6 +903,13 @@ export async function tryRedirectPhantom(
       reason: 'phantom facts fence does not parse cleanly',
     });
     return { outcome: 'drift', canonical };
+  }
+
+  // The rows would move into the canonical page's file, which takes none on a page a connector writes: the phantom keeps them.
+  if ((parseFactsFence(page.compiled_truth ?? '').facts.length > 0 || await engine.maxFenceRowNum(sourceId, page.slug) > 0)
+    && await isConnectorPage(engine, sourceId, canonical)) {
+    logPhantomEvent({ phantom_slug: page.slug, outcome: 'no_canonical', source_id: sourceId, reason: `${canonical} is a page a connector writes` });
+    return { outcome: 'no_canonical' };
   }
 
   // Managed brains resolve their own worktree binding (or run unbound for

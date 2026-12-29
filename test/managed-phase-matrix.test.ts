@@ -27,6 +27,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ALL_PHASES, runCycle, type CycleOpts, type CyclePhase, type PhaseResult } from '../src/core/cycle.ts';
 import { MANAGED_PHASE_TABLE } from '../src/core/cycle/phase-table.ts';
+import { performSync } from '../src/commands/sync.ts';
 import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
 import { LINK_EXTRACTOR_VERSION_TS } from '../src/core/link-extraction.ts';
@@ -117,8 +118,16 @@ async function seedFacts(engine: BrainEngine, sourceId: string, slug: string) {
 
 const MATRIX: Record<CyclePhase, Entry> = {
   lint: {
-    seed: async ({ engine, sourceId }) => put(engine, sourceId, 'notes/lint-example', page('note', 'Lint example', 'Of course. Here is a detailed brain page.\n\n# Lint example\n\nBody.')),
-    // #5180: the seeded page has a fixable issue (an LLM preamble; #5433 took the capture-timestamp promotion out);
+    seed: async ({ engine, sourceId, root }) => {
+      git(root, 'init', '-q');
+      mkdirSync(join(root, 'notes'));
+      writeFileSync(join(root, 'notes/lint-example.md'), `\`\`\`markdown\n${page('note', 'Lint example', '# Lint example\n\nBody.\n')}\`\`\`\n`);
+      git(root, 'add', '.');
+      git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'notes');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await performSync(engine, { repoPath: root, sourceId, noPull: true, noEmbed: true });
+    },
+    // #5180: the seeded page has the one issue an unattended run repairs (#13987), a wrapper fence around the whole page;
     // the repair is admitted and committed by the coordinator, never written to the worktree by lint itself.
     assert: async ({ engine, sourceId, result }) => {
       expect(await committed(engine, sourceId, 'notes/lint-example')).not.toHaveLength(0);
@@ -430,23 +439,6 @@ const MATRIX: Record<CyclePhase, Entry> = {
     reply: () => JSON.stringify({ facts: [{ fact: 'Alice moved to Lisbon', kind: 'event', entity: 'people/alice-example', confidence: 0.9, notability: 'medium' }] }),
     assert: async ({ engine, sourceId }) => {
       expect(await engine.executeRaw("SELECT fact FROM facts WHERE source_id=$1 AND fact LIKE '%Lisbon%'", [sourceId])).not.toHaveLength(0);
-    },
-  },
-  enrich_thin: {
-    config: { 'cycle.enrich_thin.enabled': 'true', 'cycle.enrich_thin.types': '["person"]' },
-    seed: async ({ engine, sourceId }) => {
-      await put(engine, sourceId, 'people/alice-example', page('person', 'Alice Example', 'Stub page.'));
-      await put(engine, sourceId, 'meetings/m1', page('note', 'M1', 'Notes about [[people/alice-example]].'));
-      for (const fact of ['Alice founded WidgetCo and leads its design system.', 'Alice previously ran platform engineering at Acme Example for six years.',
-        'Alice mentors early-stage founders on hiring their first designers.', 'Alice is based in Lisbon and speaks at design conferences.']) {
-        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, source, valid_from, visibility)
-          VALUES ($1, 'people/alice-example', $2, 'test', now(), 'world')`, [sourceId, fact]);
-      }
-    },
-    reply: () => '## Overview\nAlice founded WidgetCo. [Source: meetings/m1]',
-    assert: async ({ engine, sourceId }) => {
-      expect((await committed(engine, sourceId, 'people/alice-example')).at(-1)?.intent?.kind).toBe('managed_maintenance_page');
-      expect((await engine.getPage('people/alice-example', { sourceId }))?.compiled_truth).toContain('Alice founded WidgetCo.');
     },
   },
   skillopt: {

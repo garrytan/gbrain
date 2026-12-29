@@ -18,7 +18,7 @@ import { CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS } from '../src/core/bootstrap/host-spe
 import { claudePluginProvidesName, codexPluginProvidesName, enabledPluginLanes, pluginHookYields } from '../src/core/bootstrap/plugin-lanes.ts';
 import { runHook } from '../src/commands/hook.ts';
 import { harnessWiringCheck, instructionBlockUpgradeHints } from '../src/commands/doctor/checks/harness-wiring.ts';
-import { renderBrainFirstTurnRule } from '../src/core/setup/brain-first.ts';
+import { renderBrainFirstSnippet, renderBrainFirstTurnRule } from '../src/core/setup/brain-first.ts';
 import { printBrainFirstUpgradeNotice } from '../src/core/setup/brain-first-upgrade-notice.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -80,6 +80,8 @@ async function userPrompt(b: Box, harness: 'claude-code' | 'codex'): Promise<str
 }
 
 const RULE = renderBrainFirstTurnRule({ kind: 'mcp', server: 'gbrain' });
+/** Claude Code's plugin lists only the memory verbs, so its rule names two of them. */
+const PLUGIN_RULE = renderBrainFirstTurnRule({ kind: 'mcp', server: 'gbrain', surface: 'verbs' });
 
 describe('plugin lane: one hook per event, rule only with a block', () => {
   test('Claude Code plugin only: no block, no rule; doctor and post-upgrade name --instructions-only; after it, the plugin hook carries the rule', async () => {
@@ -105,11 +107,44 @@ describe('plugin lane: one hook per event, rule only with a block', () => {
     const r = await runCli(['setup', 'claude-code', '--instructions-only', '--json'], { env: { ...b.env, GBRAIN_HOOK_LANE: undefined }, cwd: b.root });
     expect(r.exitCode).toBe(0);
 
-    expect(JSON.parse((await userPrompt(b, 'claude-code')).trim()).hookSpecificOutput).toEqual({ hookEventName: 'UserPromptSubmit', additionalContext: RULE });
+    expect(JSON.parse((await userPrompt(b, 'claude-code')).trim()).hookSpecificOutput).toEqual({ hookEventName: 'UserPromptSubmit', additionalContext: PLUGIN_RULE });
     await withEnv(b.env, async () => {
       expect(instructionBlockUpgradeHints()).toEqual([]);
       expect((await harnessWiringCheck({ smoke: false })).status).toBe('ok');
     });
+  });
+
+  test('Claude Code: a block an older gbrain wrote for the full list gets the short-list rule at once, and doctor and post-upgrade name the refresh', async () => {
+    const b = box();
+    claudeSettings(b);
+    const claudeMd = join(b.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md');
+    const access = { kind: 'mcp' as const, server: 'gbrain', surface: 'full' as const };
+    const ledger = join(b.home, '.gbrain', 'agent-instructions.json');
+    mkdirSync(join(b.home, '.gbrain'), { recursive: true });
+    writeFileSync(claudeMd, renderBrainFirstSnippet('claude-code', access));
+    writeFileSync(ledger, JSON.stringify({ version: 1, entries: [{ harness: 'claude-code', status: 'installed',
+      path: claudeMd, block_version: 2, access, writer: 'gbrain setup claude-code', created_file: true, updated_at: '2026-10-28T00:00:00.000Z' }] }));
+    expect(readFileSync(claudeMd, 'utf8')).toContain('`search` for names');
+    expect(JSON.parse((await userPrompt(b, 'claude-code')).trim()).hookSpecificOutput.additionalContext).toBe(PLUGIN_RULE);
+
+    const refresh = 'gbrain setup claude-code --instructions-only --surface verbs';
+    await withEnv(b.env, async () => {
+      expect(instructionBlockUpgradeHints()[0]).toContain(`Run \`${refresh}\``);
+      expect((await harnessWiringCheck({ smoke: false })).fix?.argv).toEqual(refresh.split(' '));
+    });
+    const r = await runCli([...refresh.split(' ').slice(1), '--json'], { env: { ...b.env, GBRAIN_HOOK_LANE: undefined }, cwd: b.root });
+    expect(r.exitCode).toBe(0);
+    const block = readFileSync(claudeMd, 'utf8');
+    expect(block).toContain('`recall` for what was said or decided, `entity`');
+    expect(block).not.toContain('`get_page`');
+    await withEnv(b.env, async () => { expect(instructionBlockUpgradeHints()).toEqual([]); });
+
+    // Without the plugin the block means what it was written for.
+    writeFileSync(claudeMd, renderBrainFirstSnippet('claude-code', access));
+    writeFileSync(ledger, readFileSync(ledger, 'utf8').replace('"verbs"', '"full"'));
+    claudeSettings(b, { enabledPlugins: { 'gbrain@gbrain': false } });
+    expect(JSON.parse((await userPrompt(b, 'claude-code')).trim()).hookSpecificOutput.additionalContext).toBe(RULE);
+    await withEnv(b.env, async () => { expect(instructionBlockUpgradeHints()).toEqual([]); });
   });
 
   test('Claude Code: the plugin hook yields to setup\'s own UserPromptSubmit entry, and to a workspace bootstrap entry in the cwd', async () => {

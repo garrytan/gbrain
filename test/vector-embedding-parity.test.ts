@@ -7,20 +7,19 @@
  * getChunksWithEmbeddings) return and refuse the same things on PGLite and
  * Postgres (in-memory PGLite; Postgres too when DATABASE_URL is set).
  *
- * Rust engine contract (an exact flat scan). Two kinds of output:
+ * What an engine must return (an exact scan). Three kinds of output:
  * - QUALITY-GATED: the cosine score. PGLite (pgvector in WASM) and Postgres
  *   (native pgvector) round differently in the last float bits: a self match
  *   is 1 on one and 0.99999984 on the other. A score is checked against the
  *   float64 cosine of the stored float32 vectors within SCORE_TOLERANCE, and
  *   compared across engines numerically within CROSS_ENGINE_SCORE_TOLERANCE
- *   (so half-way decimal rounding cliffs never cause false failures). Rust must stay inside the
- *   tolerance; it need not match either engine bit for bit. Rows whose scores
+ *   (so half-way decimal rounding cliffs never cause false failures). Rows whose scores
  *   differ by less than the tolerance may change places, so no case here puts
  *   two different vectors that close together.
  * - ESTIMATE: readEmbeddingStateCounts in 'ops' mode reads counts.embedded
- *   from the planner's row estimate (basis 'estimated'). Rust must return a
- *   non-negative integer there; the number is not compared.
- * - EXACT: everything else, and Rust must give it: which rows come back, the
+ *   from the planner's row estimate (basis 'estimated'). It is a
+ *   non-negative integer; the number is not compared.
+ * - EXACT: everything else: which rows come back, the
  *   order of rows whose scores differ by more than the tolerance, the tie
  *   order (equal vectors: page_id, then chunk_id), one row per page (its best
  *   chunk), the result keys, limit and offset handling, every filter, the
@@ -28,7 +27,7 @@
  *   vector, the NaN score of a zero query vector, and every embedding-state
  *   count, row and order. Stored vectors read back bit for bit as float32.
  *   The hybridSearch slug order is exact too: fusion runs in TypeScript on
- *   the engine's vector and keyword rows, so a Rust engine that matches the
+ *   the engine's vector and keyword rows, so an engine that matches the
  *   rows above gives the same fused order.
  * One difference by design: a query vector of the wrong width is refused by
  * pgvector's HNSW index scan, and the message depends on the pgvector build.
@@ -38,7 +37,7 @@
  * bundles pgvector 0.8.1; the pgvector/pgvector:pg16 image ships 0.8.7, so the
  * Postgres arm reads the installed version and expects that build's message.
  * Past that and the score rounding, both engines give one answer for every
- * case below. Shapes Rust must keep: a
+ * case below. Shapes to keep: a
  * listStaleChunks row carries updated_at (a Date) only in the 'updated_desc'
  * order; readEmbeddingStateCounts names covering_index
  * 'content_chunks_stale_idx' in 'ops' mode and null in 'full' mode.
@@ -67,17 +66,6 @@
  * Out of scope: take vectors (searchTakesVector, getTakeEmbeddings,
  * updateTakeEmbeddings) belong to the takes group; the 100-row limit cap
  * needs a larger corpus (test/vector-ef-search covers it).
- *
- * Rust arm (GBRAIN_TEST_RUST_ARM=1, test/engine-parity/rust-arm.ts): the same
- * fixture through engine methods (the Rust engine has no SQL), and the same
- * expected rows. One difference, asserted below: a refusal carries the
- * store's `invalid_argument` code with PGLite's message. Every member a hybrid
- * search calls serves `excludePrivate` as PGLite does. Cases that set state with SQL (the
- * guard's model and hash edits, embedding reads, stale chunks, state counts)
- * do not run on Rust; the store's unit tests cover the guard's model and hash
- * rules. A brain whose config routes vectors to another column refuses on Rust,
- * as the Rust embedding members do. hybridSearch runs its real pipeline on the Rust brain, and its cosine
- * rescoring reads cosinesByChunkIds, which the store serves as an exact scan.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -90,15 +78,10 @@ import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { prngUnitVector, embeddingDims } from './helpers/ef-search-fixture.ts';
-import { createRustSource, openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
-import type { RustEngine } from '../src/core/rust-engine.ts';
 
 /** One case result per engine, compared at the end of the file. */
-const seen = new Map<TestBackend | 'rust', Record<string, unknown>>();
+const seen = new Map<TestBackend, Record<string, unknown>>();
 const backends = testBackends();
-const arms: Array<TestBackend | 'rust'> = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
-/** The Rust engine's embedding column width: the schema's `vector(1536)` (it has no catalog to read). */
-const RUST_DIMS = 1536;
 const MODEL = 'openai:text-embedding-3-large';
 /** Largest score difference allowed from the float64 cosine of the stored float32 vectors. */
 const SCORE_TOLERANCE = 1e-6;
@@ -221,7 +204,7 @@ const HYBRID_NAMED = [
 ];
 /**
  * The same query as HYBRID_NAMED_PRIVATE with salience, recency and graph signals on: the effective-date, salience, backlink,
- * adjacency and supersede reads all take the page policy, and the rows PGLite answers are the rows the Rust brain answers
+ * adjacency and supersede reads all take the page policy, and both engines answer the same rows
  * (u-dated's score depends on the day, so it is matched by shape and left out here).
  */
 const HYBRID_NAMED_PRIVATE_ALL_STAGES = [
@@ -280,7 +263,7 @@ const DEMOTION = [
   'z-gen 0.4315 provenance="generated" generated_demotion=0.5',
 ];
 
-function record(kind: TestBackend | 'rust', name: string, value: unknown): void {
+function record(kind: TestBackend, name: string, value: unknown): void {
   const run = seen.get(kind) ?? {};
   run[name] = value;
   seen.set(kind, run);
@@ -308,21 +291,18 @@ afterAll(() => {
   resetGateway();
 });
 
-for (const kind of arms) {
+for (const kind of backends) {
   describe(`vectors and embeddings (${kind})`, () => {
-    const rust = kind === 'rust';
-    /** The refusal code of a bad input: PGLite's SQLSTATE, or the Rust store's code (same message). */
-    const badInput = (sqlstate: string) => (rust ? 'invalid_argument' : sqlstate);
     let engine: BrainEngine;
     let close: () => Promise<void>;
     let dims = 0;
     let q: Float32Array = new Float32Array(0);
-    /** The installed pgvector version on the SQL arms (PGLite bundles its own); unset on Rust. */
+    /** The installed pgvector version on the SQL arms (PGLite bundles its own). */
     let pgvector: string | undefined;
     /**
      * The refusal message for a query of `query` dimensions against `stored`-dimension vectors, read through the HNSW
      * index (the default searchVector plan). pgvector 0.8.7 added a width check to the HNSW scan, so its message differs
-     * from every earlier build's; the Rust store gives the earlier wording, which PGLite's bundled 0.8.1 gives.
+     * from every earlier build's, PGLite's bundled 0.8.1 included.
      */
     const wrongWidthMessage = (query: number, stored: number) => {
       const m = pgvector?.match(/^(\d+)\.(\d+)\.(\d+)/);
@@ -340,8 +320,7 @@ for (const kind of arms) {
         chunk_index: i, chunk_text: o.timeline && i === 0 ? `timeline ${slug}` : `body ${slug} ${i}`,
         chunk_source: o.timeline && i === 0 ? 'timeline' : 'compiled_truth', ...(e ? { embedding: e, model: MODEL } : {}),
       }));
-      if (rust) await engine.sealChunks(slug, chunks as never, scope);
-      else await installFixtureChunks(engine, slug, chunks as never, scope);
+      await installFixtureChunks(engine, slug, chunks as never, scope);
       vecs.forEach((e, i) => { if (e) stored.set(`${slug}#${i}`, e); });
     };
     type VectorParityRow = { name: string; score: ApproxNumber; source_id: string };
@@ -366,27 +345,17 @@ for (const kind of arms) {
 
     beforeAll(async () => {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 1));
-      else if (rust) {
-        const brain = await openRustBrain();
-        engine = brain.engine as unknown as BrainEngine;
-        close = async () => { await engine.disconnect(); removeBrainDir(brain.dir); };
-      } else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
-      dims = rust ? RUST_DIMS : await embeddingDims(engine);
-      if (!rust) pgvector = String((await raw(`SELECT extversion FROM pg_extension WHERE extname = 'vector'`))[0]?.extversion);
+      else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
+      dims = await embeddingDims(engine);
+      pgvector = String((await raw(`SELECT extversion FROM pg_extension WHERE extname = 'vector'`))[0]?.extversion);
       q = v(0);
-      if (rust) {
-        await createRustSource(engine, 'src-b', {});
-        await createRustSource(engine, 'src-arch', {});
-        await fixture();
-        return;
-      }
       await raw(`INSERT INTO sources (id, name) VALUES ('src-b', 'src-b'), ('src-arch', 'src-arch') ON CONFLICT DO NOTHING`);
       await fixture();
       await raw(`UPDATE pages SET deleted_at = now() WHERE slug = 'g-deleted'`);
       await raw(`UPDATE sources SET archived = true WHERE id = 'src-arch'`);
     }, 120_000);
 
-    /** The pages every case reads. The soft delete and the archived source are set after (SQL, or the Rust store). */
+    /** The pages every case reads. The soft delete and the archived source are set after, with SQL. */
     const fixture = async () => {
       await page('a-exact', [q]);
       await page('b-tie1', [v(1)]);
@@ -403,10 +372,6 @@ for (const kind of arms) {
       await page('m-pinned', [v(10)], { fm: { pinned_question: true } });
       await page('n-timeline', [q.map((x, i) => (i === 0 ? x + 0.5 : x)), v(11)], { timeline: true });
       await page('o-skip', [null], { fm: { embed_skip: 'test' } });
-      if (rust) {
-        await engine.softDeletePage('g-deleted');
-        await (engine as unknown as RustEngine).openStore('setSourceArchived').brain.setSourceArchived('src-arch', true);
-      }
     };
 
     afterAll(async () => { await close?.(); }, 60_000);
@@ -449,8 +414,8 @@ for (const kind of arms) {
       expect(displaySv(cases.offset2)).toEqual({ ok: ALL.slice(2) });
       expect(displaySv(cases.offset2Limit2)).toEqual({ ok: ALL.slice(2, 4) });
       expect(displaySv(cases.offsetPastEnd)).toEqual({ ok: [] });
-      expect(cases.offsetNegative).toEqual({ refused: badInput('2201X'), message: 'OFFSET must not be negative' });
-      expect(cases.offsetFractional).toEqual({ refused: badInput('22P02'), message: 'invalid input syntax for type integer: "101.5"' });
+      expect(cases.offsetNegative).toEqual({ refused: '2201X', message: 'OFFSET must not be negative' });
+      expect(cases.offsetFractional).toEqual({ refused: '22P02', message: 'invalid input syntax for type integer: "101.5"' });
       record(kind, 'limits', cases);
     });
 
@@ -496,12 +461,6 @@ for (const kind of arms) {
       expect(displaySv(cases.excludePrivateWithType)).toEqual({ ok: [] });
       // detail low reads compiled_truth chunks only, so the page falls back to its next best chunk.
       expect(displaySv(cases.detailLow)).toEqual({ ok: [...ALL.slice(0, 2), 'f-srcb#0 0.0244 src-b', 'i-private#0 0.0242 default', 'n-timeline#1 -0.0170 default', ...ALL.slice(5)] });
-      if (rust) {
-        // The store keeps no trust tiers and knows no other option: they still refuse beside excludePrivate, never answer without the filter.
-        for (const extra of [{ minTrust: 0.5 }, { suppressFlagged: true }, { notAnOption: true }]) {
-          expect(await sv(q, { excludePrivate: true, ...extra })).toMatchObject({ refused: 'engine_capability_missing' });
-        }
-      }
       record(kind, 'filters', cases);
     });
 
@@ -518,11 +477,11 @@ for (const kind of arms) {
       // A zero query has no direction: every visible page's first embedded chunk, NaN score, in page order.
       expect(displaySv(cases.zero)).toEqual({ ok: ['a-exact#0 NaN default', 'b-tie1#0 NaN default', 'c-tie2#0 NaN default', 'd-multi#0 NaN default',
         'e-person#0 NaN default', 'f-srcb#0 NaN src-b', 'i-private#0 NaN default', 'k-opposite#0 NaN default', 'n-timeline#0 NaN default'] });
-      expect(cases.allNaN).toEqual({ refused: badInput('22000'), message: 'NaN not allowed in vector' });
-      expect(cases.oneNaN).toEqual({ refused: badInput('22000'), message: 'NaN not allowed in vector' });
-      expect(cases.infinity).toEqual({ refused: badInput('22000'), message: 'infinite value not allowed in vector' });
-      expect(cases.wrongDimension).toEqual({ refused: badInput('22000'), message: wrongWidthMessage(8, dims) });
-      expect(cases.empty).toEqual({ refused: badInput('22000'), message: 'vector must have at least 1 dimension' });
+      expect(cases.allNaN).toEqual({ refused: '22000', message: 'NaN not allowed in vector' });
+      expect(cases.oneNaN).toEqual({ refused: '22000', message: 'NaN not allowed in vector' });
+      expect(cases.infinity).toEqual({ refused: '22000', message: 'infinite value not allowed in vector' });
+      expect(cases.wrongDimension).toEqual({ refused: '22000', message: wrongWidthMessage(8, dims) });
+      expect(cases.empty).toEqual({ refused: '22000', message: 'vector must have at least 1 dimension' });
       // The wrong-width wording follows each engine's pgvector build (checked exactly above), so the cross-engine
       // comparison takes its code and the fact that it is that build's width refusal, not the build's words.
       record(kind, 'badVectors', { ...cases, wrongDimension: { refused: (cases.wrongDimension as { refused: string }).refused, message: 'pgvector width refusal for this build' } });
@@ -534,18 +493,6 @@ for (const kind of arms) {
         configuredModel: await sv(q, col(MODEL)),
         otherModel: await sv(q, col('other:model')),
       };
-      if (rust) {
-        // The rest edits a chunk's model and text hash with SQL; the Rust engine has none (the store's unit tests
-        // cover those rules). The store keeps one vector column, so a config naming another refuses.
-        expect(displaySv(cases.configuredModel)).toEqual({ ok: ALL });
-        expect(displaySv(cases.otherModel)).toEqual({ ok: [] });
-        await engine.setConfig('search_embedding_column', 'embedding_image');
-        const routed = await sv(q);
-        await engine.unsetConfig('search_embedding_column');
-        expect((routed as { refused: string }).refused).toBe('engine_capability_missing');
-        expect(displaySv(await sv(q))).toEqual({ ok: ALL });
-        return;
-      }
       await raw(`UPDATE content_chunks SET model = 'other:model' WHERE page_id = (SELECT id FROM pages WHERE slug = 'a-exact')`);
       cases.otherModelAfter = await sv(q, col('other:model'));
       await raw(`UPDATE content_chunks SET embedded_text_hash = md5('other text') WHERE page_id = (SELECT id FROM pages WHERE slug = 'a-exact')`);
@@ -613,13 +560,9 @@ for (const kind of arms) {
       const shortQuery = await read(everything, new Float32Array([1, 2, 3]));
       const zeroQuery = await read(everything, new Float32Array(dims));
       for (const found of [shortQuery, zeroQuery]) expect(rowsOf(found)).toEqual(served.map((n) => `${n}=0.0000`).sort());
-      // A column name the schema would not accept is refused as PGLite refuses it; the Rust store keeps only `embedding`.
+      // A column name the schema would not accept is refused.
       const badColumn = await outcome(() => engine.cosinesByChunkIds([idOf.get('a-exact#0')!], 'embedding; drop', q));
       expect(badColumn).toMatchObject({ refused: 'embedding_column_not_registered' });
-      if (rust) {
-        const otherColumn = await outcome(() => engine.cosinesByChunkIds([idOf.get('a-exact#0')!], 'embedding_image', q));
-        expect(otherColumn).toMatchObject({ refused: 'engine_capability_missing' });
-      }
       record(kind, 'cosines', {
         all: parityCosines(all), subset: parityCosines(subset), scaled: parityCosines(scaled), otherQuery: parityCosines(otherQuery),
         shortQuery: parityCosines(shortQuery), zeroQuery: parityCosines(zeroQuery), badColumn,
@@ -650,7 +593,7 @@ for (const kind of arms) {
       record(kind, 'hybrid', cases);
     }, 60_000);
 
-    // Adds its own pages, after the cases that read every page of the shared fixture. Every read hybridSearch makes on the Rust store (page marker and date reads,
+    // Adds its own pages, after the cases that read every page of the shared fixture. Every read hybridSearch makes (page marker and date reads,
     // the supersede, alias, collapse and generated-page reads) feeds the scores and flags compared here.
     test('hybridSearch: ranking stages and page reads over a supersede link, an alias, a redirect and a generated page', async () => {
       const link = (from: string, to: string, type: string) => engine.addLink(from, to, '', type);
@@ -728,7 +671,7 @@ for (const kind of arms) {
         return show(rowsIn.filter((r) => r.content_flag || r.status));
       });
       // The marker reads called directly with a hybrid-style option bag (settings, a callback, an empty holders list): the
-      // same flags and marks come back on both engines. A key that is not in the bag still refuses on the Rust arm.
+      // same flags and marks come back on both engines.
       const bagOpts = { expansion: false, limit: 40, takesHoldersAllowList: [], onMeta: () => undefined, _queryPrefix: '', _embeddingOptedOut: false };
       const bag = async () => outcome(async () => {
         const rowsIn = await vectorRows();
@@ -760,13 +703,6 @@ for (const kind of arms) {
         };
         return { open: await read({}), off: await read({ excludePrivate: false }), hiding: await read({ excludePrivate: true }), scoped: await read({ excludePrivate: true, sourceId: 'default' }) };
       });
-      if (rust) {
-        const ids = (await vectorRows()).map((r) => r.page_id);
-        expect(await outcome(() => engine.getContentFlagsByPageIds(ids, { notAnOption: true } as never))).toMatchObject({ refused: 'engine_capability_missing' });
-        expect(await outcome(() => engine.getUnverifiedExtractionPageIds(ids, { notAnOption: true } as never))).toMatchObject({ refused: 'engine_capability_missing' });
-        expect(await outcome(() => engine.getContentFlagsByPageIds(ids, { minTrust: 0.5 } as never))).toMatchObject({ refused: 'engine_capability_missing' });
-        expect(await outcome(() => engine.getUnverifiedExtractionPageIds(ids, { suppressFlagged: true } as never))).toMatchObject({ refused: 'engine_capability_missing' });
-      }
       // The generated-page demotion reads the entity the query names, the live page at it and the pages linking to it.
       const demotion = async (scope: { excludePrivate?: boolean }) => outcome(async () => {
         const rowsIn = await vectorRows();
@@ -826,12 +762,12 @@ for (const kind of arms) {
       expect(showDisplay(cases.demotionDefault)).toEqual({ ok: DEMOTION });
       expect(showDisplay(cases.demotionPrivate)).toEqual({ ok: DEMOTION });
       record(kind, 'hybrid-stages', cases);
-      // Leave the shared fixture as the later cases expect it (the Rust arm runs none of the cases that count chunks).
-      if (!rust) await raw(`DELETE FROM pages WHERE slug IN ('s-old', 's-new', 'r-target', 'r-stub', 't-auto', 't-flagged', 'u-dated', 'zorbit', 'z-gen', 'z-after', 'h-hidden', 'h-access', 'h-public')`);
+      // Leave the shared fixture as the later cases expect it.
+      await raw(`DELETE FROM pages WHERE slug IN ('s-old', 's-new', 'r-target', 'r-stub', 't-auto', 't-flagged', 'u-dated', 'zorbit', 'z-gen', 'z-after', 'h-hidden', 'h-access', 'h-public')`);
     }, 60_000);
 
-    // Sets its state with SQL and reads embedding-state members; not on the Rust arm.
-    test.skipIf(rust)('embedding reads: stored vectors and chunks with embeddings', async () => {
+    // Sets its state with SQL and reads embedding-state members.
+    test('embedding reads: stored vectors and chunks with embeddings', async () => {
       const ids = await raw(`SELECT cc.id, p.slug, cc.chunk_index FROM content_chunks cc JOIN pages p ON p.id = cc.page_id ORDER BY p.slug, cc.chunk_index`);
       const idOf = (name: string) => Number(ids.find((r) => `${r.slug}#${r.chunk_index}` === name)!.id);
       const read = await engine.getEmbeddingsByChunkIds([idOf('d-multi#2'), idOf('o-skip#0'), 999_999]);
@@ -858,8 +794,8 @@ for (const kind of arms) {
       record(kind, 'reads', cases);
     });
 
-    // Sets its state with SQL and reads embedding-state members; not on the Rust arm.
-    test.skipIf(rust)('stale chunks, signatures and invalidation', async () => {
+    // Sets its state with SQL and reads embedding-state members.
+    test('stale chunks, signatures and invalidation', async () => {
       const sig = (model: string) => `${model}:${dims}`;
       const stale = async () => ({
         count: await outcome(() => engine.countStaleChunks()),
@@ -925,8 +861,8 @@ for (const kind of arms) {
       record(kind, 'stale', cases);
     });
 
-    // Sets its state with SQL and reads embedding-state members; not on the Rust arm.
-    test.skipIf(rust)('embedding state counts and rows', async () => {
+    // Sets its state with SQL and reads embedding-state members.
+    test('embedding state counts and rows', async () => {
       const strip = (x: unknown) => JSON.parse(JSON.stringify(x, (k, val) => (k === 'unstamped_created_at_min' && val ? 'set' : val)));
       const cases: Record<string, any> = {
         ops: strip(await outcome(() => engine.readEmbeddingStateCounts({ mode: 'ops', purgeWindowHours: 72 } as never))),
@@ -937,7 +873,7 @@ for (const kind of arms) {
         rowsLimit2: await outcome(async () => ((await engine.listEmbeddingStateRows({ states: ['embedded', 'pending'], limit: 2, purgeWindowHours: 72 } as never)) as unknown as Array<Record<string, unknown>>).map((r) => `${r.state} ${r.slug}`)),
         rowsBySlug: await outcome(async () => ((await engine.listEmbeddingStateRows({ slugs: ['d-multi'], states: ['embedded', 'pending'], limit: 50, purgeWindowHours: 72 } as never)) as unknown as Array<Record<string, unknown>>).map((r) => `${r.state} ${r.slug}`)),
       };
-      // ops mode reads 'embedded' from the planner's row estimate: Rust must return a count, not this number.
+      // ops mode reads 'embedded' from the planner's row estimate, so only its shape is checked.
       const estimate = cases.ops.ok.counts.embedded;
       expect(Number.isInteger(estimate) && estimate >= 0).toBe(true);
       cases.ops.ok.counts.embedded = 'estimate';

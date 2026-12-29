@@ -62,6 +62,7 @@ export async function runTrustAdministration(engine: BrainEngine, operation: Tru
         ...(typeof f.source === 'string' ? { sourceId: f.source } : {}),
         ...(typeof f.kind === 'string' ? { kind: parseTrustReviewKind(f.kind) } : {}),
         ...(typeof f.since === 'string' ? { since: new Date(f.since) } : {}),
+        ...(typeof f.waiting === 'string' ? { waiting: f.waiting } : {}),
         ...(f.expandTranscripts === true ? { expandTranscripts: true } : {}),
         ...(f.all === true ? { all: true } : {}),
         ...(typeof f.limit === 'number' ? { limit: f.limit } : {}),

@@ -7,6 +7,9 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
+import { existingHostIdFor } from '../../core/persistence/identity.ts';
+import { getWorktreeBinding } from '../../core/persistence/ownership.ts';
+import { physicalRootDirectoryChangedError, takenOverElsewhere } from '../../core/persistence/physical-root-record.ts';
 import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import { matchesAnyGlob, readMetafilePagesMode } from '../../core/sync.ts';
@@ -75,6 +78,8 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
  */
 export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncOpts, root: string, managed: boolean, deferredSlugs?: string[]): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default';
+  const binding = managed ? await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)) : null;
+  if (binding && binding.owner_host_id === existingHostIdFor(engine) && takenOverElsewhere(binding)) throw physicalRootDirectoryChangedError(sourceId);
   const exclude = await syncExcludePatterns(engine, opts.exclude);
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
   serr(`[sync] ${root} is a plain directory, not a Git checkout, so sync imports its files into source ${sourceId}; a file removed from it keeps its page.`);
@@ -105,6 +110,8 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
       added: partial.total ?? partial.imported, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
   }
   if (result.errors > 0) return { ...empty, status: 'blocked_by_failures', added: result.imported, chunksCreated: result.chunksCreated, failedFiles: result.errors };
+  if (result.pending) return buildPartialResult({ fromCommit: null, toCommit: '', filesImported: result.imported, pagesAffected: [], chunksCreated: result.chunksCreated,
+    added: result.imported + result.pending, modified: 0, deleted: 0, renamed: 0, reason: 'timeout' });
   // A managed brain fences source checkpoints to coordinated writers; the classic import stamps last_sync_at itself.
   if (managed) {
     const attribution = await maintenanceAttribution(engine);

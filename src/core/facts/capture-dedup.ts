@@ -42,6 +42,7 @@ import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { NAME_BREAK_RE } from '../word-pattern.ts';
+import { ownerHeldSql } from '../trust/tier.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
@@ -285,7 +286,7 @@ export interface CaptureScope {
   sessionId: string | null;
   /** The source turn's own time when the lane knows it, else check time; null drops the time bound (#7043). */
   anchor: Date | null;
-  /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043). */
+  /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043), but not those a person confirmed (#13276). */
   replacingPage?: string;
 }
 export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'; }
@@ -299,7 +300,7 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
         AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
         AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
-        AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
+        AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%' OR ${ownerHeldSql('facts')})
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
     SELECT id,entity_slug,source,source_session,created_at FROM cand facts
@@ -458,7 +459,7 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
 
 /** A row of a read that spans sources and visibilities; `created_at` may arrive as text from a raw read. */
 export type FactReadRow = Omit<CollapsibleFact, 'created_at'> & { source_id: string; visibility: string; created_at: Date | string;
-  expired_at?: Date | string | null; valid_until?: Date | string | null; entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
+  expired_at?: Date | string | null; valid_from?: Date | string | null; valid_until?: Date | string | null; entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
 /** `collapsed_ids`: every row id the representative stands for (internal; callers drop it from responses). */
 export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
 
@@ -467,8 +468,8 @@ export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_coun
  * within one (source, visibility), so a remote caller's already-filtered rows
  * never meet a hidden copy; expired or lapsed rows pass through unchanged.
  * Rows without `fact_fingerprint` get it from one read of their text. Order
- * is preserved by representative (the group's newest row, holding its
- * first member's place); a representative standing for several rows carries
+ * is preserved by representative (the group's newest row, or the one that
+ * holds since a later day; one with a day passes one without, in its first member's place); a representative standing for several rows carries
  * `collapsed_count` and `collapsed_ids`, and `entity_slugs` when they name
  * more than one entity. A row that is already a representative counts as the
  * rows it stands for, so collapsing a merged list of two collapsed reads
@@ -516,7 +517,9 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
     if (emitted.has(rep)) continue;
     emitted.add(rep);
     const group = groups.get(rep)!;
-    const kept = byId.get(rep)!;
+    // A restored row is the newest one saved, though the same words can be true again since.
+    const since = (r: R) => { const at = r.valid_from ? new Date(r.valid_from).getTime() : NaN; return at <= refMs ? at : -Infinity; };
+    const kept = group.reduce((best, r) => since(r) > since(best) ? r : best, byId.get(rep)!);
     const slugs = [...new Set([kept.entity_slug, ...group.flatMap(r => r.entity_slugs ?? [r.entity_slug])].filter((s): s is string => !!s))];
     const ids = [...new Set(group.flatMap(r => r.collapsed_ids ?? [r.id]))].sort((a, b) => a - b);
     out.push({ ...kept, ...(slugs.length > 1 ? { entity_slugs: slugs } : {}), ...(ids.length > 1 ? { collapsed_count: ids.length, collapsed_ids: ids } : {}) });

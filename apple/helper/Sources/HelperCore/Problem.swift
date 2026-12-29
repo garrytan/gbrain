@@ -96,6 +96,9 @@ public struct Problem: Error, Equatable {
     public static let attachmentsNotAllowed = Problem(code: "attachments_not_allowed", status: 403, title: "Attachment reading is off for this token",
                                                       detail: "The owner has not let this token read attachments. Reading messages is unchanged.",
                                                       fix: "Ask the owner; only they decide this. To allow it, they run at the Mac: \"$HOME/Applications/\(HelperIdentity.appName).app/Contents/MacOS/\(HelperIdentity.executable)\" attachments-setup --token <the token's name>")
+    public static let attachmentsNotAllowedFromHere = Problem(code: "attachments_not_allowed", status: 403, title: "Attachment reading is off for this token and machine",
+                                                              detail: "The owner has not let this machine read attachments with this token.",
+                                                              fix: "Ask the owner; only they decide this. To allow it, they run at the Mac: \"$HOME/Applications/\(HelperIdentity.appName).app/Contents/MacOS/\(HelperIdentity.executable)\" attachments-setup --token <the token's name> --from <this machine's Tailscale address>")
     public static let attachmentNotFound = Problem(code: "attachment_not_found", status: 404, title: "Attachment not found",
                                                    detail: "That thread has no message with that id and that attachment. A retracted message has none.",
                                                    fix: "Take thread_id, message_id and attachment_id from the same /v1/imessage/attachments answer.")

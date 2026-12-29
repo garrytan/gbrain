@@ -444,6 +444,8 @@ A **fresh, quiesced** `pg_dump` / `pg_restore` cutover is supported when you sto
    ```
    Confirm `engine status --probe` reports the new main URL (and matching direct route if configured), `doctor` passes `connection`, and a smoke write commits cleanly before deleting or decommissioning the old database.
 
+   A dump carries each table's row-level security setting. If the old server had no Data API and the new one does (Supabase always does), tables can arrive with it off and be readable through that API. `doctor`'s `rls` check fails then and prints the SQL that turns it on: run that SQL before you use the new server. See [RLS and you](rls-and-you.md#a-plain-postgres-role).
+
 ## Other directions and the legacy copier
 
 - `gbrain config set migrate.graduation false` sends PGLite to Postgres

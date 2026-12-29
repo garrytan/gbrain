@@ -51,7 +51,8 @@ export function inspectPhysicalRootRecovery(root: string, identity: Identity & {
   const target: PhysicalRootReservation = reservation ? opts.relocated ? { ...reservation, ...live } : reservation
     : { version: 1, ...identity, root, token: stamp?.token ?? identity.token ?? randomUUID(), ...live };
   return { hostId: identity.hostId, before: { reservation, stamp }, reservation: target, stamp: { version: 1, token: target.token,
-    brainId: target.brainId, worktreeId: target.worktreeId, root, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() },
+    brainId: target.brainId, worktreeId: target.worktreeId, root, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString(),
+    ...(target.adoption === undefined ? {} : { adoption: target.adoption }) },
     ...(opts.relocated ? { relocated: true as const } : {}) };
 }
 
@@ -113,7 +114,8 @@ export function inspectLivePhysicalRootForRebind(root: string, identity: Identit
   const live = { device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() };
   const target: PhysicalRootReservation = reservation
     ? { ...reservation, initialDevice: live.device, initialInode: live.inode, initialBirth: live.birth }
-    : { version: 1, ...identity, root, token: stamp?.token ?? randomUUID(), initialDevice: live.device, initialInode: live.inode, initialBirth: live.birth };
+    : { version: 1, ...identity, root, token: stamp?.token ?? randomUUID(), initialDevice: live.device, initialInode: live.inode, initialBirth: live.birth,
+      ...(stamp?.adoption === undefined ? {} : { adoption: stamp.adoption }) };
   return { root, live, before: { reservation, stamp }, target };
 }
 

@@ -20,6 +20,7 @@
  * to different profiles; X0 the two queries are the same, which is no evidence.
  */
 import { createHash } from 'node:crypto';
+import { isAIInvocationPolicyError, withSpendHook } from '../../ai/invocation-guard.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { PersonPage } from './people.ts';
 import { tryAcquireDbLock } from '../../db-lock.ts';
@@ -65,7 +66,7 @@ export interface ExaReport {
   spent_total_usd: number;
   run_cap: number;
   total_cap_usd: number;
-  stopped?: 'run_cap' | 'total_cap' | 'busy' | 'network' | string;
+  stopped?: 'run_cap' | 'total_cap' | 'busy' | 'network' | 'spend_hook' | string;
   /** Pages kept away from the search, by reason. */
   blocked: Partial<Record<ExaBlock, number>>;
 }
@@ -174,15 +175,17 @@ export async function resolveExa(engine: BrainEngine, queries: ExaQuery[], block
       if (opts.recheck && !(await opts.recheck(q.query))) { report.withdrawn = (report.withdrawn ?? 0) + 1; continue; }
       let body: { results?: Array<{ title?: unknown; url?: unknown }>; costDollars?: { total?: unknown } };
       try {
-        const res = await (opts.fetch ?? fetch)(EXA_SEARCH_URL, {
+        const res = await withSpendHook({ operation: 'exa.search', kind: 'web_search', model: `exa:${EXA_SEARCH_TYPE}`, estimatedCostUsd: perQuery },
+          () => (opts.fetch ?? fetch)(EXA_SEARCH_URL, {
           method: 'POST',
           headers: { 'x-api-key': opts.apiKey ?? '', 'content-type': 'application/json' },
           body: JSON.stringify({ query: q.query, type: EXA_SEARCH_TYPE, category: 'people', numResults: 1 }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
-        });
+        }), res => res.ok ? { inputTokens: 0, outputTokens: 0 } : null);
         if (!res.ok) { report.stopped = `http_${res.status}`; break; }
         body = await res.json() as typeof body;
-      } catch {
+      } catch (error) {
+        if (isAIInvocationPolicyError(error)) { report.stopped = 'spend_hook'; break; }
         await charge(perQuery);
         report.stopped = 'network';
         break;
