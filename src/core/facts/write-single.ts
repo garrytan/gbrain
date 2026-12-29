@@ -37,6 +37,7 @@
  * FactsBackstopCtx (whose `source` union is pipeline-internal).
  */
 
+import { anyEmbedSkippedByOwner } from '../embed-skip.ts';
 import type { BrainEngine, FactInsertStatus, NewFact } from '../engine.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
@@ -154,7 +155,7 @@ export async function writeSingleFact(
   let embeddingModel: string | null = null;
   let degradedDedup = false;
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
-  if (!await factEmbeddingDisabled(engine) && isAvailable('embedding')) {
+  if (!await factEmbeddingDisabled(engine) && isAvailable('embedding') && !await anyEmbedSkippedByOwner(engine, sourceId, [resolvedSlug])) {
     try {
       embeddingModel = getEmbeddingModel();
       embedding = await embedOne(factText, { embeddingModel, inputType: 'document' });

@@ -1184,6 +1184,7 @@ async function runPipelineBodyInner(
     model: ctx.model, ...(ctx.speaker ? { userSpeaker: ctx.speaker.principal } : {}),
     notabilityAdmission, observationDate: input.observationDate ?? observationDateFrom(ctx.validFrom ?? ctx.turnAt ?? null),
     ...(managed ? { embedding: managed.embedding ?? null } : {}),
+    origin: { sourceId: ctx.sourceId, slugs: [input.pageSlug, normalizeOriginSourceSlug(ctx.sourceSlug)] },
   });
   let dispatchSignaled = false;
   const outcome = (managed || ctx.onBeforeLlmDispatch) ? await withAIInvocationGuard(async call => {
