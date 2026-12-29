@@ -414,6 +414,7 @@ const submit_agent: Operation = {
   mutating: true,
   scope: 'agent',
   handler: async (ctx, p) => {
+    ctx.emitNotice?.((await import('../moving-to-agent.ts')).movingToolNotice('submit_agent'));
     // Remote-callable but only when the OAuth client has scope=agent AND
     // a binding row. Local CLI callers (ctx.remote === false) skip the
     // binding check — `gbrain agent run` already runs through subagent.ts

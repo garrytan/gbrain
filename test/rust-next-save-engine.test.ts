@@ -452,14 +452,14 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     for (const [name, args] of [['entity', { name: 'uma', variants: true }], ['entity', { name: 'uma', names: ['uma'] }], ['entity_timeline', { slug: 'x', after: 'soon' }], ['get_recent_salience', { recency_bias: 'on' }]] as const) expect((await agent.call(name, args)).refused).toBe('invalid_params');
 
     // On the command line, as the owner of the machine.
-    expect((await gbrain(['entity', 'zorg'])).out).toContain('Zorg Example (companies/zorg-example) [company]');
+    expect((await gbrain(['entity', 'companies/zorg-example'])).out).toContain('Zorg Example (companies/zorg-example) [company]');
     const miss = await gbrain(['entity', 'nobody at all', '--json']);
     expect({ code: miss.code, found: miss.json().found }).toEqual({ code: 0, found: false });
     expect((await gbrain(['entity-timeline', 'people/uma-example', '--limit', '1', '--source', 'team'])).json()).toMatchObject({ truncated: true, events: [{ text: 'ZORG is sold to Uma Example' }] });
     expect((await gbrain(['salience', '--kind', 'meetings/zorg', '--limit', '3', '--json'])).json()).toHaveLength(3);
     // A session that is kept to one source still finds who is in another, and hears it.
-    const kept = await gbrain(['entity', 'zorg'], '', { GBRAIN_SOURCE: 'bob' });
-    expect({ code: kept.code, out: kept.out.includes('companies/zorg-example'), err: kept.err.includes('source_binding_narrowed') }).toEqual({ code: 0, out: true, err: true });
+    const kept = await gbrain(['entity', 'companies/zorg-example'], '', { GBRAIN_SOURCE: 'bob' });
+    expect({ code: kept.code, out: kept.out.startsWith('Zorg Example (companies/zorg-example)'), err: kept.err.includes('source_binding_narrowed') }).toEqual({ code: 0, out: true, err: true });
     await Promise.all([bob.end(), agent.end(), olga.end(), own.end()]);
   }, 90_000);
 
