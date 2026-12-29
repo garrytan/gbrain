@@ -37,7 +37,7 @@ try {
   gbrain(['init', '--pglite', '--no-embedding', '--non-interactive']);
   gbrain(['put', 'notes/before'], note('Before', 'The lighthouse at Alder Point has a green lamp.'));
   isOn('pglite');
-  gbrain(['engine', 'move', '--to', brain, '--leave-out', 'skills']);
+  gbrain(['engine', 'move', '--to', brain]);
   isOn('rust-next');
   finds('lighthouse lamp', 'notes/before');
   gbrain(['put', 'notes/after'], note('After', 'The ferry to Alder Point leaves at seven.'));
