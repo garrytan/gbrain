@@ -244,7 +244,6 @@ or a physical projection that leaves attribution untouched):
 - `src/commands/migrate-engine.ts` (5): engine copy keeps the source rows' attribution values verbatim.
 - `src/commands/migrate-takes.ts`: engine copy keeps takes and their linked rows verbatim, apart from page and timeline ids, and only adds them to a target that has none.
 - `src/commands/migrate-needs-rederive.ts` (3): engine migration seeds marked `takes` rows the copy didn't bring, re-syncs plain `life-chronicle:event:*` rows, and copies event timeline rows preserving `event_page_id` on the unmanaged target.
-- `src/commands/sync/holds.ts` (1): a full sync's move of a held rename (`updateSlug` and its `source_path`) runs in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/commands/sync/rename-collision.ts` (2): the legacy sync rename (`updateSlug`, and the tombstone re-key when the destination slug is a soft-deleted row, #5431) runs with its `source_path` repair in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/core/calibration/undo-wave.ts` (1): the calibration wave undo of take resolutions runs in `maintenanceTransaction`. On a managed brain it publishes each page without the grade instead (`takes_resolve` with `undo_wave`, local callers only).
 - `src/core/company-brain/profile.ts` (1): legacy sync soft deletes (`softDeleteSyncPages`) run in `maintenanceTransaction`, inside the company-brain source check when one is active.
@@ -316,6 +315,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/page-prepare.ts` (14): page request preparer (including the restore of a guest note (GBRA-504), which versions and restores the page inside its publication transaction, the restore of a segmented page over 24 MiB, which flips `deleted_at` without re-serializing, and the tag flip of a segmented page, which versions it and changes its tag rows and `content_hash` without re-serializing).
 - `src/core/persistence/page-purge.ts` (2): the purge's in-transaction recheck (GST-2689) versions and soft-deletes a live page whose derived page was written mid-purge; it runs inside the `delete_page` request's coordinated publication (`page-prepare.ts` apply) and carries that request.
 - `src/core/persistence/prepared-maintenance.ts` (3): managed maintenance request preparer (a held move clears the row number of the struck held rows it removes from their holding page). A held fact about a page a connector writes gets that page's name and no row position, in the held-move publication.
+- `src/core/persistence/removed-tags.ts` (2): the managed sync import saves the page's version and takes off the tags its file lost, inside its coordinated publication.
 - `src/core/persistence/semantic-pages.ts` (1): `add_timeline_entry` request preparer.
 - `src/core/persistence/sync-delete-tombstones.ts` (1): `hideGonePages`, the pages of an unmanaged connector whose items are gone at their source, kept for review during a classic sync under a claim (#13375); the soft delete and its records run in one `maintenanceTransaction`.
 - `src/core/persistence/sync-image.ts` (2): managed sync image request preparer; a Git rename retires the old page inside the same publication.
@@ -349,6 +349,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/takes-write.ts` (7): the takes file helpers' DB mirror (add, append, update, supersede, resolve and its self-heal) runs in `maintenanceTransaction`; managed brains publish through the takes request preparer.
 - `src/core/timeline-dedup-repair.ts` (1): runs only from schema migration v139, before migration v193 adds the attribution columns, so it has no actor to record.
 - `src/core/timeline-write-through.ts` (2): the timeline write-through's page row splice and entry insert run in one `maintenanceTransaction`.
+- `src/core/trust/claim-origin-rows.ts` (1): the lower trust a `## Facts` cell names is set on the rows just inserted, inside the page's coordinated publication or `extract_facts`' own maintenance transaction.
 - `src/core/trust/fence-guard.ts` (2): the guarded fence re-projection detaches or moves higher-tier fact rows inside the page's coordinated publication.
 - `src/core/trust/held-removals.ts` (1): an owner accept of a held take or timeline removal re-projects the row as the page says in a coordinated (managed) or attributed (unmanaged) transaction under the page key.
 - `src/core/trust/owner-actions.ts` (1): an owner release inserts the held fact database-only at user_confirmed in an attributed transaction (unmanaged) or, on a managed brain, in a coordinated one only for a hold with no entity slug or whose page is missing; every other managed fact release is a journaled `trust_release` publication (`src/core/trust/release-publish.ts`) that writes the fence row to the file first; an index-existing release binds the cell's previewed fields and refuses `preview_changed` when the cell moved, and the database-only release re-checks the approval on the locked hold.
@@ -413,6 +414,22 @@ Strikethrough has two semantics distinguished by context:
 Both encodings retain history in Markdown. Withdrawal removes a fact from active
 memory; history, source material and private backups may remain. Editing a fence
 does not erase the withdrawal ledger or promise physical erasure.
+
+The context cell also says who made a claim the owner didn't write. GBrain ends
+the cell of every such row with one of these, after ` \| ` when there is other
+text:
+
+| Last part of `context` | Trust of the row after a rebuild |
+|---|---|
+| `origin: outside text` | `external_content` |
+| `origin: agent` | `agent_inferred` |
+| `origin: user, told to an agent` | `agent_written` |
+
+A row without a note takes the page's trust, as before, and a note can only
+lower a row below its page. So a file copied from someone else can't raise its
+own claims. Confirming a fact (`gbrain trust confirm f<id>`) removes the note.
+Claims saved before the notes existed have none, and GBrain doesn't add one to
+them. A version that doesn't know the notes reads them as plain context text.
 
 ### Withdrawals in Git
 

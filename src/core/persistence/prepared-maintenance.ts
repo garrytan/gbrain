@@ -32,6 +32,7 @@ import { receiptReservation } from './receipt-bytes.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
 import { declareDurablePersistence } from './protocol.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
+import { managedFilesystemDatastorePath } from './filesystem-guard.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from './service.ts';
 import { preparePageMutation, prepareFileTarget } from './page-prepare.ts';
 import { prepareTakesMutation } from './takes-prepare.ts';
@@ -185,7 +186,9 @@ async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuth
 
 function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const wait = authority.wait ??= new MaintenanceWriteWait();
-  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms(), signal).then(done => {
+  // A mounted brain's own PGLite directory, never the host's: the consumer records this one as the brain's datastore.
+  const datastore = managedFilesystemDatastorePath(engine);
+  return waitForWrite(engine, row, { ...(loadConfig() ?? {}), engine: engine.kind, ...(datastore ? { database_path: datastore, database_url: undefined } : {}) }, wait.ms(), signal).then(done => {
     // A caller-budget abort returning a non-terminal row is not evidence of a stalled writer; do not poison authority.wait.
     const observed = signal?.aborted && !isTerminal(done) ? done : wait.observe(done);
     return writeResponse(observed);
@@ -465,7 +468,7 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       'source',f.source,'source_session',f.source_session,'confidence',f.confidence,
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
-    ) AS value,f.trust_tier,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
+    ) AS value,f.trust_tier,f.write_origin,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
     WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])${originFilter} ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, params);
   };
   const rows = guarded

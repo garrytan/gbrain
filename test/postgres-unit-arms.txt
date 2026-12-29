@@ -98,6 +98,7 @@ test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
+test/claim-origin-rebuild.test.ts
 test/classic-sync-keeps-db-only-pages.test.ts
 test/claude-cli-output-cap.test.ts
 test/cleanup-keeps-files.test.ts
@@ -164,6 +165,7 @@ test/dedupe-collapse.test.ts
 test/dedupe-contact-link-stays-rejectable-13278.test.ts
 test/dedupe-decision-follows-rename-13325.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
+test/deleted-event-timeline-reads.test.ts
 test/deleted-lines-review.test.ts
 test/deleted-pages-stay-as-closed.test.ts
 test/delta-beliefs-link-context-2957.test.ts
@@ -181,6 +183,7 @@ test/doctor-access-reach.test.ts
 test/doctor-attest-read-shared-scope.test.ts
 test/doctor-content-sanity-audit-settled.test.ts
 test/doctor-database-encoding.test.ts
+test/doctor-duplicate-page-advice.test.ts
 test/doctor-facts-absorb-single-pass-12131.test.ts
 test/doctor-facts-no-worker-6991.test.ts
 test/doctor-frontmatter-holds.test.ts
@@ -333,6 +336,7 @@ test/engine-parity/journal-receipt-reads-direct.test.ts
 test/engine-parity/known-names.test.ts
 test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
+test/engine-parity/latest-grade-ties.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/ledger-source-direct.test.ts
 test/engine-parity/lexical-reads-direct.test.ts
@@ -648,6 +652,7 @@ test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
 test/graduation-digest.test.ts
 test/graduation-drain.test.ts
+test/graduation-force-keeps-copy-14075.test.ts
 test/graduation-inventory.test.ts
 test/graduation-rollback.test.ts
 test/graduation-state.test.ts
@@ -665,6 +670,7 @@ test/held-bare-name-move-gst2492.test.ts
 test/held-concept-report-pkey-10541.test.ts
 test/held-fence-readers-gst2492.test.ts
 test/held-move-plan-gst2497.test.ts
+test/held-pages-not-embed-work-13346.serial.test.ts
 test/held-private-replies-2900.test.ts
 test/held-read-signals.test.ts
 test/held-row-fact-reads-2979.test.ts
@@ -689,6 +695,7 @@ test/ignored-privacy-labels.test.ts
 test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
+test/import-code-slug-collision-12522.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-identity-connection-loss.test.ts
@@ -862,6 +869,7 @@ test/links-extraction-yield.test.ts
 test/links-fence-rename-softdelete-13094.test.ts
 test/links-resolution-connection-loss.test.ts
 test/links-to-renamed-and-accented-pages-12528.test.ts
+test/lint-command-source-13005.test.ts
 test/lint-data-loss-13005.test.ts
 test/lint-readonly-checkout.test.ts
 test/lint-unattended-keeps-words.test.ts
@@ -1176,6 +1184,7 @@ test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
 test/projection-rebuild-progress-9192.test.ts
+test/promoted-takes-kept.test.ts
 test/propose-cited-pages-12339.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
@@ -1291,6 +1300,7 @@ test/remote-save-unreadable-facts.test.ts
 test/remote-writeback-lossless-13053.test.ts
 test/remove-link-strict-optional-13044.test.ts
 test/removed-source-grants.test.ts
+test/removed-text-stays-13300.test.ts
 test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
@@ -1325,6 +1335,7 @@ test/repair-purged-page-facts-8859.test.ts
 test/repair-quoted-markers-8059.test.ts
 test/repair-receipt-compaction.test.ts
 test/repair-rename-identity-6729.test.ts
+test/repair-secret-spans-restorable.test.ts
 test/repair-secret-spans.test.ts
 test/repair-slug-spelling-postgres.test.ts
 test/repair-unwithdrawn-facts-8819.test.ts
@@ -1381,6 +1392,7 @@ test/search/temporal-cutoff-isolation.test.ts
 test/secret-store-backup.test.ts
 test/secret-store-purge.test.ts
 test/secret-store.test.ts
+test/secrets-restore-files-13299.test.ts
 test/segmented-export-empty-timeline-sentinel.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
@@ -1496,6 +1508,7 @@ test/sync-no-embed-14120.serial.test.ts
 test/sync-off-unattended-gst3337.test.ts
 test/sync-origin-live-wins-6517.test.ts
 test/sync-page-identity-hold-gbra130.test.ts
+test/sync-page-name-taken-12522.test.ts
 test/sync-page-write-failed-gbra130.test.ts
 test/sync-partial-clone-2331.test.ts
 test/sync-pass-abandoned-7355.test.ts
@@ -1540,6 +1553,7 @@ test/sync-working-tree-sparse-checkout.test.ts
 test/synthesis-refresh-hold-13989.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
+test/take-vector-resize-resume-12857.test.ts
 test/takes-graded-in-database-12355.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
@@ -1592,6 +1606,7 @@ test/undated-page-keeps-its-date.test.ts
 test/unify-types-keeps-unconverted-13393.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
+test/unreadable-date-paid-runs-13482.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts

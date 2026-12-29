@@ -9,12 +9,12 @@ import type { readInitConfigState } from '../core/agent-install/init-state.ts';
 import { exitCliError } from '../cli/cli-error.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import { RETIRED_RUST_ENGINE_MESSAGE, rustEngineRetired } from '../core/retired-rust-engine.ts';
-import { initJsonError } from './init-json.ts';
+import { initJsonError, setInitJsonResult } from './init-json.ts';
 
 /** The engines whose brain lives on this machine; a postgres config keeps its own preservation path in init.ts. */
-const LOCAL_ENGINES: readonly string[] = ['rust', 'pglite'];
+const LOCAL_ENGINES: readonly string[] = ['rust', 'rust-next', 'pglite'];
 
-/** The existing config when it names the rust or pglite engine and no engine flag overrides it, else null. */
+/** The existing config when it names an engine whose brain is on this machine and no engine flag overrides it, else null. */
 export function keptEngineConfig(state: ReturnType<typeof readInitConfigState>, explicitEngineChoice: boolean): GBrainConfig | null {
   if (explicitEngineChoice || state.kind !== 'present' || isThinClient(state.config)) return null;
   return LOCAL_ENGINES.includes(state.config.engine) ? state.config : null;
@@ -28,4 +28,11 @@ export function refuseKeptRustBrain(jsonOutput: boolean): never {
   const err = rustEngineRetired(`${RETIRED_RUST_ENGINE_MESSAGE} ${configPath()} names that engine and was left unchanged; nothing was opened or created. To set up a new brain here, pass --pglite, --supabase or --url.`);
   if (jsonOutput) process.exit(initJsonError({ status: 'error', reason: err.code, message: err.message }, err.code as RegistryCode, err.message, err.suggestion ?? ''));
   return exitCliError(err, 'init', { json: false });
+}
+
+/** A brain on the opt-in Rust engine is set up already, and it has no database that `--migrate-only` could migrate. */
+export function keepRustNextBrain(config: GBrainConfig, jsonOutput: boolean): void {
+  const message = `This brain is on the opt-in Rust engine, in ${config.database_path}. It was left as it is. To set up another brain here, pass --pglite, --supabase or --url.`;
+  if (jsonOutput) setInitJsonResult({ status: 'success', engine: 'rust-next', path: config.database_path, changed: false, message });
+  else console.log(message);
 }

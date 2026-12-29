@@ -30,7 +30,7 @@
  * startup still fails and the next repair attempt re-runs this (idempotent).
  * A torn pair can never claim success.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -70,6 +70,10 @@ const OFF = {
   checkPointCopy: 40,
   checkPointCopyRedo: 40,
   checkPointCopyThisTimeLineID: 48,
+  checkPointCopyNextXid: 64,
+  checkPointCopyNextMulti: 76,
+  checkPointCopyNextMultiOffset: 80,
+  checkPointCopyOldestXid: 84,
   checkPointCopyTime: 104,
   minRecoveryPoint: 136,
   minRecoveryPointTLI: 144,
@@ -189,13 +193,150 @@ export async function writeFileAtomicSynced(dir: string, name: string, data: Buf
   }
 }
 
+/** One file of pg_xact, pg_multixact/offsets or pg_multixact/members: 32 pages of 8192 bytes. */
+const SLRU_FILE_BYTES = 256 * 1024;
+/** Two bits for each transaction. */
+const XACTS_PER_FILE = BigInt(SLRU_FILE_BYTES * 4);
+/** At least 7 million numbers: more than the 256 MB of log between two checkpoints can hold. */
+const SKIPPED_XACT_FILES = 8n;
+/** Four bytes for each multixact number: where its members start. */
+const MULTIS_PER_FILE = SLRU_FILE_BYTES / 4;
+/** At least a million numbers. An import of 5,200 notes used 68,000 of them between two checkpoints. */
+const SKIPPED_MULTI_FILES = 17;
+const MEMBERS_PER_PAGE = 1636;
+const MEMBERS_PER_FILE = MEMBERS_PER_PAGE * 32;
+/** MultiXactStatusNoKeyUpdate. */
+const MEMBER_UPDATED = 4;
+/** Members are in groups of 20 bytes: four status bytes, then four transaction numbers. */
+const memberStatusOffset = (member: number): number => Math.floor(member / MEMBERS_PER_PAGE) * 8192 + Math.floor((member % MEMBERS_PER_PAGE) / 4) * 20 + (member % 4);
+const memberXidOffset = (member: number): number => memberStatusOffset(member) - (member % 4) + 4 + (member % 4) * 4;
+
+const slruName = (number: number): string => number.toString(16).toUpperCase().padStart(4, '0');
+
+/** Lengthens a status file with zeros to its full size, creating it when missing. What it holds is kept. */
+async function fillSlruFile(dir: string, number: number): Promise<void> {
+  const file = await open(join(dir, slruName(number)), 'a');
+  try {
+    if ((await file.stat()).size < SLRU_FILE_BYTES) await file.truncate(SLRU_FILE_BYTES);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+
+/** The transaction numbers whose outcome a reset loses: from the first one after the last checkpoint. */
+export const LOST_TRANSACTIONS = Number((SKIPPED_XACT_FILES - 1n) * XACTS_PER_FILE);
+export const firstLostTransaction = (rootDir: string): number => readFileSync(join(rootDir, 'global', 'pg_control')).readUInt32LE(OFF.checkPointCopyNextXid);
+
+/**
+ * Transactions after the last checkpoint are lost with the log, but rows on disk can carry their numbers (#14037). If a new
+ * transaction takes such a number and commits, the saved row the lost one had changed counts as deleted. So the numbers are
+ * skipped, the step the pg_resetwal manual gives for `-x`; one without a status on disk reads as "never committed" (zero).
+ * Returns the last skipped number, which nothing ever had.
+ */
+async function skipLostTransactions(rootDir: string, control: Buffer): Promise<number> {
+  const first = readUInt64LE(control, OFF.checkPointCopyNextXid) / XACTS_PER_FILE;
+  const dir = join(rootDir, 'pg_xact');
+  await mkdir(dir, { recursive: true });
+  for (let i = 0n; i <= SKIPPED_XACT_FILES; i++) await fillSlruFile(dir, Number((first + i) % 4096n));
+  // + 3: the first three numbers of every 2^32 are reserved.
+  const next = (first + SKIPPED_XACT_FILES) * XACTS_PER_FILE;
+  // Half of the numbers count as the past: rows older than that would read as not written yet.
+  if (((next - BigInt(control.readUInt32LE(OFF.checkPointCopyOldestXid))) & 0xffffffffn) > 0x7f000000n) throw new WalResetUnsupportedError('transaction numbers are about to wrap around');
+  writeUInt64LE(control, next + 3n, OFF.checkPointCopyNextXid);
+  return Number((next - 1n) & 0xffffffffn);
+}
+
+/**
+ * The same for multixact numbers, which a row gets when it is locked and then updated in a savepoint. The server refuses to
+ * read a whole table over a row with a number it has "not created yet", so every skipped number gets an entry. The entry holds
+ * the members that number has on disk when it is certain which ones they are, or else one update by `neverCommitted`: the row
+ * then counts as never updated, and at worst its old and its new version are both there. (A zero entry makes the server wait
+ * for ever, a number without members is an error, and without an updater VACUUM fails.) An entry's members end where the next
+ * one's start, so all of them are written anew, one after the other. Cut short, this must not run again on its own files:
+ * pglite-repair.ts puts the old ones back first.
+ */
+async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitted: number): Promise<void> {
+  const next = Math.max(control.readUInt32LE(OFF.checkPointCopyNextMulti), 1); // number 0 and member 0 do not exist
+  const nextMember = Math.max(control.readUInt32LE(OFF.checkPointCopyNextMultiOffset), 1);
+  const file = Math.floor(next / MULTIS_PER_FILE);
+  const newNext = (file + SKIPPED_MULTI_FILES) * MULTIS_PER_FILE;
+  const offsets = join(rootDir, 'pg_multixact', 'offsets');
+  const members = join(rootDir, 'pg_multixact', 'members');
+  for (const dir of [offsets, members]) await mkdir(dir, { recursive: true });
+  if (newNext > 0xffffffff) throw new WalResetUnsupportedError('multixact numbers are about to wrap around');
+  const offsetFiles: Buffer[] = [];
+  for (let number = file; number < file + SKIPPED_MULTI_FILES; number++) {
+    await fillSlruFile(offsets, number);
+    offsetFiles.push(await readFile(join(offsets, slruName(number))));
+  }
+  const entries = Buffer.concat(offsetFiles);
+  const count = SKIPPED_MULTI_FILES * MULTIS_PER_FILE;
+
+  const files = new Map<number, Buffer | null>();
+  const onDisk = async (member: number): Promise<{ status: number; xid: number } | null> => {
+    const number = Math.floor(member / MEMBERS_PER_FILE), at = member % MEMBERS_PER_FILE;
+    if (!files.has(number)) files.set(number, await readFile(join(members, slruName(number))).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; }));
+    const bytes = files.get(number)!;
+    const xid = bytes && bytes.length >= memberXidOffset(at) + 4 ? bytes.readUInt32LE(memberXidOffset(at)) : 0;
+    return xid ? { status: bytes!.readUInt8(memberStatusOffset(at)), xid } : null;
+  };
+  /** Null when the members of entry `i` can't be told from its neighbours'. */
+  const membersOf = async (i: number): Promise<Array<{ status: number; xid: number }> | null> => {
+    const first = entries.readUInt32LE(i * 4);
+    const end = i + 1 < count ? entries.readUInt32LE((i + 1) * 4) : 0;
+    if (first === 0 || (end !== 0 && end <= first)) return null;
+    const found: Array<{ status: number; xid: number }> = [];
+    for (let member = first; member !== end; member++) {
+      const one = await onDisk(member);
+      if (!one && end !== 0) return null;
+      if (!one) break;
+      // Where the last number on disk ends is unknown. It has two members or more, so a third can be the next number's.
+      if (end === 0 && found.length === 2) return null;
+      found.push(one);
+    }
+    return found.length > 1 ? found : null;
+  };
+
+  const start = next - file * MULTIS_PER_FILE;
+  const written: Array<{ status: number; xid: number }> = [];
+  const starts: number[] = [];
+  for (let i = start; i < count; i++) {
+    starts.push(nextMember + written.length);
+    written.push(...await membersOf(i) ?? [{ status: MEMBER_UPDATED, xid: neverCommitted }]);
+  }
+  const firstMemberFile = Math.floor(nextMember / MEMBERS_PER_FILE);
+  const lastMemberFile = Math.floor((nextMember + written.length) / MEMBERS_PER_FILE);
+  const newNextMember = (lastMemberFile + 1) * MEMBERS_PER_FILE;
+  if (newNextMember > 0xffffffff) throw new WalResetUnsupportedError('multixact numbers are about to wrap around');
+  for (let number = firstMemberFile; number <= lastMemberFile; number++) {
+    const bytes = Buffer.alloc(SLRU_FILE_BYTES);
+    if (number === firstMemberFile) await onDisk(nextMember).then(() => files.get(number)?.copy(bytes));
+    for (let at = Math.max(nextMember - number * MEMBERS_PER_FILE, 0); at < MEMBERS_PER_FILE; at++) {
+      const one = written[number * MEMBERS_PER_FILE + at - nextMember];
+      bytes.writeUInt8(one?.status ?? 0, memberStatusOffset(at));
+      bytes.writeUInt32LE(one?.xid ?? 0, memberXidOffset(at));
+    }
+    await writeFileAtomicSynced(members, slruName(number), bytes);
+  }
+  for (const [n, member] of starts.entries()) entries.writeUInt32LE(member, (start + n) * 4);
+  for (let n = 0; n < SKIPPED_MULTI_FILES; n++) await writeFileAtomicSynced(offsets, slruName(file + n), entries.subarray(n * SLRU_FILE_BYTES, (n + 1) * SLRU_FILE_BYTES));
+  control.writeUInt32LE(newNext, OFF.checkPointCopyNextMulti);
+  control.writeUInt32LE(newNextMember, OFF.checkPointCopyNextMultiOffset);
+}
+
 /**
  * Reset WAL in place for a PG17 pglite NodeFS data dir. Preserves data files;
  * discards the (torn) WAL tail. Throws `WalResetUnsupportedError` when the
  * layout does not match what this port understands; throws raw fs errors on
- * I/O failure. Idempotent: re-running after a partial attempt converges.
+ * I/O failure. After a partial attempt the caller puts the old files back first.
+ *
+ * `skipSegments`: how far past the last known segment the new log starts. Data
+ * pages can be newer than the last checkpoint, and a page stamped past the end
+ * of the log fails every CHECKPOINT and is skipped by crash recovery. A caller
+ * that moved the old log away says so here, because its end can't be read.
  */
-export async function resetWal(rootDir: string): Promise<WalResetResult> {
+export async function resetWal(rootDir: string, opts: { skipSegments?: bigint } = {}): Promise<WalResetResult> {
   await unlinkIfExists(join(rootDir, 'postmaster.pid'));
 
   let pgVersion: string;
@@ -263,11 +404,12 @@ export async function resetWal(rootDir: string): Promise<WalResetResult> {
       newSegNo = segNo;
     }
   }
-  newSegNo += 1n;
+  newSegNo += opts.skipSegments ?? 1n;
 
   const redo = newSegNo * BigInt(walSegSize) + BigInt(SIZE_OF_XLOG_LONG_PHD);
   const now = BigInt(Math.floor(Date.now() / 1000));
 
+  await skipLostMultixacts(rootDir, control, await skipLostTransactions(rootDir, control));
   writeUInt64LE(control, redo, OFF.checkPointCopyRedo);
   writeUInt64LE(control, now, OFF.checkPointCopyTime);
   control.writeInt32LE(DB_SHUTDOWNED, OFF.state);

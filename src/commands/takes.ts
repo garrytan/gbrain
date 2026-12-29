@@ -17,6 +17,7 @@
  * retains read/maintenance command parsing and presentation.
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import { normalizeSlug } from '../core/utils.ts';
 import { isWriteTargetContained, isHostAbsolutePath, msysToNativePath } from '../core/path-confine.ts';
 import { resolveSourceLocalFilePath } from '../core/markdown.ts';
@@ -431,7 +432,7 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
          JOIN takes t ON t.id = g.take_id
          JOIN pages p ON p.id = t.page_id
         WHERE p.deleted_at IS NULL
-        ORDER BY g.take_id, g.graded_at DESC
+        ORDER BY g.take_id, g.graded_at DESC, g.prompt_version COLLATE "C", g.judge_model_id COLLATE "C", g.evidence_signature COLLATE "C"
      ) latest
      WHERE ($1::text IS NULL OR verdict = $1)
        AND ($2::real IS NULL OR confidence >= $2)
@@ -785,8 +786,7 @@ async function cmdExtract(engine: BrainEngine, rest: string[]): Promise<void> {
   }
 
   // A12 consent gate.
-  const bootstrapEnabledCfg = await engine.getConfig('takes.bootstrap_enabled');
-  const bootstrapEnabled = bootstrapEnabledCfg === 'true' || bootstrapEnabledCfg === '1';
+  const bootstrapEnabled = await readSwitch(engine, 'takes.bootstrap_enabled', false);
   if (!bootstrapEnabled) {
     process.stderr.write(
       `takes-bootstrap is opt-in. Enable with:\n  gbrain config set takes.bootstrap_enabled true\nThen run it again with the user's approval (--yes).\n`,

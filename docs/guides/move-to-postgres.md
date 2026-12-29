@@ -282,8 +282,7 @@ overrides this. Verify: `gbrain migrate --plan --json`.
 
 The target already holds embeddings of a different dimension. An empty target
 is sized from the source automatically, so this only happens with a non-empty
-target. Use an empty database, or `--force --expect <plan_hash>` after the
-plan lists what it wipes (ask the user).
+target, and `--force` does not change it. Use an empty database.
 
 <a id="drain"></a>
 ### `graduation_drain_timeout`
@@ -298,9 +297,13 @@ its own command. Verify: `gbrain migrate --status --json`.
 ### `graduation_target_not_empty`
 
 The target holds data that is not a fresh gbrain schema. Pick an empty
-database, or, after the user has seen `--plan` list what it deletes, rerun
-with `--force --expect <plan_hash>`. `--force` never bypasses the inventory
-check, a held writer or the fenced cutover.
+database, or, after the user has seen the `Replaces:` line of `--force --plan`
+(`plan.wipes` with `--json`: each table and its rows), rerun with
+`--force --yes --expect <plan_hash>`. The move first copies what the database
+holds into a schema of its own there and names it, so it can be
+[brought back](#kept-copy). `--force` never bypasses the inventory check, a held
+writer or the fenced cutover, and it refuses, before it deletes anything, a
+database that also holds another program's tables.
 
 <a id="hosts"></a>
 ### `graduation_foreign_host_binding`
@@ -411,9 +414,66 @@ the agent reruns the command. Details:
 | `--drain-timeout <seconds>` | how long to wait for pending writes (default 60) |
 | `--trigger-bypass replica\|disable-trigger` | force the copy's trigger-bypass mechanism (part of the plan hash) |
 | `--batch-size <n>` | override the measured copy batch size (part of the plan hash) |
-| `--force` | wipe a non-empty target the plan listed; requires `--expect` |
+| `--force` | replace what a non-empty target holds, as the plan listed it, after [keeping a copy](#kept-copy); requires `--expect` |
 | `--json` | one result document on stdout; progress on stderr |
 | `--status`, `--resume`, `--rollback-to-source` | act on the recorded run |
+
+<a id="kept-copy"></a>
+## Bring back what `--force` replaced
+
+Before `--force` replaces a brain, gbrain copies all its tables into a schema named `gbrain_kept_` and the run. The move names that schema when
+it is done, and so does `gbrain migrate --status`. gbrain never reads or deletes
+it. Look inside it with any Postgres client:
+
+```bash
+psql "$GBRAIN_TARGET_URL" -c 'SELECT slug, title FROM gbrain_kept_0123456789ab.pages'
+```
+
+To make it this database's brain again:
+
+1. On the computer you moved from, run `gbrain migrate --rollback-to-source`, so
+   that brain is back in PGLite. Step 3 deletes its copy in Postgres.
+2. Stop every gbrain that uses this database.
+3. As a role that owns gbrain's tables and may set `session_replication_role`,
+   put your schema's name in the second line and run this in `psql`. It either
+   finishes or changes nothing:
+
+```sql
+DO $restore$ DECLARE
+  kept text := 'gbrain_kept_0123456789ab';
+  indexes jsonb := (SELECT value::jsonb FROM public.config WHERE key = 'graduation.deferred_indexes');
+  r record; cols text;
+BEGIN
+  IF to_regnamespace(kept) IS NULL THEN RAISE EXCEPTION 'there is no schema %', kept; END IF;
+  PERFORM set_config('session_replication_role', 'replica', true);
+  PERFORM set_config('row_security', 'off', true);
+  FOR r IN SELECT tgrelid::regclass AS tbl FROM pg_trigger WHERE tgname = 'gbrain_graduation_fence' LOOP
+    EXECUTE format('DROP TRIGGER gbrain_graduation_fence ON %s', r.tbl);
+  END LOOP;
+  DELETE FROM public.persistence_graduation;
+  EXECUTE (SELECT 'TRUNCATE ' || string_agg(format('public.%I', p.tablename), ', ')
+    FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept AND tablename <> '_sequences');
+  FOR r IN SELECT p.tablename AS tbl FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept AND tablename <> '_sequences' LOOP
+    SELECT string_agg(quote_ident(k.attname), ', ') INTO cols FROM pg_attribute k JOIN pg_attribute p USING (attname)
+      WHERE k.attrelid = to_regclass(format('%I.%I', kept, r.tbl)) AND p.attrelid = to_regclass(format('public.%I', r.tbl))
+        AND k.attnum > 0 AND NOT k.attisdropped AND p.attnum > 0 AND p.attgenerated = '';
+    EXECUTE format('INSERT INTO public.%I (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM %I.%I', r.tbl, cols, cols, kept, r.tbl);
+  END LOOP;
+  FOR r IN EXECUTE format('SELECT * FROM %I._sequences', kept) LOOP
+    EXECUTE format('SELECT setval(%L, greatest(last_value, %s), is_called OR %L) FROM public.%I', format('public.%I', r.name), r.last_value, r.is_called, r.name);
+  END LOOP;
+  FOR r IN SELECT value ->> 'def' AS def FROM jsonb_array_elements(indexes) LOOP
+    EXECUTE replace(r.def, 'CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS ');
+  END LOOP;
+END $restore$;
+```
+
+4. Start gbrain on that database and run `gbrain doctor`.
+
+When you no longer need the copy: `DROP SCHEMA gbrain_kept_0123456789ab CASCADE;`.
+The older copier (Postgres to PGLite, and Windows) keeps a copy too. Into PGLite
+it copies the brain's folder beside it, `<path>.kept-<date and time>`; to go back,
+close gbrain and put that folder where the brain is.
 
 <a id="moving-between-postgres-servers"></a>
 ## Moving between Postgres servers

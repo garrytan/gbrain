@@ -1,6 +1,9 @@
-//! Puts the commit the program was built from into it, so an answer can say which engine gave it.
+//! Puts the commit and the gbrain release the program was built from into it, so an answer can say which engine gave it.
 
 use std::process::Command;
+
+/// Of the whole repository.
+const RELEASE: &str = "../../../../VERSION";
 
 fn git(args: &[&str]) -> Option<String> {
     let done = Command::new("git").args(args).output().ok()?;
@@ -19,6 +22,7 @@ fn main() {
         "../gbrain-steps/src",
         "../gbrain-wal/src",
         "../../Cargo.lock",
+        RELEASE,
     ] {
         println!("cargo:rerun-if-changed={code}");
     }
@@ -29,6 +33,8 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+    let release = std::fs::read_to_string(RELEASE).unwrap_or_default();
+    println!("cargo:rustc-env=GBRAIN_RELEASE={}", release.trim());
     let commit = git(&["rev-parse", "HEAD"]).map_or_else(
         || "unknown".to_owned(),
         |commit| {
