@@ -21,6 +21,7 @@
  * response margin, so S6 can never make the server budget null the block.
  * Receipts carry hashes only (never prompt text).
  */
+import type { ReadEligibility } from '../eligibility/policy.ts';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfigSnapshot } from '../config-snapshot.ts';
 import { pickDecideConfig, readDecideConfig, RECALL_SUPPRESS_BELOW_DEFAULT, type DecideConfig } from '../ai/decide/config.ts';
@@ -124,6 +125,8 @@ export interface RecallApplyContext {
   /** The reflex window as rendered (post-budget). */
   pointers: ReflexPointer[];
   volunteered: VolunteeredPage[];
+  /** What this turn may show; the fired search keeps to it like the reflex arms. */
+  eligibility?: ReadEligibility;
 }
 
 export interface RecallNeededApplied {
@@ -146,6 +149,7 @@ async function fireRetrieval(engine: BrainEngine, p: RecallNeededPrepared, ctx: 
   const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
   const search = hybridSearch(engine, ctx.prompt, withLiteralQueryOperators({
     limit: RECALL_FIRE_LIMIT, expansion: false, sourceId: p.sourceId, excludePrivate: true, requireSafeChunks: true,
+    minTrust: ctx.eligibility?.floor, suppressFlagged: ctx.eligibility?.suppressFlagged,
     decide: { off: true, keywordOnly: true },
   }));
   const results = await settleBy(search.catch(() => [] as SearchResult[]), deadlineAt);

@@ -8,4 +8,7 @@
 - If you run a bot that types into its own terminal session of Claude Code or Codex, start it with `GBRAIN_SESSION_AGENT=<name>`. GBrain can't tell it from you otherwise.
 - `include_private: false` leaves private notes out of one `context_pack` or `delta` call, for a remote owner too.
 
+### Fixed
+- With `decide.slots.recall_needed` on, the search a prompt hook adds keeps to `trust.read_policy filter`, as its other notes do.
+
 <!-- behavior-change: own_session_private_notes -->

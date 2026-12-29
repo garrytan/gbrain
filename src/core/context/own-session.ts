@@ -114,7 +114,7 @@ export async function ownerTurn(ctx: OperationContext, window: string, asked: Re
   const home = ctx.sourceId && readable.includes(ctx.sourceId) ? ctx.sourceId : readable[0]!;
   const turn = await assembleTurnContext(ctx.engine, {
     sourceId: home, pageSourceIds: [...new Set([home, ...readable])], window: parseWindow(window), ownSession: true, lexicalArms: lexicalArmsEnabled(ctx.config),
-    eligibility: await proactiveEligibility(ctx, 'hook.user_prompt'),
+    eligibility: await proactiveEligibility(ctx, 'hook.user_prompt', { minTrust: asked.min_trust }),
     ...(typeof asked.prior_context === 'string' ? { priorContextText: asked.prior_context } : {}),
     ...(typeof asked.session_id === 'string' ? { sessionId: asked.session_id } : {}),
   });

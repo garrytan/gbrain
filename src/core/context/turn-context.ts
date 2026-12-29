@@ -592,7 +592,7 @@ export async function assembleTurnContext(
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
     : await s6Module.then((m) => readPush(() => m.applyRecallNeeded(engine, recall, {
-      startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
+      startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered, eligibility: policy,
     }))).catch(() => null); // silent-read-ok: without the recall arm the turn keeps its first block
   if (s6?.window) {
     budget = renderWithinBudget(
