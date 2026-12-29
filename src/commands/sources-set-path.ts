@@ -168,7 +168,10 @@ async function runClearPath(engine: BrainEngine, args: string[]): Promise<void> 
     process.exit(2);
   }
   try {
+    const { backupStillOn, rememberBackup } = await import('../core/brain-repo-durability.ts');
     const { prior, connector } = await clearConnectorLocalPath(engine, id);
+    const backup = backupStillOn(prior, id, { knownSources: await loadAllSources(engine, { includeArchived: true }) });
+    if (backup) { rememberBackup(backup); console.log(formatBackup(backup)); }
     console.log(prior === null ? `Source "${id}" has no local_path; nothing to clear.` : `Cleared source "${id}" local_path (was ${prior}).`);
     console.log(connector ? 'Autopilot keeps syncing it from its provider on the autopilot interval.'
       : `No file or page changed. Sync of "${id}" refuses until a directory is set: gbrain sources set-path ${id} <absolute-directory>.`);

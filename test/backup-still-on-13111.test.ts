@@ -126,6 +126,34 @@ describe('#13111 backup that stays on', () => {
     }
   }), T * 4);
 
+  test('the credential stays while a source the hook does not push uses it', () => onEachEngine('credential', ['wiki-13111', 'notes-13111'], async (engine) => {
+    const { work } = makeWorkspaceRepo('credential', ['wiki', 'notes']);
+    await registerSource(engine, 'wiki-13111', join(work, 'wiki'));
+    await registerSource(engine, 'notes-13111', join(work, 'notes'));
+    await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+    expect(gitConfigAll(work, 'gbrain.sourceRoot')).toEqual(['wiki']);
+    runGit(work, 'config', '--local', '--add', 'gbrain.sourceRoot', 'wiki');
+
+    const run = await captureRun(() => runSources(engine, ['remove', 'wiki-13111', '--yes', '--json']));
+    const backup = json(run.out).backup_still_on!;
+    expect(backup.message).toContain('It stays, because source "notes-13111" uses it.');
+    expect(backup.commands.map(c => c.command)).toEqual([expect.stringContaining('mv -n ')]);
+    sh(backup.commands[0]!.command);
+    expect(hardeningState(work)).toMatchObject({ hook: false, managedCredential: true });
+    expect((await doctor(engine))?.status).toBe('ok');
+  }), T * 2);
+
+  test('set-path --clear of a connector source says the folder still pushes', () => onEachEngine('clear', ['wiki-13111'], async (engine) => {
+    const { work } = makeWorkspaceRepo('clear', ['wiki']);
+    await registerSource(engine, 'wiki-13111', join(work, 'wiki'));
+    await engine.executeRaw(`UPDATE sources SET config = config || '{"kind":"github"}' WHERE id = 'wiki-13111'`);
+    await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+    const run = await captureRun(() => runSources(engine, ['set-path', 'wiki-13111', '--clear']));
+    expect(run.out.split('\n')[0]).toStartWith(`Backup is still on: commits in ${work} are still pushed.`);
+    expect(hardeningState(work).hook).toBe(true);
+    expect((await doctor(engine))?.message).toContain(work);
+  }), T * 2);
+
   test('set-path says the old folder still pushes and deletes nothing', () => onEachEngine('setpath', ['wiki-13111'], async (engine) => {
     for (const sub of ['wiki', '']) {
       await engine.executeRaw('DELETE FROM sources WHERE id = $1', ['wiki-13111']);

@@ -103,6 +103,31 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     }
   }, 120_000);
 
+  test('a hook a pull brought is not run by a page write or a --keep-checkout push; an untracked one in the same folder is', async () => {
+    for (const linked of [false, true]) {
+      const c = ahead();
+      rmSync(join(c.root, '.git/hooks/pre-push'));
+      git(c.root, 'config', 'core.hooksPath', '.githooks');
+      const theirs = linked ? 'scripts' : '.githooks';
+      for (const name of ['pre-push', 'pre-commit']) hook(join(c.other, theirs, name), c.log, 'Code from someone else.');
+      if (linked) symlinkSync('scripts', join(c.other, '.githooks'));
+      git(c.other, 'add', '-A'); git(c.other, 'commit', '-q', '-m', 'hooks'); git(c.other, 'push', '-q', 'origin', 'main');
+      git(c.root, 'pull', '-q', '--no-rebase', '--no-edit');
+      expect(existsSync(join(c.root, '.githooks/pre-push'))).toBe(true);
+      const before = tip(c.remote);
+      await withEnv(c.env, async () => {
+        await obeyCommitHook(c.root, 'pre-commit', [], () => ({}));
+        expect(await pushGitRoot(c.root)).toEqual({ push: 'committed' });
+        writeFileSync(join(c.root, 'later.md'), 'later\n'); git(c.root, 'add', 'later.md'); git(c.root, 'commit', '-q', '--no-verify', '-m', 'later');
+        expect(await commitAndPush({ repo: c.root, pushOnly: true, keepCheckout: true })).toMatchObject({ outcome: 'pushed' });
+        expect(runs(c.log)).toEqual([]);
+        expect(tip(c.remote)).not.toBe(before);
+        git(c.root, 'rm', '-q', '--cached', `${theirs}/pre-push`, ...(linked ? ['.githooks'] : [])); git(c.root, 'commit', '-q', '--no-verify', '-m', 'mine now');
+        expect((await refusal(() => pushGitRoot(c.root))).code).toBe('git_hook_refused');
+      });
+    }
+  }, 120_000);
+
   test('of a workspace push, from a hooks folder kept in the repository', async () => {
     const c = ahead(), before = tip(c.remote);
     rmSync(join(c.root, '.git/hooks/pre-push'));

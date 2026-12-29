@@ -1252,7 +1252,7 @@ export function probeBackup(path: string): BackupProbe {
 }
 
 function probeAt(locate: () => { top: string; rel: string } | null): BackupProbe {
-  const probe: BackupProbe = { hook: 'off', repository: null, rel: '', hookPath: null, outside: false, roots: [], credential: null, hookCopy: null };
+  const probe: BackupProbe = { hook: 'off', repository: null, rel: '', hookPath: null, outside: false, roots: [], credential: null, credentialUsers: [], hookCopy: null };
   try {
     const at = locate();
     if (!at) return probe;
@@ -1306,6 +1306,7 @@ function backupUsers(probe: BackupProbe, sourceId: string, folder: string, opts:
       const linked = same && at.top !== probe.repository;
       const pushed = inPushRoots(probe, at.rel) || (linked && inPushRoots(probeAt(() => at), at.rel));
       if (same ? pushed : theirs.dir === hooks!.dir && probe.hook === 'on') users.push({ source: id, folder: local_path, rel: same ? at.rel : null, linked });
+      else if (same && probe.credential) probe.credentialUsers.push(id);
     } catch { // silent-read-ok: a repository Git cannot read runs no hook of this one
     }
   }

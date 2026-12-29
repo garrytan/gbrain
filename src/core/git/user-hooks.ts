@@ -5,12 +5,13 @@
  * gets from git, and a non-zero exit refuses with `git_hook_refused` and what the hook printed. Only a new
  * save, or the user's own retry, asks it again.
  *
- * Only gbrain's own frontmatter check is left out, whose work these paths already do, and only as long as the file is
- * exactly what gbrain wrote. A verdict is all a hook gives here: a change it makes to the index is dropped.
+ * Left out are gbrain's own frontmatter check, whose work these paths already do, as long as the file is exactly what
+ * gbrain wrote, and on the paths that ran no hook before a file the repository itself tracks: whoever can push there could
+ * run code here. A verdict is all a hook gives: a change it makes to the index is dropped.
  */
-import { accessSync, chmodSync, closeSync, constants, copyFileSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -61,11 +62,42 @@ function pick(root: string, listed: string, name: string, own = false): Hook | n
 const lookupFailed = (root: string, name: string) => opError('git_unavailable', `The hooks folder of ${root} could not be read, so gbrain does not know whether you have a ${name} hook there and stopped.`,
   `Check that git -C ${root} rev-parse --git-path hooks names a folder this user may open, then repeat the write or push.`);
 
+/**
+ * Whether a pull can bring or change this hook: the file, or a link on the way to it, is tracked in this repository (any of
+ * its worktrees). Names are compared without case, as some disks do. A hook in `.git` or outside the repository never is.
+ */
+function tracked(root: string, hook: Hook): boolean {
+  const git = (at: string, ...args: string[]) => execFileSync('git', ['-C', at, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: 1 << 30, env: gitChildEnv({ ...GIT_ENV }) }).toString();
+  const fold = (path: string) => path.normalize('NFC').toLowerCase();
+  const place = (at: string): [common: string, prefix: string, top: string] | null => {
+    try {
+      const [top, common, prefix] = git(at, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--show-prefix').split('\n');
+      return [realpathSync(common!), prefix!, top!];
+    } catch { return null; } // silent-read-ok: a folder in no working tree holds no tracked file
+  };
+  try {
+    const links: string[] = [];
+    for (let at = hook.path; at !== dirname(at); at = dirname(at)) if (lstatSync(at).isSymbolicLink()) links.push(at);
+    let common: string | undefined;
+    return [realpathSync(hook.path), ...links].some(file => {
+      const found = place(dirname(file));
+      if (!found) return false;
+      common ??= realpathSync(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim());
+      if (found[0] !== common) return false;
+      const name = fold(found[1] + basename(file));
+      let head = '';
+      try { head = git(found[2], 'ls-tree', '-r', '-z', '--name-only', '--full-tree', 'HEAD'); } catch { /* silent-read-ok: no commit yet */ }
+      return `${git(found[2], 'ls-files', '-z')}${head}`.split('\0').some(path => fold(path) === name);
+    });
+  } catch { throw lookupFailed(root, hook.name); }
+}
+
 const lookup = async (root: string, name: UserHook, signal?: AbortSignal): Promise<Hook | null> => {
   const listed = await execFileBounded('git', ['-C', root, ...QUERY], { timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }), signal });
   signal?.throwIfAborted();
   if (listed.error) throw lookupFailed(root, name);
-  return pick(root, listed.stdout, name);
+  const hook = pick(root, listed.stdout, name);
+  return hook && !tracked(root, hook) ? hook : null;
 };
 
 function listSync(root: string, name: string): string {
@@ -202,10 +234,11 @@ export async function obeyPrePush(root: string, push: Push, signal?: AbortSignal
 /**
  * {@link obeyPrePush} for the synchronous shared-checkout commands. `asked` is the local commit the push started from, when
  * `push.sha` is a merge built on it. With `unattended` a commit the hook already refused stops here without asking it again.
+ * `git push` ran a hook the repository tracks on these paths, so it still runs, except with `ownOnly`.
  */
-export function obeyPrePushSync(root: string, push: Push, asked = push.sha, unattended = false): void {
+export function obeyPrePushSync(root: string, push: Push, asked = push.sha, unattended = false, ownOnly = false): void {
   const hook = pick(root, listSync(root, 'pre-push'), 'pre-push');
-  if (!hook) return;
+  if (!hook || (ownOnly && tracked(root, hook))) return;
   const git = (args: string[]) => {
     try { return execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, env: gitChildEnv({ ...GIT_ENV_AUTH }) }).toString(); } catch { return ''; }
   };

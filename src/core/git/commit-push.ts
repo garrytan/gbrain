@@ -1204,7 +1204,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
       const pushes = !lease || isAncestor(ctx.root, lease, candidate);
       if (pushes && asked !== `${lease}..${candidate}`) {
-        obeyPrePushSync(ctx.root, { remote: ctx.remote, branch: ctx.branch, sha: candidate, ref: ctx.mergeRef, tip: lease }, start);
+        obeyPrePushSync(ctx.root, { remote: ctx.remote, branch: ctx.branch, sha: candidate, ref: ctx.mergeRef, tip: lease }, start, false, ctx.keepCheckout);
         asked = `${lease}..${candidate}`;
       }
       const push = !pushes ? null

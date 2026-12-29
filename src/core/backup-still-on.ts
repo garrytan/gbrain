@@ -20,6 +20,8 @@ export interface BackupProbe {
   roots: { raw: string; rel: string; local: boolean }[];
   /** The `credential.helper` value gbrain saved here. */
   credential: string | null;
+  /** Sources whose commits this hook doesn't push, but whose repository uses the credential. */
+  credentialUsers: string[];
   /** A free name next to the hook for the copy the user keeps. */
   hookCopy: string | null;
   why?: string;
@@ -71,7 +73,7 @@ function commandsFor(p: BackupProbe, users: BackupUser[]): BackupStillOn['comman
     const missing = [...new Set(here)].filter(rel => !others.some(r => covers(r.rel, rel)));
     const name = p.rel || 'everything else';
     return [{
-      command: [...missing.map(rel => `${git} --add gbrain.sourceRoot ${shq(rel)}`), ...own.map(r => `${git} --unset-all gbrain.sourceRoot ${shq(exactly(r.raw))}`)].join(' && '),
+      command: [...missing.map(rel => `${git} --add gbrain.sourceRoot ${shq(rel)}`), ...[...new Set(own.map(r => r.raw))].map(raw => `${git} --unset-all gbrain.sourceRoot ${shq(exactly(raw))}`)].join(' && '),
       effect: `Keeps pushing ${[...new Set(here)].join(', ')} and stops pushing ${name}. If someone later commits a change in ${name}, gbrain holds back that push and the ones after it, and says so in brain-push.log.`,
     }];
   }
@@ -79,7 +81,7 @@ function commandsFor(p: BackupProbe, users: BackupUser[]): BackupStillOn['comman
   return [
     ...(p.hook === 'on' ? [{ command: `mv -n ${shq(p.hookPath!)} ${shq(p.hookCopy!)}`,
       effect: `Turns the push hook off for all of ${p.repository} and keeps a copy. Commits there stay on this machine, also for another brain or tool that relied on the hook.` }] : []),
-    ...(p.credential ? [{ command: `${git} --unset-all credential.helper ${shq(exactly(p.credential))} && ${git} --unset-all gbrain.durability.managedcredential`,
+    ...(p.credential && !p.credentialUsers.length ? [{ command: `${git} --unset-all credential.helper ${shq(exactly(p.credential))} && ${git} --unset-all gbrain.durability.managedcredential`,
       effect: `Git in ${p.repository} stops using the token gbrain saved, so your own pushes there may ask you to sign in. The token stays in the file the setting names.` }] : []),
   ];
 }
@@ -94,12 +96,12 @@ function headline(p: BackupProbe): string {
 export function describeBackup(p: BackupProbe, sourceId: string, folder: string, users: BackupUser[]): BackupStillOn | null {
   const pushing = p.hook === 'on' && inPushRoots(p, p.rel);
   // A push root nobody can explain may be this source's folder under an earlier name.
-  if (p.hook !== 'unknown' && !pushing && (p.hook === 'on' ? !users.some(u => u.source === null) : !p.credential)) return null;
+  if (p.hook !== 'unknown' && !pushing && (p.hook === 'on' ? !users.some(u => u.source === null) : !p.credential || p.credentialUsers.length > 0)) return null;
   const commands = p.hook === 'unknown' ? [] : commandsFor(p, users);
   const who = users.map(u => (u.source ? `source "${u.source}" (${u.folder})` : `${u.folder} (no source gbrain knows)`)).join(', ');
   const details = [
     p.hookPath && p.hook !== 'off' ? `Push hook: ${p.hookPath}.` : '',
-    p.credential ? `Saved credential: credential.helper = ${p.credential}.` : '',
+    p.credential ? `Saved credential: credential.helper = ${p.credential}.${p.credentialUsers.length ? ` It stays, because ${p.credentialUsers.map(id => `source "${id}"`).join(', ')} uses it.` : ''}` : '',
     `Folder: ${folder}.`,
     who ? `Also used by: ${who}.` : 'gbrain knows no other source that uses it, but it cannot see other brains or tools.',
     p.outside ? 'The hook is in a folder other repositories can use too, so moving it would turn it off for them as well. Ask the user what to do with it.' : '',
