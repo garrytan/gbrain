@@ -6,7 +6,7 @@
 
 **Your brain stays yours when something goes wrong.**
 - When your brain's drive isn't there, GBrain stops and says so. It no longer starts an empty brain in its place.
-- After a power cut, repairing a PGLite brain keeps every row that was saved, and a complete copy of the old folder.
+- After a power cut, repairing a PGLite brain no longer loses rows that were saved, and it keeps a complete copy of the old folder.
 - `gbrain migrate --force` keeps a copy of the brain it replaces, and says so first.
 - Two files with the same page name no longer overwrite each other's page, and notes ending in `.MD` are read like all others.
 - `gbrain doctor` no longer tells you to delete a page because another one has the same text.
