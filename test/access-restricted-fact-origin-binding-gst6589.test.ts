@@ -651,11 +651,20 @@ for (const kind of testBackends()) {
       }, 120_000);
     }
 
-    for (const scenario of ['purged', 'late purge', 'late withdrawal'] as const) {
+    test('original subject: managed purged claim is left out and the rest of the group is saved', async () => {
+      await withOrigin(engine, 'managed', [NOVEL, FORGOTTEN], async s => {
+        await s.purge();
+        expect(await s.extract()).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1 });
+        expect(await s.active()).toEqual([NOVEL]);
+        expect(await s.page()).toContain(NOVEL);
+        expect(await s.page()).not.toContain(FORGOTTEN);
+      });
+    }, 120_000);
+
+    for (const scenario of ['late purge', 'late withdrawal'] as const) {
       test(`original subject: managed ${scenario} refuses the entire group`, async () => {
         await withOrigin(engine, 'managed', [NOVEL, FORGOTTEN], async s => {
-          if (scenario === 'purged') await s.purge();
-          else installFaultHook(async (point, detail) => {
+          installFaultHook(async (point, detail) => {
             if (point !== 'consumer:prepared' || detail.operation !== 'extract_facts' || detail.sourceId !== s.sourceId) return;
             await (scenario === 'late purge' ? s.purge() : s.withdraw());
           });
@@ -1131,7 +1140,9 @@ for (const kind of testBackends()) {
         await coordinated(engine, s.sourceId, tx => tx.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId }));
         await engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,actor,reason)
           VALUES($1,'private',$2,gbrain_fact_fingerprint($3),'fixture','precedence') ON CONFLICT DO NOTHING`, [s.sourceId, TARGET, CLAIM]);
-        await expect(s.extract()).rejects.toMatchObject({ code: 'purged_content' });
+        expect(await s.extract()).toMatchObject({ inserted: 0, duplicate: 0, withdrawn_skipped: 1 });
+        expect(await s.active()).toEqual([CLAIM]);
+        expect(await s.page()).toBe(s.before);
       });
 
       // 2. Managed race A: concurrent insert on TARGET between prepare and locked validate(tx) -> revision_conflict (no duplicate row).
