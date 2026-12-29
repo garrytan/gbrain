@@ -43,6 +43,7 @@ import {
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { flushDirectory } from './fs-durable.ts';
 import { firstLostTransaction, resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
@@ -663,10 +664,7 @@ export async function repairPgliteWal(path: string): Promise<WalRepairReceipt> {
 /** Synced: if a power cut brought the marker back, the copy would replace what was saved since. */
 function removeResettingMarker(dataDir: string): void {
   rmSync(join(dataDir, RESETTING_MARKER), { force: true });
-  try {
-    const dir = openSync(dataDir, 'r');
-    try { fsyncSync(dir); } finally { closeSync(dir); }
-  } catch { /* some platforms can't sync a folder */ } // silent-read-ok: nothing is read
+  flushDirectory(dataDir, { bestEffort: true });
 }
 
 /** Copied under another name first: a copy cut short is never taken for a backup. */
