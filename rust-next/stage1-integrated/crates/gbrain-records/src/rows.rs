@@ -56,6 +56,9 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 //
 // `path` is the file the page is from, in a brain that follows Git.
 //
+// `created_at` and `updated_at` are when a page and what it says were first and last saved. In a store that was made again they are the times of the first
+// and last commit that touched its file, never the time of that. Empty: nobody knows.
+//
 // `kept` is what the store has no field for. Nobody but the brain's owner gets it, because the store doesn't know what it is. A save that leaves it out keeps what was there.
 //
 // `stays`: the row came with a copy from another database, and the page's file doesn't say it. So no save of the file takes it away.
@@ -64,7 +67,7 @@ fn blank<T: Default + PartialEq>(v: &T) -> bool {
 rows! {
     1 Page { source: String, slug: String, kind: String, title: String, frontmatter: Value, content_hash: String, revision: String,
              trust: String, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64,
-             taken_from: Vec<Origin>, words_purged: bool, waits: u64, opened: u64, path: String, kept: Value }
+             taken_from: Vec<Origin>, words_purged: bool, waits: u64, opened: u64, path: String, created_at: String, updated_at: String, kept: Value }
     2 Body { truth: String, timeline: String, open: Option<(String, String)> }
     3 Chunk { text: String, source: String, kept: Value }
     4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
