@@ -70,10 +70,10 @@ export async function stalePageOrigins(engine: BrainEngine, input: {
  */
 export async function resolveOwnPages(
   engine: BrainEngine, plan: Pick<SyncPlan, 'company' | 'gitContextRoot' | 'lastCommit' | 'syncScopeRelPath' | 'modePath'>,
-  sourceId: string | undefined, paths: string[], what: string,
+  sourceId: string | undefined, paths: string[], what: string, remains?: (origin: string) => boolean,
 ): Promise<{ slugs: Map<string, string>; refused: RefusedSlugResolution[]; kept: Set<string> }> {
   const sid = sourceId ?? DEFAULT_SOURCE_ID;
-  const { slugs, refused, derived } = await resolveSlugsForRemovedPaths(engine, paths, sid);
+  const { slugs, refused, derived } = await resolveSlugsForRemovedPaths(engine, paths, sid, remains);
   const kept = new Set<string>();
   if (plan.company || !derived?.size) return { slugs, refused, kept };
   const gitPath = (path: string) => { const inScope = `${plan.syncScopeRelPath}/${path}`; return plan.syncScopeRelPath && plan.modePath(inScope) === path ? inScope : path; };

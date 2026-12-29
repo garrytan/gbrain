@@ -87,6 +87,8 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
   let openChar = '';
   let openLen = 0;
   let consecutiveBlank = 0;
+  // Blank lines inside an indented code block belong to the code, so what was left out between two indented lines goes back.
+  let leftOut = '', afterIndented = false;
   const out: string[] = [prefix];
 
   for (let i = 0; i < lines.length; i++) {
@@ -113,6 +115,7 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
         openChar = marker[0]!;
         openLen = marker.length;
         consecutiveBlank = 0;
+        leftOut = ''; afterIndented = false;
         out.push(raw);
         continue;
       }
@@ -120,8 +123,11 @@ export function collapseBlankLinesOutsideFences(content: string): { text: string
 
     if (span.text === '') {
       consecutiveBlank++;
-      if (consecutiveBlank <= 1) out.push(raw);
+      if (consecutiveBlank <= 1) out.push(raw); else leftOut += raw;
     } else {
+      const indented = /^(?: {4}|\t)/.test(span.text);
+      if (indented && afterIndented) out.push(leftOut);
+      leftOut = ''; afterIndented = indented;
       consecutiveBlank = 0;
       out.push(raw);
     }
