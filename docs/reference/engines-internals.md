@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1220,8 +1220,12 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   those sources, or without `sources` every one that isn't kept for the owner (`owner_only`) or belongs to another member (`owners`). Two things stay
   with one person: a page whose frontmatter says `visibility: private`, and a fact saved as private. They are for whoever their source belongs to, or
   for the brain's owner if it belongs to nobody. A source that is `archived` isn't searched, for anybody. A change of any of this counts from the next question on, and nobody can change it by asking.
-- **One source only: not yet.** The engine searches every source the caller may read, and each result names its own. If `GBRAIN_SOURCE` or a `.gbrain-source` file asks for a
-  single one, `gbrain query` and `gbrain serve` refuse with `engine_capability_missing` instead of answering from the others too. `GBRAIN_SOURCE=__all__` searches all of them.
+- **One source only.** Without more, every source the caller may read is searched, and each result names its own. `source_id` or `source_ids` keeps `query`, `search` or `recall` to those named, and so does `--source` in the command
+  line. `GBRAIN_SOURCE` or a `.gbrain-source` file does it for every call that names none, also in `gbrain serve` over stdio; `__all__` asks all of them. `get_page` isn't narrowed. A source that the caller may not read, that is archived or
+  that doesn't exist gets the same error, `unknown_source`. `gbrain serve --http` refuses to start with a pinned source, because each token has a source of its own.
+- **Search and recall.** `search` is `query` with 20 results instead of 10, and `match: keyword` sends nothing to an embedding model. `recall` gives saved facts: about a person or thing (by page, title or alias), the newest, those with an exact text (`grep`),
+  or those that share the most words with a `question`. With `query` or `question` it also gives the pages that `query` finds. If several people or things have the name, it gives no facts and lists them in `ambiguous_entity`. What
+  somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
   reads. It is read again for each request.
@@ -1245,7 +1249,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Replaced facts.** If a page in the results has saved facts, written on it or about it, that another fact replaced, `_meta.retrieval.saved_facts` gives each with
   what holds now and since when (`superseded_by`), five at most for each page. `saved_facts_more` names the pages that have more. The `replaced_facts` notice says the same in words. Which fact
   replaced which is what was saved, never read from wording: two notes that disagree aren't recognised as a change. A fact that was only ended isn't
-  listed, nor one whose replacement the caller can't read. Search doesn't look for a question's words in saved facts.
+  listed, nor one whose replacement the caller can't read. `query` and `search` don't look for a question's words in saved facts; `recall` does.
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
 - **Reranking, off unless it is named.** `GBRAIN_SEARCH_RERANK` or `search_rerank`: `llama-server-reranker:<model>`. The model reads the first 25 passages
   again. It runs at `LLAMA_SERVER_RERANKER_BASE_URL`, on this machine or another; the address must start with `http://`, because the engine has no TLS yet. If it fails, the order stays as it was and
@@ -1261,6 +1265,11 @@ What it does differently from the PostgreSQL engine today:
 | Title, backlink, salience, recency and intent boosts | None yet |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
+| `recall` ranks facts for a question by words and by meaning | By words only: a fact needs a third of the question's words. Its `facts_degraded` says `keyword_only` |
+| A fact's `created_at` is when it was first saved | It is when this brain first saw it, so it is new after a rebuild |
+| `recall` answers with `evidence` and `create_safety` for pages, and `source_session`, `effective_confidence` and what was consolidated for facts | None of them. Facts name their `page`, pages their `citation` |
+| `gbrain recall` has `--watch`, `--since-last-run`, `--supersessions`, `--pending`, `--rollup`, `--as-context` and `--session-id` | It refuses them by name |
+| `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
 
 ### Saving on the rust-next engine
 
@@ -1292,7 +1301,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Nothing else changes.** An edit leaves every other byte of the file as it is, and `gbrain get` prints the file itself. A page that is there already is only replaced with its
   `expected_revision`, or with `force`.
 - **Who saves where.** The command line on the brain's machine saves anywhere; `--source`, GBRAIN_SOURCE or `.gbrain-source` names the usual source. A member saves to the source of his key and to those that belong to him.
-  `gbrain serve` over stdio saves to the source that `--save-to` names. If it names no member, it can save to every source that belongs to nobody, and nothing private. GBRAIN_SOURCE doesn't do it here, because `serve` answers from every source.
+  `gbrain serve` over stdio saves to the source that `--save-to` names. Without it, GBRAIN_SOURCE or `.gbrain-source` does. If it names no member, it can save to every source that belongs to nobody, and nothing private.
   A source needs a line for `load` before anybody but the command line can use it: `{"change": {"PutSource": {"id": "team"}}}`, with `"owners": ["alice"]` if it's a member's own.
   With `"readers": ["bob"]` it's shared: they read and save what is open there, nobody else does, and what is private there is for the brain's owner alone. A source that Postgres binds to a member is one in a copy.
   With `"all_private": true` whatever is saved there gets the private mark, and nothing takes it off.
@@ -1314,7 +1323,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
   The tables are the ones the other engines read and write, and the end of the `context` cell says who made the claim: `origin: outside text`, `origin: agent` or `origin: user, told to an agent`, from `content_origin`. Nobody is guessed from the words: a name that no page has, or several, is saved as a name, and the answer says so. A member's fact goes to his own source unless he passes `share: true` or
   `source_id`. `forget` strikes the row out. The same words about the same page are then gone and refused, also after a rebuild,
   and capitals and punctuation make no difference: after "Margin is -5%" is forgotten, "Margin is 5%" is refused too. If the fact was attached to no page, that counts for everybody in the source, and the answer says so. If it's true after all, say it in other words. An open fact can't replace a private one or the other way round: save the new one, then forget the old one.
-  A fact's id, such as `812-3fa09c`, is new after a brain is rebuilt, and an old one is refused.
+  A fact's id, such as `9c41d07e-3fa09c`, is new after a brain is rebuilt, and an old one is refused. It doesn't say how many facts were saved.
 - **Two versions.** If the same lines were changed in Git meanwhile, or somebody put the text back that was there before the save or took its commit out of the branch (`undone`), the file's version counts and the save is held, unless its commit was taken out. `write-conflicts` shows both. Save the merged page, then `cancel-write-request`
   gives up the held save. Only whoever made it, the source's owner or the command line can do that.
 - **Moving.** `gbrain pages move <page> --from <source> --to <source>`, on the brain's machine only, takes a page to another source with [today's arguments, preview and answers](../guides/multi-source-brains.md#move-a-page-to-another-source).

@@ -6,7 +6,7 @@
 use crate::access::{Access, Caller, Rights};
 use crate::facts::names_of_subject;
 use crate::rows::{Body, Chunk, Fact, Kept, Link, Page, Take, TimelineEntry, Version};
-use crate::saved::State;
+use crate::saved::{Saved, State};
 use crate::store::{Called, ReadTables, Reader, Result, Snapshot};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -51,6 +51,18 @@ pub struct Replaced {
     pub now: Fact,
     /// Since when `now` holds: its own `valid_from`, or else the moment it was saved in place of the one before.
     pub since: String,
+}
+
+/// What a fact says about where it is from. Whoever reads all it was made from may know that too.
+const SAID: [&str; 4] = ["source", "context", "notability", "attributed_to"];
+
+/// A fact as a caller gets it when he asks what is remembered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remembered {
+    pub id: u64,
+    pub fact: Fact,
+    /// The one that replaced it, if he may read that.
+    pub by: Option<(u64, Fact)>,
 }
 
 /// One caller looking at one snapshot.
@@ -201,6 +213,31 @@ impl Look<'_> {
         }
         self.give(f).map(Some)
     }
+    /// The same, with what it says about where it's from.
+    fn remembered(&self, id: u64) -> Result<Option<Remembered>> {
+        let Some(mut fact) = self.fact(id)? else {
+            return Ok(None);
+        };
+        if fact.kept.is_null()
+            && let Some(row) = self.then.get::<Fact>(id, 0)?
+        {
+            let mut all_open = true;
+            for o in &row.taken_from {
+                let page = self.now.page_meant(&o.source, &o.slug, false)?;
+                all_open = all_open && page.map_or(Ok(false), |p| self.page(p))?;
+            }
+            for name in SAID.iter().filter(|_| all_open) {
+                if let Some(said) = row.kept.get(name) {
+                    fact.kept[name] = said.clone();
+                }
+            }
+        }
+        let by = match fact.superseded_by {
+            0 => None,
+            by => self.fact(by)?.map(|f| (by, f)),
+        };
+        Ok(Some(Remembered { id, fact, by }))
+    }
     /// The page of this name is deleted. It can come back, or another one can get the name. `its_own`: a page that only had the name
     /// doesn't count, nor one that is deleted for good.
     fn waits_for(&self, source: &str, name: &str, its_own: bool) -> Result<bool> {
@@ -215,7 +252,7 @@ impl Look<'_> {
         }
         Ok(waits)
     }
-    /// What it is about is deleted, and no other page has the name.
+    /// What it is about is deleted, and no other page has the name, as far as the caller can tell.
     fn is_about_deleted(&self, f: &Fact) -> Result<bool> {
         let mut pages = vec![f.about];
         for name in names_of_subject(f.about_whom()) {
@@ -224,10 +261,13 @@ impl Look<'_> {
         }
         let mut deleted = false;
         for p in pages {
-            if self.now.state(p)? == State::Live {
-                return Ok(false);
+            // One that he couldn't read anyway changes nothing for him, or he would know of it.
+            let may = |s: &Saved| self.access.may_read(&self.rights, &s.source, s.private);
+            match self.now.saved(p)?.filter(may).map(|s| s.state) {
+                Some(State::Live) => return Ok(false),
+                Some(State::Deleted | State::DeletedForGood) => deleted = true,
+                Some(State::Gone) | None => {}
             }
-            deleted |= self.is_deleted(p)?;
         }
         Ok(deleted)
     }
@@ -389,6 +429,26 @@ impl Snapshot<'_> {
     }
     pub fn read_fact(&self, caller: &Caller, id: u64) -> Result<Option<Fact>> {
         self.looking(caller, |look| look.fact(id))
+    }
+
+    /// The first `max` of these facts that he may read and that `is_wanted`, in the order they are given in.
+    pub fn read_remembered(
+        &self,
+        caller: &Caller,
+        ids: impl IntoIterator<Item = u64>,
+        max: usize,
+        is_wanted: impl Fn(&Fact) -> bool,
+    ) -> Result<Vec<Remembered>> {
+        self.looking(caller, |look| {
+            let mut out = Vec::new();
+            for id in ids {
+                if out.len() == max {
+                    break;
+                }
+                out.extend(look.remembered(id)?.filter(|r| is_wanted(&r.fact)));
+            }
+            Ok(out)
+        })
     }
 
     /// Links that start at a page or point at it, with the page each starts at. `kinds` is empty for all kinds.
