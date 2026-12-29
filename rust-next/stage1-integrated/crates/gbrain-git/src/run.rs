@@ -102,6 +102,52 @@ pub fn line(c: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).trim_end_matches('\n').into())
 }
 
+/// What it says, one piece up to a NUL at a time. All of it doesn't have to fit into memory.
+pub fn parts(c: &mut Command, mut each: impl FnMut(&[u8])) -> Result<()> {
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut from = BufReader::with_capacity(1 << 16, child.stdout.take().expect("piped"));
+    let mut errors = child.stderr.take().expect("piped");
+    let mut part = Vec::new();
+    // Read beside the rest: a Git with much to complain about would wait for somebody to hear it.
+    let (read, why) = std::thread::scope(|s| {
+        let why = s.spawn(move || {
+            let mut why = Vec::new();
+            let _ = errors.read_to_end(&mut why);
+            why
+        });
+        let read = loop {
+            part.clear();
+            match from.read_until(0, &mut part) {
+                Ok(0) => break Ok(()),
+                Ok(_) => each(part.strip_suffix(&[0]).unwrap_or(&part)),
+                Err(e) => break Err(e),
+            }
+        };
+        drop(from);
+        (read, why.join().unwrap_or_default())
+    });
+    let status = child.wait()?;
+    read?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Git(String::from_utf8_lossy(&why).trim().to_string()))
+    }
+}
+#[cfg(test)]
+#[test]
+fn a_git_that_complains_much_is_heard_to_its_end() {
+    let mut c = Command::new("sh");
+    c.args(["-c", "head -c 300000 /dev/zero | tr '\\0' e >&2; printf 'a\\0b\\0'"]);
+    let mut all = Vec::new();
+    parts(&mut c, |p| all.push(p.to_vec())).unwrap();
+    assert_eq!(all, [b"a", b"b"]);
+}
+
 /// A Git that has locked a branch and waits for the word to move it. If this ends without it, the branch stays.
 pub struct Going {
     child: Child,

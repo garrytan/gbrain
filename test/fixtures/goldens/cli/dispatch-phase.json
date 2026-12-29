@@ -1893,6 +1893,15 @@
             "terminates": true,
             "thinClientCheck": true,
             "unconditionalFor": []
+          },
+          {
+            "condition": "command === 'salience' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
           }
         ],
         "thinClient": "none",

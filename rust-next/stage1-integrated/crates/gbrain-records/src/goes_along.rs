@@ -4,7 +4,7 @@
 use crate::change::stay_private;
 use crate::facts::{fact_of, text_notes};
 use crate::follow::Content;
-use crate::load::{OnPage, has_print, is_copied, print, still_says, words};
+use crate::load::{FOUND, OnPage, has_print, is_copied, print, still_says, words};
 use crate::rows::{Fact, Link, Page, Source, Version};
 use crate::store::{Reader, Result, STORE, Tables, Writer, refuse};
 use crate::trust::lower;
@@ -113,6 +113,7 @@ impl Writer<'_> {
                 .open
                 .unwrap_or((says.body.truth, says.body.timeline));
             let text = words(&truth) + "\n" + &words(&timeline);
+            self.has_its_days(id, &links, &text)?;
             self.only_for_the_owner(id, &links, &text)?;
             self.only_for_the_owner(id, &says.entries, &text)?;
             self.only_for_the_owner(id, &says.takes.unwrap_or_default(), &text)?;
@@ -157,6 +158,20 @@ impl Writer<'_> {
                 new.about = about;
             }
             self.fact_is_there(fact, new)?;
+        }
+        Ok(())
+    }
+    /// The other database had the days of a line in the table of links beside the link. What was beside the page stays with the owner, and others would take
+    /// what has ended for what is. So a link that they see has its days itself, as its line in the file does.
+    fn has_its_days(&mut self, page: u64, says: &[Link], text: &str) -> Result<()> {
+        for said in says.iter().filter(|l| !FOUND.contains(&&*l.source)) {
+            let print = print(&said.bare())?;
+            for (n, link) in self.r.children::<Link>(page)? {
+                if !link.stays && still_says(&link.kept, &print) && link.says_no_more(said, text) {
+                    let (start, end) = (said.start.clone(), said.end.clone());
+                    self.put(page, n, &Link { start, end, ..link })?;
+                }
+            }
         }
         Ok(())
     }
