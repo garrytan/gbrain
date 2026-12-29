@@ -279,7 +279,7 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     await retireOrphanedChronicleEvents(engine, 'default');
     await move(engine, ['meetings/one', 'meetings/renamed', 'meetings/hidden'], 'private', 'default');
     expect([await homes(), await seen()]).toEqual([slugs.map(() => ['default']), open]);
-  }, { private: { private_to: null } }), 300_000);
+  }, { private: { private_to: null, federated: true } }), 300_000);
 
   test('facts about the page that stay behind don\'t open, and facts the private source remembered on its own don\'t leave with it', () => twoSources(databaseUrl, async ({ engine, put }) => {
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
