@@ -1,6 +1,7 @@
 /** Detach restored execution configuration without deleting memory or history. */
 import type { BrainEngine } from '../engine.ts';
 import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
+import { CANCELLED_BY_RESTORE } from '../persistence/intent-redaction.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { settingsKeptOnRestore, settingsLostOnRestore } from './restored-sources.ts';
 import { actingSetting, recordedValue, removedSettingNotice } from './acting-settings.ts';
@@ -113,14 +114,18 @@ export async function quarantineRestoredExecution(tx: BrainEngine, options: {
 export interface CancelledSave { request_id: string; operation: string; source_id: string; slug: string; accepted_at: string; intent: Record<string, unknown> }
 
 /**
- * The saves this restore cancelled (shared-skills/restore.ts). They are in no page and no file, and the receipt drops their
- * text after 30 days, so the restore names them and keeps the text in its private inventory. The imports of a sync are left
- * out: their text is in the source's files. A later purge replayed by the restore has already emptied what it covers.
+ * The saves this restore cancelled (shared-skills/restore.ts) at `since`, its own transaction's time. They are in no page
+ * and no file, and the receipt drops their text after 30 days, so the restore names them and keeps the text in its private
+ * inventory. The imports of a sync are left out: their text is in the source's files. A save that something purged after
+ * the backup may concern has no text any more (belief/purge-mirror.ts), and is only counted.
  */
-export async function savesCancelledByRestore(engine: Pick<BrainEngine, 'executeRaw'>): Promise<{ saves: CancelledSave[]; notices: string[] }> {
-  const saves = await engine.executeRaw<CancelledSave>(`SELECT request_id::text AS request_id, operation, source_id, slug, created_at::text AS accepted_at, intent FROM persistence_requests
-    WHERE state='cancelled' AND error_code IN ('restore_recovery','restore_new_brain') AND intent IS NOT NULL
-      AND operation<>'submit_job' AND COALESCE(intent->>'kind','') NOT LIKE 'managed%' ORDER BY sequence`);
+export async function savesCancelledByRestore(engine: Pick<BrainEngine, 'executeRaw'>, since: string): Promise<{ saves: CancelledSave[]; notices: string[] }> {
+  const rows = await engine.executeRaw<Omit<CancelledSave, 'intent'> & { intent: CancelledSave['intent'] | null }>(`SELECT request_id::text AS request_id, operation, source_id, slug, created_at::text AS accepted_at, intent FROM persistence_requests
+    WHERE ${CANCELLED_BY_RESTORE} AND completed_at>=$1::timestamptz AND operation<>'submit_job' AND COALESCE(intent->>'kind','') NOT LIKE 'managed%' ORDER BY sequence`, [since]);
+  const saves = rows.filter((row): row is CancelledSave => row.intent !== null), purged = rows.length - saves.length;
   const named = saves.slice(0, 10).map(save => `${save.operation} ${save.slug} in source ${save.source_id}`).join(', ');
-  return { saves, notices: saves.length ? [`${saves.length} save(s) had been accepted but not finished when the backup was made, so no page has them: ${named}${saves.length > 10 ? ` and ${saves.length - 10} more` : ''}. Their text is in .gbrain/restore-detached.json under unfinished_saves. Save them again if you still want them.`] : [] };
+  return { saves, notices: [
+    ...saves.length ? [`${saves.length} save(s) had been accepted but not finished when the backup was made, so no page has them: ${named}${saves.length > 10 ? ` and ${saves.length - 10} more` : ''}. Their text is in .gbrain/restore-detached.json under unfinished_saves. Save them again if you still want them.`] : [],
+    ...purged ? [`${purged} more save(s) had not finished when the backup was made. Their text was not brought back, because something purged after the backup may have been in them.`] : [],
+  ] };
 }

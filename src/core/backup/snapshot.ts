@@ -376,7 +376,9 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     let rebuiltDerived: Map<string, ReplayedPurgeSourceRebuild> | undefined;
     let deferredCoverage: DeferredCoverageRestored | undefined;
     const live = await originalPurges(metadata.original_root, stage);
+    let restoredAt = '';
     await engine.transaction(async tx => {
+      restoredAt = (await tx.executeRaw<{ at: string }>('SELECT now()::text AS at'))[0]!.at;
       sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
       execution = await quarantineRestoredExecution(tx, { sources: metadata.sources, originalRoot: metadata.original_root, root, managedPaths: metadata.managed_paths, restoreId });
@@ -409,7 +411,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     // #6696 (A1): the restore failed every pending effect; their requests give back their unused reservations.
     await trueUpRequests(engine, (await engine.executeRaw<{ request_id: string }>(
       "SELECT DISTINCT request_id FROM persistence_effects WHERE error_code IN ('restore_recovery','restore_new_brain')")).map(row => row.request_id));
-    const cancelled = sharedSkills ? await savesCancelledByRestore(engine) : { saves: [], notices: [] };
+    const cancelled = sharedSkills ? await savesCancelledByRestore(engine, restoredAt) : { saves: [], notices: [] };
     await engine.executeRaw('CHECKPOINT');
     const restoredDatabase = engine.db;
     await engine.disconnect();

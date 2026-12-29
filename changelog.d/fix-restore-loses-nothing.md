@@ -7,7 +7,7 @@ important: data-loss
 - After `gbrain backup restore`, a source keeps what you decided about it. A read-only mirror stays read-only, so a save no longer writes into its folder. A source that is canonical in Git stays so. Shared-skills opt-outs, guest and trust settings, pull strategy and precedence come back too. The restore names every setting it still leaves out. **If you restored a backup before this version, set them again:** `gbrain sources mirror-readonly <source>`, `gbrain sources shared-skills <source> off`, `gbrain sources canonical <source> --to git`. `.gbrain/restore-detached.json` lists what each source had.
 - The backup now holds your own schema packs, so your page types work on the new computer.
 - It also holds the notes folder of a brain set up with `init --db-only` and `import`, which was left out without a word.
-- A save that was accepted but not finished when the backup was made is no longer lost silently. The restore names it and keeps its text.
+- A save that was accepted but not finished when the backup was made is no longer lost silently. The restore names it and keeps its text. It leaves the text out when something you purged after the backup may have been in it.
 - The backup names the secret store key and redacted originals that aren't in it.
 - `gbrain migrate --to postgres` works on a restored brain. It used to say that another process was moving the brain.
 - The personal execution history records again after a restore.

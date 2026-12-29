@@ -331,7 +331,8 @@ inventory for review before sync.
 
 A save that was accepted but not finished when the backup was made is cancelled. The
 output names it, and its text is in `.gbrain/restore-detached.json` under
-`unfinished_saves`: save it again if you still want it. Remembered text is never rewritten to replace
+`unfinished_saves`: save it again if you still want it. If something that was purged after
+the backup may have been in it, its text is not brought back, and the output says so. Remembered text is never rewritten to replace
 old paths, and restoration is not a promise that every historical origin is
 portable.
 

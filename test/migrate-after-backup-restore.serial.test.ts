@@ -3,12 +3,12 @@
 // brain could then never move to Postgres.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
 import { quiesceAutopilot } from '../src/commands/migrate-engine.ts';
-import { autopilotPausedMarkerPath } from '../src/core/autopilot-paths.ts';
+import { autopilotPausedMarkerPath, MIGRATE_PAUSE_MARKER_PREFIX } from '../src/core/autopilot-paths.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -42,6 +42,19 @@ test('a migration may copy under the hold of a finished restore, and leaves it i
     expect(hold).toContain('backup restore');
     const resume = await quiesceAutopilot();
     expect(resume).not.toBeNull(); // null: "being moved to Postgres by another process"
+    expect(await quiesceAutopilot()).toBeNull(); // a second migration never copies beside the first
+    resume!();
+    expect(readFileSync(autopilotPausedMarkerPath(), 'utf8')).toBe(hold);
+  });
+});
+
+test('a migration that died under the hold is taken over by the next one, and the hold still comes back', async () => {
+  await withEnv({ GBRAIN_HOME: restored, GBRAIN_MIGRATE_QUIESCE_SECONDS: '0' }, async () => {
+    const hold = readFileSync(autopilotPausedMarkerPath(), 'utf8');
+    const dead = Bun.spawnSync(['true']).pid;
+    writeFileSync(autopilotPausedMarkerPath(), `${MIGRATE_PAUSE_MARKER_PREFIX} (pid ${dead}) at 2026-01-01T00:00:00.000Z\n${hold}`);
+    const resume = await quiesceAutopilot();
+    expect(resume).not.toBeNull();
     resume!();
     expect(readFileSync(autopilotPausedMarkerPath(), 'utf8')).toBe(hold);
   });

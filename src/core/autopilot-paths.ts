@@ -354,6 +354,19 @@ export const MIGRATE_PAUSE_MARKER_PREFIX = 'paused by gbrain migrate';
 /** First words of the pause a finished backup restore leaves (core/backup/snapshot.ts). No process holds it; a person lifts it. */
 export const RESTORE_HOLD_PREFIX = 'Paused by backup restore ';
 
+/** The restore's pause inside a marker body, or null. A migration that runs under one carries it below its own first line, so that whoever ends or clears the migration's marker puts it back. */
+export function restoreHoldIn(body: string): string | null {
+  const at = body.startsWith(RESTORE_HOLD_PREFIX) ? 0 : body.indexOf(`\n${RESTORE_HOLD_PREFIX}`) + 1;
+  return at || body.startsWith(RESTORE_HOLD_PREFIX) ? body.slice(at) : null;
+}
+
+/** Ends a migration's marker whose text was `body`: removes it, or puts back the restore's pause it carried. */
+export function endMigratePause(marker: string, body: string): void {
+  const hold = restoreHoldIn(body);
+  if (hold === null) unlinkSync(marker);
+  else writeFileSync(marker, hold);
+}
+
 /**
  * Is the pid recorded in a pause-marker body still a live process?
  * ESRCH = provably dead. EPERM = exists but owned by another user: alive.
