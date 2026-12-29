@@ -4,7 +4,7 @@ import { readFix } from './ops/op-fix.ts';
 import { dropKeptFromSource } from './persistence/kept-pages.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 import { keepFactReadersWithoutPages } from './facts/gone-page-readers.ts';
-import { dropSourceFromGrants, lockGrantsNaming } from './grants/removed-source.ts';
+import { dropSourceFromGrants } from './grants/removed-source.ts';
 import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { inspectSourceEpisodeEnrollments, partialSchemaError } from './engine-sql/episode-removal.ts';
@@ -71,7 +71,6 @@ export async function deleteSourceRow(
   try {
     // One transaction: the facts of a source that stays are left as they were.
     await engine.transaction(async tx => {
-      await lockGrantsNaming(tx, id);
       if (opts.claim) await assertSourceCleanupClaimInTx(tx, id, opts.claim);
       if ((await tx.executeRaw(`SELECT 1 FROM sources WHERE id = $1 ${expired} FOR UPDATE`, [id])).length) await keepFactReadersWithoutPages(tx, { leaving: id });
       const rows = await tx.executeRaw<{ id: string | null; stranded: number; ep_partial: boolean }>(

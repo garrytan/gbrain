@@ -21,15 +21,6 @@ async function keysNaming(tx: Tx, table: 'access_tokens' | 'oauth_clients', id: 
   return (await tx.executeRaw<{ row: Row }>(`SELECT to_jsonb(k) AS row ${table === 'access_tokens' ? TOKENS_NAMING : CLIENTS_NAMING}`, [id])).map(r => r.row);
 }
 
-/**
- * Locks the keys that name a source, before the transaction that removes it locks the source: a grant change locks its
- * key first and the source second.
- */
-export async function lockGrantsNaming(tx: Tx, id: string): Promise<void> {
-  await keysNaming(tx, 'access_tokens', id);
-  await keysNaming(tx, 'oauth_clients', id);
-}
-
 /** Sets columns of one key; a list is stored as TEXT[]. */
 async function update(tx: Tx, table: 'access_tokens' | 'oauth_clients', key: string, set: Row): Promise<void> {
   if (!Object.keys(set).length) return;
@@ -54,21 +45,26 @@ function attestWithout(row: Row, id: string): Row {
 }
 
 /**
- * A token's stored source grant without `id`: the columns and the permissions copy each lose it, whether or not they
- * agree. The first source of a token is the one it writes to; one that may only read goes on with the next.
+ * A token's stored source grant without `id`, in the columns and the permissions copy. A token whose two copies disagree
+ * reads nothing until its owner settles that, so it is left with no source: taking one out could make them agree. The
+ * first source of a token is the one it writes to; one that may only read goes on with the next, unless that is a scope source.
  */
 function tokenSourcesWithout(row: Row, id: string): Row {
   const set: Row = {};
+  const permissions = coerceLegacyPermissions(row.permissions);
+  if (grantFromTokenRow(row as unknown as TokenGrantRow).drift?.includes('sources')) {
+    return { source_grant: 'none', source_id: null, federated_read: [], ...(permissions ? { permissions: JSON.stringify({ ...permissions, source_id: [] }) } : {}) };
+  }
   const readsOnly = normalizeTokenScopes(row.scopes)?.every(scope => scope === 'read') ?? false;
   const list = (stored: unknown): string[] => {
     const all = Array.isArray(stored) ? stored.filter((s): s is string => typeof s === 'string' && s.length > 0) : [];
-    return all[0] === id && !readsOnly ? [] : all.filter(s => s !== id);
+    const left = all.filter(s => s !== id);
+    return all[0] === id && (!readsOnly || names(row.attest_sources, left[0] ?? '')) ? [] : left;
   };
   const reads = list(row.federated_read);
   if (row.source_id === id && row.source_grant === 'federated' && reads.length) Object.assign(set, { source_id: reads[0], federated_read: reads });
   else if (row.source_id === id) Object.assign(set, { source_grant: 'none', source_id: null, federated_read: [] });
   else if (names(row.federated_read, id)) set.federated_read = reads;
-  const permissions = coerceLegacyPermissions(row.permissions);
   const stored = permissions?.source_id;
   if (stored === id || names(stored, id)) set.permissions = JSON.stringify({ ...permissions, source_id: list(stored) });
   return set;
@@ -100,8 +96,14 @@ export async function dropSourceFromGrants(tx: Tx, id: string): Promise<string[]
     const before = grantFromRow(row);
     const label = `OAuth client "${before.clientName}" (${before.clientId})`, fix = `gbrain auth rescope --client ${before.clientId} --sources <ids>`;
     if (!before.federatedRead.includes(id)) { say(label, false, fix); continue; }
-    if (!('source_grant' in row)) { lines.push(`${label} still names source '${id}', because this brain's upgrade is not finished. Finish it (gbrain upgrade), then: ${fix}`); continue; }
     const federatedRead = before.federatedRead.filter(s => s !== id);
+    // Before migration v203 a client has no word for "no source".
+    if (!('source_grant' in row)) {
+      await update(tx, 'oauth_clients', before.clientId, { federated_read: federatedRead });
+      if (federatedRead.length && row.source_id !== id) say(label, false, fix);
+      else lines.push(`${label} still names source '${id}', because this brain's upgrade is not finished. Finish it (gbrain upgrade), then: ${fix}`);
+      continue;
+    }
     const none = federatedRead.length === 0;
     const { persistGrant } = await import('./service.ts');
     await persistGrant(sqlQueryForEngine(tx as BrainEngine), before, { ...before, federatedRead, revision: before.revision + 1,

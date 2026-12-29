@@ -14,7 +14,7 @@ import type { RawQuery } from './executor.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { renderFragment } from './fragment.ts';
 import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
-import { dropSourceFromGrants, lockGrantsNaming } from '../grants/removed-source.ts';
+import { dropSourceFromGrants } from '../grants/removed-source.ts';
 import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 
@@ -436,7 +436,6 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
   let stranded = 0;
   // One transaction: the facts of a source that stays are left as they were.
   const deleted = await exec.transaction(async tx => {
-    await lockGrantsNaming(tx, id);
     if ((await tx.run(sqlFragment`SELECT 1 FROM sources WHERE id = ${id} ${expired} FOR UPDATE`)).rows.length) await keepFactReadersWithoutPages(tx, { leaving: id });
     const { rows } = await tx.run<{ id: string | null; stranded: number }>(sqlFragment`
     WITH rehomed AS (${trustedSql(rehomeNeedsRederiveSql('$1'))}),

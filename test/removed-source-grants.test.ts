@@ -147,17 +147,18 @@ for (const backend of testBackends()) {
       expect(await bindMemberSource(engine, 'alice-example', 'notes')).toMatchObject({ owners: ['alice-example'], changed: false });
     }), 60_000);
 
-    test('a token whose stored grants disagree loses the source in both, and nothing else', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    test('a token whose stored grants disagree about sources is left with none, and any other token loses only this one', () => withEnv({ GBRAIN_HOME: home }, async () => {
       await add('gone');
       for (const name of ['drift-sources', 'drift-takes', 'drift-copy']) await token(engine, name, ['other', 'gone']);
       const edit = (name: string, axis: string, value: string) => engine.executeRaw('UPDATE access_tokens SET permissions = permissions || jsonb_build_object($2::text, $3::text::jsonb) WHERE name = $1', [name, axis, value]);
-      await edit('drift-sources', 'source_id', '["default"]');
+      await edit('drift-sources', 'source_id', '["other"]');
       await edit('drift-takes', 'takes_holders', '["world","alice-example"]');
       await edit('drift-copy', 'source_id', '["gone","other"]');
       await deleteSourceRow(engine, 'gone');
       const rows = await engine.executeRaw<Record<string, any>>("SELECT * FROM access_tokens WHERE name LIKE 'drift-%' ORDER BY name");
-      expect(rows.map(row => [row.federated_read, row.permissions.source_id])).toEqual([[['other'], []], [['other'], ['default']], [['other'], ['other']]]);
-      expect(rows.map(row => grantFromTokenRow(row).drift)).toEqual([['sources'], ['sources'], ['takes-holders']]);
+      expect(rows.map(row => [row.federated_read, row.permissions.source_id])).toEqual([[[], []], [[], []], [['other'], ['other']]]);
+      expect(rows.map(row => grantFromTokenRow(row).drift)).toEqual([[], [], ['takes-holders']]);
+      expect(rows.map(row => grantFromTokenRow(row).sources.kind)).toEqual(['none', 'none', 'federated']);
       expect(rows[2]!.permissions.takes_holders).toEqual(['world', 'alice-example']);
     }), 60_000);
 
@@ -173,21 +174,30 @@ for (const backend of testBackends()) {
       expect(await right('scope-two')).toEqual({ system: 'qm', ops: ['memory_write'], sources: ['scope-b'] });
     }), 60_000);
 
-    if (backend === 'postgres') test('a grant change under way finishes first, and neither side fails', () => withEnv({ GBRAIN_HOME: home }, async () => {
-      await add('busy');
-      const { token: key } = await token(engine, 'busy-reader', ['other', 'busy']);
+    if (backend === 'postgres') for (const first of ['key', 'source'] as const) test(`${first === 'key' ? 'a grant change' : 'a write'} under way at the same time leaves no key on the removed source`, () => withEnv({ GBRAIN_HOME: home }, async () => {
+      const source = `busy-${first}`;
+      await add(source);
+      const { token: key } = await token(engine, source, ['other', source]);
+      const steps = [`SELECT id FROM access_tokens WHERE name = '${source}' FOR ${first === 'key' ? 'UPDATE' : 'SHARE'}`, `SELECT id FROM sources WHERE id = '${source}' FOR SHARE`];
+      if (first === 'source') steps.reverse();
       let locked!: () => void;
       const underWay = new Promise<void>(resolve => { locked = resolve; });
-      const change = engine.transaction(async tx => {
-        await tx.executeRaw("SELECT id FROM access_tokens WHERE name = 'busy-reader' FOR UPDATE");
+      const other = engine.transaction(async tx => {
+        await tx.executeRaw(steps[0]!);
         locked();
         await Bun.sleep(400);
-        await tx.executeRaw("SELECT id FROM sources WHERE id = 'busy' FOR SHARE");
+        await tx.executeRaw(steps[1]!);
       });
       await underWay;
-      expect(await Promise.all([change, deleteSourceRow(engine, 'busy')])).toEqual([undefined, true]);
-      await add('busy'); await page('busy');
-      expect(await reads(engine, key, 'busy')).toBe(false);
+      const [change, removal] = await Promise.allSettled([other, deleteSourceRow(engine, source)]);
+      if (first === 'source') expect([change.status, removal]).toEqual(['fulfilled', { status: 'fulfilled', value: true }]);
+      // Postgres ends one of the two and undoes it whole; the same command again finishes a removal it ended.
+      if (removal.status === 'rejected') {
+        expect(change.status).toBe('fulfilled');
+        expect(await deleteSourceRow(engine, source)).toBe(true);
+      }
+      await add(source); await page(source);
+      expect(await reads(engine, key, source)).toBe(false);
     }), 60_000);
 
     test('removal on a managed brain', () => managedBrain(async brain => {

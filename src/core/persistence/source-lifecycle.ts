@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
-import { dropSourceFromGrants, lockGrantsNaming } from '../grants/removed-source.ts';
+import { dropSourceFromGrants } from '../grants/removed-source.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -419,7 +419,6 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         if(n===null)deleted=limit=Math.ceil(limit/2);else deleted=n;
       }
     const receipt=await topologyTransaction(engine,async tx=>{
-    if(input.operation==='remove'||input.operation==='purge') await lockGrantsNaming(tx,input.sourceId);
     await assertWriterAdminState(tx,input.expectedAdminState);
     await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
     const sources=await lockTopologyRows(tx,input.sourceId,bindings);

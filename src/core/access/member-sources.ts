@@ -48,8 +48,9 @@ export async function bindMemberSource(engine: BrainEngine, rawMember: unknown, 
   const owners = (await sourceOwners(engine, source)).filter(o => !stale.includes(o));
   const changed = !owners.includes(member.id);
   if (changed && !opts.dryRun) {
+    // The new binding first, so the source is never without one.
+    await engine.executeRaw('INSERT INTO access_member_sources (member_id, source_id) VALUES ($1, $2) ON CONFLICT (member_id, source_id) DO UPDATE SET created_at = now()', [member.id, source]);
     await engine.executeRaw(`DELETE ${older}`, [source]);
-    await engine.executeRaw('INSERT INTO access_member_sources (member_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [member.id, source]);
   }
   const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT member_id, source_id, created_at FROM access_member_sources WHERE member_id = $1 AND source_id = $2', [member.id, source]);
   return { binding: row ? toBinding(row) : { member_id: member.id, source_id: source, created_at: null }, applied: changed && !opts.dryRun, changed,
