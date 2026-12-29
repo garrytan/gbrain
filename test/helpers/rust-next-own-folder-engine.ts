@@ -1,0 +1,162 @@
+/**
+ * `gbrain engine move` and `gbrain engine back` for the brain that `gbrain init` makes: gbrain keeps its pages as files too, in a folder that it made itself.
+ *
+ * 1. Protects: the brain everybody starts with can be moved and brought back, and afterwards its files say what its pages say.
+ * 2. Fails when: such a brain is refused, a page saved on the Rust engine doesn't come back, or a file is missing, left behind or says something else.
+ * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The brain is PGLite, or the empty database GBRAIN_TEST_COPY_DATABASE_URL names.
+ * 4. No production seam: the commands run as their own processes.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { parseMarkdown } from '../../src/core/markdown.ts';
+
+const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
+const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'of-')));
+const homes: string[] = [];
+type Row = Record<string, any>;
+
+async function gbrain(home: string, args: string[], stdin = '', killAfter?: number) {
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+  const kill = killAfter === undefined ? undefined : setTimeout(() => p.kill('SIGKILL'), killAfter);
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  clearTimeout(kill);
+  return { out, err, code };
+}
+async function done(home: string, args: string[], stdin = ''): Promise<string> {
+  const { out, err, code } = await gbrain(home, args, stdin);
+  expect(code, `gbrain ${args.join(' ')}\n${out}\n${err}`).toBe(0);
+  return out;
+}
+const put = (home: string, slug: string, text: string, source = 'default') => done(home, ['put', slug, '--force', '--source', source], text);
+const folder = (home: string) => [...new Bun.Glob('*/default').scanSync({ cwd: join(home, '.gbrain', 'content'), onlyFiles: false, absolute: true })][0]!;
+const configOf = (home: string) => JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as Row;
+async function inOld<T>(home: string, what: (engine: BrainEngine) => Promise<T>): Promise<T> {
+  const engine = url ? new PostgresEngine() : new PGLiteEngine(), config = configOf(home);
+  await engine.connect(url ? { engine: 'postgres', database_url: url } : { engine: 'pglite', database_path: (config.moved_from ?? config).database_path });
+  try { return await withEngineScope(engine, () => what(engine)); } finally { await engine.disconnect(); }
+}
+
+async function brain(): Promise<string> {
+  const home = join(root, `h${homes.length + 1}`);
+  homes.push(home);
+  mkdirSync(home);
+  if (url) {
+    const engine = new PostgresEngine();
+    await engine.connect({ engine: 'postgres', database_url: url });
+    try { await engine.executeRaw('DROP SCHEMA public CASCADE'); await engine.executeRaw('CREATE SCHEMA public'); } finally { await engine.disconnect(); }
+  }
+  await done(home, ['init', ...(url ? ['--url', url] : ['--pglite']), '--no-embedding', '--non-interactive']);
+  await done(home, ['sources', 'add', 'desk']);
+  await put(home, 'people/alice-example', '---\ntitle: Alice\ntype: person\n---\n\nAlice works at Acme.\n\n<!-- timeline -->\n\n- 2026-01-01 | Met.\n');
+  await done(home, ['remember', 'Alice likes tea', '--entity', 'people/alice-example', '--provenance', 'chat', '--source', 'default']);
+  for (const slug of ['same', 'changes', 'closes', 'goes', 'purged', 'moves', 'returns', 'gone']) await put(home, `notes/${slug}`, `# ${slug}\n\nThe page ${slug}.\n`);
+  for (const slug of ['secret', 'opens']) await put(home, `notes/${slug}`, `---\nvisibility: private\n---\n# ${slug}\n\nThe page ${slug}.\n`);
+  await put(home, 'notes/arrives', '# arrives\n\nThe page arrives.\n', 'desk');
+  await done(home, ['delete', 'notes/gone', '--force', '--source', 'default']);
+  return home;
+}
+const over = (home: string, killAfter?: number) => gbrain(home, ['engine', 'move', '--to', join(home, 'rust')], '', killAfter);
+
+async function move(home: string, slug: string, from: string, to: string): Promise<void> {
+  const seen = JSON.parse(await done(home, ['pages', 'move', slug, '--from', from, '--to', to, '--json'])) as Row;
+  expect(seen.blocked ?? []).toEqual([]);
+  await done(home, ['pages', 'move', slug, '--from', from, '--to', to, '--apply', '--expect', seen.hash ?? seen.expect]);
+}
+async function work(home: string): Promise<void> {
+  await put(home, 'notes/changes', '# changes\n\nIt says something else.\n');
+  await put(home, 'notes/closes', '---\nvisibility: private\n---\n# closes\n\nThe page closes.\n');
+  await put(home, 'notes/opens', '---\nvisibility: world\n---\n# opens\n\nThe page opens.\n');
+  await put(home, 'notes/new', '# new\n\nThe page new.\n');
+  await put(home, 'notes/new-secret', '---\nvisibility: private\n---\n# new-secret\n\nThe page new-secret.\n');
+  await put(home, 'people/alice-example', '---\ntitle: Alice\ntype: person\n---\n\nAlice works at Acme, still.\n\n<!-- timeline -->\n\n- 2026-01-01 | Met.\n');
+  await done(home, ['remember', 'Alice plays chess', '--entity', 'people/alice-example', '--provenance', 'chat', '--source', 'default']);
+  await done(home, ['delete', 'notes/goes', '--force', '--source', 'default']);
+  await done(home, ['delete', 'notes/purged', '--purge', '--force', '--source', 'default']);
+  await done(home, ['delete', 'notes/returns', '--force', '--source', 'default']);
+  await done(home, ['restore', 'notes/returns', '--source', 'default']);
+  await move(home, 'notes/moves', 'default', 'desk');
+  await move(home, 'notes/arrives', 'desk', 'default');
+}
+
+/** The files of the folder say what the pages of its source say, and there are no others. */
+async function expectTheWork(home: string): Promise<void> {
+  const { pages, facts } = await inOld(home, async e => ({
+    pages: await e.executeRaw<Row>("SELECT source_id, slug, title, compiled_truth, timeline, frontmatter, source_path FROM pages WHERE deleted_at IS NULL AND type <> 'skill' ORDER BY source_id, slug"),
+    facts: await e.executeRaw<Row>('SELECT fact FROM facts WHERE expired_at IS NULL ORDER BY fact'),
+  }));
+  const names = pages.map(p => `${p.source_id}/${p.slug}`);
+  expect(names).toEqual([...['arrives', 'changes', 'closes', 'new', 'new-secret', 'opens', 'returns', 'same', 'secret'].map(n => `default/notes/${n}`), 'default/people/alice-example', 'desk/notes/moves']);
+  expect(facts.map(f => f.fact)).toEqual(['Alice likes tea', 'Alice plays chess']);
+  const text = (slug: string) => pages.find(p => p.slug === slug)!;
+  expect(text('notes/changes').compiled_truth).toContain('something else');
+  expect(text('people/alice-example').compiled_truth).toContain('Acme, still.');
+  expect(['closes', 'new-secret', 'secret', 'opens', 'new'].map(n => text(`notes/${n}`).frontmatter.visibility === 'private')).toEqual([true, true, true, false, false]);
+  const files = [...new Bun.Glob('{notes,people}/**/*.md').scanSync(folder(home))].map(f => f.replace(/\.md$/, '')).sort();
+  expect(files).toEqual(pages.filter(p => p.source_id === 'default').map(p => p.slug).sort());
+  for (const p of pages.filter(x => x.source_id === 'default')) {
+    const said = parseMarkdown(readFileSync(join(folder(home), `${p.slug}.md`), 'utf8'));
+    expect([p.slug, said.compiled_truth.trim(), said.timeline.trim(), said.frontmatter.visibility]).toEqual([p.slug, p.compiled_truth.trim(), p.timeline.trim(), p.frontmatter.visibility]);
+  }
+}
+
+describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
+  afterAll(() => {
+    for (const home of homes) Bun.spawnSync([PROGRAM, 'stop', join(home, 'rust')]);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test('goes over and back, and its files say what its pages say', async () => {
+    const home = await brain();
+    const there = await over(home);
+    expect([there.code, there.err]).toEqual([0, expect.any(String)]);
+    expect(configOf(home).engine).toBe('rust-next');
+    await work(home);
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.out, back.err]).toEqual([0, expect.stringContaining('is in this brain'), expect.any(String)]);
+    await expectTheWork(home);
+    // Every file is as gbrain left it, so the next save takes it.
+    for (const slug of ['same', 'changes', 'closes', 'opens', 'arrives', 'returns']) await put(home, `notes/${slug}`, `# ${slug}\n\nSaved again.\n`);
+    await done(home, ['restore', 'notes/gone', '--force', '--source', 'default']);
+    expect(existsSync(join(folder(home), 'notes/gone.md'))).toBe(true);
+  }, 300_000);
+
+  test('comes back too when the folder was changed by hand, and what was in it is kept beside', async () => {
+    const home = await brain();
+    expect((await over(home)).code).toBe(0);
+    await work(home);
+    const at = (slug: string) => join(folder(home), `${slug}.md`);
+    const edited = ['notes/changes', 'notes/closes', 'notes/goes', 'notes/purged', 'notes/moves', 'notes/new', 'notes/arrives'];
+    for (const slug of edited) writeFileSync(at(slug), `# By hand\n\nSomebody wrote this into ${slug}.\n`);
+    rmSync(at('people/alice-example'));
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.out, back.err]).toEqual([0, expect.stringContaining('is in this brain'), expect.any(String)]);
+    await expectTheWork(home);
+    const beside = join(home, '.gbrain', 'moved-back');
+    const kept = [...new Bun.Glob('**/*.md').scanSync(beside)].map(f => readFileSync(join(beside, f), 'utf8')).sort();
+    expect(kept).toEqual(edited.map(slug => `# By hand\n\nSomebody wrote this into ${slug}.\n`).sort());
+    for (const slug of edited) expect(back.err).toContain(`default/${slug}: its file was changed in the folder`);
+  }, 300_000);
+
+  test('comes back the same when it is killed on the way', async () => {
+    const home = await brain();
+    expect((await over(home)).code).toBe(0);
+    await work(home);
+    let kills = 0;
+    for (let after = 1_200; ; after += 400) {
+      const back = await gbrain(home, ['engine', 'back'], '', after);
+      if (back.code === 0) break;
+      expect(back.err).not.toContain('Fix:');
+      kills++;
+    }
+    expect(kills).toBeGreaterThan(2);
+    await expectTheWork(home);
+  }, 600_000);
+});

@@ -19,11 +19,11 @@ const KEPT = 'Your save left out something that was added to this page separatel
  * Settles a whole-page save (`put_page`, `capture`) with the facts filed on the page, and records what it kept: the
  * outcome says only that something was, because every reader of the receipt gets it as it is, and the ids go into the
  * stored authority, which no version of gbrain serves. An enforced member's save (`keep_hidden_rows`) records none.
- * With `facts_settled` the save has every fact of the page already, and nothing is kept against it.
+ * With `brought_back` the save has every fact of the page already, and nothing is kept against it.
  */
 export function savedPageFacts(engine: BrainEngine, row: WriteRequest, prior: Body, writer: WriteTrust | null): { settle(page: { compiled_truth: string; timeline: string }): Promise<SettledPageFacts | null>; record(tx: BrainEngine): Promise<Record<string, unknown>> } | null {
   const p = row.intent ?? {};
-  if (p.kind || p.facts_settled === true || row.operation !== 'put_page' && row.operation !== 'capture') return null;
+  if (p.kind || p.brought_back || row.operation !== 'put_page' && row.operation !== 'capture') return null;
   let kept: number[] = [];
   return {
     settle: async page => settlePageFacts(engine, { sourceId: row.source_id, slug: row.slug, page, prior, hidden: row.authority.remote || p.keep_hidden_rows === true,

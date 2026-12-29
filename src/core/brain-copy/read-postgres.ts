@@ -29,7 +29,7 @@ import {
 } from '../search/private-visibility.ts';
 import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
 import { chunkGenerationFilter, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
-import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, REFUSED } from './tables.ts';
+import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, ONLY_OURS, REFUSED } from './tables.ts';
 
 type Raw = Record<string, unknown>;
 type Reader = BrainEngine;
@@ -119,6 +119,11 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     else if (fate === 'refused') refusals.push(`${table} (${there} rows): ${REFUSED[table]}. A copy without them would show pages to people who may not read them.`);
     else if (fate === 'not_needed') notNeeded.push({ table, rows: there });
     else if (typeof fate === 'object') left.set(fate.leave_out, (left.get(fate.leave_out) ?? 0) + there);
+  }
+  for (const [kind, isOurs] of Object.entries(ONLY_OURS)) {
+    if (!left.has(kind) || leaveOut.includes(kind) || (await tx.executeRaw<{ ours: boolean }>(`SELECT ${isOurs} AS ours`))[0]?.ours !== true) continue;
+    left.delete(kind);
+    notNeeded.push(...LEFT_OUT[kind]!.tables.flatMap(table => (rows.has(table) ? [{ table, rows: rows.get(table)! }] : [])));
   }
   if (!rows.has('sources')) refusals.push('It has no source, so nothing in it belongs anywhere.');
   const readers = await count(`pages p WHERE ${namesReadersSql('p')} OR cardinality(p.page_readers) > 0 OR cardinality(p.folder_rule_ids) > 0`);

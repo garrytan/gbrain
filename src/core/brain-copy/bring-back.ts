@@ -26,6 +26,7 @@ import { readHonorAliases } from '../search/private-visibility.ts';
 import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
 import { holdAgainst } from './bring-check.ts';
+import { Folders, type Keep } from './bring-files.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
 import { atOneMoment, factsOn, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
 
@@ -68,20 +69,29 @@ export interface There {
 /** Where a page waits while another one has its place. Nobody reads it without being told of it. */
 const ASIDE = 'moved-back-aside';
 
-export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, there: There, say: (line: string) => void): Promise<Brought> {
+export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, there: There, keep: Keep, say: (line: string) => void): Promise<Brought> {
   const brought: Brought = { saved: 0, deleted: 0, purged: 0, moved: 0, forgotten: 0, versions: 0, same: 0, differences: [] };
   const { changes } = there;
   const run = randomUUID().slice(0, 8);
   let writes = 0;
   const ctx = (sourceId: string) => ({ engine, config, logger: { info: () => undefined, warn: () => undefined, error: () => undefined }, dryRun: false, remote: false, sourceId }) as unknown as OperationContext;
   const save = async (operation: string, page: { source: string; slug: string }, params: Raw) => {
-    await submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params }, waitMs: 120_000 } as never);
+    const submit = (over: string | true) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, brought_back: over }, waitMs: 120_000 } as never);
+    try { await submit(true); } catch (e) {
+      const changed = e instanceof OperationError && e.code === 'source_changed' ? await folders.keepChanged(page) : undefined;
+      if (changed === undefined) throw e;
+      await submit(changed);
+    }
   };
   const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
     await readHonorAliases(tx);
     return what(tx);
   }), { readOnly: true });
+  const folders = await Folders.of(engine, keep, async page => {
+    const [p] = await reading(async tx => readPages(tx, seen, (await pagesNamed(tx, [page])).map(x => x.id)));
+    if (p) await save('put_page', page, { content: await reading(tx => wholeFile(tx, p)), force: true, allow_empty: true });
+  });
   const named = async (page: { source: string; slug: string }) => (await reading(tx => pagesNamed(tx, [page])))[0];
 
   const light = new Map<number, { gone: boolean; deleted: boolean; private: boolean; current: boolean; source: string; slug: string }>();
@@ -144,7 +154,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       const stored = textOf(body);
       try {
         const whole = withHiddenFacts(file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? [], page.slug);
-        await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true, facts_settled: true });
+        await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true });
         isLive = true;
         if (isHoldingSlug(page.slug)) await nameSubjects(engine, await reading(tx => factsOn(tx, at)), (c.facts ?? []).map(([, f]) => f).filter(f => !f.expired_at));
       } catch (e) {
@@ -158,8 +168,9 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   };
   const copied = new Map((await here()).filter(p => isCopied(p.id)).map(p => [p.id, p]));
   for await (const c of pages()) { const at = copied.get(c.number); if (at) await bring(c, at); }
-  brought.moved = await moveAll(engine, reading, seen, copied, light, save);
+  brought.moved = await moveAll(engine, reading, seen, copied, light, save, folders);
   for await (const c of pages()) if (!copied.has(c.number)) await bring(c, await named(c.page) ?? c.page);
+  await folders.finish();
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
   // A fact that somebody forgot there. One whose page still says it was only written anew there, and is still the same one here.
@@ -178,6 +189,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   }
   const gone = [...light].filter(([id, p]) => p.gone && isCopied(id)).map(([id]) => id);
   for (const p of await engine.executeRaw<Raw>('SELECT source_id AS source, slug FROM pages WHERE id = ANY($1::int[])', [gone])) brought.differences.push({ name: `${s(p.source)}/${s(p.slug)}`, how: 'it was purged there and is still here', what: 'lost' });
+  brought.differences.push(...folders.notes.map(note => ({ ...note, what: 'note' as const })));
   await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
 
   for await (const { number, fact } of changes()) {
@@ -214,7 +226,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
 type Save = (operation: string, page: { source: string; slug: string }, params: Raw) => Promise<void>;
 
 /** Every copied page gets the place that it has there. */
-async function moveAll(engine: BrainEngine, reading: Reading, seen: Survey, copied: Map<number, Here>, light: Map<number, { source: string; current: boolean }>, save: Save): Promise<number> {
+async function moveAll(engine: BrainEngine, reading: Reading, seen: Survey, copied: Map<number, Here>, light: Map<number, { source: string; current: boolean }>, save: Save, folders: Folders): Promise<number> {
   const goes = (id: number) => { const [at, to] = [copied.get(id), light.get(id)]; return at && to!.current && to!.source !== at.source ? to!.source : undefined; };
   let left = [...copied.values()].filter(p => goes(p.id) !== undefined);
   const count = left.length;
@@ -225,12 +237,13 @@ async function moveAll(engine: BrainEngine, reading: Reading, seen: Survey, copi
       const [other] = await engine.executeRaw<Raw>('SELECT id, deleted_at IS NOT NULL AS deleted FROM pages WHERE (source_id, slug) = ($1, $2)', [to, page.slug]);
       if (other && goes(n(other.id)) !== undefined) { stuck.push(page); continue; }
       if (other) await giveUp(engine, reading, seen, page.id, { id: n(other.id), source: to, slug: page.slug, deleted: other.deleted === true }, save);
-      await move(engine, page, to);
+      await move(engine, page, to, folders);
+      await folders.arrive({ source: to, slug: page.slug });
       page.source = to;
     }
     if (stuck.length === left.length) {
       await writeRows(engine, tx => tx.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": false}') ON CONFLICT DO NOTHING`, [ASIDE]));
-      await move(engine, stuck[0]!, ASIDE);
+      await move(engine, stuck[0]!, ASIDE, folders);
       stuck[0]!.source = ASIDE;
     }
     left = stuck;
@@ -361,7 +374,8 @@ export function withHeldTakes(file: string, stored: string, hidden: Hidden['take
 }
 
 /** Moves a page with all that hangs on it, as `gbrain pages move` does, but in the database alone. */
-async function move(engine: BrainEngine, page: Here, to: string): Promise<void> {
+async function move(engine: BrainEngine, page: Here, to: string, folders: Folders): Promise<void> {
+  const leaves = await folders.leaving(page, to);
   const attribution = await maintenanceAttribution(engine);
   const publicationId = randomUUID(), beliefs = { appended: 0 };
   await engine.transaction(async tx => {
@@ -376,8 +390,10 @@ async function move(engine: BrainEngine, page: Here, to: string): Promise<void> 
       await refreshRelationships(tx, links);
       if (sealed) await sealAgain(tx, { ...sealed, source: to });
     })), attribution);
+    await leaves(tx);
   });
   if (beliefs.appended) await markBeliefCommits(engine, [publicationId]);
+  await folders.left();
 }
 
 /**

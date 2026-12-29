@@ -22,6 +22,7 @@ import { withEngineScope } from '../core/engine-scope.ts';
 import { LATEST_VERSION } from '../core/migrate.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
+import { syncContentDirectory } from '../core/sync-applicability.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { copyBrain, reason, report } from './engine-copy.ts';
 
@@ -112,8 +113,11 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
       await engine.transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); await survey(tx, columnOf, leaveOut); }), { readOnly: true });
       const checkouts = await engine.executeRaw<{ id: string; path: string }>(`SELECT id, local_path AS path FROM sources WHERE local_path IS NOT NULL
         UNION ALL SELECT key, value FROM config WHERE key = 'sync.repo_path' AND value <> '' ORDER BY 1`);
-      if (checkouts.length) {
-        throw opError('config_error', `Sources of this brain have files in a folder of their own, which can't be moved yet: ${checkouts.map(c => `${c.id} (${c.path})`).join(', ')}.`, 'Stay on this engine for now. gbrain engine copy makes a copy to try. Nothing was changed.');
+      const owned = new Map<string, string>();
+      for (const c of checkouts) if ((await syncContentDirectory(engine, { sourceId: c.id, repoPath: c.path }))) owned.set(c.path, c.id);
+      const theirs = checkouts.filter(c => !owned.has(c.path));
+      if (theirs.length) {
+        throw opError('config_error', `Sources of this brain have files in a folder of their own, which can't be moved yet: ${theirs.map(c => `${c.id} (${c.path})`).join(', ')}.`, 'Stay on this engine for now. gbrain engine copy makes a copy to try. Nothing was changed.');
       }
       say('Closing the brain for saves.');
       const began = Date.now();
@@ -248,8 +252,14 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   }
   const there: There = { changes: () => all('changed', 'changed'), pages: () => all('pages', 'pages'), privateFacts: () => all('private_facts', 'private_facts') };
   say('Bringing back what was saved on the Rust engine.');
+  const keep = (name: string, bytes: Uint8Array) => {
+    const path = join(configDir(), 'moved-back', `${name}.md`);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, bytes, { mode: 0o600 });
+    return path;
+  };
   const notes = await bringAccess(engine, session.first.access as Access, async () => (await look())[1]);
-  const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, there, say);
+  const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, there, keep, say);
   const differences = [...notes, ...found];
   const stops = differences.filter(d => d.what === 'lost' || (d.what === 'text' && !keepBeside));
   const lines = (some: Difference[]) => some.map(d => `  ${d.name}: ${d.how}`);
@@ -261,11 +271,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
     return 1;
   }
   const beside = differences.filter(d => d.what === 'text' && d.file !== undefined);
-  for (const d of beside) {
-    const path = join(configDir(), 'moved-back', `${d.name}.md`);
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, d.file!, { mode: 0o600 });
-  }
+  for (const d of beside) keep(d.name, Buffer.from(d.file!));
   if (beside.length) say(`The text that ${beside.length} pages had on the Rust engine is in ${join(configDir(), 'moved-back')}.`);
   lines(differences).forEach(l => say(l));
   return counts;

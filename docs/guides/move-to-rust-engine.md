@@ -11,7 +11,7 @@ export GBRAIN_RUST_NEXT_BIN=/abs/gbrain-engine      # how to build it: copy-to-r
 gbrain engine move --to ~/brain-rust
 ```
 
-1. It checks that everything can come along, and stops before it changes anything if not. [What can't](copy-to-rust-engine.md#what-it-cant-bring-over) is the same as for a copy, and is named with its number of rows. `--leave-out skills,tasks` moves the rest. The old brain keeps
+1. It checks that everything can come along, and stops before it changes anything if not. [What can't](copy-to-rust-engine.md#what-it-cant-bring-over) is the same as for a copy, and is named with its number of rows. The skills and the empty history that gbrain itself puts into a new brain don't count. `--leave-out skills,tasks` moves the rest. The old brain keeps
    what was left out.
 2. It closes the old brain for saves, and finishes those that were accepted. Reading goes on. Whoever saves meanwhile, also from a `gbrain serve` that has been running for days, is told that nothing was saved, and why.
 3. It copies everything into the new folder and compares both, row by row.
@@ -24,7 +24,7 @@ The old brain is still there, as it was. It takes no saves, so nobody goes on wr
 
 It doesn't move yet:
 
-- a brain with a source that has its files in a folder of their own, such as a Git checkout that `gbrain sync` reads (`sources.local_path`);
+- a brain with a source whose files are in a folder of your own, such as a Git checkout that `gbrain sync` reads (`sources.local_path`). The folder that `gbrain init` makes under `~/.gbrain/content` is fine;
 - a brain whose address is only in `GBRAIN_DATABASE_URL` or `DATABASE_URL`, in your shell or in `~/.gbrain/.env`: write it into `config.json` first.
 
 ## Back
@@ -34,7 +34,8 @@ gbrain engine back
 ```
 
 First it marks everything private that is private in one of the two brains, so nothing private is open even if it stops halfway. Then it saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, facts, takes, timeline entries, and the older versions
-that were made since. A purged page is purged there too. Then it compares, opens the old brain and changes `config.json` back. Pages nobody touched stay exactly as they were. If gbrain was upgraded since the move, it upgrades the old brain first.
+that were made since. A purged page is purged there too. Then it compares, opens the old brain and changes `config.json` back. Pages nobody touched stay exactly as they were.
+The files in the old brain's own folder follow its pages. If you changed one of those files by hand in the meantime, the page wins, and your text is kept in `~/.gbrain/moved-back` and named. If gbrain was upgraded since the move, it upgrades the old brain first.
 
 It goes back only if everything arrived. Otherwise it names what differs, the Rust engine stays in use, and nothing you saved is lost:
 

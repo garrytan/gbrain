@@ -355,7 +355,7 @@ async function currentPin(engine: BrainEngine, sourceId: string, page: MovePlanP
   return { revision: snapshot.revision, file: drift.path && drift.file_hash ? { path: drift.path, hash: drift.file_hash } : null };
 }
 
-const cleanupIntent = (file: OldFile, movedTo: string) =>
+export const cleanupIntent = (file: OldFile, movedTo: string) =>
   ({ kind: PAGE_MOVE_CLEANUP_INTENT, expected_revision: null, path: file.path, target: { path: file.path, hash: file.hash, moved_to: movedTo } });
 
 /** The file a moved page left in its old source because its removal failed: at the same path and still byte for byte the page's. */
