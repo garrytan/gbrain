@@ -12,9 +12,10 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, renderFactsTable, 
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
-import { findTimelineSplitIndex, parseMarkdown, parseMarkdownHead } from '../markdown.ts';
+import { explicitMarkdownTitle, findTimelineSplitIndex, parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../markdown.ts';
+import type { Page } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
-import { opError } from '../ops/contract.ts';
+import { opError, OperationError } from '../ops/contract.ts';
 import { sealPageTextProjection } from '../page-state/text-seal.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from '../persistence/context.ts';
@@ -91,8 +92,10 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     await atOneMoment(tx);
     await readHonorAliases(tx);
     const [p] = await readPages(tx, seen, [id]);
-    return p && { ...p, facts: await factsOn(tx, p.page as { source: string; slug: string }) } as Raw & { facts: Awaited<ReturnType<typeof factsOn>> };
+    if (p && p.no_file) p.file = await wholeFile(tx, p);
+    return p && { ...p, facts: await factsOn(tx, p.page as { source: string; slug: string }) } as Raw & { body: Body; facts: Awaited<ReturnType<typeof factsOn>> };
   }), { readOnly: true });
+  const refused = new Map<string, string>();
   let done = 0;
   for await (const { page, ...c } of pages()) {
     if (++done % 100 === 0) say(`${done} pages are back.`);
@@ -101,12 +104,19 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     if (page.deleted_at && was?.deleted === true) continue;
     if (was?.deleted) await save('restore_page', page, {});
     const before = was ? await read(n(was.id)) : undefined;
-    if (!page.deleted_at && before && before.private === c.private && (typeof c.file !== 'string' || differs(c.file, s(before.file), hidden) === null)) continue;
+    if (!page.deleted_at && before && before.private === c.private && (typeof c.file !== 'string' || differs(c.file, s(before.file), hidden, before.body) === null)) continue;
     if (typeof c.file === 'string') {
-      const body = (before?.body ?? {}) as { truth?: string; timeline?: string; open?: [string, string] };
-      const stored = `${s(body.truth)}\n${s(body.timeline)}`;
+      const body = before?.body ?? {};
+      const stored = textOf(body);
       const file = withHiddenFacts(c.file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? []);
-      await save('put_page', page, { content: withHeldTakes(file, stored, hidden.takes), force: true });
+      try {
+        await save('put_page', page, { content: withHeldTakes(file, stored, hidden.takes), force: true });
+      } catch (e) {
+        // One page that this brain can't take, such as one that is too long for it, keeps nobody from going back.
+        if (!(e instanceof OperationError)) throw e;
+        refused.set(nameOf(page), e.message);
+        continue;
+      }
     }
     if (page.deleted_at) await save('delete_page', page, { force: true });
     if (page.deleted_at) brought.deleted++; else brought.saved++;
@@ -123,24 +133,31 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     brought.forgotten++;
   }
 
+  for await (const { number, fact } of changes()) {
+    if (fact && !fact.page && number > seen.factsAfter + n(of.facts)) brought.differences.push({ name: `${s(fact.source)}/${s(fact.subject)}`, how: `the fact "${s(fact.text)}" belongs to no page`, what: 'lost' });
+  }
   for await (const { page, ...c } of pages()) {
     const [now] = await engine.executeRaw<Raw>('SELECT id FROM pages WHERE (source_id, slug) = ($1, $2)', [page.source, page.slug]);
     const p = now ? await read(n(now.id)) : undefined;
     const hidden = hiddenOf(page, c.facts);
     const differ = (how: string, what: Difference['what'], file?: string) => brought.differences.push({ name: nameOf(page), how, what, ...(file === undefined ? {} : { file }) });
     const saysActive = new Set(typeof c.file === 'string' ? parseFactsFence(c.file).facts.filter(f => f.active).map(f => plain(f.claim)) : []);
-    if (!p) { differ('it is missing', 'lost'); continue; }
+    const why = refused.get(nameOf(page));
+    if (why !== undefined) differ(`this brain doesn't take it: ${why}`, 'text', c.file ?? undefined);
+    if (!p) { if (why === undefined) differ('it is missing', 'lost'); continue; }
     if (c.private && p.private !== true) differ('it is private there and open here', 'lost');
     if (!c.private && p.private === true) differ('it is open there and private here', 'note');
     const isDeleted = Boolean((p.page as Raw).deleted_at);
     if (isDeleted !== Boolean(page.deleted_at)) differ(isDeleted ? 'it is deleted here' : 'it is deleted there', isDeleted ? 'lost' : 'text');
     if (typeof c.file === 'string' && !isDeleted) {
-      const how = p.file ? differs(c.file, s(p.file), hidden) : s(p.no_file);
-      if (how) differ(how, 'text', c.file);
+      const how = differs(c.file, s(p.file), hidden, p.body);
+      if (how && why === undefined) differ(how, 'text', c.file);
       else brought.same++;
     }
     for (const [, f] of c.facts ?? []) {
       const same = p.facts.filter(o => plain(o.text) === plain(f.text));
+      // The file of a page that this brain doesn't take has them.
+      if (why !== undefined && saysActive.has(plain(f.text)) && same.every(o => o.ended)) continue;
       if (!same.length) differ(`its fact "${s(f.text)}" is missing`, 'lost');
       else if (f.visibility !== 'world' && c.private !== true && same.some(o => o.open)) differ(`its fact "${s(f.text)}" is private there and open here`, 'lost');
       else if (!f.expired_at && same.every(o => o.ended)) differ(`its fact "${s(f.text)}" has ended here`, 'lost');
@@ -152,6 +169,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   return brought;
 }
 
+interface Body { truth?: string; timeline?: string; open?: [string, string] }
+const textOf = (body: Body) => `${s(body.truth)}\n${s(body.timeline)}`;
 interface Hidden { facts: ReadonlySet<string>; takes: Array<{ claim: string; holder: string; active: boolean }> }
 const takeKey = (t: { claim?: unknown; holder?: unknown }) => `${s(t.holder)} ${plain(t.claim)}`;
 /** What the brain there has of a page and its file doesn't say, because others get that file. */
@@ -244,28 +263,47 @@ async function keepVersions(engine: BrainEngine, page: { source: string; slug: s
 const NONE: Hidden = { facts: new Set(), takes: [] };
 const withoutMarkers = (t: string) => t.replace(/^[ \t]*<!-- gbrain:materialized v1 [0-9a-f]{12} -->[ \t]*\r?\n.*(?:\r?\n|$)/gm, '');
 
-/** What is different in two files of one page, or null. A dated line that Postgres wrote into the text from its own timeline isn't, nor is a row here that only the owner sees there. */
-export function differs(there: string, here: string, hidden: Hidden = NONE): string | null {
+/** All that this brain says on a page, for one that others get only a part of. */
+async function wholeFile(tx: BrainEngine, p: Raw): Promise<string> {
+  const page = p.page as Raw, body = p.body as Body;
+  const tags = await tx.executeRaw<{ tag: string }>('SELECT tag FROM tags WHERE page_id = $1 ORDER BY tag', [p.id]);
+  return serializePageToMarkdown({ slug: page.slug, type: page.kind, title: page.title, compiled_truth: s(body.truth), timeline: s(body.timeline), frontmatter: JSON.parse(s(page.frontmatter)) } as Page, tags.map(t => t.tag));
+}
+
+/**
+ * What the file here doesn't say as the one there does, or null. A dated line that Postgres wrote into the text from its own timeline is none, and
+ * neither is a row of `whole`, this brain's own text, that others don't get.
+ */
+export function differs(there: string, here: string, hidden: Hidden = NONE, whole: Body = {}): string | null {
   const [a, b] = [canonical(there), canonical(here)];
-  const says = (what: string, x: unknown, y: unknown) => (JSON.stringify(x) === JSON.stringify(y) ? null : `its ${what} differs`);
-  const takes = new Set(hidden.takes.map(takeKey));
-  const more = <T,>(x: T[], y: T[], isHidden: (row: T) => boolean) => { const had = new Set(x.map(row => JSON.stringify(row))); return y.filter(row => had.has(JSON.stringify(row)) || !isHidden(row)); };
-  return says('title', a.title, b.title) ?? (a.type === null ? null : says('type', a.type, b.type)) ?? says('tags', a.tags, b.tags) ?? says('fields', a.fields, b.fields) ?? says('text', a.text, b.text)
-    ?? says('timeline', a.timeline, b.timeline) ?? says('trust', a.trust, b.trust)
-    ?? says('facts', a.facts, more(a.facts, b.facts, f => hidden.facts.has(plain(f.claim)))) ?? says('takes', a.takes, more(a.takes, b.takes, t => takes.has(takeKey(t))));
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  if (a.title !== null && a.title !== b.title) return 'its title differs';
+  if (a.type !== null && a.type !== b.type) return 'its type differs';
+  if (!same(a.tags, b.tags)) return 'its tags differ';
+  const field = [...new Set([...Object.keys(a.fields), ...Object.keys(b.fields)])].find(f => !same(a.fields[f], b.fields[f]));
+  if (field !== undefined) return `its field ${field} differs`;
+  if (!same(a.text, b.text)) return 'its text differs';
+  if (!same(a.timeline, b.timeline)) return 'its timeline differs';
+  const rows = <T,>(x: T[], shown: T[], all: T[], isHidden: (row: T) => boolean) => {
+    const [had, open] = [x, shown].map(some => new Set(some.map(row => JSON.stringify(row))));
+    return same(x, (all.length ? all : shown).filter(row => had!.has(JSON.stringify(row)) || (open!.has(JSON.stringify(row)) && !isHidden(row))));
+  };
+  const all = tablesOf(textOf(whole)), takes = new Set(hidden.takes.map(takeKey));
+  if (!rows(a.facts, b.facts, all.facts, f => hidden.facts.has(plain(f.claim)))) return 'its facts differ';
+  return rows(a.takes, b.takes, all.takes, t => takes.has(takeKey(t))) ? null : 'its takes differ';
+}
+function tablesOf(text: string) {
+  const sorted = <T extends { rowNum: number }>(rows: T[]) => rows.map(({ rowNum: _, ...row }) => row).sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1));
+  const own = withoutMarkers(text);
+  return { facts: sorted(parseFactsFence(own).facts), takes: sorted(parseTakesFence(own).takes) };
 }
 function canonical(file: string) {
   const { title, type, typeExplicit, tags, frontmatter, compiled_truth, timeline } = parseMarkdown(file);
-  const { trust_tier, ...fields } = frontmatter;
+  const { trust_tier: _, ...fields } = frontmatter;
   const without = (t: string, begin: string, end: string) => {
     const { beginIdx, endIdx } = locateOutsideCode(t, begin, end);
     return beginIdx < 0 || endIdx < beginIdx ? t : t.slice(0, beginIdx) + t.slice(endIdx + end.length);
   };
   const prose = (t: string) => without(without(withoutMarkers(t), FACTS_FENCE_BEGIN, FACTS_FENCE_END), TAKES_FENCE_BEGIN, TAKES_FENCE_END).split('\n').map(l => l.trimEnd()).filter(l => l && l !== '## Takes' && l !== '## Facts');
-  const all = `${withoutMarkers(compiled_truth)}\n${withoutMarkers(timeline)}`;
-  const sorted = <T extends { rowNum: number }>(rows: T[]) => rows.map(({ rowNum: _, ...row }) => row).sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1));
-  return {
-    title, type: typeExplicit ? type : null, tags: [...tags].sort(), fields: Object.fromEntries(Object.entries(fields).sort(([x], [y]) => (x < y ? -1 : 1))),
-    text: prose(compiled_truth), timeline: prose(timeline), facts: sorted(parseFactsFence(all).facts), takes: sorted(parseTakesFence(all).takes), trust: s(trust_tier),
-  };
+  return { title: explicitMarkdownTitle(file) ? title : null, type: typeExplicit ? type : null, tags: [...tags].sort(), fields, text: prose(compiled_truth), timeline: prose(timeline), ...tablesOf(`${compiled_truth}\n${timeline}`) };
 }

@@ -5,6 +5,7 @@
  * Every row comes twice: in the fields the other side has, and whole, as the text of its JSON, in `kept.postgres`. So whatever has no field there isn't
  * lost, and only the brain's owner gets it. Who may read what is asked with the SQL that Postgres itself answers a remote reader by.
  */
+import { isDeepStrictEqual } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { heldRowsForCaller, worldLinkContexts } from '../eligibility/fence-overlay.ts';
@@ -183,18 +184,15 @@ export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0,
 /** All lines after the first. `after` is the number of the last page or fact the other side has already. */
 export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: Sent): AsyncGenerator<string> {
   const line = (what: Raw) => `${JSON.stringify(what)}\n`;
-  const [owner] = await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'");
-  if (owner?.value) yield line({ settings: { owner: owner.value } });
+  const owner = await ownerOf(tx);
+  if (owner) yield line({ settings: { owner } });
   const closed = new Set<string>();
   const policy = await resolveReadEligibility({ engine: tx });
   for await (const source of sources(tx, seen)) {
     if (source.owner_only) closed.add(s(source.id));
     yield line({ source });
   }
-  for (const m of await tx.executeRaw<Raw>(`SELECT m.id, COALESCE(m.email, '') AS email, m.disabled_at IS NOT NULL OR m.tombstoned_at IS NOT NULL AS disabled, to_jsonb(m)::text AS row,
-      ARRAY(SELECT group_id FROM access_group_members g WHERE g.member_id = m.id ORDER BY 1) AS groups FROM access_members m ORDER BY m.id`)) {
-    yield line({ member: { ...filled({ id: m.id, email: m.email, groups: m.groups, disabled: m.disabled }), kept: kept(m.row) } });
-  }
+  for (const member of await members(tx)) yield line({ member });
   for (let last = after; last < seen.highestPage;) {
     const ids = await nextPages(tx, last);
     if (ids.length === 0) break;
@@ -206,6 +204,21 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
   for (const w of await tx.executeRaw<Raw>(`SELECT source_id AS source, subject, fact_hash AS fingerprint FROM fact_withdrawals
     UNION SELECT source_id, subject, fact_hash FROM fact_purges ORDER BY 1, 2, 3`)) yield line({ withdrawn: { source: s(w.source), subject: s(w.subject), fingerprint: s(w.fingerprint) } });
   yield line({ end: {} });
+}
+
+const ownerOf = async (tx: Reader) => s((await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'"))[0]?.value);
+async function members(tx: Reader): Promise<Raw[]> {
+  return (await tx.executeRaw<Raw>(`SELECT m.id, COALESCE(m.email, '') AS email, m.disabled_at IS NOT NULL OR m.tombstoned_at IS NOT NULL AS disabled, to_jsonb(m)::text AS row,
+      ARRAY(SELECT group_id FROM access_group_members g WHERE g.member_id = m.id ORDER BY 1) AS groups FROM access_members m ORDER BY m.id`))
+    .map(m => ({ ...filled({ id: m.id, email: m.email, groups: m.groups, disabled: m.disabled }), kept: kept(m.row) }));
+}
+/** Who may read what, as the copy is told. */
+export interface Access { sources: Raw[]; members: Raw[]; owner: string }
+export const sameAccess = (a: Raw, b: Raw) => isDeepStrictEqual(filled({ ...a, kept: null }), filled({ ...b, kept: null }));
+export async function readAccess(tx: Reader, seen: Survey): Promise<Access> {
+  const all: Raw[] = [];
+  for await (const source of sources(tx, seen)) all.push(source);
+  return { sources: all, members: await members(tx), owner: await ownerOf(tx) };
 }
 
 /** The rows of `table` as text whose page or row isn't there any more, by the source they are kept beside. */

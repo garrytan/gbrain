@@ -23,6 +23,26 @@ fn text(bytes: Option<Vec<u8>>, page: &Page) -> Result<Option<String>> {
     })
 }
 
+/// Who may read what, as `copy` got it, without the rows it came from.
+fn who_reads(brain: &Brain) -> Result<Value> {
+    let mut all = brain
+        .records
+        .store()
+        .snapshot()?
+        .unchecked()
+        .read_access()?;
+    for kept in (all.sources.iter_mut().map(|s| &mut s.kept))
+        .chain(all.members.values_mut().map(|m| &mut m.kept))
+    {
+        *kept = Value::Null;
+    }
+    Ok(json!({
+        "sources": all.sources,
+        "members": all.members.into_values().collect::<Vec<_>>(),
+        "owner": all.settings.owner,
+    }))
+}
+
 /// Pages and facts after this number, in their order. `next` is where to go on, and null at the end.
 pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     let now = brain.records.store().snapshot()?;
@@ -91,7 +111,11 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
         return tell(out, &json!({ "of": was.from, "moved_back": true }));
     }
     let brain = Brain::open(dir)?;
-    tell(out, &json!({ "of": was.from, "moved_back": false }))?;
+    let access = who_reads(&brain)?;
+    tell(
+        out,
+        &json!({ "of": was.from, "moved_back": false, "access": access }),
+    )?;
     for line in lines.lines() {
         match serde_json::from_str::<Wish>(&line?).or_else(|e| bad("a line can't be read", e))? {
             Wish::Changed { after, most } => tell(out, &changed(&brain, after, most)?)?,

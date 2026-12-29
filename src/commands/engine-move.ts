@@ -11,8 +11,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { rustNextConfig } from '../cli/rust-next/client.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Change, type Changes, type Difference } from '../core/brain-copy/bring-back.ts';
+import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
-import { atOneMoment, survey } from '../core/brain-copy/read-postgres.ts';
+import { atOneMoment, readAccess, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -227,7 +228,11 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   if (Number(await engine.getConfig('version')) < LATEST_VERSION) await engine.initSchema();
   const of = closed.of as Record<string, unknown>;
   const kinds = [...Object.keys(LEFT_OUT), ...Object.keys(LEFT_OUT_COLUMNS)];
-  const seen = await engine.transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); return survey(tx, columnOf, kinds); }), { readOnly: true });
+  const [seen, access] = await engine.transaction(tx => withEngineScope(tx, async () => {
+    await atOneMoment(tx);
+    const all = await survey(tx, columnOf, kinds);
+    return [all, await readAccess(tx, all)] as const;
+  }), { readOnly: true });
   const changes: Changes = async function* () {
     for (let after: unknown = 0; after !== null;) {
       const some = await session.ask({ changed: { after, most: PAGES_AT_ONCE } });
@@ -236,7 +241,9 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
     }
   };
   say('Bringing back what was saved on the Rust engine.');
-  const { differences, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, changes, say);
+  const notes = await bringAccess(engine, session.first.access as Access, access);
+  const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, changes, say);
+  const differences = [...notes, ...found];
   const stops = differences.filter(d => d.what === 'lost' || (d.what === 'text' && !keepBeside));
   const lines = (some: Difference[]) => some.map(d => `  ${d.name}: ${d.how}`);
   if (stops.length) {

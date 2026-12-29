@@ -163,6 +163,30 @@ async function expectTheWork(home: string): Promise<void> {
   expect((await sql(home, 'SELECT count(*) AS n FROM page_purges')).length).toBe(1);
 }
 
+/** An agent with `gbrain serve`. Its caller is remote. */
+async function served(home: string) {
+  const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: { ...rest, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword' }, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+  const lines = p.stdout.getReader();
+  let text = '', id = 0;
+  const ask = async (method: string, params: object): Promise<Row> => {
+    const mine = ++id;
+    p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: mine, method, params })}\n`);
+    for (;;) {
+      while (!text.includes('\n')) {
+        const { value, done } = await lines.read();
+        if (done) throw new Error('gbrain serve ended');
+        text += new TextDecoder().decode(value);
+      }
+      const line = JSON.parse(text.slice(0, text.indexOf('\n'))) as Row;
+      text = text.slice(text.indexOf('\n') + 1);
+      if (line.id === mine) return line.result ?? line.error;
+    }
+  };
+  await ask('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'codex', version: '1' } });
+  return { call: (name: string, args: object) => ask('tools/call', { name, arguments: args }), end: async () => { p.stdin.end(); await p.exited; } };
+}
+
 describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
   beforeAll(async () => {
     if (url) return;
@@ -287,5 +311,75 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(existsSync(folder(other))).toBe(true);
     expect(await sql(other, "SELECT slug FROM pages WHERE slug = 'notes/new'")).toEqual([]);
     expect((await gbrain(other, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);
+  }, 300_000);
+
+  test('a gbrain that was running all along saves nothing in the old brain, and says why', async () => {
+    const home = await brain();
+    const agent = await served(home);
+    try {
+      expect(JSON.stringify(await agent.call('get_page', { slug: 'people/alice-example' }))).toContain('Alice works at Acme.');
+      const over = await move(home);
+      if (!url) {
+        // It has the brain's folder for itself, so the move says so and does nothing.
+        expect([over.code, configOf(home).engine, existsSync(folder(home))], over.err).toEqual([1, 'pglite', false]);
+        return;
+      }
+      expect(over.code, over.err).toBe(0);
+      const before = await everything(home);
+      const refused = JSON.stringify([
+        await agent.call('put_page', { slug: 'notes/lost', content: '# Lost\n\nNobody would find this.\n', request_id: 'lost-1' }),
+        await agent.call('remember', { fact: 'Alice sails', entity: 'people/alice-example', provenance: 'chat', request_id: 'lost-2' }),
+      ]);
+      expect(refused.match(/This was not saved\./g)?.length ?? 0, refused).toBeGreaterThanOrEqual(2);
+      expect(refused).not.toContain(home);
+      expect(JSON.stringify(await agent.call('get_page', { slug: 'people/alice-example' }))).toContain('Alice works at Acme.');
+      expect(JSON.stringify(await agent.call('search', { query: 'lighthouse Acme' }))).not.toContain('brain_moved');
+      expect(await everything(home)).toEqual(before);
+    } finally { await agent.end(); }
+  }, 300_000);
+
+  test('what the old brain doesn\'t take is named, and nobody goes back without saying so', async () => {
+    const home = await brain();
+    expect((await move(home)).code).toBe(0);
+    const { put, remove } = rust(home);
+    await put('notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
+    await put('notes/new', '# New\n\nThe first text.\n');
+    const { code, err } = await back(home);
+    expect([code, configOf(home).engine], err).toEqual([1, 'rust-next']);
+    expect(err).toContain("default/notes/nul: this brain doesn't take it");
+    // It's still the brain in use, and what is saved now comes back too.
+    await remove('notes/new', { purge: true, force: true });
+    await put('notes/newer', '# Newer\n\nSaved after the first try.\n');
+    const done = await back(home, ['--keep-beside']);
+    expect(done.code, done.err).toBe(0);
+    expect(readFileSync(join(home, '.gbrain', 'moved-back', 'default', 'notes', 'nul.md'), 'utf8')).toContain('Windows can\'t have');
+    expect((await sql(home, "SELECT slug FROM pages WHERE slug LIKE 'notes/new%' OR slug = 'notes/nul' ORDER BY 1")).map(p => p.slug)).toEqual(['notes/newer']);
+  }, 300_000);
+
+  test('whoever reads less on the Rust engine reads no more in the old brain, and outside text stays that', async () => {
+    const home = await brain();
+    await sql(home, "DELETE FROM config WHERE key = 'trust.read_policy'");
+    expect((await move(home)).code).toBe(0);
+    const { put, edit } = rust(home);
+    const change = async (...changes: Row[]) => {
+      writeFileSync(join(home, 'changes.jsonl'), changes.map(c => `${JSON.stringify({ change: c })}\n`).join(''));
+      writeFileSync(join(home, 'vectors.jsonl'), '');
+      const p = Bun.spawn([PROGRAM, 'load', folder(home), '--changes', join(home, 'changes.jsonl'), '--vectors', join(home, 'vectors.jsonl')], { stdout: 'ignore', stderr: 'inherit' });
+      expect(await p.exited).toBe(0);
+    };
+    await change({ PutSource: { id: 'work', owner_only: true } }, { PutSource: { id: 'desk', owner_only: true, readers: ['bob'], all_private: true } }, { PutSource: { id: 'added' } }, { PutSource: { id: 'diary', owner_only: true } }, { PutMember: { id: 'bob', email: 'bob@example.com', disabled: true } }, { PutMember: { id: 'zoe' } });
+    await edit('notes/outside', t => `${t}\nMore of it.\n`);
+    await put('notes/plain', '# Plain\n\nMine.\n');
+    await put('notes/clip', '---\ntrust_tier: external_untrusted\n---\n# Clip\n\nFrom a site.\n');
+    const { code, err } = await back(home);
+    expect(code, err).toBe(0);
+    for (const name of ['work', 'desk', 'added', 'diary', 'bob', 'zoe']) expect(err).toMatch(new RegExp(`^  ${name}: `, 'm'));
+    const sources = new Map((await sql(home, "SELECT id, config, ARRAY(SELECT member_id FROM access_member_sources m WHERE m.source_id = s.id) AS readers FROM sources s")).map(x => [x.id, x]));
+    expect(sources.get('work')).toMatchObject({ config: { federated: false }, readers: [] });
+    expect(sources.get('desk')).toMatchObject({ config: { owner_only: true } });
+    expect(sources.get('added')).toMatchObject({ config: { federated: true }, readers: [] });
+    expect(sources.get('diary')).toMatchObject({ config: { federated: false } });
+    expect(await sql(home, "SELECT id FROM access_members WHERE disabled_at IS NOT NULL OR id = 'zoe' ORDER BY id")).toEqual([{ id: 'bob' }, { id: 'charlie-example' }]);
+    expect(await sql(home, "SELECT slug, trust_tier FROM pages WHERE slug IN ('notes/clip', 'notes/outside') ORDER BY slug")).toEqual([{ slug: 'notes/clip', trust_tier: 'external_untrusted' }, { slug: 'notes/outside', trust_tier: 'external_untrusted' }]);
   }, 300_000);
 });
