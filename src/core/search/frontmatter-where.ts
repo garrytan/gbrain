@@ -56,14 +56,18 @@ export function parseFrontmatterWhere(raw: unknown): FrontmatterWhere | undefine
   return entries.length > 0 ? out : undefined;
 }
 
-/** The JSON documents one value matches by containment: itself, as a list member, and a numeric/boolean reading of a string. */
-function containmentDocs(key: string, value: FrontmatterValue): string[] {
+/** A value, and a numeric or boolean reading of it if it's a string. */
+export function valueForms(value: FrontmatterValue): FrontmatterValue[] {
   const forms = new Set<FrontmatterValue>([value]);
   if (typeof value === 'string') {
     if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(value)) forms.add(Number(value));
     if (value === 'true' || value === 'false') forms.add(value === 'true');
   }
-  return [...forms].flatMap(v => [JSON.stringify({ [key]: v }), JSON.stringify({ [key]: [v] })]);
+  return [...forms];
+}
+/** The JSON documents one value matches by containment: itself, and as a list member. */
+function containmentDocs(key: string, value: FrontmatterValue): string[] {
+  return valueForms(value).flatMap(v => [JSON.stringify({ [key]: v }), JSON.stringify({ [key]: [v] })]);
 }
 
 /** One `AND (...)` clause per key, values bound through `bind` (which returns the placeholder). */
