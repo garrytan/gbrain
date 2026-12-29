@@ -282,15 +282,62 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await Promise.all([bob.end(), agent.end()]);
   }, 60_000);
 
+  test('what is remembered is recalled, by whoever may, in a session of his own', async () => {
+    const [bob, alice, agent] = await Promise.all([session('bob', 'team'), session('alice', 'team'), session(undefined, 'team')]);
+    await bob.call('put_page', { slug: 'people/jo-example', content: '---\ntitle: Jo Example\naliases: [Joey]\n---\n# Jo Example\n\nShe builds the plimsoll bridge.\n' });
+    const say = (fact: string, more: object = {}) => bob.call('remember', { fact, provenance: 'chat with Jo', entity: 'people/jo-example', valid_from: '2026-01-02', content_origin: 'user_said', share: true, ...more });
+    const [tea, secret] = [await say('Jo drinks smoky tea', { kind: 'preference' }), await say('Jo has a hidden dorbel', { share: undefined, source_id: 'bob', visibility: 'private' })];
+    const said = async (who: typeof bob, args: object) => (await who.call('recall', args)).facts.map((f: { fact: string }) => f.fact).sort();
+
+    // By its page, its title and what else it is called. The private one is Bob's alone.
+    for (const entity of ['people/jo-example', 'Jo Example', 'joey']) {
+      expect({ entity, facts: await said(bob, { entity }) }).toEqual({ entity, facts: ['Jo drinks smoky tea', 'Jo has a hidden dorbel'] });
+      for (const other of [alice, agent]) expect({ entity, facts: await said(other, { entity }) }).toEqual({ entity, facts: ['Jo drinks smoky tea'] });
+    }
+    for (const args of [{ grep: 'dorbel' }, { question: 'who has a dorbel' }]) {
+      expect(await said(bob, args)).toEqual(['Jo has a hidden dorbel']);
+      for (const other of [alice, agent]) expect(await said(other, args)).toEqual([]);
+    }
+    expect((await alice.call('recall', { entity: 'people/jo-example' })).facts[0]).toMatchObject({
+      fact_id: tea.id, kind: 'preference', source_id: 'team', entity_slug: 'people/jo-example', page: 'people/jo-example', visibility: 'world', provenance: 'chat with Jo', valid_from: '2026-01-02T00:00:00.000Z', superseded_by: null,
+    });
+    const asked = await alice.call('recall', { question: 'plimsoll bridge' });
+    expect({ facts: asked.facts, pages: asked.results.map((r: { slug: string }) => r.slug) }).toEqual({ facts: [], pages: ['people/jo-example'] });
+    expect((await alice.call('search', { query: 'plimsoll', match: 'keyword' })).map((r: { slug: string }) => r.slug)).toEqual(['people/jo-example']);
+
+    // Kept to a source, and one that he may not read is like one that isn't there.
+    expect(await said(alice, { entity: 'people/jo-example', source_id: 'team' })).toEqual(['Jo drinks smoky tea']);
+    expect(await said(alice, { entity: 'people/jo-example', source_ids: ['alice', 'default'] })).toEqual([]);
+    expect(await alice.call('search', { query: 'plimsoll', source_id: 'alice' })).toEqual([]);
+    for (const name of ['query', 'search', 'recall']) expect((await alice.call(name, { query: 'plimsoll', source_id: 'nowhere' })).refused).toBe('unknown_source');
+    const [hidden, missing] = [await alice.call('recall', { source_id: 'bob' }), await alice.call('recall', { source_id: 'nowhere' })];
+    expect(hidden).toEqual(JSON.parse(JSON.stringify(missing).replaceAll('nowhere', 'bob')));
+    const pinned = await gbrain(['search', 'plimsoll', '--json'], '', { GBRAIN_SOURCE: 'alice' });
+    expect({ code: pinned.code, found: pinned.json() }).toEqual({ code: 0, found: [] });
+
+    // It no longer holds, and then it is taken back.
+    const coffee = await say('Jo drinks coffee', { replaces: tea.id, valid_from: '2026-02-03' });
+    expect(await said(agent, { entity: 'joey' })).toEqual(['Jo drinks coffee']);
+    expect(await said(agent, { entity: 'joey', include_expired: true })).toEqual(['Jo drinks coffee', 'Jo drinks smoky tea']);
+    const typed = await gbrain(['recall', 'Jo Example', '--json']);
+    expect(typed.json().facts.map((f: { id: string }) => f.id).sort()).toEqual([coffee.id, secret.id].sort());
+    expect((await gbrain(['recall', 'coffee'])).out).toContain('Jo drinks coffee');
+    await bob.call('forget', { fact_id: coffee.id });
+    expect(await said(agent, { entity: 'joey' })).toEqual([]);
+    expect((await agent.call('recall', { max_chars: 200, limit: 1, grep: 'Jo' })).facts).toHaveLength(0);
+    await Promise.all([bob.end(), alice.end(), agent.end()]);
+  }, 60_000);
+
   test('the engine takes every argument that a tool shows', async () => {
     const agent = await session(undefined, 'team');
-    for (const { name, inputSchema } of (await agent.tools()).filter(t => t.name !== 'query')) {
+    for (const { name, inputSchema } of (await agent.tools()).filter(t => !['query', 'search', 'recall'].includes(t.name))) {
       for (const argument of Object.keys(inputSchema.properties)) {
         const { why = '' } = await agent.call(name, { [argument]: 'x' });
         expect({ name, argument, taken: !why.includes("doesn't take") }).toEqual({ name, argument, taken: true });
       }
       expect((await agent.call(name, { other: 'x' })).why).toContain("doesn't take other");
     }
+    for (const name of ['query', 'search', 'recall']) expect((await agent.call(name, { query: 'x', other: 'x' })).why).toContain("doesn't support other");
     await agent.end();
   }, 60_000);
 

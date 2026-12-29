@@ -355,7 +355,7 @@ async function resolveSourceForRecall(
   }
 }
 
-const RECALL_HELP = `Usage: gbrain recall [<entity>] [options]
+export const RECALL_HELP = `Usage: gbrain recall [<entity>] [options]
 
 Find saved facts (MEMORY_VERBS v1). A question goes in --question; the bare
 positional is an entity name, then a literal piece of fact text.
@@ -521,13 +521,13 @@ export type RecallVerbResult = {
  * prints facts + search results with the budget footer. `--json` prints the
  * raw envelope.
  */
-function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
+export function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
   if (!flags.today || flags.sinceLastRun || flags.supersessions || !resolvedSince || flags.todayImplicitSince === false) return null;
   const day = new Date(Date.UTC(resolvedSince.getFullYear(), resolvedSince.getMonth(), resolvedSince.getDate()));
   return day < resolvedSince ? day : null;
 }
 
-function keepTodayRow(row: { valid_from?: Date | string | null; created_at?: Date | string | null }, todayDate: Date, resolvedSince: Date): boolean {
+export function keepTodayRow(row: { valid_from?: Date | string | null; created_at?: Date | string | null }, todayDate: Date, resolvedSince: Date): boolean {
   const vf = row.valid_from == null ? null : (row.valid_from instanceof Date ? row.valid_from.getTime() : Date.parse(row.valid_from));
   if (vf !== null && Number.isFinite(vf) && vf === todayDate.getTime()) return true;
   const ca = row.created_at == null ? NaN : (row.created_at instanceof Date ? row.created_at.getTime() : Date.parse(row.created_at));
@@ -691,7 +691,7 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
   if (result.results?.length) {
     lines.push('Pages:');
     for (const r of result.results) {
-      lines.push(`  ${r.source_id ? `[${r.source_id}] ` : ''}${r.slug} [${r.evidence}]${formatDateBracket(r)} ${r.title ?? ''}`);
+      lines.push(`  ${r.source_id ? `[${r.source_id}] ` : ''}${r.slug}${r.evidence ? ` [${r.evidence}]` : ''}${formatDateBracket(r)} ${r.title ?? ''}`);
       if (r.chunk) lines.push(`    ${(flags.query && !r.quoted ? bestPassage(r.chunk, flags.query) : r.chunk).replace(/\s+/g, ' ').slice(0, 160)}`);
     }
   }

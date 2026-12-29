@@ -143,10 +143,14 @@ test('over stdio the caller, the source and the right to save come from how it w
   await stdio(['--stdio-member', 'alice', '--save-to', 'mine'], [put]);
   await stdio([], [put]);
   expect(requests.map(r => [r.caller, r.key])).toEqual([[{ member: 'alice' }, { program: 'codex', source: 'mine', read_only: false }], [{}, { program: 'codex', read_only: false }]]);
+  requests = [];
+  await stdio([], [put], { GBRAIN_SOURCE: 'pinned' });
+  await stdio(['--save-to', 'mine'], [put], { GBRAIN_SOURCE: 'pinned' });
+  expect(requests.map(r => r.key.source)).toEqual(['pinned', 'mine']);
   const [all, reads] = await Promise.all([[], ['--access', 'read-only']].map(args => stdio(args, [rpc(2, 'tools/list', {})])));
   const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name);
-  expect(names(reads!)).toEqual(['query', 'get_page', 'get_write_request', 'list_write_conflicts']);
-  expect(names(all!)).toEqual(['query', 'get_page', 'put_page', 'edit_page', 'delete_page', 'restore_page', 'remember', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
+  expect(names(reads!)).toEqual(['query', 'search', 'recall', 'get_page', 'get_write_request', 'list_write_conflicts']);
+  expect(names(all!)).toEqual(['query', 'search', 'recall', 'get_page', 'put_page', 'edit_page', 'delete_page', 'restore_page', 'remember', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
 }, 60_000);
 
 test('over HTTP they come from the entry of the token, as it is in config.json then', async () => {
@@ -164,7 +168,7 @@ test('over HTTP they come from the entry of the token, as it is in config.json t
     config(entry({ read_only: true }));
     await post(put);
     expect(requests.map(r => [r.caller, r.key])).toEqual([undefined, true].map(read_only => [{ member: 'alice' }, { name: 'Alice\'s phone', source: 'mine', ...(read_only ? { read_only } : {}) }]));
-    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(4);
+    expect((await post(rpc(3, 'tools/list', {}))).tools).toHaveLength(6);
     config(entry({ readOnly: true }));
     expect(await post(put)).toBeUndefined();
     expect(requests).toHaveLength(2);
