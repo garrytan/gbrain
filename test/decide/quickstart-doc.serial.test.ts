@@ -21,11 +21,13 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway, __setDecideTransportForTests } from '../../src/core/ai/gateway.ts';
 import { __resetDecideStoreForTests, flushDecideWrites } from '../../src/core/ai/decide/store.ts';
 import { resetDecideSearchCache } from '../../src/core/search/decide-stage.ts';
+import { _resetCliExitVerdictForTests } from '../../src/core/cli-force-exit.ts';
 
-// A human at the terminal answers "y" to the consent prompt (requireConsent → interaction.readLine).
+// A human at the terminal answers `reply` to the consent prompt (requireConsent → interaction.readLine).
 let prompts = 0;
+let reply = 'y';
 const realInteraction = await import('../../src/core/interaction.ts');
-mock.module('../../src/core/interaction.ts', () => ({ ...realInteraction, isInteractive: () => true, readLine: async () => { prompts++; return { kind: 'line', text: 'y' }; } }));
+mock.module('../../src/core/interaction.ts', () => ({ ...realInteraction, isInteractive: () => true, readLine: async () => { prompts++; return { kind: 'line', text: reply }; } }));
 
 const GUIDE = join(import.meta.dir, '..', '..', 'docs', 'guides', 'system-one.md');
 
@@ -184,6 +186,46 @@ describe('System One quickstart (docs/guides/system-one.md)', () => {
       expect((await run(probe)).code).toBe(0);
       expect(prompts).toBe(1);
       await engine.unsetConfig(key);
+    }
+  }, 120_000);
+
+  test('enable --recommended asks before it allows text the owner turned off for a slot that runs, and a no keeps it off', async () => {
+    const enable = 'gbrain decide enable --recommended';
+    await engine.setConfig('decide.provider', 'typesafe:jev-1.13.0');
+    for (const key of ['decide.slots.triage.mode', 'decide.slots.conflict.mode']) await engine.setConfig(key, 'on');
+    try {
+      prompts = 0;
+      expect((await run(enable)).code).toBe(0);
+      expect(prompts).toBe(0);
+      reply = 'n';
+      for (const key of ['decide.egress.typesafe.conversation', 'decide.egress.typesafe.facts']) {
+        prompts = 0;
+        await engine.setConfig(key, 'deny');
+        await run(enable);
+        expect({ key, value: await engine.getConfig(key), prompts }).toEqual({ key, value: 'deny', prompts: 1 });
+        await engine.unsetConfig(key);
+      }
+      // No provider for every slot: the run would move a slot that runs on the owner's own model to the recommended provider.
+      for (const key of ['decide.provider', 'decide.slots.triage.mode']) await engine.unsetConfig(key);
+      const own = { 'decide.slots.conflict.provider': 'llm:ollama:qwen3:8b', 'decide.slots.conflict.threshold': '0.5', 'decide.egress.typesafe.facts': 'deny' };
+      for (const [key, value] of Object.entries(own)) await engine.setConfig(key, value);
+      prompts = 0;
+      await run(enable);
+      expect({ prompts, facts: await engine.getConfig('decide.egress.typesafe.facts'), provider: await engine.getConfig('decide.slots.conflict.provider') })
+        .toEqual({ prompts: 1, facts: 'deny', provider: 'llm:ollama:qwen3:8b' });
+      // Nor may it name a provider for every slot, which would start a slot that waits for one.
+      for (const key of Object.keys(own)) await engine.unsetConfig(key);
+      const waiting = { 'decide.provider': 'none', 'decide.slots.triage.mode': 'on', 'decide.slots.triage.provider': 'typesafe:jev-1.13.0',
+        'decide.slots.conflict.mode': 'on', 'decide.slots.conflict.provider': 'typesafe:jev-1.13.0', 'decide.slots.recall_needed.mode': 'on' };
+      for (const [key, value] of Object.entries(waiting)) await engine.setConfig(key, value);
+      prompts = 0;
+      await run(enable);
+      expect({ prompts, provider: await engine.getConfig('decide.provider') }).toEqual({ prompts: 1, provider: 'none' });
+    } finally {
+      reply = 'y';
+      _resetCliExitVerdictForTests(); // a declined question leaves exit code 3
+      process.exitCode = 0;
+      await engine.executeRaw(`DELETE FROM config WHERE key LIKE 'decide.%'`);
     }
   }, 120_000);
 });
