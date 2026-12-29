@@ -23,7 +23,7 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 
 The owner can do the same in a browser, save website logins, and look at what is saved, on the dashboard's [Credentials page](../mcp/ADMIN.md#credentials-on-the-dashboard). `gbrain creds` itself never prints a key.
 
-Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`).
+Provider-specific OAuth flows remain in their own commands (for example `gbrain google connect`, or `gbrain services login` for a [connected service](connected-services.md)).
 
 ## Storing credentials (`gbrain creds set`)
 

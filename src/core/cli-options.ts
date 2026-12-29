@@ -563,7 +563,7 @@ export interface MaybeBackgroundOpts {
   source?: string;
   /** Job data that differs between repeats of one request, so it stays out of the idempotency key. */
   unkeyed?: Record<string, unknown>;
-  /** Queue a new job when the one this request maps to has completed; one that still waits or runs is reused. */
+  /** False hands back the completed job this request maps to instead of queueing a new one (#12403). One that waits, runs or failed is always reused. */
   afterCompleted?: boolean;
   /** The user's spend authorization for a consent-gated paid job (stored on the row, never in data). */
   spendAuthorization?: SpendAuthorization;
@@ -601,14 +601,14 @@ export async function maybeBackground(opts: MaybeBackgroundOpts): Promise<boolea
   }
 
   // D9: content-hash idempotency key. No time-slot — same intent = same
-  // key. Failed-row replay is the doctor --remediate loop's job, not
+  // key until that job completed. Failed-row replay is the doctor --remediate loop's job, not
   // the CLI --background path's job.
   let idempotency_key = `${source}:${opts.jobName}:${sha8(canonicalJson(params))}`;
 
   try {
     const { MinionQueue } = await import('./minions/queue.ts');
     const queue = new MinionQueue(opts.engine);
-    if (opts.afterCompleted) {
+    if (opts.afterCompleted !== false) {
       const { completedJobWithKey } = await import('./engine-sql/jobs.ts');
       const request = idempotency_key;
       for (let last = await completedJobWithKey(opts.engine, request); last !== undefined; last = await completedJobWithKey(opts.engine, idempotency_key)) idempotency_key = `${request}:after-${last}`;

@@ -534,7 +534,7 @@ const forget: Operation = {
   name: 'forget',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Expire a fact by fact_id (not slug). Idempotent; audit kept.',
+  description: 'Expire fact_id and all facts with its words, any date. Idempotent.',
   params: {
     request_id: WRITE_REQUEST_PARAM,
     fact_id: { type: 'string', description: 'From remember/recall.' },
@@ -941,6 +941,7 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
       id: { type: 'string' },
       expired: { type: 'boolean', description: 'true = this call expired the fact; false = it was ALREADY expired (idempotent re-forget).' },
       reason: { type: ['string', 'null'] },
+      also_expired: { type: 'array', items: { type: 'string' }, description: 'Other facts this call expired (up to 100): they had the same text (letter case and sentence punctuation aside), whatever their date or number. Absent when there were none.' },
       write_request: WRITE_RECEIPT_SCHEMA,
       similar_active: {
         type: 'object',
