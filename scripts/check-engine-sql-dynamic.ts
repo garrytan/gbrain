@@ -103,6 +103,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   vectorCastSuffix: 'src/core/search/embedding-column.ts: constant ::vector / ::halfvec cast suffix from the resolved column type',
   safeChunksFilter: 'src/core/search/safe-chunks.ts: constant safe-chunk predicate over a caller alias',
   pageBodyBytesSql: 'src/core/page-size-policy.ts: constant body size expression over a caller page alias; no values',
+  embeddablePageFilter: 'src/core/page-size-policy.ts: constant embed_skip and pageBudgetLimitedFilter predicate over a caller page alias; no values',
   pageBudgetLimitedFilter: 'src/core/page-size-policy.ts: constant held-or-capped budget predicate over a caller page alias; no values',
   movableChunkSql: 'src/core/search/safe-chunks.ts: constant vector-matches-its-text predicate over a caller-quoted embedding column; no values',
   bodyWriteChunkVersion: 'src/core/search/safe-chunks.ts: constant chunker-version CASE over caller column expressions (or master\'s literal $1/$2 bind reuse); no values',
