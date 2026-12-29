@@ -91,6 +91,9 @@ const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back
 
 const inWindow = (f: string, since: string, until: string, model: string) => `(${f}.created_at >= ${since}::timestamptz AND ${f}.created_at < ${until}::timestamptz
   AND (${model}::text IS NULL OR ${f}.write_origin->>'model' = ${model}::text))`;
+/** One page's rows by its index, which holds numbered rows (every row of the extractor has a number); a whole table is read per page otherwise. */
+const onPage = (f: string, slug: string) => `${f}.source_markdown_slug=${slug} AND ${f}.row_num IS NOT NULL`;
+const ofPage = (f: string, slug: string | null) => slug === null ? 'AND $6::text IS NULL' : `AND ${onPage(f, '$6::text')}`;
 const ownerTouched = (row: string) => `(COALESCE(${row}.trust_tier,'') IN ('operator_curated','user_confirmed') OR COALESCE(${row}.write_origin ? 'owner_decision', false))`;
 const builtOn = (table: 'facts' | 'takes', id: string) => `EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages dp ON dp.id::text=d.derived_id AND dp.deleted_at IS NULL
   WHERE d.derived_table='pages' AND d.input_table='${table}' AND d.input_id=${id}::text)`;
@@ -119,7 +122,7 @@ async function runFacts(db: BrainEngine, sourceIds: string[], window: RunWindow,
            t.id IS NOT NULL AND (t.resolved_at IS NOT NULL OR ${ownerTouched('t')}) AS take_decided
       FROM facts f LEFT JOIN takes t ON t.id=f.consolidated_into AND t.created_at >= f.created_at
      WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.expired_at IS NULL AND ${inWindow('f', '$3', '$4', '$5')}
-       AND ($6::text IS NULL OR f.source_markdown_slug=$6::text)
+       ${ofPage('f', slug)}
      ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, window.model, slug]);
   return rows.map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact, model: row.model, take_id: row.take_id === null ? null : Number(row.take_id),
     hash: digest([row.fact, row.entity_slug, row.visibility, row.take_id === null ? null : Number(row.take_id)]).slice(0, 16),
@@ -135,13 +138,13 @@ interface ReplacedRow { id: number; source_id: string; slug: string; fact: strin
 async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWindow, slug: string | null, goes: ReadonlySet<number>): Promise<ReplacedRow[]> {
   const rows = await db.executeRaw<{ id: number | string; source_id: string; slug: string; fact: string; copies: Array<number | string> | null }>(`
     WITH run AS (SELECT DISTINCT r.source_id, r.source_markdown_slug, r.created_at FROM facts r
-      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} AND ($6::text IS NULL OR r.source_markdown_slug=$6::text))
+      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', slug)})
     SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact,
-           ARRAY(SELECT a.id FROM facts a WHERE a.source_id=f.source_id AND a.source_markdown_slug=f.source_markdown_slug AND a.source=$2 AND a.expired_at IS NULL
+           ARRAY(SELECT a.id FROM facts a WHERE a.source_id=f.source_id AND ${onPage('a', 'f.source_markdown_slug')} AND a.source=$2 AND a.expired_at IS NULL
              AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug AND gbrain_fact_fingerprint(a.fact)=fp.fp) AS copies
       FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
      WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.expired_at IS NOT NULL AND f.superseded_by IS NULL AND NOT COALESCE(${inWindow('f', '$3', '$4', '$5')}, false)
-       AND ($6::text IS NULL OR f.source_markdown_slug=$6::text)
+       ${ofPage('f', slug)}
        AND (f.write_origin->'taken_back' IS NULL OR f.write_origin->'taken_back' ? 'was')
        AND (EXISTS (SELECT 1 FROM run WHERE run.source_id=f.source_id AND run.source_markdown_slug=f.source_markdown_slug AND run.created_at=f.expired_at)
          OR ($5::text IS NULL AND f.write_origin ? 'replaced' AND f.expired_at >= $3::timestamptz AND f.expired_at < $4::timestamptz))
@@ -173,7 +176,8 @@ async function readMembers(db: BrainEngine, takeIds: number[]): Promise<Map<numb
   const members = new Map<number, MemberRow[]>();
   for (const row of rows) {
     const take = Number(row.take_id);
-    members.set(take, [...members.get(take) ?? [], { ...row, id: Number(row.id), take_id: take }]);
+    if (!members.has(take)) members.set(take, []);
+    members.get(take)!.push({ ...row, id: Number(row.id), take_id: take });
   }
   return members;
 }
@@ -392,11 +396,11 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, sel
 }
 
 /** SQL: the page has extractor rows saved after `at`, so a later extraction already read it again. */
-const readAgainSql = (source: string, slug: string, at: string) => `SELECT 1 FROM facts n WHERE n.source_id=${source} AND n.source_markdown_slug=${slug} AND n.source LIKE '${RUN_SOURCE}%'
+const readAgainSql = (source: string, slug: string, at: string) => `SELECT 1 FROM facts n WHERE n.source_id=${source} AND ${onPage('n', slug)} AND n.source LIKE '${RUN_SOURCE}%'
   AND n.expired_at IS NULL AND n.created_at > ${at}`;
 
 /** SQL: a later take-back of the page took back facts that group `id` had given back, so that one is undone first. */
-const laterGroupSql = (source: string, slug: string, id: string) => `SELECT 1 FROM facts n WHERE n.source_id=${source} AND n.source_markdown_slug=${slug} AND n.source LIKE '${RUN_SOURCE}%'
+const laterGroupSql = (source: string, slug: string, id: string) => `SELECT 1 FROM facts n WHERE n.source_id=${source} AND ${onPage('n', slug)} AND n.source LIKE '${RUN_SOURCE}%'
   AND jsonb_path_exists(n.write_origin->'taken_back'->'prev', '$.**.id ? (@ == $id)', jsonb_build_object('id',${id}::text))`;
 
 const stepSlugs = (step: RunStep) => step.entity ? [step.entity.slug] : step.pages!.map(page => page.slug);
@@ -448,12 +452,12 @@ async function applyStep(tx: BrainEngine, sourceId: string, step: RunStep): Prom
 
 async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, window: RunWindow, page: RunPage, counts: StepCounts): Promise<void> {
   const approved = new Map(page.facts);
-  await tx.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 ORDER BY id FOR UPDATE', [sourceId, page.slug]);
+  await tx.executeRaw(`SELECT f.id FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} ORDER BY f.id FOR UPDATE`, [sourceId, page.slug]);
   const live = await runFacts(tx, [sourceId], window, page.slug);
   const goes = live.filter(f => !f.kept && approved.get(f.id) === f.hash).map(f => f.id);
   const expired = goes.length ? await tx.executeRaw(`UPDATE facts SET expired_at=now(), write_origin=${marked('$2', `'slot',${SLOT}`)}, ${NO_SLOT} WHERE id=ANY($1::bigint[]) RETURNING id`, [goes, id]) : [];
   const marks = await tx.executeRaw(`UPDATE facts f SET expired_at=now(), write_origin=${marked('$6', "'mark',true")}
-    WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source=ANY($7::text[]) AND f.expired_at IS NULL AND ${inWindow('f', '$3', '$4', '$5')} RETURNING f.id`,
+    WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.source=ANY($7::text[]) AND f.expired_at IS NULL AND ${inWindow('f', '$3', '$4', '$5')} RETURNING f.id`,
   [sourceId, page.slug, window.since, window.until, window.model, id, MARKS]);
   const older = await replacedFacts(tx, [sourceId], window, page.slug, new Set());
   for (const row of older) {
@@ -481,9 +485,9 @@ async function restoreSlot(tx: BrainEngine, factId: number, field: 'replaced' | 
 async function restorePage(tx: BrainEngine, sourceId: string, id: string, slug: string, counts: StepCounts): Promise<void> {
   const rows = await tx.executeRaw<{ id: number | string; source: string; expired: boolean; given_back: boolean; stays_gone: boolean }>(`SELECT f.id, f.source, f.expired_at IS NOT NULL AS expired,
       f.write_origin->'taken_back' ? 'was' AS given_back, f.superseded_by IS NOT NULL OR ${withdrawn('f', 'fp')} AS stays_gone
-    FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.write_origin->'taken_back'->>'id'=$3 ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id]);
+    FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.write_origin->'taken_back'->>'id'=$3 ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id]);
   if (!rows.length) return;
-  const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(expired_at) AS at FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND write_origin->'taken_back'->>'id'=$3) g
+  const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(f.expired_at) AS at FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.write_origin->'taken_back'->>'id'=$3) g
     WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})`, [sourceId, slug, id]);
   if (again) { counts.read_again++; return; }
   for (const row of rows.filter(r => r.given_back)) {
