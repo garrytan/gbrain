@@ -1212,9 +1212,9 @@ export async function loadConfigWithEngine(
   //
   // Both directions matter. `false` is not "unset": eval.capture=false is the
   // documented opt-out for a brain that has CONTRIBUTOR_MODE exported, and
-  // eval.scrub_pii=false is an explicit privacy decision. dbBool already
+  // eval.scrub_pii is the owner's own choice either way. dbBool already
   // distinguishes them ('' / null / undefined → undefined).
-  // A word that is neither on nor off counts as unset, so a typo never turns PII scrubbing off.
+  // A word that is neither on nor off counts as unset.
   const dbEvalCapture = await dbBool('eval.capture');
   const dbEvalScrubPii = await dbBool('eval.scrub_pii');
 

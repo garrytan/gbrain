@@ -68,6 +68,11 @@ Flags:
                        (give each person their own HTTP key there). A re-run keeps the entry's
                        member. With --serves several and --shape company or both, an entry
                        with no member is tied to the brain owner.
+                       On a new brain only you use, setup names you its owner (your login name
+                       as a member id) and ties this entry to you, so your agent finds what is
+                       marked private; not where OpenClaw, Hermes or a chat-channel plugin runs.
+  --as-owner           claude-code or codex: do the same on a brain you already have, so this
+                       agent may read what it keeps private.
   --no-stdio-member    Remove --stdio-member from this harness's entry, or leave it unbound.
   --history WHAT       claude-code or codex, a brain this setup created: none (skip for this run),
                        decline (never offer again), latest (the newest session) or 1-30 (days).
