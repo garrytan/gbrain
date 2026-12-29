@@ -14,6 +14,7 @@ import type { RawQuery } from './executor.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { renderFragment } from './fragment.ts';
 import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
+import { dropSourceFromGrants } from '../grants/removed-source.ts';
 import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 
@@ -449,6 +450,7 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
      UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = ${id} ${expired})`);
     stranded = Number(rows.find(row => row.id === null)?.stranded ?? 0);
     if (stranded || !rows.length) throw kept;
+    await dropSourceFromGrants(tx, id);
     return true;
   }).catch(error => { if (error !== kept) throw error; return false; });
   if (!deleted) return { deleted, stranded };
