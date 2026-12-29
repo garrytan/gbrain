@@ -51,6 +51,7 @@ function addedGates(value: unknown): string | undefined {
 
 export const ACTING_SETTINGS: readonly ActingSetting[] = [
   { key: 'minions.terminal_hook', does: 'runs a command on this machine' },
+  { key: 'spend.hook', does: 'runs a command on this machine', again: `it and its spending limits don't apply here until you name the program on this machine: gbrain config set spend.hook '["/full/path/your-program"]'` },
   { key: 'provider_base_urls', does: 'sends text or keys to another address', address: true },
   { key: 'azure_openai_endpoint', does: 'sends text or keys to another address', address: true },
   { key: 'azure_openai_use_entra', does: 'sends text or keys to another address' },
