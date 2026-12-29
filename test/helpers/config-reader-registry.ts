@@ -85,7 +85,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'projections.lost_rebuild_scan', reason: 'cursor and finished passes of the scan for pages that lost a queued search-text rebuild (page-state/lost-rebuilds.ts)' },
   { key: 'projections.lost_segmented_rebuild_scan', reason: 'the same for pages stored in segments (page-state/lost-rebuilds.ts)' },
   { key: 'persistence.maintenance.last_compaction', reason: 'receipt compaction pass cursor (compaction-pass.ts)' },
-  { key: 'persistence.true_up.compacted_through', reason: 'receipt true-up cursor (receipt-true-up.ts)' },
+  { key: 'persistence.true_up.compacted_swept_through', reason: 'receipt true-up cursor (receipt-true-up.ts)' },
   { key: 'sync.metafile_pages.applied.', prefix: true, reason: 'per-source marker of the sync.metafile_pages mode a classic sync last applied, so a flip to typed backfills once (sync-metafile-pages.ts)' },
   { key: 'sync.slug_root_mode', reason: 'legacy unsourced slug-root mode stamped by sync (sync-anchor.ts); sourced brains keep it on the sources row' },
   { key: 'transcripts.fence_acceptance', reason: 'the imported transcripts the owner accepted outside content fences with gbrain transcripts accept-fences, each with its fingerprint (transcripts/fence-acceptance.ts); doctor outside_content_fences skips them while they are unchanged' },
