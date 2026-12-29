@@ -82,7 +82,7 @@ The cost: +150ms p50 latency, ~$0.025–0.05/M tokens depending on the reranker.
 
 ## Source-aware ranking
 
-Hybrid search applies a source-factor CASE expression at the SQL layer (lives in `src/core/search/sql-ranking.ts`). Curated content like `originals/`, `concepts/`, `writing/` outranks bulk content like `your-openclaw/chat/`, `daily/`, `media/x/`. Hard-exclude prefixes (`test/`, `attachments/`, `.raw/`, `atoms/_` — including nested `atoms/**/_*`) filter at retrieval, not post-rank.
+Hybrid search applies a source-factor CASE expression at the SQL layer (lives in `src/core/search/sql-ranking.ts`). Curated content like `originals/`, `concepts/`, `writing/` outranks bulk content like `your-openclaw/chat/`, `media/x/`. The factor multiplies a cosine, and the cosines of a good and a poor match lie close together, so the folder of a person's own notes (`originals/` 1.1 down to `daily/` 0.95) settles near-ties only: at the earlier 1.5 and 0.8, a poor match under `originals/` passed a good one in `daily/`. Hard-exclude prefixes (`test/`, `attachments/`, `.raw/`, `atoms/_` — including nested `atoms/**/_*`) filter at retrieval, not post-rank.
 
 `archive/` is deliberately NOT hard-excluded: it holds high-signal historical content users expect to find, so it is demoted (`0.5x` in `DEFAULT_SOURCE_BOOSTS`), not hidden. The `<1.0` demote applies in SQL pre-ranking and is re-applied post-rerank inside `applyRankPriors` whenever a less-demoted reranked competitor exists (mirroring `supersede_penalty`), so a slightly higher reranker score cannot erase a configured prefix demotion while strong archive matches with no close canonical competitor still surface; `>1.0` boosts remain SQL-only and `detail: 'high'` bypasses both. `gbrain doctor`'s `hidden_by_search_policy` check reports how many chunked pages remain hidden by the surviving exclude prefixes.
 
@@ -544,6 +544,26 @@ canonical entity picks, generated-page demotion, entity anchoring) skips the
 link types in `NON_RANKING_LINK_TYPES` (`src/core/link-ranking-policy.ts`):
 today `amends`. Those edges stay ordinary references in graph reads and cards.
 Guide: [amendments](../guides/temporal-edges.md#amendments-the-amends-link).
+
+### Any-word keyword rows beside the vector arm
+
+When no passage holds every word of the question, the keyword arm retries with
+any of them (`orFallback`), and `src/core/search/keyword-or-rarity.ts` orders
+the rows by the share of the question they hold, each word weighing
+`ln(1 + chunks / chunks holding it)`. At full weight these rows outvote correct
+semantic results, so beside a healthy vector arm a row votes with that share,
+and only when it is over half the question and its words together weigh more
+than `2 ln(chunks)`, so that they hardly meet by chance (`anyWordVote`). A row
+below that is dropped before the fusion, as every any-word title row is. A row
+the vector arm and only some words found isn't lexically verified evidence.
+Without a vector arm all of them vote in full. A question with dates and
+more than 12 words skips the rare-word read, which would look up every match of
+every word; its rows still rank by the words they hold.
+
+websearch reads any `or` as its operator. In a question of more than four words
+without quotes, exclusions or an upper-case `OR`, a lower-case `or` is left out
+of the strict match (`sentenceWebsearchQuery`), or "order timber or equipment"
+matched every page about equipment and the retry never ran.
 
 ### Metadata boost gate: vector-only voters keep the vector order
 

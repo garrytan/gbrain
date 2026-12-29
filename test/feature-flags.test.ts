@@ -1,7 +1,7 @@
 /**
  * Tests for src/core/feature-flags.ts (v0.40 D23).
  *
- * Pin the default-on posture and the explicit-'false'-disables semantics.
+ * Pin the default-on posture and that an explicit off word disables.
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -39,10 +39,17 @@ describe('isFederatedV2Enabled', () => {
     expect(await isFederatedV2Enabled(engine)).toBe(true);
   });
 
-  test('anything-not-literally-false → enabled (defensive default)', async () => {
-    for (const v of ['False', 'FALSE', '0', 'off', 'no', '']) {
+  test('anything that is no off word → enabled (defensive default)', async () => {
+    for (const v of ['disabled', 'of', 'nope', '']) {
       await engine.setConfig(FEDERATED_V2_CONFIG_KEY, v);
       expect(await isFederatedV2Enabled(engine)).toBe(true);
+    }
+  });
+
+  test('every off word disables, in any case (#13349)', async () => {
+    for (const v of ['False', 'FALSE', '0', 'off', 'no']) {
+      await engine.setConfig(FEDERATED_V2_CONFIG_KEY, v);
+      expect(await isFederatedV2Enabled(engine)).toBe(false);
     }
   });
 

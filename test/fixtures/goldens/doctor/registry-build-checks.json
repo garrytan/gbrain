@@ -1143,6 +1143,10 @@
       },
       {
         "category": "brain",
+        "name": "config_switch_words"
+      },
+      {
+        "category": "brain",
         "name": "facts_drain"
       },
       {

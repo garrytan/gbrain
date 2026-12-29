@@ -45,6 +45,7 @@ import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { segmentedOverCeiling, wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
+import { storedClaimOrigin, type ClaimOrigin } from './claim-origin.ts';
 
 export const RELINK_OPERATION = 'relink_facts';
 
@@ -68,12 +69,12 @@ export function relinkFactHash(snapshot: FactSnapshot): string {
 export type RelinkSkipReason = 'revision_conflict' | 'withdrawn' | 'claim_unfenceable' | 'visibility_conflict';
 
 type Classified =
-  | { id: number; action: 'link'; value: Record<string, unknown>; trustTier?: TrustTier; flagged?: boolean }
+  | { id: number; action: 'link'; value: Record<string, unknown>; origin?: ClaimOrigin; trustTier?: TrustTier; flagged?: boolean }
   | { id: number; action: 'retire'; duplicateOf: number }
   | { id: number; action: 'skip'; reason: RelinkSkipReason };
 
 /** The fence cell a relinked row renders as. */
-function fenceRow(v: Record<string, unknown>, rowNum: number, context: string) {
+function fenceRow(v: Record<string, unknown>, rowNum: number, context: string, origin?: ClaimOrigin) {
   return {
     rowNum, claim: String(v.fact), kind: v.kind as never, confidence: Number(v.confidence ?? 1),
     visibility: v.visibility as never, notability: (v.notability ?? 'medium') as never,
@@ -85,6 +86,7 @@ function fenceRow(v: Record<string, unknown>, rowNum: number, context: string) {
     ...(v.claim_value != null ? { claimValue: Number(v.claim_value) } : {}),
     ...(v.claim_unit ? { claimUnit: String(v.claim_unit) } : {}),
     ...(v.claim_period ? { claimPeriod: String(v.claim_period) } : {}),
+    ...(origin ? { origin } : {}),
     ...(v.attributed_to === 'user' || v.attributed_to === 'assistant' || v.attributed_to === 'other' ? { attributedTo: v.attributed_to as 'user' | 'assistant' | 'other' } : {}),
   };
 }
@@ -106,9 +108,9 @@ function fenceInstant(value: unknown): string | null {
  * a cell cannot hold) would be expired and re-inserted as a different fact, or
  * have its dates rounded, by the page projection, so it is never moved.
  */
-function roundTrips(v: Record<string, unknown>, context: string): boolean {
+function roundTrips(v: Record<string, unknown>, context: string, origin?: ClaimOrigin): boolean {
   if (v.valid_from != null && fenceInstant(v.valid_from) === null || v.valid_until != null && fenceInstant(v.valid_until) === null) return false;
-  const parsed = parseFactsFence(upsertFactRow('', fenceRow(v, 1, context)).body);
+  const parsed = parseFactsFence(upsertFactRow('', fenceRow(v, 1, context, origin)).body);
   const cell = parsed.facts[0];
   return parsed.warnings.length === 0 && parsed.facts.length === 1 && cell!.active && cell!.claim === String(v.fact)
     && cell!.visibility === v.visibility && (cell!.context ?? '') === context;
@@ -135,7 +137,8 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
     }
     const v = snap.value;
     const visibility = v.visibility as 'private' | 'world';
-    if (!inDatabase && !roundTrips(v, appendContextNote(v.context as string | null, f.note))) {
+    const origin = storedClaimOrigin(snap);
+    if (!inDatabase && !roundTrips(v, appendContextNote(v.context as string | null, f.note), origin)) {
       out.push({ id: f.id, action: 'skip', reason: 'claim_unfenceable' });
       continue;
     }
@@ -183,7 +186,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       continue;
     }
     seen.set(key, [...(seen.get(key) ?? []), { id: f.id, visibility, saved }]);
-    out.push({ id: f.id, action: 'link', value: { ...v, valid_from: v.valid_from ?? figureDate(saved, saved.created_at, saved.valid_until) }, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
+    out.push({ id: f.id, action: 'link', value: { ...v, valid_from: v.valid_from ?? figureDate(saved, saved.created_at, saved.valid_until) }, ...(origin ? { origin } : {}), ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
   }
   return out;
 }
@@ -231,7 +234,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
       rowNums.set(link.id, rowNum);
       // #6385 R12: a fence that does not parse cleanly refuses typed (`fence_malformed` below) instead of losing rows.
       fenced[section] = refuseUnparsedRewrite(fenced, row.slug, row.source_id,
-        () => upsertFactRow(fenced[section], fenceRow(v, rowNum, appendContextNote(v.context as string | null, byId.get(link.id)!.note))).body);
+        () => upsertFactRow(fenced[section], fenceRow(v, rowNum, appendContextNote(v.context as string | null, byId.get(link.id)!.note), link.origin)).body);
     }
     ({ compiled_truth: body, timeline } = fenced);
   }

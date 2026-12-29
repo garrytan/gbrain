@@ -4,7 +4,7 @@
  *
  * Composes the existing filesystem signals without importing `commands/autopilot.ts`
  * (see `autopilot-paths.ts` for why command imports must stay out of leaf helpers):
- *   - disabled / paused markers -> not live
+ *   - disabled / paused markers, or turned off after freezing (#14386) -> not live
  *   - `autopilot.lock` PID classified via `classifyAutopilotLockHolder` (rejects
  *     dead PIDs, recycled foreign PIDs, and self)
  *   - lock mtime graded against `daemonStaleAfterSeconds` from
@@ -18,6 +18,7 @@ import {
   autopilotLockPath,
   autopilotPaused,
 } from '../core/autopilot-paths.ts';
+import { autopilotSelfStop } from '../core/autopilot-stops.ts';
 import {
   classifyAutopilotLockHolder,
   type AutopilotLockProbeDeps,
@@ -77,7 +78,7 @@ export function probeLiveAutopilot(deps: ProbeLiveAutopilotDeps = {}): LiveAutop
     return { live: false, reason: 'disabled' };
   }
 
-  const isPaused = deps.isPaused ?? autopilotPaused;
+  const isPaused = deps.isPaused ?? (() => autopilotPaused() || autopilotSelfStop() !== null);
   if (isPaused()) {
     return { live: false, reason: 'paused' };
   }

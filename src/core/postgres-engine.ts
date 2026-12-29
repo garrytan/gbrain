@@ -221,11 +221,11 @@ import { abortGuarded, requestSignal, throwIfRequestAborted } from './request-si
 import { refuseAborted, refuseRawWrites, refuseWrites } from './engine-sql/abort-aware.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, parseEmbedding, tryParseEmbedding, isUndefinedTableError, warnOncePerProcess } from './utils.ts';
 import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
-import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, keywordPhraseFactorSql } from './search/sql-ranking.ts';
+import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, sentenceWebsearchQuery, keywordPhraseFactorSql } from './search/sql-ranking.ts';
 import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
-import { buildKeywordChunkMatch, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_BACKGROUND_SETTINGS, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS } from './search/keyword-chunk-match.ts';
+import { buildKeywordChunkMatch, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_BACKGROUND_SETTINGS, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS, wordsHeldSql } from './search/keyword-chunk-match.ts';
 import { adoptChunkFtsPoolSeed, computeChunkFtsAttemptDeadline, invalidateChunkFtsReadiness, makeBoundedChunkFtsExecutor, maybeInvalidateChunkFtsForRawSql, peekChunkFtsDialect, peekChunkFtsRouting, peekChunkFtsRoutingKey, remainingChunkFtsTimeout, resolveChunkFtsDialect, resolveChunkFtsRouting } from './postgres-engine/chunk-fts-readiness.ts';
 import { answerWithinLimit, LEADING_MIN_CHUNKS, PARTIAL_CANDIDATES, PARTIAL_TIMEOUT_MS, partialTimeout, ranOutOfTime, warnSearchStepCutShort } from './postgres-engine/answer-within-limit.ts';
 import { buildChunkFtsKeywordChunksQuery, buildChunkFtsKeywordQuery, buildLeadingKeywordQuery, leadingMatchesReachCap } from './search/chunk-fts-statement.ts';
@@ -1606,12 +1606,12 @@ export class PostgresEngine implements BrainEngine {
     let afterDateClause = '';
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     let beforeDateClause = '';
     if (opts?.beforeDate) {
       params.push(opts.beforeDate);
-      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
     }
     // v0.34.1 (#861 — P0 leak seal): source-isolation filter. When the
     // caller's auth scope is set, narrow the inner CTE candidate set so
@@ -1666,6 +1666,7 @@ export class PostgresEngine implements BrainEngine {
           ${visibilityClause}
           ${chunk.modality}`;
     const candidates = keywordCandidatesSql(ftsLang, { excludePrivate: opts?.excludePrivate, pageFiltered: !!(typeClause || typesClause || afterDateClause || beforeDateClause), score, pageJoin, chunkFilters, pageFilters: `${excludeSlugsClause} ${sourceClause} ${hardExcludeClause} ${visibilityClause}`, scope });
+    const wordsHeld = opts?.orFallback === true && !opts.rankQuery, held = wordsHeldSql(ftsLang, wordsHeld ? `$${rankIdx + 1}` : null, 'best_per_page');
     const legacyQuery = (candidateCap: number) => `
       WITH ranked_chunks AS (
         SELECT page_id, chunk_id, score, bounded_rows FROM (SELECT *, count(*) OVER () AS bounded_rows, row_number() OVER (PARTITION BY page_id ORDER BY score DESC, chunk_id ASC) AS page_rank FROM (${candidates}
@@ -1674,12 +1675,12 @@ export class PostgresEngine implements BrainEngine {
         LIMIT ${innerLimitParam}
       ),
       ${KEYWORD_RANKED_ROWS_CTE},
-      ${buildBestPerPagePoolCte('ranked_rows')}
+      ${buildBestPerPagePoolCte('ranked_rows')}${held.cte}
       SELECT slug, page_id, title, type, source_id,
         effective_date, effective_date_source,
         message_id, thread_id, source_subject,
         chunk_id, chunk_index, chunk_text, chunk_source, score, bounded_rows,
-        false AS stale
+        false AS stale${held.column}
       FROM best_per_page
       ORDER BY score DESC, page_id ASC, chunk_id ASC
       LIMIT ${limitParam}
@@ -1694,12 +1695,12 @@ export class PostgresEngine implements BrainEngine {
     // (postgres-engine/search-settings.ts).
     const baseTimeout = await this.keywordStatementTimeoutSetting();
     const maxSourceFactor = sourceFactorCase === '1.0' ? 1 : Math.max(1, ...Object.values(boostMap).filter(f => Number.isFinite(f)));
-    const cfBase = { ftsLang, rankIdx, keywordPhrase: opts?.keywordPhrase === true, sourceFactorCase, detailLow, innerLimitParam, limitParam, offsetParam, pushdown: { source: scope, typeIdx, typesIdx }, typeClause, typesClause, hasFrontmatterOrDateFilter: Boolean(fmClause || afterDateClause || beforeDateClause), excludeSlugsClause, languageClause, symbolKindClause, afterDateClause, beforeDateClause, sourceClause, hardExcludeClause, opts };
+    const cfBase = { ftsLang, rankIdx, keywordPhrase: opts?.keywordPhrase === true, sourceFactorCase, detailLow, wordsHeld, innerLimitParam, limitParam, offsetParam, pushdown: { source: scope, typeIdx, typesIdx }, typeClause, typesClause, hasFrontmatterOrDateFilter: Boolean(fmClause || afterDateClause || beforeDateClause), excludeSlugsClause, languageClause, symbolKindClause, afterDateClause, beforeDateClause, sourceClause, hardExcludeClause, opts };
     let lastCap = KEYWORD_RANK_CANDIDATES, lastUseCf = false, outOfTime = false, used: ReturnType<typeof peekChunkFtsRouting>;
     const runScoped = <T>(cb: (tx: ReturnType<typeof postgres>) => Promise<T>, settings?: Readonly<Record<string, string>>) =>
       this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, cb, { alwaysTransaction: true, jitOff: true, settings });
     const scopeKey = this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '';
-    const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>) => {
+    const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>, fewMatches = false) => {
       let routingKey = peekChunkFtsRoutingKey(this, undefined, scopeKey);
       const startedAt = Date.now();
       const bound = params.map((v, i) => i === 0 ? collapseWebsearchDashRuns(queryText) : i === rankIdx && !opts?.rankQuery ? collapseWebsearchDashRuns(rankText) : v) as Parameters<ReturnType<typeof postgres>['unsafe']>[1];
@@ -1722,7 +1723,7 @@ export class PostgresEngine implements BrainEngine {
       const settingsFor = (timeout: string, preferIndex: boolean, base: Readonly<Record<string, string>> = KEYWORD_STATEMENT_SETTINGS) => ({ statement_timeout: timeout, ...(preferIndex ? { enable_seqscan: 'off' } : {}), ...base });
       // The leading statement (search/chunk-fts-statement.ts): the full statement's answer from fewer blocks, when it can prove it.
       const leading = async (retry: boolean) => {
-        if (this.rlsScopeBindingEnabled) return null;
+        if (this.rlsScopeBindingEnabled || fewMatches && !retry) return null;
         const routing = await resolveChunkFtsRouting(this, makeBoundedChunkFtsExecutor(this, baseTimeout, computeChunkFtsAttemptDeadline(baseTimeout, startedAt)), undefined, { inTransaction: false, scopeKey, peekConfigOnly: true });
         used = routing;
         if ((routing.chunkEstimate ?? 0) < this.leadingMinChunks) return null;
@@ -1748,22 +1749,23 @@ export class PostgresEngine implements BrainEngine {
       if (this._pageTransaction) return guarded(() => exec(true, startedAt));
       return outOfTime ? partial() : answerWithinLimit({ leading, full: () => exec(true, startedAt), partial, guarded, onUnanswered: () => this.keywordTimeouts.noteUnanswered(cacheKey()), onIncomplete: () => { outOfTime = true; opts?.onKeywordIncomplete?.('timeout'); warnSearchStepCutShort('keyword'); } });
     };
-    const strict = opts?.orFill ? [] : await runKeyword(query);
+    const strict = opts?.orFill ? [] : await runKeyword(opts?.orFallback ? sentenceWebsearchQuery(query) : query);
     if (Number(strict[0]?.bounded_rows) >= lastCap) opts?.onKeywordIncomplete?.('candidate_budget');
     return keywordArmRows<Record<string, unknown>>({ query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, onIncomplete: opts?.onKeywordIncomplete,
       runProbe: (match, rank) => runKeyword(match, true, rank),
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout: baseTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery) => {
-        const rareScope = rareTermScopeOf(opts), shares = rareScope ? [] : await readOrTokenShares((sql, p) => this.executeRaw(sql, p, opts?.excludePrivate ? { jitOff: true } : undefined), query, ftsLang, { table: lastUseCf ? 'chunk_fts' : 'content_chunks' });
-        const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
-        const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
-        let rarityRows: RareTermPages[] | undefined = outOfTime ? [] : undefined; const runRareProbe = (tx: ReturnType<typeof postgres>, terms: string[], useCf: boolean) => { const q = buildRareTermPagesQuery(ftsLang, terms, RARE_TERM_CHUNK_CAP, rareScope, useCf); return tx.unsafe<RareTermPages[]>(q.sql, q.params as Parameters<typeof tx.unsafe>[1]); };
+        const rareScope = rareTermScopeOf(opts), dated = !!(opts?.beforeDate || opts?.afterDate), shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, opts?.excludePrivate ? { jitOff: true } : undefined), query, ftsLang, { table: lastUseCf ? 'chunk_fts' : 'content_chunks' });
+        // The statistics cover every date, so they never narrow a dated question or rule out a word as rare within its dates.
+        const narrowed = dated ? null : narrowedOrFallbackText(shares), common = commonOrTokens(dated ? [] : shares, RARE_TERM_CHUNK_CAP);
+        const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common, dated);
+        let rarityRows: RareTermPages[] | undefined = outOfTime ? [] : undefined; const runRareProbe = (tx: ReturnType<typeof postgres>, terms: string[], useCf: boolean) => { const q = buildRareTermPagesQuery(ftsLang, terms, RARE_TERM_CHUNK_CAP, rareScope, useCf, shares.length === 0); return tx.unsafe<RareTermPages[]>(q.sql, q.params as Parameters<typeof tx.unsafe>[1]); };
         const rows = await runKeyword(narrowed ?? orQuery, true, orQuery, rareTerms ? async (tx, useCf) => {
           // silent-read-ok: best-effort rarity ordering; rankOrFallbackByRarity falls back to relaxed rows on failure
           rarityRows = rareTerms.length ? await runRareProbe(tx, rareTerms, useCf).catch(() => []) : [];
         } : undefined);
         if (narrowed || Number(rows[0]?.bounded_rows) >= lastCap) opts?.onKeywordIncomplete?.('candidate_budget');
-        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, runRare: q => runKeyword(q, true, orQuery),
+        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, shares, runRare: q => runKeyword(q, true, orQuery, undefined, true),
           readTermPages: terms => rarityRows !== undefined || outOfTime ? Promise.resolve(rarityRows ?? []) : runScoped(tx => runRareProbe(tx, terms.filter(t => !common.has(t)), lastUseCf), { statement_timeout: baseTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }) });
       } });
   }
@@ -1859,12 +1861,12 @@ export class PostgresEngine implements BrainEngine {
     let afterDateClause = '';
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      afterDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     let beforeDateClause = '';
     if (opts?.beforeDate) {
       params.push(opts.beforeDate);
-      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+      beforeDateClause = `AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
     }
     // v0.34.1 (#861 — P0 leak seal): source-isolation for two-pass anchors.
     let sourceClause = '';

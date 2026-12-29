@@ -4,6 +4,7 @@
  * renames, imports, finalize — sharing one `SyncRun`; each drain returns a
  * partial result when the run aborts, which ends the sync.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { cliOptsToProgressOptions, getCliOptions } from '../../core/cli-options.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -17,6 +18,8 @@ import { legacyHoldFields, openLegacyHolds, type LegacyHolds } from './holds.ts'
 import { runImportsPhase } from './imports.ts';
 import { preflightIncrementalSync } from './preflight.ts';
 import { runRenamesPhase } from './renames.ts';
+import { skippedForSlug } from './slug-collisions.ts';
+import type { SyncSlugCollision } from '../../core/persistence/sync-discovery.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
@@ -26,7 +29,20 @@ export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Pro
   const holds = await openLegacyHolds(engine, opts.sourceId);
   const result = await runSyncPhases(engine, opts, holds);
   const upstream = opts.sourceId ? await readUpstreamDivergence(engine, opts.sourceId) : null;
-  return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(upstream ? { upstream } : {}) };
+  // #12522: a skipped file is named by every sync until it is imported, also when Git has nothing new.
+  const slugCollisions = result.status === 'partial' ? [] : await namedSkips(engine, holds);
+  return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(slugCollisions.length ? { slugCollisions } : {}), ...(upstream ? { upstream } : {}) };
+}
+
+/** The sync's work is already saved here, so a failed listing is reported and does not fail it. */
+async function namedSkips(engine: BrainEngine, holds: LegacyHolds | null): Promise<SyncSlugCollision[]> {
+  if (!holds?.pageFiles) return [];
+  try {
+    return await skippedForSlug(engine, holds.sourceId, await holds.pageFiles());
+  } catch (error) {
+    serr(`  [sync] could not list files that share a page name (${error instanceof Error ? error.message : String(error)}); check them with gbrain doctor.`);
+    return [];
+  }
 }
 
 const factsOwingRun = (opts: SyncOpts) => ({ sourceId: opts.sourceId ?? 'default', noExtract: opts.noExtract, remote: opts.remote });
@@ -110,8 +126,7 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
 async function readTypeWarningsEnabled(engine: BrainEngine): Promise<boolean> {
   let typeWarningsEnabled = true;
   try {
-    const v = await engine.getConfig('schema.type_warnings');
-    typeWarningsEnabled = !(v === 'false' || v === '0' || v === 'off');
+    typeWarningsEnabled = await readSwitch(engine, 'schema.type_warnings', true);
   } catch { /* config unavailable → default on */ }
   return typeWarningsEnabled;
 }

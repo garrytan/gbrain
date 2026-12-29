@@ -64,6 +64,16 @@ describe('packDeclaresPhase reads the DB-config tiers', () => {
 });
 
 describe('newly activated paid phases wait for consent (T4)', () => {
+  test('an on word that was no yes before the upgrade is none after it, for any phase', async () => {
+    await engine.setConfig('schema_pack', 'gbrain-creator');
+    for (const word of ['on', '1', 'yes', 'TRUE']) {
+      for (const phase of ['extract_atoms', 'synthesize_concepts'] as const) {
+        await engine.setConfig(`cycle.${phase}.enabled`, word);
+        expect((await resolvePackPhaseGate(engine, phase)).consent_required).toBe(true);
+      }
+    }
+  });
+
   test('a DB-config pack the file plane did not declare skips with consent_required and names the opt-in', async () => {
     await engine.setConfig('schema_pack', 'gbrain-creator');
     const report = await isolated(() => runCycle(engine, { brainDir, phases: ['extract_atoms', 'synthesize_concepts'], dryRun: true }));

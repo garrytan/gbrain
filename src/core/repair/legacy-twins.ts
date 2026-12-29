@@ -58,7 +58,7 @@ import { maintenancePreflight, submitMaintenanceIntent } from '../persistence/pr
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { readSyncImportProvenance, recordSyncImportProvenance } from '../persistence/sync-holds.ts';
 import { bindOrigin } from '../persistence/origin-guard.ts';
-import { sameReaders } from '../persistence/moved-pages.ts';
+import { sameReaders } from '../persistence/same-readers.ts';
 import { mergeTwinInto, twinMergeConflicts } from '../persistence/twin-merge.ts';
 import { MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, massReconcileAllowed } from '../sync-reconcile.ts';
 import type { GhostOwner } from '../ghost-pages.ts';

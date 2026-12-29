@@ -207,6 +207,7 @@ src/commands/mcp-provision.ts	sql_template	4
 src/commands/migrate-embeddings.ts	execute_raw	6
 src/commands/migrate-engine.ts	execute_raw	25	#13003: the target facts check moved to migrate-takes.ts (-1), +1 clears the tags and raw data of a page copied again; #13091: tableColumns and readMigrationConfigRows moved to migrate-files.ts (-2); #10924: +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy (copyMigrationEventTimeline moved to migrate-needs-rederive.ts to stay under the 1500-line cap)
 src/commands/migrate-files.ts	execute_raw	11	#13003: +1 migrationReadPolicy, shared with migrate-takes.ts; #13091: copyMigrationFiles (6: read source files with scoped page-guards CTE, deleteAllTargetFiles, resolve live target page_id fail-closed, verify target read-guard parity fail-closed, insert row with COALESCE jsonb metadata and UTC microsecond created_at, advance files_id_seq) + tableColumns (1, moved from migrate-engine.ts) + readMigrationConfigRows (1, moved from migrate-engine.ts) + tableHasRows (1) + countMigrationFiles (1); sibling module keeps migrate-engine.ts under the 1500-line cap
+src/commands/migrate-force.ts	execute_raw	1	#14075: the forced clear moved here from migrate-engine.ts
 src/commands/migrate-kept-pages.ts	execute_raw	5	the kept copies of deleted pages in the page-by-page engine copy: fills the target's two tables with the source's rows, as migrate-files.ts does for files
 src/commands/migrate-needs-rederive.ts	execute_raw	7	#13003: +1 read which marked takes the copy already brought; #10924: copyMigrationNeedsRederive (2) + copyMigrationEventTimeline (4: read source event/prefixed rows, reconcile stale linked/plain rows, re-sync plain prefixed rows, batch upsert linked event rows), moved from migrate-engine.ts to keep that file under the 1500-line cap
 src/commands/migrate-takes.ts	execute_raw	34	#13003: readCommitted (1), purgeCount (1), holdAccess (2) and emptyRefilledTables (4) compare the two brains, and lock what decides who may read a take or is copied again, before anything is replaced or switched; assertCopyUnchanged and pageDigest (3) lock a page's earlier copy and compare it before the copier replaces it; copyMigrationTakes reads takes and every table tied to one from the source brain and writes them in one target transaction, across two engines that no engine method spans; assertTakesCanMove, changedSinceCopied, resumeConflict, occupiedTakeTable and clearForcedTarget are the checks and the clean-up around it, and markCopyRun records on the target which move filled it
@@ -363,6 +364,7 @@ src/core/by-mention.ts	execute_raw	6
 src/core/calibration/domain-aggregators.ts	execute_raw	4
 src/core/calibration/think-ab.ts	execute_raw	2
 src/core/calibration/undo-wave.ts	execute_raw	10	+1 #13326: finds the page of each grade a managed brain undoes through the page writer
+src/core/chronicle/backfill.ts	execute_raw	1	#13482: lets the database read a date only it knows (yesterday, 20260301), as --since always did
 src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
 src/core/chronicle/execute.ts	execute_raw	13	+1 spend.hook: a stopped extraction gives its attempt back, beside the claim of the same row; #12521: fenced abort lease release on chronicle_page_state alongside claimChronicleRow; no typed engine method for chronicle_page_state exists yet; GST-7217: the fenced claim before a paid call and the outcome of a call whose answer is unknown sit in the transactions that own chronicle_page_state
@@ -863,6 +865,7 @@ src/core/persistence/graduation-custody.ts	execute_raw	1
 src/core/persistence/graduation-digest.ts	execute_raw	5	digestQuery: the shadow seed reads its catalog and gap counts in the digest snapshot through it
 src/core/persistence/graduation-drain.ts	execute_raw	11
 src/core/persistence/graduation-inventory.ts	execute_raw	3
+src/core/persistence/graduation-kept-copy.ts	execute_raw	15	#14075: the copy of a target that --force replaces: schema, lock and CREATE TABLE AS over whatever tables are there; tableCounts and the wipe moved from engine-graduation.ts
 src/core/persistence/graduation-losses.ts	execute_raw	5
 src/core/persistence/graduation-schema.ts	execute_raw	10
 src/core/persistence/graduation-target.ts	driver_call	2
@@ -1038,6 +1041,7 @@ src/core/persistence/valid-time-advisory.ts	execute_raw	1
 src/core/persistence/worktree-refresh.ts	execute_raw	33	P-0: +1 the refusal path's bounded lookup issues the writer-binding statement (WORKTREE_BINDING_SQL) through its bounded executeRaw, as master did, so the stalled read keeps master's 3 s statement bound and abort signal; the typed getWorktreeBinding runs on the engine's own connection outside that bound
 src/core/persistence/write-applied.ts	execute_raw	1
 src/core/persistence/writer-versions.ts	execute_raw	2
+src/core/pglite-repair-rebuild.ts	driver_call	7	REINDEX, setval and the full read on the PGLite handle of a repaired brain: connect() has not finished, so there is no engine method to call
 src/core/pglite-statements.ts	driver_call	1
 src/core/planner-stats.ts	execute_raw	14
 src/core/policy/saved-rules.ts	execute_raw	2	GST-7184: the sources that hold a saved rule, and the facts with the same words by gbrain_fact_fingerprint, which no engine read returns
@@ -1193,7 +1197,7 @@ src/core/search/transcript-quote.ts	execute_raw	1
 src/core/search/two-pass.ts	execute_raw	5
 src/core/search/vector-halfvec-index.ts	execute_raw	2	HALFVEC-289839: Postgres-only pg_index/pg_get_indexdef halfvec capability probe and opt-out DB knob read
 src/core/secret-store/restore.ts	execute_raw	3	secret restore reads the page revision and live knowledge_revision and flips secret_store.status; no typed engine method for the secret store exists yet
-src/core/secret-store/spool.ts	execute_raw	1	GST-2988 PR 2 spool: reads every allowed (restored) key_id and value_mac from secret_store to rebuild allowed.json; branched before the #9641 ratchet; no typed engine method for the secret store exists yet
+src/core/secret-store/spool.ts	execute_raw	4	GST-2988 PR 2 spool: reads every allowed (restored) key_id and value_mac from secret_store to rebuild allowed.json; #13299 adds +3: names a duplicate's spool id on its occurrence, and reads those names in both directions, so a restore on another host knows the id in the file; branched before the #9641 ratchet; no typed engine method for the secret store exists yet
 src/core/secret-store/store.ts	execute_raw	26	secret_store and secret_store_occurrence inserts and reads (dedupe by value_mac, entry, occurrences, list, key summary); GST-2988 PR 2 adds +5: drain inserts a spooled original by id (exists check, value_mac lookup, insert), the per-rule counts for secrets list, and the allowed value_macs one source restored; branched before the #9641 ratchet; no typed engine method for the secret store exists yet; GST-2988 PR 3 adds +3: backup export reads every entry and occurrence row in one statement (one snapshot) and restore inserts them in one transaction; GST-3074 adds +5: restore reads whether an entry it did not insert is the same one, so it adds that entry's missing occurrences; the purge cascade deletes a purged page's occurrences, locks the entries they pointed at, and deletes those nothing else references; doctor counts unreferenced originals; GST-3178 adds +2: restore reads which backed-up slugs name a page holding the marker, and takes back out an entry it wrote whose every place failed to land because its page was purged while the restore ran; all move behind typed engine methods with the rest after gbrain#9694; #295631 adds +3: a moved page takes its originals to its new source, opened and sealed again (key check, locked read, update)
 src/core/serve-sync-runner.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
@@ -1277,6 +1281,7 @@ src/core/trust/acknowledgments.ts	execute_raw	6	#11935 non-promoting revision-bo
 src/core/trust/allow-rules.ts	execute_raw	6
 src/core/trust/backfill.ts	execute_raw	15
 src/core/trust/channel.ts	execute_raw	1
+src/core/trust/claim-origin-rows.ts	execute_raw	1	stampClaimOrigins lowers the rows a reconcile just inserted to the trust their cell names, one statement for the batch (TRUST-295706); converts with the trust domain
 src/core/trust/claim-state.ts	execute_raw	1
 src/core/trust/claim.ts	execute_raw	9
 src/core/trust/derived-gate.ts	execute_raw	1
@@ -1288,8 +1293,8 @@ src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
 src/core/trust/min-trust.ts	execute_raw	3
-src/core/trust/owner-actions.ts	execute_raw	8	7 to 8: #11935 countHolds adapter for exact review totals without adding a new BrainEngine method; converts with trust domain
-src/core/trust/page-handlers.ts	execute_raw	6
+src/core/trust/owner-actions.ts	execute_raw	9	7 to 8: #11935 countHolds adapter for exact review totals without adding a new BrainEngine method; converts with trust domain; 8 to 9: a released row is looked up by its page and number so its note can be settled (TRUST-295706)
+src/core/trust/page-handlers.ts	execute_raw	8	6 to 8: settleClaimOrigins finds the pages of confirmed facts and claimOriginMarkdown reads their stored trust (TRUST-295706); converts with the trust domain
 src/core/trust/page-write.ts	execute_raw	7
 src/core/trust/privacy-hold-reply.ts	execute_raw	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
 src/core/trust/propagation.ts	execute_raw	4

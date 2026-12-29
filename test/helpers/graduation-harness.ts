@@ -176,6 +176,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const deps: Partial<GraduationDeps> = {
     inventory: { version: 900, entries: [PROBE, TOKENS] },
     assertRelationSet: async () => {},
+    unknownRelations: async () => [],
     copyOrder: async () => [PROBE, TOKENS],
     fkClosure: async () => [],
     digestTable: async (engine, entry) => digest(engine, entry),

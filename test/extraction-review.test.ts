@@ -252,7 +252,7 @@ describe('enrichEntity trust lane', () => {
     const e = basisEmbedding(7);
     await engine.upsertChunks('people/vec-fake', [{ chunk_index: 0, chunk_text: 'vector text alpha', chunk_source: 'compiled_truth', embedding: e, token_count: 3 }]);
     await engine.upsertChunks('people/vec-real', [{ chunk_index: 0, chunk_text: 'vector text bravo', chunk_source: 'compiled_truth', embedding: e, token_count: 3 }]);
-    const rows = await engine.searchVector(e, { limit: 10 });
+    const rows = await engine.searchVector(e, { limit: 10, source_boosts: { 'people/': 1.2 } });
     const fake = rows.find((r) => r.slug === 'people/vec-fake')!;
     const real = rows.find((r) => r.slug === 'people/vec-real')!;
     expect(fake).toBeDefined();
