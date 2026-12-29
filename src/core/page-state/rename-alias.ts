@@ -128,11 +128,11 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
   type Savepoint = Pick<BrainEngine, 'executeRaw'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
-    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),
+    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2 AND NOT (f.id = ANY($4::bigint[]))', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug, staying] }),
     savepoint => savepoint.executeRaw('UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2 AND NOT (id = ANY($4::bigint[]))', [sourceId, oldSlug, newSlug, staying]),
     sql(`DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
-    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
+    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2 AND NOT (f.id = ANY($4::bigint[]))', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug, staying] }),
     savepoint => savepoint.executeRaw('UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2 AND NOT (id = ANY($4::bigint[]))', [sourceId, oldSlug, newSlug, staying]),
     // A claim forgotten under the old name is forgotten where it already stood under the new one: the database ends a withdrawn fact when it is written.
     sql(`UPDATE facts f SET expired_at = f.expired_at WHERE f.source_id = $1 AND f.entity_slug = $3 AND $2::text <> $3 AND f.expired_at IS NULL AND EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.subject = $3

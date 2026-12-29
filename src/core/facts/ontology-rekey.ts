@@ -9,17 +9,17 @@ import { compareTrust, storedTrustTier } from '../trust/tier.ts';
  * entity or source slug (a rename, the phantom redirect), this settles the observations the move would duplicate, so the
  * UPDATE cannot raise 23505 and roll the whole write back. Of each set of rows that would share a key, the active one
  * keeps the slot, then the row already at the target, then the oldest. One that says the same as that row becomes one with
- * it, and what refers to it follows (engine-sql/fact-fold.ts). One with other words, one the owner trusts more, and a
- * conversation fact (GBRA-574 B2, which always loses to an ontology observation) keep their row and give up the slot.
+ * it, and what refers to it follows (engine-sql/fact-fold.ts). One with other words, one the owner trusts more, one that ended
+ * because another replaced it while that row is active, and a conversation fact (GBRA-574 B2, which always loses to an ontology observation) keep their row and give up the slot.
  * Runs in the caller's transaction, immediately before its UPDATE.
  *
  * `move.where` selects the moving rows of alias `f`; `move.entity` and `move.sms` are the SQL values they take.
- * Both may use `$2` and `$3` (`move.params`); `$1` is the source id. Returns the number of rows that lost their slot.
+ * They may use `$2` and up (`move.params`); `$1` is the source id. Returns the number of rows that lost their slot.
  */
 export async function dropRekeyDuplicates(
   tx: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
-  move: { where: string; entity: string; sms: string; params: [unknown, unknown] },
+  move: { where: string; entity: string; sms: string; params: readonly unknown[] },
 ): Promise<number> {
   const losers = await tx.executeRaw<{ id: number | string; keep: number | string }>(`WITH m AS (
       SELECT f.id, f.expired_at, ${move.entity} AS e, ${move.sms} AS s, f.dimension, f.value_hash, f.valid_from, f.source
@@ -38,11 +38,11 @@ export async function dropRekeyDuplicates(
     SELECT id, keep FROM ranked WHERE rn > 1`, [sourceId, ...move.params]);
   if (!losers.length) return 0;
   const ids = losers.map(l => Number(l.id));
-  const rows = new Map((await tx.executeRaw<{ id: number | string; fact: string; trust: string | null; conversation: boolean }>(`SELECT id, fact, to_jsonb(facts)->>'trust_tier' AS trust, ${CONVERSATION_SLOT_SQL} AS conversation
+  const rows = new Map((await tx.executeRaw<{ id: number | string; fact: string; trust: string | null; ended: boolean; replaced: boolean; conversation: boolean }>(`SELECT id, fact, to_jsonb(facts)->>'trust_tier' AS trust, expired_at IS NOT NULL AS ended, superseded_by IS NOT NULL AS replaced, ${CONVERSATION_SLOT_SQL} AS conversation
     FROM facts WHERE id = ANY($1::bigint[])`, [[...ids, ...losers.map(l => Number(l.keep))]])).map(row => [Number(row.id), row]));
   const same = losers.map(l => ({ drop: Number(l.id), keep: Number(l.keep) })).filter(({ drop, keep }) => {
     const [gone, kept] = [rows.get(drop)!, rows.get(keep)!];
-    return !gone.conversation && gone.fact === kept.fact && compareTrust(storedTrustTier(gone.trust), storedTrustTier(kept.trust)) <= 0;
+    return !gone.conversation && gone.fact === kept.fact && (kept.ended || !gone.replaced) && compareTrust(storedTrustTier(gone.trust), storedTrustTier(kept.trust)) <= 0;
   });
   await foldFacts(tx, same);
   const folded = new Set(same.map(fold => fold.drop));

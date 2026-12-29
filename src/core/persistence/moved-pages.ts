@@ -37,7 +37,7 @@ import { readDeletionProvenance, type DeletionProvenance } from './sync-origin-e
 import { fileMatchesSnapshot } from './page-prepare.ts';
 import { twinMergeConflicts } from './twin-merge.ts';
 import { literalPathspecs } from '../git-env.ts';
-import { privateSnapshotFilterFragment } from '../search/private-visibility.ts';
+import { originAllowedSql, privacyPartSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export interface MovedPageRef { page_id: number; slug: string; revision: string; path: string }
@@ -316,11 +316,17 @@ async function pairRefusal(engine: BrainEngine, old: MovedPageRef, row: { id: nu
   return null;
 }
 
-/** Whether two pages have the same readers, folder rules and privacy label, so what one holds may move to the other. */
+/**
+ * Whether two pages have the same readers, folder rules and privacy label, so what one holds may move to the other. A page
+ * can also be hidden by the page it was made from, or by a folder being closed: both are hidden or neither is, and two
+ * hidden ones name the same origins.
+ */
 export async function sameReaders(engine: BrainEngine, a: number, b: number): Promise<boolean> {
-  const access = await engine.executeRaw<{ id: number; readers: unknown; folder: unknown; readable_by: unknown; world: boolean }>(`SELECT p.id, p.page_readers AS readers, p.folder_rule_ids AS folder,
-    p.frontmatter->'readable_by' AS readable_by, ${privateSnapshotFilterFragment('p')} AS world FROM pages p WHERE p.id=ANY($1::int[])`, [[a, b]]);
-  const key = (id: number) => { const page = access.find(entry => Number(entry.id) === id); return page ? JSON.stringify([page.readers, page.folder, page.readable_by, page.world]) : null; };
+  const access = await engine.executeRaw<{ id: number; readers: unknown; folder: unknown; readable_by: unknown; world: boolean; hidden: boolean; closing: boolean; origins: unknown }>(`SELECT p.id, p.page_readers AS readers, p.folder_rule_ids AS folder,
+    p.frontmatter->'readable_by' AS readable_by, ${privateSnapshotFilterFragment('p')} AS world,
+    NOT (${privacyPartSql('p')} AND ${originAllowedSql('p')}) AS hidden, gbrain_access_pending_covers(p.source_id, p.slug) AS closing,
+    jsonb_build_array(p.type, p.frontmatter->'derived_from', p.frontmatter->'source_slug') AS origins FROM pages p WHERE p.id=ANY($1::int[])`, [[a, b]]);
+  const key = (id: number) => { const page = access.find(entry => Number(entry.id) === id); return page ? JSON.stringify([page.readers, page.folder, page.readable_by, page.world, page.closing, page.hidden, page.hidden ? page.origins : null]) : null; };
   return key(a) === key(b);
 }
 

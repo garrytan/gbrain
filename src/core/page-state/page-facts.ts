@@ -3,7 +3,8 @@
  * numbers, and both pages count from 1, so two different facts can want one number. The page whose text survives keeps its
  * numbers, because its text states them. A fact of the other page
  *
- * - that is the same fact becomes one with it, and what refers to either refers to that one (engine-sql/fact-fold.ts);
+ * - that is the same fact about the same subject becomes one with it, and what refers to either refers to that one
+ *   (engine-sql/fact-fold.ts); a private one never becomes one with a fact the surviving text states for everyone;
  * - that its own text stated, and the surviving text states differently, ends as an edit in place ends it (never one the owner
  *   confirmed): it stays as history;
  * - that has ended needs no number;
@@ -11,10 +12,10 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { foldFacts, type FactFold } from '../engine-sql/fact-fold.ts';
-import { pageFenceRowKeys, type FenceBody } from '../generations/fence-evidence.ts';
+import { pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { compareTrust, isOwnerHeld, storedTrustTier } from '../trust/tier.ts';
 
-interface FactRow { id: number; row_num: number; fact: string; visibility: string; ended: boolean; trust: string | null; says: string }
+interface FactRow { id: number; row_num: number; fact: string; about: string | null; visibility: string; ended: boolean; trust: string | null; says: string }
 
 /** Where a fact stands, who wrote it, and what the fact became (which the one that stays takes over) do not make two facts different; nor does who may read it, which is settled below. */
 const PLACE = ['id', 'row_num', 'source_markdown_slug', 'entity_slug', 'visibility', 'expired_at', 'superseded_by', 'consolidated_at', 'consolidated_into', 'embedding', 'embedding_model', 'embedded_at', 'embedded_text_hash',
@@ -22,18 +23,17 @@ const PLACE = ['id', 'row_num', 'source_markdown_slug', 'entity_slug', 'visibili
 
 /** Settles the row numbers both pages use, inside the caller's transaction, whose facts keep their trust. Both page rows exist. */
 export async function settlePageFacts(tx: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
-  const read = async (slug: string) => (await tx.executeRaw<FactRow>(`SELECT f.id, f.row_num, f.fact, f.visibility, f.expired_at IS NOT NULL AS ended, to_jsonb(f)->>'trust_tier' AS trust,
+  const read = async (slug: string) => (await tx.executeRaw<FactRow>(`SELECT f.id, f.row_num, f.fact, CASE WHEN f.entity_slug = $4 THEN $5 ELSE f.entity_slug END AS about, f.visibility, f.expired_at IS NOT NULL AS ended, to_jsonb(f)->>'trust_tier' AS trust,
       ((to_jsonb(f) - $3::text[]) || jsonb_build_object('about', CASE WHEN f.entity_slug = $4 THEN $5 ELSE f.entity_slug END))::text AS says
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL ORDER BY f.row_num, f.id`, [sourceId, slug, PLACE, oldSlug, newSlug]))
     .map(row => ({ ...row, id: Number(row.id), row_num: Number(row.row_num) }));
   const old = await read(oldSlug);
   if (!old.length) return;
   const now = await read(newSlug);
-  const pages = await tx.executeRaw<FenceBody & { slug: string }>('SELECT id, slug, compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, [oldSlug, newSlug]]);
   /** What each page's text states, as `row number, claim`. */
   const stated = async (slug: string) => {
-    const page = pages.find(row => row.slug === slug);
-    return new Set(page ? [...await pageFenceRowKeys(tx, page, slug, sourceId)].map(key => key.slice(0, key.lastIndexOf('\u0000'))) : []);
+    const page = await tx.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    return new Set(page ? [...await pageFenceRowKeys(tx, page.page, slug, sourceId)].map(key => key.slice(0, key.lastIndexOf('\u0000'))) : []);
   };
   const oldText = await stated(oldSlug), newText = await stated(newSlug);
   const isIn = (text: ReadonlySet<string>, row: FactRow) => text.has(`${row.row_num}\u0000${row.fact}`);
@@ -51,8 +51,9 @@ export async function settlePageFacts(tx: BrainEngine, sourceId: string, oldSlug
       }
       continue;
     }
-    const same = x.fact === y.fact, equal = x.says === y.says, inText = isIn(newText, y);
-    if (same && x.ended === y.ended && (equal || inText)) {
+    const words = x.fact === y.fact, same = words && x.about === y.about, equal = x.says === y.says, inText = isIn(newText, y);
+    const opens = inText && y.visibility === 'world' && x.visibility !== 'world';
+    if (same && !opens && x.ended === y.ended && (equal || inText)) {
       const trust = compareTrust(storedTrustTier(x.trust), storedTrustTier(y.trust));
       const keepOld = trust > 0 || (trust === 0 && (equal ? x.id < y.id : true));
       const [keep, drop] = keepOld ? [x, y] : [y, x];
@@ -61,7 +62,7 @@ export async function settlePageFacts(tx: BrainEngine, sourceId: string, oldSlug
       if (keep.visibility !== visibility) readers.push({ id: keep.id, visibility });
     } else if (x.ended) history.push(x.id);
     else if (y.ended && !inText) history.push(y.id);
-    else if (inText && !isOwnerHeld(x.trust) && (same || isIn(oldText, x))) replaced.push(x.id);
+    else if (inText && !isOwnerHeld(x.trust) && (equal || (isIn(oldText, x) && (same || !words)))) replaced.push(x.id);
     else renumbered.push({ id: x.id, row_num: next++ });
   }
   await foldFacts(tx, folds);

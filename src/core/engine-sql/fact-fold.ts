@@ -4,7 +4,7 @@
  * what only the other one had: its owner-only mark, that it became a take, and what replaced it.
  */
 import type { BrainEngine } from '../engine.ts';
-import { aboutItem, copyOwnerOnlyMarks, moveRows, presentTables } from './page-move.ts';
+import { aboutItem, copyOwnerOnlyMarks, moveRowsOfItems, presentTables } from './page-move.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 export interface FactFold { drop: number; keep: number }
@@ -20,10 +20,12 @@ async function foldDecideProposals(tx: Raw, folds: readonly FactFold[]): Promise
       if (open) await tx.executeRaw('DELETE FROM decide_proposals WHERE id = $1::bigint', [Number(row.id)]);
       continue;
     }
-    const same = `source_id = (SELECT source_id FROM decide_proposals WHERE id = $1::bigint) AND id <> $1::bigint AND LEAST(new_fact_id, old_fact_id) = LEAST($2::bigint, $3::bigint) AND GREATEST(new_fact_id, old_fact_id) = GREATEST($2::bigint, $3::bigint)`;
-    if (!open) await tx.executeRaw(`DELETE FROM decide_proposals WHERE ${same} AND status = 'pending'`, [Number(row.id), a, b]);
-    const moved = await tx.executeRaw(`UPDATE decide_proposals SET new_fact_id = $2::bigint, old_fact_id = $3::bigint WHERE id = $1::bigint AND NOT EXISTS (SELECT 1 FROM decide_proposals WHERE ${same}) RETURNING id`, [Number(row.id), a, b]);
-    if (!moved.length && open) await tx.executeRaw('DELETE FROM decide_proposals WHERE id = $1::bigint', [Number(row.id)]);
+    const others = await tx.executeRaw<{ id: string; status: string }>(`SELECT o.id, o.status FROM decide_proposals o JOIN decide_proposals p ON p.id = $1::bigint AND o.source_id = p.source_id AND o.id <> p.id
+      WHERE LEAST(o.new_fact_id, o.old_fact_id) = LEAST($2::bigint, $3::bigint) AND GREATEST(o.new_fact_id, o.old_fact_id) = GREATEST($2::bigint, $3::bigint)`, [Number(row.id), a, b]);
+    const yields = open ? [] : others.filter(other => other.status === 'pending');
+    if (yields.length) await tx.executeRaw('DELETE FROM decide_proposals WHERE id = ANY($1::bigint[])', [yields.map(other => Number(other.id))]);
+    if (others.length === yields.length) await tx.executeRaw('UPDATE decide_proposals SET new_fact_id = $2::bigint, old_fact_id = $3::bigint WHERE id = $1::bigint', [Number(row.id), a, b]);
+    else if (open) await tx.executeRaw('DELETE FROM decide_proposals WHERE id = $1::bigint', [Number(row.id)]);
   }
 }
 
@@ -36,16 +38,10 @@ export async function foldFacts(tx: Raw, folds: readonly FactFold[]): Promise<vo
   const each = 'unnest($1::bigint[], $2::bigint[]) AS x(id, keep)';
   await tx.executeRaw(`UPDATE facts f SET superseded_by = NULLIF(x.keep, f.id) FROM ${each} WHERE f.superseded_by = x.id`, pairs);
   await tx.executeRaw(`UPDATE facts f SET consolidated_at = COALESCE(f.consolidated_at, d.consolidated_at), consolidated_into = COALESCE(f.consolidated_into, d.consolidated_into),
-      superseded_by = COALESCE(f.superseded_by, NULLIF(d.superseded_by, f.id))
+      superseded_by = CASE WHEN f.expired_at IS NULL THEN f.superseded_by ELSE COALESCE(f.superseded_by, NULLIF(d.superseded_by, f.id)) END
     FROM ${each} JOIN facts d ON d.id = x.id WHERE f.id = x.keep AND ((f.consolidated_at IS NULL AND d.consolidated_at IS NOT NULL) OR (f.consolidated_into IS NULL AND d.consolidated_into IS NOT NULL)
       OR (f.superseded_by IS NULL AND d.superseded_by IS NOT NULL AND d.superseded_by <> f.id AND f.expired_at IS NOT NULL))`, pairs);
-  for (const move of about) {
-    if (!present.has(move.table)) continue;
-    const [column] = move.refs, text = move.value !== undefined;
-    const named = await tx.executeRaw<{ id: string }>(`SELECT DISTINCT r.${column} AS id FROM ${move.table} r WHERE r.${column} = ANY($1::${text ? 'text' : 'bigint'}[])${move.where ? ` AND (${move.where})` : ''}`, [text ? drops.map(String) : drops]);
-    const ids = new Set(named.map(row => Number(row.id)));
-    for (const fold of folds) if (ids.has(fold.drop)) await moveRows(tx, move, fold.drop, fold.keep);
-  }
+  await moveRowsOfItems(tx, about.filter(move => present.has(move.table)), folds.map(fold => [fold.drop, fold.keep] as const));
   if (present.has('open_loops')) await tx.executeRaw(`UPDATE open_loops l SET fact_id = x.keep FROM ${each} WHERE l.fact_id = x.id`, pairs);
   if (present.has('decide_sweep_deferred')) {
     await tx.executeRaw(`INSERT INTO decide_sweep_deferred (source_id, fact_id, slot, reason, attempts, next_attempt_at, created_at) SELECT DISTINCT ON (s.slot, s.source_id, x.keep) s.source_id, x.keep, s.slot, s.reason, s.attempts, s.next_attempt_at, s.created_at
@@ -62,12 +58,12 @@ export async function foldFacts(tx: Raw, folds: readonly FactFold[]): Promise<vo
   }
   if (present.has('people_candidate_labels')) {
     await tx.executeRaw(`UPDATE people_candidate_labels l SET fact_ids = ARRAY(SELECT i.id FROM (SELECT COALESCE(x.keep, v.id) AS id, min(v.n) AS n FROM unnest(l.fact_ids) WITH ORDINALITY AS v(id, n) LEFT JOIN ${each} ON x.id = v.id GROUP BY 1) i ORDER BY i.n)
-      WHERE l.fact_ids && $1::bigint[]`, pairs);
+      WHERE EXISTS (SELECT 1 FROM ${each} WHERE x.id = ANY(l.fact_ids))`, pairs);
   }
   if (present.has('people_promotion_receipts')) {
     await tx.executeRaw(`UPDATE people_promotion_receipts r SET plan = r.plan || jsonb_build_object('moves', (SELECT jsonb_agg(CASE WHEN x.id IS NULL THEN v.m ELSE v.m || jsonb_build_object('id', x.keep) END ORDER BY v.n)
         FROM jsonb_array_elements(r.plan->'moves') WITH ORDINALITY AS v(m, n) LEFT JOIN ${each} ON x.id::text = v.m->>'id'))
-      WHERE jsonb_typeof(r.plan->'moves') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.plan->'moves') m WHERE m->>'id' = ANY($3::text[]))`, [...pairs, drops.map(String)]);
+      WHERE jsonb_typeof(r.plan->'moves') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.plan->'moves') m JOIN ${each} ON x.id::text = m->>'id')`, pairs);
   }
   if (present.has('decide_proposals')) await foldDecideProposals(tx, folds);
   if (present.has('owner_only_marks')) await copyOwnerOnlyMarks(tx, 'facts', folds.map(fold => [fold.drop, fold.keep] as const));

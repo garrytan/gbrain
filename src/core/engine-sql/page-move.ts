@@ -285,6 +285,15 @@ export async function moveRows(tx: Raw, move: RowMove, from: number, to: number)
     WHERE ${names}${staying.length ? ' AND NOT (r.id = ANY($3::bigint[]))' : ''}`, staying.length ? [from, to, staying] : params);
 }
 
+/** moveRows for many takes, timeline entries or facts at once, each `[from, to]`: only for those a row names. */
+export async function moveRowsOfItems(tx: Raw, moves: readonly RowMove[], pairs: ReadonlyArray<readonly [number, number]>): Promise<void> {
+  for (const move of moves) {
+    const [column] = move.refs, text = move.value !== undefined, from = pairs.map(pair => pair[0]);
+    const named = new Set((await tx.executeRaw<{ id: string }>(`SELECT DISTINCT r.${column} AS id FROM ${move.table} r WHERE r.${column} = ANY($1::${text ? 'text' : 'bigint'}[])${only(move)}`, [text ? from.map(String) : from])).map(row => Number(row.id)));
+    for (const [was, is] of pairs) if (named.has(was)) await moveRows(tx, move, was, is);
+  }
+}
+
 /**
  * A link both pages hold is one statement and a day both pages give it is one date, so the row that stays takes over what
  * only the other one says: a different context (added on its own line), a missing tense, and the more exact date. Links

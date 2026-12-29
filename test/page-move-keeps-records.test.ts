@@ -27,6 +27,7 @@ import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { sameReaders } from '../src/core/persistence/moved-pages.ts';
 import { mergeTwinInto } from '../src/core/persistence/twin-merge.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -344,6 +345,55 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
         { id: about, fact: 'Met at widget-co', dimension: null }, { id: aboutNow, fact: 'Seen at widget-co', dimension: 'employer' }]);
     }, 120_000);
 
+    test(`facts: a private one with its own context is not opened by the same claim in the surviving text${by}`, async () => {
+      const p = await pair(way);
+      await setText(p.now, `Text.\n\n${factsText({ 1: 'Lives in Lisbon', 2: 'Works at widget-co' })}`);
+      await setText(p.old, `Text.\n\n${factsText({ 2: 'Works at widget-co' })}`);
+      const own = await addFact(p.source, p.oldSlug, 1, 'Lives in Lisbon', { visibility: 'private', context: 'Said over dinner' }), open = await addFact(p.source, p.nowSlug, 1, 'Lives in Lisbon');
+      const stated = await addFact(p.source, p.oldSlug, 2, 'Works at widget-co', { visibility: 'private', context: 'Said over lunch' }), openToo = await addFact(p.source, p.nowSlug, 2, 'Works at widget-co');
+      await p.move();
+      await p.purge();
+      expect((await rows('SELECT id, row_num AS n, visibility, context, expired_at IS NULL AS active FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 ORDER BY id', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([
+        { id: own, n: 3, visibility: 'private', context: 'Said over dinner', active: true }, { id: open, n: 1, visibility: 'world', context: null, active: true },
+        { id: stated, n: null, visibility: 'private', context: 'Said over lunch', active: false }, { id: openToo, n: 2, visibility: 'world', context: null, active: true }]);
+      const seen = JSON.stringify(await dispatchToolCall(engine, 'recall', { entity: p.nowSlug }, { remote: true, sourceId: p.source, takesHoldersAllowList: ['world'] } as never));
+      expect(seen).toContain('Lives in Lisbon');
+      expect(seen).not.toContain('Said over');
+    }, 120_000);
+
+    test(`facts: the same words about two people stay two facts${by}`, async () => {
+      const p = await pair(way);
+      await setText(p.now, `Text.\n\n${factsText({ 1: 'Lives in Lisbon' })}`);
+      await setText(p.old, `Text.\n\n${factsText({ 1: 'Lives in Lisbon' })}`);
+      const theirs = await addFact(p.source, p.oldSlug, 1, 'Lives in Lisbon', { entity_slug: 'people/peer-example' }), own = await addFact(p.source, p.nowSlug, 1, 'Lives in Lisbon');
+      await p.move();
+      await p.purge();
+      expect((await rows('SELECT id, row_num AS n, entity_slug AS about FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL ORDER BY id', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([
+        { id: theirs, n: 2, about: 'people/peer-example' }, { id: own, n: 1, about: p.nowSlug }]);
+    }, 120_000);
+
+    test(`facts: one that stays with the old page takes nothing from the surviving page${by}`, async () => {
+      const p = await pair(way);
+      const slot = { dimension: 'employer', value: 'widget-co', value_hash: 'w' };
+      await addFact(p.source, p.oldSlug, null, 'Works at widget-co', { ...slot, visibility: 'private', source_markdown_slug: 'people/peer-example' });
+      const kept = await addFact(p.source, p.nowSlug, null, 'Works at widget-co', { ...slot, expired_at: '2024-02-01', source_markdown_slug: 'people/peer-example' });
+      await run("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Works at widget-co'))", [p.source, p.nowSlug]);
+      await p.move();
+      await p.purge();
+      expect((await rows('SELECT id, dimension FROM facts WHERE source_id = $1 AND entity_slug = $2', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([{ id: kept, dimension: 'employer' }]);
+    }, 120_000);
+
+    test(`facts: one that still holds is not marked as replaced because its double was${by}`, async () => {
+      const p = await pair(way);
+      const slot = { dimension: 'employer', value: 'widget-co', value_hash: 'w' };
+      const holds = await addFact(p.source, p.oldSlug, null, 'Works at widget-co', slot), next = await addFact(p.source, p.nowSlug, null, 'Works at acme-example');
+      const ended = await addFact(p.source, p.nowSlug, null, 'Works at widget-co', { ...slot, expired_at: '2024-02-01' });
+      await run('UPDATE facts SET superseded_by = $2 WHERE id = $1', [ended, next]);
+      await p.move();
+      await p.purge();
+      expect((await factsOn(p.source, p.nowSlug)).map(f => [f.id, f.active, f.by])).toEqual([[holds, true, null], [next, true, null], [ended, false, next]]);
+    }, 120_000);
+
     test(`a link between the two pages is still there, and the page is found as before${by}`, async () => {
       const p = await pair(way);
       await run("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'supersedes', 'the newer note', 'manual')", [p.old, p.now]);
@@ -356,6 +406,27 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
       expect(found).toContain(p.nowSlug);
     }, 120_000);
   }
+
+  test('a page hidden by what it was made from, or by a folder being closed, has other readers than an open one', async () => {
+    const p = await pair();
+    const same = () => sameReaders(engine, p.old, p.now);
+    const madeFrom = (page: number, from: string | null) => run("UPDATE pages SET frontmatter = CASE WHEN $2::text IS NULL THEN frontmatter - 'derived_from' ELSE frontmatter || jsonb_build_object('derived_from', $2::text) END WHERE id = $1", [page, from]);
+    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.peer]);
+    expect(await same()).toBe(true);
+    await madeFrom(p.old, 'companies/other-example');
+    expect(await same()).toBe(true);
+    await madeFrom(p.old, 'people/peer-example');
+    expect(await same()).toBe(false);
+    await madeFrom(p.now, 'people/peer-example');
+    expect(await same()).toBe(true);
+    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.other]);
+    await madeFrom(p.now, 'companies/other-example');
+    expect(await same()).toBe(false);
+    await madeFrom(p.old, null); await madeFrom(p.now, null);
+    await run('INSERT INTO access_policy_state (source_id) VALUES ($1)', [p.source]);
+    await run("INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, $2, 'pending', 1)", [p.source, p.oldSlug]);
+    expect(await same()).toBe(false);
+  }, 120_000);
 
   test('both pages hold a different record under one key: both are still there after the purge', async () => {
     const p = await pair();
