@@ -304,6 +304,24 @@ for (const backend of testBackends()) {
       expect((await purgeDeletedPagesCoordinated(engine, 0, { automatic: true })).slugs).toEqual([GONE]);
     }), 180_000);
 
+    const told = (result: Awaited<ReturnType<typeof sync>>) => (result.reason_notices ?? []).filter(notice => notice.code === 'page_back_without_records').map(notice => notice.why);
+    for (const [name, on] of [['with', managed], ['without', (body: (at: { engine: BrainEngine; root: string }) => Promise<void>) => unmanaged((engine, root) => body({ engine, root }))]] as const)
+    test(`a rename over another page is reverted: both pages are back, and the sync says once where the records are, ${name} managed writes`, () => on(async ({ engine, root }) => {
+      writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
+      expect((await sync(engine, root)).status).toBe('first_sync');
+      await records(engine, await id(engine, GONE), GONE, STAYS);
+      renameSync(join(root, `${GONE}.md`), join(root, `${STAYS}.md`)); commit(root, 'rename');
+      expect(told(await sync(engine, root))).toEqual([]);
+      git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'revert', '--no-edit', 'HEAD');
+      const said = told(await sync(engine, root));
+      expect(said).toHaveLength(1);
+      expect(said[0]).toStartWith(`${GONE} (now on ${STAYS}) is back`);
+      expect(await engine.executeRaw('SELECT claim FROM takes WHERE page_id = $1', [await id(engine, STAYS)])).toEqual([{ claim: 'Ships in May' }]);
+      writeFileSync(join(root, `${PEER}.md`), person('Bob', 'Bob moved to another team.')); commit(root, 'something else');
+      const next = await sync(engine, root);
+      expect([next.status, told(next)]).toEqual(['synced', []]);
+    }), 180_000);
+
     for (const [name, on] of [['with', managed], ['without', (body: (at: { engine: BrainEngine; root: string }) => Promise<void>) => unmanaged((engine, root) => body({ engine, root }))]] as const)
     test(`a file renamed over another page's file and back: its page has everything again, ${name} managed writes`, () => on(async ({ engine, root }) => {
       writeFileSync(join(root, `${STAYS}.md`), person('Alice', 'Alice leads design.')); commit(root, 'second page');
@@ -314,6 +332,7 @@ for (const backend of testBackends()) {
       renameSync(join(root, `${STAYS}.md`), join(root, `${GONE}.md`)); commit(root, 'and back');
       const result = await sync(engine, root);
       expect([result.status, result.held ?? [], result.identityDowngrades ?? []]).toEqual(['synced', [], []]);
+      expect(told(result)).toEqual([]);
       const [left] = await engine.executeRaw<Row>("SELECT id FROM pages WHERE source_id = 'default' AND deleted_at IS NOT NULL");
       await allThere(engine, Number(left!.id), GONE);
     }), 180_000);

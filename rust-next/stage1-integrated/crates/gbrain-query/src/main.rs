@@ -140,6 +140,26 @@ enum Request {
     Knows {
         caller: Who,
     },
+    /// Every source, and how it's doing.
+    Sources,
+    /// Follows one more repository. Without `open` only the brain's owner reads it.
+    AddSource {
+        place: Place,
+        open: bool,
+        #[serde(default)]
+        is_older: bool,
+    },
+    /// Hides one or shows it again, opens it to everybody in the brain or keeps it to the owner.
+    ChangeSource {
+        source: String,
+        archived: Option<bool>,
+        open: Option<bool>,
+    },
+    /// Takes in what is new in the repositories, and with `pull` in their remotes.
+    Sync {
+        source: Option<String>,
+        pull: bool,
+    },
     Waiting,
     /// The next passages without an embedding, for the one connection whose turn it is until nothing is left or it closes.
     Unembedded {
@@ -657,6 +677,10 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Purge { source, slug } => {
             serde_json::to_value(brain.purge(&source, &slug)?)?
         }
+        Request::Sources => json!({ "sources": brain.all_sources()? }),
+        Request::AddSource { place, open, is_older } => brain.add_source(dir, &place, open, is_older)?,
+        Request::ChangeSource { source, archived, open } => brain.change_source(&source, archived, open)?,
+        Request::Sync { source, pull } => json!({ "synced": brain.sync(source.as_deref(), pull)? }),
         Request::Waiting => json!({ "waiting": brain.waiting()? }),
         Request::Unembedded { column, most, skip } => match brain.unembedded(&column, most, &skip, turn)? {
             // What the model makes of them couldn't be kept, and would be paid for again.
