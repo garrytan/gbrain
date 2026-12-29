@@ -11,7 +11,7 @@ import type { BrainEngine } from './engine.ts';
 import { resolveSlugForPath, DEFAULT_SOURCE_ID } from './sync.ts';
 import { DELETE_BATCH_SIZE } from './engine-constants.ts';
 import { invalidateGitListingCache, knownOutsideGitRepo, noteGitFailure } from './git-visible-files.ts';
-import { hasUnresolvedDbOnlyDeclaration, loadStorageConfig } from './storage-config.ts';
+import { hasUnresolvedDbOnlyDeclaration, loadStorageConfig, slugFolder } from './storage-config.ts';
 import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
 import { OWNED_FOLDER_ROOT } from './owned-folder/root.ts';
@@ -567,7 +567,8 @@ export function createSyncBaselineCommit(repoPath: string): void {
   // `:!dir` shorthand) so a db_only dir name that itself starts with a
   // pathspec magic character like `:` is excluded literally rather than
   // reinterpreted (round 9, P2).
-  const excludePathspecs = [...dbOnlyDirs, OWNED_FOLDER_ROOT].map((dir) => `:(exclude,literal)${dir}`);
+  // gbrain saves a new page of `Meeting Notes/` in `meeting-notes/`, so both names stay out, as in `manageGitignore`.
+  const excludePathspecs = [...new Set(dbOnlyDirs.flatMap(dir => [dir, slugFolder(dir) ?? dir])), OWNED_FOLDER_ROOT].map((dir) => `:(exclude,literal)${dir}`);
   // Clear the index before staging (round 6, P1): the unborn-HEAD
   // recovery site can reach this function with a repo whose index
   // already has entries staged from some OTHER prior operation (a manual

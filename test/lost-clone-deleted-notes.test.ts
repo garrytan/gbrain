@@ -130,6 +130,13 @@ exec '${realGit}' "$@"
     await asUsual(before, await sync());
   }, 60_000);
 
+  test('the user made the clone again, one commit deep, and runs a full sync', async () => {
+    const before = await pages();
+    deleteAndRename();
+    await cloneByHand('--depth=1');
+    await asUsual(before, await sync({ full: true }));
+  }, 60_000);
+
   test('nothing new upstream: no history is fetched', async () => {
     loseClone();
     await sync();
@@ -151,9 +158,20 @@ exec '${realGit}' "$@"
       expect(said).not.toContain('Commit + push');
     }
     rmSync(join(work, 'no-history'));
+    // The new file got a page of its own meanwhile, so the old page is the only one with what was saved on it.
+    const said = await sync({ full: true });
+    expect(await slugs()).toEqual(['keep', 'more', 'new', 'old']);
+    expect(said).toContain("Kept 1 page(s) of source 'notes' whose file is gone: old.");
+    expect(said).toContain('The file was renamed upstream while this clone lacked the history');
+    expect(untracked()).toBe('');
+
+    // Also once the new file has nothing left of the old text.
+    writeFileSync(join(seed, 'new.md'), note('entirely different').replaceAll('note', 'thing'));
+    upstream('rewrite');
+    await sync();
     await sync({ full: true });
-    expect(await slugs()).toEqual(['keep', 'more', 'new']);
-  }, 90_000);
+    expect(await slugs()).toEqual(['keep', 'more', 'new', 'old']);
+  }, 120_000);
 
   test('upstream rewrote the synced commit: the pages stay unknown, also for a full sync later', async () => {
     git(seed, 'rm', '-q', 'gone.md');
@@ -391,7 +409,7 @@ exec '${realGit}' "$@"
     await cloneByHand('--depth=1');
     expect(await sync({ noPull: true })).toContain('gone, mine, old');
     await sync({ full: true });
-    expect(await slugs()).toEqual(['keep', 'mine', 'more', 'new']);
+    expect(await slugs()).toEqual(['keep', 'mine', 'more', 'new', 'old']);
     expect(untracked()).toBe('?? mine.md');
   }, 90_000);
 
