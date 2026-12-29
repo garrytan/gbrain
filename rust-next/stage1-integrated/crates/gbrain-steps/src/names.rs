@@ -33,7 +33,7 @@ pub fn name_key(name: &str) -> String {
     key.nfc().collect()
 }
 
-/// Latin letters that Unicode gives no plain form.
+/// Letters that Unicode gives no plain form.
 fn folded(c: char) -> Option<&'static str> {
     Some(match c {
         'đ' | 'ð' => "d",
@@ -46,6 +46,8 @@ fn folded(c: char) -> Option<&'static str> {
         'æ' => "ae",
         'œ' => "oe",
         'þ' => "th",
+        // At the end of a Greek word, where a capital has no form of its own.
+        'ς' => "σ",
         _ => return None,
     })
 }
@@ -87,6 +89,14 @@ fn same_letters(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
+/// A title for comparing it with a question. Capitals, spaces and the marks around it don't count, accents and signs do: "C++" isn't "C". The same as
+/// `normalizeAlias` in `src/core/search/alias-normalize.ts`.
+pub(crate) fn plain_title(text: &str) -> String {
+    let plain = text.nfkc().collect::<String>().to_lowercase();
+    let spaced = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    spaced.trim_start_matches(['"', '\'', '`', '[', '(']).trim_end_matches(['"', '\'', '`', ']', ')']).trim().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +111,7 @@ mod tests {
             ("Ｅｘａｍｐｌｅ", "example"),
             ("notes/café", "notes cafe"),
             ("İpek Example", "ipek example"),
+            ("ΑΛΕΞΗΣ", "αλεξης"),
         ] {
             assert_eq!(name_key(a), name_key(b), "{a} and {b}");
         }

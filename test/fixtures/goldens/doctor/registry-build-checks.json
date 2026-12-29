@@ -1099,6 +1099,10 @@
       },
       {
         "category": "brain",
+        "name": "backup_still_on"
+      },
+      {
+        "category": "brain",
         "name": "foreign_writers"
       },
       {

@@ -226,6 +226,33 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect(did(await sync('mail'))).toEqual([1, 0, 0, {}]);
   }, 120_000);
 
+  test('what went at Google while the change list had expired goes, and what a complete list only left out stays', async () => {
+    addThread(mail, 'aaa8', Date.now() - 3 * DAY, 'Eighth thread.', 'Eighth');
+    changed('aaa8');
+    expect(did(await sync('mail'))).toEqual([1, 0, 0, {}]);
+    const eighth = slugs('mail')['t:aaa8']!;
+    mail.threads.delete('aaa8');
+    mail.historyExpired = true;
+    const ran = await sync('mail');
+    mail.historyExpired = false;
+    changed();
+    expect([ran.deleted, ran.errors, await there(eighth, 'mail')]).toEqual([1, {}, false]);
+
+    const now = Date.now();
+    events.all = [event('x0', 'Of the first calendar', now + DAY)];
+    await add('meetings', 'calendar', '--calendar-id', 'first@example.com');
+    expect(did(await sync('meetings'))).toEqual([1, 0, 0, {}]);
+    await add('meetings', 'calendar', '--calendar-id', 'second@example.com');
+    events.all = [event('x1', 'Cancelled', now + DAY), event('x2', 'Still on', now + DAY)];
+    expect(did(await sync('meetings'))).toEqual([2, 0, 0, {}]);
+    const is = slugs('meetings');
+    const [, on] = events.all;
+    events.all = Object.assign([] as Item[], { find: (ask: (e: Item) => boolean) => [on!].find(ask) });
+    events.expired = true;
+    expect(did(await sync('meetings'))).toEqual([0, 1, 0, {}]);
+    expect(await Promise.all(['e:x0', 'e:x1', 'e:x2'].map(k => there(is[k]!, 'meetings')))).toEqual([true, false, true]);
+  }, 120_000);
+
   test('contacts of one name each have a page, a page of the user\'s own stays, and one that went goes', async () => {
     people.all = [contact('c1', 'Bob Example', 'bob@example.com'), contact('c2', 'Bob Example', 'other@example.com'), contact('c3', 'Carol Example', 'carol@example.com')];
     await add('folk', 'contacts');
@@ -260,6 +287,13 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     const ran = await sync('many');
     expect([ran.deleted, ran.errors.contacts]).toEqual([0, expect.stringContaining('201 contacts')]);
     expect(await there(slugs('many')['c:people/m7']!, 'many')).toBe(true);
+    // The next runs say it too, until it's right again or somebody says that it is.
+    expect((await sync('many')).errors.contacts).toContain('201 contacts');
+    people.all = [contact('m7', 'Person Number 7', 'p7@example.com')];
+    const { out } = await gbrain(['sync', '--source', 'many', '--no-embed', '--json'], '', { GBRAIN_ALLOW_MASS_RECONCILE: '1' });
+    const last = JSON.parse(out);
+    expect(did((last.sources ?? [last])[0].google)).toEqual([0, 200, 0, {}]);
+    expect(did(await sync('many'))).toEqual([0, 0, 0, {}]);
   }, 180_000);
 
   test('events have pages while they\'re in range, keep their address when they move, and go when cancelled', async () => {

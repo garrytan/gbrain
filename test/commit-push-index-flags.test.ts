@@ -77,7 +77,7 @@ describe('commit-push keeps index flags', () => {
     writeFileSync(join(repo, 'priv', 'b.md'), 'b2\n');
     const hook = join(repo, '.git', 'hooks', 'pre-commit');
     writeFileSync(hook, '#!/bin/sh\nexit 1\n'); chmodSync(hook, 0o755);
-    await expect(publish(repo, ['priv'])).rejects.toMatchObject({ code: 'git_unavailable' });
+    await expect(publish(repo, ['priv'])).rejects.toMatchObject({ code: 'git_hook_refused' });
     expect(flag(repo, 'priv/local.env')).toBe('S');
     rmSync(hook);
     await expect(publish(repo, ['priv'])).rejects.toMatchObject({ code: 'commit_paths_skipped' });

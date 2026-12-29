@@ -7,7 +7,8 @@
  * fire-and-forget off the hot path (threshold or 5 s unref'd timer). The
  * buffers register with the background-work registry: the CLI's bounded
  * teardown drain ('exit') flushes residual rows with a 500 ms bound, and
- * engine disconnect ('disconnect') awaits only the in-flight flush. A hard
+ * engine disconnect ('disconnect') awaits only the in-flight flush. A receipt
+ * still being built (its salt is read from the brain first) counts as residual. A hard
  * kill loses buffered rows; the daily cap is soft in both directions.
  */
 import { createHmac, randomBytes } from 'node:crypto';
@@ -140,6 +141,15 @@ export function recordSpend(engine: BrainEngine, row: SpendRow): void {
   bumpSpendCache(engine, row);
 }
 
+/** Receipts whose rows are still being built, so not in the buffer yet. */
+const building = new Set<Promise<void>>();
+
+export function trackReceiptBuild(build: Promise<void>): Promise<void> {
+  building.add(build);
+  void build.finally(() => building.delete(build));
+  return build;
+}
+
 /** Flush both buffers now (CLI commands that read what they just wrote, tests). */
 export async function flushDecideWrites(): Promise<void> {
   await Promise.all([receipts.flush(), spend.flush(), receipts.pending(), spend.pending()]);
@@ -149,7 +159,10 @@ export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkD
   const bound = Math.min(timeoutMs, EXIT_FLUSH_BOUND_MS);
   const work = (async () => {
     await Promise.all([receipts.pending(), spend.pending()].map((p) => p?.catch(() => {})));
-    if (mode === 'exit') await flushDecideWrites();
+    while (mode === 'exit' && (building.size > 0 || receipts.hasBuffered() || spend.hasBuffered())) {
+      await Promise.all(building);
+      await flushDecideWrites();
+    }
   })();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), bound); timer.unref?.(); });
@@ -165,6 +178,7 @@ registerBackgroundWorkDrainer({ name: 'decide-receipts', order: 6, drain: drainD
 export function __resetDecideStoreForTests(): void {
   receipts.reset();
   spend.reset();
+  building.clear();
   spendCache = new WeakMap();
   saltCache = new WeakMap();
 }

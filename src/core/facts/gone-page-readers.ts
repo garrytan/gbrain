@@ -272,11 +272,13 @@ async function narrowFactsOfPagesOnOlderSchema(tx: Pick<BrainEngine, 'executeRaw
  * see and change every such fact is refused, and the pages stay, unless every page it is about to delete is open to every reader. `retiredKey` is the `source:slug` key a page that stays behind, deleted, moves
  * to: the facts record that key, because its own purge later takes what names it by id; `formerSlug` is the slug it had, which the facts name, when it has moved already. `shared` names facts that stay as they are, because
  * the purge a restore repeats left them open to everyone; it never comes with `retiredKey`. `closed`: that purge found the pages not open to
- * everyone, whatever they are here. Returns whether one of the pages is not open to everyone.
+ * everyone, whatever they are here. Returns whether one of the pages is not open to everyone. Every permanent deletion of pages
+ * comes through here, so the links they state are settled here too (`dropTwinLinks`).
  */
 export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: { ids: readonly number[]; leaving?: undefined; retiredKey?: string; formerSlug?: string; shared?: readonly number[]; closed?: boolean } | { ids?: undefined; leaving: string; retiredKey?: undefined; formerSlug?: undefined; shared?: undefined; closed?: undefined }): Promise<boolean> {
   const { ids, leaving, retiredKey, formerSlug, shared = [], closed = false } = pages;
   if (ids && !ids.length) return false;
+  if (!retiredKey) await dropTwinLinks(tx, ids, leaving);
   const tables = [...new Set([...GUARD_TABLES, ...NARROWING_TABLES])].map(t => `'public.${t}'`).join(',');
   const [schema] = await tx.executeRaw<{ missing: string[] | null }>(
     `SELECT array_agg(t) AS missing FROM pg_catalog.unnest(ARRAY[${tables}]::text[]) AS t WHERE pg_catalog.to_regclass(t) IS NULL`);
@@ -313,6 +315,19 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
       record: recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$4::text', closed)) });
     return gone.length > 0;
   });
+}
+
+/**
+ * Pages `ids`, or every page of source `leaving`, are about to be deleted. A link one of them states between two other
+ * pages stays without its origin (`ON DELETE SET NULL`), and `links` holds one such row per link, so of the rows that
+ * would become equal only one stays. Rows are removed only when there are any: a login that may not change links can still delete.
+ */
+async function dropTwinLinks(tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[] | undefined, leaving: string | undefined): Promise<void> {
+  const going = (column: string) => (ids ? `${column} = ANY($1::int[])` : `${column} IN (SELECT p.id FROM pages p WHERE p.source_id = $1::text)`);
+  const twins = await tx.executeRaw<{ id: number }>(`SELECT l.id FROM links l WHERE ${going('l.origin_page_id')} AND EXISTS (SELECT 1 FROM links o
+    WHERE o.from_page_id = l.from_page_id AND o.to_page_id = l.to_page_id AND o.link_type = l.link_type AND o.link_source IS NOT DISTINCT FROM l.link_source
+      AND (o.origin_page_id IS NULL OR (o.id < l.id AND ${going('o.origin_page_id')})))`, [ids ? [...ids] : leaving]);
+  if (twins.length) await tx.executeRaw('DELETE FROM links WHERE id = ANY($1::int[])', [twins.map(t => Number(t.id))]);
 }
 
 /**

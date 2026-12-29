@@ -42,7 +42,7 @@ import { persistenceFileHash, transientDatabaseFailure } from './coordinator.ts'
 import { sha256 } from './digest.ts';
 import { prepareFileTarget, unreadPageFile } from './page-prepare.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
-import { keptFileHash } from './kept-frontmatter.ts';
+import { fileShowsMoreSecrets, keptFileHash } from './kept-frontmatter.ts';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
@@ -66,6 +66,7 @@ import { scannerSlugRootMode } from '../write-through.ts';
 import { recoveryStagingFile } from './staging.ts';
 import { selectEffectRecoveries } from './effect-recovery-scan.ts';
 import { nativeFileTarget } from './native-file-target.ts';
+import { pushRefused } from '../git/user-hooks.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
 import { holdPaidCallsOffPage, planPageEmbedding, type TrackReservation } from '../page-embedding-budget.ts';
@@ -635,8 +636,10 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await skipTarget(engine, effect, snapshot, 'withdrawal_not_mirrored');
     return;
   }
-  // #8896: the bytes this walk expects, so its commit is a page write the secret scan skips when the file holds them.
-  const expected = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
+  // #8896: the bytes this walk expects, so its commit is a page write the secret scan skips when the file holds them. A file
+  // with a frontmatter edit made outside gbrain that the page does not show is checked like that edit's own commit.
+  const editedOutside = content !== null && persistenceFileHash(path) !== sha256(content) && fileShowsMoreSecrets(path, content);
+  const expected = editedOutside ? undefined : effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
     : rendered ?? (content === null ? undefined : keptHash(content));
   const relTarget = relative(root, path).split(sep).join('/');
   if (effect.data.targets?.length) {
@@ -1082,7 +1085,8 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   const [current] = await engine.executeRaw<{ recovering: boolean }>('SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1', [effect.id]);
   if (current?.recovering) { await retryEffect(engine, effect, code, 30_000); return; }
   // GBRA-133: a target a .gitignore rule excludes fails the same way on every attempt; it parks at once, naming the rule.
-  if (code === 'git_target_ignored' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail, tried.deletedTarget); return; }
+  // #295631: so does one the user's own Git hook refused, naming the hook and what it said.
+  if (code === 'git_target_ignored' || code === 'git_hook_refused' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail, tried.deletedTarget); return; }
   // A retried parked target has exactly one authorized attempt; otherwise the
   // counter only accumulates while the same target keeps failing.
   const prior = target !== undefined && effect.data.retry_slugs?.includes(target) ? PARK_AFTER_FAILURES - 1
@@ -1134,7 +1138,8 @@ const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required
  */
 async function parkEffectTarget(engine: BrainEngine, effect: PersistenceEffect, code: string, target: string | undefined, rule?: string, deletedTarget?: boolean): Promise<void> {
   const { target_failures: _failures, failing_target: _target, retry_slugs: retrying = [], ...data } = effect.data;
-  const scanning = target !== undefined && (targetedWithdrawalEffect(effect) || effect.data.source_scan === true);
+  // #295631: a refused push refuses every page's commits alike, so the walk stops there instead of asking the hook once per page.
+  const scanning = target !== undefined && scanningEffect(effect) && !pushRefused(code, rule);
   const parked = [...(effect.data.parked ?? []), { ...(target ?? effect.data.slug ? { slug: target ?? effect.data.slug } : {}), error_code: code, ...(rule ? { rule } : {}) }];
   if (!scanning) { await parkEffect(engine, effect, { ...data, ...(retrying.length ? { retry_slugs: retrying } : {}), parked }); return; }
   if (deletedTarget) {

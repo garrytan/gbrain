@@ -212,7 +212,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const kept = keptLinksFenceRows(storedKept);
   if (row.operation === 'remove_link' && absent) await assertRemovalAttributable(engine, pageId, { to: target, linkType, linkSource });
   const current = kept.length ? replaceOrInsertLinksFence(snapshot.page[section] ?? '', renderLinksFence(kept)) : snapshot.page[section] ?? '';
-  let body: string, written = '', storedSource = linkSource ?? 'manual';
+  let body: string, written = '', storedSource = linkSource ?? 'manual', replaced: { valid_from?: string; valid_until?: string } | undefined;
   try {
     if (row.operation === 'add_link') {
       const added = upsertLinksFenceRow(current, { to: target, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
@@ -220,6 +220,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       ({ body } = added);
       written = added.row.context;
       storedSource = added.row.source;
+      if (added.replaced) replaced = { ...(added.replaced.validFrom ? { valid_from: added.replaced.validFrom } : {}), ...(added.replaced.validUntil ? { valid_until: added.replaced.validUntil } : {}) };
     } else body = removeLinksFenceRows(snapshot.page[section] ?? '', { to: target, aliases, type: linkType, source: linkSource }, sameLink).body;
   } catch (error) {
     if (!(error instanceof LinksFenceRewriteRefusal)) throw error;
@@ -275,8 +276,11 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL
         AND ($7::boolean OR COALESCE(l.context, '') IN ('', $8))`, [pageId, row.source_id, target, MANAGED_LINK_SOURCES, linkType ?? '', storedSource, !!p.context && target === to, written]);
       if (fence) await projectLinksFence(tx, origin, fence, priorFence);
-      return { ...outcome, status: 'ok', ...(storedSource !== (linkSource ?? 'manual') ? { link_source: storedSource,
-        period_message: `${row.slug} already had ${linkType || 'this link'} to ${to} with other dates, so these dates are in a row of their own (link_source ${storedSource}) and the earlier dates are kept. If one of the two is wrong, remove it with remove_link and its link_source.` } : {}) };
+      const link = `${linkType || 'this link'} to ${to}`, ownRow = storedSource !== (linkSource ?? 'manual');
+      const message = replaced
+        ? `${row.slug} already had ${link} with ${[replaced.valid_from && `valid_from ${replaced.valid_from}`, replaced.valid_until && `valid_until ${replaced.valid_until}`].filter(Boolean).join(' and ')}, which this request replaced. If the earlier value was right, run add_link again with it.`
+        : ownRow ? `${row.slug} already had ${link} with other dates, so these dates are in a row of their own (link_source ${storedSource}) and the earlier dates are kept. If one of the two is wrong, remove it with remove_link and its link_source.` : undefined;
+      return { ...outcome, status: 'ok', ...(ownRow ? { link_source: storedSource } : {}), ...(replaced ? { replaced_dates: replaced } : {}), ...(message ? { period_message: message } : {}) };
     } };
   }
   const linksTo = (slug: string) => [pageId, row.source_id, slug, MANAGED_LINK_SOURCES, linkType ?? null, linkSource ?? null];
