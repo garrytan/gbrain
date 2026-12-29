@@ -21,8 +21,6 @@ export interface ExportPageKey {
   source_path_bytes: number | null;
   raw_count: number;
   bytes: number;
-  /** The database keeps this page without a file on purpose, or its private mark took the file away. */
-  database_only: boolean;
 }
 
 export interface ExportPageKeyQuery { afterId: string; sourceId: string | null; type: string | null; slugPrefix: string | null }
@@ -30,7 +28,6 @@ export interface ExportPageKeyQuery { afterId: string; sourceId: string | null; 
 /** The next 256 live pages after page id `afterId`, in id order, within the source, type and slug prefix (null: any). */
 export async function listExportPageKeys(tx: Raw, q: ExportPageKeyQuery): Promise<ExportPageKey[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT p.id::text, p.body_storage='segmented' AS segmented, left(p.slug,4097) AS slug, p.source_id, left(p.source_path,4097) AS source_path, octet_length(p.source_path) AS source_path_bytes,
-            (p.database_only_reason IS NOT NULL OR COALESCE(p.withheld_source_path,'') <> '') AS database_only,
             (SELECT count(*) FROM raw_data r WHERE r.page_id=p.id) AS raw_count,
             CASE WHEN p.body_storage='segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth)::bigint + octet_length(p.timeline) END
               + octet_length(p.frontmatter::text)

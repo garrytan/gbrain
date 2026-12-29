@@ -185,6 +185,11 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               for (const row of rows) neverFiledDerivedIds.add(String(row.id));
             }
           }
+          // Pages the database keeps without a file on purpose, or whose private mark took the file away.
+          const databaseOnly = new Set(inPlace && sourceKeys.length ? (await tx.executeRaw<{ id: string }>(
+            `SELECT id::text FROM pages WHERE id = ANY($1::bigint[]) AND (database_only_reason IS NOT NULL OR COALESCE(withheld_source_path, '') <> '')`,
+            [sourceKeys.map(key => key.id)],
+          )).map(row => String(row.id)) : []);
           const wanted: Array<{ key: ExportPageKey; target: ReturnType<typeof exportPagePath> }> = [];
           for (const key of sourceKeys) {
             checkDeadline();
@@ -197,7 +202,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               const missing = restoreFilePath(repo, key.slug, key.source_path, Number(key.source_path_bytes), slugRootMode);
               if (existsSync(nativeFileTarget(repo, missing))) continue;
               if (inPlace) {
-                if (key.database_only) { keptInDatabase++; continue; }
+                if (databaseOnly.has(String(key.id))) { keptInDatabase++; continue; }
                 const path = restoreWritePath(repo, key.slug, missing, slugRootMode);
                 if (!isPortableExportPath(path)) { unportable.push(`${key.source_id}:${key.slug} -> ${path}`); continue; }
                 target = { ...target, path };
