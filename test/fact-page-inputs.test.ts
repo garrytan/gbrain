@@ -22,6 +22,8 @@ import { purgeDeletedPages } from '../src/core/engine-sql/pages.ts';
 import { sqlTopologyStore } from '../src/core/engine-sql/topology-store.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { keepFactReadersWithoutPages } from '../src/core/facts/gone-page-readers.ts';
+import { madeFromClosedSourceSql } from '../src/core/access/closed-lineage.ts';
+import { factOriginAllowedInSourceSql, factReadsToReadersOfSql } from '../src/core/access/member-facts.ts';
 import { factPageReasons } from '../src/core/facts/private-fact-pages.ts';
 import { planFactPurge, type PurgeTarget } from '../src/core/facts/purge.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
@@ -1016,15 +1018,41 @@ describe('facts and the pages they were derived from', () => {
           const texts = { plain: await call('recall', { entity: HOLDER, source_id: home }), granted: await granted(home, HOLDER), owner: await ownerRecall(engine, home, HOLDER) };
           return { kind: engine.kind, ...Object.fromEntries(Object.entries(texts).map(([who, text]) => [who, [...facts, open].map(f => text.includes(f.text))])) };
         };
+        const mayCopy = () => engine.executeRaw(`SELECT f.id FROM facts f JOIN pages t ON t.source_id = f.source_id AND t.slug = f.source_markdown_slug
+          WHERE f.id = ANY($1::bigint[]) AND (${factOriginAllowedInSourceSql('f')} OR ${factReadsToReadersOfSql('f', 't')})`, [facts.map(f => f.id)]);
+        expect(await mayCopy()).toEqual([]);
         const shut = [...facts.map(() => false), true], expected = { kind: engine.kind, plain: shut, granted: shut, owner: shut.map(() => true) };
         expect(await seen()).toEqual(expected);
         if (path === 'purge') expected.owner[0] = false; // a purge takes the facts that name the page by id, for the owner too
         await PATHS[path]!(engine, origin, originId);
         expect(await engine.executeRaw('SELECT id FROM pages WHERE id = $1', [originId])).toEqual([]);
         expect(await seen()).toEqual(expected);
+        expect(await mayCopy()).toEqual([]);
       }
     }, 240_000);
   }
+
+  test('a claim also forgotten as private keeps its readers when its page gives its name away, and is not taken for one from a closed source', async () => {
+    for (const engine of engines) {
+      const source = await newSource(engine), closed = await newSource(engine);
+      const originId = await putPage(engine, source, ORIGIN, { visibility: 'private' });
+      await putPage(engine, source, HOLDER);
+      const fact = await factFrom(engine, source, originId, 'world');
+      await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', '*', gbrain_fact_fingerprint($2))", [source, fact.text]);
+      const call = await tokenCaller(engine, [source]);
+      const seen = async () => ({ kind: engine.kind, plain: (await call('recall', { entity: HOLDER, source_id: source })).includes(fact.text), owner: (await ownerRecall(engine, source, HOLDER)).includes(fact.text),
+        fromClosed: await engine.executeRaw(`SELECT f.id FROM facts f WHERE f.id = $1 AND ${madeFromClosedSourceSql('facts', 'f', `SELECT id FROM sources WHERE id = '${closed}'`)}`, [fact.id]) });
+      const expected = { kind: engine.kind, plain: false, owner: true, fromClosed: [] };
+      expect(await seen()).toEqual(expected);
+      const retired = `${ORIGIN}~purged-${originId}`;
+      await maintenanceTransaction(engine, async tx => {
+        await keepFactReadersWithoutPages(tx, { ids: [originId], retiredKey: `${source}:${retired}` });
+        await tx.executeRaw('UPDATE pages SET slug = $2, deleted_at = now() WHERE id = $1', [originId, retired]);
+        await tx.executeRaw("DELETE FROM derivation_inputs WHERE derived_table = 'facts' AND derived_id = $1::text AND input_id = $2::text", [String(fact.id), String(originId)]);
+      });
+      expect(await seen()).toEqual(expected);
+    }
+  }, 120_000);
 
   test('a fact about a page with a bare name stays with the owner when its claim was forgotten as private about something else', async () => {
     for (const engine of engines) for (const [path, remove] of Object.entries({ deletePages: PATHS.deletePages!, deletePage: PATHS.deletePage!, purge: PATHS.purge! })) {
