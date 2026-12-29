@@ -2,10 +2,10 @@
 
 use crate::commands::{Ask, Plan};
 use crate::facts::{end_of_line, timeline};
-use crate::page::{body, no_markers};
+use crate::page::{body, headings, no_markers};
 use crate::{Result, refuse};
 use gbrain_git::Base;
-use gbrain_pages::text::{lines, timeline_heading, trim, without_code};
+use gbrain_pages::text::{closes, lines, opens, timeline_heading, trim, without_code};
 use gbrain_pages::{Files, entries};
 use gbrain_records::files::Pages;
 use gbrain_records::rows::TimelineEntry;
@@ -75,13 +75,14 @@ fn with_entry(file: &str, day: &str, entry: &str) -> String {
         }
         return put(all[n].0);
     }
-    // Its further lines are indented. They're looked at as they are, because there can be code among them.
+    // Its further lines are indented. They're looked at as they are, because there can be code among them, and a block of it goes on to its end.
     let line = |n: usize| &file[all[n].0..end(n + 1)];
     let mut after = last.0 + 1;
     while let Some(next) = (after..all.len()).find(|n| !trim(line(*n)).is_empty())
         && line(next).starts_with([' ', '\t'])
     {
-        after = next + 1;
+        let end = opens(line(next)).and_then(|marks| (next + 1..all.len()).find(|n| closes(line(*n), marks)));
+        after = end.unwrap_or(next) + 1;
     }
     put(end(after))
 }
@@ -120,13 +121,15 @@ impl Ask<'_> {
         }
         no_markers(&text)?;
         let is_closed = !trim(without_code(&format!("{text}\nEnd"), false).lines().last().unwrap_or_default()).is_empty();
+        // One that opens another block in it, or a heading, would change how the rest of the page is read.
+        let is_plain = headings(&text).is_empty() && without_code(&text, true) == without_code(&text, false);
         let is_same = |e: &TimelineEntry| (&*e.date, &*e.source, &e.summary, &e.detail) == (day, from, &summary, &detail.join(" "));
         match <[TimelineEntry; 1]>::try_from(entries(&text)) {
-            Ok([e]) if is_same(&e) && is_closed && timeline(&text) == text.len() => Ok((text, e)),
+            Ok([e]) if is_same(&e) && is_closed && is_plain && timeline(&text) == text.len() => Ok((text, e)),
             _ => refuse(
                 "invalid_params",
                 "This wouldn't be read back from the page as it is. Nothing was saved.",
-                "Pass a source without a dash between spaces, one line as summary, and a detail without dates at the start of a line, timeline marks and blocks of code that aren't closed.",
+                "Pass a source without a dash between spaces, one line as summary, and a detail without headings, dates at the start of a line, timeline marks and blocks of code that aren't closed.",
             ),
         }
     }

@@ -3,6 +3,7 @@
 mod team;
 
 use gbrain_query::links::{Ask, Backlinks, Graph, Told, Ways};
+use gbrain_records::rows::{Change, Source};
 use gbrain_records::store::Error;
 use serde_json::{Value, json};
 use team::{Test, caller};
@@ -215,4 +216,9 @@ fn everybody_can_ask_who_he_is() {
     assert_eq!(who("olga"), json!({ "member": "olga", "is_owner": true, "shared": true, "own_source": "team", "owns": ["team"], "write_source": "team", "read_sources": ["alice", "bob", "team"] }));
     // The one that he can read, and nothing of the two that he can't.
     assert_eq!(who("nobody"), json!({ "member": null, "is_owner": false, "shared": true, "own_source": null, "owns": [], "write_source": "team", "read_sources": ["team"] }));
+    // Once only the owner reads that one, nothing names it.
+    t.set(&Change::PutSource(Source { id: "team".into(), owner_only: true, ..Source::default() }));
+    assert_eq!(who("nobody")["read_sources"], json!([]));
+    let said = t.run("nobody", "put_page", &json!({ "slug": "x", "content": "y", "request_id": "r" })).to_string();
+    assert!(said.contains("refused") && !said.contains("team"), "{said}");
 }

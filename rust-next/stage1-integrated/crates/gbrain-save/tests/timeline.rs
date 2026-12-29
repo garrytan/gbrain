@@ -50,6 +50,11 @@ fn an_entry_is_added_once_and_the_rest_of_the_page_stays() {
     let code = json!({ "slug": "people/alice", "date": "2026-02-01", "summary": "Ran `bun test`", "source": "`ci`", "detail": "```\nok 1 - a\n```", "request_id": "r5" });
     assert_eq!(b.ok(&olga, "add_timeline_entry", code.clone())["status"], "ok");
     assert_eq!(b.ok(&olga, "add_timeline_entry", with(&code, json!({ "request_id": "r6" })))["status"], "skipped");
+    // A block of code of the last entry stays whole, also where its lines aren't indented.
+    let block = "# Eli\n\n<!-- timeline -->\n\n## Timeline\n\n- **2026-02-01** | ci — Ran it\n  ```sh\nbun test\n\n  ```\n";
+    b.write("team", "people/eli", block);
+    b.ok(&olga, "add_timeline_entry", entry("people/eli", "2026-01-01", "Before", "r7"));
+    assert_eq!(b.text("team", "people/eli").unwrap(), format!("{block}- **2026-01-01** | manual — Before\n"));
     // Somebody who doesn't see every fact on the page takes none away.
     let table = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Tea | fact | 1.0 | private | medium |  |  | x |  |\n<!--- gbrain:facts:end -->\n";
     b.write("team", "people/dora", &format!("# Dora\n{table}"));
@@ -76,6 +81,8 @@ fn what_is_no_entry_of_a_page_he_may_change_is_refused() {
         (json!({ "detail": "Long\n--- Timeline ---" }), "invalid_params"),
         (json!({ "detail": "Long\n<!-- gbrain:materialized v1 x -->\nmore" }), "invalid_params"),
         (json!({ "detail": "Long\n```\nmore" }), "invalid_params"),
+        (json!({ "detail": "```\n```md\n```" }), "invalid_params"),
+        (json!({ "detail": "## Notes\nmore" }), "invalid_params"),
         (json!({ "source": "chat - Alice" }), "invalid_params"),
         (json!({ "detail": "<!--- gbrain:facts:begin -->" }), "edit_protected_span"),
         (json!({ "slug": "people/nobody" }), "page_not_found"),
