@@ -1313,6 +1313,7 @@ export async function importCodeFile(
         apply: async tx => { if (reseal) await queuePageProjection(tx, sourceId ?? 'default', slug, 'safe_chunk_reseal'); } });
     }
     await engine.transaction(tx => assertImportBase(tx, slug, sourceId ?? 'default', existing));
+    await refreshSourcePath(engine, slug, sourceId, relativePath, existing, null);
     const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
     return { slug, status: 'skipped', chunks: 0, ...(resealed ? { resealed } : {}) };
   }

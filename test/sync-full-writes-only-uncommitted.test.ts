@@ -1,13 +1,14 @@
 // A full sync of a source whose last synced commit is in no branch of the checkout any more keeps the pages whose files are
-// gone, names them, and writes nothing into the checkout. PGLite, and Postgres when DATABASE_URL names an empty test database.
+// gone, names them, and writes nothing into the checkout. PGLite, and Postgres when DATABASE_URL is set.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -19,15 +20,15 @@ const commit = (repo: string, files: Record<string, string>, message: string) =>
 };
 
 for (const backend of testBackends()) describe(`[${backend}] full sync without the last synced commit in a branch`, () => {
-  let engine: PGLiteEngine | PostgresEngine;
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
   let home: string;
   beforeAll(async () => {
     home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-removed-note-')));
-    engine = backend === 'postgres' ? new PostgresEngine() : new PGLiteEngine();
-    await engine.connect(backend === 'postgres' ? { database_url: requirePostgresTestDatabase() } : {});
-    await engine.initSchema();
+    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase()));
+    else { engine = new PGLiteEngine(); close = () => engine.disconnect(); await engine.connect({}); await engine.initSchema(); }
   }, 120_000);
-  afterAll(async () => { await engine.disconnect(); rmSync(home, { recursive: true, force: true }); });
+  afterAll(async () => { await close(); rmSync(home, { recursive: true, force: true }); });
 
   /** A new Git source `id` with notes/plan.md, synced once per later call of `sync`. */
   async function source(id: string) {
@@ -106,5 +107,19 @@ for (const backend of testBackends()) describe(`[${backend}] full sync without t
     await sync({}, desktop);
     expect(await live()).toEqual(['notes/plan', 'private/journal']);
     expect(await journal()).toEqual(linked);
+  }, 60_000);
+
+  test('a code file that comes back unchanged is linked to its page again', async () => {
+    const { repo, sync } = await source('echo-example');
+    const page = async () => (await engine.executeRaw("SELECT source_path, database_only_reason FROM pages WHERE source_id = 'echo-example' AND page_kind = 'code' AND deleted_at IS NULL"))[0];
+    commit(repo, { 'src/tool.ts': 'export const tool = 1;' }, 'tool');
+    await sync({ strategy: 'auto' });
+    const added = git(repo, 'rev-parse', 'HEAD').trim();
+    git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+    await sync({ strategy: 'auto', full: true });
+    expect(await page()).toEqual({ source_path: null, database_only_reason: 'detached' });
+    git(repo, 'cherry-pick', added);
+    await sync({ strategy: 'auto' });
+    expect(await page()).toEqual({ source_path: 'src/tool.ts', database_only_reason: null });
   }, 60_000);
 });

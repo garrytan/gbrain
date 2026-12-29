@@ -35,7 +35,7 @@ export async function upsertFile(exec: SqlExecutor, spec: FileSpec): Promise<{ i
         content_hash = EXCLUDED.content_hash,
         metadata = EXCLUDED.metadata
       WHERE files.source_id = EXCLUDED.source_id
-        AND (files.page_id = EXCLUDED.page_id OR (files.page_id IS NULL AND (files.page_slug IS NULL OR files.page_slug IS NOT DISTINCT FROM EXCLUDED.page_slug)))
+        AND (files.page_id = EXCLUDED.page_id OR (files.page_id IS NULL AND files.page_slug IS NOT DISTINCT FROM EXCLUDED.page_slug))
       RETURNING id, (xmax = 0) AS created
     `);
     // storage_path is unique across sources and pages: a row another page or source holds (an attachment) stays theirs.
