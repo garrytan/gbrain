@@ -56,6 +56,8 @@ import {
   type PgAccessDiagnosis,
   type PgDbUrlSource,
 } from '../core/pg-access-classify.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { VERSION } from '../version.ts';
 import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 class UnknownFlagError extends Error {}
@@ -159,6 +161,8 @@ interface EngineStatusReport {
     pool_size: number;
     direct_pool_size: number | null;
   };
+  /** The program of a brain on the opt-in Rust engine: which file, whether it's here, and whether somebody chose it in place of this release's. */
+  rust_engine?: { release: string | null; program: string; here: boolean; chosen: boolean };
   pglite_lock?: { held: boolean; serve?: boolean; pid?: number; subcommand?: string };
   /** Engine graduation (file reads only): path state, manifest state, marker, tombstone, redacted target. */
   graduation?: GraduationStatusBlock;
@@ -409,6 +413,10 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         direct_pool_size: process.env.GBRAIN_DIRECT_POOL_SIZE ? Number(process.env.GBRAIN_DIRECT_POOL_SIZE) : null,
       };
     }
+    if (isRustNext(cfg)) {
+      const now = (await import('../cli/rust-next/status.ts')).engineProgramNow(cfg!);
+      report.rust_engine = { release: now.chosen ? null : VERSION, program: now.path, here: now.here, chosen: now.chosen };
+    }
     if (cfg?.engine === 'pglite' && !pglitePathIssue) {
       const lock = inspectLockHolder(dataDir ?? undefined);
       report.pglite_lock = { held: lock.held, serve: lock.serve, pid: lock.pid, subcommand: lock.subcommand };
@@ -422,6 +430,9 @@ export async function runEngineStatus(args: string[]): Promise<number> {
     if (opts.probe) {
       if (thin) {
         report.probe = { ok: true, note: 'thin_client — no local engine to probe; the remote brain serves this machine' };
+      } else if (isRustNext(cfg)) {
+        const check = await (await import('../cli/rust-next/status.ts')).rustNextConnection(cfg!, false);
+        report.probe = { ok: check.status !== 'fail', note: check.message };
       } else if (!cfg) {
         report.probe = { ok: false, diagnosis: report.config_diagnosis };
       } else if (pglitePathIssue) {
@@ -508,6 +519,7 @@ function printHuman(r: EngineStatusReport): void {
     lines.push(`Direct:  ${probeMode.direct_host} (${probeMode.mode ?? 'derived'})`);
   }
   if (r.database_path) lines.push(`Path:    ${r.database_path}`);
+  if (r.rust_engine) lines.push(`Program: ${r.rust_engine.program} (${r.rust_engine.chosen ? 'chosen in rust_next_bin or GBRAIN_RUST_NEXT_BIN' : `release ${r.rust_engine.release}`}${r.rust_engine.here ? '' : r.rust_engine.chosen ? ', but it isn\'t there' : ', fetched when it\'s first needed'})`);
   if (r.env.note) lines.push(`Env:     ${r.env.note}`);
   if (r.pooler) {
     lines.push(

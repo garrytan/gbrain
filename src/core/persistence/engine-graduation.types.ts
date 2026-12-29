@@ -210,6 +210,12 @@ export interface TableCheckpoint {
   disabledTriggers: boolean;
 }
 
+/** A schema in the target database with every table that held rows before `--force` replaced them. gbrain never reads or deletes it. */
+export interface KeptCopy {
+  schema: string;
+  tables: readonly { relation: string; rows: number }[];
+}
+
 export interface GraduationManifest {
   version: typeof GRADUATION_MANIFEST_VERSION;
   runId: string;
@@ -246,6 +252,8 @@ export interface GraduationManifest {
   batchSize?: number;
   /** The run was approved with --force (its plan hash bound the target's destructive snapshot). */
   force?: boolean;
+  /** `--force`: where the target's earlier contents were copied before anything there was replaced. */
+  keptCopy?: KeptCopy;
   /** Mount ids whose database_path named the source, rewritten at the routing flip. */
   rewrittenMounts?: readonly string[];
 }
@@ -300,6 +308,8 @@ export interface GraduationPlan {
   triggerBypass: TriggerBypass | null;
   tables: readonly TablePlanRow[];
   blockers: readonly GraduationBlocker[];
+  /** `--force` on a target that holds data: every table the run replaces and the rows it holds now, pages first. */
+  wipes?: readonly { relation: string; rows: number }[];
   estimateSeconds: { copy: number; verify: number; doctor: number; total: number };
   /** "measured at run start" when a live serve holds the source. */
   sourceMeasured: 'now' | 'at_run_start';
@@ -339,6 +349,8 @@ export interface GraduationReceipt {
   targetDisplayUrl?: string;
   /** Where the source data dir was moved (`<path>.graduated-<run_id>`). */
   retainedPath?: string;
+  /** What a `--force` run replaced on the target. */
+  keptCopy?: KeptCopy;
   /** True when a live serve handed the source over through the intent marker. */
   serveHandoff?: boolean;
   /** Failing doctor check names on each side; the cutover gate is `target` empty. */
@@ -411,6 +423,8 @@ export interface GraduationStatusDoc {
   /** A live process owns the run (its kernel lock is held). */
   liveRun: { pid: number } | null;
   tables: readonly TableCheckpoint[];
+  /** What a `--force` run replaced on the target. */
+  keptCopy?: KeptCopy;
   /** graduation_split_brain: both paths side by side so the agent can relay a concrete choice. */
   splitBrain?: readonly { path: string; brainId: string | null; rows: number; newestWriteAt: string | null }[];
   /** The next command for this state (resume, rollback, nothing), echoing the user's spelling. */
@@ -423,6 +437,8 @@ export interface GraduationRollbackResult {
   restoredPath: string | null;
   /** Operational differences dropped by the rollback (telemetry, logs, queue state). */
   dropped: readonly { relation: string; rows: number; lossKind: LossKind }[];
+  /** What a `--force` run had replaced on the target; a rollback leaves the copy there. */
+  keptCopy?: KeptCopy;
 }
 
 export interface GraduationEngines {
