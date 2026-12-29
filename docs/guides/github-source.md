@@ -211,6 +211,8 @@ repos are acknowledged but never materialized.
 - Body: description, every comment, reviews, review comments with file and
   line references. `#<n>` mentions and Closes/Fixes/Resolves references
   become wikilinks, so graph traversal works across the whole history.
+- Text you or an agent wrote on a page stays when the item changes: the sync
+  moves it to "Notes added to this page" at the end.
 
 ## Retrieval
 
