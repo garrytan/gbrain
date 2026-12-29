@@ -1543,7 +1543,9 @@ no owner-only suggestions, and before version 18 it does not record skill
 activations in `skill-activated.json`, and before version 23 it can restart its
 worker while that is still loading, which delays suggestions after a start on a
 busy machine, and before version 24 the first turn after a gateway start is
-slower and may get no suggestions. This happens when only the state was refreshed
+slower and may get no suggestions, and before version 25 a turn OpenClaw retries
+after its first skill lookup failed can carry the session-start brief or the
+suggestions twice. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

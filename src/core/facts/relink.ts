@@ -21,6 +21,7 @@ import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict, t
 import { relinkFactHash, submitRelinkGroup, type RelinkIntentFact } from './relink-publish.ts';
 import { segmentedOverCeiling } from '../persistence/segmented-apply.ts';
 import { factOriginAllowedInSourceSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { keptOutOfGitSql } from './private-fact-pages.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -109,6 +110,7 @@ export async function loadRelinkCandidates(engine: BrainEngine, opts: RelinkOpti
         AND ${projectionEligibleSql('facts', 'facts', undefined)}
         AND NOT ${readersSourcedFactSql('facts')}
         AND ${factOriginAllowedInSourceSql('facts')}
+        AND NOT ${keptOutOfGitSql('facts')}
         AND id > $2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
       ORDER BY id LIMIT $4`,
     [opts.sourceId, opts.afterId ?? 0, opts.since ? opts.since.toISOString() : null, limit + 1],

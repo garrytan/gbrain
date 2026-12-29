@@ -43,6 +43,8 @@ import { withCoordinatedWrite, withTrustPromotion, withWriteAttribution, withWri
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
+import { recordDerivationInputs } from '../facts/derivation-inputs.ts';
+import { privateOriginInput } from '../facts/private-fact-pages.ts';
 import { claimColumns } from '../facts/typed-claim.ts';
 import { holdPage, releaseEntitySlug } from './hold-page.ts';
 import { CONNECTOR_PAGE_FACT_NOTE, isConnectorPage } from '../facts/connector-pages.ts';
@@ -285,12 +287,15 @@ async function publishReleasedFact(tx: BrainEngine, hold: WriteGateHold, bound: 
   const trust = { tier: 'user_confirmed' as const, origin: { channel: 'trust_release', request_id: hold.request_id ?? undefined } };
   // W1 #6783 §5.1: the released fact is recorded in its subject's stream, under that slug's page key.
   const write = () => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx, trust, () => lockedBeliefBatch(tx, { sourceId: hold.source_id,
-    slugs: entity ? [entity] : [], op: 'trust_release', remote: false, cause: { hold: `wh${hold.id}` } }, () => tx.insertFact({ // gbrain-allow-direct-insert: owner release of a held fact (CEO-9), inside the owner's coordinated transaction
-    fact: String(p.fact ?? ''), kind: (str(p.kind) ?? 'fact') as never, entity_slug: entity, visibility: (p.visibility === 'world' ? 'world' : 'private'),
-    source: str(p.source) ?? `trust release h${hold.id}`, context: str(p.context), source_session: str(p.source_session), confidence: 1,
-    valid_from: str(p.valid_from) ? new Date(String(p.valid_from)) : null, valid_until: str(p.valid_until) ? new Date(String(p.valid_until)) : null,
-    embedding: null, embedding_model: null, ...claimColumns(p as never),
-  }, { source_id: hold.source_id }))));
+    slugs: entity ? [entity] : [], op: 'trust_release', remote: false, cause: { hold: `wh${hold.id}` } }, async () => {
+    const { id } = await tx.insertFact({ // gbrain-allow-direct-insert: owner release of a held fact (CEO-9), inside the owner's coordinated transaction
+      fact: String(p.fact ?? ''), kind: (str(p.kind) ?? 'fact') as never, entity_slug: entity, visibility: (p.visibility === 'world' ? 'world' : 'private'),
+      source: str(p.source) ?? `trust release h${hold.id}`, context: str(p.context), source_session: str(p.source_session), confidence: 1,
+      valid_from: str(p.valid_from) ? new Date(String(p.valid_from)) : null, valid_until: str(p.valid_until) ? new Date(String(p.valid_until)) : null,
+      embedding: null, embedding_model: null, ...claimColumns(p as never),
+    }, { source_id: hold.source_id });
+    if (p.private_origin === true) await recordDerivationInputs(tx, { table: 'facts', id, sourceId: hold.source_id }, [privateOriginInput(`h${hold.id}`)]);
+  })));
   if (await managedPersistenceEnabled(tx)) await withCoordinatedWrite(tx, [hold.source_id], write, await maintenanceAttribution(tx));
   else await withWriteAttribution(tx, await maintenanceAttribution(tx), write);
 }

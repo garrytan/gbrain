@@ -61,8 +61,8 @@ interface Located extends EvidenceSpan { row: number; text: string }
 
 export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindowPage,
   hits: ReadonlyArray<{ chunk_id: number; chunk_index: number; text: string }>,
-  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean; hideHeld?: boolean }): Promise<SegmentedWindows> {
-  const body = await openSegmentedBody(engine, { pageId: page.page_id, pin: { revision: page.revision }, expect: { slug: page.slug, sourceId: page.source_id }, ...(opts.hideHeld ? { hideHeld: true } : {}) });
+  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean; hideHeld?: boolean; ownRows?: boolean }): Promise<SegmentedWindows> {
+  const body = await openSegmentedBody(engine, { pageId: page.page_id, pin: { revision: page.revision }, expect: { slug: page.slug, sourceId: page.source_id }, ...(opts.hideHeld ? { hideHeld: true } : {}), ...(opts.ownRows ? { ownRows: true } : {}) });
   const layout = await projectedLayout(engine, body);
   const region = opts.includeTimeline ? undefined : 'truth' as const;
   const bytes = region && layout.timelineByte >= 0 ? layout.timelineByte - Buffer.byteLength(TIMELINE_SEPARATOR, 'utf8') : layout.totalBytes;

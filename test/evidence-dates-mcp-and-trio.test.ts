@@ -237,6 +237,7 @@ describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditiona
   });
 
   test('search reuses selectLongPages preflight date metadata with zero extra pages queries', async () => {
+    await engine.setConfig('search.long_page_unit', 'section');
     const sqls: string[] = [];
     const orig = engine.executeRaw.bind(engine);
     (engine as unknown as { executeRaw: typeof orig }).executeRaw = async (sql, params, opts) => {
@@ -253,6 +254,7 @@ describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditiona
       const standaloneDateQueries = sqls.filter(s => s.includes('SELECT id, slug, frontmatter, import_filename FROM pages'));
       expect(standaloneDateQueries).toEqual([]);
     } finally {
+      await engine.unsetConfig('search.long_page_unit');
       (engine as unknown as { executeRaw: typeof orig }).executeRaw = orig;
     }
   });

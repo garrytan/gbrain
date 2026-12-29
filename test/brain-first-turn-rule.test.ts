@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
 import { withEnv } from './helpers/with-env.ts';
-import { brainFirstTurnRule, renderBrainFirstTurnRule, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
+import { brainFirstTurnRule, NO_LOOKUP_LINE, renderBrainFirstBlock, renderBrainFirstTurnRule, type BrainFirstAccess } from '../src/core/setup/brain-first.ts';
 import { runHook } from '../src/commands/hook.ts';
 import { hermesTurnHookCommand, removeHermesTurnHook, syncHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
 import { inspectTurnHook } from '../src/core/setup/turn-hook-check.ts';
@@ -53,6 +53,14 @@ describe('per-turn rule: text and decision', () => {
     expect(renderBrainFirstTurnRule({ kind: 'mcp', server: 'gbrain' })).toContain('before answering this turn, check GBrain first (`search` or `query` on the `gbrain` MCP server)');
     expect(renderBrainFirstTurnRule({ kind: 'mcp', server: 'brain', surface: 'verbs' })).toContain('`recall` or `entity` on the `brain` MCP server');
     expect(renderBrainFirstTurnRule({ kind: 'cli', launcher: '/opt/gbrain' })).toContain('`/opt/gbrain search "<names>"`');
+  });
+
+  // "Say OK." cost three requests and 63,000 tokens on a small model while the rule named no exception.
+  test('says which messages need no check, in the rule and in the block', () => {
+    for (const access of [{ kind: 'mcp', server: 'gbrain' }, { kind: 'mcp', server: 'gbrain', surface: 'verbs', serves: 'several' }, { kind: 'cli', launcher: '/opt/gbrain' }] as const) {
+      expect(renderBrainFirstTurnRule(access)).toContain(`it touches. ${NO_LOOKUP_LINE}`);
+      expect(renderBrainFirstBlock('claude-code', access)).toContain('- Thanks or "say OK" needs no check.');
+    }
   });
 
   test('a recorded install turns it on with its access; no record, a decline or the opt-out turns it off', async () => {

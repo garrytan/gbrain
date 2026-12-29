@@ -28,13 +28,13 @@ import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/tok
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
 import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
 import { buildSnippetMarker, capDeliveredRowText } from './snippet-cap.ts';
-import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
-import { stampPageTrust } from '../eligibility/stamp.ts';
+import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, isQuotedPageType, loadOperatorMeetings, neutralizeParts, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
+import { SHOWN_FACT_ROWS, stampPageTrust } from '../eligibility/stamp.ts';
 import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { safeSplitIndex } from '../text-safe.ts';
-import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { chunkFenceMarker, loadFenceChunkOverlay, ownRowsOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
 import { longPageSizeStatement } from './long-page-sizes.ts';
@@ -46,6 +46,7 @@ import { cutWholePages, resolvePageRankCut, type PageRankCut, type PageRankCutMe
 import { evidenceTailTrimEnabled, trimEvidenceTail, type TailTrimMeta } from './evidence-tail-trim.ts';
 export { pagePlanHits } from './page-plan-hits.ts';
 import { applyEffectiveDate } from '../utils.ts';
+import { choosePassages, passageRoom, type PassageSizes } from './question-passages.ts';
 import { configPacking, MIN_EXPLICIT_AUTO_BUDGET, parseAutoPacking, type AutoPacking } from './evidence-packing.ts';
 
 export { AUTO_PACKINGS, AUTO_PACKING_CONFIG_KEY, DEFAULT_AUTO_PACKING, MIN_EXPLICIT_AUTO_BUDGET, QUERY_BUDGET_UNIT_CONFIG_KEY, autoPackingValueProblem, parseAutoPacking, queryBudgetUsesAuto, type AutoPacking } from './evidence-packing.ts';
@@ -65,6 +66,8 @@ export const DEFAULT_RETURN_BUDGET = 6000;
 export const DEFAULT_CONVERSATION_BUDGET = 24000;
 export const DEFAULT_REMOTE_BUDGET_MAX = 32000;
 export const EVIDENCE_BLOCK_CHAR_CAP = 60_000;
+/** About what a row's other fields (slug, title, ids, dates) take in a fitted answer. */
+const ROW_FIELDS_TOKENS = 80;
 export const EVIDENCE_OMISSION = '\n\n[…]\n\n';
 export const EVIDENCE_FETCH_TIMEOUT_MS = 5000;
 /** First server release that understands `return_unit` (thin-client skew warning). */
@@ -87,7 +90,7 @@ export interface MatchSpan { chunk_id: number; start: number; end: number }
  * a conversation whose matching span no longer fits the budget keeps its
  * ranked chunks too.
  */
-export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'saved_fact'
+export type AutoReason = 'conversation_type' | 'conversation_slug' | 'not_conversation' | 'conversation_over_budget' | 'matching_passages' | 'saved_fact'
   /** `search.long_page_unit` delivered this long page in its unit; `long_page_chunk`: it kept its ranked chunk (`delivery.fallbacks` says why). */
   | 'long_page' | 'long_page_chunk';
 
@@ -143,6 +146,10 @@ export interface EvidencePlan {
   budgetExplicit: boolean;
   /** search.auto_packing (or the library override), resolved once; allocation never rereads config. */
   packing: AutoPacking;
+  /** The most UTF-8 bytes one block grows to, when the caller's client shows less than EVIDENCE_BLOCK_CHAR_CAP. */
+  blockBytes?: number;
+  /** The tokens the whole answer holds, when it is fitted to the caller's client. */
+  answerTokens?: number;
   budgetClamped?: { requested: number; max: number };
   /** `search.evidence_date_header` is on: each block starts with its date header line. */
   dateHeader?: true;
@@ -150,6 +157,8 @@ export interface EvidencePlan {
   titleHeader?: true;
   /** F2: set only by the search/query caller (withLongPagePolicy); recall, think and assemble_evidence never carry it. */
   longPage?: LongPagePolicy;
+  /** The caller and the brain named no unit: a page's row shows the passages that match the question (`showMatchingPassages`). */
+  passages?: true;
   /** W5: page unit + caller budget + `search.page_rank_cut: whole_pages` (page-rank-cut.ts). */
   rankCut?: PageRankCut;
   /** `auto` with `search.evidence_tail_trim` on: low-scoring conversation blocks past the top 3 are dropped (evidence-tail-trim.ts). */
@@ -226,6 +235,8 @@ export interface ResolvePlanInput {
    * keeps its meaning.
    */
   legacyBudget?: boolean;
+  /** What the caller's client shows of one answer (`fittedBudget`, answer-size.ts): the `auto` defaults when neither the call nor the brain names a budget, and the most one block may take. */
+  fitted?: { conversation: number; asked: number; answer: number; blockBytes: number };
   /** Library-only per-call packing (gbrain-evals); wins over search.auto_packing. Never an MCP param. */
   autoPacking?: unknown;
 }
@@ -273,7 +284,8 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     const w = await configNumber(engine, RETURN_WINDOW_CONFIG_KEY);
     if (w !== null) window = Math.min(MAX_WINDOW, Math.max(1, Math.floor(w)));
   }
-  const fallbackBudget = unit === 'auto' ? DEFAULT_CONVERSATION_BUDGET : DEFAULT_RETURN_BUDGET;
+  const fallbackBudget = unit !== 'auto' ? DEFAULT_RETURN_BUDGET
+    : input.fitted ? (explicit === 'auto' ? input.fitted.asked : input.fitted.conversation) : DEFAULT_CONVERSATION_BUDGET;
   let budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
     ? Math.floor(input.budget)
     : Math.floor((await configNumber(engine, unit === 'auto' ? RETURN_BUDGET_CONVERSATION_KEY : RETURN_BUDGET_DEFAULT_KEY)) ?? fallbackBudget);
@@ -297,6 +309,7 @@ export async function resolveEvidencePlan(engine: BrainEngine, input: ResolvePla
     explicitUnit: explicit !== undefined,
     budgetExplicit,
     packing,
+    ...(input.fitted ? { blockBytes: input.fitted.blockBytes, answerTokens: input.fitted.answer } : {}),
     ...(budgetClamped ? { budgetClamped } : {}),
     ...(dateHeader ? { dateHeader: true as const } : {}),
     ...(dateHeader && await evidenceTitlesEnabled(engine) ? { titleHeader: true as const } : {}),
@@ -384,11 +397,13 @@ export function longPageMinCharsValueProblem(value: string): string | null {
  * The F2 policy for a search/query call: only under an implied `auto` (no
  * `return_unit`, `search.return_unit` unset or `auto`, no explicit budget).
  * `snippet_chars` leaves it on; capDeliveredSnippets exempts widened rows.
- * Unset is `section`; read errors and unknown values are `off`; an unusable threshold is the default.
+ * Unset shows each page's matching passages instead; a set value keeps the ranked chunks around it. Read errors and
+ * unknown values are `off`; an unusable threshold is the default.
  */
 export async function withLongPagePolicy(engine: BrainEngine, plan: EvidencePlan | null): Promise<EvidencePlan | null> {
   if (!plan || plan.unit !== 'auto' || plan.explicitUnit || plan.budgetExplicit) return plan;
-  const raw = (await engine.getConfig(LONG_PAGE_UNIT_CONFIG_KEY).catch(() => 'off'))?.trim() ?? 'section';
+  const raw = (await engine.getConfig(LONG_PAGE_UNIT_CONFIG_KEY).catch(() => 'off'))?.trim();
+  if (raw === undefined) return { ...plan, passages: true };
   if (raw !== 'window' && raw !== 'section' && raw !== 'page') return plan;
   const min = (await engine.getConfig(LONG_PAGE_MIN_CHARS_CONFIG_KEY).catch(() => null)) ?? '';
   return { ...plan, longPage: { unit: raw, minChars: longPageMinCharsValueProblem(min) ? DEFAULT_LONG_PAGE_MIN_CHARS : Number(min.trim()) } };
@@ -668,9 +683,11 @@ interface Block {
   reason?: AutoReason;
   /** The cap cut this block: its text ends with EVIDENCE_CUT_MARKER. */
   capMarker?: boolean;
+  /** Set from the plan's `blockBytes`. */
+  byteCap?: number;
 }
 
-type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'header' | 'headerTok'>;
+type PlannedBlock = Omit<Block, 'titleTok' | 'title' | 'rank' | 'reason' | 'capMarker' | 'byteCap' | 'header' | 'headerTok'>;
 
 /**
  * The hit's text as it appears in the page: a fenced_code chunk carries the
@@ -810,12 +827,12 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
  * hits, never a page text, a whole-page projection or a text search. Each window is a run of the document: emission
  * marks the gap between two runs and a section never crosses one.
  */
-async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean): Promise<PlannedBlock> {
+async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean, ownRows = false): Promise<PlannedBlock> {
   const best = hits[0];
   if (!page.sealed) return fallbackBlock(best, hits, 'unsealed_page');
   if (page.chunks.length === 0 && page.row_limited) return fallbackBlock(best, hits, 'row_limit');
   const read = await readSegmentedWindows(engine, page, hits.map(h => ({ chunk_id: h.chunk_id, chunk_index: h.chunk_index, text: hitPageText(h) })),
-    { unit: requested, radius, includeTimeline, hideHeld });
+    { unit: requested, radius, includeTimeline, hideHeld, ownRows });
   const doc: Doc = { text: '', pieces: [], spans: [], runs: [] };
   const placed = new Map<number, { start: number; end: number }>();
   read.runs.forEach((run, k) => {
@@ -938,16 +955,17 @@ function cutToFit(b: Block, remaining: number, titleMax: number, tokenizer: 'cl1
 
 /** Grow a kept block in enrichment order until the next piece does not fit; returns what is left. */
 function enrichBlock(b: Block, remaining: number, tokenizer: 'cl100k' | 'heuristic', omitTok: number): number {
-  let chars = [...b.selected].reduce((n, i) => n + b.doc.pieces[i].text.length, 0);
+  const size = (text: string) => (b.byteCap ? Buffer.byteLength(text, 'utf8') : text.length);
+  let used = [...b.selected].reduce((n, i) => n + size(b.doc.pieces[i].text), 0);
   for (const i of enrichmentOrder(b)) {
     if (b.selected.has(i)) continue;
     const adj = adjacent(b, i);
     const cost = tok(b, i, tokenizer) + (adj ? 0 : omitTok);
-    const len = b.doc.pieces[i].text.length + (adj ? 0 : EVIDENCE_OMISSION.length);
-    if (cost > remaining || chars + len > EVIDENCE_BLOCK_CHAR_CAP) break;
+    const len = size(b.doc.pieces[i].text) + (adj ? 0 : EVIDENCE_OMISSION.length);
+    if (cost > remaining || used + len > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) break;
     b.selected.add(i);
     remaining -= cost;
-    chars += len;
+    used += len;
   }
   return remaining;
 }
@@ -1010,16 +1028,19 @@ function allocate(blocks: Block[], budget: number, tokenizer: 'cl100k' | 'heuris
 interface ChunkItem { rank: number; hit: SearchResult; reason: AutoReason; title: string; text: string; cut: boolean; header: string }
 
 /** A selection as emit writes it: the pieces plus one omission line per gap. */
-function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuristic', omitTok: number): { tokens: number; chars: number } {
+function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuristic', omitTok: number): { tokens: number; chars: number; size: number } {
   const order = [...sel].sort((x, y) => x - y);
   let tokens = 0;
   let chars = 0;
+  let bytes = 0;
   order.forEach((i, k) => {
     const gap = k > 0 && !(order[k - 1] === i - 1 && b.doc.pieces[i - 1].run === b.doc.pieces[i].run);
     tokens += tok(b, i, tokenizer) + (gap ? omitTok : 0);
-    chars += b.doc.pieces[i].text.length + (gap ? EVIDENCE_OMISSION.length : 0);
+    const omission = gap ? EVIDENCE_OMISSION.length : 0;
+    chars += b.doc.pieces[i].text.length + omission;
+    bytes += Buffer.byteLength(b.doc.pieces[i].text, 'utf8') + omission;
   });
-  return { tokens, chars };
+  return { tokens, chars, size: b.byteCap ? bytes : chars };
 }
 
 /**
@@ -1114,7 +1135,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       for (const i of enrichmentOrder(b)) {
         if (!window.has(i)) continue;
         target.add(i);
-        if (selectionCost(b, target, tokenizer, omitTok).chars > EVIDENCE_BLOCK_CHAR_CAP) { target.delete(i); break; }
+        if (selectionCost(b, target, tokenizer, omitTok).size > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) { target.delete(i); break; }
       }
       const sel = selectionCost(b, target, tokenizer, omitTok);
       const cost = b.titleTok + b.headerTok + sel.tokens - (b === lead ? floorOf(b, tokenizer).tokens : 0);
@@ -1194,6 +1215,8 @@ export interface DeliverOptions {
   timeoutMs?: number;
   /** F2: the long pages selectLongPages chose for these hits (search/query only). */
   longPages?: LongPageSelection;
+  /** Pages whose row already shows its matching passages (`showMatchingPassages`): a conversation among them is not expanded. */
+  passages?: ReadonlySet<number>;
   /** The request's query: the tail trim's query-term guard reads it, and the trim never runs without it. */
   query?: string;
 }
@@ -1205,6 +1228,19 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 class EvidenceTimeout extends Error {}
+
+/** The pages evidence is cut from, each re-authorized under the caller's current read scope; a page he can't read is absent. */
+async function readEvidencePages(engine: BrainEngine, requests: ChunkWindowRequest[], scope: DeliveryScope): Promise<ChunkWindowPage[]> {
+  const rows = await engine.getChunkWindows(requests, {
+    ...(scope.sourceIds && scope.sourceIds.length > 0 ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
+    excludePrivate: scope.excludePrivate,
+    requireSafeChunks: requiresSafeChunks(scope),
+    chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
+    maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
+  });
+  for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
+  return rows;
+}
 
 /**
  * Assemble delivered evidence for ranked hits. Returns NEW result objects
@@ -1236,12 +1272,13 @@ export async function deliverEvidence(
   hits.forEach((h, rank) => {
     // A saved-fact row (facts arm) has no page to expand: it is delivered as written, paid for first.
     if (h.fact_row) { passthrough.push({ rank, hit: h, reason: 'saved_fact' }); return; }
-    const signal = auto ? conversationSignal(h) : null;
+    const chosen = auto && opts.passages?.has(h.page_id) === true;
+    const signal = auto && !chosen ? conversationSignal(h) : null;
     const longPage = !signal && long?.pages.has(h.page_id) === true;
     if (auto && !signal && !longPage) {
       const code = long?.kept.get(h.page_id);
       if (code) fallbacks.add(code);
-      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : 'not_conversation' });
+      passthrough.push({ rank, hit: h, reason: code ? 'long_page_chunk' : chosen ? 'matching_passages' : 'not_conversation' });
       return;
     }
     const id = Number.isFinite(h.page_id) ? h.page_id : null;
@@ -1268,18 +1305,7 @@ export async function deliverEvidence(
     if (requests.length === 0) return new Map();
     if (timeoutMs <= 0) return 'fetch_timeout';
     try {
-      const read = async () => {
-        const rows = await engine.getChunkWindows(requests, {
-          ...(scope.sourceIds && scope.sourceIds.length > 0 ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceId: scope.sourceId } : {}),
-          excludePrivate: scope.excludePrivate,
-          requireSafeChunks: requiresSafeChunks(scope),
-          chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
-          maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
-        });
-        for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
-        return rows;
-      };
-      const rows = await withTimeout(read(), timeoutMs);
+      const rows = await withTimeout(readEvidencePages(engine, requests, scope), timeoutMs);
       return new Map(rows.map(p => [p.page_id, p]));
     } catch (e) {
       return e instanceof EvidenceTimeout ? 'fetch_timeout' : 'fetch_failed';
@@ -1335,7 +1361,7 @@ export async function deliverEvidence(
     if (b.fallbackReason) fallbacks.add(b.fallbackReason);
     const title = b.hit.title ?? '';
     const header = headerFor(b.hit);
-    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}) });
+    planned.push({ ...b, title, titleTok: countEvidenceTokens(title, tokenizer), header, headerTok: countEvidenceTokens(header, tokenizer), rank: g.rank, ...(g.reason ? { reason: g.reason } : {}), ...(plan.blockBytes ? { byteCap: plan.blockBytes } : {}) });
   }
 
   const capped = capEngaged(plan);
@@ -1347,9 +1373,16 @@ export async function deliverEvidence(
       passthrough.map(p => chunkItem(p, headerFor(p.hit))), plan, tokenizer, dropped));
   } else {
     // Unchanged chunks are paid for first; conversations share the rest, and one
-    // whose matching span no longer fits keeps its ranked chunks instead.
-    const reserved = passthrough.reduce((n, p) => n + countEvidenceTokens(headerFor(p.hit) + (p.hit.chunk_text ?? ''), tokenizer) + countEvidenceTokens(p.hit.title ?? '', tokenizer), 0);
-    const shared = Math.max(0, plan.budgetTokens - reserved);
+    // whose matching span no longer fits keeps its ranked chunks instead. A fitted
+    // default answer is cut by rank afterwards (src/mcp/answer-fit.ts), so there only
+    // the passages ranked above the first whole chat or long page count: it gets the
+    // room the answer has left at its rank, and what ranks lower takes none of it.
+    const costOf = (p: { hit: SearchResult }) => countEvidenceTokens(headerFor(p.hit) + (p.hit.chunk_text ?? ''), tokenizer) + countEvidenceTokens(p.hit.title ?? '', tokenizer);
+    const answerRoom = plan.budgetExplicit ? undefined : plan.answerTokens;
+    const first = Math.min(...planned.map(b => b.rank));
+    const shared = Math.max(0, answerRoom === undefined
+      ? plan.budgetTokens - passthrough.reduce((n, p) => n + costOf(p), 0)
+      : Math.min(plan.budgetTokens, answerRoom - passthrough.reduce((n, p) => n + (p.rank < first ? costOf(p) + ROW_FIELDS_TOKENS : 0), 0)));
     let candidates = planned;
     if (plan.rankCut) {
       const omitTok = pieceTokens(EVIDENCE_OMISSION, tokenizer);
@@ -1436,6 +1469,89 @@ export async function deliverEvidence(
   return { results: capped ? capEvidenceToBudget(results, delivery) : results, delivery };
 }
 
+/** The facts table row each piece belongs to. `cut`: the runs are windows, and one can start inside the table. */
+function factRowsOf(pieces: readonly Piece[], cut: boolean): Map<number, number> {
+  const out = new Map<number, number>();
+  let at: 'table' | 'lead' | null = null;
+  let row: number | null = null;
+  pieces.forEach((p, i) => {
+    if (i === 0 || pieces[i - 1]!.run !== p.run) { at = cut ? 'lead' : null; row = null; }
+    if (p.lineStart) {
+      if (p.text.includes('gbrain:facts:begin')) at = 'table';
+      else if (p.text.includes('gbrain:facts:end') || (at === 'lead' && !p.text.startsWith('|'))) at = null;
+      const number = at ? /^\|\s*(\d+)\s*\|/.exec(p.text) : null;
+      row = number ? Number(number[1]) : null;
+    }
+    if (row !== null) out.set(i, row);
+  });
+  return out;
+}
+
+/** The pieces' text with the tool calls of each run summarized. */
+function summarizeCalls(pieces: Piece[]): void {
+  for (const run of new Set(pieces.map(p => p.run))) {
+    const own = pieces.filter(p => p.run === run);
+    neutralizeParts(own.map(p => p.text)).forEach((text, i) => { own[i]!.text = text; });
+  }
+}
+
+/**
+ * Each page's row shows the passages that match the question best (question-passages.ts) in place of the one chunk it
+ * was ranked by. Runs before delivery; `passages` names those pages, which delivery then leaves as they are. It leaves
+ * to delivery the first conversation when it is short enough to come whole (`sizes.chat`), and every conversation when
+ * the answer is not fitted to a client (`fitted`), which has room for them; saved facts stay as written. The page text
+ * comes from the read delivery uses, under the caller's scope; a page that read does not return, a failed or a late
+ * read keeps its chunk.
+ *
+ * What says whose words a line is stands elsewhere on the page, so it is settled before the cut: facts rows less trusted
+ * than the page are never cut from (`ownRowsOverlay`; a hit on them stays the marked row it is), the row numbers of the
+ * others go to the trust stamp, and with `summarizeCalls` the tool calls of third-party pages are summarized.
+ */
+export async function showMatchingPassages(engine: BrainEngine, hits: SearchResult[], query: string | undefined, scope: DeliveryScope, sizes: PassageSizes, opts: { maxChars?: number; fitted?: boolean; summarizeCalls?: boolean } = {}): Promise<{ results: SearchResult[]; passages: Set<number> }> {
+  const passages = new Set<number>();
+  if (!query?.trim()) return { results: hits, passages };
+  const rows = new Map<number, SearchResult[]>();
+  for (const h of hits) {
+    if (h.fact_row || !Number.isFinite(h.page_id) || chunkFenceMarker(h.chunk_text) || (!opts.fitted && conversationSignal(h) !== null)) continue;
+    const own = rows.get(h.page_id);
+    if (own) own.push(h); else rows.set(h.page_id, [h]);
+  }
+  if (rows.size === 0) return { results: hits, passages };
+  const ranks = [...rows.keys()];
+  const firstChat = ranks.find(id => conversationSignal(rows.get(id)![0]!) !== null);
+  const includeTimeline = scope.detail !== 'low';
+  const shown = new Map<SearchResult, SearchResult | null>();
+  const read = async () => {
+    const pages = await readEvidencePages(engine, [...rows].flatMap(([page_id, own], priority) => own.map(h => {
+      const at = Number.isFinite(h.chunk_index) ? h.chunk_index : 0;
+      return { page_id, from_index: at, to_index: at, priority };
+    })), scope);
+    const operatorMeetings = opts.summarizeCalls ? await loadOperatorMeetings(engine, hits) : undefined;
+    for (const page of pages) {
+      const own = rows.get(page.page_id);
+      if (!own) continue;
+      const block = page.segmented
+        ? await planSegmentedBlock(engine, page, own, 'window', MAX_WINDOW, includeTimeline, worldOnlyFacts(scope.requireSafeChunks), true)
+        : planBlock({ ...page, fenceOverlay: ownRowsOverlay(page.fenceOverlay) }, own, 'page', 0, includeTimeline);
+      if (block.unit === 'chunk') continue;
+      const rank = ranks.indexOf(page.page_id);
+      if (page.page_id === firstChat && !page.segmented && block.doc.text.length <= sizes.chat) continue;
+      const factRows = factRowsOf(block.doc.pieces, page.segmented === true);
+      if (opts.summarizeCalls && isQuotedPageType(page.type) && !operatorMeetings?.ids.has(page.page_id)) summarizeCalls(block.doc.pieces);
+      const room = passageRoom(sizes, rank, opts.maxChars);
+      const { shown: selected, more } = choosePassages(block.doc.pieces, query, new Set(block.anchors.flatMap(a => a.pieces)), room);
+      if (selected.size === 0) continue;
+      const { text } = emit({ ...block, selected, title: '', titleTok: 0, header: '', headerTok: 0, rank: 0 }, 'heuristic');
+      const cited = { [SHOWN_FACT_ROWS]: [...new Set([...selected].flatMap(i => factRows.get(i) ?? []))] };
+      passages.add(page.page_id);
+      own.forEach((h, i) => shown.set(h, i > 0 ? null : { ...h, ...cited, chunk_text: text, ...(more > 0 ? { more_matches: more } : {}) }));
+    }
+  };
+  // silent-read-ok: without the page text every row keeps the chunk it was ranked by.
+  await withTimeout(read(), EVIDENCE_FETCH_TIMEOUT_MS).catch(() => { shown.clear(); passages.clear(); });
+  return { results: hits.flatMap(h => { const row = shown.get(h); return row === undefined ? [h] : row === null ? [] : [row]; }), passages };
+}
+
 function chunkItem(p: { rank: number; hit: SearchResult; reason: AutoReason }, header: string): ChunkItem {
   return { ...p, title: p.hit.title ?? '', text: header + (p.hit.chunk_text ?? ''), cut: false, header };
 }
@@ -1447,7 +1563,7 @@ function chunkResult(c: ChunkItem, tokenizer: 'cl100k' | 'heuristic'): Delivered
   return { ...c.hit, ...(c.cut ? { title: c.title } : {}), ...(c.cut || c.header ? { chunk_text: text } : {}), delivered: {
     unit: 'chunk',
     chunk_ids: [c.hit.chunk_id],
-    match_spans: matched > c.header.length ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
+    match_spans: matched > c.header.length && c.reason !== 'matching_passages' ? [{ chunk_id: c.hit.chunk_id, start: c.header.length, end: matched }] : [],
     tokens: countEvidenceTokens(text, tokenizer),
     truncated: c.cut,
     reason: c.reason,

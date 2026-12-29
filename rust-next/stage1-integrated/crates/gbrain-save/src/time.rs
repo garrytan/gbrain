@@ -22,8 +22,8 @@ pub fn today(now: u64) -> String {
     Day(i32::try_from(now / DAY as u64).unwrap_or(i32::MAX)).to_string()
 }
 
-/// `2026-03-01`, or with `T10:30`, seconds and a zone. Without a zone it's UTC.
-fn instant(text: &str) -> Option<i64> {
+/// Seconds since 1970 of `2026-03-01`, or with `T10:30`, seconds and a zone. Without a zone it's UTC.
+pub fn instant(text: &str) -> Option<i64> {
     let day = Day::parse(text).filter(|_| text.is_char_boundary(10))?;
     let start = i64::from(day.0) * DAY;
     let Some(rest) = text[10..].strip_prefix(['T', 't', ' ']) else {

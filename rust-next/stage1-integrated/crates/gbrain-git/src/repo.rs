@@ -240,7 +240,7 @@ fn is_file(mode: &str) -> bool {
 impl Repo {
     /// The repository that `root` is in, or is a folder of. `branch` is the one saves go to, such as `main`.
     pub fn open(root: &Path, branch: &str, step: Step) -> Result<Self> {
-        let root = root.canonicalize()?;
+        let root = root.canonicalize().map_err(|e| Error::Git(format!("{}: {e}", root.display())))?;
         crate::run::check(&root)?;
         let ask = |what: &str| {
             line(git(&root).args(["rev-parse", "--path-format=absolute", what])).map(PathBuf::from)
@@ -1192,6 +1192,26 @@ impl Repo {
             some(all)?;
         }
         Ok(odd)
+    }
+    /// The texts that are in the repository and in no file of this commit, by their ids.
+    pub fn others(&self, commit: &str) -> Result<Vec<String>> {
+        let mut c = self.git();
+        c.args(["ls-tree", "-r", "-z", "--full-tree", commit]);
+        let there = output(&mut c, b"")?;
+        let there = there.split(|b| *b == 0).filter(|p| !p.is_empty()).map(text);
+        let there: BTreeSet<String> = there
+            .filter_map(|l| Some(l.split('\t').next()?.rsplit(' ').next()?.to_string()))
+            .collect();
+        let mut c = self.git();
+        c.args(["cat-file", "--batch-all-objects", "--unordered"])
+            .arg("--batch-check=%(objecttype) %(objectname)");
+        let all = output(&mut c, b"")?;
+        let all = text(&all);
+        let texts = all.lines().filter_map(|l| l.strip_prefix("blob "));
+        Ok(texts
+            .filter(|id| !there.contains(*id))
+            .map(Into::into)
+            .collect())
     }
     /// These files in this commit.
     pub fn read_all(&self, commit: &str, paths: &[String]) -> Result<Vec<Option<Vec<u8>>>> {

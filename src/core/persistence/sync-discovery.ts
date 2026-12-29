@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statS
 import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
+import { physicalRootDirectoryChangedError, takenOverElsewhere } from './physical-root-record.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -333,6 +334,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
         fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Shows the owning host, binding state and incarnation of the source.' } });
   }
+  if (takenOverElsewhere(binding)) throw physicalRootDirectoryChangedError(sourceId);
   const registeredRoot = resolve(binding.local_path, binding.relative_path);
   assertRemovableVolumeReadable(registeredRoot, { sourceId, operation: 'managed sync', probe: { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync } });
   let root: string;

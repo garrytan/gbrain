@@ -5,6 +5,7 @@
 
 use crate::access::is_id;
 use crate::facts::{Made, withdrawn};
+use crate::load::with_copied;
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
     TimelineEntry, Version,
@@ -406,6 +407,7 @@ impl Writer<'_> {
                     truth: was.truth,
                     timeline: was.timeline,
                     open: was.open,
+                    kept: Value::Null,
                 };
                 let n = self.next("row")?;
                 self.put(page, n, &v)?;
@@ -451,7 +453,7 @@ impl Writer<'_> {
             ..l.clone()
         };
         let had = self.r.children::<Link>(page)?;
-        let mut wanted = Vec::new();
+        let mut wanted: Vec<Link> = Vec::new();
         for (slug, link) in links {
             let to = match self.r.page_meant(&new.source, slug, false)? {
                 // A link that is there stays, also to a page that is deleted, or else to one that had this name before.
@@ -468,6 +470,7 @@ impl Writer<'_> {
                 ..link.clone()
             });
         }
+        let (had, wanted) = with_copied(had, wanted)?;
         let (add, had) = compare(had, wanted, plain, |l| &l.kept);
         for (id, l) in had {
             self.drop_link(page, id, &l)?;
@@ -484,6 +487,16 @@ impl Writer<'_> {
         }
         let id = self.next("row")?;
         self.put(page, id, &link)?;
+        self.link_is_there(page, id, &link, &row.source)
+    }
+    /// Notes by what it's found, and what it was made from.
+    pub(crate) fn link_is_there(
+        &mut self,
+        page: u64,
+        id: u64,
+        link: &Link,
+        source: &str,
+    ) -> Result<()> {
         let made = Made {
             kind: Link::KIND,
             owner: page,
@@ -494,13 +507,13 @@ impl Writer<'_> {
         } else if !link.stated_on.is_empty() {
             // That page may come later. Then this goes with it.
             let page = Origin {
-                source: row.source.clone(),
+                source: source.into(),
                 slug: link.stated_on.clone(),
                 stays: false,
             };
             self.made_from(made, [&page])?;
         }
-        let at = self.link_note(page, id, &link, &row.source);
+        let at = self.link_note(page, id, link, source);
         self.note(&at, 0)
     }
     /// By which it's found from where it points at.
@@ -532,7 +545,8 @@ impl Writer<'_> {
             ..e.clone()
         };
         let had = self.r.children::<TimelineEntry>(page)?;
-        let (add, had) = compare(had, entries.to_vec(), plain, |e| &e.kept);
+        let (had, wanted) = with_copied(had, entries.to_vec())?;
+        let (add, had) = compare(had, wanted, plain, |e| &e.kept);
         for (id, _) in had {
             self.drop_row::<TimelineEntry>(page, id)?;
         }
@@ -549,9 +563,10 @@ impl Writer<'_> {
         lsn: u64,
     ) -> Result<()> {
         let had = self.r.children::<Take>(page)?;
+        let (had, wanted) = with_copied(had, takes.to_vec())?;
         let (add, had) = compare(
             had,
-            takes.to_vec(),
+            wanted,
             |t: &Take| Take {
                 kept: Value::Null,
                 ..t.clone()

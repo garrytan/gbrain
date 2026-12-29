@@ -192,7 +192,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       }
     }, { databaseUrl }), 180_000);
 
-    test('item: an identical re-ingest after the owner purged the page is refused purged_content, never replayed or re-created', async () => managedBrain(async ({ engine, ctx, root }) => {
+    test('item: an identical re-ingest after the owner purged the page is left out as purged_content, never replayed or re-created', async () => managedBrain(async ({ engine, ctx, root }) => {
       const path = exportFile(root, { 'c-1': 'one' });
       await ingest(engine, ctx, path);
       const { slug } = await slugOf(engine, 'c-1');
@@ -202,8 +202,9 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       const again = await expectUnitNotAborted(() => ingest(engine, ctx, path));
       const c1 = sessions(again).get('c-1')!;
       expectItemFailure({ key: c1.sessionId, code: c1.code }, { key: 'c-1', code: 'purged_content' });
-      expect(again).toMatchObject({ sessionsErrored: 1, sessionsImported: 0 });
-      expect((await putPageRequests(engine)).map(row => [row.state, row.error_code])).toEqual([['committed', null], ['failed', 'purged_content']]);
+      expect(again).toMatchObject({ sessionsSkippedPurged: 1, sessionsErrored: 0, sessionsImported: 0, cleanScan: true });
+      expect(c1.purgedSlug).toBe(slug);
+      expect((await putPageRequests(engine)).map(row => [row.state, row.error_code])).toEqual([['committed', null]]);
       expect(await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true })).toBeNull();
       const rerun = await ingest(engine, ctx, path);
       expect(sessions(rerun).get('c-1')?.code).toBe('purged_content');

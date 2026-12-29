@@ -23,6 +23,7 @@ import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { duplicateFactsRepair, findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
 import { prepareForgetMutation } from '../src/core/persistence/forget-prepare.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import { readLearned } from '../src/core/learning/read.ts';
@@ -66,6 +67,7 @@ for (const backend of testBackends()) {
     }, 120_000);
 
     beforeEach(async () => {
+      await disposePersistenceConsumer(engine);
       // Ordered DELETE inside a transaction avoids TRUNCATE ... CASCADE's AccessExclusiveLock across 30+ FK tables
       // (preventing PostgreSQL 40P01 AccessExclusiveLock/AccessShareLock deadlocks against autovacuum/ANALYZE under stress).
       await engine.transaction(async tx => {

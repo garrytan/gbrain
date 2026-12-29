@@ -11,6 +11,7 @@
  * the property half drives `deliverEvidence` through a stub engine that only
  * answers `getChunkWindows`; the op half runs the real ops on PGLite.
  */
+import { withConfig } from './helpers/long-page-fixture.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -816,7 +817,7 @@ function sansTimings(meta: Record<string, any> | null): Record<string, any> {
 }
 
 describe('ops', () => {
-  test('omitted return_unit with no conversation hit is exactly the chunk response', async () => {
+  test('omitted return_unit with no conversation hit is exactly the chunk response', () => withConfig(engine, { 'search.long_page_unit': 'off' }, async () => {
     lastMeta = null;
     const rows = await op('search').handler(ctxOf(), { query: 'pricing' }) as SearchResult[];
     expect(rows.length).toBeGreaterThan(0);
@@ -827,9 +828,9 @@ describe('ops', () => {
     const chunk = await op('search').handler(ctxOf(), { query: 'pricing', return_unit: 'chunk' }) as SearchResult[];
     expect(JSON.stringify(rows)).toBe(JSON.stringify(chunk));
     expect(JSON.stringify(sansTimings(offMeta))).toBe(JSON.stringify(sansTimings(lastMeta)));
-  });
+  }));
 
-  test('omitted return_unit delivers conversation pages whole and keeps other hits as their chunks', async () => {
+  test('omitted return_unit delivers conversation pages whole and keeps other hits as their chunks', () => withConfig(engine, { 'search.long_page_unit': 'off' }, async () => {
     lastMeta = null;
     const chunk = await op('search').handler(ctxOf(), { query: 'narwhal', return_unit: 'chunk' }) as SearchResult[];
     const rows = await op('search').handler(ctxOf(), { query: 'narwhal' }) as SearchResult[];
@@ -845,7 +846,7 @@ describe('ops', () => {
       .toEqual(chunk.filter(r => r.slug !== 'chat/session-1'));
     const typed = await op('search').handler(ctxOf(), { query: 'quokka' }) as SearchResult[];
     expect(typed.every(r => r.delivered === undefined)).toBe(true);
-  });
+  }));
 
   test('auto detects conversations by type or slug, deterministically', () => {
     const at = (type: string, slug: string) => conversationSignal({ type, slug });
@@ -900,7 +901,7 @@ describe('ops', () => {
     const text = formatResultsExplain(rows, { delivery: lastMeta!.delivery } as never);
     expect(text).toContain('evidence: auto — ');
     expect(text).toContain('evidence: page (conversation_slug)');
-    expect(text).toContain('evidence: chunk (not_conversation)');
+    expect(text).toContain('evidence: chunk (matching_passages)');
   });
 
   test('every unit delivers through search with delivered + delivery meta', async () => {

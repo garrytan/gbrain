@@ -89,7 +89,7 @@ describe('retired-feature-warnings', () => {
   test('all 28 COO-approved features are covered and every spec warns when switched on', async () => {
     const coveredRows = new Set(RETIRED_FEATURE_WARNINGS.map(s => s.row));
     expect([...coveredRows].sort((a, b) => a - b)).toEqual([
-      3, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+      3, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
     ]);
     // Former row 31 (search.relational_rerank_pin) is default-ON=3 and must stay excluded.
     expect(coveredRows.has(31)).toBe(false);
@@ -127,6 +127,8 @@ describe('retired-feature-warnings', () => {
       { id: 'search_keyword_arm_confidence_floor', db: { 'search.keyword_arm_confidence_floor': '0.35' } },
       { id: 'search_floor_ratio', db: { 'search.floor_ratio': '0.2' } },
       { id: 'search_cross_modal_llm_intent', db: { 'search.cross_modal.llm_intent': 'true' } },
+      ...['alias_token_hop', 'keyword_phrase', 'title_qualified', 'supersession_promote', 'entity_anchoring', 'qualified_aliases'].map(name => ({ id: `search_${name}`, db: { [`search.${name}`]: 'true' } })),
+      { id: 'search_supersession_promote', env: { GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '1' } },
       { id: 'setup_skill_loading', env: { GBRAIN_SKILL_LOADING: 'spring' } },
       { id: 'setup_skill_loading', ledger: [{ harness: 'claude-code', mode: 'spring', status: 'installed' }] },
       { id: 'memory_auto_writeback', db: { 'memory.auto_writeback': 'salient' } },
@@ -182,6 +184,9 @@ describe('retired-feature-warnings', () => {
       'search.keyword_arm_confidence_floor': 'off',
       'skillopt.allowed_skills': '[]',
       'google.gmail.redact_credentials': 'false',
+      'search.alias_token_hop': 'false',
+      'search.keyword_phrase': 'off',
+      'search.supersession_promote': 'false',
     });
     const active = await detectActiveRetiredFeatures(eng, {
       cfg: { secrets: { on_push: 'redact', on_write: 'off' } } as GBrainConfig,

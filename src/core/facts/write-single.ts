@@ -140,11 +140,13 @@ export async function writeSingleFact(
 
   const { isFactWithdrawn } = await import('./withdrawal.ts');
   // Its callers are automatic, so a claim forgotten or purged at any visibility stays out.
-  if (await isFactWithdrawn(engine, sourceId, null, factText, resolvedSlug)) {
+  const refuseWithdrawn = async () => {
+    if (!await isFactWithdrawn(engine, sourceId, null, factText, resolvedSlug)) return;
     const { factWithdrawnRefusal } = await import('./single-prepare.ts');
     throw await factWithdrawnRefusal(engine, sourceId, { fact: factText, kind, visibility, entity_slug: resolvedSlug },
       { excludePrivate: await resolveExcludePrivatePages(engine, input.remote), remote: input.remote !== false });
-  }
+  };
+  await refuseWithdrawn();
 
   // Embedding (NOT an LLM call): powers dedup + downstream recall. Fail-soft —
   // a missing/failing provider degrades dedup, never the write.
@@ -172,6 +174,8 @@ export async function writeSingleFact(
     const written = await publishManagedEntityFacts(engine, sourceId, resolvedSlug, [{ fact: factText, kind, notability: 'medium',
       source: input.provenance, visibility, confidence: input.confidence ?? 1.0, validFrom: null, validUntil,
       embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: true, attributeFallback: true, entityIsKey: fallbackResolution, requestedAt: new Date(), derivation: input.derivation });
+    // #14145: a claim forgotten while its refused request was made again is skipped there, so no fact has it.
+    if (written.ids[0] === undefined) await refuseWithdrawn();
     const [stored] = await engine.executeRaw<{ entity_slug: string | null }>('SELECT entity_slug FROM facts WHERE id=$1', [written.ids[0]]);
     return { id: written.ids[0], status: written.superseded ? 'superseded' : written.inserted ? 'inserted' : 'duplicate', entity_slug: stored?.entity_slug ?? null,
       valid_until: validUntil, degraded_dedup: degradedDedup };

@@ -25,7 +25,8 @@ whole page, packed into a token budget.
 
 With `return_unit` omitted the unit is `auto`: hits on conversation pages
 (see [Conversation detection](#conversation-detection)) come back as the whole
-page, every other hit stays the ranked chunk it was. With
+page, and every other page shows the passages that match the question
+([Matching passages](#matching-passages)). With
 `search.evidence_date_header` and `search.long_page_unit` off, a response with
 no conversation hit is byte-identical to earlier releases. `return_unit: "chunk"`
 (or `gbrain config set search.return_unit chunk`) turns the stage off
@@ -67,7 +68,7 @@ gbrain recall --query "renewal terms" --return-unit section --budget-tokens 4000
 | `window` | The hit chunk plus `return_window` (1–3, default 1) neighbor chunks on each side, same page. Overlapping windows merge. | ~3× chunk per result |
 | `section` | The enclosing markdown section (by ATX heading). On conversation pages: the user→assistant rounds that overlap the hit. No structure → falls back to `window`. | varies |
 | `page` | The whole page or session, capped at 60,000 characters and by the budget. | whole page |
-| `auto` (default) | Per hit: `page` for conversation pages, the unchanged ranked chunk for everything else. Each result's `delivered.unit` and `delivered.reason` say which, and why. | whole sessions, 24,000-token default budget |
+| `auto` (default) | Per hit: `page` for conversation pages; for everything else the page's [matching passages](#matching-passages) when no unit was named, the unchanged ranked chunk when the call says `auto`. Each result's `delivered.unit` and `delivered.reason` say which, and why. | whole sessions, 24,000-token default budget |
 
 Use `page` for multi-session / temporal questions where the answer depends on
 the whole conversation. Use `window` when you only need local context.
@@ -83,8 +84,9 @@ Per-call params on `search`, `query`, `recall`:
 
 - `return_unit`: `chunk` | `window` | `section` | `page` | `auto`. Default from
   config `search.return_unit` (default `auto`).
-- `search.long_page_unit` (config only, default `section`): `off` | `window` |
-  `section` | `page` for long non-conversation hits under the implied `auto`; see
+- `search.long_page_unit` (config only, unset by default): unset shows each
+  page's [matching passages](#matching-passages). `off` keeps the ranked chunk;
+  `window` | `section` | `page` widen it on long non-conversation pages; see
   [Long pages](#long-pages-searchlong_page_unit).
 - `search.long_page_min_chars` (config only, default 20,000): the
   rendered-body length in characters at which a page counts as long for
@@ -103,6 +105,13 @@ Per-call params on `search`, `query`, `recall`:
   `gbrain config set search.return_budget_max_remote 200000` and asserts that
   `delivery.budget_clamped` is absent; trusted local CLI calls are never
   clamped.
+  An agent's call over MCP starts lower, because its client shows only so much
+  of an answer ([how big an answer gets](mcp/README.md#how-big-an-answer-gets)):
+  when neither the call nor the brain names a budget, whole sessions and long
+  pages get about 3,400 tokens (4,800 with `return_unit: "auto"`), and passages
+  ranked below the first of them take none of that. A budget you name is kept, and what
+  is over the answer's size comes as the next part. gbrain's own CLI and
+  `mcp.result_rows: full` hosts keep the budgets above.
 - An explicit budget under `auto` (`return_unit: "auto"`, or `auto` from config
   on `search`) is a hard cap, packed by `search.auto_packing` (see
   [Explicit budgets](#explicit-budgets-the-cap)); it must be at least 32 tokens.
@@ -305,14 +314,50 @@ explicit budget never returns less than `chunk` would, and `budget_used`
 exceeds `budget_tokens` only by such unchanged chunks. An explicit budget
 changes this; see the next section.
 
+### Matching passages
+
+Search ranks a page by one chunk of about 3,000 characters, the one whose whole
+text is nearest to the question. The line that answers often stands in another
+chunk of the same page, behind another subject. So a `search`, `query` or
+`recall` that names no unit and no budget shows, from each page, the passages
+that match **this question** best (`src/core/search/question-passages.ts`):
+
+- The page is cut into paragraphs of up to 500 characters; a heading, or a line
+  that ends in a colon, stays with what it introduces.
+- A paragraph scores by the question's words it holds. A word counts more the
+  fewer paragraphs of the page have it, which is why there is no word list and
+  no language setting. A paragraph in the ranked chunk counts double, and one
+  under a heading or in a reply that matches gets a share of that score.
+- Rows get less room the lower they rank: about 3,000, 1,200, 1,000 and then 400
+  characters in `recall`, more in `search` and `query`, whose first row also
+  keeps its whole ranked chunk. A page that fits is shown whole. When no
+  paragraph stands out by its words, the ranked chunk is shown.
+- `more_matches` on a row counts the other passages that match about as well,
+  and a line after the rows gives the `get_page` call that reads the page whole.
+  `[…]` marks what was left out between two passages.
+- In an answer fitted to an agent's client the first conversation still comes
+  whole when it is short (up to 6,000 characters in `recall`, 12,000 in `search`
+  and `query`); longer and later ones show their passages. Where nothing is
+  fitted (gbrain's own CLI, the thin client) conversations come whole as before.
+
+The page text comes from the same read delivery uses, under the caller's scope,
+with private pages, other sources and protected rows already out. A page that
+read does not return, and a failed or late read, keeps its ranked chunk.
+
+`return_unit: "chunk"` on the call turns it off for that call. For the brain,
+`gbrain config set search.long_page_unit section` restores the earlier default
+exactly, and `off` keeps every ranked chunk.
+
 ### Long pages (`search.long_page_unit`)
 
-On by default as `section`: `search` and `query` deliver a **long
+Set to `section`, `search` and `query` deliver a **long
 non-conversation hit** in its section under the implied `auto`, the way `auto`
-already delivers conversations whole. `gbrain config set search.long_page_unit
+already delivers conversations whole; this was the default from v0.60.778.0
+(approved default flip, gbrain-evals#653) until matching passages replaced it.
+`gbrain config set search.long_page_unit
 window` (or `page`) picks another unit, and `gbrain config set
-search.long_page_unit off` keeps every non-conversation hit its ranked chunk,
-as before the default changed (approved default flip, gbrain-evals#653). Every other hit keeps its ranked chunk
+search.long_page_unit off` keeps every non-conversation hit its ranked chunk.
+Every other hit keeps its ranked chunk
 unchanged. The value is a delivery unit from the table above and the unit
 algorithms are the same; nothing selects passages by term overlap, so the
 delivered unit is always the one around the ranked hit.
@@ -323,12 +368,14 @@ delivered unit is always the one around the ranked hit.
 |---|---|---|---|
 | 1 | `return_unit` on the call | always (`auto` included: an explicit `auto` keeps every non-conversation chunk) | that unit |
 | 2 | `search.return_unit` set to anything but `auto` | `return_unit` omitted | that unit, every hit |
-| 3 | `search.long_page_unit` (unset is `section`; not `off`) | `return_unit` omitted, `search.return_unit` unset or `auto`, no explicit `token_budget`, and the hit is a long non-conversation page | that unit (`delivered.reason: "long_page"`) |
-| 4 | implied `auto` | everything else | conversations whole, other hits their ranked chunk |
+| 3 | `search.long_page_unit` set to a unit | `return_unit` omitted, `search.return_unit` unset or `auto`, no explicit `token_budget`, and the hit is a long non-conversation page | that unit (`delivered.reason: "long_page"`) |
+| 4 | `search.long_page_unit` unset | `return_unit` omitted, `search.return_unit` unset or `auto`, no explicit budget | conversations whole, other hits their [matching passages](#matching-passages) |
+| 5 | `auto` | everything else | conversations whole, other hits their ranked chunk |
 
 The policy is resolved at the `search`/`query` caller and passed to the
-assembler, so `recall`, `think` (`think.return_unit`) and `assemble_evidence`
-never read the key and stay byte-identical with it on. `snippet_chars` does
+assembler, so `think` (`think.return_unit`) and `assemble_evidence`
+never read the key and stay byte-identical with it on; `recall` reads only
+whether it is unset (row 4). `snippet_chars` does
 not turn it off: a row widened by it (`delivered: {unit, reason: "long_page"}`)
 is exempt from `snippet_chars` and comes back whole, because a head cut would
 drop the tail the unit was widened to reach. The widened row still sits inside
@@ -476,7 +523,7 @@ so those responses carry neither `delivered` nor `delivery`.
   "revision": "3f0c…",            // pages.knowledge_revision the text was read from
   "unmapped_chunk_ids": [],       // hits whose chunk is no longer in the current revision (present only when non-empty)
   "fallback_reason": "fetch_failed", // present only when the block fell back to the hit chunk text
-  "reason": "conversation_type"     // auto only: conversation_type | conversation_slug | not_conversation | conversation_over_budget | saved_fact | long_page | long_page_chunk
+  "reason": "conversation_type"     // auto only: conversation_type | conversation_slug | not_conversation | conversation_over_budget | matching_passages | saved_fact | long_page | long_page_chunk
 }
 ```
 
@@ -484,7 +531,9 @@ Under `auto`, a `not_conversation` or `conversation_over_budget` result is the
 ranked row unchanged (same `chunk_text`, including a code chunk's header line)
 with `delivered: { unit: "chunk", chunk_ids: [its chunk_id], match_spans: [the
 whole text], tokens, truncated: false, reason }`. Those rows are not grouped
-by page. `gbrain search --explain` prints each result's unit and reason
+by page. A `matching_passages` row shows text from several places of its page, so
+its `match_spans` are empty and lean `recall` rows leave `delivered` out.
+`gbrain search --explain` prints each result's unit and reason
 (`evidence: page (conversation_type)`).
 
 `match_spans` are **UTF-16 code-unit offsets** (JavaScript string indices) into

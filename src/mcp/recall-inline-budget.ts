@@ -10,9 +10,11 @@
  * Responses already within `DEFAULT_RECALL_INLINE_BYTES` (23,000 UTF-8 bytes)
  * return the original object reference untouched (zero extra fields, byte-
  * identical for small reads and frozen goldens). Trusted local CLI calls
- * (`remote: false`), thin CLI calls (`thinClient: true`), hosts opting into
- * `mcp.result_rows: full` (`resultRows: 'full'`), and calls carrying an
- * explicit sizing parameter bypass inline compaction.
+ * (`remote: false`), thin CLI calls (`thinClient: true`) and hosts opting into
+ * `mcp.result_rows: full` (`resultRows: 'full'`) bypass inline compaction. A
+ * call carrying an explicit sizing parameter keeps its rows whole up to the
+ * most a client shows (`MAX_ANSWER_BYTES`). Rows left over are read with the
+ * same call and `cursor: "rows:<facts>.<results>"` (`answer-fit.ts`).
  */
 
 import { atomicRedactionSplit } from '../core/search/output-redaction.ts';
@@ -32,12 +34,20 @@ export const DEFAULT_RECALL_INLINE_BYTES = 23_000;
  * `room.notices`, and room audit counts derived from the exact emitted rows.
  */
 export const ROOM_ACCESS_ROW_OVERHEAD_BYTES = 80;
-/** Top-ranked results keep richer excerpts so agents often answer inline without a follow-up get_page call. */
-export const TOP_RESULT_EXCERPT_COUNT = 5;
-export const TOP_RESULT_EXCERPT_CHARS = 1_200;
-export const TAIL_RESULT_EXCERPT_CHARS = 500;
+/**
+ * How much of its passage a result keeps, by rank. A matched passage is up to about 4,000 characters and the answer can
+ * stand anywhere in it, so the first results keep it whole while each stays under its share of the answer; the next ones
+ * keep an excerpt, and the rest enough to judge the page.
+ */
+const WHOLE_RESULT_COUNT = 3;
+const WHOLE_RESULT_SHARE = 0.2;
+const TOP_RESULT_EXCERPT_COUNT = 5;
+const TOP_RESULT_EXCERPT_CHARS = 1_200;
+const TAIL_RESULT_EXCERPT_CHARS = 500;
 /** Single-fact body cap applied only when the overall response already exceeds the inline byte budget. */
 export const MAX_INLINE_FACT_CHARS = 1_500;
+/** One row of a call that named a size: past this it is an excerpt too, so one row cannot fill the answer. */
+const WHOLE_ROW_CHARS = 30_000;
 /** Cap on oversized title / fact context text when an oversized response is compacted. */
 const MAX_INLINE_META_FIELD_CHARS = 240;
 /** Floor for progressive rank-0 shrinking when a single hit alone exceeds its arm share. */
@@ -55,8 +65,16 @@ export interface RecallInlineBudgetOptions {
   surface?: 'verbs' | 'core' | 'starter' | 'full';
   /** Whether get_page is callable on this MCP connection (false on the frozen verbs surface). */
   canGetPage?: boolean;
-  /** Override byte budget for unit tests; defaults to DEFAULT_RECALL_INLINE_BYTES. */
+  /** Byte budget of the JSON body. Unset: DEFAULT_RECALL_INLINE_BYTES, and none for a call that names a size. */
   maxBytes?: number;
+  /** The caller named a size: rows stay whole and only their number is cut. */
+  wholeRows?: boolean;
+  /** One part ends after this many results once they hold this many bytes; the rest is named with the call that returns it. */
+  enough?: { results: number; bytes: number };
+  /** Continue after this many facts and results (`rows:<facts>.<results>`). */
+  after?: { rows: number; results: number };
+  /** Told how far this part reaches in each list, when rows are left. */
+  onLeft?: (reached: { rows: number; results: number }) => void;
 }
 
 interface RecallFactLike {
@@ -236,46 +254,62 @@ function factTruncationMarker(droppedChars: number, canAdvertiseLimit: boolean):
   return `${TRUNCATED_MARKER_TOKEN}${droppedChars} chars — pass ${recallSizingPhrase(canAdvertiseLimit)} to recall for full fact]`;
 }
 
-function compactText(
+/**
+ * Where an excerpt of `maxChars` starts: 0, or the line break before `focus` (where the match is) when the head of the
+ * text would end before the match or just inside it.
+ */
+function excerptStart(text: string, maxChars: number, focus: number | undefined): number {
+  if (focus === undefined || focus <= maxChars / 2) return 0;
+  const want = Math.min(focus, Math.max(0, text.length - maxChars), Math.max(0, focus - Math.floor(maxChars / 4)));
+  const line = text.indexOf('\n', want);
+  const start = line >= 0 && line < focus ? line + 1 : want;
+  return safeSplitIndex(text, atomicRedactionSplit(text, start, { keepLeading: true }));
+}
+
+/** The `[observed ...]` line a text can start with; an excerpt keeps it. */
+const dateHeaderLength = (text: string): number => (text.startsWith('[observed ') ? text.indexOf('\n') + 1 : 0);
+
+export function compactText(
   text: string,
   maxChars: number,
   buildMarker: (droppedChars: number) => string,
   isQuoted: boolean,
-): { text: string; compacted: boolean; keptEnd: number } {
+  focus?: number,
+): { text: string; compacted: boolean; keptStart: number; keptEnd: number; lead: number } {
+  const whole = { text, compacted: false, keptStart: 0, keptEnd: text.length, lead: 0 };
   const fenced = splitTranscriptFence(text);
-  if (fenced) {
-    if (fenced.body.length <= maxChars) return { text, compacted: false, keptEnd: text.length };
-    const cut = safeExcerptCut(fenced.body, maxChars);
-    if (cut >= fenced.body.length) return { text, compacted: false, keptEnd: text.length };
-    const dropped = fenced.body.length - cut;
-    return {
-      text: `${fenced.open}${fenced.body.slice(0, cut)}${fenced.close}\n${buildMarker(dropped)}`,
-      compacted: true,
-      keptEnd: fenced.open.length + cut,
-    };
-  }
   // Fail closed: if a row is marked quoted but its fence did not parse, never slice off an unrecognized closing fence.
-  if (isQuoted) return { text, compacted: false, keptEnd: text.length };
-  if (text.length <= maxChars) return { text, compacted: false, keptEnd: text.length };
-  const cut = safeExcerptCut(text, maxChars);
-  if (cut >= text.length) return { text, compacted: false, keptEnd: text.length };
-  const dropped = text.length - cut;
+  if (!fenced && isQuoted) return whole;
+  const head = fenced ? 0 : dateHeaderLength(text);
+  const { open, body, close } = fenced ?? { open: text.slice(0, head), body: text.slice(head), close: '' };
+  if (body.length <= maxChars) return whole;
+  const from = excerptStart(body, maxChars, focus === undefined ? undefined : focus - open.length);
+  const kept = body.slice(from);
+  const cut = safeExcerptCut(kept, maxChars);
+  if (from === 0 && cut >= body.length) return whole;
+  const dropped = body.length - cut;
+  const lead = from > 0 ? '… ' : '';
   return {
-    text: `${text.slice(0, cut)}${buildMarker(dropped)}`,
+    text: `${open}${lead}${kept.slice(0, cut)}${close}${fenced ? '\n' : ''}${buildMarker(dropped)}`,
     compacted: true,
-    keptEnd: cut,
+    keptStart: from > 0 ? open.length + from : 0,
+    keptEnd: open.length + from + cut,
+    lead: lead.length,
   };
 }
 
 function compactDeliveredMeta(
   delivered: unknown,
-  keptEnd: number,
+  kept: { keptStart: number; keptEnd: number; lead: number },
+  headLen: number,
   nextChunkText: string,
   tokenizer: 'cl100k' | 'heuristic',
 ): Record<string, unknown> | undefined {
   if (!delivered || typeof delivered !== 'object' || Array.isArray(delivered)) return undefined;
   const d = delivered as RecallDeliveredLike;
   const out: Record<string, unknown> = { ...d, truncated: true };
+  // Text before the excerpt left (the quote's opening stays), so the spans move back by it.
+  const shift = kept.keptStart > 0 ? kept.keptStart - headLen - kept.lead : 0;
   if (Array.isArray(d.match_spans)) {
     const keptSpans: Array<Record<string, unknown>> = [];
     const lostChunkIds: number[] = [];
@@ -283,12 +317,11 @@ function compactDeliveredMeta(
       if (!rawSpan || typeof rawSpan !== 'object') continue;
       const span = rawSpan as { start?: unknown; end?: unknown; chunk_id?: unknown };
       if (typeof span.start !== 'number' || typeof span.end !== 'number') continue;
-      if (span.start < keptEnd) {
-        const end = Math.min(span.end, keptEnd);
-        if (end > span.start) {
-          keptSpans.push({ ...span, end });
-          continue;
-        }
+      const start = Math.max(span.start, kept.keptStart);
+      const end = Math.min(span.end, kept.keptEnd);
+      if (end > start) {
+        keptSpans.push({ ...span, start: start - shift, end: end - shift });
+        continue;
       }
       if (typeof span.chunk_id === 'number' && !lostChunkIds.includes(span.chunk_id)) {
         lostChunkIds.push(span.chunk_id);
@@ -312,7 +345,19 @@ function compactDeliveredMeta(
   return out;
 }
 
+/** Where the best-matching passage starts in the row's text. */
+function matchStart(row: RecallResultLike): number | undefined {
+  const delivered = row.delivered as RecallDeliveredLike | undefined;
+  if (!Array.isArray(delivered?.match_spans)) return undefined;
+  const spans = delivered.match_spans as Array<{ start?: unknown; chunk_id?: unknown }>;
+  const best = Array.isArray(delivered.chunk_ids) ? delivered.chunk_ids[0] : undefined;
+  const start = (spans.find(s => s?.chunk_id === best) ?? spans[0])?.start;
+  return typeof start === 'number' ? start : undefined;
+}
+
 interface CompactedItem<T> {
+  /** The row's place in its list. */
+  at?: number;
   item: T;
   compacted: boolean;
   bytes: number;
@@ -337,9 +382,9 @@ function compactResultRow(
     }
   }
   if (typeof row.chunk === 'string') {
-    const chunkNext = compactText(row.chunk, maxChars, dropped => resultDrillDownMarker(row, dropped, caps), isQuoted);
+    const chunkNext = compactText(row.chunk, maxChars, dropped => resultDrillDownMarker(row, dropped, caps), isQuoted, matchStart(row));
     if (chunkNext.compacted) {
-      const delivered = compactDeliveredMeta(row.delivered, chunkNext.keptEnd, chunkNext.text, tokenizer);
+      const delivered = compactDeliveredMeta(row.delivered, chunkNext, splitTranscriptFence(row.chunk)?.open.length ?? dateHeaderLength(row.chunk), chunkNext.text, tokenizer);
       nextRow = {
         ...nextRow,
         chunk: chunkNext.text,
@@ -576,7 +621,7 @@ function packArm<T>(
     const totalCost = c.bytes + extra;
     const remaining = budgetBytes - used;
     if (totalCost <= remaining) {
-      kept.push(c);
+      kept.push({ ...c, at: i });
       used += totalCost;
       onKeep?.(c.item);
       i++;
@@ -586,7 +631,7 @@ function packArm<T>(
       // First item in this arm: try shrinking its excerpt to fit remaining space.
       const shrunk = fitSingleItem(originals[i]!, startCapFor(i), remaining - extra, compactAt);
       if (shrunk) {
-        kept.push(shrunk);
+        kept.push({ ...shrunk, at: i });
         used += shrunk.bytes + extra;
         onKeep?.(shrunk.item);
         i++;
@@ -612,6 +657,8 @@ function packArm<T>(
 interface OriginCounts {
   facts: number;
   results: number;
+  /** Rows an earlier part of this answer showed. */
+  after: { rows: number; results: number };
   hasResults: boolean;
 }
 
@@ -626,8 +673,8 @@ function assembleCompactedBody(
 ): Record<string, unknown> {
   const factsArr = keptFacts.map(x => x.item);
   const resultsArr = keptResults ? keptResults.map(x => x.item) : undefined;
-  const factsDropped = Math.max(0, origin.facts - factsArr.length);
-  const resultsDropped = origin.hasResults ? Math.max(0, origin.results - (resultsArr?.length ?? 0)) : 0;
+  const factsDropped = Math.max(0, origin.facts - origin.after.rows - factsArr.length);
+  const resultsDropped = origin.hasResults ? Math.max(0, origin.results - origin.after.results - (resultsArr?.length ?? 0)) : 0;
   const resultsCompacted = keptResults ? keptResults.filter(x => x.compacted).length : 0;
   const excerptsCompacted = keptFacts.filter(x => x.compacted).length + resultsCompacted;
   const resultsAffected = origin.hasResults && (resultsDropped > 0 || resultsCompacted > 0);
@@ -686,8 +733,8 @@ function buildMinimalContinuationBody(
     inline_budget: {
       max_bytes: maxBytes,
       facts_kept: 0,
-      facts_dropped: origin.facts,
-      ...(origin.hasResults ? { results_kept: 0, results_dropped: origin.results } : {}),
+      facts_dropped: origin.facts - origin.after.rows,
+      ...(origin.hasResults ? { results_kept: 0, results_dropped: origin.results - origin.after.results } : {}),
       excerpts_compacted: 0,
       continuation: inlineContinuation(caps, origin.hasResults && origin.results > 0),
     },
@@ -706,19 +753,22 @@ function buildMinimalContinuationBody(
  * schemas, room-access accounting, and explicit caller controls.
  */
 export function budgetMcpRecallResult(
-  result: unknown,
+  answer: unknown,
   params: Record<string, unknown> | undefined,
   opts: RecallInlineBudgetOptions,
 ): unknown {
-  if (opts.remote === false || opts.thinClient === true || opts.resultRows === 'full') return result;
-  if (hasExplicitSizingParam(params) || !isRecallBody(result)) return result;
+  if (opts.remote === false || opts.thinClient === true || opts.resultRows === 'full') return answer;
+  if (!isRecallBody(answer) || (opts.maxBytes === undefined && hasExplicitSizingParam(params))) return answer;
+  const after = { rows: Math.min(opts.after?.rows ?? 0, answer.facts.length), results: Math.min(opts.after?.results ?? 0, answer.results?.length ?? 0) };
+  const result = after.rows + after.results === 0 ? answer : leftOf(answer, after);
 
   const maxBytes = opts.maxBytes ?? DEFAULT_RECALL_INLINE_BYTES;
   const hasResults = Array.isArray(result.results);
   const origFacts = result.facts;
   const origResults = hasResults ? result.results! : [];
 
-  if (utf8JsonBytes(result) <= maxBytes) return result;
+  const maxResults = opts.enough ? enoughResults(origResults, opts.enough) : origResults.length;
+  if (origResults.length <= maxResults && utf8JsonBytes(result) <= maxBytes) return result;
 
   // Reserve worst-case room_access headroom unconditionally when compacting an oversized response so:
   // (1) markForRoom never pushes compacted replies over maxBytes, (2) room.meta/notices/audit match the exact emitted rows,
@@ -728,17 +778,27 @@ export function budgetMcpRecallResult(
   const caps = surfaceCapabilities(opts);
   const tokenizer: 'cl100k' | 'heuristic' = result.delivery?.tokenizer === 'cl100k' ? 'cl100k' : 'heuristic';
   const origin: OriginCounts = {
-    facts: origFacts.length,
-    results: origResults.length,
+    facts: answer.facts.length,
+    results: answer.results?.length ?? 0,
+    after,
     hasResults,
   };
 
   const compactFact = (f: RecallFactLike, cap: number) => compactFactRow(f, cap, caps.canAdvertiseLimit);
   const compactRes = (r: RecallResultLike, cap: number) => compactResultRow(r, cap, caps, tokenizer);
 
-  const candidateFacts = origFacts.map(f => compactFact(f, MAX_INLINE_FACT_CHARS));
-  const candidateResults = origResults.map((r, i) =>
-    compactRes(r, i < TOP_RESULT_EXCERPT_COUNT ? TOP_RESULT_EXCERPT_CHARS : TAIL_RESULT_EXCERPT_CHARS));
+  const wholeResultBytes = maxBytes * WHOLE_RESULT_SHARE * (origFacts.length > 0 ? 1 - FACTS_DUAL_ARM_SHARE : 1);
+  const excerptCap = (i: number) => {
+    const rank = i + after.results;
+    if (rank >= TOP_RESULT_EXCERPT_COUNT) return TAIL_RESULT_EXCERPT_CHARS;
+    const chunk = origResults[i]?.chunk;
+    if (rank >= WHOLE_RESULT_COUNT || typeof chunk !== 'string') return TOP_RESULT_EXCERPT_CHARS;
+    return Math.max(TOP_RESULT_EXCERPT_CHARS, Math.floor(chunk.length * Math.min(1, wholeResultBytes / utf8JsonBytes(chunk))));
+  };
+  const resultCapFor = opts.wholeRows ? () => WHOLE_ROW_CHARS : excerptCap;
+  const factCapFor = () => (opts.wholeRows ? WHOLE_ROW_CHARS : MAX_INLINE_FACT_CHARS);
+  const candidateFacts = origFacts.map(f => compactFact(f, factCapFor()));
+  const candidateResults = origResults.slice(0, maxResults).map((r, i) => compactRes(r, resultCapFor(i)));
 
   // Proportionally bound library_evidence (at most 25% of maxBytes in exact UTF-8 JSON bytes)
   // so large archive excerpts or coverage notices never starve personal facts/results.
@@ -764,8 +824,6 @@ export function budgetMcpRecallResult(
   const groupSizer = result.facts_groups ? new FactGroupSizer(result) : null;
   const extraFactBytes = groupSizer ? (f: RecallFactLike) => groupSizer.marginalBytes(f) : undefined;
   const commitFact = groupSizer ? (f: RecallFactLike) => groupSizer.commit(f) : undefined;
-  const resultCapFor = (i: number) => (i < TOP_RESULT_EXCERPT_COUNT ? TOP_RESULT_EXCERPT_CHARS : TAIL_RESULT_EXCERPT_CHARS);
-  const factCapFor = () => MAX_INLINE_FACT_CHARS;
 
   let keptFacts: CompactedItem<RecallFactLike>[] = [];
   let keptResults: CompactedItem<RecallResultLike>[] = [];
@@ -850,5 +908,22 @@ export function budgetMcpRecallResult(
   if (!fits(out)) {
     return buildMinimalContinuationBody(result, origin, maxBytes, caps);
   }
+  const reached = { rows: after.rows + (keptFacts.at(-1)?.at ?? -1) + 1, results: after.results + (keptResults.at(-1)?.at ?? -1) + 1 };
+  const progressed = keptFacts.length + keptResults.length > 0;
+  if (progressed && (reached.rows < origin.facts || reached.results < origin.results)) opts.onLeft?.(reached);
   return out;
+}
+
+/** The answer without the rows an earlier part showed. */
+function enoughResults(results: readonly unknown[], enough: { results: number; bytes: number }): number {
+  let n = 0;
+  let bytes = 0;
+  while (n < results.length && (n < enough.results || bytes + utf8JsonBytes(results[n]) <= enough.bytes)) bytes += utf8JsonBytes(results[n++]);
+  return n;
+}
+
+function leftOf(answer: RecallBodyLike, after: { rows: number; results: number }): RecallBodyLike {
+  const { facts_groups: _groups, entity_unspecified: _unspecified, ...rest } = answer;
+  const facts = answer.facts.slice(after.rows);
+  return { ...rest, facts, total: facts.length, ...(answer.results ? { results: answer.results.slice(after.results) } : {}), ...pruneFactGroups(answer, facts) };
 }

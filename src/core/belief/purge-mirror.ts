@@ -58,7 +58,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { buildSegmentedProjection, hasStaleChunks, liveOccurrenceIds, STALE_CHUNKS_SQL } from '../page-body/projection.ts';
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
-import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
+import { CANCELLED_BY_RESTORE, findRequestsForSlugs, redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import { dropKeptLinkedEntries, keptClaimTexts, redactKeptClaims } from '../persistence/kept-claims.ts';
 import { closeKeptDerived, dropReplayedCopies } from '../persistence/kept-pages.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
@@ -592,6 +592,12 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   let inputs: DerivationRef[] = [];
   let inputsTruncated = false;
   let removeRows = async () => {}, unclearIds: number[] = [];
+  // Accepted before the backup and published after it, so no row of this backup shows what the purge took: a save to the purged page, or any
+  // save of the source when the purged fact is not here either.
+  if (intent.fresh && run.present.has('persistence_requests') && (onPage ? !onPage.page : fact && !fact.own.length && !fact.takes.length)) {
+    await redactRequestIntents(tx, onPage ? await findRequestsForSlugs(tx, src, [intent.slug!]) : await tx.executeRaw<IntentRedactionTarget>(`SELECT id::text AS id, principal_kind, principal_id FROM persistence_requests
+      WHERE source_id=$1 AND intent IS NOT NULL AND ${CANCELLED_BY_RESTORE}`, [src]), intent.request, { skipPending: true });
+  }
   let sharedFacts: readonly number[] = [];
   if (onPage) {
     const restored = onPage.page;

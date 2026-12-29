@@ -24,7 +24,7 @@
  *   re-import projects, so the reconciler keeps it) with the caller's embedding and session. The caller's
  *   PreparedMutation carries `snapshot.revision` as its observedRevision: the coordinator re-checks it under the page
  *   lock, so the cell read here is the cell at publication.
- * On a page a connector writes, `append` writes no row: the fact goes to the facts table alone (connector-pages.ts).
+ * On a page a connector writes, and with `databaseOnly`, `append` writes no row: the fact goes to the facts table alone (connector-pages.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -112,6 +112,8 @@ export type FenceFactAppendInput = {
   pendingTier: TrustTier;
   /** GST-5715 (Loop 3 #5): true when this remember also retires a companion page's holding row. */
   multiPageTargets?: boolean;
+  /** The fact belongs in no file: no row, as for a page a connector writes. */
+  databaseOnly?: boolean;
 } & (
   | { mode?: 'append'; supersede?: ReadonlyArray<{ rowNum: number; validUntil: Date | null }>;
       /** GST-2875: the facts row is stored at this visibility while its cell keeps the fact's (a widening the owner decides). */ storedVisibility?: string }
@@ -121,7 +123,7 @@ export type FenceFactAppendInput = {
 export interface FenceFactAppend {
   /** The page write callers compose into their PreparedMutation (file, exclusiveSources, validate); null in index-existing. */
   prepared: PreparedMutation | null;
-  /** The fence row the fact is indexed from; null for a fact about a page a connector writes, which goes to the facts table only. */
+  /** The fence row the fact is indexed from; null for a fact that goes to the facts table only (`databaseOnly`, or about a page a connector writes). */
   rowNum: number | null;
   /** `{ fences_normalized }` for the receipt when this write normalized the stored fence; empty otherwise. */
   fencesNormalized: Record<string, unknown>;
@@ -224,14 +226,14 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
     return { prepared: null, rowNum, fencesNormalized: {}, apply: async tx => ({ id: await insert(tx, rowNum, indexed) }) };
   }
 
-  if (snapshot && await isConnectorPage(engine, row.source_id, row.slug)) {
+  if (input.databaseOnly || snapshot && await isConnectorPage(engine, row.source_id, row.slug)) {
     // The page's text stays as it is, except that the row this fact replaces is struck in the table that holds it.
     const struck = input.supersede?.length ? await prepareFenceRowRetirement(engine, row, config, row.slug,
       { rowNum: input.supersede.map(old => old.rowNum), note: 'superseded', validUntil: input.supersede[0]!.validUntil, ownPage: true }, signal) : null;
-    if (struck && struck.observedRevision !== snapshot.revision) throw pageMovedDuringAppend(row);
+    if (struck && struck.observedRevision !== snapshot?.revision) throw pageMovedDuringAppend(row);
     return { prepared: struck?.mutation ?? null, rowNum: null, fencesNormalized: {}, apply: async tx => {
       const pageReceipt = struck ? await withPageTierKept(tx, page, () => struck.mutation.apply(tx)) : undefined;
-      const stored = await tx.insertFact({ ...fact, valid_from: fact.valid_from ?? pageDate, ...(input.storedVisibility ? { visibility: input.storedVisibility as NewFact['visibility'] } : {}) }, { source_id: row.source_id }); // gbrain-allow-direct-insert: coordinator publication of a fact about a page a connector writes, which takes no fact rows
+      const stored = await tx.insertFact({ ...fact, valid_from: fact.valid_from ?? pageDate, ...(input.storedVisibility ? { visibility: input.storedVisibility as NewFact['visibility'] } : {}) }, { source_id: row.source_id }); // gbrain-allow-direct-insert: coordinator publication of a fact about a page a connector writes, which takes no fact rows, or of one that belongs in no file
       return { id: stored.id, ...(pageReceipt ? { pageReceipt } : {}) };
     } };
   }

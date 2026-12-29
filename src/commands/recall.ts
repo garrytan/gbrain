@@ -35,6 +35,7 @@
 import type { BrainEngine, FactRow, FactKind } from '../core/engine.ts';
 import type { Notice } from '../core/agent-output.ts';
 import type { DegradedStamp } from '../core/degraded-stamp.ts';
+import { bestPassage } from '../core/search/question-passages.ts';
 import { clampSearchLimit, MAX_SEARCH_LIMIT } from '../core/engine.ts';
 import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
@@ -354,7 +355,7 @@ async function resolveSourceForRecall(
   }
 }
 
-const RECALL_HELP = `Usage: gbrain recall [<entity>] [options]
+export const RECALL_HELP = `Usage: gbrain recall [<entity>] [options]
 
 Find saved facts (MEMORY_VERBS v1). A question goes in --question; the bare
 positional is an entity name, then a literal piece of fact text.
@@ -505,7 +506,7 @@ export type RecallVerbResult = {
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }>; suggestion: string };
   facts_degraded?: { reason?: string; unembedded?: number };
-  results?: Array<{ slug: string; source_id?: string; title: string | null; evidence: string; chunk: string | null; effective_date?: string | null; effective_date_source?: string | null }>;
+  results?: Array<{ slug: string; source_id?: string; title: string | null; evidence: string; chunk: string | null; quoted?: string; effective_date?: string | null; effective_date_source?: string | null }>;
   search_degraded?: string;
   /** GBRA-200: the degraded stamp (CLI only; MCP carries it as `_meta.degraded`). */
   degraded?: DegradedStamp;
@@ -520,13 +521,13 @@ export type RecallVerbResult = {
  * prints facts + search results with the budget footer. `--json` prints the
  * raw envelope.
  */
-function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
+export function recallTodayDate(flags: ParsedFlags, resolvedSince: Date | null): Date | null {
   if (!flags.today || flags.sinceLastRun || flags.supersessions || !resolvedSince || flags.todayImplicitSince === false) return null;
   const day = new Date(Date.UTC(resolvedSince.getFullYear(), resolvedSince.getMonth(), resolvedSince.getDate()));
   return day < resolvedSince ? day : null;
 }
 
-function keepTodayRow(row: { valid_from?: Date | string | null; created_at?: Date | string | null }, todayDate: Date, resolvedSince: Date): boolean {
+export function keepTodayRow(row: { valid_from?: Date | string | null; created_at?: Date | string | null }, todayDate: Date, resolvedSince: Date): boolean {
   const vf = row.valid_from == null ? null : (row.valid_from instanceof Date ? row.valid_from.getTime() : Date.parse(row.valid_from));
   if (vf !== null && Number.isFinite(vf) && vf === todayDate.getTime()) return true;
   const ca = row.created_at == null ? NaN : (row.created_at instanceof Date ? row.created_at.getTime() : Date.parse(row.created_at));
@@ -690,8 +691,8 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
   if (result.results?.length) {
     lines.push('Pages:');
     for (const r of result.results) {
-      lines.push(`  ${r.source_id ? `[${r.source_id}] ` : ''}${r.slug} [${r.evidence}]${formatDateBracket(r)} ${r.title ?? ''}`);
-      if (r.chunk) lines.push(`    ${r.chunk.replace(/\s+/g, ' ').slice(0, 160)}`);
+      lines.push(`  ${r.source_id ? `[${r.source_id}] ` : ''}${r.slug}${r.evidence ? ` [${r.evidence}]` : ''}${formatDateBracket(r)} ${r.title ?? ''}`);
+      if (r.chunk) lines.push(`    ${(flags.query && !r.quoted ? bestPassage(r.chunk, flags.query) : r.chunk).replace(/\s+/g, ' ').slice(0, 160)}`);
     }
   }
   if (!lines.length) lines.push(result.facts_order === 'relevance' ? 'No saved fact matched the question.' : 'Nothing recalled.');

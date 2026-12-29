@@ -6,10 +6,12 @@
 #![forbid(unsafe_code)]
 
 mod files;
+mod made;
 mod pass;
 mod repo;
 mod run;
 
+pub use made::New;
 pub use pass::{Done, Held, Pass};
 pub use repo::{By, Changed, InGit, Pushed, Remote, Repo};
 
@@ -181,13 +183,18 @@ impl Save {
 }
 
 /// Stays inside the source's folder on every system, and out of Git's own.
-fn is_plain(path: &str) -> bool {
+pub fn is_plain(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', '\0', '\n', '\r', ':'])
         && path.split('/').all(|p| {
             let p = p.trim_end_matches(['.', ' ']).to_ascii_lowercase();
             !p.is_empty() && p != ".git" && !p.starts_with("git~")
         })
+}
+
+/// Everything that any program has written is on disk when this returns.
+pub fn to_disk() {
+    rustix::fs::sync();
 }
 
 /// SHA-256, in hex.

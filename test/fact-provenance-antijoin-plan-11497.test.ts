@@ -178,6 +178,11 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
        WHERE a.attrelid = to_regclass('facts') AND a.attname = 'embedding' AND NOT a.attisdropped`,
     );
     embType = colInfo?.typname ?? 'halfvec';
+    // setupDB keeps the schema it finds, and an earlier file's embedding migration can leave this index deferred.
+    if (backend === 'postgres') {
+      await engine.executeRaw(`CREATE INDEX IF NOT EXISTS idx_facts_embedding_hnsw ON facts USING hnsw (embedding ${embType}_cosine_ops)
+        WHERE embedding IS NOT NULL AND expired_at IS NULL`);
+    }
 
     // Seed sources (21 normal sources + 1 owner_only source to trigger full non-owner policy guards)
     for (const id of ALL_NON_OWNER_SOURCES) {

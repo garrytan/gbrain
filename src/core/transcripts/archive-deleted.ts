@@ -90,7 +90,8 @@ export type DeletedDay = { harness: string; day: string; slug: string };
 /**
  * The deleted days, and the purged pages of theirs that are there: a release before the marks could save a purged day
  * again. The archive leaves such a page alone, since somebody can have written on it, and its owner is told. A page counts
- * when the archive made it; one that came from a file (a Git checkout) doesn't say who made it, and counts too.
+ * when the archive made it; one that came from a file (a Git checkout) doesn't say who made it, and counts too. It can be
+ * the owner's own copy, so what he is told fits both, and the first step he gets is to read the page.
  */
 export async function readDeletedDays(engine: BrainEngine, sourceId: string, rows: Iterable<ArchiveLedgerEntry>): Promise<{ deleted: DeletedDay[]; still_there: string[] }> {
   const days = [...rows].filter(row => row.deleted);
@@ -107,7 +108,7 @@ export async function readDeletedDays(engine: BrainEngine, sourceId: string, row
 }
 
 export function stillThereNote(slugs: readonly string[]): string[] {
-  return slugs.length ? [slugs.length + ' page(s) you purged were saved again by an earlier version and are still there; gbrain transcripts archive status names them and says how to remove them'] : [];
+  return slugs.length ? [slugs.length + ' page(s) you purged were saved again since and are still there; gbrain transcripts archive status names them and says what you can do'] : [];
 }
 
 export type AllowedDay = { slug: string; harness: string; day: string; source_id: string; purged?: string };

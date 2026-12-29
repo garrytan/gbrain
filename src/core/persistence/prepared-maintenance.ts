@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { keptOutOfGitSql } from '../facts/private-fact-pages.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -501,9 +502,10 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       const targetUnlabelled = isConsolidation
         ? ` AND t.page_readers IS NULL AND NOT ${namesReadersSql('t')} AND t.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(t.source_id, t.slug)`
         : '';
+      const noFile = isConsolidation ? '' : ` AND NOT ${keptOutOfGitSql('f')}`;
       originFilter = excludeBlockedOrigin === 'prospective_target'
-        ? ` AND ${elig} AND ${factOriginAllowedOnSlugSql('f', '$3::text', true)}`
-        : ` AND ${elig}${noReaders} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL${targetUnlabelled} AND ${factOriginAllowedOnTargetSql('f', 't', isConsolidation ? { requireTargetNonPrivate: true } : undefined)})`;
+        ? ` AND ${elig}${noFile} AND ${factOriginAllowedOnSlugSql('f', '$3::text', true)}`
+        : ` AND ${elig}${noReaders}${noFile} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL${targetUnlabelled} AND ${factOriginAllowedOnTargetSql('f', 't', isConsolidation ? { requireTargetNonPrivate: true } : undefined)})`;
     }
     return engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
