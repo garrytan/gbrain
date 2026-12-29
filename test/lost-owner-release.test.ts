@@ -7,10 +7,11 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
+import { runExport } from '../src/commands/export.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
@@ -136,18 +137,27 @@ for (const backend of testBackends()) {
       await expect(save(ctx, 'notes/deleted', 'Second text.')).rejects.toMatchObject({ code: 'source_changed', message: expect.stringContaining('was removed outside') });
     }, root => { git(root, 'init', '-q'); });
 
-    brain('the same in a folder without Git', async lab => {
+    for (const exported of [false, true]) brain(`a folder without Git: such a page ${exported ? 'can be edited after gbrain export wrote the folder' : 'is refused in an old copy'}`, async lab => {
       const { engine, ctx, root } = lab;
       const lost = await loseComputer(lab);
       await release(engine, { lost_owner: lost });
       await save(ctx, 'notes/new', 'First text.');
       await settled(engine);
       const folder = join(root, '..', 'restored');
-      mkdirSync(folder);
+      const file = join(folder, 'notes/new.md');
+      if (exported) await runExport(engine, ['--source', 'default', '--dir', folder]);
+      else mkdirSync(folder);
       await claimWorktree(engine, 'default', folder, undefined, await writerAdminState(engine));
-      await save(ctx, 'notes/new', 'Second text.');
-      expect(await body(engine, 'notes/new')).toContain('Second text.');
-      expect(existsSync(join(folder, 'notes/new.md'))).toBe(false);
+      if (exported) {
+        await save(ctx, 'notes/new', 'Second text.');
+        expect(await body(engine, 'notes/new')).toContain('Second text.');
+        expect(readFileSync(file, 'utf8')).toContain('Second text.');
+        return;
+      }
+      // Without Git nobody can say whether its file was removed, so the save does not go past that.
+      await expect(save(ctx, 'notes/new', 'Second text.')).rejects.toMatchObject({ code: 'source_changed' });
+      expect(await body(engine, 'notes/new')).toContain('First text.');
+      expect(existsSync(file)).toBe(false);
     });
   });
 }

@@ -581,10 +581,9 @@ async function keptWithoutFile(engine: BrainEngine, row: Pick<WriteRequest, 'sou
   return record !== null && await isHeadPathAbsent(root, path) && await isHeadPathAbsent(root, path, undefined, record.target);
 }
 
-/** Whether a page never had a file: it records none (every coordinated write of a file records it) and, in a Git checkout, no commit ever held its path. */
+/** Whether a page never had a file: it records none and no commit of the checkout ever held its path. A folder without Git can't tell, because pages from before v0.32.7 record none either. */
 async function neverFiled(snapshot: PageSnapshot, root: string, path: string): Promise<boolean> {
-  if (!recordsNoFileOrigin(snapshot.page)) return false;
-  if (!checkoutGitMetadata(root)) return true;
+  if (!recordsNoFileOrigin(snapshot.page) || !checkoutGitMetadata(root)) return false;
   const name = relative(root, path).split(sep).join('/');
   return (await readDeletionProvenance(root, [name])).get(name)?.kind === 'never_committed';
 }
@@ -748,7 +747,7 @@ async function heldFileRefusal(engine: BrainEngine, row: Pick<WriteRequest, 'sou
 /**
  * Receipt reason for a page write that publishes no file. Invariant: for a
  * bound row, prepareFileTarget returns no target only for a live declared
- * db_only page whose file is absent, a page that never had a file (#13854), a page of a read-only mirror source
+ * db_only page whose file is absent, a page that never had a file in a Git checkout (#13854), a page of a read-only mirror source
  * (#5409), a page written while its source was unbound (#5254) in any state, or a page merged into its duplicate (#6948);
  * every other case returns a target or throws.
  */

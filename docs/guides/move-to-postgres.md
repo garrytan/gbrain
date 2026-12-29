@@ -464,13 +464,14 @@ Tell gbrain that it is gone:
    computer that opens this brain can save again. The pages are in the database, also those
    whose files are lost. Imports the old computer had begun end; they start again with the next sync.
 4. **Connect the folders again, if you want files.** Put each source's folder on this computer, from
-   its Git remote or your own copy, then run
+   its Git remote or your own copy. For a folder without Git, let gbrain write the files from the
+   database into a new folder: `gbrain export --source <source> --dir <folder>`. Then run
    `gbrain sources writer claim <source> --path <folder> --admin-intent writer_claim --expected-state <admin_state>`
    with the `admin_state` that `gbrain sources writer status --json` shows, and `gbrain sync --source <source>`.
 5. **If the files are older than the database,** a save to such a page is refused until you choose a
    side. `gbrain repair file-drift --source <source> --all-drifted --prefer database` previews
-   writing the database's text into the files. A page you saved before you connected the folder has
-   no file. It stays in the database only, and you can read, search and edit it there.
+   writing the database's text into the files. In a Git folder, a page you saved before you
+   connected it has no file. It stays in the database only, and you can read, search and edit it there.
 
 Only do this when the computer won't come back. gbrain refuses while that computer runs gbrain, but
 one that is only switched off looks the same as a lost one. If it does come back, it changes no
