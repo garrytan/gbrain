@@ -1,9 +1,5 @@
-<<<<<<< HEAD
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
-=======
 import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
->>>>>>> origin/master
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
