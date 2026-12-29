@@ -212,6 +212,7 @@ test/enforced-member-commit-push.serial.test.ts
 test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
 test/enforced-member-refusals.serial.test.ts
+test/ended-fact-below-timeline-13338.test.ts
 test/enforced-member-writes-setting.serial.test.ts
 test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
