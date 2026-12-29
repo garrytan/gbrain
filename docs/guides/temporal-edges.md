@@ -82,6 +82,10 @@ the page states:
   Re-run `add_link` with `valid_until` to record that a relationship ended. On a
   managed brain the edge and its dates are a row of the from page's `## Links` table
   (`<!--- gbrain:links:begin -->`); editing or deleting that row edits or removes the edge.
+  A row holds one period. Dates that fit it correct it; dates of another period (left and rejoined, or a second
+  day of an event) get a row of their own, `manual-2`, then `manual-3`, and the reply names it (`link_source`). A
+  `valid_until` alone ends the last period that started by then. To correct dates that landed in a second row,
+  remove the wrong row with `remove_link` and its `link_source`.
   After the linked page is renamed or merged, a row that still has its old name stays the same
   link, and you can edit or delete it as before. A row newly written under an old name makes no
   link, and neither does one whose type and dates (or, without dates, its note) change in the same

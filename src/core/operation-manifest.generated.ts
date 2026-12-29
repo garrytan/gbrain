@@ -2405,7 +2405,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "valid_from": {
         "type": "string",
-        "description": "When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in."
+        "description": "When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in. Dates of another period (left and rejoined) are kept beside the earlier ones."
       },
       "valid_until": {
         "type": "string",

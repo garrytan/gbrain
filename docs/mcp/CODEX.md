@@ -147,9 +147,14 @@ double-registration. A plugin being ENABLED is a config signal, not a health
 signal — if its server isn't working, fix the binary, or remove the plugin.
 
 **Upgrading** has two halves: `codex plugin marketplace upgrade` refreshes
-the plugin snapshot (skills + manifests); the `gbrain-upgrade` skill or a
-`bun install -g github:garrytan/gbrain#stable` re-run refreshes the
-binary the launcher resolves.
+the plugin snapshot (skills + manifests), and `gbrain upgrade` the binary the
+launcher resolves. The old plugin works with a newer binary, so upgrade the
+binary first. If the version doesn't change, see
+[An old version that stays put](../guides/upgrades-auto-update.md#old-version-stays).
+A marketplace added at a release tag (`@v<x>`) stays on that tag: remove the
+plugin and the marketplace, then add them again as above. Codex gives
+`marketplace upgrade` 30 seconds for its download, which a slow connection can
+miss; adding it again has no such limit.
 
 ## Connect without the plugin
 
