@@ -263,9 +263,10 @@ describe('pathToSlug', () => {
 });
 
 describe('isSyncable edge cases', () => {
-  test('rejects uppercase .MD extension', () => {
-    // isSyncable checks path.endsWith('.md'), so .MD should fail
-    expect(isSyncable('people/someone.MD')).toBe(false);
+  test('accepts an uppercase .MD extension', () => {
+    // `.MD` and `.Md` are Markdown, as slugifyPath and write-through already treat them
+    expect(isSyncable('people/someone.MD')).toBe(true);
+    expect(isSyncable('people/someone.Md')).toBe(true);
   });
 
   test('rejects files with no extension', () => {
