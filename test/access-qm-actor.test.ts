@@ -585,7 +585,8 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(MCP_SERVER_DESCRIPTION).toContain('remember');
     // GST-6435 (GBEV-267 P0): added Clause 5 simple-lookup stop rule to GBRAIN_MCP_INSTRUCTIONS.
     // #11606: the put_page writing clause now asks for request_id and wait_ms on every save.
-    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('3be19c4d1821c3fb26a535be3816152413b5796fb42fef804da8b707d7ef8dbf');
+    // #14184: the clause on the one private mark.
+    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('80536959e1430aba9f68784bbb3d2025c66a327a4dcf50953a1ae9f2d99d4a8d');
   });
 });
 
