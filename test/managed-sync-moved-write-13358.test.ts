@@ -138,6 +138,57 @@ for (const url of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABA
       expect(await b.holds()).toEqual(['inbox/idea.md file_drift']);
     }), 180_000);
 
+    test('a page a commit held, moved and edited before the next sync, keeps its attachment, raw data and fact', () => brain(async b => {
+      const text = 'The launch is in May. The hall is booked.\n\nThe speakers are confirmed, and the budget is agreed with acme-example.';
+      await b.put('inbox/idea', text);
+      await b.put('inbox/twice', text.replace('launch', 'workshop'));
+      await b.attach('inbox/idea');
+      await b.remember('The idea costs 20 dollars.', 'inbox/idea');
+      const { 'inbox/idea': idea, 'inbox/twice': twice, 'people/alice-example': alice } = await b.pages();
+      const before = await b.records(idea!);
+      expect(before).toMatchObject({ files: 1, raw: 1, facts: 1 });
+      b.commit();
+      b.move('inbox/idea.md', 'projects/idea.md');
+      appendFileSync(join(b.root, 'projects/idea.md'), '\nOwner: Alice.\n');
+      b.move('inbox/twice.md', 'projects/twice.md');
+      b.commit();
+      b.move('projects/twice.md', 'archive/twice.md');
+      appendFileSync(join(b.root, 'archive/twice.md'), '\nDone.\n');
+      b.commit();
+      await b.sync();
+      await purgeDeletedPagesForCycle(b.engine, 0);
+      expect(await b.pages()).toEqual({ 'archive/twice': twice!, 'people/alice-example': alice!, 'projects/idea': idea! });
+      expect(await b.records(idea!)).toEqual(before);
+      expect(await b.holds()).toEqual([]);
+      expect((await b.sync()).status).toBe('up_to_date');
+    }), 180_000);
+
+    test('a synced page a fact was added to, committed, then moved and edited, keeps its raw data', () => brain(async b => {
+      await b.attach('people/alice-example');
+      for (const fact of ['Alice leads the example renewal.', 'Alice moved to Lisbon in 2024.', 'Alice plays the cello.', 'Alice runs the design team.']) await b.remember(fact, 'people/alice-example');
+      const { 'people/alice-example': alice } = await b.pages();
+      b.commit();
+      b.move('people/alice-example.md', 'people/alicia-example.md');
+      appendFileSync(join(b.root, 'people/alicia-example.md'), '\nMet at the fair.\n');
+      b.commit();
+      await b.sync();
+      expect(await b.pages()).toEqual({ 'people/alicia-example': alice! });
+      expect(await b.records(alice!)).toMatchObject({ files: 1, raw: 1, facts: 4 });
+    }), 180_000);
+
+    test('another note added in the commit that deletes the page is a new page', () => brain(async b => {
+      await b.put('inbox/idea', 'An idea about the launch in May.');
+      const { 'inbox/idea': idea } = await b.pages();
+      b.commit();
+      rmSync(join(b.root, 'inbox/idea.md'));
+      writeFileSync(b.at('projects/hiring.md'), note('Hiring', 'Two engineers by June, one of them in Lisbon.'));
+      b.commit();
+      await b.sync();
+      const after = await b.pages();
+      expect(Object.keys(after)).toEqual(['people/alice-example', 'projects/hiring']);
+      expect(after['projects/hiring']).not.toBe(idea!);
+    }), 180_000);
+
     test('a file edited after the move, and a deleted one, leave their pages held', () => brain(async b => {
       await b.put('inbox/idea', 'An idea.');
       await b.put('inbox/other', 'Another idea.');
@@ -234,6 +285,29 @@ for (const url of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABA
         if (!committed) expect(kept).toBe(id!);
       }), 180_000);
     }
+
+    for (const [how, change] of [
+      ['moved out with an edit', b => { b.move('private-notes/terms.md', 'shared/terms.md'); appendFileSync(join(b.root, 'shared/terms.md'), '\nSigned.\n'); }],
+      ['copied out while the note itself gets another id and name', b => {
+        copyFileSync(join(b.root, 'private-notes/terms.md'), b.at('shared/terms.md'));
+        b.move('private-notes/terms.md', 'private-notes/other.md');
+        writeFileSync(join(b.root, 'private-notes/other.md'), readFileSync(join(b.root, 'private-notes/other.md'), 'utf8').replace('id: terms-1', 'id: other-2'));
+      }],
+    ] as Array<[string, (b: ReturnType<typeof lab>) => void]>) test(`a page a commit held since the last sync in a folder with a rule, ${how}: its records stay behind`, () => brain(async b => {
+      await proposeRevision(b.engine, 'default', [{ id: 'private', prefix: 'private-notes/', readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database' });
+      await b.call('put_page', { slug: 'private-notes/terms', content: '---\nid: terms-1\ntitle: Terms\ntype: note\n---\nThe terms are agreed with acme-example.\n\nThey hold until the end of May.\n', request_id: randomUUID() });
+      await settleManagedGitEffects(b.engine);
+      await b.attach('private-notes/terms');
+      b.commit();
+      const { 'private-notes/terms': id } = await b.pages();
+      change(b);
+      b.commit();
+      await b.sync();
+      const { 'shared/terms': shared } = await b.pages();
+      expect(shared).toBeDefined();
+      expect(shared).not.toBe(id!);
+      expect(await b.records(shared!)).toMatchObject({ files: 0, raw: 0 });
+    }), 180_000);
 
     test('a page moved into a folder with a rule moves with its records', () => brain(async b => {
       await b.put('inbox/terms', 'Terms.');
