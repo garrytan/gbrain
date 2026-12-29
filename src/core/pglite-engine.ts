@@ -1670,10 +1670,10 @@ export class PGLiteEngine implements BrainEngine {
     // got reimported). Same param shape as Postgres engine.
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
-    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation. Array wins over scalar.
     if (opts?.sourceIds && opts.sourceIds.length > 0) {
       params.push(opts.sourceIds);
@@ -1844,10 +1844,10 @@ export class PGLiteEngine implements BrainEngine {
     // v0.29.1 since/until parity (codex pass-1 #10).
     if (opts?.afterDate) {
       params.push(opts.afterDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
     const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
-    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation for the chunk-grain
     // anchor primitive. Layer 7 two-pass walks from these anchors so a
     // foreign-source anchor would let the walk leak into foreign neighbors.

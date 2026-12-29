@@ -100,11 +100,11 @@ export function buildRareTermPagesQuery(
   const clauses: string[] = [];
   if (scope?.beforeDate) {
     params.push(scope.beforeDate);
-    clauses.push(`COALESCE(p.effective_date, p.updated_at, p.created_at) ${scope.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`);
+    clauses.push(`COALESCE(p.effective_date, p.updated_at) ${scope.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`);
   }
   if (scope?.afterDate) {
     params.push(scope.afterDate);
-    clauses.push(`COALESCE(p.effective_date, p.updated_at, p.created_at) ${scope.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`);
+    clauses.push(`COALESCE(p.effective_date, p.updated_at) ${scope.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`);
   }
   if (scope?.sourceIds?.length) {
     params.push(scope.sourceIds);

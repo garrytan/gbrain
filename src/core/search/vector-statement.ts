@@ -516,15 +516,10 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   if (opts?.exclude_slugs?.length) filters.push(`AND p.slug != ALL(${bind(opts.exclude_slugs)}::text[])`);
   if (opts?.language) filters.push(`AND cc.language = ${bind(opts.language)}`);
   if (opts?.symbolKind) filters.push(`AND cc.symbol_type = ${bind(opts.symbolKind)}`);
-  // v0.29.1: since/until filter by effective date, with import-time fallback.
-  // Spelled per column rather than as COALESCE(effective_date, updated_at,
-  // created_at) <op> $n: same rows, but each arm has column statistics. The
-  // planner estimates a since+until pair on the COALESCE at 0.5% and drops
-  // the HNSW index exactly as it did for the freshness guard (#5824).
-  const dateBound = (op: string, value: string) => {
-    const bound = `${bind(value)}::text::timestamptz`;
-    return `AND (p.effective_date ${op} ${bound} OR (p.effective_date IS NULL AND (p.updated_at ${op} ${bound} OR (p.updated_at IS NULL AND p.created_at ${op} ${bound}))))`;
-  };
+  // since/until filter by the page's date, else its last change (`updated_at` is never null). Spelled exactly as
+  // `pages_coalesce_date_idx` is: the index finds the pages, and ANALYZE keeps statistics for the expression, so the
+  // planner knows how many pages a filter keeps.
+  const dateBound = (op: string, value: string) => `AND COALESCE(p.effective_date, p.updated_at) ${op} ${bind(value)}::text::timestamptz`;
   if (opts?.afterDate) filters.push(dateBound(opts.afterDateInclusive ? '>=' : '>', opts.afterDate));
   if (opts?.beforeDate) filters.push(dateBound(opts.beforeDateInclusive ? '<=' : '<', opts.beforeDate));
   // v0.34.1 (#861): source isolation in the INNER CTE narrows the HNSW
@@ -611,8 +606,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
       ),`;
   };
 
-  // The date filter's last fallback; the unfiltered walk never reads it.
-  const walkPageColumns = [...INDEX_WALK_PAGE_COLUMNS, ...(filteredWalk ? ['created_at'] : [])].map(c => `pg.${c}`).join(', ');
+  const walkPageColumns = INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ');
   const indexWalkCandidates = hv && hvDistance
     ? buildHalfvecIndexWalkCandidates({ col, hvDistance, modalityFilter, chunkFilters, relaxedGeneration, innerLimitParam, overfetch, pageFilters, hardExcludeClause, walkVisibilityClause, candidateColumns, hashCurrent, walkPageColumns })
     : `
