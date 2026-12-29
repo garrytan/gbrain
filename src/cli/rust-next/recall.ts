@@ -27,7 +27,7 @@ interface Recalled { facts: Told[]; could_be?: Array<{ source_id: string; entity
 export interface RecallAnswer { answer: Record<string, unknown> & { facts: ReturnType<typeof shown>[] }; notices: string[]; meta?: Record<string, unknown> }
 
 /** A day or a moment without a zone is in UTC, as the engine reads it. */
-function iso(text: string | null): string | null {
+export function iso(text: string | null): string | null {
   if (!text) return null;
   const at = new Date(/T.*(Z|[+-]\d\d:?\d\d)$/i.test(text) || !text.includes('T') ? text : `${text}Z`);
   return Number.isNaN(at.getTime()) ? text : at.toISOString();

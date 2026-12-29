@@ -4671,7 +4671,7 @@ Current builds fail closed when directory or nested-metafile enumeration hits `E
 1. Restore directory and file permissions on disk first. If a folder is intentionally unreadable and should never be synced or extracted, inspect any existing `sync.exclude` entries and append the folder's full subtree glob (because `config set` replaces the whole value):
    ```bash
    gbrain config get sync.exclude
-   gbrain config set sync.exclude "<existing>,<folder>/**"
+   gbrain config set sync.exclude '<existing>,<folder>/**'
    ```
 2. Rebuild links across all pages without relying on staleness stamps (use `extract links`, not `extract all --source fs`, because `extract all --source fs` drains only stale pages on managed brains):
    - **Preferred (reads stored pages directly from the database across PGLite and PostgreSQL, works on both managed and classic brains and scoped sources, and avoids timeline writer-host checks):**
