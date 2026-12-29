@@ -52,6 +52,7 @@ import {
   type TakeQuality,
 } from './takes-fence.ts';
 import { locateOutsideCode } from './fence-scan.ts';
+import { brainToday } from './effective-date.ts';
 import { withPageLock } from './page-lock.ts';
 import { resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { sanitizeRecordedSourcePath, recordedPathFromFileUri, scannerSlugRootMode } from './write-through.ts';
@@ -901,7 +902,7 @@ export async function resolveTakeOnPage(
       : input.quality === 'incorrect' ? false : undefined;
     const updated: ParsedTake = {
       ...targetRow,
-      resolvedAt: new Date().toISOString().slice(0, 10),
+      resolvedAt: await brainToday(target.engine),
       resolvedQuality: input.quality,
       resolvedOutcome: outcome,
       resolvedEvidence: input.evidence,

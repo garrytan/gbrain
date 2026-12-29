@@ -27,10 +27,11 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
+import { brainToday } from '../effective-date.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, callerReadersAllow, isPrivacyPrivatePage, PRIVACY_ALIASES, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
 import { HOUSEHOLD_TYPE, readHouseholdRecord, type HouseholdRecord } from './record.ts';
-import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment } from './assess.ts';
+import { assessHouseholdRecord, rankAssessments, type HouseholdAssessment } from './assess.ts';
 import { HOUSEHOLD_GROUPS, PLACEMENT, stalePlacements, teamOf } from './placement.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey } from '../eligibility/activation.ts';
@@ -106,13 +107,6 @@ async function readSet(engine: Pick<BrainEngine, 'getConfig'>): Promise<Candidat
     const set = JSON.parse(raw) as CandidateSet;
     return set && set.v === CACHE_VERSION && Array.isArray(set.candidates) ? set : null;
   } catch { return null; } // silent-read-ok: a torn or older cache reads as missing and is rebuilt
-}
-
-/** The brain's calendar day now, in brain.timezone (UTC when unset or unknown). */
-export async function brainToday(engine: Pick<BrainEngine, 'getConfig'>, now = Date.now()): Promise<string> {
-  const zone = (await engine.getConfig('brain.timezone'))?.trim();
-  if (zone) { try { return calendarDay(now, zone); } catch { /* unknown zone: UTC */ } }
-  return calendarDay(now, 'UTC');
 }
 
 export interface DigestOptions {

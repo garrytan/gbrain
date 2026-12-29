@@ -51,7 +51,7 @@ export interface WriteAuthority {
   heldFor?: string;
   /**
    * GST-2091: the brain owner (`member:<id>`) whose own credential, with write scope and speaking for itself, made this
-   * page write (put_page, capture, edit_page or append_page; put_pages and page uploads store those). Preparation and publication
+   * page write (authority.ts OWNER_PRIVATE_WRITES; put_pages and page uploads store put_page, edit_page or append_page). Preparation and publication
    * lift the privacy part of the writer's read policy only while storedOwnerWrite still holds; member access always applies.
    */
   ownerWrite?: string;

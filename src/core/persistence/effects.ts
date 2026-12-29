@@ -42,7 +42,7 @@ import { persistenceFileHash, transientDatabaseFailure } from './coordinator.ts'
 import { sha256 } from './digest.ts';
 import { prepareFileTarget, unreadPageFile } from './page-prepare.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
-import { keptFileHash } from './kept-frontmatter.ts';
+import { fileShowsMoreSecrets, keptFileHash } from './kept-frontmatter.ts';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
@@ -636,8 +636,10 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await skipTarget(engine, effect, snapshot, 'withdrawal_not_mirrored');
     return;
   }
-  // #8896: the bytes this walk expects, so its commit is a page write the secret scan skips when the file holds them.
-  const expected = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
+  // #8896: the bytes this walk expects, so its commit is a page write the secret scan skips when the file holds them. A file
+  // with a frontmatter edit made outside gbrain that the page does not show is checked like that edit's own commit.
+  const editedOutside = content !== null && persistenceFileHash(path) !== sha256(content) && fileShowsMoreSecrets(path, content);
+  const expected = editedOutside ? undefined : effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
     : rendered ?? (content === null ? undefined : keptHash(content));
   const relTarget = relative(root, path).split(sep).join('/');
   if (effect.data.targets?.length) {

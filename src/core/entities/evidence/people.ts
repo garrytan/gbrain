@@ -25,7 +25,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
-import { CROWDED_LIMIT, FREE_MAIL_DOMAINS, findTypedDuplicateGroups, isRoleAddress, personPageTypes, strictNameFold, type EntityPage } from '../duplicates.ts';
+import { CROWDED_LIMIT, FREE_MAIL_DOMAINS, findTypedDuplicateGroups, isRoleAddress, matchedPrints, personPageTypes, strictNameFold, type EntityPage } from '../duplicates.ts';
 import { nameWords, namesAgree } from '../name-variants.ts';
 import { decidedSets } from '../identity-decisions.ts';
 import { withEngineScope } from '../../engine-scope.ts';
@@ -427,10 +427,7 @@ export async function scanPeople(engine: BrainEngine, includeExa = false): Promi
     for (const [id, k] of exclusiveValues(finderPages.get(key))) for (const v of k.values) push(idCarriers, `${id}\t${v}`, p);
   }
   const prints = decided.apartEvidence.filter(e => e.length > 1);
-  const printedApart = (x: EntityPage | undefined, y: EntityPage | undefined) => {
-    const [fx, fy] = [x?.fingerprint, y?.fingerprint];
-    return !!fx && !!fy && prints.some(e => { const i = e.indexOf(fx); return i >= 0 && e.some((f, j) => j !== i && f === fy); });
-  };
+  const printedApart = (x: EntityPage | undefined, y: EntityPage | undefined) => !!x && !!y && prints.some(e => matchedPrints(e, [x, y]) > 1);
   const mirrorOf = (p: PersonPage) => ((bySlug.get(p.slug) ?? []).some(o => isCopy(p, o)) ? `copy\t${p.slug}` : pageKey(p));
   const apart = new Map<string, Set<string>>();
   for (const set of decided.apart) for (const m of set) {
