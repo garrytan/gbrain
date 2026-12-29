@@ -3,8 +3,8 @@
  *
  * 1. Protects: a page below the floor, which get_page answers as missing, shows no heading, line or revision-checked match to
  *    edit_page either, in a refusal, in a diff or in the receipt, on inline and segmented pages, also when the page falls below
- *    the floor while the edit waits. What needs no reading goes on: adding to such a page, every edit of one
- *    that still reads as the connection itself saved it, and every edit at or above the floor or without one.
+ *    the floor while the edit waits, or when the connection wrote over it. What needs no reading goes on: adding to such a
+ *    page, and every edit at or above the floor or without one.
  * 2. Fails when: an answer shows text someone else wrote on a page below the floor, or a write that needs no reading is refused.
  * 3. Real tokens, dispatched as serve --http does. PGLite always; PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
@@ -85,31 +85,37 @@ for (const kind of testBackends()) describe(`edit_page below the read floor (${k
       expect((await brain.body(slug)).truth.split('- added blind').length).toBe(2);
     }, 600_000);
 
-  test('a connection edits a page that reads as it left it, and shows nothing once someone else changed it', async () => {
+  test('a connection that wrote a page itself, or over one of someone else, is shown nothing of it by an edit', async () => {
     const edit = async (who: string, slug: string, old_text: string, new_text: string) =>
       as(who, 'edit_page', { slug, request_id: randomUUID(), wait_ms: 30_000, expected_revision: await revisionOf(slug), edits: [{ old_text, new_text }] });
-    await put('curated', 'notes/own');
+    const first = await put('curated', 'notes/own');
     expect((await as('curated', 'get_page', { slug: 'notes/own' })).body.code).toBe('page_not_found');
-    expect((await edit('curated', 'notes/own', 'hidden line two', 'hidden line 2')).body.diff).toContain('hidden line 2');
-    expect((await add('curated', 'notes/own', 'Salary talks', '- mine')).body.diff).toContain('- mine');
-    expect((await add('curated', 'notes/own', 'Salary talks', '- redone', { expected_revision: await revisionOf('notes/own') }, 'replace')).isError).toBe(false);
+    expect((await edit('curated', 'notes/own', 'hidden line two', 'hidden line 2')).body.code).toBe('page_not_found');
+    expect(await put('curated', 'notes/own', PAGE.replace('hidden line two', 'hidden line 2'), { expected_revision: first })).toBe(await revisionOf('notes/own'));
 
-    expect((await edit('free', 'notes/own', '- redone', '- hidden line of another')).isError).toBe(false);
-    for (const old_text of ['hidden line of', 'hidden line 2', 'absent']) expect((await edit('curated', 'notes/own', old_text, old_text)).body.code).toBe('page_not_found');
-    for (const text of ['- blind one', '- blind two']) {
-      const blind = await add('curated', 'notes/own', 'Salary talks', text);
-      expect(blind).toMatchObject({ isError: false, body: { diff_withheld: true } });
-      expect(JSON.stringify(blind.body)).not.toMatch(SHOWS);
+    await put('free', 'notes/taken', PAGE.replace('type: note\n', 'type: note\ntags: [hidden-tag]\n'));
+    expect(await as('free', 'add_timeline_entry', { slug: 'notes/taken', date: '2026-01-02', summary: 'hidden entry', request_id: randomUUID(), wait_ms: 30_000 })).toMatchObject({ isError: false });
+    const revision = await put('curated', 'notes/taken', '---\ntitle: Mine\ntype: note\n---\n\n## Log\n\n- mine\n\n## Timeline\n\n- 2026-01-01 probe\n', { force: true });
+    expect(await engine.readPageSnapshot('notes/taken', { sourceId: 'default' })).toMatchObject({ tags: ['hidden-tag'] });
+    const pinned = { expected_revision: revision }, answers = [
+      await as('curated', 'edit_page', { slug: 'notes/taken', request_id: randomUUID(), wait_ms: 30_000, ...pinned, edits: [{ old_text: '- mine', new_text: '- still mine' }] }),
+      await add('curated', 'notes/taken', 'Log', '- x', pinned),
+      await add('curated', 'notes/taken', 'Log', '- x', { expected_revision: randomUUID() }),
+      await add('curated', 'notes/taken', 'Log', '- x', pinned, 'replace'),
+    ];
+    expect(answers.map(out => out.body.code)).toEqual(Array(4).fill('page_not_found'));
+    const blind = await add('curated', 'notes/taken', 'Log', '- blind');
+    expect(blind).toMatchObject({ isError: false, body: { diff_withheld: true } });
+    for (const out of [...answers, blind]) {
+      expect(JSON.stringify(out.body)).not.toMatch(/hidden|Timeline/);
+      expect(JSON.stringify(out.body)).not.toContain(revision);
     }
-    expect((await edit('curated', 'notes/own', '- blind two', '- x')).body.code).toBe('page_not_found');
-    expect((await as('curated', 'append_page', { slug: 'notes/own', text: 'at the end', request_id: randomUUID() })).isError).toBe(false);
-    expect((await edit('curated', 'notes/own', 'hidden line of', 'hidden line of')).body.code).toBe('page_not_found');
 
     await brain.seed('notes/board', PAGE);
     await setTier('notes/board', 'operator_curated');
     expect((await add('curated', 'notes/board', 'Salary talks', '- one')).body.diff).toContain('hidden line three');
     expect(await tierOf('notes/board')).toBe('agent_written');
-    expect((await add('curated', 'notes/board', 'Salary talks', '- two')).body.diff).toContain('- two');
+    expect((await add('curated', 'notes/board', 'Salary talks', '- two')).body).toMatchObject({ diff_withheld: true });
     expect((await brain.body('notes/board')).truth).toContain('- one\n- two');
   }, 240_000);
 

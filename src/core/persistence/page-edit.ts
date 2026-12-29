@@ -49,7 +49,7 @@ import {
   type ScanSectionsResult,
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import type { Principal, WriteAuthority, WriteRequest } from './model.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
 import { assertSplicedTablesKeepTheirKind } from './hidden-text.ts';
 import { assertToolCallsKept, storedBodyChunks } from './read-quote-guard.ts';
 import { keepSplicedSecrets } from './secret-placeholders.ts';
@@ -292,28 +292,13 @@ export function isUnpinnedSectionAdd(params: Record<string, unknown> | undefined
 }
 
 /**
- * Whether the page still reads as this caller left it: its present revision is the one the caller's own put_page saved whole, or its own
- * edit of a page it could read (`authority.readFloor` marks an edit that was checked for that, `diff_withheld` one that failed it).
- */
-async function leftByCaller(engine: BrainEngine, principal: Principal, pageId: number): Promise<boolean> {
-  const rows = await engine.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.id = $1 AND r.source_id = p.source_id AND r.slug = p.slug
-      AND r.outcome->>'revision' = p.knowledge_revision::text
-    WHERE r.principal_kind = $2 AND r.principal_id = $3 AND r.state = 'committed' AND NOT COALESCE((r.outcome->>'noop')::boolean, false)
-      AND (r.operation = 'put_page' OR r.operation = 'edit_page' AND r.authority->>'readFloor' IS NOT NULL AND r.outcome->>'diff_withheld' IS NULL) LIMIT 1`,
-  [pageId, principal.kind, principal.id]);
-  return rows.length > 0;
-}
-
-/**
- * Whether a remote edit's page is below its connection's read floor (`authority.readFloor`), where get_page answers as for a missing page,
- * and holds text this caller did not save itself. An edit that replaces text must match what the page holds, so it gets that answer too.
- * A section append or prepend only adds, as append_page does, so it still goes through, but nothing it answers shows the page.
+ * Whether a remote edit's page is below its connection's read floor (`authority.readFloor`), where get_page answers as for a missing page.
+ * Only a section add without a revision goes through, as append_page does, and nothing it answers shows the page. Every other edit is
+ * checked against what the page holds, so it gets get_page's answer, also on a page the connection wrote to itself.
  */
 export async function editsBelowReadFloor(engine: BrainEngine, authority: WriteAuthority, pageId: number | string | null, params: Record<string, unknown> | undefined | null): Promise<boolean> {
   if (!authority.readFloor || pageId === null || await pageTrustForRead({ engine }, { id: Number(pageId) }, authority.readFloor)) return false;
-  if (await leftByCaller(engine, authority.principal, Number(pageId))) return false;
-  const target = parseEditTarget(params);
-  if (target.kind === 'edits' || target.section.mode === 'replace') throw pageNotVisibleError();
+  if (!isUnpinnedSectionAdd(params)) throw pageNotVisibleError();
   return true;
 }
 

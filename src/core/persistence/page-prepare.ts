@@ -1107,7 +1107,7 @@ async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot,
 }
 
 /** What an add answers when its page is below the connection's read floor: that it was saved, in how many chunks, and what the write gate says; no line, date or type of the page. */
-const BLIND_ADD_FIELDS = ['status', 'slug', 'source_id', 'chunks', 'noop', 'auto_links', 'gate'];
+const BLIND_ADD_FIELDS = ['status', 'slug', 'source_id', 'chunks', 'noop', 'gate'];
 
 /**
  * Providers and parsing run before the OS lock and before any publication transaction.
