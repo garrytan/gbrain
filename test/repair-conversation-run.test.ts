@@ -29,6 +29,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { databaseInstant } from '../src/core/repair/conversation-run.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { chatDays, chatPage, extract as read, turns } from './helpers/conversation-facts-incremental-cases.ts';
@@ -511,6 +512,33 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     await approve(w, await repair(w, ['--undo', taken.details!.id]));
     expect((await activeFacts(engine)).sort()).toEqual(text(LEAD, USED).sort());
     expect(await engine.executeRaw("SELECT 1 FROM facts WHERE write_origin ? 'taken_back'")).toEqual([]);
+  }), 120_000);
+
+  test('of an erased conversation nothing comes back, neither by an undo nor as an older fact; of a deleted one it does', world(async w => {
+    const { engine } = w;
+    const remove = async (slug: string) => submitPageMutation(w.ctx, { operation: 'delete_page', params: { slug, request_id: randomUUID(), expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision } });
+    const erase = async (slug: string) => {
+      await remove(slug);
+      if (w.root) await settleManagedGitEffects(engine);
+      expect((await purgeDeletedPagesCoordinated(engine, 0)).slugs).toEqual([slug]);
+    };
+    await extract(w, { [PLAN]: [LEAD], [PRICE]: [LATER], [OTHER]: [CORRECTED] });
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [USED], [PRICE]: [CONFIRMED], [OTHER]: [NOTED] }, { force: true });
+    await erase(OTHER);
+    const taken = await approve(w, await repair(w, ['--since', since]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(LEAD, LATER).sort());
+
+    const undo = ['--undo', taken.details!.id];
+    const early = await repair(w, undo);
+    await erase(PRICE);
+    const preview = await repair(w, undo);
+    expect(preview.residuals).toMatchObject({ facts: 1, conversations: 1, older_facts_replaced_again: 1 });
+    await remove(PLAN);
+    expect(early.apply_command).not.toBe(preview.apply_command);
+    await approve(w, early);
+    expect(await activeFacts(engine)).toEqual(text(USED));
+    await expect(repair(w, undo)).rejects.toMatchObject({ code: 'invalid_params' });
   }), 120_000);
 
   test('an older fact ended by something else during the run is not given back', world(async w => {
