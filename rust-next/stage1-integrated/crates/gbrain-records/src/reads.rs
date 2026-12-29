@@ -100,14 +100,13 @@ impl Look<'_> {
         if let Some(is) = self.known.borrow().get(&page) {
             return Ok(*is);
         }
-        let there = self.then.state(page)? == State::Live;
-        let now = self.now.saved(page)?;
-        let may = now.filter(|s| {
-            there
-                && s.state == State::Live
-                && self.access.may_read(&self.rights, &s.source, s.private)
-        });
-        let is = may.map(|s| s.quarantined);
+        let may = |s: &Saved| {
+            s.state == State::Live && self.access.may_read(&self.rights, &s.source, s.private)
+        };
+        // What it said while it was private, or in a source that he doesn't read, isn't open because it is now.
+        let there = self.then.saved(page)?.is_some_and(|s| may(&s));
+        let now = self.now.saved(page)?.filter(|s| there && may(s));
+        let is = now.map(|s| s.quarantined);
         self.known.borrow_mut().insert(page, is);
         Ok(is)
     }
@@ -382,13 +381,7 @@ impl Snapshot<'_> {
             }
             let owns = look.owns(id)?;
             let mut all = self.reader.children::<Version>(id)?;
-            if !owns {
-                // It may have become private since.
-                let now = look.now.children::<Version>(id)?;
-                let open = now.iter().filter(|(_, v)| !v.is_private());
-                let open: Vec<u64> = open.map(|(n, _)| *n).collect();
-                all.retain(|(n, v)| !v.is_private() && open.contains(n));
-            }
+            all.retain(|(_, v)| owns || !v.is_private());
             for (_, v) in &mut all {
                 if let Some(open) = v.open.take().filter(|_| !owns) {
                     (v.truth, v.timeline) = open;

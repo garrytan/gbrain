@@ -1491,56 +1491,61 @@ fn a_page_of_a_copy_that_has_moved_is_not_back_where_it_was_much_later() {
 /// The file has that link and that entry, and the other database knew more of them.
 #[test]
 fn what_a_row_says_more_than_its_file_is_not_for_others_when_a_page_moves_open() {
-    let mut all = brain_with("ours");
-    let its = |l: &&mut Value| l["page"]["id"] == 3;
-    let one = &mut all.iter_mut().find(its).unwrap()["page"];
-    one["links"].as_array_mut().unwrap().push(json!([7, { "to": 8, "kind": "backs", "source": "mentions", "kept": { "postgres": "{\"id\": 7}" } }]));
-    one["links"][0][1]["context"] = "Zoe works at".into();
-    one["entries"][0][1]["detail"] = "She was angry.".into();
-    let turn = json!({ "to_page_id": 8, "link_type": "backs", "kind": "start", "occurred_on": "2025-02-02" });
-    one["page"]["kept"] =
-        json!({ "postgres": "{\"id\": 3}", "rows": { "link_transitions": [turn.to_string()] } });
-    let dir = folder("move-says-more");
-    let (_, why, ok) = run("copy", &dir.0, &all);
-    assert!(ok, "{why}");
-    let b = Brain::open(&dir.0).unwrap();
-    let company = json!({ "slug": COMPANY, "preview": true });
-    let seen = goes(&b, "ours", "s", true, &company);
-    let was = &seen["answer"]["was"]["revision"];
-    let company = json!({ "slug": COMPANY, "expected_revision": was, "request_id": "company" });
-    let done = goes(&b, "ours", "s", true, &company);
-    assert_eq!(done["answer"]["status"], "moved", "{done}");
-    let before = b.records.store().snapshot().unwrap();
-    moves(&b, "ours", "s", true);
-    let bob = Caller {
-        member: Some("bob".into()),
-        ..Caller::default()
-    };
-    let after = b.records.store().snapshot().unwrap();
-    // Also whoever began to read before the move.
-    let links = ["mentions", "mentions founded backs"];
-    for (when, now, links) in [("before", &before, ["", ""]), ("after", &after, links)] {
-        let seen = |c: &Caller| {
-            let all = now.read_links(c, 3, Way::From, &[], 99).unwrap().items;
-            let kinds: Vec<String> = all.into_iter().map(|l| l.1.kind).collect();
-            let others = [
-                now.read_entries(c, 3).unwrap().len(),
-                now.read_takes(c, 3).unwrap().len(),
-                now.read_turns(c, 3).unwrap().len(),
-            ];
-            (kinds.join(" "), others)
+    // Its file doesn't say that it's over.
+    for past in [false, true] {
+        let mut all = brain_with("ours");
+        let its = |l: &&mut Value| l["page"]["id"] == 3;
+        let one = &mut all.iter_mut().find(its).unwrap()["page"];
+        one["links"].as_array_mut().unwrap().push(json!([7, { "to": 8, "kind": "backs", "source": "mentions", "kept": { "postgres": "{\"id\": 7}" } }]));
+        one["links"][0][1]["context"] = "Zoe works at".into();
+        one["links"][0][1]["past"] = past.into();
+        one["entries"][0][1]["detail"] = "She was angry.".into();
+        let turn = json!({ "to_page_id": 8, "link_type": "backs", "kind": "start", "occurred_on": "2025-02-02" });
+        one["page"]["kept"] = json!({ "postgres": "{\"id\": 3}", "rows": { "link_transitions": [turn.to_string()] } });
+        let dir = folder(&format!("move-says-more-{past}"));
+        let (_, why, ok) = run("copy", &dir.0, &all);
+        assert!(ok, "{why}");
+        let b = Brain::open(&dir.0).unwrap();
+        let company = json!({ "slug": COMPANY, "preview": true });
+        let seen = goes(&b, "ours", "s", true, &company);
+        let was = &seen["answer"]["was"]["revision"];
+        let company = json!({ "slug": COMPANY, "expected_revision": was, "request_id": "company" });
+        let done = goes(&b, "ours", "s", true, &company);
+        assert_eq!(done["answer"]["status"], "moved", "{done}");
+        let before = b.records.store().snapshot().unwrap();
+        moves(&b, "ours", "s", true);
+        let bob = Caller {
+            member: Some("bob".into()),
+            ..Caller::default()
         };
-        assert_eq!(seen(&bob), (links[0].into(), [0, 0, 0]), "{when}");
-        assert_eq!(
-            seen(&Caller::local()),
-            (links[1].into(), [2, 1, 1]),
-            "{when}"
-        );
-        let old = now.read_versions(&bob, 3).unwrap();
-        assert!(
-            old.iter().all(|v| !v.1.truth.contains("once")),
-            "{when} {old:?}"
-        );
+        let after = b.records.store().snapshot().unwrap();
+        // Also whoever began to read before the move.
+        let links = [if past { "" } else { "mentions" }, "mentions founded backs"];
+        for (when, now, links) in [("before", &before, ["", ""]), ("after", &after, links)] {
+            let seen = |c: &Caller| {
+                let all = now.read_links(c, 3, Way::From, &[], 99).unwrap().items;
+                let kinds: Vec<String> = all.into_iter().map(|l| l.1.kind).collect();
+                let others = [
+                    now.read_entries(c, 3).unwrap().len(),
+                    now.read_takes(c, 3).unwrap().len(),
+                    now.read_turns(c, 3).unwrap().len(),
+                ];
+                (kinds.join(" "), others)
+            };
+            assert_eq!(seen(&bob), (links[0].into(), [0, 0, 0]), "{when}");
+            let texts = now.read_chunks(&bob, 3).unwrap();
+            assert_eq!(texts.is_empty(), when == "before", "{texts:?}");
+            assert_eq!(
+                seen(&Caller::local()),
+                (links[1].into(), [2, 1, 1]),
+                "{when}"
+            );
+            let old = now.read_versions(&bob, 3).unwrap();
+            assert!(
+                old.iter().all(|v| !v.1.truth.contains("once")),
+                "{when} {old:?}"
+            );
+        }
     }
 }
 

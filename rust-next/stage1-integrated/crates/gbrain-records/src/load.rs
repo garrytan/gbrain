@@ -120,7 +120,7 @@ pub(crate) trait OnPage: Row {
 }
 macro_rules! on_page {
     ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $there:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr,
-     |$t:pat_param| $more:expr) => {
+     |$t:pat_param| $over:expr, $more:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -151,7 +151,7 @@ macro_rules! on_page {
             }
             fn says_no_more(&self, said: &Self, text: &str) -> bool {
                 let ($a, $b, $t) = (self, said, text);
-                $more.iter().all(|(a, b)| a.is_empty() || a == b)
+                $over && $more.iter().all(|(a, b)| a.is_empty() || a == b)
             }
             fn bare(&self) -> Self {
                 let mut $c = self.clone();
@@ -182,7 +182,8 @@ on_page!(
     // What somebody wrote into the table of links is always there.
     |a, b| a.is(b) && a.past == b.past && FOUND.contains(&&*b.source),
     |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0),
-    |text| [
+    |text| a.past == b.past,
+    [
         (&a.kind, &b.kind),
         // What the text around it was.
         (
@@ -207,7 +208,8 @@ on_page!(
     |_, _| None,
     |a, b| a.is(b) && a.is_right_there(b),
     |c| c.event_page = 0,
-    |_| [
+    |_| true,
+    [
         (&a.detail, &b.detail),
         (&a.source, &b.source),
         (&a.event, &b.event)
@@ -226,7 +228,8 @@ on_page!(
     // What the file says of a take counts, whatever stays beside it.
     |_, _| false,
     |c| c.replaced_by = 0,
-    |_| [
+    |_| true,
+    [
         (&a.kind, &b.kind),
         (&a.since, &b.since),
         (&a.until, &b.until)
