@@ -18,6 +18,9 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
+import { withStrictWorldAccess } from '../core/context/context-pack-bounded.ts';
+import { OpenNotes } from '../core/context/own-notes.ts';
+import { withTimeout } from '../core/timeout.ts';
 import type { ContextPackHandler } from '../core/context/resolve-ipc.ts';
 import { CONTEXT_PACK_SERVER_BUDGET_MS } from '../core/context/resolve-ipc.ts';
 import { assembleContextPack } from '../core/context/turn-context.ts';
@@ -51,6 +54,9 @@ async function atRiskSessionSection(engine: BrainEngine, sourceId: string, own: 
 /** Tighter entity-card fan-out on the PUSH path (eng 4A): the server budget
  * can't absorb the pull path's 8-card ceiling on a cold cache. */
 export const PUSH_PACK_MAX_ENTITIES = 4;
+
+/** What the check for private notes leaves of the budget, so that a slow one never cuts the owner's own pack. */
+const OPEN_CHECK_MARGIN_MS = 50;
 
 /** Segment basenames only: no separators, no traversal, `.txt` suffix. */
 const SAFE_CORPUS_BASENAME = /^[A-Za-z0-9._-]{1,240}\.txt$/;
@@ -271,7 +277,7 @@ export function makeContextPackIpcHandler(
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
     const checkpointLinks = sessionId ? (sessionRead?.checkpointLinks ?? []) : undefined;
 
-    const result = await assembleContextPack(engine, {
+    const packOpts: Parameters<typeof assembleContextPack>[1] = {
       sourceId: sessionSource,
       // Only the names this pack looks up, each once: the rest of the bank is mostly words of the conversation, and the pack would count them as not loaded (#13257).
       entities: [...new Map(entities.map((name) => [name.trim().toLowerCase(), name])).values()].slice(0, PUSH_PACK_MAX_ENTITIES),
@@ -288,12 +294,16 @@ export function makeContextPackIpcHandler(
       // post-compaction SessionStart renders them (fail-open []; links that
       // missed this pack surface on the next boundary — at-least-once).
       ...(checkpointLinks !== undefined ? { checkpointLinks } : {}),
-    });
+    };
+    const result = await assembleContextPack(engine, packOpts);
+    // An answer that is cut short, or whose check below fails, counts as one with private notes.
+    if (own) result.privateNotes = true;
     if (result.bounded_memory?.outcome === 'opaque_unknown') {
       if (progress && !progress.timedOut) progress.assembled = result;
       return result;
     }
     if (isSessionStart && (unsure || (req.ownSessionUnsure === true && await privateNotesEnabled(engine)))) result.ownSessionNote = ownSessionNote(req.harness, unsure && opts.firstSessionLane === 'owner');
+    const packText = result.text;
     if (worldTools && result.text) result.text += `\n\n${OWN_SESSION_CUE.replaceAll('below', 'above')}`;
     if (first) {
       result.sections = firstSections;
@@ -347,6 +357,21 @@ export function makeContextPackIpcHandler(
           .catch(() => null)
       : Promise.resolve(null);
 
+    // The same reads as any other reader gets them: what differs is a private note, and the session is then kept private.
+    // They come after the owner's own on a single connection, so that they never use up its time.
+    const openLinks = async () => {
+      const notes = new OpenNotes(engine);
+      await notes.check((checkpointLinks ?? []).map((link) => ({ source_id: sessionSource, slug: link.slug })));
+      return checkpointLinks?.filter((link) => notes.isOpen({ source_id: sessionSource, slug: link.slug }));
+    };
+    const readOpen = () => withStrictWorldAccess(() => Promise.all([
+      openLinks().then((links) => assembleContextPack(engine, { ...packOpts, ownSession: false, ...(links ? { checkpointLinks: links } : {}) })),
+      isSessionStart ? coreForSession(engine, sessionSource, true) : null,
+      wantsSections ? atRiskPromise.then((mine) => (mine ? atRiskSessionSection(engine, sessionSource, true) : null)) : null,
+      rulesPromise.then(async (mine) => (mine ? (await import('../core/rules/section.ts')).rulesSectionFor(engine, { remote: true, sourceId: sessionSource }) : null)),
+    ])).catch(() => null); // silent-read-ok: without this answer the notes count as private
+    const openEarly = own && !engine.capabilities?.has('single_owner') ? readOpen() : null;
+
     const [core, , learned, atRisk, rules] = await Promise.all([
       corePromise,
       upsertPromise,
@@ -372,13 +397,19 @@ export function makeContextPackIpcHandler(
       if (rules) sections.push({ name: 'standing_rules', text: rules.text });
       result.sections = fitSessionStartSections(sections).kept;
     }
+    if (own) {
+      const open = await withTimeout(openEarly ?? readOpen(), deadlineAt - OPEN_CHECK_MARGIN_MS - Date.now(), 'context_pack open notes')
+        .catch(() => null); // silent-read-ok: not answered in time, the notes count as private and the pack goes out whole
+      if (open && !open[0].degradedReason) result.privateNotes = open[0].text !== packText || open[1]?.text !== core?.text || open[2]?.text !== atRisk?.text || open[3]?.text !== rules?.text;
+      if (progress?.timedOut) return result;
+    }
     // Wave 5 D5 "Before you start" (default off): SessionStart only, after the
     // pack, inside what is left of a request-start cutoff.
     if (isSessionStart && await briefEnabled(engine)) {
       const clock = { now: Date.now(), stopAt: startedAt + SESSION_BRIEF_CUTOFF_MS };
       const brief = await withBriefDeadline(proactiveEligibility({ engine }, 'context_pack').then((eligibility) =>
         sessionStartBrief(engine, { sourceId: sessionSource, sessionId: sessionId ?? undefined, eligibility, clock })), clock);
-      return attachBrief(result, brief);
+      return attachBrief(own && brief ? { ...result, privateNotes: true } : result, brief);
     }
     return result;
   });
