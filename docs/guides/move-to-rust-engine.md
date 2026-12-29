@@ -51,6 +51,7 @@ Some things are different afterwards:
   Members who were added are only named: add them yourself. A source that was added is there, without a folder.
 - **Embeddings.** Changed pages have new passages. `gbrain embed --stale` makes and pays for their embeddings. Until then words find them.
 - **Links and timeline entries of a changed page** are read again from its text, as with any save.
+- **A changed page counts as changed on the day it comes back.** When it was changed on the Rust engine isn't brought along yet.
 
 The new folder belongs to a brain that went back, so nothing opens it any more. Delete it when you like. To move again, name another folder.
 
