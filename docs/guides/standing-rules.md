@@ -139,7 +139,8 @@ gbrain rules check                      # keyless regression check of confirmed 
 `gbrain rules check` searches for each check's question (or the rule's own words) and passes when the rule or the
 page it corrects is in the top 5 results, every expected word is there and no rejected word is. `gbrain rules check <id>`
 fails on an id that names no rule, and exits non-zero for a rule it cannot check yet (proposed, retired or not
-confirmed), saying why. `gbrain doctor` runs the same check as `rules_regression`, for every source.
+confirmed), saying why. It checks the rules of every source; `--source <id>` checks one. `gbrain doctor` runs the same check
+as `rules_regression`.
 
 ## Changing a saved send rule
 

@@ -55,8 +55,8 @@ export const OWNERSHIP_RESERVATION_MISSING_MESSAGE = `The ownership reservation 
 
 /**
  * #10260: the reservation beside the checkout is gone (a file-sync client or cleanup that removed it from the parent
- * folder) while the in-root stamp still names this worktree, its recorded root and this directory's device, inode and
- * birth time. Code `recovery_required` (detail `ownership_reservation_missing`); only the self-transfer in `fix`
+ * folder) while the in-root stamp still names this worktree, its recorded root and this directory's inode and birth time,
+ * and the owner's write could not re-create it by itself (ownership.ts `restoreLostReservation`). Code `recovery_required` (detail `ownership_reservation_missing`); only the self-transfer in `fix`
  * re-creates the reservation. lockWorktree fills the source and root. `message` overrides the default for the
  * relocated-root self-transfer, which this state refuses.
  */

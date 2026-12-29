@@ -42,6 +42,7 @@ import { isTerminal, type WriteAuthority, type WriteRequest } from './model.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import { nativeLockCapability } from './native-lock.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
+import { REPAIRED_BY_WRITE } from './physical-root-record.ts';
 import { isConnectorSourceKind } from './connector-identity.ts';
 import { MaintenanceWriteWait } from './maintenance-wait.ts';
 import { auditConflictsCommand, FILE_DRIFT_MESSAGE, liveFileDrift } from './drift-conflicts.ts';
@@ -139,8 +140,8 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
     try {
       assertPhysicalRoot(owner.binding.local_path, { worktreeId: owner.binding.worktree_id, coordinationPath: owner.binding.coordination_path });
     } catch (error) {
-      // #7760: a device-only change takes the ordinary write's locked, ownership-verified re-stamp (#5604); a busy lock keeps the refusal.
-      if (!(error instanceof OperationError) || error.detail !== 'physical_root_device_changed') throw error;
+      // #7760: a changed device id or a lost reservation takes the ordinary write's locked, ownership-verified repair; a busy lock keeps the refusal.
+      if (!(error instanceof OperationError) || !REPAIRED_BY_WRITE.includes(error.detail ?? '')) throw error;
       const lock = await acquireWorktree(owner.binding, 0, undefined, engine);
       if (!lock) throw error;
       await lock.release();

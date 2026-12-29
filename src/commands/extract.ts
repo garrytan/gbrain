@@ -1304,8 +1304,10 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
       // honors --source-id, then GBRAIN_SOURCE / .gbrain-source /
       // registered-path / sole-non-default, mirroring the source-aware
       // inline hooks (extractLinksForSlugs) that #1204 confirmed correct.
-      const { resolveSourceId } = await import('../core/source-resolver.ts');
-      const resolvedSourceId = folderSourceId ?? await resolveSourceId(engine, sourceIdFilter, brainDir);
+      // A folder's pages belong to the source whose folder it is, so with --dir that source comes before GBRAIN_SOURCE.
+      const { resolveSourceForRepoPath, resolveSourceId } = await import('../core/source-resolver.ts');
+      const resolvedSourceId = folderSourceId ?? (sourceIdFilter ? undefined : (await resolveSourceForRepoPath(engine, brainDir))?.source_id)
+        ?? await resolveSourceId(engine, sourceIdFilter, brainDir);
       result = await runExtractCore(engine, {
         mode: subcommand as 'links' | 'timeline' | 'all',
         dir: brainDir,

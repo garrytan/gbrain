@@ -103,7 +103,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
-import { applyPageEdits, applyPageSectionEdit, editDiff, isUnpinnedSectionAdd, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, editDiff, editsBelowReadFloor, isUnpinnedSectionAdd, parseEditTarget, prepareSegmentedEditMutation, withoutPageText } from './page-edit.ts';
 import { holdsPlaceholder, keepStoredSecrets } from './secret-placeholders.ts';
 import type { SecretsRedacted } from './write-secrets.ts';
 import { assertToolCallsKept } from './read-quote-guard.ts';
@@ -1110,6 +1110,9 @@ async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot,
   return stream.finish(meta);
 }
 
+/** What an add answers when its page is below the connection's read floor: that it was saved, in how many chunks, and what the write gate says; no line, date or type of the page. */
+const BLIND_ADD_FIELDS = ['status', 'slug', 'source_id', 'chunks', 'noop', 'gate'];
+
 /**
  * Providers and parsing run before the OS lock and before any publication transaction.
  * `coordinated`: the caller publishes this mutation itself through the coordinator, whose
@@ -1131,13 +1134,26 @@ export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequ
   }
   const prepared = prepareInlineOrSegmentedMutation(unbounded, row, _config, preparedIntent, signal, options,
     row.operation === 'delete_page' ? NOT_A_GUEST_WRITE : await prepareGuestWrite(unbounded, row, preparedIntent?.content ?? row.intent?.content));
-  if (row.operation !== 'edit_page' || !row.authority.remote || !isUnpinnedSectionAdd(row.intent)) return prepared;
-  // This add meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
-  // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
-  return prepared.catch(async error => {
-    await authorizeStoredRequest(unbounded, row);
-    await authorizeStdioMember(unbounded, row.authority);
-    throw error;
+  if (row.operation !== 'edit_page' || !row.authority.remote) return prepared;
+  // The page can fall below the connection's read floor while the edit waits, so this asks on the text that was read, and on the locked page.
+  const belowFloor = (engine: BrainEngine) => editsBelowReadFloor(engine, row.authority, row.page_id, row.intent);
+  return prepared.then(ready => {
+    const { validate, apply } = ready;
+    let withheld = false;
+    ready.validate = async tx => { await validate?.(tx); withheld = await belowFloor(tx); };
+    ready.apply = async (tx, preimage) => {
+      const outcome = await apply(tx, preimage);
+      return withheld ? { ...Object.fromEntries(BLIND_ADD_FIELDS.flatMap(key => key in outcome ? [[key, outcome[key]]] : [])), diff_withheld: true } : outcome;
+    };
+    return ready;
+  }, async error => {
+    // An add without a revision meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
+    // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
+    if (isUnpinnedSectionAdd(row.intent)) {
+      await authorizeStoredRequest(unbounded, row);
+      await authorizeStdioMember(unbounded, row.authority);
+    }
+    throw await belowFloor(unbounded) ? withoutPageText(error, row.slug) : error;
   });
 }
 
