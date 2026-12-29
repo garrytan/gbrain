@@ -10,7 +10,7 @@ use crate::{Result, refuse};
 use gbrain_git::{Base, Bytes, File};
 use gbrain_pages::Files;
 use gbrain_records::files::Pages;
-use gbrain_records::rows::Page;
+use gbrain_records::rows::{Fact, Page, Take, TimelineEntry};
 use gbrain_records::store::Called;
 use gbrain_sources::{Move, State};
 use serde_json::{Value, json};
@@ -76,7 +76,7 @@ impl Ask<'_> {
                 "Pass lines: { \"from\": 1, \"count\": 200 }.",
             );
         }
-        let name = crate::commands::normal(name)?;
+        let name = self.name(name)?;
         let Some(page) = self.find(&name)? else {
             return if self.p.include_deleted {
                 self.get_deleted(&name)
@@ -91,6 +91,15 @@ impl Ask<'_> {
             "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
             "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
         });
+        // Whoever reads isn't kept from it by a disk that can't be read any further.
+        let beside = match self.beside(&page) {
+            Ok(0) => None,
+            Ok(n) => Some(format!("{n} facts, takes or timeline entries came with this page into the copy and aren't in its text, because not everybody may read them or it never had them. They are kept beside it.")),
+            Err(_) => Some("There may be facts, takes or timeline entries that are kept beside this page and aren't in its text. That can't be looked up now.".into()),
+        };
+        if let Some(said) = beside {
+            out["notices"] = vec![notice("kept_beside", &said)].into();
+        }
         if page.page.slug != name {
             out["resolved_slug"] = page.page.slug.clone().into();
         }
@@ -120,6 +129,34 @@ impl Ask<'_> {
             out["content"] = page.seen.into();
         }
         Ok(out)
+    }
+
+    /// How many rows of a copied page its file doesn't say. Only its owner is told.
+    fn beside(&self, page: &Shown) -> Result<usize> {
+        if !self.owns(&self.access(), &page.source) {
+            return Ok(0);
+        }
+        let now = self.host.store().snapshot()?;
+        let all = now.unchecked();
+        let id = page.number;
+        let kept = all.get::<Page>(id, 0)?.unwrap_or_default().kept;
+        // It didn't come from another brain.
+        if kept.is_null() {
+            return Ok(0);
+        }
+        let rows = |table: &str| kept["rows"][table].as_array().map_or(0, Vec::len);
+        let mut n = rows("takes") + rows("timeline_entries");
+        n += (all.children::<Take>(id)?.iter())
+            .filter(|t| t.1.stays)
+            .count();
+        n += (all.children::<TimelineEntry>(id)?.iter())
+            .filter(|e| e.1.stays)
+            .count();
+        for f in all.facts_of(id)? {
+            let f = all.get::<Fact>(f, 0)?;
+            n += usize::from(f.is_some_and(|f| !f.in_file && f.expired_at.is_empty()));
+        }
+        Ok(n)
     }
 
     /// The lines that a passage of a search result is from, with some around it.
@@ -253,13 +290,29 @@ impl Ask<'_> {
     /// The finished save of a page's new text.
     fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str) -> Result<Plan> {
         let was = old.map(|o| o.file.as_str());
+        let all_private = self.is_all_private(&source);
+        if all_private && mark(new) == Mark::World {
+            return self.stays_closed(&source);
+        }
         let was_private = old.is_some_and(Shown::is_private);
         let (new, mut notices) = old.map_or_else(
             || Ok((new.into(), Vec::new())),
             |o| with_tables_of(&o.seen, new, self.owns(&self.access(), &source)),
         )?;
         let new = &*new;
-        let kept = with_mark(was_private, new)?;
+        // Whoever left a table out may not know that its rows would be open too, and nobody takes a commit back.
+        if was_private
+            && !notices.is_empty()
+            && mark(new) == Mark::World
+            && !self.is_whole_private(&source)
+        {
+            return refuse(
+                "visibility_not_applied",
+                "The page is private, and it has a facts or takes table that the new text leaves out. Everybody could read those rows, and they would be in Git. Nothing was saved.",
+                "Send each table with the rows that everybody may read, or without rows. get_page gives them with include_content: true.",
+            );
+        }
+        let kept = with_mark(was_private || all_private, new)?;
         let is_kept = mark(&kept) != mark(new);
         let file = match was {
             Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept)?,

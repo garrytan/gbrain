@@ -49,14 +49,17 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(JSON.stringify(lines.filter(l => l.source))).toContain('notes/purged');
     expect(sent.zero_embeddings).toBe(1);
     // No number is rounded on the way.
-    expect(lines.find(l => l.page?.id === ids['people/alice-example'])!.page.page.frontmatter).toContain('12345678901234567890');
+    expect(lines.find(l => l.page?.id === ids['notes/exact'])!.page.page.frontmatter).toContain('12345678901234567890');
     expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
   });
 
   test('what only the owner may read is marked, and an open page has no private word in it', async () => {
     const { page, lines, sent } = await read();
     for (const slug of ['meetings/secret', 'notes/labelled', 'ledger/notes/plan']) expect({ slug, private: page(slug).private, open: page(slug).open }).toEqual({ slug, private: true, open: false });
-    for (const slug of ['hers/notes/plan', 'alone/notes/plan', 'work/notes/plan', 'notes/deleted']) expect(page(slug).open).toBe(false);
+    for (const slug of ['hers/notes/plan', 'alone/notes/plan', 'old/notes/plan', 'work/notes/salary', 'till/notes/till', 'notes/deleted']) expect({ slug, open: page(slug).open }).toEqual({ slug, open: false });
+    // Whoever a source is shared with reads what is open in it.
+    for (const slug of ['work/notes/plan', 'desk/notes/plan', 'shelf/notes/fenced', 'bench/notes/plan']) expect({ slug, open: page(slug).open }).toEqual({ slug, open: true });
+    expect(page('shelf/notes/fenced').file).not.toContain('quietly');
     // Search in Postgres shows these passages without that row, or not at all. The owner keeps both as they are.
     for (const [slug, shown] of [['people/held', 'Zed works at Acme'], ['notes/older', undefined]] as const) {
       const [passage] = page(slug).chunks as Line[];
@@ -65,7 +68,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
       expect(passage!.kept.rows.chunk_text[0]).toContain('quietly');
     }
     expect(page('notes/older').vectors).toEqual({});
-    expect([sent.hidden_passages, sent.closed_sources]).toEqual([4, 4]);
+    expect(sent.hidden_passages).toBe(4);
     const alice = page('people/alice-example');
     expect(alice.open).toBe(true);
     expect(alice.body.truth).toContain('leave quietly');
@@ -87,8 +90,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
     expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
     const source = (id: string) => { const { kept: _, ...rest } = lines.find(l => l.source?.id === id)!.source as Line; return rest; };
-    expect(['hers', 'ledger', 'alone', 'work', 'old', 'desk'].map(source)).toEqual([{ id: 'hers', private_to: 'owner' }, { id: 'ledger', private_to: 'owner' }, { id: 'alone', owner_only: true }, { id: 'work', owners: ['bob'], private_to: 'owner' }, { id: 'old', archived: true }, { id: 'desk', owners: ['bob'] }]);
-    expect(['shelf', 'bench', 'till'].map(id => source(id).private_to)).toEqual(['owner', 'owner', 'owner']);
+    expect(['hers', 'ledger', 'alone', 'work', 'old', 'desk', 'till'].map(source)).toEqual([{ id: 'hers', owner_only: true }, { id: 'ledger', owner_only: true, all_private: true }, { id: 'alone', owner_only: true }, { id: 'work', readers: ['bob'] }, { id: 'old', owner_only: true, archived: true }, { id: 'desk', readers: ['bob'] }, { id: 'till', readers: ['owner'] }]);
   });
 
   test('what Postgres shows nobody else isn\'t open in the copy: a page to be made again, passages of an older text, somebody\'s own take', async () => {
@@ -102,7 +104,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
     const alice = page('people/alice-example');
     expect(alice.takes.map((t: [number, Line]) => t[1].holder)).toEqual(['world']);
     expect(alice.page.kept.rows.takes[0]).toContain('Alice will go');
-    expect(sent.hidden_takes).toBe(1);
+    expect(sent.hidden_takes).toBe(2);
   });
 
   test('what Postgres shows nobody, not even the owner, is kept where no search in the copy finds it', async () => {
