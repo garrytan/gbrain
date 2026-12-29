@@ -144,6 +144,18 @@ describe('a new install', () => {
     expect(calls(berlin)[0]).toContain('--from-gbrain upgrade --harness claude-code --usage-counts off');
   }, 300_000);
 
+  test('after a first setup without GSkills, the next one adds it with the counts off', async () => {
+    for (const how of [['--no-hooks'], []]) {
+      const b = box();
+      served = how.length ? 'good' : 'missing';
+      expect((await cli(b, [...SETUP, ...how])).code).toBe(0);
+      expect(calls(b)).toHaveLength(0);
+      served = 'good';
+      expect((await cli(b, ['setup', 'codex', '--history', 'none'])).code).toBe(0);
+      expect(calls(b)).toEqual([expect.stringContaining('--from-gbrain upgrade --harness codex --usage-counts off')]);
+    }
+  }, 300_000);
+
   test('an installer that hangs and ignores SIGTERM: setup ends 0 in the limit, one line, no process left', async () => {
     const b = box();
     const r = await cli(b, [...SETUP, '--json'], { GSKILLS_MODE: 'hang', limits: '{"all":6000,"kill":1000}' });

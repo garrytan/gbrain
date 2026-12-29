@@ -79,7 +79,8 @@ export function parseGskillsFlag(args: string[], harness: string | undefined): G
 }
 
 const statePath = () => join(configDir(), 'gskills.json');
-interface State { new_install_at?: string; offered_at?: string }
+/** `setup_at`: the first setup after a new install. Only that one may turn GSkills' counts on. */
+interface State { new_install_at?: string; setup_at?: string; offered_at?: string }
 function readState(): State {
   try { return JSON.parse(readFileSync(statePath(), 'utf8')) as State; } catch { return {}; } // silent-read-ok: no readable note means not new and not offered yet
 }
@@ -122,6 +123,7 @@ function gskillsHas(program: GskillsProgram): boolean {
 function blocked(): { reason: string; why: string } | null {
   if (process.env.GBRAIN_NO_GSKILLS?.trim() && !/^(0|false|no|off)$/i.test(process.env.GBRAIN_NO_GSKILLS.trim())) return { reason: 'env_off', why: 'GBRAIN_NO_GSKILLS is set' };
   if (settingOff()) return { reason: 'setting_off', why: `${GSKILLS_INSTALL_KEY} is off` };
+  if (loadConfigFileOnly()?.remote_mcp) return { reason: 'hosted_brain', why: 'the brain is hosted' };
   if (inCi()) return { reason: 'ci', why: 'this is a CI run' };
   if (process.platform === 'win32') return { reason: 'unsupported_system', why: "GSkills doesn't run on Windows" };
   return null;
@@ -153,6 +155,8 @@ export interface GskillsStep {
 export async function gskillsFor(step: GskillsStep): Promise<GskillsOutcome | null> {
   try {
     const { program } = step;
+    const first = !readState().setup_at;
+    if (first && !step.dryRun && inLastDay(readState().new_install_at)) writeState({ setup_at: new Date().toISOString() });
     if (step.choice === 'off') {
       if (step.dryRun) return { status: 'planned', reason: 'flag_off', message: `GSkills: would not be added, and ${GSKILLS_INSTALL_KEY} would be set to off (--no-gskills).` };
       return { status: 'skipped', reason: 'flag_off', message: saveGskillsOff() ? `GSkills: not added, now or later (--no-gskills). Add it any time: ${addCommand(program)}` : `GSkills: not added (--no-gskills), but that could not be saved. Run: gbrain config set ${GSKILLS_INSTALL_KEY} off` };
@@ -166,7 +170,7 @@ export async function gskillsFor(step: GskillsStep): Promise<GskillsOutcome | nu
     if (stop) return isNew ? { status: 'skipped', reason: stop.reason, command: addCommand(program), message: `GSkills wasn't added (${stop.why}). Add it: ${addCommand(program)}` } : null;
     if (!isNew || step.keepAsIs) return step.dryRun ? null : offer(program);
     if (step.dryRun) return { status: 'planned', reason: null, message: `GSkills: would add its skills to ${LABEL[program]} (about 8 MB, a minute at most). Without them: --no-gskills` };
-    const counts = here === 'unfinished' ? null : step.counts?.state === 'on' || (step.counts === null && countsJustTurnedOn()) ? 'on' : step.counts?.state === 'off_until_yes' ? 'ask' : null;
+    const counts = here === 'unfinished' ? null : step.counts?.state === 'on' || (step.counts === null && first && countsJustTurnedOn()) ? 'on' : step.counts?.state === 'off_until_yes' ? 'ask' : null;
     return await install(program, step.launcher, counts, LIMITS);
   } catch (e) {
     return failed(step.program, 'error', (e as Error).message);
