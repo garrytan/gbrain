@@ -99,7 +99,7 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
       "SELECT state,error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!;
     const spend = async () => (await engine.executeRaw<{ spent_usd: number; reserved_usd: number }>(
       'SELECT b.spent_usd::float8 AS spent_usd, b.reserved_usd::float8 AS reserved_usd FROM page_embedding_budget b JOIN pages p ON p.id=b.page_id WHERE p.source_id=$1', [requests.sourceId]))[0]!;
-    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; dropAfterReserve?: number; release?: 'lost' | 'reply lost'; reserveReplyLost?: boolean; dropBetween?: () => Error; dropPolicyBetween?: () => Error; dropJobGuardBetween?: () => Error; provider?: () => void } = {}) => {
+    const pass = async (opts: { drop?: () => Error; dropChecks?: () => Error; dropPolicy?: () => Error; dropAfterReserve?: number; release?: 'lost' | 'reply lost'; reserveReplyLost?: boolean; dropBetween?: () => Error; dropPolicyBetween?: () => Error; dropJobGuardBetween?: () => Error; dropInstall?: () => Error; provider?: () => void } = {}) => {
       await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=CASE WHEN kind='embedding' THEN now() ELSE now()+interval '1 hour' END WHERE request_id=$1::uuid", [row.id]);
       let embedding = false, calls = 0, reserved = 0;
       // The first statement after the page's spend was reserved the given number of times loses the connection.
@@ -115,6 +115,8 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
           throw dropped();
         };
         if (prop === 'reservePageEmbedding' && opts.reserveReplyLost) return async (...args: Parameters<BrainEngine['reservePageEmbedding']>) => { await target.reservePageEmbedding(...args); throw dropped(); };
+        // The transaction that would save the vectors the provider was just paid for.
+        if (prop === 'transaction' && opts.dropInstall && calls === 1) return async () => { throw opts.dropInstall!(); };
         if (prop === 'getConfig' && opts.dropPolicyBetween && calls === 1) return async (key: string) => { if (key === 'embedding_disabled') throw opts.dropPolicyBetween!(); return target.getConfig(key); };
         const value = Reflect.get(target, prop, target);
         if (opts.dropAfterReserve && typeof value === 'function' && prop !== 'withReservedConnection') return async (...args: unknown[]) => {
@@ -141,7 +143,14 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     /** Attempts spent so far of the page's allowance. */
     const attempts = async () => (await engine.executeRaw<{ n: number }>(
       "SELECT attempts-COALESCE((data->>'embedding_attempt_base')::int,0) AS n FROM persistence_effects WHERE request_id=$1::uuid AND kind='embedding'", [row.id]))[0]!.n;
-    return { pass, spend, attempts, reserve, cap };
+    /** Saves a fact with the page, which the effect embeds before the page itself. */
+    const saveFact = async () => {
+      await engine.setConfig('embedding_model', 'test:model');
+      await engine.setConfig('embedding_dimensions', String(column!.dims));
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, source)
+        VALUES ($1, 'page', 'page', 1, 'alice-example met acme-example', 'fact', 'test')`, [requests.sourceId]);
+    };
+    return { pass, spend, attempts, reserve, cap, saveFact };
   }
   const dropped = () => driverError('CONNECTION_CLOSED');
 
@@ -155,6 +164,23 @@ for (const kind of testBackends()) describe(`a lost database connection [${kind}
     const { pass } = await embeddingEffect(engine, shape);
     for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ dropChecks: dropped })).toMatchObject({ calls: 0, state: 'queued' });
     expect(await pass()).toEqual({ calls: 1, state: 'committed', error_code: null });
+  });
+
+  check('a drop after the page\'s facts were paid for is charged, so the same facts are never bought without end', async engine => {
+    const { pass, attempts, saveFact } = await embeddingEffect(engine);
+    await saveFact();
+    let paid = 0;
+    for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 3; i++) paid += (await pass({ dropInstall: dropped })).calls;
+    expect(await attempts()).toBeGreaterThanOrEqual(MAX_RATE_LIMIT_RETRIES);
+    expect(paid).toBeLessThanOrEqual(MAX_RATE_LIMIT_RETRIES);
+  });
+
+  check('drops in the checks right before the page\'s facts are sent are not charged', async engine => {
+    const { pass, attempts, saveFact } = await embeddingEffect(engine);
+    await saveFact();
+    for (let i = 0; i < MAX_RATE_LIMIT_RETRIES + 2; i++) expect(await pass({ dropChecks: dropped })).toMatchObject({ calls: 0, state: 'queued' });
+    expect(await attempts()).toBeLessThanOrEqual(0);
+    expect(await pass()).toEqual({ calls: 2, state: 'committed', error_code: null });
   });
 
   for (const [shape, opts] of [['large', { dropAfterReserve: 1 }], ['large', { dropChecks: dropped }], ['large-segmented', { dropChecks: dropped }]] as const) check(
