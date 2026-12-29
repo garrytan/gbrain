@@ -305,11 +305,11 @@ impl Reading<'_> {
         let access = self.brain.records.store().newest().access.clone();
         for r in self.brain.remembered_of(self.caller, &name, true, now)? {
             let f = &r.fact;
-            if !within(&f.valid_from) || f.superseded_by == 0 && !f.expired_at.is_empty() {
+            if !within(&f.valid_from) || r.by.is_none() && !f.expired_at.is_empty() {
                 continue;
             }
             let is_over = instant(&f.valid_until).is_some_and(|end| end <= i64::try_from(now).unwrap_or(i64::MAX));
-            let status = if f.superseded_by != 0 { "superseded" } else if is_over { "ended" } else { "active" };
+            let status = if r.by.is_some() { "superseded" } else if is_over { "ended" } else { "active" };
             let at = instant(&f.valid_from);
             let t = self.brain.told(&access, self.caller, r, None)?;
             let row = json!({ "kind": "fact", "at": t.valid_from, "text": t.fact, "status": status, "source_id": t.source_id, "page_slug": t.page, "fact_id": t.fact_id });

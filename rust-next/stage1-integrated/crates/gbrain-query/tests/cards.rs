@@ -163,6 +163,39 @@ fn a_history_is_told_from_the_first_day_to_the_last() {
 }
 
 #[test]
+fn what_he_cannot_read_changes_nothing_that_he_is_told() {
+    let t = small("hidden");
+    let bob = |fact: &str, more: Value| {
+        let mut all = json!({ "entity": "people/bob-example", "source_id": "team" });
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        t.remember("olga", fact, all)
+    };
+    bob("Bob lives in Porto", json!({ "visibility": "world", "valid_from": "2021-05-05" }));
+    let of = |who: &str| (t.history(who, "people/bob-example"), t.card(who, "Bob Example")["updated_at"].clone());
+    let before = of("bob");
+    assert!(before.0.iter().any(|r| r["text"] == "Bob lives in Porto" && r["status"] == "active"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    bob("Bob has an illness", json!({ "visibility": "private", "valid_from": "2022-05-05" }));
+    assert_eq!(of("bob"), before);
+    assert_eq!(of("olga").0.len(), before.0.len() + 1);
+    bob("Bob likes tea", json!({ "visibility": "world" }));
+    assert_ne!(of("bob").1, before.1);
+    // `remember` refuses that a private fact replaces an open one, but a file can say so.
+    let rows = "| 1 | ~~Ada lives in Oslo~~ | fact | 0.9 | world | medium | 2023-01-01 | | chat | superseded by #2 |\n| 2 | Ada hides in Bergen | fact | 1.0 | private | medium | 2024-05-01 | | chat | |\n";
+    let head = "| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|";
+    let ada = |rows: &str| t.write("team", "people/ada-moss", &format!("---\ntype: person\ntitle: Ada Moss\n---\n# Ada Moss\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n{head}\n{rows}<!--- gbrain:facts:end -->\n"));
+    ada(rows);
+    let oslo = |who: &str| all(&json!(t.history(who, "people/ada-moss")[1..]), &["text", "status"]);
+    assert_eq!(oslo("olga"), ["Ada lives in Oslo superseded", "Ada hides in Bergen active"]);
+    let told = |who: &str| (t.history(who, "people/ada-moss"), t.card(who, "Ada Moss")["updated_at"].clone());
+    let before = told("bob");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    ada(&format!("{rows}| 3 | Ada is ill | fact | 1.0 | private | medium | 2025-05-01 | | chat | |\n"));
+    assert_eq!((told("bob"), oslo("olga").len()), (before, 3));
+    assert!(!oslo("bob").iter().any(|r| r.contains("superseded") || r.contains("Bergen")), "{:?}", oslo("bob"));
+}
+
+#[test]
 fn what_was_changed_lately_is_told() {
     let t = small("lately");
     t.write("team", "briefings/today", "---\ntype: note\n---\nWhat was changed.\n");
