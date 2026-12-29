@@ -84,6 +84,16 @@ for (const kind of testBackends()) describe(`[${kind}] a limited page without a 
     }
   }, 60_000);
 
+  test('keeps its readers when a file larger than sync reads here gets its name, in a full sync too', async () => {
+    const { write, commit, page, sync, held } = await world('visibility: private\n', { 'people/bob-example.md': note() });
+    await sync();
+    write(`${NAME}.md`, note('', 'Alice runs the design team.\n'.repeat(900_000))); commit();
+    for (const full of [false, true]) {
+      await sync({ full });
+      expect([await text(page()), (await page())!.frontmatter.visibility, await held()]).toEqual(['Alice is leaving in May.', 'private', HELD]);
+    }
+  }, 120_000);
+
   test('is there before the folder: the first sync holds the file too, and imports it once the page is gone', async () => {
     const { page, sync, held, id } = await world('visibility: private\n', { [`${NAME}.md`]: note() });
     await sync();
