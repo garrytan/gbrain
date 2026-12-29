@@ -17,9 +17,9 @@ import { activateGeneration, itemSetHash, readLiveGeneration } from '../../src/c
 import { resolveRepairScope, type RepairResult } from '../../src/core/repair/core.ts';
 import { repairRunner } from '../../src/core/repair/registry.ts';
 import { handleToolCall } from '../../src/mcp/server.ts';
-import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { managedPersistenceEnabled } from '../../src/core/persistence/ownership.ts';
 import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { isolatedSharedSkillsEngine } from '../helpers/shared-skills-engine.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { pathologicalArms } from './harness.ts';
@@ -27,7 +27,13 @@ import { pathologicalArms } from './harness.ts';
 const SLUG = 'companies/probe-example';
 const VECTOR = '[' + [1, ...Array(1535).fill(0)].join(',') + ']';
 
+/** `gbrain init` makes a brain with managed writes, so the restore has to work there too: each case runs on both kinds. */
+let managed = false;
 async function withBrain(databaseUrl: string | undefined, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
+  for (managed of [false, true]) await withFreshBrain(databaseUrl, run);
+}
+
+async function withFreshBrain(databaseUrl: string | undefined, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-g2c-'));
   try {
     await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -53,9 +59,6 @@ async function seed(engine: BrainEngine, fact: string, at: string, claim?: { met
 
 const facts = (engine: BrainEngine) => engine.executeRaw<{ id: number; valid_until: string | null; consolidated: boolean; into: number | null }>(
   'SELECT id::int AS id, valid_until::text AS valid_until, consolidated_at IS NOT NULL AS consolidated, consolidated_into::int AS "into" FROM facts ORDER BY id');
-
-/** `gbrain init` makes a brain with managed writes, so the restore has to work there too. */
-let managed = false;
 
 async function repair(engine: BrainEngine, selection: GenerationsSelection, expectHash?: string): Promise<RepairResult> {
   if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
@@ -92,9 +95,8 @@ async function closeChain(engine: BrainEngine, ids: number[]): Promise<void> {
 beforeAll(() => configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} }));
 afterAll(() => resetGateway());
 
-for (const { backend, databaseUrl } of pathologicalArms()) for (const managedWrites of [false, true]) {
-  describe(`GBRA-161 PR 2 consolidation generations (${backend}, ${managedWrites ? 'managed' : 'direct'} writes)`, () => {
-    beforeAll(() => { managed = managedWrites; });
+for (const { backend, databaseUrl } of pathologicalArms()) {
+  describe(`GBRA-161 PR 2 consolidation generations (${backend})`, () => {
 
     test('repair generations restore reopens a chain an earlier version closed', async () => {
       await withBrain(databaseUrl, async engine => {
