@@ -429,7 +429,6 @@ function frozenStop(engine: BrainEngine, cfg: ReturnType<typeof loadConfig>): Au
   switch (engine.kind) {
     case 'pglite': return cfg?.database_path ? { afterMs: STOP_AFTER_MS, dataDir: cfg.database_path } : undefined;
     case 'postgres': return { afterMs: STOP_AFTER_MS, dataDir: null };
-    case 'rust': return undefined;
     default: {
       const unreachable: never = engine.kind;
       return unreachable;
