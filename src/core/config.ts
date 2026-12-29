@@ -45,6 +45,8 @@ export interface GBrainConfig {
   hooks?: { stop_push_debounce_min?: number | string };
   /** GST-2988: what a publish does with secrets in unpushed commits (file plane: engine-free publishers read it); default redact. */
   secrets?: { on_push?: 'redact' | 'refuse'; on_write?: 'off' | 'redact' | 'block' };
+  /** Whether gbrain adds or offers GSkills by itself (file plane: setup and post-upgrade read it engine-free; commands/setup-gskills.ts). */
+  gskills?: { install?: 'on' | 'off' };
   /** #7242 terminal hook (minions/terminal-hook.ts): file plane only, read by `gbrain jobs work`. */
   minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number } };
   /** The user's spending hook (spend-hook/setting.ts): file plane only, asked before every paid model call this machine makes. */
@@ -1748,6 +1750,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'skillpack.nag_disabled',
   'skills.save_dir', // gskills G5: file plane, engine-free (core/setup/skill-resolver-config.ts runSkillSaveDirConfigKey); where agent-saved skills go when no tier above it answers
   'skills.follow.enabled', 'skills.follow.publish', 'skills.follow.source', // GST-4236 G2: per-machine personal skill follow and auto-publish switches (file plane, engine-free)
+  'gskills.install', // on | off: whether setup adds or offers GSkills by itself (commands/setup-gskills.ts)
   // Self-upgrade (v0.42; file plane, read on the hot path)
   'self_upgrade.mode',
   'self_upgrade.channel',

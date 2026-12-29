@@ -405,6 +405,7 @@ src/core/core-memory.ts	execute_raw	3	#13930: coreMembersDigest, one digest of t
 src/core/cycle.ts	execute_raw	2
 src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/chronicle.ts	execute_raw	4
+src/core/cycle/concept-edited.ts	execute_raw	1	#13355: the versions saved since a page's synthesis, matched on frontmatter synthesized_at; no typed engine read filters versions that way
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
@@ -426,7 +427,7 @@ src/core/cycle/grade-takes.ts	execute_raw	4
 src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1
 src/core/cycle/patterns-plan.ts	execute_raw	1
-src/core/cycle/patterns.ts	execute_raw	11
+src/core/cycle/patterns.ts	execute_raw	12	+1 #13524: dropMovedPages reads the journal's committed maintenance writes of a page that moved, to tell the phase's own text from an edit
 src/core/cycle/phantom-redirect-managed.ts	execute_raw	6
 src/core/cycle/phantom-redirect.ts	execute_raw	8
 src/core/cycle/propose-takes-failures.ts	execute_raw	5

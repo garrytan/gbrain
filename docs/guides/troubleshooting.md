@@ -826,6 +826,17 @@ the budget for migration SQL and for the batches above. It doesn't lift the
 30-second caps that v160, v200 and v234 set on themselves, or the timeouts of
 migration handlers.
 
+**Online index builds.** Some migrations (v364 and similar) only build indexes
+with `CREATE INDEX CONCURRENTLY`. These builds block no writes and need no
+budget: on a direct or session connection they run without a time limit. They
+do wait for transactions that were open when they started, so check
+`gbrain doctor --locks` when one seems stuck. When gbrain can reach the
+database only through a transaction-mode pooler (port 6543), the pooler's
+connection limit ends a long build, and the error says so. Set
+`GBRAIN_DIRECT_DATABASE_URL` to the direct or session-pooler address (usually
+port 5432) and run `gbrain apply-migrations --yes`. The unfinished index is
+dropped and built again.
+
 ## A table gbrain did not create is in the way
 
 <a id="foreign-table"></a>

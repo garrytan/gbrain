@@ -50,6 +50,8 @@
  * small (operator surfaces via doctor and either splits or accepts).
  */
 
+import type { BrainEngine } from './engine.ts';
+
 /** The frontmatter key name. Treat as a stable contract — renaming
  *  this means rewriting every consumer of the skip semantic. */
 export const EMBED_SKIP_KEY = 'embed_skip';
@@ -103,7 +105,8 @@ export function buildEmbedSkipMarker(bytes: number, now: Date = new Date()): Emb
 }
 
 /** JS-side predicate for in-memory page objects. Returns true when the
- *  frontmatter has the embed-skip key set to any non-null value.
+ *  frontmatter has the embed-skip key, whatever its value: an empty
+ *  `embed_skip:` line (YAML null) marks the page, as in the SQL fragment.
  *
  *  Accepts `null`/`undefined` frontmatter (some paths construct page
  *  objects without one) and returns false — no frontmatter means no
@@ -114,8 +117,35 @@ export function buildEmbedSkipMarker(bytes: number, now: Date = new Date()): Emb
  *  shape change doesn't break this predicate. */
 export function isEmbedSkipped(frontmatter: Record<string, unknown> | null | undefined): boolean {
   if (!frontmatter) return false;
-  const value = frontmatter[EMBED_SKIP_KEY];
-  return value !== undefined && value !== null;
+  return frontmatter[EMBED_SKIP_KEY] !== undefined;
+}
+
+/**
+ * #13533: the marker was set by the owner, not by the size gate. The facts and takes of such a page are its text too, so
+ * they are never sent either. The size gate's `oversized` marker is about the body's length only, and a rewrite that
+ * leaves it out lets the gate measure the page again.
+ */
+export function isEmbedSkippedByOwner(frontmatter: Record<string, unknown> | null | undefined): boolean {
+  return isEmbedSkipped(frontmatter) && (frontmatter![EMBED_SKIP_KEY] as { reason?: unknown } | null)?.reason !== 'oversized';
+}
+
+/** SQL mirror of `isEmbedSkippedByOwner` for the pages row `alias`. */
+export const embedSkippedByOwnerSql = (alias: string): string =>
+  `(COALESCE(${alias}.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}' AND ${alias}.frontmatter->'${EMBED_SKIP_KEY}'->>'reason' IS DISTINCT FROM 'oversized')`;
+
+/** Whether the owner marked one of the pages `slugs` in `sourceId`. */
+export async function anyEmbedSkippedByOwner(engine: Pick<BrainEngine, 'readStoredPageHead'>, sourceId: string,
+  slugs: ReadonlyArray<string | null | undefined>): Promise<boolean> {
+  for (const slug of new Set(slugs)) {
+    const frontmatter = slug ? (await engine.readStoredPageHead(sourceId, slug))?.frontmatter : null;
+    if (isEmbedSkippedByOwner((typeof frontmatter === 'string' ? JSON.parse(frontmatter) : frontmatter) as Record<string, unknown> | null)) return true;
+  }
+  return false;
+}
+
+/** A write that may not set gate-owned markers (put_page, edit_page, remember) keeps the owner's marker of the page it replaces. */
+export function keepOwnerEmbedSkip(frontmatter: Record<string, unknown>, stored: Record<string, unknown> | null | undefined): void {
+  if (!isEmbedSkippedByOwner(frontmatter) && isEmbedSkippedByOwner(stored)) frontmatter[EMBED_SKIP_KEY] = stored![EMBED_SKIP_KEY];
 }
 
 /** JS-side filter for arrays of in-memory page objects. Returns a new
