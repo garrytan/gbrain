@@ -79,6 +79,7 @@ import { ItemRun } from '../item-failure.ts';
 import { rotationAfter, saveRotation } from '../repair/rotation.ts';
 import { phantomHasUnmovedRows, recordPhantomRedirectTombstone, repointMovedFactDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { markMovedOn } from '../persistence/moved-on.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 /** Tagged-union outcome of a single phantom-redirect attempt. */
 export type RedirectOutcome =
@@ -373,6 +374,7 @@ async function mergeIntoCanonicalFile(
   const stored = await readStoredBody(engine, sourceId, canonical);
   if (stored && !fileBodyMatchesStored(bytes, canonical, stored)) return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
   if (newBody === null) return { mode: 'none', canonicalId, renumber };
+  if (lossyRewriteRefusal(canonicalPath, newBody)) return { held: canonicalDriftToken(canonical, phantomSlug, sourceId, 'before') };
 
   let realCanonicalDir: string;
   try {
