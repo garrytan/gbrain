@@ -3035,8 +3035,9 @@ conversations in the preview.
   long one that is read in sections, and one still being read, is read again
   only where this extraction read it; a section where it found nothing can stay
   read when a later extraction or `--model` is involved.
-- **Not restored:** a fact another part of gbrain did not save because the run
-  had already saved the same one. The run's report page under `extracts/`
+- **Not restored:** the facts of a conversation whose page was purged; those of
+  one that is only deleted wait for its restore. Also a fact another part of
+  gbrain did not save because the run had already saved the same one. The run's report page under `extracts/`
   stays.
 
 A stopped apply goes on when you run the same command again within 7 days. A
