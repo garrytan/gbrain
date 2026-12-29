@@ -15,6 +15,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { adoptBrainFtsLanguage } from '../core/fts-language-stamp.ts';
 import { deriveSourceId } from '../core/google/types.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { automaticSyncLine } from '../core/sync-policy.ts';
 
 export interface SetupTailInput {
   account: string;
@@ -98,7 +99,7 @@ export async function runGoogleSetupTail(input: SetupTailInput): Promise<void> {
       process.stderr.write(
         `First sync: ${result.added + result.modified} pages (${result.status}).` +
           (partial ? ' The rest of the backfill resumes automatically on every future sync.' : '') +
-          ' Autopilot keeps this source synced on the autopilot interval from now on.\n',
+          ` ${automaticSyncLine(sourceId, (await engine.readSourceRow(sourceId))?.config, 'Autopilot keeps this source synced on the autopilot interval from now on.')}\n`,
       );
     } finally {
       clearTimeout(timer);

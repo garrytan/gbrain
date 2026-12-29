@@ -7,7 +7,7 @@ use gbrain_search::Pages;
 use gbrain_steps::day::{Day, Span, Zone};
 use gbrain_steps::name_key;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{PoisonError, RwLock};
 
 #[derive(Default)]
@@ -53,9 +53,64 @@ pub fn never_embedded(page: &Page) -> bool {
 
 /// The day a page says it is about. The day it was saved isn't one.
 pub fn date(page: &Page) -> Option<&str> {
-    let field = |name| page.frontmatter.get(name).and_then(Value::as_str).filter(|d| Day::parse(d).is_some());
+    dated(page).map(|d| d.1)
+}
+/// The same, with where the page says it.
+pub fn dated(page: &Page) -> Option<(&'static str, &str)> {
+    let field = |name| page.frontmatter.get(name).and_then(Value::as_str).filter(|d| Day::parse(d).is_some()).map(|d| (name, d));
     let ending = page.slug.rsplit('/').next().unwrap_or_default();
-    ["event_date", "date", "published"].into_iter().find_map(field).or_else(|| ending.get(..10).filter(|d| Day::parse(ending).is_some() && d.len() == 10))
+    let in_name = || ending.get(..10).filter(|d| Day::parse(ending).is_some() && d.len() == 10).map(|d| ("filename", d));
+    ["event_date", "date", "published"].into_iter().find_map(field).or_else(in_name)
+}
+
+/// The threes of characters in a name, each word with two spaces before it and one after it, as `pg_trgm` takes them. What starts alike counts more.
+fn threes(key: &str, mut each: impl FnMut(u64)) {
+    for word in key.split(' ').filter(|w| !w.is_empty()) {
+        let (mut a, mut b) = (' ', ' ');
+        for c in word.chars().chain([' ']) {
+            each((a as u64) << 42 | (b as u64) << 21 | c as u64);
+            (a, b) = (b, c);
+        }
+    }
+}
+/// A name that has less than this share of all threes in common with what is asked for isn't like it.
+const LIKE_LEAST: f32 = 0.3;
+
+/// What somebody remembers of a name.
+struct Partial {
+    key: String,
+    threes: HashSet<u64>,
+    /// Which threes it can have, to see fast that a name has nothing of it.
+    some: Box<[u64; 1024]>,
+}
+impl Partial {
+    fn new(key: String) -> Self {
+        let (mut all, mut some) = (HashSet::new(), Box::new([0; 1024]));
+        threes(&key, |t| {
+            all.insert(t);
+            some[Self::at(t).0] |= Self::at(t).1;
+        });
+        Self { key, threes: all, some }
+    }
+    fn at(three: u64) -> (usize, u64) {
+        let n = three.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48;
+        ((n >> 6) as usize, 1 << (n & 63))
+    }
+    /// How much a name is like it, from 0 to 1. None if it isn't, and doesn't have it in it either.
+    fn like(&self, name: &str) -> Option<f32> {
+        let mut hits = 0;
+        threes(name, |t| hits += usize::from(self.some[Self::at(t).0] & Self::at(t).1 != 0));
+        let mut share = 0.0;
+        if hits as f32 >= LIKE_LEAST * self.threes.len() as f32 {
+            let mut its = HashSet::new();
+            threes(name, |t| {
+                its.insert(t);
+            });
+            let both = its.intersection(&self.threes).count();
+            share = both as f32 / (its.len() + self.threes.len() - both).max(1) as f32;
+        }
+        (share >= LIKE_LEAST || name.contains(&self.key)).then_some(share)
+    }
 }
 
 impl Lookup {
@@ -94,6 +149,22 @@ impl Lookup {
 
     pub fn named(&self, key: &str, within: &Pages) -> Pages {
         self.0.read().unwrap_or_else(PoisonError::into_inner).names.get(key).map_or_else(Pages::new, |p| p & within)
+    }
+
+    /// The `count` pages with the names most like this one, or that have it in them, and how much alike they are. Of those that are as much alike as the
+    /// last one, all are here: only a slug can say which is first.
+    pub fn like(&self, partial: &str, within: &Pages, count: usize) -> Vec<(u32, f32)> {
+        let asked = Partial::new(name_key(partial));
+        if asked.key.is_empty() {
+            return Vec::new();
+        }
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let best = |page: u32| held.of.get(&page)?.0.iter().filter_map(|name| asked.like(name)).reduce(f32::max);
+        let mut all: Vec<(u32, f32)> = within.iter().filter_map(|p| Some((p, best(p)?))).collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let last = all.get(count.saturating_sub(1)).map_or(0.0, |a| a.1);
+        all.retain(|a| a.1 >= last);
+        all
     }
 
     pub fn words_only(&self, within: &Pages) -> Pages {

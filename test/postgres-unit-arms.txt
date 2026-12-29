@@ -136,6 +136,7 @@ test/conversation-owner-guard-gst3216.test.ts
 test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
 test/correction-ends-own-fact-behind-copies-14603.test.ts
+test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
@@ -892,6 +893,7 @@ test/memory-moment/scoped-corrections-shadow.test.ts
 test/memory-moment/scoped-corrections-v2.test.ts
 test/memory-moment/silent-wire-and-standing-rules.test.ts
 test/mentions-archived-sources-11441.test.ts
+test/migrate-after-backup-restore.serial.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
@@ -1207,6 +1209,7 @@ test/read-only-nowrite-guard.test.ts
 test/readers-label-setter.test.ts
 test/readers-noncanonical-owner-reads.test.ts
 test/readers-noncanonical.test.ts
+test/reads-follow-the-read-list.test.ts
 test/reason-trailers-gbra217.test.ts
 test/recall-other-names.test.ts
 test/recall-page-fill.test.ts
@@ -1246,6 +1249,7 @@ test/remote-round-trips-13054.test.ts
 test/remote-save-unreadable-facts.test.ts
 test/remote-writeback-lossless-13053.test.ts
 test/remove-link-strict-optional-13044.test.ts
+test/removed-source-grants.test.ts
 test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
@@ -1289,6 +1293,7 @@ test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
 test/restore-keeps-everything.test.ts
+test/restore-keeps-owner-choices.test.ts
 test/restore-keeps-page-trust.test.ts
 test/restored-page-survives-sync.test.ts
 test/restored-skills-source.test.ts
@@ -1302,6 +1307,7 @@ test/save-names-purged-rows.test.ts
 test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
+test/schema-use-keeps-file-config.test.ts
 test/scoped-correction-save-privacy.test.ts
 test/scripts/postgres-arm-databases.test.ts
 test/scripts/test-stress-postgres.test.ts
@@ -1507,6 +1513,7 @@ test/transcripts-archive-deleted-days.test.ts
 test/transcripts-archive-grok-growth-12639.test.ts
 test/transcripts-archive-left-out-report.test.ts
 test/transcripts-archive-long-sessions.test.ts
+test/transcripts-archive-source-choice.test.ts
 test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts

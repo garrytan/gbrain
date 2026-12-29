@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
+import { dropSourceFromGrants } from '../grants/removed-source.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -347,6 +348,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     // connection checked out. The final transaction rejects new pending mirrors.
     const manifests=new Map<string,WorktreeManifest>();
     let missingCheckout:string|undefined;
+    let changedGrants:string[]=[];
     const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
     const sameBinding=!!root&&!!currentBinding?.local_path&&containsPath(currentBinding.local_path,root.worktree)
       &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
@@ -516,6 +518,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         pagesDeleted+=Number(impact.count);
         await keepFactReadersWithoutPages(tx,{leaving:input.sourceId});
         await tx.executeRaw(`WITH gone AS (DELETE FROM sources WHERE id=$1 AND incarnation=$2::uuid RETURNING id),${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')} SELECT 1`,[input.sourceId,incarnation]);
+        changedGrants=await dropSourceFromGrants(tx,input.sourceId);
         await tx.executeRaw(`WITH ${removedSourceScrubCtes('true')} SELECT 1`,[input.sourceId]);
         await dropKeptFromSource(tx,input.sourceId);
         await scrubCapturedSource(tx,input.sourceId); // images of pages deleted before the purge, which no batch returned, hold their bodies too
@@ -544,6 +547,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     return topologyReceipt(row);
     });
     await refreshManagedFilesystemRoots(engine,managedFilesystemDatastorePath(engine)).catch(()=>{});
+    for(const line of changedGrants) console.error(`[gbrain] ${line}`);
     return receipt;
     }catch(error){
       if(retiredPages&&error instanceof OperationError&&!error.suggestion?.startsWith('Only the'))

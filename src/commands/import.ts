@@ -16,7 +16,7 @@ import { importFile, importImageFile, isImageFilePath, type ImportResult } from 
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
-import { gbrainPath } from '../core/config.ts';
+import { gbrainPath, isConfigTruthy } from '../core/config.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
@@ -572,7 +572,7 @@ export async function runImport(
 
   if (!allowNoncanonicalRoot) {
     try {
-      const strictRoot = (await engine.getConfig('import.require_configured_root')) === 'true';
+      const strictRoot = isConfigTruthy(await engine.getConfig('import.require_configured_root'));
       if (strictRoot) {
         const configuredRoots = await listConfiguredRoots(engine, sourceId ?? 'default');
         if (configuredRoots.length === 0) {
