@@ -911,7 +911,8 @@ notes with a short summary of the behaviour changes since the previous stable
 (`upgradeSummary()` in `src/core/upgrade-summary.ts`, the same summary
 `gbrain post-upgrade` prints, left out when it alone would not fit), then every
 CHANGELOG entry since it, newest first; the oldest entries drop with a link to the full CHANGELOG once the notes would pass
-GitHub's 125,000-character limit. A rollback keeps the notes.
+GitHub's 125,000-character limit. When the newest entry alone is too
+long, its beginning stays and the link leads to the rest. A rollback keeps the notes.
 
 A forward promotion never moves Latest to an older release than the one it
 marks now, because binaries released before this rule download

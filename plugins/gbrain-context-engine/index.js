@@ -8220,6 +8220,12 @@ var init_registry = __esm(() => {
   init_policy();
 });
 
+// src/core/search/word-vote.ts
+var WORD_VOTE;
+var init_word_vote = __esm(() => {
+  WORD_VOTE = Symbol("gbrain.word_vote");
+});
+
 // src/core/quarantine.ts
 function quarantineFilterFragment(pageAlias) {
   return `NOT (COALESCE(${pageAlias}.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}')`;
@@ -8392,6 +8398,7 @@ function isMissingSchemaObject(error, kind, names) {
 }
 var storedSlugScope, ATOMS_SCAN_HASH_KEY = "atoms_scan_hash", HASH_EPHEMERAL_FRONTMATTER_KEYS, _warnedKeys, _warnedLast;
 var init_utils = __esm(() => {
+  init_word_vote();
   init_quarantine();
   init_embed_skip();
   init_page_shape();
@@ -9894,7 +9901,41 @@ var init_safe_chunks = __esm(() => {
 });
 
 // src/core/search/source-boost.ts
-var init_source_boost = () => {};
+var FOLDER_STANDING, DEFAULT_SOURCE_BOOSTS;
+var init_source_boost = __esm(() => {
+  FOLDER_STANDING = {
+    "originals/": 1.5,
+    "concepts/": 1.3,
+    "writing/": 1.4,
+    "people/": 1.2,
+    "companies/": 1.2,
+    "deals/": 1.2,
+    "meetings/": 1.1,
+    "media/articles/": 1.1,
+    "media/repos/": 1.1,
+    "yc/": 1,
+    "civic/": 1,
+    "daily/": 0.8,
+    "media/x/": 0.7,
+    "openclaw/chat/": 0.5,
+    "archive/": 0.5,
+    "extracts/": 0.3,
+    "actions/": 0.3
+  };
+  DEFAULT_SOURCE_BOOSTS = {
+    ...FOLDER_STANDING,
+    "originals/": 1.1,
+    "writing/": 1.08,
+    "concepts/": 1.06,
+    "people/": 1.04,
+    "companies/": 1.04,
+    "deals/": 1.04,
+    "meetings/": 1.02,
+    "media/articles/": 1.02,
+    "media/repos/": 1.02,
+    "daily/": 0.95
+  };
+});
 
 // src/core/search/sql-ranking.ts
 function escapeLikePattern(s) {
