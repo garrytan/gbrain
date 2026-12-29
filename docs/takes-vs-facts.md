@@ -79,6 +79,12 @@ ended the older facts of a group. It could end a fact that was still true, so it
 is gone. Facts and takes it already wrote stay. `consolidated_at` and
 `consolidated_into` still name the take a fact became.
 
+A take it wrote is in the database only, so the page's `## Takes` section doesn't
+list it. Saving or rebuilding the page keeps it all the same. When a row of the
+section has its number, that row is stored and the older take moves to the next
+free number. To remove one, list it in the section once, save, and take the row
+out again.
+
 To replace an old fact, say which one: `remember` with `replaces: "<fact_id>"` and
 `valid_from`. A fact an earlier version ended is still saved:
 `gbrain recall <page> --include-expired --json` shows it with its end date

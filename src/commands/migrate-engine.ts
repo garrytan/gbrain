@@ -38,7 +38,8 @@ import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { readClosedSources } from '../core/belief/closed-sources.ts';
 import { copyPurgedFactIds, skipPurgedFactIds } from '../core/facts/purge-places.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { clearTargetKeepingCopy } from './migrate-force.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
@@ -1092,10 +1093,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     if (opts.force) {
       console.log('--force: wiping target brain...');
       clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
-      await targetEngine.transaction(async tx => {
-        await tx.executeRaw('DELETE FROM pages');
-        await clearForcedTarget(tx);
-      });
+      await clearTargetKeepingCopy(targetEngine, targetConfig);
       manifest = null;
     } else if (conflict && conflict !== 'other') {
       nonEmptyMessage = conflict.why;
@@ -1113,7 +1111,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   }
   if (nonEmptyMessage) {
     console.error(nonEmptyMessage);
-    console.error('Run with --force to overwrite, or migrate to an empty brain.');
+    console.error('Run with --force to replace it (gbrain keeps and names a copy first), or migrate to an empty brain.');
     try { await targetEngine.disconnect(); } finally { resumeAutopilot(); }
     setCliExitVerdict(1);
     return;

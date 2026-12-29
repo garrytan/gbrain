@@ -447,7 +447,8 @@ describe('gbrain pglite-repair — the happy path (real PGLite)', () => {
     expect(receipt.reset_segment).toMatch(/^[0-9A-F]{24}$/);
     expect(existsSync(receipt.backup_path)).toBe(true);
     expect(existsSync(join(receipt.backup_path, 'pg_wal'))).toBe(true);
-    expect(receipt.restore_command).toContain(`${receipt.backup_path}/pg_wal`);
+    expect(receipt.restore_command).toBe(`mv ${dir} ${dir}.repaired && mv ${receipt.backup_path} ${dir}`);
+    expect(existsSync(join(receipt.backup_path, 'base'))).toBe(true); // the whole folder, so the swap is a complete undo
 
     // 4) The repaired dir opens WITHOUT auto-repair firing, data intact.
     const engine2 = new PGLiteEngine();

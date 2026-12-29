@@ -114,6 +114,14 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   and so do the facts of a Facts section you delete as a whole: those can be
   written back, so delete the lines and keep the table.
 
+- **A rebuilt brain still knows who said what.** When GBrain saves a claim you
+  didn't write yourself as a row of a page's `## Facts` table, the end of the
+  row's `context` cell says so: `origin: outside text`, `origin: agent` or
+  `origin: user, told to an agent`. A brain built again from the files trusts
+  the row no further than that note. `gbrain trust confirm f<id>` takes the
+  note away. Rows saved before this have no note and read at their page's
+  trust ([format](fence-format.md)).
+
 These defaults come from a preregistered paid eval with Opus 5.5, Sonnet 5.5
 and GPT-6.1 Sol (gbrain-evals
 `docs/benchmarks/2026-10-08-memory-trust-results-paid.md`). With labels shown,
