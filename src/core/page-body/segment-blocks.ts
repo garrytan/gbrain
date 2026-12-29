@@ -24,6 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { BLOCK_MAX_BYTES, blockTooLargeError, bodyRowWork, confirmBodyPin, openSegmentedBody, readBodyRange, trustedSegments, type BodyPin } from './read-range.ts';
 import { ledgerApplies } from './segment-ledger.ts';
+import { blankHiddenText } from '../remote-body.ts';
 import { cutBlocked, SEGMENTER_VERSION } from './segmenter.ts';
 import { assertGenerationTiles } from './body-tiling.ts';
 import { readEntryState } from './entry-state.ts';
@@ -79,6 +80,8 @@ export interface BodyBlockOptions {
    * read. A block after a skipped run has `at` NaN.
    */
   want?: (run: { seqs: readonly number[]; first: boolean }) => boolean;
+  /** Blank what a remote reader of the page does not get (blankHiddenText); a block holds each protected table whole. */
+  readable?: boolean;
   /** Asked before each segment is read: true ends the read with BodyReadStopped (a caller's time budget ran out). */
   stop?: () => boolean;
   /**
@@ -195,7 +198,7 @@ export async function* bodyBlocks(engine: BrainEngine, page: { id: number; slug:
         }
       };
       for await (const text of runBlocks(segments(), run[0]!.byteStart, { slug: page.slug, sourceId: body.sourceId }, body.stale, collect)) {
-        const block = { region, text, at };
+        const block = { region, text: opts.readable ? blankHiddenText(text) : text, at };
         at += text.length;
         yield block;
       }

@@ -37,6 +37,7 @@
 import { createHash } from 'crypto';
 import type { BrainEngine } from './engine.ts';
 import { isMissingSchemaObject } from './utils.ts';
+import { blankHiddenText } from './remote-body.ts';
 import { CJK_SLUG_CHARS } from './cjk.ts';
 import { stripCodeBlocks, isCrossSourceLinksEnabled } from './link-extraction.ts';
 // #4222: shared generic-token reject list — same list gates enrichEntity
@@ -1093,7 +1094,7 @@ export interface PreparedMentionScan {
 
 export function prepareMentionScan(text: string): PreparedMentionScan {
   if (!text) return { stripped: '', tokens: [], tokenSet: new Set() };
-  const stripped = maskLinkSyntax(stripCodeBlocks(text, { onHtmlComment: () => {} }));
+  const stripped = maskLinkSyntax(stripCodeBlocks(blankHiddenText(text), { onHtmlComment: () => {} }));
   const tokens = tokenizeForScan(stripped);
   return { stripped, tokens, tokenSet: new Set(tokens.map(t => t.text)) };
 }

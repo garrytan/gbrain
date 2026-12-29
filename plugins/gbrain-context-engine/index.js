@@ -12052,6 +12052,7 @@ var init_remote_body = __esm(() => {
   init_batch_rows();
   init_timeline_marker();
   init_fence_scan();
+  init_fence_shared();
   init_withdrawal_schema();
   PROTECTED_PAIRS = [
     { begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END },

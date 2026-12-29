@@ -21,7 +21,7 @@ import { planSegmentDerivations, segmentDerivationContextHash, type LiveSegment,
   type SegmentDerivationRow } from './derivations.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
 import { derivationClaimCandidateSql, derivationHoldsClaimSql, derivationScopeLockSql, derivationSweepScopeSql, foldSql } from './schema.ts';
-import { bodyBlocks, type BodyBlock } from './segment-blocks.ts';
+import { bodyBlocks, type BodyBlock, type BodyBlockOptions } from './segment-blocks.ts';
 import { ledgerApplies, readBodyLedger } from './segment-ledger.ts';
 import { SEGMENTER_VERSION } from './segmenter.ts';
 import type { BodyRegion, ManifestRow } from './types.ts';
@@ -166,14 +166,14 @@ function splitRuns<O>(kind: UnpaidDerivationKind, scope: DerivationScope, inputs
  * moved from the scope's.
  */
 export async function readRuns(engine: BrainEngine, scope: DerivationScope, wanted: ReadonlySet<number> | ((run: DeriveRun) => boolean),
-  onBlock: (run: DeriveRun | null, block: BodyBlock) => void | Promise<void>, opts: { separator?: string } = {}): Promise<void> {
+  onBlock: (run: DeriveRun | null, block: BodyBlock) => void | Promise<void>, opts: Pick<BodyBlockOptions, 'separator' | 'readable'> = {}): Promise<void> {
   if (typeof wanted !== 'function' && !wanted.size) return;
   const wants = typeof wanted === 'function' ? wanted : (run: DeriveRun) => wanted.has(run.index);
   const bySeq = new Map(scope.runs.map(run => [run.seqs[0]!, run]));
   let current: DeriveRun | null = null;
   const page = { id: scope.pageId, slug: scope.slug, source_id: scope.sourceId };
   for await (const block of bodyBlocks(engine, page, {
-    ...(opts.separator !== undefined ? { separator: opts.separator } : {}),
+    ...opts,
     want: ({ seqs }) => {
       const run = bySeq.get(seqs[0]!);
       if (!run || run.seqs.length !== seqs.length || run.seqs.some((seq, i) => seq !== seqs[i])) throw new SegmentDerivationRaced(scope.slug);

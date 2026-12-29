@@ -4,6 +4,7 @@ import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END }
 import { sanitizeText } from './batch-rows.ts';
 import { stripMaterializedMarkers } from './timeline-marker.ts';
 import { protectedRegions, type FencePair } from './fence-scan.ts';
+import { parseRowCells } from './fence-shared.ts';
 import { normalizeLoweredClaim } from './facts/withdrawal-schema.ts';
 
 // Index 0 is the facts pair: its world rows are re-rendered, never dropped.
@@ -64,6 +65,40 @@ export function renderFactsRegion(region: string, includeWithdrawn = false, omit
     // A protected block that cannot be parsed is omitted, never echoed.
   }
   return '';
+}
+
+/**
+ * `body` with everything sanitizeRemoteBody leaves out blanked, each character but a newline: what derived links and
+ * mentions read, so offsets stay those of the stored text. A table that can't be read is blanked whole.
+ */
+export function blankHiddenText(body: string): string {
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  if (!regions.length && truncatedAt === -1) return body;
+  const blank = (text: string) => text.replace(/[^\r\n]/g, ' ');
+  const output: string[] = [];
+  let cursor = 0;
+  for (const { start, end, pair } of regions) {
+    const region = body.slice(start, end);
+    output.push(body.slice(cursor, start), pair === 0 ? blankHiddenRows(region, blank) : blank(region));
+    cursor = end;
+  }
+  output.push(truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt) + blank(body.slice(truncatedAt)));
+  return output.join('');
+}
+
+function blankHiddenRows(region: string, blank: (text: string) => string): string {
+  let open = new Set<number>();
+  try {
+    const { facts, warnings } = parseFactsFenceFor(region, { reader: true });
+    const hidden = new Set(facts.filter(row => row.visibility !== 'world' || row.forgotten).map(row => row.rowNum));
+    if (!warnings.length) open = new Set(facts.map(row => row.rowNum).filter(n => !hidden.has(n)));
+  } catch {
+    // A table that cannot be parsed is blanked, never echoed.
+  }
+  return region.split('\n').map(line => {
+    const number = parseRowCells(line)?.[0] ?? '';
+    return /^\d+$/.test(number) && open.has(Number(number)) ? line : blank(line);
+  }).join('\n');
 }
 
 /** Whether a remote read of `body` leaves out more than single rows: a table it can't read, or all that comes after a marker nothing closes. */

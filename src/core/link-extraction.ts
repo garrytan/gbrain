@@ -16,6 +16,7 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
+import { blankHiddenText } from './remote-body.ts';
 import { ENTITY_REF_RE, barePathMatches, entityRefMatches, fileLinkMatches, fileWikilinkMatches, genericWikilinkMatches,
   labelWikilinkMatches, qualifiedWikilinkMatches, sameDirMatches, wikilinkMatches, wikilinkSpanMatches } from './link-patterns.ts';
 import { datedLines, hasExplicit, narrativeRefs } from './link-temporal-evidence.ts';
@@ -127,8 +128,9 @@ export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidat
 // 2026-10-05T03: typed relation lines (core/line-grammar.ts) state their link's type; a per-edge verb that
 // belongs to another link in the window no longer types this one; "joined [X] as <role>" reads as works_at.
 // 2026-12-18: #12830 — exclude transcript pages from wanted_links and filter shell/non-note-asset wanted targets.
+// 2026-12-28: links and their context come from the text every reader of the page gets.
 // A bump needs its entry in EXTRACTOR_BUMP_NOTES (link-extraction-watermark.ts), copied into the CHANGELOG at ship.
-export const LINK_EXTRACTOR_VERSION_TS = '2026-12-18T00:00:00Z';
+export const LINK_EXTRACTOR_VERSION_TS = '2026-12-28T00:00:00Z';
 
 // ─── Entity references ──────────────────────────────────────────
 
@@ -742,7 +744,7 @@ export async function extractPageLinks(
     ? { links: [], attendanceComplete: true }
     : await extractBodyLinks(slug, content, pageType, resolver, bodyOpts);
   // Publication reads these inside its transaction (link-temporal-apply.ts), so a page it could not read stops here.
-  withScanLimit(() => { for (const line of datedLines(content)) hasExplicit(line.text); narrativeRefs(content); });
+  withScanLimit(() => { const open = blankHiddenText(content); for (const line of datedLines(open)) hasExplicit(line.text); narrativeRefs(open); });
   const fm = await frontmatterLinks(slug, frontmatter, pageType, resolver, opts);
   return { candidates: dedupeCandidates([...body.links.map(link => link.candidate), ...fm.candidates]), unresolved: fm.unresolved,
     attendanceComplete: body.attendanceComplete && fm.attendanceComplete };
@@ -768,7 +770,8 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
     resumedAt = performance.now();
   };
   // The links fence is projected as its own edges (links-fence-projection.ts); its cells are not body references.
-  content = withScanLimit(() => maskLinksFence(content));
+  // A link and its context are open to every reader of the page, so they come only from text such a reader gets.
+  content = withScanLimit(() => maskLinksFence(blankHiddenText(content)));
   const links: BodyLinkCandidate[] = [];
   const shift = opts.window?.offset ?? 0;
   const inWindow = (idx: number) => !opts.window || (idx >= opts.window.start && idx < opts.window.end);

@@ -1,3 +1,4 @@
+import { blankHiddenText } from './remote-body.ts';
 import { dirname, join } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import { extractPageLinks, extractMarkdownLinks, stripCodeBlocks, buildBasenameIndex, queryBasenameIndex,
@@ -301,7 +302,7 @@ function explicitBodyMarkdownTargets(
   }
   const canonical = (target: string) => effectiveAliases.get(target) ?? target;
   const fileDir = dirname(`${slug}.md`);
-  const scanContent = stripCodeBlocks(bodyContent, { onHtmlComment: () => {} });
+  const scanContent = stripCodeBlocks(blankHiddenText(bodyContent), { onHtmlComment: () => {} });
   let basenameIndex: Map<string, string[]> | undefined;
   for (const { relTarget } of extractMarkdownLinks(scanContent, false)) {
     const direct = resolveFileBodySlug(fileDir, relTarget, lookupSlugs);

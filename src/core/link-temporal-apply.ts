@@ -23,6 +23,7 @@ import { datedLines, explicitTargetSlugs, narrativeRefs, rowKey, temporalEvidenc
 import { refreshRelationships, type RelationshipKey } from './link-relationships.ts';
 import { temporalLinkTypes } from './link-validity.ts';
 import { inlineTransitionsFrom, rangedRelationLines, type RangedRelationLine } from './link-effective.ts';
+import { blankHiddenText } from './remote-body.ts';
 import { pipelined } from './page-state/transactions.ts';
 
 type Tx = Pick<BrainEngine, 'executeRaw'>;
@@ -34,8 +35,8 @@ export interface TemporalBody extends TemporalInputs { ranged: RangedRelationLin
 
 /** The TemporalBody of a body held as strings. */
 export function temporalBodyOf(page: { compiled_truth: string; timeline?: string | null }): TemporalBody {
-  const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
-  return { lines: datedLines(content), narrative: narrativeRefs(page.compiled_truth), ranged: rangedRelationLines(content) };
+  const truth = blankHiddenText(page.compiled_truth ?? ''), content = blankHiddenText(`${page.compiled_truth}\n${page.timeline ?? ''}`);
+  return { lines: datedLines(content), narrative: narrativeRefs(truth), ranged: rangedRelationLines(content) };
 }
 
 export interface TemporalApplyResult {

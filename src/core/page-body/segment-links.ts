@@ -117,7 +117,7 @@ export class WindowCutter {
 export async function* bodyWindows(engine: BrainEngine, page: { id: number; slug: string; source_id?: string },
   opts: BodyBlockOptions = {}): AsyncIterable<BodyWindow> {
   const cutter = new WindowCutter();
-  for await (const block of bodyBlocks(engine, page, opts)) yield* cutter.push(block);
+  for await (const block of bodyBlocks(engine, page, { ...opts, readable: true })) yield* cutter.push(block);
   yield* cutter.flush();
 }
 
@@ -126,7 +126,7 @@ export async function segmentedRoleText(engine: BrainEngine, page: { id: number;
   opts: BodyBlockOptions = {}): Promise<string> {
   const found: Array<string | null> = [null, null, null];
   const open: string[] = [];
-  for await (const block of bodyBlocks(engine, page, opts)) {
+  for await (const block of bodyBlocks(engine, page, { ...opts, readable: true })) {
     rolePriorPhrases(roleTriggerText(block.text, open)).forEach((phrase, i) => { found[i] ??= phrase; });
     if (found.every(Boolean)) break;
     openHeadings(block.text, open);
@@ -150,7 +150,7 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
     const isTranscriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
     const speakers = new Set<string>();
     let transcriptLevel: number | null = null;
-    for await (const block of bodyBlocks(engine, page, opts)) {
+    for await (const block of bodyBlocks(engine, page, { ...opts, readable: true })) {
       transcriptLevel = collectPlainColonSpeakerKeys(block.text, isTranscriptLike, speakers, 2, transcriptLevel);
       if (speakers.size >= 2) break;
     }
@@ -316,7 +316,7 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
       }
     }
     openHeadings(block.text, open as string[]);
-  });
+  }, { readable: true });
   close();
 
   const found: Array<string | null> = [null, null, null];
@@ -435,7 +435,7 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
         used.set(run.index, (used.get(run.index) ?? 0) + block.text.length);
       }
       for (const w of cutter.push(block)) await onWindow(w);
-    });
+    }, { readable: true });
     for (const w of cutter.flush()) await onWindow(w);
     for (const [index, record] of records) {
       const output = outputs.get(index)!;
