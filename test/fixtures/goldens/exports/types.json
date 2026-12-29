@@ -8247,6 +8247,13 @@
         ]
       },
       {
+        "kind": "variable",
+        "name": "READER_THINKING_MAX_TOKENS",
+        "signature": [
+          "4096"
+        ]
+      },
+      {
         "kind": "interface",
         "members": [
           "context_chars: number",
@@ -8360,6 +8367,13 @@
         "name": "resolveReaderConfig",
         "signature": [
           "(input?: { mode?: string; maxTokens?: number; }) => ReaderConfig"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "withThinkingRoom",
+        "signature": [
+          "(config: ReaderConfig, model: string) => ReaderConfig"
         ]
       }
     ],

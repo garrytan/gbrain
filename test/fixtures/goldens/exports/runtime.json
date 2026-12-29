@@ -2745,6 +2745,7 @@
         "READER_PROMPT_SHA",
         "READER_PROMPT_VERSION",
         "READER_SYSTEM_TEXT",
+        "READER_THINKING_MAX_TOKENS",
         "buildReaderRequest",
         "buildReaderUserText",
         "generateAnswer",
@@ -2753,7 +2754,8 @@
         "readerUsageFromGateway",
         "readerUsageFromMessage",
         "renderRetrievedAsHypothesis",
-        "resolveReaderConfig"
+        "resolveReaderConfig",
+        "withThinkingRoom"
       ],
       "./extract": [
         "STALE_TIME_BUDGET_MS",
