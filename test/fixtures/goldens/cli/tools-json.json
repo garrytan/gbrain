@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 374417,
-    "stdoutSha256": "6520561f30815422663e5af1eb000e7a36e6e6c56f201eb62ac4de53c820b9e5",
+    "stdoutBytes": 374901,
+    "stdoutSha256": "2b1680002d048dcfcc23e37614c8b446ad3bf4e72866c84dab476d6f32f43b2f",
     "toolNames": [
       "remember",
       "entity",

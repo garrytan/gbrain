@@ -81,18 +81,15 @@ Run these BEFORE composing the briefing sections. All four pulls are read-only.
    1. **Contradictions resolved overnight** — the `--supersessions` output. Lead
       with these because they're new corrections to your model of the world.
    2. **Top mentions** — `top_entities` from `--rollup` (top 5 entity slugs by
-      count in this log).
-   3. **New facts since last briefing** — not in this output: `--supersessions`
-      prints replaced facts only. Take them from the primary facts call in Step 1
-      and group them by entity; include `kind`, `notability`, and `confidence`.
+      fact count in the window).
+   3. **New facts since last briefing** — group the `facts` array under each
+      entity from the rollup; include `kind`, `notability`, and `confidence`.
    4. **Pending consolidation footer** — when `pending_consolidation_count > 0`,
       note `N facts await dream-cycle consolidation` so the operator can decide
       whether to run `gbrain dream` before reading further.
 
    The `--since-last-run` flag advances `~/.gbrain/recall-cursors/<source>.json`
-   so the next briefing picks up exactly where this one left off. The replaced-facts
-   log keeps its own position (`<source>.supersessions.json`), so this command
-   leaves the new facts for Step 1. If you're
+   so the next briefing picks up exactly where this one left off. If you're
    running this as a cron job, pass `--source <slug>` or set `GBRAIN_SOURCE`
    explicitly — cron doesn't start in your repo-root cwd, so dotfile resolution
    may miss the right source. Thin-client installs (`gbrain init --mcp-only`)
@@ -186,6 +183,10 @@ prep (`interview-prep`).
   the supersession log **only** and omits ordinary new facts, run a **second**
   call `recall({ since: "<ISO-window>", supersessions: true })` when checking
   superseded claims.
+- **Step 0d leaves the new facts for this step:** its `--supersessions` command
+  prints replaced facts only and keeps a position of its own
+  (`<source>.supersessions.json`), so take the new facts from the primary facts
+  call and group them by entity.
 
 #### Step 2 — Pull salience, anomalies, and brain health bands
 
