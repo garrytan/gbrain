@@ -1263,7 +1263,7 @@ for (const backend of testBackends()) {
           FH10,
           FS10,
           '| 1 | Duplicate lossy claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
-          '| 2 | Duplicate lossy claim | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |',
+          '| 2 | Duplicate lossy claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
         ),
       );
       await operationsByName.put_page!.handler(ctx, { slug: dupLossySlug, content: dupLossyDoc, request_id: randomUUID() });
@@ -1281,7 +1281,7 @@ for (const backend of testBackends()) {
           FH10,
           FS10,
           '| 1 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
-          '| 2 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |',
+          '| 2 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
         ),
       );
       await operationsByName.put_page!.handler(ctx, { slug: dupApplySlug, content: dupCleanDoc, request_id: randomUUID() });
@@ -1297,7 +1297,7 @@ for (const backend of testBackends()) {
           FH10,
           FS10,
           '| 1 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
-          '| 2 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |',
+          '| 2 | Duplicate apply claim | fact | 1.0 | world | medium | 2026-01-01 |  | manual |  |',
         ),
       );
       await operationsByName.put_page!.handler(ctx, { slug: dupApplySlug, content: dupNowLossyDoc, expected_revision: dupCleanSnap.revision, request_id: randomUUID() });

@@ -336,6 +336,7 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
 - `id` — opaque STRING (gbrain serializes integers; another implementation may
   use UUIDs). On `status: "duplicate"` it is the EXISTING fact's id.
 - `status` — `inserted` \| `duplicate` \| `superseded`. **Branch on `status`,
+<<<<<<< origin/master
   never on `status_text`** (the human rendering). Supersession is
   implementation-defined; the reference rule: same entity + same kind +
   similarity above the dedup threshold + different text = the new fact
@@ -343,6 +344,32 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   the new one [may not end it](#what-may-end-a-fact-additive). When gbrain
   had only extracted the same fact from a page, the response is `superseded` too:
   the caller's fact replaces that one, so a change of the page can't remove it.
+=======
+  never on `status_text`** (the human rendering). `duplicate`: an active fact
+  already states this claim (letter case and sentence punctuation aside) and
+  everything the call states beside it: the claim fields, `valid_from` and
+  `ttl`. An input the call leaves out is not a difference, and a `ttl` said
+  again is the same end when it lands within a tenth of its length, a day at
+  most. `superseded`: the call named the outdated fact with `replaces`, linked
+  a copy of the same claim saved without an entity, or added something the
+  saved copy lacks (a claim field, a start date, a later end); the new fact
+  keeps what the call left out. `inserted` also when the text is known but the
+  call states another value, unit, period, metric or start date, or an earlier
+  end: both stay, and only `replaces` ends one. So is a start date later than
+  the moment an undated fact was saved, because that fact was already true.
+  A claim with a `weekly`, `monthly`, `quarterly` or `annual` period and no
+  `valid_from` is as of now (or of the date the page itself has) and is saved
+  with that date, so the same sentence next month is a new figure. Dates count
+  to the second. GBrain never ends or drops a fact because another one reads
+  like it, and reads no date or number from the text.
+- `similar_facts` — optional: up to five active facts about the same entity
+  that read like the saved one, `[{ fact_id, fact, valid_from }]`, only ones
+  the caller could recall, each text cut at 300 characters. All of them stay.
+  When the new fact makes one untrue ("X at acme-example" → "X left
+  acme-example"), send the same fact again with `replaces` set to its
+  `fact_id`. A repeated request names the same ones. Absent when there is none,
+  and when the call already passed `replaces`.
+>>>>>>> 6a9525f554
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -404,10 +431,21 @@ code prefix and a `suggestion`: `target_withdrawn` (forgotten facts are not
 replaceable; remember without `replaces`), `target_superseded` (names the fact
 that replaced it), `target_expired`, `replaces_entity_mismatch`,
 `replaces_cross_page` (forget the old fact, then remember),
+<<<<<<< origin/master
 `replaces_visibility_mismatch` (an explicit `visibility` that differs from the
 target's; pass the target's visibility), and
 `replaces_duplicate` (another active fact already states the new claim). New
 text equal to the target is `status: duplicate` and changes nothing. On success
+=======
+and `replaces_visibility_mismatch` (an explicit `visibility` that differs from
+the target's; pass the target's visibility). When another active fact already
+states the new claim, no second copy is saved: the target ends in favor of that
+fact, and `id` names it. The target sent again with nothing changed is
+`status: duplicate` and changes nothing; any change, a single symbol, date or
+number included, replaces it. When only the spelling, a date or a claim field
+changes, the new fact keeps the target's other dates and claim fields. Another
+`claim_metric` is another claim: state its value and unit too. On success
+>>>>>>> 6a9525f554
 `status` is `superseded`, `superseded_fact_id` names the replaced fact and
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
@@ -424,7 +462,9 @@ Remembering a claim with an entity (given or inferred) when the same claim is
 an active fact saved without an entity, in the same source and visibility,
 links that copy as if `replaces` named it: `status: superseded`,
 `superseded_fact_id` names the unlinked copy, `replaced_by_caller` is absent,
-and `status_text` says there is nothing to forget. When `replaces` would refuse
+and `status_text` says there is nothing to forget. The linked fact keeps the
+copy's dates and claim fields unless the call states its own; a copy in another
+spelling, or that differs in one the call states, is another fact and stays. When `replaces` would refuse
 (for example `replaces_cross_page`), the fact is saved as a new one instead.
 
 #### remember content_origin (additive)
@@ -875,7 +915,15 @@ Expire a fact by its opaque string `fact_id` (alias `id`, from `remember` or
 already-expired fact returns `expired: false` (success); unknown id ⇒
 `not_found`. Facts are expired with an audit trail, never deleted.
 
-Response: `{ id, expired, reason, protocol_version }`.
+Response: `{ id, expired, reason, protocol_version }`, plus `also_expired` when
+other facts ended with it.
+
+A forget withdraws the sentence, so every active fact about the same entity
+with that text (letter case and sentence punctuation aside) ends too, whatever
+its date or number, and the sentence cannot be saved again. `also_expired`
+(strings, up to 100) names those facts. To correct one month of a series and
+keep the others, send the corrected fact with `replaces` instead of
+forgetting it; to drop one, save the others again in new words.
 
 A fact saved without an entity withdraws its claim under every entity. When the
 same claim is active on entity-linked facts (same source and visibility),
