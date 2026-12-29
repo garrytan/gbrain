@@ -45,7 +45,6 @@ export const MANAGED_PHASE_TABLE: Readonly<Record<CyclePhase, ManagedPhaseEntry>
   patterns: { tier: 'filesystem', class: 'writes', reason: 'Pattern pages publish through the maintenance coordinator.' },
   synthesize_concepts: { tier: 'paid', class: 'writes', reason: 'Concept pages publish through publishMaintenancePage: private first, provenance, then promotion.' },
   recompute_emotional_weight: { tier: 'free', class: 'no_coordinated_write', reason: 'Writes the derived emotional_weight column, which the canonical writer guard does not cover.' },
-  consolidate: { tier: 'free', class: 'writes', reason: 'Consolidated takes, facts and pages commit through the maintenance coordinator.' },
   propose_takes: { tier: 'paid', class: 'no_coordinated_write', reason: 'Writes the take_proposals review queue; managed brains skip the legacy receipt page.' },
   grade_takes: { tier: 'paid', class: 'no_coordinated_write', reason: 'The cycle runs it with auto-resolve off, so it only caches verdicts in take_grade_cache; opt-in auto-applied resolutions go through the coordinated takes_resolve mutation.' },
   calibration_profile: { tier: 'paid', class: 'no_coordinated_write', reason: 'Writes the calibration_profiles side table only.' },

@@ -4748,7 +4748,6 @@
               "calibration_profile": "global",
               "chronicle": "global",
               "claim_conflicts": "global",
-              "consolidate": "source",
               "content_repair": "global",
               "conversation_facts_backfill": "source",
               "drift": "global",
