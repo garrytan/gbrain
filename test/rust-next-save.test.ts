@@ -6,13 +6,14 @@
  * 2. Fails when: a request can name its caller or its key, a repeated save has another id, a key that only reads is shown more than that, or a
  *    refusal of the engine doesn't reach the caller as it is.
  * 3. What a save does is tested in rust-next/stage1-integrated/crates/gbrain-save, and with the real engine in rust-next-save-engine.test.ts.
- * 4. No production seam: the commands run as their own processes.
+ * 4. No production seam: the commands run as their own processes. Only the engine that is slow to start is waited for in this one, with a shorter wait.
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hold } from '../src/cli/rust-next/client.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rs-'));
 const brain = join(root, 'b');
@@ -108,6 +109,21 @@ test('its id is given out too if the engine is gone and doesn\'t start again', a
     // Nothing was asked, so nothing was saved.
     expect(JSON.parse((await gbrain(['put', 'notes/kettle', '--json'], {}, PAGE)).out).code).toBe('config_error');
   } finally { dies = false; listen(); }
+}, 60_000);
+
+test('an engine that needs long to start is left alone, and the caller is told to ask again', async () => {
+  const dir = mkdtempSync(join(root, 'slow-')), bin = join(dir, 'engine');
+  writeFileSync(bin, `#!/bin/sh\necho $$ >> ${join(dir, 'started')}\nexec sleep 30\n`, { mode: 0o755 });
+  const started = () => readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(Number);
+  const said = await hold({ dir, bin }, 1500).then(() => null, e => e);
+  try {
+    expect([said.code, said.suggestion.includes('again')]).toEqual(['rust_engine_starting', true]);
+    expect(started()).toHaveLength(1);
+    expect(process.kill(started()[0]!, 0)).toBe(true);
+    // The next caller finds the brain taken by it.
+    writeFileSync(join(dir, 'taken'), '#!/bin/sh\necho \'{"error":{"code":"brain_in_use","message":"another process has this brain open"}}\' >&2\nexit 75\n', { mode: 0o755 });
+    expect((await hold({ dir, bin: join(dir, 'taken') }, 500).then(() => null, e => e)).code).toBe('rust_engine_starting');
+  } finally { process.kill(started()[0]!, 'SIGKILL'); }
 }, 60_000);
 
 test('a command for another brain doesn\'t reach this one', async () => {

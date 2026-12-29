@@ -11,7 +11,8 @@ import { spawn } from '../../core/spawn.ts';
 
 /** Unix limits a socket's path: 104 bytes on macOS, 108 on Linux. */
 const SOCKET_PATH_MOST = 103;
-const START_MS = 120_000;
+/** Less than the minute that many MCP clients wait, so an agent is told rather than left. The engine goes on starting without us. */
+const START_MS = 50_000;
 /** What the program exits with when another one has the brain. */
 const BRAIN_IN_USE = 75;
 /** And when the disk is too full to open the brain. Its log is on that disk, so the reason may not be in there. */
@@ -49,7 +50,7 @@ function lastError(log: string): { code?: string; message?: string } | null {
   } catch { return null; }
 }
 
-async function connect(config: RustNextConfig): Promise<Socket> {
+async function connect(config: RustNextConfig, startMs = START_MS): Promise<Socket> {
   const running = await connectOnce(config.dir);
   if (running) return running;
   if (!existsSync(config.dir)) throw opError('config_error', `There is no rust-next brain in ${config.dir}.`, 'Create one with `gbrain-engine create`.');
@@ -66,19 +67,20 @@ async function connect(config: RustNextConfig): Promise<Socket> {
   };
   const began = Date.now();
   start();
-  while (Date.now() - began < START_MS) {
+  while (Date.now() - began < startMs) {
     const socket = await connectOnce(config.dir);
     if (socket) return socket;
     if (ended !== null) {
       // Only one engine can have the brain: another command may have started one just now, or the last one is still stopping. 0 is one
       // that was told to stop. The log can't tell: they all write to it.
-      if ((ended !== BRAIN_IN_USE && ended !== 0) || Date.now() - began > IN_USE_MS) break;
+      if ((ended !== BRAIN_IN_USE && ended !== 0) || Date.now() - began > Math.min(IN_USE_MS, startMs)) break;
       await new Promise(r => setTimeout(r, 100));
       start();
     }
     await new Promise(r => setTimeout(r, 10));
   }
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
+  if (ended === null || ended === BRAIN_IN_USE) throw opError('rust_engine_starting', 'The rust-next engine is still getting this brain ready, or another gbrain-engine command is working on it. Nothing was read or saved.', 'Wait a minute, then run the same command again. Leave the brain\'s folder and the engine alone meanwhile.');
   const said = lastError(log);
   throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that rust_next_bin is a gbrain-engine program of this release.`);
 }
@@ -121,8 +123,8 @@ export async function ask(config: RustNextConfig, request: { op: 'query' | 'know
 }
 
 /** A connection that keeps the engine running, for as long as a server needs it. */
-export async function hold(config: RustNextConfig): Promise<() => void> {
-  const socket = await connect(config);
+export async function hold(config: RustNextConfig, startMs?: number): Promise<() => void> {
+  const socket = await connect(config, startMs);
   socket.on('error', () => {});
   return () => socket.destroy();
 }
