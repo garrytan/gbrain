@@ -30,14 +30,15 @@ import { copyBrain, reason, report } from './engine-copy.ts';
 const ABOUT = 'This brain is on the opt-in Rust engine now. The old one is still there, as it was, and takes no saves. To go back with all that you save from now on, run gbrain engine back.';
 const HELP = [
   'Usage: gbrain engine move --to <folder> [--leave-out <kinds>] [--json]',
-  '       gbrain engine back [--keep-beside | --discard] [--json]',
+  '       gbrain engine back [--only-if-same | --discard] [--json]',
   '',
   'move copies this brain into a new folder of the opt-in Rust engine, compares both row by row, and changes config.json so that gbrain uses the new one.',
   'Nothing can be saved while it runs. The old brain isn\'t changed. It stays closed for saves, so that nobody goes on writing into both.',
   'It refuses what the Rust engine can\'t hold, and names it. To move the rest, name those kinds with --leave-out, separated by commas. The old brain keeps them.',
   '',
   'back brings what was saved on the Rust engine into the old brain: new, changed, moved, deleted and purged pages, private marks and facts. Then it compares, and gbrain uses the old brain again.',
-  '--keep-beside goes on if a page says something else afterwards, and writes the text it has on the Rust engine to a file.',
+  'What the old brain can\'t take, or has otherwise, is held: named line by line, with the text it has on the Rust engine in ~/.gbrain/moved-back. You decide what becomes of it.',
+  '--only-if-same stays on the Rust engine if anything would be held.',
   '--discard opens the old brain without what was saved on the Rust engine. Its folder stays. It is refused once back has begun, as long as that folder is there.',
   '',
   'If either is stopped, run it again. The program gbrain-engine is fetched if it isn\'t here yet. To use one of your own, set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json, to its absolute path.',
@@ -50,7 +51,7 @@ export interface EngineMoveDeps { open?: (config: GBrainConfig) => Promise<Brain
 /** What config.json said about the old brain, and about searching (rust-next/search-settings.ts), which the old brain has in its own table too. */
 type MovedFrom = Pick<GBrainConfig, 'engine' | 'database_url' | 'database_path'> & { settings?: Record<string, unknown> };
 type Moved = GBrainConfig & { rust_next_bin?: string; moved_from?: MovedFrom };
-interface Options { to?: string; leaveOut: string[]; json: boolean; keepBeside: boolean; discard: boolean }
+interface Options { to?: string; leaveOut: string[]; json: boolean; onlyIfSame: boolean; discard: boolean }
 
 async function openBrain(config: GBrainConfig): Promise<BrainEngine> {
   const engine = await constructEngine(toEngineConfig(config));
@@ -63,18 +64,18 @@ export async function runEngineMove(command: 'move' | 'back', args: string[], de
   const out = deps.out ?? ((l: string) => console.log(l));
   const err = deps.err ?? ((l: string) => console.error(l));
   if (args.includes('--help') || args.includes('-h')) { out(HELP); return 0; }
-  const asked: Options = { leaveOut: [], json: false, keepBeside: false, discard: false };
+  const asked: Options = { leaveOut: [], json: false, onlyIfSame: false, discard: false };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
     if (flag === '--json') asked.json = true;
     else if (command === 'move' && flag === '--to') asked.to = args[++i];
     else if (command === 'move' && flag === '--leave-out') asked.leaveOut = (args[++i] ?? '').split(',').map(k => k.trim()).filter(Boolean);
-    else if (command === 'back' && flag === '--keep-beside') asked.keepBeside = true;
+    else if (command === 'back' && flag === '--only-if-same') asked.onlyIfSame = true;
     else if (command === 'back' && flag === '--discard') asked.discard = true;
     else { err(`engine ${command}: unknown argument ${flag}.\n\n${HELP}`); return 2; }
   }
   if (command === 'move' && !asked.to) { err(`engine move: --to <folder> is missing.\n\n${HELP}`); return 2; }
-  if (asked.keepBeside && asked.discard) { err(`engine back: pass --keep-beside or --discard, not both.\n\n${HELP}`); return 2; }
+  if (asked.onlyIfSame && asked.discard) { err(`engine back: pass --only-if-same or --discard, not both.\n\n${HELP}`); return 2; }
   const say = asked.json ? () => undefined : err;
   try {
     const file = loadConfigFileOnly() as Moved | null;
@@ -208,7 +209,7 @@ async function talk(bin: string, dir: string): Promise<Talk> {
   }
 }
 
-async function back(file: Moved, { json, keepBeside, discard }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
+async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
   const { moved_from: before, ...rest } = file;
   const { settings, ...from } = before ?? {} as Partial<MovedFrom>;
   if (isRustNext(file) && !before) throw opError('config_error', 'config.json doesn\'t say which brain this one was moved from.', 'Only a brain that gbrain engine move moved can go back.');
@@ -241,14 +242,14 @@ async function back(file: Moved, { json, keepBeside, discard }: Options, deps: E
     if (session.first.moved_back !== true) {
       if (!closed) throw opError('config_error', 'The old brain takes saves, so somebody opened it since the move. It and the brain on the Rust engine are two different ones now.', 'gbrain engine back --discard returns to the old one without what was saved on the Rust engine.');
       if (!isDeepStrictEqual(session.first.of, JSON.parse(JSON.stringify(closed.of ?? null)))) throw opError('config_error', `The brain in ${dir} isn't the one that this brain was moved to.`, 'Put the right folder there, and run the command again.');
-      const undone = await bring(engine, old, closed, session, keepBeside, json, say, out);
+      const undone = await bring(engine, old, closed, session, onlyIfSame, json, say, out);
       if (typeof undone === 'number') return undone;
       counts = undone;
       await session.ask({ done: {} });
     }
     if (isRustNext(file)) await returnSettings(engine, file);
     await openAgain(engine);
-    return done({ brought_back: counts }, ['Everything that was saved on the Rust engine is in this brain, and it is in use again.', 'Restart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.']);
+    return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', 'Restart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
     await session?.end();
     await engine.disconnect().catch(() => undefined);
@@ -256,7 +257,7 @@ async function back(file: Moved, { json, keepBeside, discard }: Options, deps: E
 }
 
 /** How much is back, or the exit code if gbrain can't go back to that brain. */
-async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, session: Talk, keepBeside: boolean, json: boolean, say: (line: string) => void, out: (line: string) => void): Promise<number | Record<string, unknown>> {
+async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, session: Talk, onlyIfSame: boolean, json: boolean, say: (line: string) => void, out: (line: string) => void): Promise<number | Record<string, unknown>> {
   await letThrough(engine, { ...closed, state: 'returning' });
   // gbrain may have been upgraded since the move.
   if (Number(await engine.getConfig('version')) < LATEST_VERSION) await engine.initSchema();
@@ -287,18 +288,22 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   const notes = await bringAccess(engine, session.first.access as Access, async () => (await look())[1]);
   const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, there, keep, say);
   const differences = [...notes, ...found];
-  const stops = differences.filter(d => d.what === 'lost' || (d.what === 'text' && !keepBeside));
+  const stops = differences.filter(d => d.what === 'lost' || (d.what === 'held' && onlyIfSame));
   const lines = (some: Difference[]) => some.map(d => `  ${d.name}: ${d.how}`);
   if (stops.length) {
-    const onlyText = stops.every(d => d.what === 'text');
-    const how = onlyText ? 'To go back all the same, run gbrain engine back --keep-beside: it writes the text these pages have on the Rust engine to files.' : 'Nothing is lost: the brain on the Rust engine is still in use and has everything. Tell us what differs, at https://github.com/garrytan/gbrain/issues, without private names.';
+    const isHeld = stops.every(d => d.what === 'held');
+    const how = isHeld ? 'To go back all the same, run gbrain engine back: it keeps in files what these pages have on the Rust engine.' : 'Nothing is lost: the brain on the Rust engine is still in use and has everything. Tell us what differs, at https://github.com/garrytan/gbrain/issues, without private names.';
     if (json) out(JSON.stringify({ ok: false, brought_back: counts, differences: differences.map(({ file: _, ...d }) => d), next: how }));
     else { say(`${stops.length} things aren't the same in the old brain, so gbrain goes on with the one on the Rust engine:`); lines(stops).forEach(l => say(l)); say(how); }
     return 1;
   }
-  const beside = differences.filter(d => d.what === 'text' && d.file !== undefined);
-  for (const d of beside) keep(d.name, Buffer.from(d.file!));
-  if (beside.length) say(`The text that ${beside.length} pages had on the Rust engine is in ${join(configDir(), 'moved-back')}.`);
-  lines(differences).forEach(l => say(l));
-  return counts;
+  const held = differences.filter(d => d.what === 'held');
+  for (const d of held) if (d.file !== undefined) keep(d.name, Buffer.from(d.file));
+  lines(differences.filter(d => d.what === 'note')).forEach(l => say(l));
+  if (!held.length) return counts;
+  const list = keep('held', Buffer.from(`${held.map(d => `- ${d.name}: ${d.how}`).join('\n')}\n`));
+  say(`${held.length} things aren't in this brain as they were on the Rust engine. ${closed.to} still has them. Decide what becomes of each:`);
+  lines(held).forEach(l => say(l));
+  say(`This list is in ${list}, with the texts of those pages beside it.`);
+  return { ...counts, held: held.map(({ name, how }) => ({ name, how })) };
 }

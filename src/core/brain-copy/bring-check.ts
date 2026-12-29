@@ -62,18 +62,20 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
 async function versionsAgainst(engine: BrainEngine, reading: Reading, c: Change & { page: NonNullable<Change['page']> }, lost: (name: string, how: string) => void, out: Difference[]): Promise<void> {
   const name = `${c.page.source}/${c.page.slug}`;
   const said = textsOf(c);
+  const hold = (i: number, how: string) => {
+    const { v } = said[i]!;
+    const file = serializePageToMarkdown({ slug: c.page.slug, type: v.kind ?? 'note', title: v.title ?? '', compiled_truth: v.truth ?? '', timeline: v.timeline ?? '', frontmatter: v.frontmatter ?? {} } as Page, []);
+    out.push({ name: `${name}.before-${i + 1}`, how, what: 'held', file });
+  };
   const [now] = await reading(tx => pagesNamed(tx, [c.page]));
   if (!now) {
     // This brain didn't take the page, so what it said before goes where its text goes.
-    for (const [i, { v }] of said.entries()) {
-      const file = serializePageToMarkdown({ slug: c.page.slug, type: v.kind ?? 'note', title: v.title ?? '', compiled_truth: v.truth ?? '', timeline: v.timeline ?? '', frontmatter: v.frontmatter ?? {} } as Page, []);
-      out.push({ name: `${name}.before-${i + 1}`, how: 'what this page said before isn\'t here either', what: 'text', file });
-    }
+    for (const i of said.keys()) hold(i, 'what this page said before isn\'t here either');
     return;
   }
   const versions = await reading(tx => versionsOf(tx, now.id));
   const there = new Set(versions.map(v => v.text));
-  if (said.some(v => !there.has(v.text))) lost(name, 'something that it said before is missing');
+  for (const [i, v] of said.entries()) if (!there.has(v.text)) hold(i, 'what this page said before is missing');
   if (!c.current || !now.open) return;
   const isNew = new Set(said.map(v => v.number));
   const [open, copied] = [new Set(c.open_versions), new Set(c.open_versions?.filter(id => !isNew.has(id)))];

@@ -51,8 +51,8 @@ export interface Change {
   open_versions?: number[];
   facts?: Array<[number, Raw]>;
 }
-/** `lost`: something is missing or open that was private, which always stops the way back. `text`: the page is here and says something else. `note`: only to know. */
-export interface Difference { name: string; how: string; what: 'lost' | 'text' | 'note'; file?: string }
+/** `lost`: a page is missing, a purged one is here or something private is open, which always stops the way back. `held`: this brain doesn't have it as it is there, so somebody has to decide. `note`: only to know. */
+export interface Difference { name: string; how: string; what: 'lost' | 'held' | 'note'; file?: string }
 export interface Brought { saved: number; deleted: number; purged: number; moved: number; forgotten: number; versions: number; same: number; differences: Difference[] }
 interface Here { id: number; source: string; slug: string; deleted: boolean }
 
@@ -146,27 +146,22 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // What somebody forgot there is forgotten here first, so that no page saved below and nobody afterwards says it again.
   const withdrawn = new Map<string, FiledWithdrawal[]>();
   for await (const { source, ...w } of there.withdrawals()) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);
-  const leaves = new Map<string, Set<string>>();
-  for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && light.get(p.id)!.source !== p.source) leaves.set(p.source, (leaves.get(p.source) ?? new Set()).add(p.slug));
-  const hiddenThere = [...light].filter(([, p]) => p.private).map(([id]) => id);
-  /** `ofNobody`: also a name without a page. */
+  const leaves = new Set<string>();
+  for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && light.get(p.id)!.source !== p.source) leaves.add(p.source);
+  const ended: number[] = [];
+  for await (const c of changes()) {
+    const id = c.number - seen.factsAfter;
+    if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) ended.push(id);
+  }
+  /** `ofNobody`: also what was about a name without a page. */
   const forget = async (isLast: boolean, ofNobody: boolean) => {
-    const ended: number[] = [], sources = new Set((await engine.executeRaw<Raw>('SELECT id FROM sources')).map(o => s(o.id)));
-    for await (const c of changes()) {
-      const id = c.number - seen.factsAfter;
-      if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) ended.push(id);
-    }
-    for (const [source, every] of withdrawn) {
-      if (!sources.has(source)) continue;
-      const left = isLast ? undefined : leaves.get(source);
-      // A page that leaves would take them along, and its name can be another page's there.
-      const goes = new Set(left ? (await engine.executeRaw<Raw>(`SELECT unnest(ARRAY[gbrain_fact_fingerprint(fact), gbrain_fact_fingerprint_v1(fact)]) AS print FROM facts WHERE source_id = $1 AND source_markdown_slug = ANY($2::text[])`, [source, [...left]])).map(o => s(o.print)) : []);
-      const some = every.filter(w => !left?.has(w.subject) && !goes.has(w.fact_hash));
-      if (!some.length) continue;
+    const sources = new Set((await engine.executeRaw<Raw>('SELECT id FROM sources')).map(o => s(o.id)));
+    for (const [source, some] of withdrawn) {
+      // A page that leaves would take them along to where nobody forgot it.
+      if (!sources.has(source) || (!isLast && leaves.has(source))) continue;
       brought.forgotten += await writeRows(engine, async tx => {
         const over = await tx.executeRaw(`UPDATE facts f SET expired_at = now(), valid_until = LEAST(COALESCE(f.valid_until, now()), now()) FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text)
-          WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND f.expired_at IS NULL AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')}
-            AND (f.visibility = w.visibility OR (w.visibility = 'private' AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.id = ANY($4::int[])))) RETURNING f.id`, [source, JSON.stringify(some), ended, hiddenThere]);
+          WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND f.expired_at IS NULL AND f.visibility = w.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')} RETURNING f.id`, [source, JSON.stringify(some), ended]);
         await insertWithdrawals(tx, source, ofNobody ? await forWhom(tx, source, some) : some);
         return over.length;
       });
@@ -227,6 +222,18 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
   await forget(true, refused.size === 0);
+  const end = (ids: number[]) => writeRows(engine, tx => tx.executeRaw('UPDATE facts SET expired_at = now(), valid_until = LEAST(COALESCE(valid_until, now()), now()) WHERE id = ANY($1::bigint[]) AND expired_at IS NULL', [ids]));
+  // Whatever became of the others, none is valid here that isn't there. One that only got another number still is.
+  const valid = new Map<number, Array<{ key: string; visibility: unknown }>>();
+  for await (const c of pages()) if (c.facts?.length) valid.set(c.number, c.facts.filter(([, f]) => !f.expired_at).map(([, f]) => ({ key: factKey(c.page.slug, f.text, f.subject), visibility: c.private ? undefined : f.visibility })));
+  const left = await engine.executeRaw<Raw>(`SELECT f.id, f.source_id, f.source_markdown_slug, f.entity_slug, f.fact, f.visibility, p.id AS page FROM facts f
+    LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug WHERE f.id = ANY($1::bigint[]) AND f.expired_at IS NULL ORDER BY f.id`, [ended]);
+  for (const f of left) {
+    const slug = s(f.source_markdown_slug), key = factKey(slug, f.fact, f.entity_slug);
+    if (f.page != null && valid.get(n(f.page))?.some(v => v.key === key && (v.visibility === undefined || v.visibility === f.visibility))) continue;
+    await end([n(f.id)]);
+    brought.differences.push({ name: `${s(f.source_id)}/${slug || s(f.entity_slug)}`, how: `its fact "${s(f.fact)}" isn't valid on the Rust engine any more, so it ended here too`, what: 'note' });
+  }
   const gone = [...light].filter(([id, p]) => p.gone && isCopied(id)).map(([id]) => id);
   for (const p of await engine.executeRaw<Raw>('SELECT source_id AS source, slug FROM pages WHERE id = ANY($1::int[])', [gone])) brought.differences.push({ name: `${s(p.source)}/${s(p.slug)}`, how: 'it was purged there and is still here', what: 'lost' });
   for (const { source, path, text } of await there.held()) {
@@ -237,7 +244,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
 
   for await (const { number, fact } of changes()) {
-    if (fact && !fact.page && number > seen.factsAfter + n(of.facts)) brought.differences.push({ name: `${s(fact.source)}/${s(fact.subject)}`, how: `the fact "${s(fact.text)}" belongs to no page`, what: 'lost' });
+    if (fact && !fact.page && number > seen.factsAfter + n(of.facts)) brought.differences.push({ name: `${s(fact.source)}/${s(fact.subject)}`, how: `the fact "${s(fact.text)}" belongs to no page`, what: 'held' });
   }
   for await (const { page, ...c } of pages()) {
     const now = await named(page);
@@ -246,23 +253,29 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const differ = (how: string, what: Difference['what'], text?: string) => brought.differences.push({ name: nameOf(page), how, what, ...(text === undefined ? {} : { file: text }) });
     const saysActive = new Set(file === undefined ? [] : factsIn(file, page.slug).facts.filter(f => f.active).map(f => factKey(page.slug, f.claim, f.entity)));
     const why = refused.get(nameOf(page));
-    if (why !== undefined) differ(`this brain doesn't take it: ${why}`, 'text', c.file ?? undefined);
+    if (why !== undefined) differ(`this brain doesn't take it: ${why}`, 'held', c.file ?? undefined);
     if (!p) continue;
     if (!c.private && p.private === true) differ('it is open there and private here', 'note');
     if (file !== undefined) {
       const how = differs(file, s(p.file), hidden, p.body, page.slug);
-      if (how && why === undefined) differ(how, 'text', c.file ?? undefined);
+      if (how && why === undefined) differ(how, 'held', c.file ?? undefined);
       else brought.same++;
     }
     for (const d of factsAgainst(page.slug, (c.facts ?? []).map(([, f]) => ({ text: s(f.text), subject: s(f.subject), private: f.visibility !== 'world', ended: Boolean(f.expired_at) })), p.facts, c.private === true)) {
       // The file of a page that this brain doesn't take has them.
       const saysIt = saysActive.has(factKey(page.slug, d.fact.text, d.fact.subject));
       if (d.kind === 'missing' && saysIt && why !== undefined) continue;
-      if (d.kind === 'ended') differ(`${d.how}${saysIt ? ', though its page says it' : ''}`, saysIt ? 'note' : 'text');
-      else differ(d.how, 'lost');
+      if (d.kind === 'open') differ(d.how, 'lost');
+      else if (d.kind === 'missing') differ(d.how, 'held');
+      else if (saysIt) differ(`${d.how}, though its page says it`, 'note');
+      else {
+        const key = factKey(page.slug, d.fact.text, d.fact.subject);
+        await end(p.facts.filter(f => !f.ended && factKey(page.slug, f.text, f.subject) === key).map(f => f.id));
+        differ(`${d.how}, so it ended here too`, 'note');
+      }
     }
     const claims = await engine.executeRaw<Raw>('SELECT claim, holder, active FROM takes WHERE page_id = $1', [now!.id]);
-    for (const t of hidden.takes) if (t.active && !claims.some(o => o.active === true && takeKey(o) === takeKey(t))) differ(`what ${t.holder} thinks, "${t.claim}", is missing`, 'lost');
+    for (const t of hidden.takes) if (t.active && !claims.some(o => o.active === true && takeKey(o) === takeKey(t))) differ(`what ${t.holder} thinks, "${t.claim}", is missing`, 'held');
   }
   return brought;
 }

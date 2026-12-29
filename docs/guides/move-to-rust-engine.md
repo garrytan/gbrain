@@ -39,11 +39,12 @@ that were made since. A purged page is purged there too. Then it compares, opens
 The files in the old brain's own folder follow its pages. If you changed one of those files by hand in the meantime, the page wins, and your text is kept in `~/.gbrain/moved-back` and named. If gbrain was upgraded since the move, it upgrades the old brain first.
 If the Rust engine had set a save aside, because the page's file in Git said something else by then, its text is kept in `~/.gbrain/moved-back` too, and named.
 
-It goes back only if everything arrived. Otherwise it names what differs, the Rust engine stays in use, and nothing you saved is lost:
+What doesn't fit isn't forced in, and nothing you saved is lost:
 
-- **A page says something else, or the old brain doesn't take it.** Postgres refuses a few names, such as `notes/nul`, and drops fields that only its own checks may set, such as `embed_skip`. `gbrain engine back --keep-beside` goes back all the same, and writes the
-  text those pages have on the Rust engine to `~/.gbrain/moved-back/<source>/<page>.md`, with what they said before beside it. Private pages are among them, and only you can read these files.
-- **Something is missing, or something private would be open.** That always stops it.
+- **A page says something else, or the old brain doesn't take it.** Postgres refuses a few names, such as `notes/nul`, and drops fields that only its own checks may set, such as `embed_skip`. The same goes for a fact that the old brain has ended or doesn't take. Each is held: it goes back all the same,
+  names every one in a line, and writes those lines to `~/.gbrain/moved-back/held.md` and the text those pages have on the Rust engine to `~/.gbrain/moved-back/<source>/<page>.md`, with what they said before beside it. You decide what becomes of them. Private pages are among them, and only you can read these files.
+  `gbrain engine back --only-if-same` stays on the Rust engine instead.
+- **A whole page is missing, a purged one is still there, or something private would be open.** That always stops it. It names what it is, and the Rust engine stays in use.
 
 `gbrain engine back --discard` opens the old brain without what was saved since. The folder of the Rust engine stays. Use it if that folder is lost.
 Once `gbrain engine back` has begun, the old brain has part of what was saved, and purged pages are gone from it. So `--discard` is refused as long as that folder is there: finish the way back instead.

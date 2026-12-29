@@ -72,7 +72,7 @@ test('an older text that isn\'t here is named, and one that was private there is
   const wasOpen = before.filter(v => v.open).map(v => v.id);
   expect(wasOpen.length).toBeGreaterThan(1);
   const change = (versions: Change['versions'], open_versions: number[]): Change => ({ number: alice, current: true, page: { source: 'default', slug: 'people/alice-example' }, file: '# Alice\n\nShe is new.\n', versions, open_versions });
-  expect(await hold(pages => pages, [change([[7001, { truth: 'Nobody brought this.', timeline: '' }]], [7001, ...wasOpen])])).toEqual([lost('default/people/alice-example', 'something that it said before is missing')]);
+  expect(await hold(pages => pages, [change([[7001, { truth: 'Nobody brought this.', timeline: '' }]], [7001, ...wasOpen])])).toEqual([{ name: 'default/people/alice-example.before-1', how: 'what this page said before is missing', what: 'held', file: expect.stringContaining('Nobody brought this.') }]);
   expect(await hold(pages => pages, [change([], wasOpen.slice(0, 1))])).toEqual([]);
   expect((await reading(tx => versionsOf(tx, alice))).filter(v => v.open).map(v => v.id)).toEqual(wasOpen.slice(0, 1));
 });

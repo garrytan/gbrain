@@ -551,7 +551,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await edit('notes/loose', x => x + table('Zoe plans to leave quietly', 'world', 'A line between.\n'));
     // It came with that private fact, and now a second table calls it open.
     await edit('notes/twice', x => `${x}\n<!-- timeline -->\n${table('Zoe plans to leave quietly', 'world')}`);
-    const { code, err } = await back(home);
+    const { code, err } = await back(home, ['--only-if-same']);
     expect([code, configOf(home).engine], err).toEqual([1, 'rust-next']);
     expect(err).toContain("default/notes/nul: this brain doesn't take it");
     expect(err).toContain("default/notes/torn: this brain doesn't take it");
@@ -562,8 +562,11 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     // It's still the brain in use, and what is saved now comes back too.
     await remove('notes/new', { purge: true, force: true });
     await put('notes/newer', '# Newer\n\nSaved after the first try.\n');
-    const done = await back(home, ['--keep-beside']);
+    const done = await back(home);
     expect(done.code, done.err).toBe(0);
+    expect(done.out).toContain('except for the');
+    const list = readFileSync(join(home, '.gbrain', 'moved-back', 'held.md'), 'utf8');
+    for (const slug of ['notes/nul', 'notes/torn', 'notes/loose', 'notes/twice']) expect([list, done.err].every(x => x.includes(`default/${slug}: this brain doesn't take it`)), slug).toBe(true);
     const [nul, older] = ['nul.md', 'nul.before-1.md'].map(name => readFileSync(join(home, '.gbrain', 'moved-back', 'default', 'notes', name), 'utf8'));
     expect(nul).toContain('No folder of it either.');
     expect([older!.includes('Windows can\'t have'), older!.includes('No folder')]).toEqual([true, false]);
