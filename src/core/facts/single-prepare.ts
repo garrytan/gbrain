@@ -23,7 +23,7 @@ import { sameClaimSlot } from './typed-claim.ts';
 import { oldKey } from '../entities/name-key.ts';
 import { storedContentOrigin } from '../trust/tier.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
-import { carriedDetails, matchCopies, restatementOf, sameWording, type StatedDetails } from './restatement.ts';
+import { carriedDetails, matchCopies, sameWording, type StatedDetails } from './restatement.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
 /** Whether two claims are one text, whatever their case and spacing. */

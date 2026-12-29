@@ -336,15 +336,6 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
 - `id` — opaque STRING (gbrain serializes integers; another implementation may
   use UUIDs). On `status: "duplicate"` it is the EXISTING fact's id.
 - `status` — `inserted` \| `duplicate` \| `superseded`. **Branch on `status`,
-<<<<<<< origin/master
-  never on `status_text`** (the human rendering). Supersession is
-  implementation-defined; the reference rule: same entity + same kind +
-  similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example"), unless
-  the new one [may not end it](#what-may-end-a-fact-additive). When gbrain
-  had only extracted the same fact from a page, the response is `superseded` too:
-  the caller's fact replaces that one, so a change of the page can't remove it.
-=======
   never on `status_text`** (the human rendering). `duplicate`: an active fact
   already states this claim (letter case and sentence punctuation aside) and
   everything the call states beside it: the claim fields, `valid_from` and
@@ -360,16 +351,13 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   A claim with a `weekly`, `monthly`, `quarterly` or `annual` period and no
   `valid_from` is as of now (or of the date the page itself has) and is saved
   with that date, so the same sentence next month is a new figure. Dates count
-  to the second. GBrain never ends or drops a fact because another one reads
-  like it, and reads no date or number from the text.
-- `similar_facts` — optional: up to five active facts about the same entity
-  that read like the saved one, `[{ fact_id, fact, valid_from }]`, only ones
-  the caller could recall, each text cut at 300 characters. All of them stay.
-  When the new fact makes one untrue ("X at acme-example" → "X left
-  acme-example"), send the same fact again with `replaces` set to its
-  `fact_id`. A repeated request names the same ones. Absent when there is none,
-  and when the call already passed `replaces`.
->>>>>>> 6a9525f554
+  to the second. GBrain reads no date or number from the text.
+  Text that differs supersedes by the reference rule: same entity + same kind +
+  similarity above the dedup threshold + different text = the new fact
+  supersedes the old ("X at acme-example" → "X left acme-example"), unless
+  the new one [may not end it](#what-may-end-a-fact-additive). When gbrain
+  had only extracted the same fact from a page, the response is `superseded` too:
+  the caller's fact replaces that one, so a change of the page can't remove it.
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -431,21 +419,13 @@ code prefix and a `suggestion`: `target_withdrawn` (forgotten facts are not
 replaceable; remember without `replaces`), `target_superseded` (names the fact
 that replaced it), `target_expired`, `replaces_entity_mismatch`,
 `replaces_cross_page` (forget the old fact, then remember),
-<<<<<<< origin/master
 `replaces_visibility_mismatch` (an explicit `visibility` that differs from the
 target's; pass the target's visibility), and
-`replaces_duplicate` (another active fact already states the new claim). New
-text equal to the target is `status: duplicate` and changes nothing. On success
-=======
-and `replaces_visibility_mismatch` (an explicit `visibility` that differs from
-the target's; pass the target's visibility). When another active fact already
-states the new claim, no second copy is saved: the target ends in favor of that
-fact, and `id` names it. The target sent again with nothing changed is
-`status: duplicate` and changes nothing; any change, a single symbol, date or
-number included, replaces it. When only the spelling, a date or a claim field
-changes, the new fact keeps the target's other dates and claim fields. Another
-`claim_metric` is another claim: state its value and unit too. On success
->>>>>>> 6a9525f554
+`replaces_duplicate` (another active fact already states the new claim). The
+target sent again with nothing changed is `status: duplicate` and changes
+nothing; any change, a single symbol, date or number included, replaces it. When
+only the spelling, a date or a claim field changes, the new fact keeps the
+target's other dates and claim fields. On success
 `status` is `superseded`, `superseded_fact_id` names the replaced fact and
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in

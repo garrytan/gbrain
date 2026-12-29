@@ -169,15 +169,14 @@ for (const backend of testBackends()) {
       expect(longer).toMatchObject({ status: 'superseded', superseded_fact_id: first.id });
       const shorter = await remember(text, { ttl: '3d' });
       expect(shorter.status).toBe('inserted');
-      expect(shorter.similar_facts.map((f: { fact_id: string }) => f.fact_id)).toEqual([longer.id]);
       expect((await active(text)).map(r => Math.round((Date.parse(r.until!) - Date.now()) / DAY))).toEqual([20, 3]);
       const forGood = `${name} answers email on weekdays.`;
       const lasting = await remember(forGood);
       await remember(forGood, { ttl: '3d' });
       expect((await active(forGood)).find(r => r.id === Number(lasting.id))).toMatchObject({ until: null });
-      // The caller decides: with replaces the shorter one takes its place.
+      // The caller's call would say what the shorter one already says, so it is told to forget the lasting one.
       const [, brief] = await active(forGood);
-      expect(await remember(forGood, { ttl: '3d', replaces: lasting.id })).toMatchObject({ status: 'superseded', id: String(brief!.id), superseded_fact_id: lasting.id });
+      expect((await call('remember', { fact: forGood, entity, provenance: 'test', ttl: '3d', replaces: lasting.id })).body.message).toContain(`#${brief!.id}`);
     });
 
     test('a corrected date or value named with replaces is saved', async () => {
@@ -414,22 +413,6 @@ for (const backend of testBackends()) {
       expect((await call('forget', { id: feb.id })).body).toMatchObject({ expired: true, also_expired: [jan.id, mar.id] });
       expect((await call('forget', { id: alone.id })).body.also_expired).toBeUndefined();
       expect(await active(text)).toEqual([]);
-    });
-
-    test('a decision says when the new fact only adds to the one it ends, and not when it corrects it', async () => {
-      const text = `${name} moves to Hawk Street.`;
-      const saved = await remember(text, { valid_from: '2026-03-01' });
-      const input = { fact: text, kind: 'fact' as const, visibility: 'world' as const, entity_slug: entity };
-      const single = async (stated: Record<string, unknown>, fact = text) => decideSingleFact(engine, 'default', { ...input, fact, stated: statedDetails(stated) }, null);
-      const replacing = async (stated: Record<string, unknown>, fact = text) => decideReplacement(engine, 'default', { ...input, fact, stated: statedDetails(stated) }, Number(saved.id), { pageSlug: entity, remote: false });
-      const adds = { claim_metric: 'rooms', claim_value: 4 };
-      expect(await single(adds)).toMatchObject({ status: 'superseded', extends: true });
-      expect(await replacing(adds)).toMatchObject({ status: 'superseded', extends: true });
-      for (const corrected of [await replacing({ valid_from: '2026-04-01' }), await replacing({}, `${name} moves to hawk street.`), await replacing({}, `${name} stays where it is.`)]) {
-        expect(corrected.status).toBe('superseded');
-        expect(corrected.extends).toBeUndefined();
-      }
-      expect(await single({})).toMatchObject({ status: 'duplicate' });
     });
 
     test('duplicate repair offers a true copy, never another month, value or end', async () => {

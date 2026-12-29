@@ -386,9 +386,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
         { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes, userSaid: p.content_origin === 'user_said' });
-      if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
-        replacedCandidate = replaced.candidate;
-      }
+      if (replaced.status === 'superseded') replacedCandidate = replaced.candidate;
     }
     await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
     try {
