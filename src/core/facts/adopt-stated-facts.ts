@@ -9,6 +9,8 @@
  * page this page's readers may not read, and one held as suspicious stay as they are. So does a fact with a detail the row
  * states differently or leaves out (context, dates, typed claim, speaker): the row's fields replace the fact's. And so does
  * a fact the writer may not end (`above`, trust/fence-guard.ts): on the page, later writes could change and then end it.
+ *
+ * `stated_by` names the write that stated it: a page save knows that fact from then on (filed-facts.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
 import { factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
@@ -48,7 +50,8 @@ export async function adoptStatedFacts(tx: BrainEngine, sourceId: string, slug: 
   }
   if (!moves.length) return new Set();
   const reused = await readReusedSlugFacts(tx, sourceId, slug, moves.map(move => move.id));
-  const taken = await tx.executeRaw<{ row_num: number }>(`UPDATE facts f SET row_num = m.row_num, source_markdown_slug = $2, fact = m.fact
+  const taken = await tx.executeRaw<{ row_num: number }>(`UPDATE facts f SET row_num = m.row_num, source_markdown_slug = $2, fact = m.fact,
+      write_origin = f.write_origin || jsonb_strip_nulls(jsonb_build_object('stated_by', NULLIF(current_setting('gbrain.write_request', true), '')))
     FROM jsonb_to_recordset($3::text::jsonb) AS m(id bigint, row_num integer, fact text)
     WHERE f.id = m.id AND NOT EXISTS (SELECT 1 FROM facts h WHERE h.source_id = $1 AND h.source_markdown_slug = $2 AND h.row_num = m.row_num)
     RETURNING f.row_num`, [sourceId, slug, JSON.stringify(moves.filter(move => !reused.has(move.id)))]);
