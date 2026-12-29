@@ -27,14 +27,14 @@ export interface LoginOptions extends AppOptions {
 const loginRefused = (service: ServiceAccount, why: string, ask: string) => ownerRefusal('service_login_failed', `Could not log in to ${service.name}: ${why}. Nothing was saved.`, ask);
 
 /**
- * Logins and keys wait until the vault can encrypt them, unless the owner of
+ * Logins and keys are saved only where the vault encrypts them, unless the owner of
  * this computer agreed to save them without encryption. The variable is for the
  * tests and opens only a made-up service on this computer.
  */
-export function assertSwitchedOn(service: ServiceAccount): void {
+export async function assertMaySave(vault: FileVaultBackend, service: ServiceAccount): Promise<void> {
   if (process.env.GBRAIN_TEST_SERVICE_LOGINS === 'made-up-services-only' && new URL(service.url).protocol === 'http:') return;
-  if (readRules().unencrypted_logins_allowed_at) return;
-  throw ownerRefusal('service_login_not_enabled', "Connecting to a service with a login or a key isn't switched on in this version of GBrain yet. Nothing was saved.", 'Wait for a GBrain release that says it is switched on.');
+  if (readRules().unencrypted_logins_allowed_at || await vault.encrypted()) return;
+  throw ownerRefusal('service_login_not_enabled', "Saved keys and logins aren't encrypted on this computer, so GBrain saves none for a service. Nothing was saved.", 'Ask the owner to set up encryption with gbrain custody init, or to accept saving without it by running gbrain services allow-unencrypted in a terminal on this computer.');
 }
 
 /** Says what went wrong without repeating a server's text, which could hold a code or a token. */
@@ -46,7 +46,7 @@ function explained(e: unknown, service: ServiceAccount): Error {
 }
 
 export async function login(vault: FileVaultBackend, service: ServiceAccount, opts: LoginOptions): Promise<CredentialEntry> {
-  assertSwitchedOn(service);
+  await assertMaySave(vault, service);
   assertAccount(service.account);
   try {
     return await signInAndSave(vault, service, opts);
@@ -67,7 +67,7 @@ async function slotFor(vault: FileVaultBackend, service: ServiceAccount): Promis
 
 /** Save a key the owner made at the service. Like a login, it goes only to the address it is saved for. */
 export async function saveKey(vault: FileVaultBackend, service: ServiceAccount, key: string): Promise<CredentialEntry> {
-  assertSwitchedOn(service);
+  await assertMaySave(vault, service);
   assertAccount(service.account);
   const { id, existing } = await slotFor(vault, service);
   return vault.commitGrant({ expectedGeneration: grantGeneration(existing), entry: { id, provider: service.name, kind: 'bearer', client_ref: 'byo', secret: { token: key },
@@ -91,7 +91,7 @@ interface FoundServer {
 
 /** The first half of a login for a page: it takes the service's answer at its own address and brings it to `finish`. */
 export async function startLogin(vault: FileVaultBackend, service: ServiceAccount, redirect: string, opts: AppOptions): Promise<{ state: string; url: URL; codeGoesTo: string; finish(code: string, iss: string | null): Promise<CredentialEntry> }> {
-  assertSwitchedOn(service);
+  await assertMaySave(vault, service);
   assertAccount(service.account);
   try {
     const found = await findServer(vault, service, opts);
@@ -168,7 +168,7 @@ async function findServer(vault: FileVaultBackend, service: ServiceAccount, opts
   };
 
   const exchange = async (redirect: string, client: { client_id: string; client_secret?: string }, resource: URL | undefined, codeVerifier: string, code: string): Promise<CredentialEntry> => {
-    assertSwitchedOn(service);
+    await assertMaySave(vault, service);
     const tokens = await exchangeAuthorization(info.authorizationServerUrl, {
       metadata: server, clientInformation: client, authorizationCode: code, codeVerifier, redirectUri: redirect, fetchFn, ...(resource ? { resource } : {}),
     });
@@ -180,7 +180,7 @@ async function findServer(vault: FileVaultBackend, service: ServiceAccount, opts
       ...(revocation ? { revocation_endpoint: revocation } : {}), ...(resource ? { resource: resource.href } : {}),
     };
     const granted = tokens.scope ?? opts.scope;
-    assertSwitchedOn(service);
+    await assertMaySave(vault, service);
     return await vault.commitGrant({
       expectedGeneration: grantGeneration(existing),
       client: { provider: service.name, account: service.account, client_id: client.client_id, client_secret: client.client_secret ?? '', created_at: now },

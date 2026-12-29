@@ -15,7 +15,7 @@ import { ownerWriteAgentMarker, promptLineStderr, promptYesNo } from '../core/in
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { assertAccount, brainFor, checkChange, editRules, InputError, readRules, slotOf, UNENCRYPTED_WARNING, type Principal, type ServiceRules } from '../service-connect/grants.ts';
-import { assertSwitchedOn, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
+import { assertMaySave, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
@@ -34,8 +34,8 @@ const HELP = `gbrain services: connect a service once, then choose which agents 
   gbrain services list                                      Show services, logins and rules
   gbrain services serve --client <agent>                    The MCP server an agent starts for itself
 
-Not switched on yet: this version refuses login until GBrain can encrypt what it saves. The owner of
-this computer can accept saving it without encryption, and take that back with --off:
+login saves only where saved keys are encrypted (gbrain custody init, then confirm the recovery key).
+The owner of this computer can accept saving without encryption instead, and take that back with --off:
   gbrain services allow-unencrypted [--off]                 Asks in a terminal only; --yes doesn't work
 
 For a service that uses a key instead of a login, pipe the key in:
@@ -164,7 +164,7 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
     case 'login': {
       assertAccount(v.account!);
       const url = urlOf(readRules(), name);
-      assertSwitchedOn({ name, url, account: v.account! });
+      await assertMaySave(vault, { name, url, account: v.account! });
       if (v['key-stdin']) {
         await confirmed(`Save a key for ${name}, account ${v.account}, that GBrain sends to ${url}?`, v);
         const saved = await saveKey(vault, { name, url, account: v.account! }, await pipedKey());
@@ -226,8 +226,10 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
       return { doc: { removed_rules: removed, saved_logins: left }, lines: [`${name} and ${removed} rule(s) are removed.`, ...(left.length ? [`Still saved in the vault: ${left.join(', ')}`] : [])] };
     }
     case 'allow-unencrypted': {
+      const encrypted = await vault.encrypted();
       if (v.off) {
         await editRules(r => { delete r.unencrypted_logins_allowed_at; });
+        if (encrypted) return { doc: { allowed: false, encrypted }, lines: ['Saved keys and logins are encrypted on this computer, so logging in to a service still works.'] };
         const left = await savedLogins(vault);
         return {
           doc: { allowed: false, saved_logins: left },
@@ -236,6 +238,7 @@ async function run(sub: string, name: string, v: Values): Promise<{ doc: object;
         };
       }
       const before = readRules().unencrypted_logins_allowed_at;
+      if (!before && encrypted) return { doc: { allowed: false, encrypted }, lines: ['Nothing to allow: saved keys and logins are encrypted on this computer.'] };
       if (!before) {
         if (!await acceptedByOwner()) return { doc: { allowed: false }, lines: ['Nothing was changed.'] };
         await editRules(r => { r.unencrypted_logins_allowed_at = new Date().toISOString(); });

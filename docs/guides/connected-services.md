@@ -4,9 +4,10 @@ Connect a service such as an issue tracker once, then choose which of your agent
 
 **Say to your agent:** *"Connect our issue tracker at https://tracker.example/mcp and let Codex read issues"* (it runs the commands below and asks you before each one that gives access)
 
-> **Not switched on yet.** In this version `gbrain services login` refuses, because GBrain can't encrypt what it saves yet. This page describes how it works once a release switches it on.
+> **Before the first login, choose how it is saved.** `gbrain services login` refuses until you did one of these:
 >
-> You can accept that risk for your own computer or server: run `gbrain services allow-unencrypted` there, in a terminal. It asks you once. There is no `--yes`, and an agent isn't asked. A page that signs you in as the owner can ask you the same (see [below](#from-a-page)); an agent's MCP access can't answer there. Anyone who can read your account's files, a disk snapshot or a backup of them can then use the services you connect. `gbrain services allow-unencrypted --off` takes it back: GBrain saves nothing new and names the logins that are still there.
+> - **Encrypted:** [set up encryption](credential-custody.md#set-up) and confirm the recovery key. Nothing more to accept.
+> - **Without encryption:** run `gbrain services allow-unencrypted` on that computer or server, in a terminal. It asks you once. There is no `--yes`, and an agent isn't asked. A page that signs you in as the owner can ask you the same (see [below](#from-a-page)); an agent's MCP access can't answer there. Anyone who can read your account's files, a disk snapshot or a backup of them can then use the services you connect. `gbrain services allow-unencrypted --off` takes it back: GBrain saves nothing new and names the logins that are still there.
 
 ## Connect a service
 
@@ -43,7 +44,7 @@ A web page that signs you in as the owner of `gbrain serve --http` can do all of
 
 | Call | What it does |
 |---|---|
-| `GET /services` | Services, saved logins, rules with `last_used_at` (counted from the first time the page asked), and whether you still have to accept saving without encryption |
+| `GET /services` | Services, saved logins, rules with `last_used_at` (counted from the first time the page asked), and whether you still have to accept saving without encryption (never where saved logins are encrypted) |
 | `PUT /service-logins/unencrypted` | `{"allowed": true, "sentence": …}` with the sentence from `GET /services`, as you saw it; `{"allowed": false}` takes it back |
 | `POST /services/<service>` | Approves an address: `{"url": …}`. `DELETE` removes the service and its rules |
 | `POST …/accounts/<account>/login/start` | `{"redirect_uri": …, "scope": …}` returns `authorization_url` and `state`. The service sends you back to `redirect_uri`, which has to be HTTPS or on this computer. If the service refuses that address as an app, the call fails with `service_app_refused`; some services only refuse it on their own sign-in page |

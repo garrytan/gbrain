@@ -173,6 +173,49 @@ describe('/admin/api/v1/services', () => {
     expect(service.issued).toEqual([]);
   });
 
+  test('where saved logins are encrypted there is nothing to accept, and only the agent he allowed reads', async () => {
+    const custody = async (args: string[], input = '') => {
+      const child = Bun.spawn([process.execPath, CLI, 'custody', ...args, '--json'], { env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home }, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+      child.stdin.write(input);
+      await child.stdin.end();
+      return JSON.parse(await new Response(child.stdout).text()) as Record<string, unknown>;
+    };
+    const recovery = join(home, 'recovery.key');
+    try {
+      expect(await custody(['init', '--recovery-out', recovery])).toMatchObject({ ok: true });
+      await must('POST', `${API}/tracker`, { url: service.url });
+      expect((await must('GET', API)).unencrypted_logins).toMatchObject({ needed: true, allowed_at: null });
+      expect(await call('POST', `${ACCOUNT}/login/start`, { redirect_uri: PAGE })).toMatchObject({ status: 409, body: { code: 'service_login_not_enabled' } });
+      const key = readFileSync(recovery, 'utf8');
+      rmSync(recovery);
+      expect(await custody(['recovery', 'confirm', '--recovery-key-stdin'], key)).toMatchObject({ confirmed: true });
+      expect((await must('GET', API)).unencrypted_logins).toMatchObject({ needed: false, allowed_at: null });
+
+      service.setLifetime(1);
+      await signIn();
+      service.setLifetime(3600);
+      const onDisk = () => readFileSync(join(dir, 'credentials.json'), 'utf8');
+      const unreadable = () => { for (const secret of [...service.issued, 'made-up-client']) expect(onDisk()).not.toContain(secret); };
+      unreadable();
+      await must('PUT', `${ACCOUNT}/agents/codex`, { tools: ['list_issues'] });
+      const before = onDisk();
+      await asAgent('codex', async c => {
+        expect((await c.callTool({ name: 'tracker__list_issues', arguments: {} })).isError).toBeFalsy();
+        expect(onDisk()).not.toBe(before);
+        unreadable();
+        await must('POST', `${ACCOUNT}/logout`);
+        expect(JSON.stringify(await c.callTool({ name: 'tracker__list_issues', arguments: {} }))).toContain('service_not_connected');
+      });
+      await asAgent('claude-code', async c => {
+        expect((await c.listTools()).tools).toEqual([]);
+        expect(JSON.stringify(await c.callTool({ name: 'tracker__list_issues', arguments: {} }))).toContain('service_not_granted');
+      });
+      expect(service.revoked).toHaveLength(1);
+    } finally {
+      for (const left of [recovery, join(home, '.config')]) rmSync(left, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   describe('finishing a login', () => {
     let before: string;
     let arrived: { state: string; code: string; iss?: string };

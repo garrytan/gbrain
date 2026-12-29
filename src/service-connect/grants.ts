@@ -15,7 +15,7 @@ export interface Principal { user: string; brain: string; client: string }
 export interface ServiceGrant extends Principal { service: string; account: string; tools: string[] }
 export interface ServiceRules {
   version: 1;
-  /** When the owner agreed that logins and keys are saved on this computer without encryption. Goes away once the vault encrypts them. */
+  /** When the owner agreed that logins and keys are saved on this computer without encryption. Not needed where the vault encrypts them. */
   unencrypted_logins_allowed_at?: string;
   services: Array<{ name: string; url: string }>;
   grants: ServiceGrant[];

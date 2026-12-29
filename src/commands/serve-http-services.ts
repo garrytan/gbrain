@@ -115,7 +115,7 @@ export function mountAdminServices(app: Express, deps: Deps): void {
     const allowedAt = rules.unencrypted_logins_allowed_at ?? null;
     return {
       csrf_token: deps.csrfForSession(sessionOf(req)),
-      unencrypted_logins: { needed: allowedAt === null, allowed_at: allowedAt, sentence: UNENCRYPTED_WARNING },
+      unencrypted_logins: { needed: allowedAt === null && !await vault().encrypted(), allowed_at: allowedAt, sentence: UNENCRYPTED_WARNING },
       services: rules.services.map(s => ({
         ...s,
         accounts: saved.filter(c => c.provider === s.name).map(c => ({ account: c.account, kind: c.kind === 'oauth2' ? 'login' : 'key', connected_at: c.connected_at ?? null, scopes: c.scopes ?? null, renews: c.refreshable === true })),

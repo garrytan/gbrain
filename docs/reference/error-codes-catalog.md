@@ -7016,7 +7016,7 @@ More: [docs/ENGINES.md#serve-unhealthy-exit](../../docs/ENGINES.md#serve-unhealt
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| This version of GBrain can't connect to services with a login or a key yet. Nothing was saved. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | user | `repeat the read that failed` | 1 | no |
+| Saved keys and logins aren't encrypted on this computer, and its owner hasn't accepted saving them without encryption. Nothing was saved. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | user | `repeat the read that failed` | 1 | no |
 
 <a id="service_login_other_address"></a>
 ### service_login_other_address
