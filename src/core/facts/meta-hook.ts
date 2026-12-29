@@ -45,6 +45,7 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
+import { readHomeSource } from '../source-id.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, callerRelaxesPrivacy, currentCallerAccess, currentOwnerOnlyForm, privateFactSources, privateReadableSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { withStrictWorldAccess } from '../context/context-pack-bounded.ts';
 import { isConfigTruthy } from '../config.ts';
@@ -548,7 +549,7 @@ export async function getBrainHotMemoryMeta(
   // GST-359 C2: nor on QM's memory pair, whose own answer is the member's memory.
   if (name === 'recall' || name === 'extract_facts' || name === 'forget_fact' || name === 'memory_recall' || name === 'memory_write') return undefined;
 
-  const sourceId = ctx.sourceId ?? 'default';
+  const sourceId = readHomeSource(ctx);
   // CX2-11: session identity is the TYPED OperationContext.sessionId field,
   // set from MCP `_meta.session_id` at the dispatch boundary. The old ad-hoc
   // `source_session` read is kept as a fallback for legacy embedders, but no
