@@ -13,6 +13,7 @@
  * Any other error returns null and keeps today's failure path.
  * `classicFileHoldFix` is the fix every hold surface renders for these codes.
  */
+import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { closeSync, existsSync, lstatSync, openSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { execFileSync } from './spawn.ts';
@@ -51,7 +52,7 @@ function hold(code: ClassicFileHoldCode, reason: ClassicFileHoldReason, relPath:
 function gitRead(root: string, args: string[]): string | null {
   try {
     return execFileSync('git', buildGitInvocation(root, args, ['core.fsmonitor=false']), { env: gitChildEnv({ GIT_OPTIONAL_LOCKS: '0' }),
-      encoding: 'utf-8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+      encoding: 'utf-8', timeout: 10_000, maxBuffer: 2 * PAGE_MAX_BYTES, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { return null; }
 }
 

@@ -647,13 +647,36 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
           expect(await repo.body(old.id)).not.toContain('unrelated');
         }), 240_000);
 
-        for (const full of [false, true]) test(`${what}, sync.holds=${mode}: a rename taken back is over, also when the checkout hides the new file${full ? ' in a full sync' : ''}`, () => withRepo(what, async repo => {
+        if (what === 'notes') test(`notes, sync.holds=${mode}: a renamed page still moves when another large note took its old path and the checkout hides that note`, () => withRepo(what, async repo => {
+          const { files, old } = await waiting(repo, false, '---\nid: note-1\n---\n');
+          repo.write(files.old, `---\nid: note-2\n---\n${text(what, 'unrelated', 'One more line of text.\n'.repeat(60_000))}`);
+          repo.commit('another note at the old path');
+          repo.git('update-index', '--skip-worktree', files.old);
+          rmSync(join(repo.root, files.old));
+          await repo.sync();
+          repo.git('update-index', '--no-skip-worktree', files.old);
+          repo.move(files.holder, files.free);
+          repo.git('rm', '-q', '--cached', files.old);
+          repo.commit('that note is gone and the name is free');
+          await repo.sync();
+          await repo.sync();
+          expect((await repo.pageOf(files.dest))?.id).toBe(old.id);
+          expect(await repo.records(old.id)).toEqual(EVERY);
+          expect(await repo.holds()).toEqual([]);
+        }), 240_000);
+
+        for (const when of ['', ' in a full sync', ' and the old one was off disk for a while']) test(`${what}, sync.holds=${mode}: a rename taken back is over, also when the checkout hides the new file${when}`, () => withRepo(what, async repo => {
           const { files, old } = await waiting(repo);
           repo.write(files.old, text(what, 'old'));
           repo.commit('the old file is back');
           repo.git('update-index', '--skip-worktree', files.dest);
           rmSync(join(repo.root, files.dest));
-          await repo.sync({ full });
+          if (when.startsWith(' and')) {
+            rmSync(join(repo.root, files.old));
+            await repo.sync();
+            repo.git('checkout', '--', files.old);
+          }
+          await repo.sync({ full: when === ' in a full sync' });
           expect(await repo.holds()).toEqual(held(files.dest) as never);
           repo.git('update-index', '--no-skip-worktree', files.dest);
           repo.write(files.dest, text(what, 'unrelated'));
