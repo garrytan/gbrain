@@ -61,7 +61,7 @@ pub fn is_page(path: &str) -> bool {
             || matches!(part, "node_modules" | "vendor" | "dist" | "build" | "venv")
     };
     let mut folders = path.split('/').rev().skip(1);
-    (path.ends_with(".md") || path.ends_with(".mdx"))
+    without_ending(path).is_some()
         && !path.contains(odd)
         && !path.split('/').any(|p| p.starts_with('.'))
         && !folders.any(skipped)

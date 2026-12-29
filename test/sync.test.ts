@@ -263,9 +263,8 @@ describe('pathToSlug', () => {
 });
 
 describe('isSyncable edge cases', () => {
-  test('rejects uppercase .MD extension', () => {
-    // isSyncable checks path.endsWith('.md'), so .MD should fail
-    expect(isSyncable('people/someone.MD')).toBe(false);
+  test('accepts a Markdown extension in any case (#13036)', () => {
+    for (const extension of ['MD', 'Md', 'MDX']) expect(isSyncable(`people/someone.${extension}`)).toBe(true);
   });
 
   test('rejects files with no extension', () => {

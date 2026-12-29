@@ -1250,6 +1250,7 @@ src/core/sync-identity-downgrades.ts	execute_raw	11	8 to 11: the facts no file h
 src/core/sync-pending.ts	execute_raw	3
 src/core/sync-rename-identity.ts	execute_raw	4
 src/core/sync-status-report.ts	execute_raw	3
+src/core/sync-unseen-moves.ts	execute_raw	1	#13358: one read of which old names of moved notes have a live page; beside sync-rename-identity.ts, converts with it
 src/core/sync-upstream-rewrite.ts	execute_raw	2
 src/core/sync-upstream.ts	execute_raw	2
 src/core/sync.ts	execute_raw	1
