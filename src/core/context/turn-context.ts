@@ -457,7 +457,8 @@ export async function assembleTurnContext(
   const armFailures: BoundedMemoryCoverageFailure[] = [];
   const onWithheld = (keys: string[]) => { for (const k of keys) withheldPages.add(k); };
   const s6Module = import('./recall-needed.ts');
-  const recall = s6Module.then((m) => m.startRecallNeeded(engine, { sourceId: opts.sourceId, window, sessionId: opts.sessionId, startedAt }));
+  // S6's search reads by its own rules, so a turn with a trust floor goes without it.
+  const recall = policy.floor ? Promise.resolve(null) : s6Module.then((m) => m.startRecallNeeded(engine, { sourceId: opts.sourceId, window, sessionId: opts.sessionId, startedAt }));
   recall.catch(() => {});
 
   // Sections 1+2 form a dependent chain (volunteer dedupes against the
@@ -592,7 +593,7 @@ export async function assembleTurnContext(
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
     : await s6Module.then((m) => readPush(() => m.applyRecallNeeded(engine, recall, {
-      startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered, eligibility: policy,
+      startedAt, prompt: lastTurn?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
     }))).catch(() => null); // silent-read-ok: without the recall arm the turn keeps its first block
   if (s6?.window) {
     budget = renderWithinBudget(

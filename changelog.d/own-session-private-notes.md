@@ -9,6 +9,6 @@
 - `include_private: false` leaves private notes out of one `context_pack` or `delta` call, for a remote owner too.
 
 ### Fixed
-- With `decide.slots.recall_needed` on, the search a prompt hook adds keeps to `trust.read_policy filter`, as its other notes do.
+- With `decide.slots.recall_needed` on, a prompt hook adds no extra search results where `trust.read_policy filter` or a connection's `--min-trust` applies. That search didn't keep to them.
 
 <!-- behavior-change: own_session_private_notes -->

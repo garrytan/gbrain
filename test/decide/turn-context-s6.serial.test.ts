@@ -28,7 +28,7 @@ import { applyRecallNeeded, startRecallNeeded, RECALL_NEEDED_DEADLINE_MS, __setR
 import {
   ensureIpcSecret, requestTurnContext, resolveSocketPath, startResolveIpcServer, TURN_CONTEXT_SERVER_BUDGET_MS, type TurnContextResponse,
 } from '../../src/core/context/resolve-ipc.ts';
-import type { TrustTier } from '../../src/core/trust/tier.ts';
+import type { ReadEligibility } from '../../src/core/eligibility/policy.ts';
 import type { WindowTurn } from '../../src/core/context/entity-salience.ts';
 import { SLOT_SPECS } from '../../src/core/ai/decide/slots.ts';
 
@@ -160,14 +160,14 @@ describe('S6 on', () => {
   beforeEach(() => { restoreDeadlines = __setRecallDeadlinesForTests({ decisionMs: 5_000, serverBudgetMs: 5_150 }); });
   afterEach(() => restoreDeadlines());
 
-  test('the fired search keeps to the trust floor the turn was given', async () => {
+  test('a turn with a trust floor goes without the search and asks no model', async () => {
     transport({ p: 0.9 });
     await setConfig(S6_ON);
-    const asked = (floor: TrustTier) => assembleTurnContext(engine, { sourceId: 'default', window: [{ role: 'user', text: INDIRECT }], sessionId: 's6-test', eligibility: { floor } });
-    expect((await asked('external_untrusted')).pointers.map((p) => p.arm)).toContain('recall');
-    const strict = await asked('user_confirmed');
-    expect(strict.decide?.recall_needed.outcomes).toEqual({ fire: 1 });
-    expect(strict.pointers).toEqual([]);
+    const asked = (eligibility: ReadEligibility) => assembleTurnContext(engine, { sourceId: 'default', window: [{ role: 'user', text: INDIRECT }], sessionId: 's6-test', eligibility });
+    expect((await asked({})).pointers.map((p) => p.arm)).toContain('recall');
+    bodies = [];
+    const floored = await asked({ floor: 'operator_curated' });
+    expect({ text: floored.text, pointers: floored.pointers, sent: bodies.length }).toEqual({ text: '', pointers: [], sent: 0 });
   });
 
   test('fires one keyword-only search when the reflex was silent; world pages only; receipt fire', async () => {
