@@ -1,5 +1,6 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
+import { savedPageFacts } from './kept-facts.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { writeContentAuthor } from './content-author-schema.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -1366,10 +1367,11 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // The apply diet: the publisher's locked read of row.slug is the import base, and one read after the
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
   const lean = options.coordinated === true && !targetDeleted && row.operation !== 'restore_page' && !versionTags;
+  const savedFacts = projected && snapshot && !targetDeleted && !replacesTombstone ? savedPageFacts(engine, row, snapshot.page, trust?.tier ?? 'unknown') : null;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   const importing = <T>(run: () => Promise<T>) => row.operation === 'restore_page' && snapshot ? withRestoredFenceRows(engine, { sourceId: row.source_id, slug: row.slug, compiled_truth: snapshot.page.compiled_truth, timeline: snapshot.page.timeline }, run) : run();
   const result = await importing(async () => importFromContent(engine, row.slug, content, {
-    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, ...await remoteFactsPreservationOptions(engine, row, Boolean(snapshot && isSegmentedPage(snapshot.page)), p.keep_hidden_rows === true), activePack, fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
+    ...source, noEmbed: true, remote: row.authority.remote || p.keep_hidden_rows === true, ...await remoteFactsPreservationOptions(engine, row, Boolean(snapshot && isSegmentedPage(snapshot.page)), p.keep_hidden_rows === true), activePack, ...(savedFacts ? { settleFacts: savedFacts.settle } : {}), fences: projected ? 'coordinated' : 'lenient', coordinated: lean, boundedChunkWrites: options.boundedChunkWrites,
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.
@@ -1542,6 +1544,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       ...(!noop && quarantineOutcome(ready.parsedPage.frontmatter) ? { quarantined: quarantineOutcome(ready.parsedPage.frontmatter) } : {}),
       ...(row.operation === 'capture' ? { channel: 'capture', content_hash: p.capture_hash } : {}),
       ...(edited ? editDiff(row.slug, edited.before, edited.after) : {}), ...secretsKeptOutcome, ...revertOutcome, ...fencesNormalized, ...fenceRepairOutcome,
+      ...await savedFacts?.record(tx),
       ...(lowered ? { trust_lowered: lowered } : {}), ...(lowered && heldLabels ? { privacy_labels_kept: { keys: heldLabels.keys, proposal_ref: lowered.proposal_ref } } : {}), ...(leftOutLabels.length ? { labels_kept: leftOutLabels } : {}), ...(gate ? { gate } : {}),
       // DX-1: a guarded supersession reports contested (the first proposal; every one when the write contested several rows).
       ...(contested.length ? { contested: { proposal_ref: contested[0], ...(contested.length > 1 ? { proposal_refs: contested } : {}) } } : {}) };
