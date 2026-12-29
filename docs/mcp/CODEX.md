@@ -339,6 +339,6 @@ codex mcp remove gbrain
   the pull path: at the start of a topical thread and after a compaction, call
   `context_pack(entities, budget_tokens)` to warm the standing entities; on a
   periodic wake call `delta(session_id, budget_tokens)` for "what changed since
-  my last wake" (deduped per session). Both are zero-LLM, sub-second, world-only
-  by default, and on every surface, `--surface verbs` included. See
+  my last wake" (deduped per session). Both are zero-LLM, sub-second, with
+  private notes for the brain owner only, and on every surface, `--surface verbs` included. See
   [ambient recall](../guides/ambient-recall.md) for the placement frontier.

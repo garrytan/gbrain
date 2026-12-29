@@ -68,6 +68,7 @@ import {
 } from './brain-repo-durability.ts';
 import { extractTimelineFromContent } from './timeline-extract.ts';
 import { readOnlyCheckout } from './persistence/mirror-read-only.ts';
+import { assertNotLossyRewrite } from './lossy-rewrite.ts';
 
 /** Raw op params for one manual timeline entry (date pre-validated by caller). */
 export interface TimelineEntryWriteInput {
@@ -368,6 +369,7 @@ export async function writeTimelineEntryThrough(
 
         const beforeText = readFileSync(filePath, 'utf8');
         const afterText = spliceTimelineIntoFileText(beforeText, entry.date, rendered.block);
+        assertNotLossyRewrite(filePath, afterText);
 
         // fence-write's parse-before-rename analog: the spliced text must
         // re-extract the canonical tuple, or the file is not touched.

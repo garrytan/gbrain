@@ -115,6 +115,8 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
   }
   async function recall(...args: string[]): Promise<{ texts: string[]; reply: Record<string, unknown>; err: string }> {
     let out = '', err = '';
+    // The saved position holds milliseconds: a fact saved in the very millisecond a run starts is shown again by the next run rather than missed.
+    await Bun.sleep(2);
     await withEnv({ GBRAIN_HOME: home, GBRAIN_SOURCE: undefined }, async () => {
       process.stdout.write = ((chunk: string | Uint8Array) => { out += chunk.toString(); return true; }) as typeof process.stdout.write;
       process.stderr.write = ((chunk: string | Uint8Array) => { err += chunk.toString(); return true; }) as typeof process.stderr.write;
@@ -208,6 +210,7 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     unknown = ['since_by', 'after_fact_id'];
     await recall('--since-last-run');
     for (let i = 0; i < 60; i++) await save(ALICE, `alice note ${i}`);
+    await Bun.sleep(5); // the position holds milliseconds, so a fact saved in the very one a run starts in is shown again rather than missed
     const runs: number[] = [];
     for (let i = 0; i < 2; i++) runs.push((await recall('--since-last-run')).texts.length);
     expect(runs).toEqual([60, 0]);

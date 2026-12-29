@@ -254,7 +254,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "forget",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
+    "description": "Expire fact_id and all facts with its words, any date. Idempotent.",
     "params": {
       "request_id": {
         "type": "string",
@@ -8282,7 +8282,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {
@@ -8364,6 +8364,16 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Authorized project scope for project-scoped bounded memory items.",
         "fullSurfaceOnly": true
+      },
+      "window": {
+        "type": "string",
+        "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
+        "fullSurfaceOnly": true
+      },
+      "prior_context": {
+        "type": "string",
+        "description": "With window: context already shown, not repeated.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",
@@ -8431,7 +8441,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "include_private": {
         "type": "boolean",
-        "description": "Local trusted callers only.",
+        "description": "false leaves out private notes; only the brain owner gets them.",
         "fullSurfaceOnly": true
       },
       "min_trust": {
