@@ -428,8 +428,13 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     await madeFrom(p.old, 'people/peer-example');
     expect(await same()).toBe(false);
     await madeFrom(p.now, 'people/peer-example');
+    expect(await same()).toBe(false);
+    await madeFrom(p.old, null);
+    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.old]);
+    expect(await same()).toBe(false);
+    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.now]);
     expect(await same()).toBe(true);
-    await madeFrom(p.old, null); await madeFrom(p.now, null);
+    await run("UPDATE pages SET frontmatter = '{}' WHERE id = ANY($1::int[])", [[p.old, p.now]]);
     expect(await same()).toBe(true);
     await rows("UPDATE pages SET frontmatter = '{\"readable_by\": [\"alice-example\"]}' WHERE id = $1", [p.other]);
     await madeFrom(p.old, 'companies/other-example'); await madeFrom(p.now, 'companies/other-example');
