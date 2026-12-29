@@ -1163,6 +1163,8 @@ test/prune-noisy-mentions-belief-fastpath.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/published-works-gates.test.ts
 test/published-works-speakers-and-text-13206.test.ts
+test/published-works-keep-text-13360.test.ts
+test/published-works-late-captions-13360.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-closed-source-cli.test.ts
 test/purge-closed-source-derived.test.ts
