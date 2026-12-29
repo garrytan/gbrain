@@ -1,4 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
+import { embedSkippedByOwnerSql } from '../embed-skip.ts';
+import { factProvenanceSlugSql } from './provenance-slug-sql.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 export { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
@@ -63,18 +65,24 @@ export function notWithdrawnEmbeddingFactSql(
     AND ${unbacked})`;
 }
 
+/** #13533: the page a fact records as its origin isn't one the owner marked `embed_skip`; the page that holds it is checked with its deletion. */
+const originNotSkippedSql = `NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id=f.source_id
+    AND o.slug=${factProvenanceSlugSql('f')} AND ${embedSkippedByOwnerSql('o')})`;
+
 export const retainedFactEmbedding = `${retainedFactEmbeddingBase}
   AND ${notWithdrawnEmbeddingFactSql()}`;
 
 export const eligibleFactEmbeddingBase = `${retainedFactEmbeddingBase}
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)`;
+    AND p.slug=f.source_markdown_slug AND (p.deleted_at IS NOT NULL OR ${embedSkippedByOwnerSql('p')}))
+  AND ${originNotSkippedSql}`;
 
 export const eligibleFactEmbedding = `${retainedFactEmbedding}
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)`;
+    AND p.slug=f.source_markdown_slug AND (p.deleted_at IS NOT NULL OR ${embedSkippedByOwnerSql('p')}))
+  AND ${originNotSkippedSql}`;
 
 export const staleFactEmbedding = `(f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;

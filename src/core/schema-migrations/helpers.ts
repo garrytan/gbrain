@@ -7,7 +7,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { analyzeDeferred, lockTableForAnalyze } from '../analyze-lock.ts';
-import { migrationStatementTimeoutMs } from '../migration-timeout.ts';
+import { IndexBuildTimeoutError, migrationStatementTimeoutMs } from '../migration-timeout.ts';
+import { runOnIndexBuildConnection } from '../postgres-engine/index-build-connection.ts';
 import { withSchemaLockTimeout } from '../postgres-engine/schema-lock-timeout.ts';
 
 /**
@@ -114,8 +115,8 @@ export function indexBuildingError(name: string): Error {
  * `CREATE INDEX IF NOT EXISTS`. Postgres leaves a valid index alone, reports
  * one another session is still building, drops an INVALID leftover of an
  * interrupted concurrent build, then runs `CREATE INDEX CONCURRENTLY IF NOT
- * EXISTS` (`CREATE UNIQUE INDEX CONCURRENTLY` for a unique one) on a dedicated connection under the session's startup timeouts, then
- * confirms the index is valid. Callers build one index at a time;
+ * EXISTS` (`CREATE UNIQUE INDEX CONCURRENTLY` for a unique one) on a dedicated connection without a statement
+ * limit, or on the pool under its limit when only a pooler that may share backends is configured, then confirms the index is valid. Callers build one index at a time;
  * a lock timeout leaves an INVALID index that the next call drops and rebuilds.
  * After a create or rebuild, `analyzeAfterIndexBuild` refreshes the table's
  * planner statistics (lhf wave 2 item 6).
@@ -145,13 +146,17 @@ export async function buildIndexOnline(
     if (opts.reportBuilding) return 'building';
     throw indexBuildingError(index.name);
   }
-  if (row) await dropInvalidConcurrentIndex(engine, version, index.name);
+  if (row && !await runOnIndexBuildConnection(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${index.name}`)) await dropInvalidConcurrentIndex(engine, version, index.name);
   opts.notice?.(`  building ${index.name} on ~${await tableRows(engine, index.table)} rows, then analyzing ${index.table}; `
     + 'this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command\n');
   // No session SET: a reservation can fall back to a transaction-pooled connection, where a SET or RESET
-  // reaches another client's backend. The build runs under the session's startup timeouts; one that times
-  // out leaves an INVALID index, which the next call drops and rebuilds.
-  await engine.withReservedConnection(conn => conn.executeRaw(index.sql.replace(/CREATE (UNIQUE )?INDEX/, 'CREATE $1INDEX CONCURRENTLY')), { selfContained: true });
+  // reaches another client's backend. `indexBuild` opens a connection that lifts the limit where that is safe
+  // (index-build-connection.ts). A build that still times out leaves an INVALID index, which the next call drops and rebuilds.
+  try {
+    await engine.withReservedConnection(conn => conn.executeRaw(index.sql.replace(/CREATE (UNIQUE )?INDEX/, 'CREATE $1INDEX CONCURRENTLY')), { selfContained: true, indexBuild: true });
+  } catch (error) {
+    throw /due to statement timeout/i.test(error instanceof Error ? error.message : '') ? new IndexBuildTimeoutError(index.name, error) : error;
+  }
   // IF NOT EXISTS also skips an INVALID index a concurrent caller's failed build left behind.
   const [built] = await engine.executeRaw<{ valid: boolean }>('SELECT indisvalid AS valid FROM pg_index WHERE indexrelid = to_regclass($1)', [index.name]);
   if (!built?.valid) {

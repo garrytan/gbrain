@@ -1165,6 +1165,8 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     // Best-effort cosmetic surface; never block post-upgrade.
   }
 
+  const gskills = (await import('./setup-gskills.ts')).gskillsUpgradeOffer();
+  if (gskills) { console.log(`\n${gskills.message}`); report.gskills = gskills; }
   // v0.36 DX: skillpack reference sweep. After an upgrade, the gbrain bundle
   // may have shipped changes to scaffolded skills the host already has on
   // disk. Run `reference --all` automatically and print a one-line-per-skill
@@ -1207,6 +1209,7 @@ interface PostUpgradeReport {
   status: 'ok' | 'failed';
   apply_migrations?: { exit_code: number };
   schema?: 'up_to_date' | 'skipped' | 'skipped_thin_client';
+  gskills?: import('./setup-gskills.ts').GskillsOutcome;
   warnings: string[];
 }
 
