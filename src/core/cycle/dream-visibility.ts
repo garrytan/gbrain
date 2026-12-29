@@ -8,6 +8,7 @@ import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { ownerOnlySourceSql } from '../access/owner-only.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { corpusFileSessionId } from '../context/corpus-segments.ts';
+import { corpusFilePrivate } from '../context/corpus-source.ts';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown, serializeMarkdown } from '../markdown.ts';
 import type { OperationContext } from '../operations.ts';
@@ -75,7 +76,7 @@ function readFile(text: string): { header: Record<string, unknown>; bodies: stri
  * The transcripts whose conversation is private. A page decides over the header of its file, because a person may have
  * opened or closed the page since the file was written:
  * - a conversation page, or a file with a page stored from it, as that page reads to others now;
- * - a file without such a page by its own header, or when it has the same name as a page that not every reader gets.
+ * - a file without such a page by its own header, by its session (the owner's private notes were shown in it), or when it has the same name as a page that not every reader gets.
  * Always private: a file in an owner-only source, and one whose session, text or path (as `raw_transcript`) a page has that
  * not every reader gets. A conversation page that no longer exists counts only with `missing: 'private'`; a deleted one keeps its mark.
  */
@@ -131,7 +132,7 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
     const stem = sessionKey(name.replace(/\.(md|txt)$/i, ''));
     const keys = [stem, sessionKey(corpusFileSessionId(name)),
       ...[header.session_id, (header.transcript_import as { session_id?: unknown } | undefined)?.session_id].flatMap(id => typeof id === 'string' ? [sessionKey(id)] : [])];
-    if ((!ownPage && isDerivationPrivate({ type: typeof header.type === 'string' ? header.type : null, frontmatter: header }))
+    if ((!ownPage && (corpusFilePrivate(filePath) || isDerivationPrivate({ type: typeof header.type === 'string' ? header.type : null, frontmatter: header })))
       || keys.some(key => sessions.has(key)) || [...sessions].some(key => key.length >= SESSION_KEY_MIN && stem.includes(key))
       || (!ownPage && names.has(sessionKey(slugifyPath(name.replace(/\.(md|txt)$/i, '')))))
       || [...named].some(raw => filePath === raw || filePath.split(sep).join('/').endsWith(`/${raw}`))
