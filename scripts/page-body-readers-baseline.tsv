@@ -12,6 +12,13 @@
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
 src/commands/pages-kept.ts	runPagesKept	field	STREAM	prints a kept copy, whose body is JSON text: a segmented page's from its copied segments, any other page's from its copied row
+src/core/brain-copy/bring-back.ts	canonical	field	NONE	the parts of a file that parseMarkdown gave back; no row of pages is read
+src/core/brain-copy/bring-back.ts	differs	field	NONE	compares the parsed parts of two files; no row of pages is read
+src/core/brain-copy/bring-back.ts	keepVersions	field	STREAM	a version from the Rust engine's answer, which always has its whole text
+src/core/brain-copy/bring-back.ts	keepVersions	sql	STREAM	writes page_versions rows from the Rust engine's answer, whole; reads only whether one is there
+src/core/brain-copy/bring-back.ts	textOf	field	STREAM	the whole text that read-postgres.ts readPages has put together from its segments
+src/core/brain-copy/bring-back.ts	wholeFile	call:serializePageToMarkdown	STREAM	a page's file to compare, from the whole text that readPages has put together
+src/core/brain-copy/bring-back.ts	wholeFile	field	STREAM	gets the whole text that readPages has put together from its segments
 src/core/brain-copy/read-postgres.ts	fileOf	call:serializePageToMarkdown	STREAM	a page's file for the copy, from the whole text that pages has already put together
 src/core/brain-copy/read-postgres.ts	fileOf	field	STREAM	gets the row after pages has filled it from its segments
 src/core/brain-copy/read-postgres.ts	nextPages	sql	META	octet_length/body_bytes add up what the next pages weigh; no body is read

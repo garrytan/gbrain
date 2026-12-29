@@ -246,7 +246,8 @@ async function move(engine: BrainEngine, page: Here, to: string): Promise<void> 
 /** The texts the page had there. The first one is the text as it was copied, which the save here has kept already. */
 async function keepVersions(engine: BrainEngine, page: { source: string; slug: string }, all: NonNullable<Change['versions']>, since: string, isCopied: boolean): Promise<number> {
   const [there] = await engine.executeRaw<Raw>('SELECT id FROM pages WHERE (source_id, slug) = ($1, $2)', [page.source, page.slug]);
-  const old = new Set((await engine.executeRaw<Raw>("SELECT to_char(snapshot_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS') AS at, md5(COALESCE(compiled_truth, '')) AS text FROM page_versions WHERE page_id = $1 AND snapshot_at >= $2::timestamptz", [there!.id, since])).map(v => `${s(v.at)} ${s(v.text)}`));
+  if (!there) return 0;
+  const old = new Set((await engine.executeRaw<Raw>("SELECT to_char(snapshot_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS') AS at, md5(COALESCE(compiled_truth, '')) AS text FROM page_versions WHERE page_id = $1 AND snapshot_at >= $2::timestamptz", [there.id, since])).map(v => `${s(v.at)} ${s(v.text)}`));
   let kept = 0;
   for (const [i, [, v]] of all.entries()) {
     if (i === 0 && isCopied && old.size) continue;
@@ -254,7 +255,7 @@ async function keepVersions(engine: BrainEngine, page: { source: string; slug: s
     if (old.has(`${at.slice(0, 19)} ${new Bun.CryptoHasher('md5').update(text).digest('hex')}`)) continue;
     const fields = typeof v.frontmatter === 'string' ? v.frontmatter : JSON.stringify(v.frontmatter ?? {});
     await engine.executeRaw(`INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type, snapshot_at, change_reason) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7::timestamptz, $8)`,
-      [there!.id, text, v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null]);
+      [there.id, text, v.timeline ?? '', fields, v.title ?? null, v.kind ?? null, at, v.reason ?? null]);
     kept++;
   }
   return kept;

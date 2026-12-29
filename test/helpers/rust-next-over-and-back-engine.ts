@@ -241,7 +241,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const home = await brain();
     const before = await everything(home);
     let tries = 0;
-    for (let after = 400; ; after += 350, tries++) {
+    for (let after = 400; ; after = after * 1.15 + 200, tries++) {
       const { code } = await move(home, after);
       stop(home);
       if (code === 0) break;
@@ -250,7 +250,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(tries).toBeGreaterThan(3);
     expect(await everything(home)).toEqual(before);
     await work(home);
-    for (let after = 400; ; after += 250) {
+    for (let after = 400; ; after = after * 1.15 + 150) {
       const { code } = await back(home, [], after);
       if (code === 0 || configOf(home).engine !== 'rust-next') break;
       if (after > 60_000) throw new Error('it never ends');
@@ -341,8 +341,9 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
   test('what the old brain doesn\'t take is named, and nobody goes back without saying so', async () => {
     const home = await brain();
     expect((await move(home)).code).toBe(0);
-    const { put, remove } = rust(home);
+    const { put, edit, remove } = rust(home);
     await put('notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
+    await edit('notes/nul', t => `${t}\nNo folder of it either.\n`);
     await put('notes/new', '# New\n\nThe first text.\n');
     const { code, err } = await back(home);
     expect([code, configOf(home).engine], err).toEqual([1, 'rust-next']);

@@ -58,6 +58,7 @@ async function withLocks<T>(engine: BrainEngine, what: (tx: BrainEngine) => Prom
         await tx.executeRaw('SET LOCAL statement_timeout = 0');
         return what(tx);
       });
+      // capability-refusal-ok: only a lock that wasn't free and a role that may not are handled, everything else is thrown again.
     } catch (e) {
       const code = (e as { code?: string }).code;
       if (code === '42501') throw opError('config_error', `This database role may not close the brain for saves: ${(e as Error).message}`, 'Use the role that owns gbrain\'s tables.');
