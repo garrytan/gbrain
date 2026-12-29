@@ -289,7 +289,10 @@ const factKey = (slug: string, text: unknown, subject: unknown) => (isHoldingSlu
 function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private'>): { file?: string; hidden: Hidden; torn: boolean } {
   const mine = (facts ?? []).map(([, f]) => f).filter(f => f.visibility !== 'world');
   // One that was open and was forgotten before the brain moved has come there as private. Its row here is still the open one.
-  const wasOpen = (f: Raw) => Boolean(f.expired_at) && (JSON.parse(s((f.kept as Raw | null)?.postgres) || '{}') as Raw).visibility === 'world';
+  const wasOpen = (f: Raw) => {
+    const here = JSON.parse(s((f.kept as Raw | null)?.postgres) || '{}') as Raw;
+    return Boolean(here.expired_at) && here.visibility === 'world';
+  };
   const inFile = new Set(mine.filter(f => f.in_file === true && !wasOpen(f)).map(f => factKey(page.slug, f.text, f.subject)));
   const whole = typeof file !== 'string' ? undefined : c.private || !mine.length ? file : withPrivateCells(file, inFile, page.slug);
   return {

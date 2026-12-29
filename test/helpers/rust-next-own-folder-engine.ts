@@ -211,6 +211,31 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect(await done(home, ['recall', '--entity', page])).not.toContain('discount');
   }, 300_000);
 
+  test('a fact that became private on the Rust engine and was struck out as an open one there comes back private', async () => {
+    const home = await empty(), page = 'companies/widget-co', text = 'Widget gives an 8% discount';
+    await put(home, page, '---\ntitle: Widget\ntype: company\n---\n\nWidget sells paper.\n');
+    await done(home, ['remember', text, '--entity', page, '--provenance', 'chat', '--source', 'default']);
+    expect((await over(home)).code).toBe(0);
+    const repo = join(home, 'rust', 'files', 'default'), file = join(repo, `${page}.md`);
+    const byHand = async (from: string, to: string, shows: string) => {
+      const was = readFileSync(file, 'utf8');
+      expect(was).toContain(from);
+      writeFileSync(file, was.replace(from, to));
+      const p = Bun.spawnSync(['git', '-c', 'user.name=A', '-c', 'user.email=a@example.com', '-C', repo, 'commit', '-qm', 'by hand', '--', `${page}.md`]);
+      expect(p.exitCode, p.stderr.toString()).toBe(0);
+      for (let i = 0; i < 100 && !(await done(home, ['get', page])).includes(shows); i++) await Bun.sleep(200);
+      expect(await done(home, ['get', page])).toContain(shows);
+    };
+    await byHand('| world |', '| private |', '| private |');
+    const row = readFileSync(file, 'utf8').split('\n').find(l => l.includes(text))!;
+    const struck = row.replace(text, `~~${text}~~`).replace('| private |', '| world |');
+    await byHand(row, struck, `~~${text}~~`);
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.err]).toEqual([0, expect.any(String)]);
+    const [now] = await inOld(home, e => e.executeRaw<Row>(`SELECT compiled_truth AS text FROM pages WHERE slug = '${page}'`));
+    expect(String(now!.text)).toMatch(/~~Widget gives an 8% discount~~ \| fact \| [\d.]+ \| private \|/);
+  }, 300_000);
+
   test('comes back the same when it is killed on the way', async () => {
     const home = await brain();
     expect((await over(home)).code).toBe(0);

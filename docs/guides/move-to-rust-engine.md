@@ -7,9 +7,10 @@ look at [what it has](../reference/engines-internals.md#the-rust-next-engine-a-p
 ## Over
 
 ```bash
-export GBRAIN_RUST_NEXT_BIN=/abs/gbrain-engine      # how to build it: copy-to-rust-engine.md
 gbrain engine move --to ~/brain-rust
 ```
+
+The engine's program is fetched if it isn't here yet ([more](copy-to-rust-engine.md#do-it)).
 
 1. It checks that everything can come along, and stops before it changes anything if not. [What can't](copy-to-rust-engine.md#what-it-cant-bring-over) is the same as for a copy, and is named with its number of rows. The skills and the empty history that gbrain itself puts into a new brain don't count. `--leave-out skills,tasks` moves the rest. The old brain keeps
    what was left out.
@@ -36,6 +37,7 @@ gbrain engine back
 First it marks everything private that is private in one of the two brains, so nothing private is open even if it stops halfway. Then it saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, settings for searching, facts, takes, timeline entries, and the older versions
 that were made since. A purged page is purged there too. Then it compares, opens the old brain and changes `config.json` back. Pages nobody touched stay exactly as they were.
 The files in the old brain's own folder follow its pages. If you changed one of those files by hand in the meantime, the page wins, and your text is kept in `~/.gbrain/moved-back` and named. If gbrain was upgraded since the move, it upgrades the old brain first.
+If the Rust engine had set a save aside, because the page's file in Git said something else by then, its text is kept in `~/.gbrain/moved-back` too, and named.
 
 It goes back only if everything arrived. Otherwise it names what differs, the Rust engine stays in use, and nothing you saved is lost:
 
