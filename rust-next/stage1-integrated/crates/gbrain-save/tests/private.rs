@@ -1288,14 +1288,25 @@ fn a_private_row_opened_by_hand_shows_nothing_next_to_an_open_one() {
         ("world", "chat", 3),
         // It had other marks, too.
         ("world", "chat", 4),
+        // Another one says it before both, still or until then.
+        ("world", "hr", 5),
+        ("world", "chat", 5),
+        ("world", "chat", 6),
     ];
     for (n, (other, from, number)) in all.into_iter().enumerate() {
         let mut b = Test::new(&format!("opened-next-{n}"));
         let page = |number: u64, readers: &str, more: &str| {
             let said = "Dan leaves in May";
-            let hers =
-                [said, "Dan leaves, in May!"][usize::from(number == 4 && readers == "private")];
-            let rows = table(&[(1, said, other), (2, hers, readers)]);
+            let had = readers == "private";
+            let hers = [said, "Dan leaves, in May!"][usize::from(number >= 4 && had)];
+            let rows = [(7, said, "world"), (1, said, other), (2, hers, readers)];
+            let has_first = number == 5 || number == 6 && had;
+            let rows = table(&rows[usize::from(!has_first)..]);
+            let rows = rows.replacen(
+                "| chat |",
+                if has_first { "| mail |" } else { "| chat |" },
+                1,
+            );
             let (first, second) = rows.split_once("| 2 |").unwrap();
             let hers = second.replacen("| chat |  |", &format!("| {from} | {HIDDEN} |"), 1);
             format!("{first}| {number} |{hers}{more}\n")
@@ -1303,7 +1314,7 @@ fn a_private_row_opened_by_hand_shows_nothing_next_to_an_open_one() {
         b.write(
             "team",
             "p",
-            &page(number, "private", "").replace("| 3 |", "| 2 |"),
+            &page(number, "private", "").replace(&format!("| {number} |"), "| 2 |"),
         );
         for more in ["", "Another line.", "made again"] {
             if more == "made again" {

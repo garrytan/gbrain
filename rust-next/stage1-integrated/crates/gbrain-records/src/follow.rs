@@ -617,24 +617,17 @@ impl Writer<'_> {
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
         let mut closed = BTreeSet::new();
         let facts = &now.facts;
-        let merged = now.merged.iter().map(|(f, about, _)| (f.clone(), about.clone()));
-        let rows_here: Vec<_> = facts.iter().cloned().chain(merged).collect();
-        let are = self.r.rows_are(&row.source, &rows_here, &had)?;
+        let are = self.r.rows_are(&row.source, facts, &had)?;
+        let are = are.into_iter().map(|id| Some((id?, had.remove(&id?)?)));
+        let are: Vec<_> = are.collect();
         // Rows that were private and that somebody opened by hand. Nothing tells their words from the same ones in another row, so those are closed too.
-        let opened = rows_here.iter().zip(&are).filter(|r| !r.0.0.is_private());
-        let opened = opened.filter_map(|r| r.1.filter(|id| had[id].is_private()));
-        let opened: BTreeSet<_> = opened.collect();
-        // What says the same as a new row is new itself.
-        let of_new = now.merged.iter().zip(&are[facts.len()..]);
-        let of_new = of_new.filter(|r| r.1.is_none()).map(|r| Some(r.0.2));
-        let of_new: BTreeSet<_> = of_new.collect();
-        let are = are.into_iter().take(facts.len());
-        let are: Vec<_> = are.map(|id| Some((id?, had.remove(&id?)?))).collect();
-        let open = facts.iter().filter(|f| !f.0.is_private());
-        let open: BTreeSet<_> = open.map(|f| exactly(&f.0.text)).collect();
-        for ((fact, about), found) in facts.iter().zip(are) {
-            let by = fact.superseded_by;
-            let print = print_of(fact)?;
+        let opened = facts.iter().zip(&are).filter(|(row, _)| !row.0.is_private());
+        let opened = opened.filter_map(|(_, f)| f.as_ref().filter(|f| f.1.is_private()));
+        let opened: BTreeSet<_> = opened.map(|f| f.0).collect();
+        // One that another row says too can be opened as well, since that isn't among these.
+        let twice: BTreeSet<_> = now.merged.iter().map(|m| Some(m.2)).collect();
+        let mut news = Vec::new();
+        for ((fact, about), found) in facts.iter().zip(&are) {
             let fact = Fact {
                 source: row.source.clone(),
                 in_file: true,
@@ -643,21 +636,33 @@ impl Writer<'_> {
                 ..fact.clone()
             };
             let on = Some((&*row.slug, page));
-            let subject = self.r.subject_said(&fact, about.as_deref())?;
             // A private row can have been opened by hand and given another number.
             let was = |id: u64, f: &Fact| {
-                let is_new = found.is_none() || of_new.contains(&row_num(&fact.kept));
-                opened.contains(&id) || is_new && f.in_file && had.contains_key(&id)
+                let any = found.is_none() || twice.contains(&row_num(&fact.kept));
+                opened.contains(&id) || any && f.in_file && had.contains_key(&id)
             };
             let new = self.as_saved(&fact, on, about.as_deref(), &was)?;
-            let words = exactly(&new.text);
             if new.is_private() && !fact.is_private() {
+                let subject = self.r.subject_said(&fact, about.as_deref())?;
                 for k in self.r.private_words(&new.source, &subject, &new.text) {
                     self.note_once(&k, lsn.max(1))?;
                 }
                 self.only_here()?;
                 hides = true;
             }
+            news.push(new);
+        }
+        let open = facts.iter().filter(|f| !f.0.is_private());
+        let open: BTreeSet<_> = open.map(|f| exactly(&f.0.text)).collect();
+        for (((fact, about), found), mut new) in facts.iter().zip(are).zip(news) {
+            let by = fact.superseded_by;
+            let print = print_of(fact)?;
+            let on = Some((&*row.slug, page));
+            // Also what comes before the row that was opened.
+            if hides && !new.is_private() {
+                new = self.as_saved(&new, on, about.as_deref(), &|_, _| false)?;
+            }
+            let words = exactly(&new.text);
             // A new private row is no reason to take the words of somebody who says them for everybody out of the older texts.
             let was_closed = match &found {
                 Some((_, f)) => f.is_private(),
