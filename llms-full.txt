@@ -2697,7 +2697,7 @@ GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon
 - **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
 - **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
 
-The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). To try its search on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md): the copy can only be searched, so it is not a move.
+The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it.
 
 ## Internals and contributor reference
 
@@ -4671,7 +4671,7 @@ Current builds fail closed when directory or nested-metafile enumeration hits `E
 1. Restore directory and file permissions on disk first. If a folder is intentionally unreadable and should never be synced or extracted, inspect any existing `sync.exclude` entries and append the folder's full subtree glob (because `config set` replaces the whole value):
    ```bash
    gbrain config get sync.exclude
-   gbrain config set sync.exclude "<existing>,<folder>/**"
+   gbrain config set sync.exclude '<existing>,<folder>/**'
    ```
 2. Rebuild links across all pages without relying on staleness stamps (use `extract links`, not `extract all --source fs`, because `extract all --source fs` drains only stale pages on managed brains):
    - **Preferred (reads stored pages directly from the database across PGLite and PostgreSQL, works on both managed and classic brains and scoped sources, and avoids timeline writer-host checks):**

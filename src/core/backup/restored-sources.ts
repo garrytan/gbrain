@@ -2,8 +2,9 @@
  * The settings a source keeps when a backup restore detaches it. A restore replaces the config of a source whose
  * connector or checkout it detaches (quarantine.ts), so nothing of the old machine can run. Besides the display settings
  * these survive: `owner_only` (written out, because the source kind that can imply it is dropped with the connector), an
- * `extract_atoms` opt-out, and the kind of a skills source, which keeps it out of automatic routing (#13025). They only
- * narrow what gbrain does with the source, and none starts anything.
+ * `extract_atoms` opt-out, the kind of a skills source, which keeps it out of automatic routing (#13025), and OWNER_CHOICES.
+ * They say how gbrain treats the source's pages and files; none names a path, an account or a key, and none starts anything.
+ * The restore names every other setting it takes away.
  */
 import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../access/owner-only.ts';
 import { extractAtomsOffConfig } from '../cycle/source-atom-policy.ts';
@@ -13,12 +14,28 @@ import { parseSourceConfig } from '../sources-load.ts';
 /** The kinds of a source that holds skill bundles, not pages. */
 export const SKILL_SOURCE_KINDS: ReadonlySet<unknown> = new Set(['personal_skills', 'shared_skills']);
 
+/**
+ * What the owner decided about a source, kept as it was: which files a save may write, whose pages these are and how far
+ * they are trusted. Dropping one changes what the next save does (without `mirror_read_only` it writes into a checkout that
+ * only pulls).
+ */
+const OWNER_CHOICES = [
+  'mirror_read_only', 'shared_skills', 'canonical', 'private_to', 'access_store', 'guest', 'trust_ceiling', 'trust_tier', 'trust_claimed_at', 'trust_claim_lifted_at',
+  'precedence', 'role', 'pull_strategy', 'slug_root_mode',
+] as const;
+
 export function settingsKeptOnRestore(config: Record<string, unknown>): Record<string, unknown> {
   return {
     ...(isOwnerOnlySourceConfig(config) ? { [OWNER_ONLY_FLAG]: true } : {}),
     ...(extractAtomsOffConfig(config) ? { extract_atoms: false } : {}),
     ...(SKILL_SOURCE_KINDS.has(config.kind) ? { kind: config.kind } : {}),
+    ...Object.fromEntries(OWNER_CHOICES.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]])),
   };
+}
+
+/** The settings of a source that a restore takes away, for the owner to set again. What gbrain itself stamps is not one. */
+export function settingsLostOnRestore(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
+  return Object.keys(before).filter(key => !Object.hasOwn(after, key) && before[key] !== null && !/^(?:last_|upstream_)/.test(key)).sort();
 }
 
 /** The settings of a skills source: its kind, and `owner_only` when it held the owner's skills. */

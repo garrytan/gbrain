@@ -215,4 +215,6 @@ fn everybody_can_ask_who_he_is() {
     let who = |who: &str| t.run(who, "whoami", &json!({}))["answer"].clone();
     assert_eq!(who("bob"), json!({ "member": "bob", "is_owner": false, "shared": true, "own_source": "bob", "owns": ["bob"], "write_source": "bob", "read_sources": ["bob", "team"] }));
     assert_eq!(who("olga"), json!({ "member": "olga", "is_owner": true, "shared": true, "own_source": "team", "owns": ["team"], "write_source": "team", "read_sources": ["alice", "bob", "team"] }));
+    // The one that he can read, and nothing of the two that he can't.
+    assert_eq!(who("nobody"), json!({ "member": null, "is_owner": false, "shared": true, "own_source": null, "owns": [], "write_source": "team", "read_sources": ["team"] }));
 }
