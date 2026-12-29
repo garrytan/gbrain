@@ -3,7 +3,10 @@
  * is read in `brain.timezone` on import. Storing the frontmatter turned it into
  * a UTC timestamp (`...T01:00:00.000Z`), so every later reader (reindex /
  * backfill, export) moved the page by the zone offset while doctor stayed green.
- * The stored value now keeps the wall-clock reading the author wrote.
+ * The stored value now keeps the wall-clock reading the author wrote. Readers
+ * of that text keep working: a zone-less midnight still dates a `valid_from`
+ * edition and a relationship `since`, and chronicle dates and day labels read
+ * it from its UTC fields, not in the host's zone.
  *
  * PGLite in-memory ($0).
  */
@@ -104,7 +107,7 @@ describe('the parsed value', () => {
 
 describe('a zone-less midnight valid_from still dates its edition', () => {
   // Midnight with no zone names the same calendar day in every zone, so the stored wall-clock text
-  // (`2026-03-01T00:00:00.000`) must read as 2026-03-01, like the `...Z` text master stored.
+  // (`2026-03-01T00:00:00.000`) must read as 2026-03-01, like the `...Z` text stored before this change.
   const rule = (validFrom: string) => `---\ntype: note\ntitle: Rule\nvalid_from: ${validFrom}\n---\nRule text.\n`;
 
   test('get_page as_of finds the edition in force, as for a plain date', async () => {
@@ -131,8 +134,8 @@ describe('a zone-less midnight valid_from still dates its edition', () => {
 
 describe('readers of the stored text do not move it by the host zone', () => {
   // `new Date('2026-03-01T00:00:00.000')` reads a zone-less datetime in the host's zone. The stored text holds the
-  // author's wall-clock reading in its UTC fields, as the Date the YAML parser built did; master stored it with a Z.
-  test('chronicle page dates and day rendering read it as master read the Z text, on a host west of UTC', () => {
+  // author's wall-clock reading in its UTC fields, as the Date the YAML parser built did; before this change it was stored with a Z.
+  test('chronicle page dates and day rendering read it as they read the old Z text, on a host west of UTC', () => {
     const hostZone = process.env.TZ;
     process.env.TZ = 'America/Los_Angeles';
     try {
