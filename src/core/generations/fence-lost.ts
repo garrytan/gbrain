@@ -8,13 +8,19 @@
  *
  * A retired row is lost unless one of these answers it:
  *   - its claim is on the page (at any visibility, for a take by the same holder; a struck row counts, the strike is the answer), or the row lives elsewhere.
- *     A fact's other row that was there before the loss answers it only at the same number, while it holds from the same day, or when it ended after the lost one began: "Lives in Lisbon",
+ *     A fact's other row that was there before the loss answers it only at the same number, when it holds from the same day and was current after the loss, or when it ended after the lost one began: "Lives in Lisbon",
  *     struck or replaced before it was true again (a row without a day began when it was saved), or last month's "Paid the rent" say nothing about the row that is gone;
  *   - it had already ended, was superseded, withdrawn or purged, or is a take `takes remove` left a reservation row for;
  *   - the same write put a new claim at its row number: it was reworded in place. Those are counted, never restored;
  *     `--key page:<slug>` undoes a page's last change whole.
+ *
+ * Why it ended (`why`) is on the ledger. `in_code`: the save read no facts table, because the page's own table stood in a code block, so nobody
+ * removed a row. `unproven`: the same, but no recent version shows a row of it outside code, so it may be a quoted example. `edited`: the save read
+ * the table and the row was not in it; whether somebody meant that is in no record. Only `in_code` rows come back by default; the others are listed
+ * as `ambiguous` and join with `--include-ambiguous`.
  */
 import type { BrainEngine } from '../engine.ts';
+import { markdownFenceTrusted } from '../fence-scan.ts';
 import { fenceRowOf, heldEntityCell, type FenceRowInput } from '../facts/unfenced-facts.ts';
 import { isFactWithdrawn } from '../facts/withdrawal.ts';
 import { materializedSnapshot, segmentedOverCeiling } from '../persistence/segmented-apply.ts';
@@ -23,25 +29,30 @@ import type { OperationContext } from '../ops/contract.ts';
 import { plannedLostRows, republishLostRows, type LostRow } from '../repair/lost-fence-rows.ts';
 import { repairRequestId, type RepairItem, type RepairItemOutcome } from '../repair/core.ts';
 import { parseTakesFence } from '../takes-fence.ts';
+import { fenceRefKey, fenceRowKeys } from './fence-evidence.ts';
 import { FACT_FENCE_KIND, factRowIdentity, fenceRowKey, fenceSlugOf, takeRowIdentity, type FenceBlocks, type FenceGenerationKind } from './fence.ts';
 
 type Preimage = Record<string, unknown>;
 interface GenerationRow { id: number; source_id: string; owner_key: string; generation: number; prev_id: number | null; prev_generation: number | null; created_at: string; fence?: FenceBlocks | null }
-interface RetiredRow { generation_id: number; item_key: string; lost: boolean; withdrawn: boolean; preimage: Preimage; fact: (FenceRowInput & { entity_slug: string | null; trust_tier: string | null }) | null }
+interface RetiredRow { generation_id: number; item_key: string; lost: boolean; withdrawn: boolean; struck?: number | null; preimage: Preimage; fact: (FenceRowInput & { entity_slug: string | null; trust_tier: string | null }) | null }
 
-/** A page whose live fence generation lost rows, with the cells that bring them back. */
-export interface LostFenceGeneration extends GenerationRow { slug: string; rows: Array<LostRow & { key: string }>; reworded: number }
+/** A page whose fence generation lost rows, with the cells that bring them back. `struck`: the row of the page that has the same words struck out. */
+export interface LostFenceGeneration extends GenerationRow { slug: string; why: 'in_code' | 'unproven' | 'edited'; rows: Array<LostRow & { key: string; struck?: number }>; reworded: number }
 
 /** Every retired (or, for takes, replaced) row of the generations `ids`, facts with the columns their expired row still holds. */
 async function retiredRows(db: BrainEngine, kind: FenceGenerationKind, ids: readonly number[]): Promise<RetiredRow[]> {
   if (!ids.length) return [];
   const slug = 'substr(g.owner_key, 6)';
+  // The fingerprint and visibility change nothing in the answer: they reach idx_facts_withdrawal_fingerprint, the one index that holds ended facts.
+  const sameWords = `o.source_id=g.source_id AND o.visibility IN ('world', 'private') AND gbrain_fact_fingerprint(o.fact)=gbrain_fact_fingerprint(f.fact)
+             AND o.source_markdown_slug=${slug} AND o.fact=f.fact`;
   return db.executeRaw<RetiredRow>(kind === FACT_FENCE_KIND
     ? `SELECT i.generation_id, i.item_key, i.preimage,
          i.preimage->>'expired_at' IS NULL AND f.expired_at IS NOT NULL AND f.superseded_by IS NULL AND NOT EXISTS (SELECT 1 FROM facts o
-           WHERE o.source_id=g.source_id AND o.source_markdown_slug=${slug} AND o.fact=f.fact AND (o.expired_at IS NULL OR o.row_num IS NOT NULL)
-             AND (o.created_at >= g.created_at OR o.row_num=(i.preimage->>'row_num')::int OR o.expired_at IS NULL AND o.valid_from IS NOT DISTINCT FROM f.valid_from
-               OR o.expired_at IS NOT NULL AND LEAST(o.valid_until, o.expired_at) >= COALESCE(f.valid_from, f.created_at) + interval '1 day')) AS lost,
+           WHERE ${sameWords} AND o.id<>f.id
+             AND (o.created_at >= g.created_at OR o.row_num=(i.preimage->>'row_num')::int OR (o.expired_at IS NULL OR o.expired_at > g.created_at) AND o.valid_from IS NOT DISTINCT FROM f.valid_from
+               OR o.row_num IS NOT NULL AND o.expired_at IS NOT NULL AND LEAST(o.valid_until, o.expired_at) >= COALESCE(f.valid_from, f.created_at) + interval '1 day')) AS lost,
+         (SELECT min(o.row_num) FROM facts o WHERE ${sameWords} AND o.expired_at IS NOT NULL AND o.superseded_by IS NULL) AS struck,
          EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=g.source_id AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))
            OR EXISTS (SELECT 1 FROM fact_purges w WHERE w.source_id=g.source_id AND w.fact_hash=gbrain_fact_fingerprint(f.fact)) AS withdrawn,
          jsonb_build_object('kind', f.kind, 'visibility', f.visibility, 'notability', f.notability, 'context', f.context, 'valid_from', f.valid_from, 'valid_until', f.valid_until,
@@ -74,12 +85,27 @@ function lostRowOf(kind: FenceGenerationKind, slug: string, retiredAt: string, r
     : { ...base, kind: 'take', take: storedTakeFenceRow(row.preimage as unknown as StoredTakeCells) };
 }
 
-/** The live fence generations `where` selects (over `g`, its parameters after $1 sources and $2 kind) that lost rows, or reworded some. */
+/** Whether a version of the page, since it was last deleted, shows one of `rows` in a facts table outside code, with every code block closed. */
+async function stoodOutsideCode(db: BrainEngine, sourceId: string, slug: string, rows: readonly RetiredRow[]): Promise<boolean> {
+  const lost = rows.map(row => fenceRefKey({ row_num: Number(row.preimage.row_num), fact: claimOf(row), visibility: String(row.preimage.visibility) }));
+  for (const version of await db.getVersions(slug, { sourceId, limit: 50 })) {
+    if (version.is_deleted) return false;
+    if (version.body_storage === 'segmented' || ![version.compiled_truth, version.timeline].every(text => markdownFenceTrusted(text ?? ''))) continue;
+    const held = fenceRowKeys(version, slug, sourceId);
+    if (lost.some(key => held.has(key))) return true;
+  }
+  return false;
+}
+
+/**
+ * The fence generations `where` selects (over `g`, its parameters after $1 sources and $2 kind) that lost rows, or reworded some: each page's live one,
+ * and for facts the ones it replaced, so a later change of the table does not hide what an earlier save lost.
+ */
 export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGenerationKind, sources: readonly string[], where: string, params: readonly unknown[]): Promise<LostFenceGeneration[]> {
   const generations = await db.executeRaw<GenerationRow>(`SELECT g.id, g.source_id, g.owner_key, g.generation, p.id AS prev_id, p.generation AS prev_generation, g.created_at::text AS created_at, g.completeness->'fence' AS fence
       FROM derived_generations g LEFT JOIN derived_generations p ON p.superseded_by=g.id AND p.state='superseded'
-     WHERE g.source_id=ANY($1::text[]) AND g.kind=$2 AND g.state='live' AND left(g.owner_key, 5)='page:' AND COALESCE(g.completeness->>'proof','') <> 'originGone'
-       AND EXISTS (SELECT 1 FROM pages d WHERE d.source_id=g.source_id AND d.slug=substr(g.owner_key, 6) AND d.deleted_at IS NULL)
+     WHERE g.source_id=ANY($1::text[]) AND g.kind=$2 AND (g.state='live' OR g.state='superseded' AND g.kind='${FACT_FENCE_KIND}') AND left(g.owner_key, 5)='page:' AND COALESCE(g.completeness->>'proof','') <> 'originGone'
+       AND EXISTS (SELECT 1 FROM pages d WHERE d.source_id=g.source_id AND d.slug=substr(g.owner_key, 6) AND d.deleted_at IS NULL AND d.created_at <= g.created_at)
        AND EXISTS (SELECT 1 FROM derived_generation_items i WHERE i.generation_id=g.id AND i.preimage IS NOT NULL)${where} ORDER BY g.id`, [[...sources], kind, ...params]);
   const byGeneration = Map.groupBy(await retiredRows(db, kind, generations.map(row => Number(row.id))), row => Number(row.generation_id));
   const lostIds = [...byGeneration].filter(([, rows]) => rows.some(row => row.lost)).map(([id]) => id);
@@ -99,9 +125,11 @@ export async function scanLostFenceGenerations(db: BrainEngine, kind: FenceGener
       if (row.withdrawn && await isFactWithdrawn(db, generation.source_id, String(row.preimage.visibility), claimOf(row), row.fact!.entity_slug ?? slug, slug)) continue;
       const known = new Set(retired.flatMap(other => keysAt(kind, other, n)));
       if (keys.some(key => key.startsWith(`row:${n}:`) && !known.has(key))) { reworded++; continue; }
-      rows.push(lostRowOf(kind, slug, generation.created_at, row));
+      rows.push({ ...lostRowOf(kind, slug, generation.created_at, row), ...(row.struck ? { struck: Number(row.struck) } : {}) });
     }
-    if (rows.length || reworded) out.push({ ...generation, id: Number(generation.id), generation: Number(generation.generation), prev_id: generation.prev_id === null ? null : Number(generation.prev_id),
+    const unread = kind === FACT_FENCE_KIND && !!generation.fence && Object.values(generation.fence).every(block => block === null);
+    const why = !unread ? 'edited' as const : rows.length && await stoodOutsideCode(db, generation.source_id, slug, retired) ? 'in_code' as const : 'unproven' as const;
+    if (rows.length || reworded) out.push({ ...generation, why, id: Number(generation.id), generation: Number(generation.generation), prev_id: generation.prev_id === null ? null : Number(generation.prev_id),
       prev_generation: generation.prev_generation === null ? null : Number(generation.prev_generation), slug, rows, reworded });
   }
   return out;

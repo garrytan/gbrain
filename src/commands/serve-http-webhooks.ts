@@ -31,7 +31,7 @@ import type { ServeHttpContext } from './serve-http.ts';
 import { NO_SOURCES } from '../core/source-id.ts';
 import { noSourceGrantError, sharedWriteSourceMemberError } from '../core/ops/context.ts';
 import { renderAction } from '../core/agent-output.ts';
-import { assertWebhookWriterMayReplace } from '../core/minions/handlers/ingest-capture.ts';
+import { assertWebhookWriterMayReplace, defaultSlugForEvent } from '../core/minions/handlers/ingest-capture.ts';
 import { defaultSourceMemberWriter } from '../core/persistence/page-visibility.ts';
 import type { WriteAuthority } from '../core/persistence/model.ts';
 import { validateSlug } from '../core/utils.ts';
@@ -298,20 +298,28 @@ function ingestTargetSlug(callerSlug: string): string {
  * retry that missed it queued a second job, and that job wrote the old body over any edit made since. The row answers
  * only for the target slug it was queued with: the old key collapsed one body sent to two slugs, which is the dropped
  * write #8769 fixed. A dead or cancelled row frees its key and answers nothing, as under the current key.
+ * Later servers left the slug part empty for a post without one. Such a post goes to the page of the day it arrived, so
+ * under either key its row answers only for that day.
  */
-async function legacyIngestJob(engine: BrainEngine, clientId: string, writeSourceId: string, contentHash: string, targetSlug: string): Promise<MinionJob | null> {
-  const key = `ingest:webhook:${clientId}:${writeSourceId}:${contentHash}`;
+async function legacyIngestJob(engine: BrainEngine, clientId: string, writeSourceId: string, event: IngestionEvent, targetSlug: string): Promise<MinionJob | null> {
+  const prefix = `ingest:webhook:${clientId}:${writeSourceId}:`;
+  const pageOf = (arrived: string | Date) => targetSlug || defaultSlugForEvent(event, new Date(arrived));
   return engine.transaction(async (tx) => {
-    const [row] = await tx.executeRaw<{ data: unknown }>('SELECT data FROM minion_jobs WHERE idempotency_key = $1', [key]);
-    if (!row) return null;
-    const data = (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) as { slug?: unknown } | null;
-    let rowSlug = '';
-    try {
-      if (typeof data?.slug === 'string' && data.slug) rowSlug = ingestTargetSlug(data.slug);
-    } catch {
-      return null;
+    for (const key of [prefix + event.content_hash, ...(targetSlug ? [] : [`${prefix}:${event.content_hash}`])]) {
+      const [row] = await tx.executeRaw<{ data: unknown; created_at: string | Date }>('SELECT data, created_at FROM minion_jobs WHERE idempotency_key = $1', [key]);
+      if (!row) continue;
+      const data = (typeof row.data === 'string' ? JSON.parse(row.data) : row.data) as { slug?: unknown; event?: { received_at?: string } } | null;
+      let rowSlug = '';
+      try {
+        if (typeof data?.slug === 'string' && data.slug) rowSlug = ingestTargetSlug(data.slug);
+      } catch {
+        continue;
+      }
+      if (rowSlug !== targetSlug || pageOf(data?.event?.received_at ?? row.created_at) !== pageOf(event.received_at)) continue;
+      const job = await coalesceOnIdempotencyKey(tx, key, APPLICATION_AUTHORITY);
+      if (job) return job;
     }
-    return rowSlug === targetSlug ? coalesceOnIdempotencyKey(tx, key, APPLICATION_AUTHORITY) : null;
+    return null;
   });
 }
 
@@ -608,13 +616,14 @@ async function handleIngest(
     }
   }
 
-  // The same body sent to two slugs is two writes, so the normalized target slug (empty when the job picks one) is part
-  // of the key next to the write source; dropping it handed the second caller the first job, a 202 with nothing
-  // written to its slug (#8769). The slug goes in hashed so the key stays well inside the key index's row size.
-  const slugKey = targetSlug ? createHash('sha256').update(targetSlug).digest('hex') : '';
+  // The same body sent to two slugs is two writes, so the target slug is part of the key next to the write source;
+  // dropping it handed the second caller the first job, a 202 with nothing written to its slug (#8769). Without a caller
+  // slug the target is the job's default, which names the day the post arrived, so the same words sent on another day are
+  // another note. The slug goes in hashed so the key stays well inside the key index's row size.
+  const slugKey = createHash('sha256').update(targetSlug || defaultSlugForEvent(event, new Date(event.received_at))).digest('hex');
   const idempotencyKey = `ingest:webhook:${authInfo.clientId}:${writeSourceId}:${slugKey}:${contentHash}`;
   try {
-    const legacyJob = await legacyIngestJob(engine, authInfo.clientId, writeSourceId, contentHash, targetSlug);
+    const legacyJob = await legacyIngestJob(engine, authInfo.clientId, writeSourceId, event, targetSlug);
     const job = legacyJob ?? await ingestQueue.add(
       'ingest_capture',
       {
