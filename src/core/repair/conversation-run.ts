@@ -286,7 +286,7 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
       ...Object.fromEntries(Object.entries(tally(kept.map(f => f.kept!))).map(([reason, count]) => [`kept_${reason}`, count!])),
       given_back: givenBack.length },
     warnings: ['This command makes no model calls. The conversations it takes back are read again, and paid for again, by the next extraction.',
-      ...(others ? [`${others} fact(s) of this time name no model (saved before gbrain recorded it), so --model leaves them.`] : [])],
+      ...(others ? [`${others} fact(s) of this time name no model (saved before the model was recorded), so --model leaves them.`] : [])],
     details: { since: window.since, until: window.until, ...(window.model ? { model: window.model } : {}), models: { ...tally(facts.flatMap(f => f.model ?? [])), ...(unnamed ? { 'not recorded': unnamed } : {}) }, examples } };
 }
 
