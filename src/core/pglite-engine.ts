@@ -191,7 +191,7 @@ import { assertPgliteGraduationOpenable } from './persistence/graduation-custody
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
-import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
+import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, cutShortRepairBackup, recordFailedAutoRepair, repairFailedMarkerForOpen, type WalRepairReceipt } from './pglite-repair.ts';
 import { finishWalRepair } from './pglite-repair-rebuild.ts';
 import { getFtsLanguage } from './fts-language.ts'; import { adoptBrainFtsLanguage } from './fts-language-stamp.ts'; import { markFtsReindexBeforeReplay } from './fts-replay-marker.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
@@ -697,8 +697,8 @@ function repairContextLine(ctx: PgliteInitRepairContext): string {
       return '  Auto-repair ran, PGLite still failed to start, AND the automatic restore\n' +
         '  itself failed — the data dir is currently in a RESET state. Your\n' +
         `  pre-repair files are intact in the backup at ${ctx.backupPath ?? '<dataDir>.wal-repair-backup-*'};\n` +
-        '  it is a copy of the whole folder. To go back, move the data dir aside\n' +
-        '  and move the backup to its place, with gbrain stopped.' +
+        '  it is a copy of the whole folder. Restore manually, with gbrain stopped:\n' +
+        '  move the data dir aside and move the backup to its place.' +
         (ctx.detail ? `\n  Detail: ${ctx.detail}` : '');
     case 'not-attempted':
     default:
@@ -1103,6 +1103,7 @@ export class PGLiteEngine implements BrainEngine {
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
+      if (canonicalDir && cutShortRepairBackup(canonicalDir)) throw new Error('Aborted(): a repair of this brain was cut short, and has to be done again from its copy');
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir, pglite_wal_repair: undefined };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'

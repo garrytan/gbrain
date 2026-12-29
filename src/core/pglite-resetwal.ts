@@ -73,6 +73,7 @@ const OFF = {
   checkPointCopyNextXid: 64,
   checkPointCopyNextMulti: 76,
   checkPointCopyNextMultiOffset: 80,
+  checkPointCopyOldestXid: 84,
   checkPointCopyTime: 104,
   minRecoveryPoint: 136,
   minRecoveryPointTLI: 144,
@@ -234,16 +235,20 @@ async function skipLostTransactions(rootDir: string, control: Buffer): Promise<n
   for (let i = 0n; i <= SKIPPED_XACT_FILES; i++) await fillSlruFile(dir, Number((first + i) % 4096n));
   // + 3: the first three numbers of every 2^32 are reserved.
   const next = (first + SKIPPED_XACT_FILES) * XACTS_PER_FILE;
+  // Half of the numbers count as the past: rows older than that would read as not written yet.
+  if (((next - BigInt(control.readUInt32LE(OFF.checkPointCopyOldestXid))) & 0xffffffffn) > 0x7f000000n) throw new WalResetUnsupportedError('transaction numbers are about to wrap around');
   writeUInt64LE(control, next + 3n, OFF.checkPointCopyNextXid);
   return Number((next - 1n) & 0xffffffffn);
 }
 
 /**
  * The same for multixact numbers, which a row gets when it is locked and then updated in a savepoint. The server refuses to
- * read a whole table over a row with a number it has "not created yet". Every skipped number therefore gets an entry with a
- * member: what reached the disk, or else an update by `neverCommitted`, so the row counts as never updated. (A zero entry makes
- * the server wait for ever, a number without members is an error, and without an updater VACUUM fails.) An entry's members end
- * where the next one's start.
+ * read a whole table over a row with a number it has "not created yet", so every skipped number gets an entry. The entry holds
+ * the members that number has on disk when it is certain which ones they are, or else one update by `neverCommitted`: the row
+ * then counts as never updated, and at worst its old and its new version are both there. (A zero entry makes the server wait
+ * for ever, a number without members is an error, and without an updater VACUUM fails.) An entry's members end where the next
+ * one's start, so all of them are written anew, one after the other. Cut short, this must not run again on its own files:
+ * pglite-repair.ts puts the old ones back first.
  */
 async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitted: number): Promise<void> {
   const next = Math.max(control.readUInt32LE(OFF.checkPointCopyNextMulti), 1); // number 0 and member 0 do not exist
@@ -255,39 +260,54 @@ async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitt
   for (const dir of [offsets, members]) await mkdir(dir, { recursive: true });
   for (const number of [file, file + 1]) await fillSlruFile(offsets, number);
   const entries = Buffer.concat([await readFile(join(offsets, slruName(file))), await readFile(join(offsets, slruName(file + 1)))]);
+
+  const files = new Map<number, Buffer | null>();
+  const onDisk = async (member: number): Promise<{ status: number; xid: number } | null> => {
+    const number = Math.floor(member / MEMBERS_PER_FILE), at = member % MEMBERS_PER_FILE;
+    if (!files.has(number)) files.set(number, await readFile(join(members, slruName(number))).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; }));
+    const bytes = files.get(number)!;
+    const xid = bytes && bytes.length >= memberXidOffset(at) + 4 ? bytes.readUInt32LE(memberXidOffset(at)) : 0;
+    return xid ? { status: bytes!.readUInt8(memberStatusOffset(at)), xid } : null;
+  };
+  /** Null when the members of entry `i` can't be told from its neighbours'. */
+  const membersOf = async (i: number): Promise<Array<{ status: number; xid: number }> | null> => {
+    const first = entries.readUInt32LE(i * 4);
+    const end = i + 1 < 2 * MULTIS_PER_FILE ? entries.readUInt32LE((i + 1) * 4) : 0;
+    if (first === 0 || (end !== 0 && end <= first)) return null;
+    const found: Array<{ status: number; xid: number }> = [];
+    for (let member = first; member !== end; member++) {
+      const one = await onDisk(member);
+      if (!one && end !== 0) return null;
+      if (!one) break;
+      // Where the last number on disk ends is unknown. It has two members or more, so four can be those of two numbers.
+      if (end === 0 && found.length === 3) return null;
+      found.push(one);
+    }
+    return found.length ? found : null;
+  };
+
   const start = next - file * MULTIS_PER_FILE;
-  let free = nextMember;
-  let kept = start - 1;
+  const written: Array<{ status: number; xid: number }> = [];
+  const starts: number[] = [];
   for (let i = start; i < 2 * MULTIS_PER_FILE; i++) {
-    const onDisk = entries.readUInt32LE(i * 4);
-    if (onDisk === 0) { entries.writeUInt32LE(free++, i * 4); continue; }
-    // A page between two that reached the disk is missing: what was filled in there has to end where this one starts.
-    for (let j = i - 1, end = onDisk; j > kept && entries.readUInt32LE(j * 4) >= end; j--) entries.writeUInt32LE(--end, j * 4);
-    kept = i;
-    free = onDisk + MEMBERS_PER_PAGE; // where its members end was in the lost log
+    starts.push(nextMember + written.length);
+    written.push(...await membersOf(i) ?? [{ status: MEMBER_UPDATED, xid: neverCommitted }]);
   }
   const firstMemberFile = Math.floor(nextMember / MEMBERS_PER_FILE);
-  const lastMemberFile = Math.floor(free / MEMBERS_PER_FILE);
+  const lastMemberFile = Math.floor((nextMember + written.length) / MEMBERS_PER_FILE);
   const newNextMember = (lastMemberFile + 1) * MEMBERS_PER_FILE;
   if (newNext > 0xffffffff || newNextMember > 0xffffffff) throw new WalResetUnsupportedError('multixact numbers are about to wrap around');
-  if (lastMemberFile - firstMemberFile > 1024) throw new WalResetUnsupportedError('the multixact files hold numbers far past the last checkpoint');
-  const memberFiles: Buffer[] = [];
   for (let number = firstMemberFile; number <= lastMemberFile; number++) {
-    await fillSlruFile(members, number);
-    memberFiles.push(await readFile(join(members, slruName(number))));
+    const bytes = Buffer.alloc(SLRU_FILE_BYTES);
+    if (number === firstMemberFile) await onDisk(nextMember).then(() => files.get(number)?.copy(bytes));
+    for (let at = Math.max(nextMember - number * MEMBERS_PER_FILE, 0); at < MEMBERS_PER_FILE; at++) {
+      const one = written[number * MEMBERS_PER_FILE + at - nextMember];
+      bytes.writeUInt8(one?.status ?? 0, memberStatusOffset(at));
+      bytes.writeUInt32LE(one?.xid ?? 0, memberXidOffset(at));
+    }
+    await writeFileAtomicSynced(members, slruName(number), bytes);
   }
-  const memberBytes = Buffer.concat(memberFiles);
-  const before = firstMemberFile * MEMBERS_PER_FILE;
-  for (let i = start; i < 2 * MULTIS_PER_FILE; i++) {
-    const first = entries.readUInt32LE(i * 4) - before;
-    const end = (i + 1 < 2 * MULTIS_PER_FILE ? entries.readUInt32LE((i + 1) * 4) : free) - before;
-    let known = false;
-    for (let member = first; member < end && !known; member++) known = memberBytes.readUInt32LE(memberXidOffset(member)) !== 0;
-    if (known) continue;
-    memberBytes.writeUInt8(MEMBER_UPDATED, memberStatusOffset(first));
-    memberBytes.writeUInt32LE(neverCommitted, memberXidOffset(first));
-  }
-  for (const [i, file] of memberFiles.entries()) await writeFileAtomicSynced(members, slruName(firstMemberFile + i), memberBytes.subarray(i * SLRU_FILE_BYTES, i * SLRU_FILE_BYTES + file.length));
+  for (const [n, member] of starts.entries()) entries.writeUInt32LE(member, (start + n) * 4);
   await writeFileAtomicSynced(offsets, slruName(file), entries.subarray(0, SLRU_FILE_BYTES));
   await writeFileAtomicSynced(offsets, slruName(file + 1), entries.subarray(SLRU_FILE_BYTES));
   control.writeUInt32LE(newNext, OFF.checkPointCopyNextMulti);
@@ -298,7 +318,7 @@ async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitt
  * Reset WAL in place for a PG17 pglite NodeFS data dir. Preserves data files;
  * discards the (torn) WAL tail. Throws `WalResetUnsupportedError` when the
  * layout does not match what this port understands; throws raw fs errors on
- * I/O failure. Idempotent: re-running after a partial attempt converges.
+ * I/O failure. After a partial attempt the caller puts the old files back first.
  *
  * `skipSegments`: how far past the last known segment the new log starts. Data
  * pages can be newer than the last checkpoint, and a page stamped past the end

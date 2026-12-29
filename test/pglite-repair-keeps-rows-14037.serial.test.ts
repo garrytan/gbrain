@@ -11,7 +11,7 @@ import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { listRepairBackups, readRepairFailedMarker, REBUILD_MARKER, repairPgliteWal } from '../src/core/pglite-repair.ts';
+import { attemptWalRepairAndRetry, listRepairBackups, readRepairFailedMarker, REBUILD_MARKER, repairPgliteWal } from '../src/core/pglite-repair.ts';
 import { finishWalRepair } from '../src/core/pglite-repair-rebuild.ts';
 
 const TIMEOUT = 180_000;
@@ -35,6 +35,9 @@ function tearLog(dir: string): void {
   expect(segments.length).toBeGreaterThan(0);
   for (const name of segments) writeFileSync(join(dir, 'pg_wal', name), Buffer.alloc(statSync(join(dir, 'pg_wal', name)).size, 0xff));
 }
+const filesOf = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(dir.length + 1)).sort();
+/** The files of `dir` that are not in `copy`, or differ there. */
+const differing = (dir: string, copy: string) => filesOf(dir).filter(name => !existsSync(join(copy, name)) || !readFileSync(join(copy, name)).equals(readFileSync(join(dir, name))));
 /** What the last openRepaired printed. */
 let said = '';
 async function openRepaired(dir: string): Promise<PGLiteEngine> {
@@ -141,9 +144,8 @@ describe('a repaired brain keeps its rows (#14037)', () => {
 
       // The backup is the whole old folder, byte for byte.
       const backup = repaired.walRepairReceipt!.backupPath;
-      const files = readdirSync(asFound, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(asFound.length));
-      expect(files.length).toBeGreaterThan(900);
-      expect(files.filter(name => !existsSync(join(backup, name)) || !readFileSync(join(backup, name)).equals(readFileSync(join(asFound, name))))).toEqual([]);
+      expect(filesOf(asFound).length).toBeGreaterThan(900);
+      expect(differing(asFound, backup)).toEqual([]);
     } finally { await repaired.disconnect(); }
   }, TIMEOUT);
 
@@ -169,6 +171,95 @@ describe('a repaired brain keeps its rows (#14037)', () => {
       const { rows } = await repaired.db.query<{ id: number }>('SELECT id FROM (SELECT DISTINCT id FROM ledger OFFSET 0) t');
       expect(rows.length).toBe(2000);
       await repaired.db.exec('VACUUM (FREEZE) ledger');
+    } finally { await repaired.disconnect(); }
+  }, TIMEOUT);
+
+  const LOCKED_ONLY = `BEGIN; SELECT * FROM ledger WHERE id = 5 FOR UPDATE; SAVEPOINT s; UPDATE ledger SET v = 'undone' WHERE id = 5; ROLLBACK TO s; COMMIT`;
+  const UPDATED = `BEGIN; SELECT * FROM ledger WHERE id = 3 FOR UPDATE; SAVEPOINT s; UPDATE ledger SET v = 'nested' WHERE id = 3; RELEASE s; COMMIT`;
+  test.each([
+    ['none of the numbers reached the disk, their members did', [UPDATED, LOCKED_ONLY], 0],
+    ['the first number reached the disk, the second did not', [LOCKED_ONLY, UPDATED], 2],
+  ] as const)('a locked row is never taken for another row that was updated: %s', async (_, changes, kept) => {
+    const { dir, engine } = await newBrain();
+    await engine.db.exec(LEDGER);
+    await engine.db.exec('CHECKPOINT');
+    const control = readFileSync(join(dir, 'global', 'pg_control'));
+    for (const change of changes) await engine.db.exec(change);
+    await engine.db.exec('CHECKPOINT');
+    const crashed = newDir();
+    copyOpenDir(dir, crashed);
+    await engine.disconnect();
+    writeFileSync(join(crashed, 'global', 'pg_control'), control);
+    const offsets = join(crashed, 'pg_multixact', 'offsets', '0000');
+    const bytes = readFileSync(offsets);
+    expect([bytes.readUInt32LE(4), bytes.readUInt32LE(8)]).toEqual([1, 3]); // numbers 1 and 2, with two members each
+    writeFileSync(offsets, bytes.fill(0, kept * 4));
+    tearLog(crashed);
+
+    const repaired = await openRepaired(crashed);
+    try {
+      const ids = async () => (await repaired.db.query('SELECT id FROM (SELECT DISTINCT id FROM ledger OFFSET 0) t')).rows.length;
+      expect(await ids()).toBe(2000);
+      await repaired.db.exec('VACUUM (FREEZE) ledger');
+      expect(await ids()).toBe(2000);
+    } finally { await repaired.disconnect(); }
+  }, TIMEOUT);
+
+  test('a repair killed at any moment is done again from the old folder, and every backup is that folder', async () => {
+    const { dir, engine } = await newBrain();
+    await engine.db.exec(LEDGER);
+    await engine.disconnect();
+    tearLog(dir);
+    const changed = (brain: string, name: string) => () => !existsSync(join(brain, name)) || !readFileSync(join(brain, name)).equals(readFileSync(join(dir, name)));
+    const segment = join('pg_wal', readdirSync(join(dir, 'pg_wal')).filter(name => /^[0-9A-F]{24}$/.test(name)).sort()[0]!);
+    const moments: Array<(brain: string) => () => boolean> = [
+      brain => () => existsSync(`${brain}.wal-repair-copying`),
+      brain => () => listRepairBackups(brain).length > 0,
+      brain => changed(brain, segment),
+      brain => changed(brain, join('pg_xact', '0000')),
+    ];
+    for (const moment of moments) {
+      const brain = newDir();
+      cpSync(dir, brain, { recursive: true });
+      const reached = moment(brain);
+      const child = Bun.spawn([process.execPath, '-e', `const { repairPgliteWal } = await import(${JSON.stringify(join(import.meta.dir, '../src/core/pglite-repair.ts'))}); await repairPgliteWal(${JSON.stringify(brain)});`]);
+      while (!reached() && child.exitCode === null) await Bun.sleep(0);
+      child.kill('SIGKILL');
+      await child.exited;
+      const repaired = await openRepaired(brain);
+      expect(await values(repaired)).toEqual({ saved: 2000 });
+      await repaired.disconnect();
+      for (const backup of listRepairBackups(brain)) expect(differing(dir, backup)).toEqual([]);
+      expect(listRepairBackups(brain).length).toBeGreaterThan(0);
+    }
+  }, TIMEOUT);
+
+  test('a repair that does not help leaves the folder as it was, file for file, and the backup whole', async () => {
+    const { dir, engine } = await newBrain();
+    await engine.disconnect();
+    tearLog(dir);
+    const asFound = newDir();
+    cpSync(dir, asFound, { recursive: true });
+    const attempt = await attemptWalRepairAndRetry(dir, async () => { throw new Error('Aborted()'); });
+    expect(attempt).toMatchObject({ status: 'failed', restored: true });
+    expect(differing(asFound, dir)).toEqual([]);
+    expect(filesOf(dir).filter(name => !existsSync(join(asFound, name)))).toEqual(['.wal-repair-attempt.json']);
+    expect(differing(asFound, listRepairBackups(dir)[0]!)).toEqual([]);
+  }, TIMEOUT);
+
+  test('an id counter moves past the stored ids when the index over them could not be rebuilt', async () => {
+    const { dir, engine } = await newBrain();
+    await engine.db.exec(`CREATE TABLE counted (id serial PRIMARY KEY, v text); INSERT INTO counted (v) SELECT 'x' FROM generate_series(1, 5000);
+      CREATE TABLE other (id int, v text); INSERT INTO other SELECT g, 'x' FROM generate_series(1, 6000) g; INSERT INTO other VALUES (1, 'twice')`);
+    await engine.db.exec('ANALYZE counted; CHECKPOINT');
+    const [counted, other] = [await filePath(engine, 'counted'), await filePath(engine, 'other')];
+    await engine.disconnect();
+    writeFileSync(join(dir, counted), readFileSync(join(dir, other)));
+    tearLog(dir);
+    const repaired = await openRepaired(dir);
+    try {
+      expect(said).toContain('index public.counted_pkey: could not create unique index');
+      expect((await repaired.db.query(`SELECT nextval('counted_id_seq')::int AS id`)).rows).toEqual([{ id: 6001 }]);
     } finally { await repaired.disconnect(); }
   }, TIMEOUT);
 
