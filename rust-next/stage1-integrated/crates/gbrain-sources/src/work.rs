@@ -940,10 +940,12 @@ impl Inner {
     pub fn push(&self, source: &str) -> Result<()> {
         let s = &*self.source(source)?;
         let _away = s.away.lock().unwrap();
+        // Not held while it's pushed: that takes long, and a hook can ask for a new source.
+        let all = self.sources.read().unwrap().clone();
         let mut why = match s.find_remote() {
             Ok(None) => None,
             Err(why) => Some(why),
-            Ok(Some(remote)) => match self.pushed_alike(&self.sources.read().unwrap().clone(), s) {
+            Ok(Some(remote)) => match self.pushed_alike(&all, s) {
                 Ok(()) => match s.repo.push(&remote) {
                     Ok(done) => not_there(&remote, done).err(),
                     Err(e) => Some(e.to_string()),

@@ -266,3 +266,34 @@ fn nothing_is_pushed_from_a_branch_whose_other_source_stays_here() {
     t.push("one").unwrap();
     assert_ne!(git(&there, &["rev-parse", "main"]), was);
 }
+
+#[test]
+fn a_push_that_takes_long_keeps_no_new_source_waiting() {
+    let mut t = Test::new("long");
+    let all = other(&t, "all", "c.md", "text c\n");
+    let there = t.dir.at("there");
+    git(&t.dir.at("."), &["clone", "-q", "--bare", all.to_str().unwrap(), there.to_str().unwrap()]);
+    git(&all, &["remote", "add", "origin", there.to_str().unwrap()]);
+    git(&all, &["fetch", "-q"]);
+    git(&all, &["branch", "-q", "-u", "origin/main"]);
+    t.places.push(gbrain_sources::Place { push: Push::Usual, ..place("one", &all) });
+    t.open();
+    commit(&all, "e.md", "text e\n");
+    let (begun, go) = (t.dir.at("begun"), t.dir.at("go"));
+    let hook = all.join(".git/hooks/pre-push");
+    edit(&hook, &format!("#!/bin/sh\ntouch {}\nfor i in $(seq 200); do [ -e {} ] && exit 0; sleep 0.1; done\n", begun.display(), go.display()));
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let new = other(&t, "new", "d.md", "text d\n");
+    let took = std::thread::scope(|s| {
+        let push = s.spawn(|| t.push("one").unwrap());
+        while !begun.exists() {
+            assert!(!push.is_finished(), "the hook didn't run");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let since = std::time::Instant::now();
+        t.add(&place("new", &new)).unwrap();
+        edit(&go, "");
+        since.elapsed()
+    });
+    assert!(took.as_secs() < 10, "{took:?}");
+}
