@@ -38,12 +38,13 @@ import { writeCliError } from '../cli/cli-error.ts';
 
 export const TRUST_OWNER_USAGE = [
   'Usage: gbrain trust <review|confirm|acknowledge|release|drop|revert|explain|allow|disable|backfill|scan> [options]',
-  '  review [--from <source>] [--kind <kind>] [--since <7d|date>] [--expand-transcripts] [--all] [--limit <n>] [--offset <n>] [--include-acknowledged] [--json]',
+  '  review [--from <source>] [--kind <kind>] [--since <7d|date>] [--waiting <slug>] [--expand-transcripts] [--all] [--limit <n>] [--offset <n>] [--include-acknowledged] [--json]',
   '      Everything waiting for you: trust proposals (tp<id>), pages an agent edit lowered, unconfirmed standing',
   '      preferences (f<id>), held writes (h<id>), agent pages flagged as instructions (p:<source>/<slug>) and your',
   '      allow rules (a<id>), grouped by day and page, each with its exact commands. Imported transcript warnings',
   '      are grouped by default; pass --expand-transcripts (or --all) to inspect every transcript row.',
-  '  review --accept-all (--from <source> | --kind <kind> | --since <when>)...',
+  '      --waiting <slug>: only the lines you deleted in that note\'s file, which a sync kept.',
+  '  review --accept-all (--from <source> | --kind <kind> | --since <when> | --waiting <slug>)...',
   '      Accept every listed item matching the filters (at least one filter) after one typed confirmation. A flagged',
   '      page is never included: read it, then run trust confirm on it.',
   '  confirm <f<id>|t<id>|p:<source>/<slug>|tp<id>|h<id>> [--source <id>]',
@@ -101,7 +102,7 @@ function flag(args: string[], name: string): string | undefined {
   if (value === undefined || value.startsWith('--')) throw opError('invalid_params', `${name} needs a value.`, `Pass ${name} <value>; gbrain trust --help shows the forms.`);
   return value;
 }
-const VALUE_FLAGS = ['--from', '--kind', '--since', '--source', '--version', '--uri-prefix', '--reason-family', '--reason', '--remove', '--limit', '--offset'];
+const VALUE_FLAGS = ['--from', '--kind', '--since', '--source', '--version', '--uri-prefix', '--reason-family', '--reason', '--remove', '--limit', '--offset', '--waiting'];
 function positionals(args: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -123,14 +124,15 @@ export function reviewFilter(args: string[]): TrustReviewFilter {
   const from = flag(args, '--from');
   const kind = flag(args, '--kind');
   const since = flag(args, '--since');
+  const waiting = flag(args, '--waiting');
   const limit = parseNonNegativeIntFlag(flag(args, '--limit'), '--limit', 1);
   const offset = parseNonNegativeIntFlag(flag(args, '--offset'), '--offset', 0);
   const expandTranscripts = args.includes('--expand-transcripts');
-  const all = args.includes('--all');
+  const all = args.includes('--all') || waiting !== undefined;
   const includeAcknowledged = args.includes('--include-acknowledged');
   return {
     ...(from ? { sourceId: from } : {}),
-    ...(kind ? { kind: parseTrustReviewKind(kind) } : {}),
+    ...(waiting ? { kind: 'forget', waiting } : kind ? { kind: parseTrustReviewKind(kind) } : {}),
     ...(since ? { since: parseTrustSince(since) } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(offset !== undefined ? { offset } : {}),
@@ -161,9 +163,17 @@ function actionInput(sub: string, args: string[]): OwnerActionInput {
 const LOCAL_CTX = { remote: false } as OperationContext;
 
 const runNext = (...argv: string[]): string => renderArgv(onThisBrain(['gbrain', ...argv]));
+/** A running serve of an older version ignores `waiting` and lists every forget proposal, which one confirmation must not cover. */
+function onlyWaiting(review: TrustReview, slug: string | undefined): TrustReview {
+  if (slug !== undefined && review.items.some(item => !item.deleted_in_file || item.page !== `p:${item.source_id}/${slug}`)) {
+    throw opError('unavailable', 'The running gbrain serve is an older version that can\'t list one note\'s deleted lines; nothing was changed.', 'Restart gbrain serve, then run the same command again.');
+  }
+  return review;
+}
+
 /** `backend`, with every command it returns naming the brain this CLI ran on. */
 const namingBrain = (backend: TrustBackend): TrustBackend => ({
-  review: async filter => onThisBrain(await backend.review(filter)),
+  review: async filter => onThisBrain(onlyWaiting(await backend.review(filter), filter.waiting)),
   explain: async (query, source) => onThisBrain(await backend.explain(query, source)),
   preview: async input => onThisBrain(await backend.preview(input)),
   apply: (input, binding, confirmed) => backend.apply(input, binding, confirmed),
@@ -196,7 +206,7 @@ const ACCEPT_ALL_ITEM_MAX = 1_000;
 async function acceptAll(backend: TrustBackend, args: string[], json: boolean): Promise<void> {
   const filter = reviewFilter(args);
   if (!filter.sourceId && !filter.kind && !filter.since) {
-    throw opError('invalid_params', 'review --accept-all needs at least one filter: --from <source>, --kind <kind> or --since <when>.',
+    throw opError('invalid_params', 'review --accept-all needs at least one filter: --from <source>, --kind <kind>, --since <when> or --waiting <slug>.',
       `Narrow it first, e.g. ${runNext('trust', 'review', '--accept-all', '--from', 'default', '--since', '7d')}; run ${runNext('trust', 'review')} to see what would match.`);
   }
   const review = await backend.review(filter);
@@ -340,6 +350,7 @@ export async function maybeDelegateTrust(hostConfig: GBrainConfig | null, args: 
   const backend: TrustBackend = {
     review: async filter => await call('trust_read', { view: 'review', filter: {
       source: filter.sourceId, kind: filter.kind, since: filter.since?.toISOString(),
+      ...(filter.waiting !== undefined ? { waiting: filter.waiting } : {}),
       ...(filter.expandTranscripts ? { expandTranscripts: true } : {}),
       ...(filter.all ? { all: true } : {}),
       ...(filter.limit !== undefined ? { limit: filter.limit } : {}),
