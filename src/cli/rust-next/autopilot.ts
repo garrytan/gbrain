@@ -9,6 +9,7 @@ import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { autopilotLockPath, autopilotPauseReason } from '../../core/autopilot-paths.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import { registerSignalOwner } from '../../core/process-cleanup.ts';
 import { isRustNext } from '../../core/rust-next/kind.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { spawn } from '../../core/spawn.ts';
@@ -46,7 +47,7 @@ This is the opt-in rust-next engine. It needs no worker and has no nightly upkee
 const say = (text: string) => process.stdout.write(`[autopilot] ${new Date().toISOString()} ${text}\n`);
 
 export async function runRustNextAutopilot(config: GBrainConfig, args: string[]): Promise<void> {
-  if (args.some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); return; }
+  if (args[0] === 'help' || args.some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); return; }
   onlyTheHost('`gbrain autopilot`');
   if (args.includes('--retry-global')) throw rustNextRefusal('`gbrain autopilot --retry-global`');
   const { dir } = rustNextConfig(config);
@@ -64,7 +65,8 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
   // `--status` goes by the age of the lock.
   const beat = () => { try { utimesSync(lock, new Date(), new Date()); } catch { writeFileSync(lock, String(process.pid)); } };
   const stop = new AbortController();
-  for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
+  // The command that runs is ended first, then the lock goes.
+  registerSignalOwner('autopilot', () => stop.abort());
 
   const run = async ({ name, args: command }: Step, before: Went | undefined): Promise<Went> => {
     const started = Date.now();

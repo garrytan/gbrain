@@ -31,9 +31,11 @@ const commit = (page: string, text: string) => {
 };
 const rounds = () => JSON.parse(readFileSync(join(dir, 'autopilot.json'), 'utf8'));
 
+const timers: Bun.Subprocess[] = [];
 /** A timer with a round every second. `says` waits until it has said this, once more than before. */
 function timer() {
   const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'autopilot', '--interval', '1'], { env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  timers.push(p);
   let [out, seen] = ['', 0];
   const read = async (from: ReadableStream<Uint8Array>) => { const text = new TextDecoder(); for await (const part of from) out += text.decode(part, { stream: true }); };
   const all = Promise.all([read(p.stdout), read(p.stderr)]);
@@ -66,7 +68,7 @@ describe.skipIf(!PROGRAM)('autopilot on the rust-next engine', () => {
     const id = '00000000-0000-4000-8000-000000000001';
     writeFileSync(join(chats, `${id}.jsonl`), ['How is the quagswick kettle?', 'And today?'].map((content, i) => `${JSON.stringify({ type: 'user', uuid: `${id}-${i}`, parentUuid: null, isSidechain: false, sessionId: id, cwd: '/home/alice-example/work', timestamp: new Date(Date.now() - 86_400_000 + i * 1000).toISOString(), version: '2.1.0', message: { role: 'user', content } })}\n`).join(''));
   }, 60_000);
-  afterAll(async () => { await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
+  afterAll(async () => { for (const p of timers) p.kill('SIGKILL'); await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
 
   test('a round takes in what is new, says trouble once, keeps a pause, and leaves no lock', async () => {
     const it = timer();
@@ -76,7 +78,8 @@ describe.skipIf(!PROGRAM)('autopilot on the rust-next engine', () => {
     await it.says('sync: done'); await it.says('sync: done');
     expect(await ok(['get', 'spoon', '--source', 'team'])).toContain('wobblethwaite');
     expect(rounds().sync).toMatchObject({ ok: true });
-    expect(JSON.parse(await ok(['autopilot', '--status', '--json']))).toMatchObject({ running: true });
+    const { heartbeat_age_seconds: age, paused_reason } = JSON.parse((await gbrain(['autopilot', '--status', '--json'])).out);
+    expect([age < 60, paused_reason]).toEqual([true, null]);
 
     renameSync(repo, `${repo}-away`);
     expect(await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore' }).exited).toBe(0);
@@ -123,7 +126,7 @@ describe.skipIf(!PROGRAM)('autopilot on the rust-next engine', () => {
   test('the installer names the brain it is for, and what isn\'t there is refused', async () => {
     const plan = await ok(['autopilot', '--install', '--dry-run', '--target', 'linux-cron']);
     expect(plan).toContain(dir);
-    expect(await ok(['autopilot', '--help'])).toContain('gbrain sync');
+    expect(await ok(['autopilot', 'help'])).toContain('gbrain sync');
     for (const [args, says] of [[['--retry-global'], '--retry-global'], [['--interval', '0'], '--interval'], [['--phase', 'lint'], '--phase']] as const) {
       const said = await gbrain(['autopilot', ...args]);
       expect([said.code === 0, said.all]).toEqual([false, expect.stringContaining(says)]);
