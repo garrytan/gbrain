@@ -67,6 +67,19 @@ for (const backend of testBackends()) {
       expect(await statements(engine)).toEqual(['start 2020-01-01', 'end 2022-06-30', 'start 2024-01-01', 'end 2025-06-30']);
     }), 180_000);
 
+    test('a date that takes the place of a stored one is named in the reply, and adding it again puts it back', () => withFirst(async ({ engine, ctx, root }) => {
+      const later = await add(ctx, { valid_from: '2021-01-01' });
+      expect(later).toMatchObject({ status: 'ok', replaced_dates: { valid_from: '2020-01-01' } });
+      expect(later.message).toContain('valid_from 2020-01-01');
+      expect(await fileRows(engine, root)).toEqual(['manual 2021-01-01..2022-06-30']);
+      expect(await add(ctx, { valid_from: '2020-01-01' })).toMatchObject({ replaced_dates: { valid_from: '2021-01-01' } });
+      expect(await fileRows(engine, root)).toEqual(['manual 2020-01-01..2022-06-30']);
+      expect(await add(ctx, FIRST)).toEqual({ status: 'ok' });
+      expect(await add(ctx, SECOND)).not.toHaveProperty('replaced_dates');
+      expect(await add(ctx, { valid_until: '2025-12-31' })).toMatchObject({ link_source: 'manual-2', replaced_dates: { valid_until: '2025-06-30' } });
+      expect(await statements(engine)).toEqual(['start 2020-01-01', 'end 2022-06-30', 'start 2024-01-01', 'end 2025-12-31']);
+    }), 180_000);
+
     test('dates that fit the stored period still correct it, and its reply names no other row', () => withFirst(async ({ engine, ctx, root }) => {
       expect(await add(ctx, { valid_until: '2023-01-01' })).not.toHaveProperty('link_source');
       expect(await fileRows(engine, root)).toEqual(['manual 2020-01-01..2023-01-01']);
