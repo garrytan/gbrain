@@ -1311,7 +1311,7 @@ async function runPhaseSync(
     if (sourceId && isSyncDisabledConfig((await engine.getSource(sourceId))?.config)) return { phase: 'sync', status: 'skipped', duration_ms: 0, details: { reason: 'sync_disabled', source_id: sourceId },
       summary: `automatic sync is off for source ${sourceId} (config.syncEnabled=false); only an explicit gbrain sync --source ${sourceId} syncs it` };
     // No active source matches the folder: this sync names no source, so it leaves out what registered checkouts hold (with #7630's anchor check).
-    const unscoped = sourceId ? {} : await (await import('./cycle/unscoped-sync.ts')).planUnscopedSync(engine, brainDir);
+    const unscoped = sourceId !== undefined ? {} : await (await import('./cycle/unscoped-sync.ts')).planUnscopedSync(engine, brainDir);
     if (unscoped.held) return unscoped.held;
     // #5255: managed sync refuses `git pull`; a cycle syncs local HEAD and reports it (explicit sync keeps refusing).
     const managedPullSkipped = pull && await isManagedBrain(engine);
