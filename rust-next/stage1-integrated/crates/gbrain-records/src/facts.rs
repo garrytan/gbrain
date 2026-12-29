@@ -495,11 +495,11 @@ impl Writer<'_> {
         fact: &Fact,
         page: Option<(&str, u64)>,
         about: Option<&str>,
-        is_it: &dyn Fn(&Fact) -> bool,
+        is_it: &dyn Fn(u64, &Fact) -> bool,
     ) -> Result<Fact> {
         let subject = self.r.subject_said(fact, about)?;
         let mut same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
-        same.retain(|s| is_it(&s.1));
+        same.retain(|s| is_it(s.0, &s.1));
         let was = page.map_or(Ok(false), |p| self.r.was_private(&fact.source, p.0))?;
         let mut f = Fact {
             about: 0,

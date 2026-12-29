@@ -4,7 +4,7 @@
 //! replaces them, because Git's version counts.
 
 use crate::change::stay_private;
-use crate::facts::{Subject, exactly, fingerprint};
+use crate::facts::exactly;
 use crate::files::Shown;
 use crate::load::{is_copied, keep_copied, print_of, row_num, still_says};
 use crate::rows::{
@@ -15,23 +15,6 @@ use crate::trust::lower;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Whom the rows with some words are about, and which of them are private.
-#[derive(Default)]
-struct Said(BTreeMap<(String, bool), Vec<Subject>>);
-impl Said {
-    fn add(&mut self, f: &Fact, about: Subject) {
-        let key = (fingerprint(&f.text), f.is_private());
-        self.0.entry(key).or_default().push(about);
-    }
-    fn count(&self, text: &str, about: &Subject, private: bool) -> usize {
-        let all = self.0.get(&(fingerprint(text), private));
-        all.map_or(0, |all| all.iter().filter(|s| s.is(about)).count())
-    }
-    fn has_more(&self, than: &Self, text: &str, about: &Subject, private: bool) -> bool {
-        self.count(text, about, private) > than.count(text, about, private)
-    }
-}
 
 /// What a commit did to one source.
 #[derive(Clone, Debug)]
@@ -108,38 +91,58 @@ pub struct Followed {
 }
 
 impl<T: Tables> Reader<T> {
-    /// The rows of a file.
-    fn said_by(&self, page: &Page, facts: &[(Fact, Option<String>)]) -> Result<Said> {
-        let mut all = Said::default();
-        for (f, about) in facts {
-            let f = Fact {
-                source: page.source.clone(),
-                ..f.clone()
-            };
-            all.add(&f, self.subject_said(&f, about.as_deref())?);
-        }
-        Ok(all)
-    }
-    /// The rows that the page's file had until now.
-    fn said_on(&self, page: u64) -> Result<Said> {
-        let mut all = Said::default();
-        for id in self.facts_of(page)? {
-            if let Some(f) = self.get::<Fact>(id, 0)?
-                && f.page == page
-                && f.in_file
-            {
-                all.add(&f, self.subject_of(&f)?);
+    /// For each row of the page's file the fact that it is. The number of a row says which one, as in the other database. A row that was given another number is
+    /// one with the same words about the same subject that no other row is, and rather one for the same readers.
+    fn rows_are(
+        &self,
+        source: &str,
+        rows: &[(Fact, Option<String>)],
+        had: &BTreeMap<u64, Fact>,
+    ) -> Result<Vec<Option<u64>>> {
+        let mut saying = BTreeMap::<_, Vec<_>>::new();
+        for (id, f) in had {
+            // What isn't in the file stays beside it, or it would go with this one.
+            if f.in_file || !is_copied(&f.kept) {
+                let all = saying.entry(exactly(&f.text)).or_default();
+                all.push((*id, f, self.subject_of(f)?));
             }
         }
-        Ok(all)
+        let mut can = Vec::new();
+        for (row, about) in rows {
+            let of = Fact {
+                source: source.into(),
+                ..row.clone()
+            };
+            let subject = self.subject_said(&of, about.as_deref())?;
+            let all = saying.get(&exactly(&row.text)).into_iter().flatten();
+            can.push(all.filter(|f| f.2.is(&subject)).collect::<Vec<_>>());
+        }
+        let (mut are, mut taken) = (vec![None; rows.len()], BTreeSet::new());
+        for by in ["number", "readers", "words"] {
+            for (n, (row, _)) in rows.iter().enumerate().filter(|r| !can[r.0].is_empty()) {
+                let (number, print) = (row_num(&row.kept), print_of(row)?);
+                let is = |f: &Fact| match row_num(&f.kept) {
+                    Some(has) if by == "number" || is_copied(&f.kept) => Some(has) == number,
+                    _ if by == "readers" => f.is_private() == row.is_private(),
+                    _ => by == "words" && f.in_file,
+                };
+                let free = can[n].iter().filter(|f| !taken.contains(&f.0) && is(f.1));
+                let first = free.min_by_key(|f| (!still_says(&f.1.kept, &print), f.0));
+                if let (None, Some(f)) = (are[n], first) {
+                    are[n] = Some(f.0);
+                    taken.insert(f.0);
+                }
+            }
+        }
+        Ok(are)
     }
     /// What is private on this page and isn't said there for everybody as well.
     pub(crate) fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
         let all = self.facts_of(id)?.into_iter();
         let all = all.filter_map(|f| self.get::<Fact>(f, 0).transpose());
         let all = all.collect::<Result<Vec<_>>>()?.into_iter();
-        let (closed, open): (Vec<_>, Vec<_>) =
-            (all.filter(|f| f.page == id)).partition(Fact::is_private);
+        let all = all.filter(|f| f.page == id && (f.in_file || f.is_private()));
+        let (closed, open): (Vec<_>, Vec<_>) = all.partition(Fact::is_private);
         let mut private = BTreeSet::new();
         for f in closed {
             let (words, subject) = (exactly(&f.text), self.subject_of(&f)?);
@@ -493,14 +496,19 @@ impl Writer<'_> {
             stay_private(&mut new);
             self.save_page(id, Some(row), &new)?;
         }
-        let (said, had) = (self.r.said_by(row, &now.facts)?, self.r.said_on(id)?);
-        let mut hides = false;
+        let mut had = BTreeMap::new();
         for fact in self.r.facts_of(id)? {
-            if let Some(f) = self.r.get::<Fact>(fact, 0)?
-                && f.page == id
-                && !f.is_private()
-                // One that is private here already is the one that Git means.
-                && said.has_more(&had, &f.text, &self.r.subject_of(&f)?, true)
+            if let Some(f) = self.r.get::<Fact>(fact, 0)?.filter(|f| f.page == id) {
+                had.insert(fact, f);
+            }
+        }
+        let mut hides = false;
+        let are = self.r.rows_are(&row.source, &now.facts, &had)?;
+        for ((said, _), fact) in now.facts.iter().zip(are) {
+            // One with another number can be from the save that waits.
+            let is = |f: &Fact| row_num(&f.kept).is_none_or(|n| Some(n) == row_num(&said.kept));
+            if let Some(fact) = fact.filter(|_| said.is_private())
+                && let Some(f) = had.remove(&fact).filter(|f| !f.is_private() && is(f))
             {
                 let new = Fact {
                     visibility: "private".into(),
@@ -599,17 +607,19 @@ impl Writer<'_> {
         lsn: u64,
     ) -> Result<()> {
         let mut had = BTreeMap::new();
-        let mut saying = BTreeMap::<_, Vec<_>>::new();
         for id in self.r.facts_of(page)? {
             if let Some(f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page == page) {
-                saying.entry(exactly(&f.text)).or_default().push(id);
                 had.insert(id, f);
             }
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
         let mut closed = BTreeSet::new();
-        let (said, were) = (self.r.said_by(row, facts)?, self.r.said_on(page)?);
-        for (fact, about) in facts {
+        let are = self.r.rows_are(&row.source, facts, &had)?;
+        let are = are.into_iter().map(|id| Some((id?, had.remove(&id?)?)));
+        let are: Vec<_> = are.collect();
+        let open = facts.iter().filter(|f| !f.0.is_private());
+        let open: BTreeSet<_> = open.map(|f| exactly(&f.0.text)).collect();
+        for ((fact, about), found) in facts.iter().zip(are) {
             let by = fact.superseded_by;
             let print = print_of(fact)?;
             let fact = Fact {
@@ -621,11 +631,12 @@ impl Writer<'_> {
             };
             let on = Some((&*row.slug, page));
             let subject = self.r.subject_said(&fact, about.as_deref())?;
-            // A row that the file has no more was changed by hand. One that it still has isn't this one.
-            let [was_open, was_private] =
-                [false, true].map(|p| were.has_more(&said, &fact.text, &subject, p));
-            let was_row = |f: &Fact| was_private && f.page == page && f.in_file;
-            let new = self.as_saved(&fact, on, about.as_deref(), &was_row)?;
+            // A private row can have been opened by hand and given another number.
+            let was = |id: u64, f: &Fact| match &found {
+                Some(found) => found.0 == id,
+                None => f.in_file && had.contains_key(&id),
+            };
+            let new = self.as_saved(&fact, on, about.as_deref(), &was)?;
             let words = exactly(&new.text);
             if new.is_private() && !fact.is_private() {
                 for k in self.r.private_words(&new.source, &subject, &new.text) {
@@ -634,35 +645,10 @@ impl Writer<'_> {
                 self.only_here()?;
                 hides = true;
             }
-            // A copied row is the one with its number. What isn't in the file stays beside it, or it would go with this one.
-            let number = row_num(&fact.kept);
-            let mut same = None;
-            for id in saying.get(&words).into_iter().flatten() {
-                let Some(f) = had.get(id) else { continue };
-                let is_copied = is_copied(&f.kept);
-                let is_another = match row_num(&f.kept).filter(|_| is_copied) {
-                    _ if is_copied && !f.in_file => true,
-                    Some(n) => Some(n) != number,
-                    None => false,
-                };
-                let changes = f.is_private() != new.is_private();
-                let can = if f.is_private() {
-                    was_private
-                } else {
-                    was_open
-                };
-                let is_another = is_another || changes && !can;
-                if !is_another && self.r.subject_of(f)?.is(&subject) {
-                    let order = (changes, !is_copied || !still_says(&f.kept, &print), *id);
-                    same = Some(same.map_or(order, |s: (bool, bool, u64)| s.min(order)));
-                }
-            }
-            let same = same.map(|s| s.2);
-            let found = same.and_then(|id| Some((id, had.remove(&id)?)));
             // A new private row is no reason to take the words of somebody who says them for everybody out of the older texts.
             let was_closed = match &found {
                 Some((_, f)) => f.is_private(),
-                None => said.count(&fact.text, &subject, false) > 0,
+                None => open.contains(&words),
             };
             if new.is_private() && !was_closed {
                 closed.insert(words.clone());

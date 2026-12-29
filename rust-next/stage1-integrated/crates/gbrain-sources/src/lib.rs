@@ -998,8 +998,10 @@ impl Inner {
                 continue;
             };
             secret |= page.is_private() && !is_here(&page);
+            // Somebody can say the same in the file for everybody.
             is_known = is_known
-                || self
+                || f.in_file
+                    && self
                     .claims_in_git(s, &it.source, at, &[page.path])?
                     .contains(&f.text);
         }

@@ -381,9 +381,12 @@ impl Ask<'_> {
             };
             let gone = Withdrawal::of(&page.source, readers(&fact.visibility, is_private), about, &fact.text, &time::today(self.who.now));
             let why = format!("{FORGOTTEN} {reason}");
-            let text = self.without_all(&page, &gone, &why)?;
+            // If he can't read the page any more and its old name is somebody else's now, only the fact itself goes.
+            let is_his = now.unchecked().withdraws(&gone, &fact)?;
+            let goes = |f: &rows::Fact| if is_his { now.unchecked().withdraws(&gone, f) } else { Ok(*f == fact) };
+            let text = self.without_all(&page, &gone, &goes, &why)?;
             // A brain that was copied can have facts beside the file. The withdrawal takes those away.
-            if fact.expired_at.is_empty() && fact.in_file && text == page.file {
+            if fact.expired_at.is_empty() && (fact.in_file || !is_his) && text == page.file {
                 return refuse("not_found", format!("Fact {id} isn't in the facts table of its page any more. Nothing was changed."), "Read the page, and change its text with edit_page if it still says so.");
             }
             answer["revision"] = revision(&self.seen(&page.source, &text)).into();
@@ -393,11 +396,12 @@ impl Ask<'_> {
                 files.push(File { path: page.path, bytes: Some(Bytes(text.into_bytes())), base: page.newest.base, from: None });
             }
             // The words may be on other pages too. One that is private where this one isn't, or the other way round, can't be in the same save.
-            let on: BTreeSet<u64> = now.unchecked().facts_withdrawn_by(&gone)?.iter().map(|f| f.1.page).filter(|p| *p != page.number).collect();
+            let on = if is_his { now.unchecked().facts_withdrawn_by(&gone)? } else { Vec::new() };
+            let on: BTreeSet<u64> = on.iter().map(|f| f.1.page).filter(|p| *p != page.number).collect();
             for other in on {
                 let Some(p) = now.read_page(&self.who.caller, other)? else { continue };
                 let Some(p) = self.page(&page.source, &p.slug)?.filter(|p| p.is_private() == is_private) else { continue };
-                match self.without_all(&p, &gone, &why) {
+                match self.without_all(&p, &gone, &goes, &why) {
                     Ok(text) if text != p.file => files.push(File { path: p.path, bytes: Some(Bytes(text.into_bytes())), base: p.newest.base, from: None }),
                     _ => (),
                 }
@@ -406,7 +410,7 @@ impl Ask<'_> {
             if named.is_none() && !fact.subject.contains('/') {
                 answer["notices"] = json!([notice("forgotten_everywhere", &format!("This fact was attached to no page. So the same words are forgotten everywhere in the source {}, also about others.", page.source))]);
             }
-            if !now.unchecked().is_withdrawn_in_file(&gone)? {
+            if is_his && !now.unchecked().is_withdrawn_in_file(&gone)? {
                 files.push(File { path: gone.path(), bytes: Some(Bytes(gone.text().into_bytes())), base: Base::Nothing, from: None });
             }
             Ok(Plan { source: page.source, files, is_private, answer })
@@ -456,32 +460,42 @@ impl Ask<'_> {
             ),
         }
     }
-    /// The page's file with every row marked that this takes away, also those that another fact had replaced before.
-    fn without_all(&self, page: &Shown, gone: &Withdrawal, why: &str) -> Result<String> {
+    /// The page's file with every row marked whose fact `goes`, also those that another fact had replaced before.
+    fn without_all(
+        &self,
+        page: &Shown,
+        gone: &Withdrawal,
+        goes: &dyn Fn(&rows::Fact) -> gbrain_records::store::Result<bool>,
+        why: &str,
+    ) -> Result<String> {
         let now = self.host.store().snapshot()?;
         let now = now.unchecked();
-        let mut taken = Vec::new();
+        let (mut taken, mut left) = (Vec::new(), Vec::new());
         for id in now.facts_of(page.number)? {
             if let Some(f) = now.get::<rows::Fact>(id, 0)?
                 && f.page == page.number
-                && readers(&f.visibility, page.is_private()) == gone.visibility
-                && now.withdraws(gone, &f)?
+                && gone.is_of(&f.text)
             {
-                taken.push(f);
+                let is_read_so = readers(&f.visibility, page.is_private()) == gone.visibility;
+                let all = if is_read_so && goes(&f)? { &mut taken } else { &mut left };
+                all.push(f);
             }
         }
-        // Two rows that say the same can be one fact here.
         let is_it = |r: &Fact| {
             let about = gbrain_pages::slug(&r.entity);
-            taken.iter().any(|f| {
-                row_num(&f.kept) == Some(r.row)
-                    || r.visibility == f.visibility
-                        && if about.is_empty() {
-                            f.about == page.number
-                        } else {
-                            f.subject == about
-                        }
-            })
+            let has_its_number = |f: &rows::Fact| f.in_file && row_num(&f.kept) == Some(r.row);
+            let says_it = |f: &rows::Fact| {
+                let is_about = match &*about {
+                    "" => f.about == page.number || f.subject.is_empty(),
+                    about => f.subject == about,
+                };
+                r.visibility == f.visibility && is_about
+            };
+            // Two rows that say the same are one fact here, with the number of the first.
+            taken.iter().any(has_its_number)
+                || !left.iter().any(has_its_number)
+                    && taken.iter().any(says_it)
+                    && !left.iter().any(says_it)
         };
         let mut text = page.file.clone();
         for r in self.unsaid(&page.source, facts(&page.file))? {
