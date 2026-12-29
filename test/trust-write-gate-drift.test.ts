@@ -83,7 +83,6 @@ const EXEMPT: Record<string, string> = {
   'src/core/schema-pack/sync.ts': 'schema-pack sync of existing pages',
   'src/core/sync-identity-downgrades.ts': 'sets only the entity_slug of existing facts no file holds after sync renamed their page, under withTrustKeep; no claim text is written, so there is nothing for the gate to judge',
   'src/core/sweep.ts': 're-derives links and timeline rows from stored page text',
-  'src/core/engine-sql/promoted-takes.ts': 'moves takes the removed consolidate step promoted to a free row number; no claim text is written',
   'src/core/takes-write.ts': 'shared fence helpers; the takes_* verbs gate in takes-prepare.ts',
   'src/core/timeline-dedup-repair.ts': 'owner repair deduplicating existing timeline rows',
   'src/core/timeline-write-through.ts': 'rendering helpers for add_timeline_entry, which gates the row in semantic-pages.ts',

@@ -28,12 +28,18 @@ export async function unlistedPromotedTakes(tx: Raw, page: { id: number; slug: s
   [page.source_id, TAKE_FENCE_KIND, fenceOwnerKey(page.slug), open.map(row => row.key)])).map(row => row.item_key));
   const promoted = new Set<number>();
   // The page's own facts first, by index: `consolidated_into` has none, and only a take whose facts moved elsewhere needs the full read.
-  for (const own of [`f.source_id = $2 AND f.entity_slug = $3 AND f.expired_at IS NULL`, `$2::text IS NOT NULL AND $3::text IS NOT NULL`]) {
+  const ownFacts = (ids: number[]) => tx.executeRaw<{ id: number | string }>(`SELECT k.id FROM takes k
+      JOIN (SELECT consolidated_into AS id, min(consolidated_at) AS at FROM facts
+             WHERE source_id = $2 AND entity_slug = $3 AND expired_at IS NULL AND consolidated_into = ANY($1::bigint[]) GROUP BY consolidated_into) c ON c.id = k.id
+     WHERE k.created_at >= c.at - interval '1 second'`, [ids, page.source_id, page.slug]);
+  const allFacts = (ids: number[]) => tx.executeRaw<{ id: number | string }>(`SELECT k.id FROM takes k
+      JOIN (SELECT consolidated_into AS id, min(consolidated_at) AS at FROM facts
+             WHERE consolidated_into = ANY($1::bigint[]) GROUP BY consolidated_into) c ON c.id = k.id
+     WHERE k.created_at >= c.at - interval '1 second'`, [ids]);
+  for (const read of [ownFacts, allFacts]) {
     const ids = open.filter(row => !recorded.has(row.key) && !promoted.has(row.id)).map(row => row.id);
     if (!ids.length) break;
-    for (const row of await tx.executeRaw<{ id: number | string }>(`SELECT k.id FROM takes k
-        JOIN (SELECT f.consolidated_into AS id, min(f.consolidated_at) AS at FROM facts f WHERE ${own} AND f.consolidated_into = ANY($1::bigint[]) GROUP BY f.consolidated_into) c ON c.id = k.id
-       WHERE k.created_at >= c.at - interval '1 second'`, [ids, page.source_id, page.slug])) promoted.add(Number(row.id));
+    for (const row of await read(ids)) promoted.add(Number(row.id));
   }
   return open.filter(row => promoted.has(row.id)).map(({ id, row_num }) => ({ id, row_num }));
 }
