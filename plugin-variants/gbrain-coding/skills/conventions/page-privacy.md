@@ -1,18 +1,21 @@
-# Page privacy: write no designation by default
+# Page privacy: one mark, and you decide
 
-Every page you write carries no `visibility`, no `access` and no `readable_by` unless one of these is true:
+GBrain has one privacy mark, private, and never guesses it. Only the brain's owner can read a private page; every other
+remote caller gets `not_found`. A page without the mark is open to everyone the owner has added.
 
-- It holds another person's private information shared in confidence (a DM, someone's health or money details),
-  or it was written for one shared room and must not reach the others: write `visibility: private`.
-- The user asked for this page to be private: write `visibility: private`.
-- In a shared brain, only named people may read it: write `readable_by: [<member>, group:<group>]`.
-  On an existing page the brain host sets it with `gbrain repair visibility --slug <page> --readers <list>`, which keeps trust.
+- Write `visibility: private` when the user asks for it, or when the page holds what they would not want anyone else to
+  read: net worth, passwords, the details of a serious medical, legal or family matter, or what someone told them in
+  confidence. Leave everything else open: work, research, plans, people, companies, meetings, opinions, everyday life.
+- When one detail of an ordinary note is private, save that detail on its own private page and leave the note open.
+- What you write from something private is private too, unless you leave the private detail out.
+- On a brain several people use, mark a page private only for the brain's owner: other members can't read it back.
+- Never take the mark off unless the user asks (in bulk: `gbrain repair private-labels`; facts saved private before the
+  world default: `gbrain repair open-facts`).
 
-Research, project, ops, people, company and meeting pages and summaries of world pages get nothing.
-Never write `access:` or `confidentiality:` on a page: gbrain reads only a few values as private and ignores the rest
-(`access: personal` reads as world and can reach git; a write says so with `privacy_label_ignored`).
-Never remove a privacy label you did not set unless the user asks; the bulk path is `gbrain repair private-labels`
-(facts saved private before the world default: `gbrain repair open-facts`, on the user's go).
+Write no other label. GBrain reads only a few values of `access:` and `confidentiality:` as private and ignores the rest
+(`access: personal` reads as world and can reach git). Leave a page's
+`readable_by` as it is unless the user asks; on the brain host, `gbrain repair visibility --slug <page> --readers <list>`
+changes it.
 
-The brain owner's agents (credentials bound to `gbrain access owner`) read private pages; every other remote caller
-gets `not_found`. Full definition: `docs/guides/access-designations.md`.
+Your connection reads private pages only when it is tied to the owner (`gbrain access owner`). What the mark does and
+doesn't do: `docs/guides/privacy.md`. Every setting: `docs/guides/access-designations.md`.

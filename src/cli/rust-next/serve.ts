@@ -23,6 +23,7 @@ import { budgetMcpRecallResult } from '../../mcp/recall-inline-budget.ts';
 import { DEFAULT_ANSWER_BYTES, MAX_ANSWER_BYTES, namesSize } from '../../core/search/answer-size.ts';
 import { armsOf, noticesOf, pinnedSource, runRustNextQuery, runRustNextSearch, type Caller } from './query.ts';
 import { runRustNextRecall } from './recall.ts';
+import { answerHooks } from './hooks.ts';
 import { isLinksOp, runRustNextLinks, runRustNextWhoami } from './links.ts';
 import { toolResultWithNotices, type Transport } from '../../core/agent-output.ts';
 
@@ -314,7 +315,8 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     const embedding = keepEmbedded(config, () => current(config));
     [unembedded, stopEmbedding] = [embedding.wake, embedding.close];
   });
-  const release = () => { stopEmbedding(); letGo(); };
+  const hooks = answerHooks(() => current(config), () => ready());
+  const release = () => { hooks.close(); stopEmbedding(); letGo(); };
 
   if (values.has('--http')) {
     if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');

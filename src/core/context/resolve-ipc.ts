@@ -64,6 +64,7 @@ import {
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { configDir } from '../config.ts';
+import { isRustNext } from '../rust-next/kind.ts';
 import { assertValidPgliteDatabasePathForConfig, inspectPgliteDatabasePath } from '../pglite-path-inspect.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe, localIpcSocketPath, prepareLocalIpcPath, unixSocketProbeState } from './ipc-path.ts';
 import type { EntityCandidate } from './entity-salience.ts';
@@ -559,6 +560,8 @@ export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined
     const sourceKey = kind !== 'persistence' && sourceId ? `-${hash12(sourceId)}` : '';
     return localIpcSocketPath(join(ipcRunDir(), `${kind}-${hash12(cfg.database_url)}${sourceKey}.sock`));
   }
+  // One serve answers for every source: the request names the one to look in first.
+  if (isRustNext(cfg) && cfg.database_path && kind === 'resolve') return localIpcSocketPath(join(ipcRunDir(), `resolve-${hash12(cfg.database_path)}.sock`));
   return null;
 }
 
@@ -594,6 +597,7 @@ export function ipcSecretPathForConfig(cfg: IpcPathConfig | null | undefined): s
   if (cfg.engine === 'postgres' && typeof cfg.database_url === 'string' && cfg.database_url) {
     return join(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
   }
+  if (isRustNext(cfg) && cfg.database_path) return join(ipcRunDir(), `secret-${hash12(cfg.database_path)}`);
   return null;
 }
 

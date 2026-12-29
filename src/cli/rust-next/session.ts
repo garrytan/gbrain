@@ -23,7 +23,7 @@ import { iso, type Fact } from './recall.ts';
 import { checkKnown, invalid, type Caller } from './query.ts';
 
 /** As many of the newest facts as the other engines put into a pack. */
-const NEWEST = 10;
+export const NEWEST = 10;
 const NEW_MOST = DELTA_FACT_FETCH_LIMIT;
 const SESSION_DAYS = 7;
 const SESSION_NAME_MOST = 512;
@@ -68,7 +68,7 @@ function openTo(c: Call): Caller {
 }
 
 /** A fact as `renderFactLine` takes it. Its id is text here. */
-const forText = (f: Fact) => ({ ...f, id: f.fact_id, origin: 'unrecorded', attributed_to: f.said?.attributed_to ?? null }) as unknown as TurnContextFact;
+export const forText = (f: Fact) => ({ ...f, id: f.fact_id, origin: 'unrecorded', attributed_to: f.said?.attributed_to ?? null }) as unknown as TurnContextFact;
 const factOf = (f: Fact) => ({
   fact: f.fact, kind: f.kind, entity_slug: f.entity_slug, source_id: f.source_id, valid_from: iso(f.valid_from), context: f.said?.context ?? null, confidence: f.confidence,
   fact_id: f.fact_id, provenance: f.said?.source ?? null, trust_tier: f.trust_tier, origin: 'unrecorded',

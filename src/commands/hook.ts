@@ -82,6 +82,7 @@ import {
 import { isOwnMark, keepReplacedText, replaceFile } from '../core/context/corpus-marks.ts';
 import { isOwnCorpusFolder, isOwnFolder, openSessionCorpus, recordPrivateNotes } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
 import { ownSessionClaim, serverTurn } from './hook-own-session-claim.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
 import { gateWritebackTurn, WRITEBACK_SKIP_REASONS } from '../core/facts/writeback-gate.ts';
@@ -1498,10 +1499,11 @@ async function hookCompact(io: HookIo): Promise<number> {
     // when serve/IPC is unavailable). Per-step deadline degrades — a scan that
     // can't finish skips the segment ENTIRELY (never write unscanned content).
     const { dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, io.cwd ?? (typeof j.cwd === 'string' ? j.cwd : hookSessionCwd()));
-    const speaker = hookSpeaker(io, dir, sessionId, transcriptPath);
+    // On a rust-next brain the chats come from the session logs themselves (gbrain transcripts archive), so no copy of them is made here.
+    const speaker = isRustNext(cfg) ? { bank: true as const, reasons: [] } : hookSpeaker(io, dir, sessionId, transcriptPath);
     if (speaker.bank !== true) { if (speaker.bank === 'failed') outcome = 'degraded'; reason = speaker.reason; return; }
-    seatReasons = [...speaker.reasons, ...captureSeat(io, dir, sessionId, transcriptPath)];
-    const banked = await bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes, {
+    if (!isRustNext(cfg)) seatReasons = [...speaker.reasons, ...captureSeat(io, dir, sessionId, transcriptPath)];
+    const banked = isRustNext(cfg) ? {} as Partial<Awaited<ReturnType<typeof bankCompactSegment>>> : await bankCompactSegment(dir, sessionId, allTurns, boundaryTurnIndexes, {
       remainingMs: remaining,
       minScanMs: SEGMENT_MIN_BUDGET_MS,
       minWriteMs: SEGMENT_WRITE_MIN_BUDGET_MS,
@@ -1600,7 +1602,7 @@ async function hookStop(io: HookIo): Promise<number> {
       // call) — gate, corpus dir, and IPC discovery all share it.
       const cfg = loadConfig();
       const wb = resolveWritebackConfigFromFile(cfg);
-      if (!wb.enabled) return 'wb_off';
+      if (!wb.enabled || isRustNext(cfg)) return 'wb_off';
       const sid = sanitizeSessionId(j?.session_id);
       if (sid === 'unknown') return 'no_session';
       const tp = j?.transcript_path;
@@ -1897,7 +1899,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         if (parsed.genuineUserTurnIndexes.length === 0 && !parsed.turns.some(t => isRelayedMessageText(t.text)) && bytesN >= conf.size) degrade('no_user_turns');
         const { root, dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, ws ?? hookSessionCwd());
         const ownFolder = isOwnCorpusFolder(root, await resolveHome()); // #13401: a folder the user chose holds their files too
-        const speaker = hookSpeaker(io, dir, sessionId, conf.path, parsed.openedByOtherClient);
+        const speaker = isRustNext(cfg) ? { bank: false as const, reason: 'chats_archive', reasons: [] } : hookSpeaker(io, dir, sessionId, conf.path, parsed.openedByOtherClient);
         if (speaker.bank !== true) {
           segmentMode = speaker.reason;
           if (speaker.bank === 'failed') degrade(speaker.reason);
