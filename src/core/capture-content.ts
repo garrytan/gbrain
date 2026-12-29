@@ -186,7 +186,7 @@ export function normalizeForHash(s: string): string {
  */
 export function deriveTitle(rawBody: string): string {
   const firstLine = rawBody
-    .split('\n')
+    .split(/\r?\n/)
     .find((l) => l.trim().length > 0 && l.trim() !== '---') ?? '';
   const stripped = firstLine.replace(/^#+\s*/, '');
   const cps = [...stripped];

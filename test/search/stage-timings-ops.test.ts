@@ -5,7 +5,7 @@
  * a nested fan-out call is booked once; the parallel lexical arms stay
  * parallel; the fields never reach MCP content blocks.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { operations, type OperationContext } from '../../src/core/operations.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
@@ -197,14 +197,30 @@ describe('critical-path accounting', () => {
 
   test("an alias fan-out's keyword search is booked under alias_fanout, outside lexical and the arms", async () => {
     withEmbeddings();
+    // The clock moves only while the alias is searched, so whatever another stage holds was booked from that search.
     const DELAY = 150;
-    const { meta, timings } = await withSlowLexicalArms(DELAY, () => run('search', { query: 'Acme Example bundle renewal' }));
-    expect(meta.fanout?.aliases_searched?.map((n: { alias: string }) => n.alias)).toContain('ACMEX');
-    const t = expectTimings(timings);
-    expect(t.stages_ms.alias_fanout).toBeGreaterThanOrEqual(DELAY - 5);
-    expect(t.stages_ms.lexical).toBeGreaterThanOrEqual(DELAY - 5);
-    expect(t.stages_ms.lexical).toBeLessThan(2 * DELAY - 20);
-    expect(t.overlapped_ms!.keyword_arm).toBeLessThan(2 * DELAY - 20);
+    let clock = 0;
+    const now = spyOn(performance, 'now').mockImplementation(() => clock);
+    const keyword = engine.searchKeyword.bind(engine);
+    const slowed: string[] = [];
+    engine.searchKeyword = (async (...args: Parameters<typeof keyword>) => {
+      if (/acmex/i.test(args[0])) { slowed.push(args[0]); clock += DELAY; }
+      return keyword(...args);
+    }) as typeof engine.searchKeyword;
+    try {
+      const { meta, timings } = await run('search', { query: 'Acme Example bundle renewal' });
+      expect(meta.fanout?.aliases_searched?.map((n: { alias: string }) => n.alias)).toContain('ACMEX');
+      const t = expectTimings(timings);
+      expect(slowed.length).toBeGreaterThan(0);
+      expect(t.total_ms).toBe(slowed.length * DELAY);
+      expect(t.stages_ms.alias_fanout).toBe(slowed.length * DELAY);
+      expect(t.stages_ms.lexical).toBe(0);
+      expect(t.overlapped_ms!.keyword_arm).toBe(0);
+      expect(t.overlapped_ms!.title_arm).toBe(0);
+    } finally {
+      engine.searchKeyword = keyword;
+      now.mockRestore();
+    }
   });
 
   test('timings stay out of MCP content blocks, omit by default on lean MCP, and ride _meta.retrieval with include_meta: true', async () => {
