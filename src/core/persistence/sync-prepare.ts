@@ -71,13 +71,13 @@ import { readConvergedWatermark } from './sync-pass-batch.ts';
 import { foldPassCheckpoint, type PassFold } from './sync-pass-fold.ts';
 import { frontmatterSlugConflictMessage } from './verb-errors.ts';
 import { chunkerStamp } from '../chunkers/code.ts';
-import { addFencesNormalized, clearGitHold, clearGitHoldRetryPaths, countGitHolds, recordSyncImportProvenance, type FencesTally, syncDiskProvenance, syncImportParser, syncImportParserFor, type SyncImportProvenanceBase } from './sync-holds.ts';
+import { addFencesNormalized, clearGitHold, clearGitHoldRetryPaths, countGitHolds, readSyncImportProvenance, recordSyncImportProvenance, type FencesTally, syncDiskProvenance, syncImportParser, syncImportParserFor, type SyncImportProvenanceBase } from './sync-holds.ts';
 import { settledDeletionHolds, type DeletionCandidate } from './sync-hold-delete.ts';
 import { clearSyncSlice, writeSyncSlice, type SyncSliceState } from './sync-slices.ts';
 import { CHECKPOINT_MOVED_MESSAGE, emptySyncScope, pinnedSlugModeMismatch, slugModeMismatchCause } from './sync-slug-mode.ts';
 import { readPagePurgeTombstones } from './page-purge.ts';
 import { recordSyncDeleteTombstone } from './sync-delete-tombstones.ts';
-import { sameReaders } from './moved-pages.ts';
+import { sameReaders } from './same-readers.ts';
 import { markMovedOn } from './moved-on.ts';
 import { carryPageRecords } from '../page-state/carry-records.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -107,7 +107,7 @@ export interface SyncIntent extends Record<string, unknown> {
   /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
   keepWithTwin?: boolean;
   /** #13241: Git renamed the deleted file onto the name of this live page, which gets everything that hangs on the deleted one. */
-  movedTo?: { slug: string; pageId: number };
+  movedTo?: { slug: string; pageId: number; sourcePath: string; blobOid: string };
   /** GBRA-133: a held committed deletion `sync.apply_held_deletions` proved: the deleting commit and the blob the page equals. */
   heldDeletion?: { commit: string; blob_oid: string };
   /** G3: a strict source's import or deletion, frozen from its commit alone: publication does not compare the working tree. */
@@ -929,9 +929,11 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     trust: await ownerImportTrust(engine, row, snapshot?.page.frontmatter, p.sourcePath), validate, apply: async (tx, preimage) => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, preimage ? { ...source, preimage } : source);
-        // The page at the new name can be gone, or have other readers, since the pass read it: then everything stays here.
-        const onto = p.movedTo && Number((await tx.getPage(p.movedTo.slug, source))?.id) === p.movedTo.pageId && await sameReaders(tx, snapshot.page.id, p.movedTo.pageId);
-        const moved = onto ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo!.slug) : undefined;
+        // The page at the new name can be gone, have other readers, or not hold what the file says because its import is held: then everything stays here.
+        const onto = p.movedTo && await tx.readPageSnapshot(p.movedTo.slug, source), imported = onto && await readSyncImportProvenance(tx, row.source_id, row.source_incarnation, p.movedTo!.pageId);
+        const joins = onto && imported && Number(onto.page.id) === p.movedTo!.pageId && imported.revision === onto.revision && imported.origin === p.movedTo!.sourcePath
+          && [imported.blob_oid, imported.disk_blob_oid].includes(p.movedTo!.blobOid) && await sameReaders(tx, snapshot.page.id, p.movedTo!.pageId);
+        const moved = joins ? await carryPageRecords(tx, row.source_id, row.slug, p.movedTo!.slug) : undefined;
         await tx.softDeletePage(row.slug, source);
         if (moved) await markMovedOn(tx, moved.from, moved.to);
         await recordSyncDeleteTombstone(tx, row, p.movedTo && !moved ? { ...p, keepWithTwin: true } : p); // #7130: the automatic purge holds this tombstone

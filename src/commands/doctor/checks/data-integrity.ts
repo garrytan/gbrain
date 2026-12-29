@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { readSwitch } from '../../../core/config-switches.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
 import {
   jsonbIntegrityCheck,
@@ -228,10 +229,8 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
   // Source-aware: a global 95% can hide 0% coverage for a specific source.
   progress.heartbeat('unified_multimodal_coverage');
   try {
-    const unifiedFlag = await engine.getConfig('search.unified_multimodal').catch(() => null);
-    const unifiedOnlyFlag = await engine.getConfig('search.unified_multimodal_only').catch(() => null);
-    const unifiedOn = unifiedFlag === 'true' || unifiedFlag === '1';
-    const unifiedOnlyOn = unifiedOnlyFlag === 'true' || unifiedOnlyFlag === '1';
+    const unifiedOn = await readSwitch(engine, 'search.unified_multimodal', false).catch(() => false);
+    const unifiedOnlyOn = await readSwitch(engine, 'search.unified_multimodal_only', false).catch(() => false);
 
     if (!unifiedOn) {
       checks.push({

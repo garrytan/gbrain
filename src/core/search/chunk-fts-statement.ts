@@ -24,6 +24,7 @@ import {
 import {
   KEYWORD_RANKED_ROWS_CTE,
   buildKeywordChunkMatch,
+  wordsHeldSql,
   keywordChunksQuerySql,
 } from './keyword-chunk-match.ts';
 
@@ -42,6 +43,8 @@ export interface ChunkFtsKeywordQueryInput {
   indexMode: ChunkFtsIndexMode;
   candidateCap: number;
   innerLimitParam: string;
+  /** Report the words of the rank query each row holds (`words_held`); set for calls that may retry with any word. */
+  wordsHeld?: boolean;
   limitParam: string;
   offsetParam: string;
   pushdown: ChunkFtsPushdownParams;
@@ -163,6 +166,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
     preferIndex = true;
   }
 
+  const held = wordsHeldSql(input.ftsLang, input.wordsHeld ? `$${input.rankIdx + 1}` : null, 'best_per_page');
   const rawQuery = `
       WITH ranked_chunks AS (
         SELECT page_id, chunk_id, score, bounded_rows FROM (SELECT *, count(*) OVER () AS bounded_rows, row_number() OVER (PARTITION BY page_id ORDER BY score DESC, chunk_id ASC) AS page_rank FROM (${candidates}
@@ -171,12 +175,12 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
         LIMIT ${input.innerLimitParam}
       ),
       ${KEYWORD_RANKED_ROWS_CTE},
-      ${buildBestPerPagePoolCte('ranked_rows')}
+      ${buildBestPerPagePoolCte('ranked_rows')}${held.cte}
       SELECT slug, page_id, title, type, source_id,
         effective_date, effective_date_source,
         message_id, thread_id, source_subject,
         chunk_id, chunk_index, chunk_text, chunk_source, score, bounded_rows,
-        false AS stale
+        false AS stale${held.column}
       FROM best_per_page
       ORDER BY score DESC, page_id ASC, chunk_id ASC
       LIMIT ${input.limitParam}
@@ -393,6 +397,7 @@ export function buildLeadingKeywordQuery(
         ORDER BY raw DESC, page_id, chunk_id
         LIMIT ${LEADING_ROWS_MAX}
       ),`;
+  const held = wordsHeldSql(input.ftsLang, input.wordsHeld ? `$${input.rankIdx + 1}` : null, 'best_per_page');
   return `
       WITH matched AS MATERIALIZED (
         SELECT cf.chunk_id, cf.page_id, cf.body_generation,
@@ -417,13 +422,13 @@ export function buildLeadingKeywordQuery(
         ) AS settled
       ),
       ${KEYWORD_RANKED_ROWS_CTE},
-      ${buildBestPerPagePoolCte('ranked_rows')},
+      ${buildBestPerPagePoolCte('ranked_rows')}${held.cte},
       answer AS (
         SELECT slug, page_id, title, type, source_id,
           effective_date, effective_date_source,
           message_id, thread_id, source_subject,
           chunk_id, chunk_index, chunk_text, chunk_source, score, bounded_rows,
-          false AS stale
+          false AS stale${held.column}
         FROM best_per_page
         ORDER BY score DESC, page_id ASC, chunk_id ASC
         LIMIT ${input.limitParam}

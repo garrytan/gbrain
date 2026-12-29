@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain backlinks`, `gbrain graph`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1222,12 +1222,13 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   with one person: a page whose frontmatter says `visibility: private`, and a fact saved as private. They are for whoever their source belongs to, or
   for the brain's owner if it belongs to nobody. A source that is `archived` isn't searched, for anybody. A change of any of this counts from the next question on, and nobody can change it by asking.
 - **One source only.** Without more, every source the caller may read is searched, and each result names its own. `source_id` or `source_ids` keeps `query`, `search` or `recall` to those named, and so does `--source` in the command
-  line. `GBRAIN_SOURCE` or a `.gbrain-source` file does it for every call that names none, also in `gbrain serve` over stdio; `__all__` asks all of them. `get_page` isn't narrowed. A source that the caller may not read, that is archived or
+  line. `GBRAIN_SOURCE` or a `.gbrain-source` file does it for every call that names none, also in `gbrain serve` over stdio; `__all__` asks all of them. `get_page` isn't narrowed, and `entity` only looks there first. A source that the caller may not read, that is archived or
   that doesn't exist gets the same error, `unknown_source`. `gbrain serve --http` refuses to start with a pinned source, because each token has a source of its own.
 - **Search and recall.** `search` is `query` with 20 results instead of 10, and `match: keyword` sends nothing to an embedding model. `recall` gives saved facts: about a person or thing (by page, title or alias), the newest, those with an exact text (`grep`),
   or those that share the most words with a `question`. With `query` or `question` it also gives the pages that `query` finds. If several people or things have the name, it gives no facts and lists them in `ambiguous_entity`. What
   somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
-- **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step.
+- **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step. `list_pages` gives the pages that changed last, or all of them by name or time.
+  `entity` is the card of somebody or something: how its page begins, what is open, its relationships with their dates, its newest facts and the pages that link to it. It takes a name, an alias or a slug, or up to 50 of them. `entity_timeline` tells what happened to it, the oldest first, and `get_recent_salience` (`gbrain salience`) which pages changed lately.
   A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go; `facts_source` is where `remember` puts facts, if that is another source.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
@@ -1269,22 +1270,29 @@ What it does differently from the PostgreSQL engine today:
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
 | `recall` ranks facts for a question by words and by meaning | By words only: a fact needs more than a third of the question's words, so two of three or four. Its `facts_degraded` says `keyword_only` |
-| A fact's `created_at` is when it was first saved | It is when this brain first saw it, so it is new after a rebuild |
+| A fact's `created_at` is when it was first saved | It is that too, but after a rebuild it is the time of the last commit to its page |
+| A page's `created_at` and `updated_at` are when it was saved in this brain | The same for `updated_at`, also of what a pull brings; `created_at` is the time of the first commit to its file. After a rebuild both are the times of the commits, the first and the last, renames included. A page made again under an old name is as old as the first file of that name |
+| `list_pages` ignores a `sort` it doesn't know, and takes `include_deleted` | It refuses both by name. Pages of the same time come in the order of their names, not of their numbers. A page whose time isn't known comes as the oldest, with `updated_at: null` and the notice `page_times_unknown` |
 | `recall` answers with `evidence` and `create_safety` for pages, and `source_session`, `effective_confidence` and what was consolidated for facts | None of them. Facts name their `page`, pages their `citation` |
 | `gbrain recall` has `--watch`, `--since-last-run`, `--supersessions`, `--pending`, `--rollup`, `--as-context` and `--session-id` | It refuses them by name |
 | `get_backlinks` lists links in the order they were saved | By the name of the page they come from. A cursor holds names, not numbers, and is good for the same list on this engine only |
 | The kind of a link in the text can be worked out from the words around it, and the text around it is kept | It is always `mentions`, and only its own line is kept. `works_at`, `attended` and others come from a page's fields and from its links table |
 | `[[source:page]]` is a link to a page of another source | It is no link. Links lead to pages of the same source. Only a page in somebody's private source can also link to others that he reads |
-| `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild that would be the time of the rebuild. `status: "ended"` and `during` are refused |
-| `group: "page"` also lists pages that only name the page in their text. A page without a date gets the time it was saved, and `origin` says which way it came in | Pages with a link only, and the notice `mention_index` says so. A page without a date comes last, with `date: null`, and `origin` is `unrecorded` |
+| `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild nobody knows. `status: "ended"` and `during` are refused |
+| `group: "page"` also lists pages that only name the page in their text. `origin` says which way it came in | Pages with a link only, and the notice `mention_index` says so. `origin` is `unrecorded` |
 | `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
 | A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |
+| `entity` gives `aka` in small letters, and with `include_meta` also `aka_sources`, `identity_excerpt`, `identity_siblings`, `possible_duplicates`, `records` and `text_mentions` | Names as they are written, and none of the others. If other pages have the name too, or none has it and some are called nearly so, they are in `suggestions` |
+| `entity` with `variants` guesses other spellings of a name | It refuses `variants: true`. The three names that are most alike are in `suggestions` |
+| `last_retrieved_at` says when a page was last read | It is `null`: reading a page writes nothing |
+| `entity_timeline` has the paragraph and the number of each entry, and entries of every page that names somebody | `paragraph_id`, `anchor` and `timeline_id` are `null`. An entry on another page counts if it names him and one of the two pages links to the other |
+| `get_recent_salience` has an `emotional_weight` that a nightly job works out, and `recency_bias: "on"` | The weight is always 0, and only `flat` is taken. Pages are ranked by how lately they changed and how many takes they have |
 | `whoami` lists every capability that needs setting up, and has the features `room` and `known_names_v1` | Embeddings only, and neither feature |
 | `correct` takes `checks` and `resume`, asks at the terminal for a short code, and puts approved rules in front of a session. `gbrain correct` has `--scoped`, `explain` and `--question` | It refuses them by name. A rule is a page that `query` finds, and no session starts with it yet. The answer says so |
 | A rule for a team that a member states is saved as his proposal, and the owner approves it with `gbrain rules approve` | The owner approves it by saving the same rule with `correct`; the proposal's answer has the whole call in `next` |
 | `memory_conversation_mode` with `brain` goes back to the setting of the brain | There is no such setting. `brain` is the same as `off`: only what the user asks to save |
 | `gbrain capture` streams a file that is larger than a page may be | It refuses it |
-| `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true`, and takes any type |
+| `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true` if the text is still on it, and takes any type |
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
 
@@ -1341,9 +1349,9 @@ behind them, have today's names and answers. They take fewer options, and refuse
   `source_id`. `forget` strikes the row out. The same words about the same page are then gone and refused, also after a rebuild,
   and capitals and punctuation make no difference: after "Margin is -5%" is forgotten, "Margin is 5%" is refused too. If the fact was attached to no page, that counts for everybody in the source, and the answer says so. If it's true after all, say it in other words. An open fact can't replace a private one or the other way round: save the new one, then forget the old one.
   A fact's id, such as `9c41d07e-3fa09c`, is new after a brain is rebuilt, and an old one is refused. It doesn't say how many facts were saved.
-- **A text is kept once.** `capture` saves what the user said as a page of its own, with the time in it, under a name made of the day and the text. The same text on the same day is one page, and the answer says `noop: true`. A name that
+- **A text is kept once.** `capture` saves what the user said as a page of its own, with the time in it, under a name made of the day and the text. The same text on the same day is one page, and the answer says `noop: true`. If the page was changed since and the text isn't on it any more, the call is refused with `revision_required`. A name that
   another page has is refused without `expected_revision` or `force`.
-- **Timelines.** `add_timeline_entry` puts one dated line where it belongs in the page's timeline, in the order that the timeline has, and changes no other byte. The same line is added once. Two people can add lines at the same time without a revision.
+- **Timelines.** `add_timeline_entry` puts one dated line where it belongs in the page's timeline, in the order that the timeline has, and changes no other byte. Text below an entry stays with that entry. The same line is added once. Two people can add lines at the same time without a revision.
 - **Corrections.** `correct` saves the user's rule as a page, `rules/me/…` or `rules/team/…`, and puts right the fact it corrects: `corrected_fact` replaces it, and without one it is struck out. The user's own rule goes into his own source and is private.
   A rule for everybody in a source is its owner's decision: from anybody else it is a proposal, and the fact stays as it is until the owner saves the same rule. Only the owner can change a rule's page or end it, with `status: retired`.
   Fact and rule are two saves, because one of them may be private. If the second one doesn't happen, the answer says `partial`, and the same call does only what is missing.

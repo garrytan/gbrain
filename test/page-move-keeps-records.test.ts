@@ -27,7 +27,7 @@ import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
-import { sameReaders } from '../src/core/persistence/moved-pages.ts';
+import { sameReaders } from '../src/core/persistence/same-readers.ts';
 import { mergeTwinInto } from '../src/core/persistence/twin-merge.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';

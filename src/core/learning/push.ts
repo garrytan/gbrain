@@ -5,6 +5,7 @@
  * list: a withdrawn fact, a closed promise and a deleted page leave the count. learning.note.push false turns it off.
  * The agent then asks the owner and calls learned, which reads at the caller's own scope.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -22,7 +23,7 @@ const liveFact = (alias: string) => `${alias}.expired_at IS NULL AND (${alias}.v
 /** Unseen pending items of the last seven days in one source whose target is still live, with the newest run that recorded one; null when there are none or the line is off. */
 export async function learnedPushLine(engine: BrainEngine, sourceId: string, now: Date = new Date()): Promise<LearnedPush | null> {
   if (!hasCapability(engine, 'raw_sql')) return null;
-  if ((await engine.getConfig(LEARNING_PUSH_KEY))?.trim().toLowerCase() === 'false') return null;
+  if (!await readSwitch(engine, LEARNING_PUSH_KEY, true)) return null;
   if (!await learningTablePresent(engine)) return null;
   const params = [sourceId, new Date(now.getTime() - LEARNED_WINDOW_DAYS * 86_400_000).toISOString()];
   const [waiting] = await engine.executeRaw(

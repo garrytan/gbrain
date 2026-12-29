@@ -391,7 +391,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       const rows = (await differ()).filter(d => !before.some(b => Bun.deepEquals(b, d)));
       expect(rows.filter(d => d.what === 'fact').length).toBeGreaterThan(5);
       for (const { what, how } of rows) {
-        const may = { page: ['content_hash', 'frontmatter', 'other_names', 'revision', 'source'], fact: ['source'], link: ['to', 'to_slug'] }[what];
+        const may = { page: ['content_hash', 'frontmatter', 'other_names', 'revision', 'source', 'updated_at'], fact: ['source'], link: ['to', 'to_slug'] }[what];
         expect({ what, how }).toEqual({ what, how: { other_fields: may } });
       }
 

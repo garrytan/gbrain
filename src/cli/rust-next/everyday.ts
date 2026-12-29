@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { defaultSlug, detectBinaryNullByte, explicitCaptureType, mergeCaptureFrontmatter, normalizeForHash } from '../../core/capture-content.ts';
 import { buildAmbientWritebackSection } from '../../core/facts/writeback-instructions.ts';
+import { dataFrontmatter as matter } from '../../core/data-frontmatter.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { CONVERSATION_MODES, EXPLICIT_ONLY_RULE, THIS_CONVERSATION } from '../../core/ops/memory-settings.ts';
 import { oneLine, refuseInstructions, refuseOrigin } from '../../core/rules/correct.ts';
@@ -54,8 +55,12 @@ async function capture(run: Engine, params: Params, key: Key): Promise<Params> {
     return { ...await run('capture', given({ slug, content: page, asked_as: digest(asked), expected_revision, force, source_id, request_id, reason })), channel: 'capture' };
   } catch (e) {
     if (codeOf(e) !== 'revision_required' || params.slug !== undefined) throw e;
-    // The name has the text's hash in it: the same was kept today already.
-    const { revision, source_id } = await run('get_page', given({ slug, source_id: params.source_id }));
+    // The name has the text's hash in it: the same was kept today already. Its page may have been changed since.
+    const { revision, source_id, content: now } = await run('get_page', given({ slug, source_id: params.source_id, include_content: true }));
+    const words = (file: string) => normalizeForHash(matter(file).content);
+    if (!words(page) || !words(String(now)).includes(words(page))) {
+      throw opError('revision_required', `This text was kept on ${slug} today, and that page says something else by now. Nothing was saved.`, 'Pass slug to keep it on another page, or put it back there with put_page.');
+    }
     return { slug, status: 'created_or_updated', revision, noop: true, source_id, request_id, channel: 'capture' };
   }
 }
@@ -155,13 +160,13 @@ async function correct(run: Engine, params: Params, caller: Caller, key: Key): P
 
   let fact: Params | undefined;
   if (isOwner && fact_id !== undefined) {
-    const old = await run('fact', { fact_id }) as { source_id: string; about: string; visibility: string; is_private: boolean };
-    const about = entity ?? (old.about || undefined);
+    // Only for a fact in its place: one that this call took back before is known no more, and forget says so again.
+    const old = corrected ? await run('fact', { fact_id }) as { source_id: string; about: string; is_private: boolean } : undefined;
     const request = `${receipt}.fact`;
     const provenance = text(params, 'provenance') ?? 'the user\'s correction';
     try {
-      fact = corrected
-        ? await run('remember', given({ fact: corrected, provenance, entity: about, replaces: fact_id, content_origin: 'user_said', source_id: old.source_id, visibility: old.is_private ? 'private' : undefined, request_id: request }))
+      fact = old
+        ? await run('remember', given({ fact: corrected, provenance, entity: entity ?? (old.about || undefined), replaces: fact_id, content_origin: 'user_said', source_id: old.source_id, visibility: old.is_private ? 'private' : undefined, request_id: request }))
         : await run('forget', { fact_id, reason: `corrected: ${rule}`, request_id: request });
     } catch (e) {
       if (codeOf(e) !== 'internal_error') throw e;

@@ -37,7 +37,7 @@ import { readDeletionProvenance, type DeletionProvenance } from './sync-origin-e
 import { fileMatchesSnapshot } from './page-prepare.ts';
 import { twinMergeConflicts } from './twin-merge.ts';
 import { literalPathspecs } from '../git-env.ts';
-import { originAllowedSql, privacyPartSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
+import { sameReaders } from './same-readers.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export interface MovedPageRef { page_id: number; slug: string; revision: string; path: string }
@@ -314,19 +314,6 @@ async function pairRefusal(engine: BrainEngine, old: MovedPageRef, row: { id: nu
   if (await hasSegmentedHistory(engine, old.page_id)) return held('segmented_versions', `${old.path} moved to ${row.source_path}, but page ${old.slug} or one of its saved versions is stored in segments (over 1 MiB), whose body generations belong to ${old.slug} and cannot move to ${row.slug}, so it stays as it is`, [row.slug]);
   if (!await sameReaders(engine, old.page_id, Number(row.id))) return held('access_differs', `${old.path} moved to ${row.source_path}, but the two pages differ in who may read them (readers, folder rules or privacy label), so a fold would put ${old.slug}'s database-only evidence under ${row.slug}'s access; decide with the user`, [row.slug]);
   return null;
-}
-
-/**
- * Whether two pages have the same readers, folder rules and privacy label, so what one holds may move to the other. Never
- * true for a page that only what it was made from keeps private or limits, or in a folder being closed: that can change
- * without the page.
- */
-export async function sameReaders(engine: BrainEngine, a: number, b: number): Promise<boolean> {
-  const access = await engine.executeRaw<{ settled: boolean; readers: unknown; folder: unknown; readable_by: unknown; world: boolean }>(`SELECT p.page_readers AS readers, p.folder_rule_ids AS folder,
-    p.frontmatter->'readable_by' AS readable_by, ${privateSnapshotFilterFragment('p')} AS world,
-    (${privacyPartSql('p')} OR NOT ${privateSnapshotFilterFragment('p')}) AND ${originAllowedSql('p')} AND NOT gbrain_access_pending_covers(p.source_id, p.slug) AS settled FROM pages p WHERE p.id=ANY($1::int[])`, [[a, b]]);
-  const [one, two] = access.map(page => JSON.stringify([page.readers, page.folder, page.readable_by, page.world]));
-  return access.length === 2 && access.every(page => page.settled) && one === two;
 }
 
 /**
