@@ -143,7 +143,7 @@ async function acceptNote(b: Brain, slug = SLUG, asked = 1): Promise<string> {
   output.on('data', chunk => { prompt += String(chunk); const token = /Type (\S+) to confirm/.exec(prompt)?.[1]; if (token) input.write(`${token}\n`); });
   __setConfirmationIoForTests({ probe: { stdinIsTTY: true, stdoutIsTTY: true, env: { GBRAIN_INTERACTIVE: '1' } }, input, output, timeoutMs: 3000 });
   try { await quietly(() => runTrustOwnerCommand(localTrustBackend(b.engine), 'review', ['--accept-all', '--waiting', slug])); }
-  finally { __setConfirmationIoForTests(null); _resetCliExitVerdictForTests(); }
+  finally { __setConfirmationIoForTests(null); process.exitCode = 0; _resetCliExitVerdictForTests(); }
   await settleManagedGitEffects(b.engine);
   expect(prompt.match(/to confirm/g) ?? []).toHaveLength(asked);
   return prompt;
