@@ -6157,7 +6157,8 @@ function factKeyRuledSql(f, satisfiedArraySql) {
   const key = `${f}.entity_slug`;
   return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
 }
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, closedInputKeySql = (id) => `('~closed:' || ${id})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`, sharedFromClosedPageSql = (f) => `(${f}.visibility = 'world' AND ${cameFromClosedPageSql(f)})`, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
 var init_provenance_slug_sql = __esm(() => {
   init_basename_dirs();
   PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
@@ -6177,7 +6178,7 @@ var init_provenance_slug_sql = __esm(() => {
 function madeRows(closed) {
   const edge = `cl_d.derived_table || ':' || cl_d.derived_id`;
   const first = Object.entries(INPUT_SOURCES).map(([table, [join, source]]) => `SELECT ${edge} FROM derivation_inputs cl_d ${join}
-        WHERE cl_d.input_table = '${table}' AND (${source} IS NULL OR ${source} IN (${closed}))`);
+        WHERE cl_d.input_table = '${table}' AND NOT starts_with(cl_d.input_id, '~closed:') AND (${source} IS NULL OR ${source} IN (${closed}))`);
   return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join(`
         UNION ALL `)}
         UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
@@ -15140,8 +15141,7 @@ function factPagesOpenSql(f) {
   return `NOT COALESCE(${factOnMemberPageSql(f)} OR ${factPageReasons(f).map(([, condition]) => `(${condition})`).join(" OR ")}, false)`;
 }
 var transcriptLanesSql = (f) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
-  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
-    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
+  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
 var init_private_fact_pages = __esm(() => {
   init_principals();
   init_quarantine();
@@ -15209,7 +15209,7 @@ function factOriginAllowedOnTargetSql(f, t, opts) {
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed("fo_rna.canonical_slug")}`,
     `SELECT 1 FROM slug_rename_history fo_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov} AND ${purgedSlugClosed("fo_rnh.new_slug")}`
   ];
-  return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM (${originPageArms.join(" UNION ALL ")}) fact_page WHERE NOT ${pageOk("fact_page")})` + ` AND NOT EXISTS (${renamedPurgedArms.join(" UNION ALL ")})` + ` AND NOT ${purgedSlugClosed(prov)}` + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
+  return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM (${originPageArms.join(" UNION ALL ")}) fact_page WHERE NOT ${pageOk("fact_page")})` + ` AND NOT EXISTS (${renamedPurgedArms.join(" UNION ALL ")})${skipOwnerOnly ? "" : ` AND NOT ${sharedFromClosedPageSql(f)}`}` + ` AND NOT ${purgedSlugClosed(prov)}` + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
 }
 function factOriginAllowedInSourceSql(f, opts) {
   return `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, "fo_src", { prospective: true, requireEntityWithinTarget: opts?.requireUnrestrictedEntity })})`;
@@ -17348,7 +17348,7 @@ var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS
   SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
    WHERE pg_catalog.to_regclass(guard.rel) IS NULL
       OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, LEFT_UNBACKED_SQL = `COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages b WHERE b.source_id = f.source_id AND b.slug = f.entity_slug AND b.deleted_at IS NULL
-      AND NOT COALESCE(b.id = ANY($5::bigint[]), false)), false)`, NARROW_SQL;
+      AND NOT COALESCE(b.id = ANY($5::bigint[]), false)), false)`, NARROW_SQL, LEFT_SHARED_KEY_SQL;
 var init_gone_page_readers = __esm(() => {
   init_owner_only();
   init_principals();
@@ -17387,6 +17387,7 @@ var init_gone_page_readers = __esm(() => {
         WHEN 'withdrawn' THEN f.expired_at IS NULL AND ${withdrawalCoversRowSql("w", "f", LEFT_UNBACKED_SQL)} ELSE NOT ${withdrawnFactHiddenSql("f")} END),
     narrowed AS (UPDATE facts SET visibility = 'private' WHERE id = ANY($1::text[]::bigint[]) AND visibility = 'world' AND id NOT IN (SELECT id FROM settled))
     SELECT 1`;
+  LEFT_SHARED_KEY_SQL = `SELECT ${closedInputKeySql("j.page::text")} WHERE f.visibility = 'world' AND NOT starts_with(COALESCE(f.source_markdown_slug, ''), '${MEMBER_PAGE_PREFIX}')`;
 });
 
 // src/core/grants/removed-source.ts
