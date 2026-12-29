@@ -4,7 +4,7 @@
  * view as `gbrain maintain --status`. Off and autopilot-owned read as ok; a
  * brain younger than 48 hours with no run is information; a run older than
  * 48 hours, a step failing three runs in a row, or an item the serve parked, warns with the command
- * that runs free upkeep now.
+ * that runs free upkeep now. So does an autopilot that turned itself off (#14386), with the command that resumes it.
  */
 import type { Check } from '../../doctor.ts';
 import { cliRenderContext, renderAction } from '../../../core/agent-output.ts';
@@ -29,7 +29,7 @@ export async function checkUnattendedMaintenance(engine: Parameters<typeof readU
   try {
     const s = await readUpkeepStatus(engine, opts.nowMs);
     if (s.state === 'never') return infoCheck(name, s.message, 'not_applicable', undefined, details(s));
-    if (s.state === 'overdue' || s.state === 'failing' || s.state === 'parked') return { name, status: 'warn', message: s.message, details: details(s), ...(s.fix ? { fix: s.fix } : {}) };
+    if (s.state === 'overdue' || s.state === 'failing' || s.state === 'parked' || s.state === 'autopilot_stopped') return { name, status: 'warn', message: s.message, details: details(s), ...(s.fix ? { fix: s.fix } : {}) };
     return { name, status: 'ok', message: s.message, details: details(s) };
   } catch (error) {
     return checkError(name, 'read the unattended upkeep record', error);

@@ -14,6 +14,7 @@
  * `include_private: false` on a call, or `gbrain config set context.private_notes off`, keeps private notes out; an
  * unreadable setting counts as off.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { FirstSessionLane } from '../onboard/first-session.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -29,8 +30,7 @@ export const PRIVATE_NOTES_KEY = 'context.private_notes';
 /** On unless the owner turned it off. */
 export async function privateNotesEnabled(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
   try {
-    const value = (await engine.getConfig(PRIVATE_NOTES_KEY))?.trim().toLowerCase();
-    return !(value && ['off', 'false', '0', 'no'].includes(value));
+    return await readSwitch(engine, PRIVATE_NOTES_KEY, true);
   } catch { // silent-read-ok: an unreadable setting keeps private notes out
     return false;
   }

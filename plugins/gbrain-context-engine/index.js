@@ -25,6 +25,114 @@ var __esm = (fn, res, err) => () => {
   return res;
 };
 
+// src/core/config-switches.ts
+function onOffWord(raw) {
+  if (typeof raw === "boolean")
+    return raw;
+  if (typeof raw !== "string")
+    return;
+  const word = raw.trim().toLowerCase();
+  return ON_WORDS.includes(word) ? true : OFF_WORDS.includes(word) ? false : undefined;
+}
+function configSwitch(key) {
+  return Object.hasOwn(CONFIG_SWITCHES, key) ? CONFIG_SWITCHES[key] : SWITCH_FAMILIES.find(([family]) => family.test(key))?.[1];
+}
+function switchWord(key, raw) {
+  const word = onOffWord(raw);
+  const entry = configSwitch(key);
+  if (raw == null || word === false || !entry?.stored_on)
+    return word;
+  const lower = raw.toLowerCase();
+  if (entry.stored_on.includes(entry.any_case === "trimmed" ? lower.trim() : entry.any_case ? lower : raw))
+    return true;
+  return entry.held === "unset" ? undefined : false;
+}
+async function readSwitch(engine, key, fallback) {
+  return switchWord(key, await engine.getConfig(key)) ?? fallback;
+}
+var ON_WORDS, OFF_WORDS, ON_OFF, TRUE_ONLY, SEARCH_WORDS, plain = (...keys) => Object.fromEntries(keys.map((key) => [key, {}])), paid = (costs, more = {}) => ({ costs, ...more }), REMOTE_PRIVACY, CONFIG_SWITCHES, SWITCH_FAMILIES;
+var init_config_switches = __esm(() => {
+  ON_WORDS = ["true", "1", "yes", "on"];
+  OFF_WORDS = ["false", "0", "no", "off"];
+  ON_OFF = { spelling: ["on", "off"] };
+  TRUE_ONLY = { stored_on: ["true"] };
+  SEARCH_WORDS = { stored_on: ["true", "1"], any_case: true };
+  REMOTE_PRIVACY = [
+    ["search.remote_private_pages", { stored_on: ["visible", "true", "1"], spelling: ["visible", "private"] }]
+  ];
+  CONFIG_SWITCHES = {
+    "autopilot.auto_drain.enabled": paid("autopilot pays your chat model to extract atoms from new pages, up to its daily cap"),
+    "cycle.standing_questions.enabled": paid("the nightly cycle pays your chat model to answer pinned questions again"),
+    "cycle.propose_takes.enabled": paid("the nightly cycle pays your chat model to propose takes"),
+    "facts.extraction_enabled": paid("saved pages and conversations are sent to your chat model to extract facts"),
+    "loops.extraction_enabled": paid("each new email thread is sent to your chat model to find open loops"),
+    "maintenance.embed": paid("nightly upkeep embeds new text with your embedding provider"),
+    "cycle.grade_takes.enabled": paid("the nightly cycle pays your chat model to grade takes"),
+    "cycle.calibration_profile.enabled": paid("the nightly cycle pays your chat model to write calibration notes"),
+    "cycle.standing_questions.refresh": paid("the nightly cycle pays your chat model to answer pinned questions again when their sources change"),
+    "cycle.extract_atoms.enabled": paid("the nightly cycle pays your chat model to extract atoms", TRUE_ONLY),
+    "dream.triage.enabled": paid("each night your chat model sorts new conversations"),
+    "takes.auto_embed": paid("new takes are embedded with your embedding provider"),
+    "dream.synthesize.enabled": paid("each night your chat model writes pages from new transcripts", { ...TRUE_ONLY, held: "unset" }),
+    "dream.synthesize.conversation_pages": paid("imported conversations are also given to nightly synthesis, which pays your chat model", { ...TRUE_ONLY, any_case: "trimmed", held: "unset" }),
+    "dream.patterns.enabled": paid("the nightly cycle pays your chat model to look for patterns", TRUE_ONLY),
+    "dream.drift.enabled": paid("the nightly cycle pays your chat model to recheck takes", TRUE_ONLY),
+    "dream.auto_think.enabled": paid("the nightly cycle pays your chat model to answer your saved questions", TRUE_ONLY),
+    "cycle.synthesize_concepts.enabled": paid("the nightly cycle pays your chat model to write concept pages", TRUE_ONLY),
+    "cycle.skillopt.enabled": paid("the nightly cycle pays your chat model to try skill changes", TRUE_ONLY),
+    "cycle.synthesize_people.enabled": paid("the nightly cycle pays your chat model to label people", TRUE_ONLY),
+    "cycle.conversation_facts_backfill.enabled": paid("the nightly cycle pays your chat model to extract facts from older conversations"),
+    "conversation_parser.llm_fallback_enabled": paid("conversations the parser cannot read are sent to your chat model", TRUE_ONLY),
+    "autopilot.nightly_quality_probe.enabled": paid("autopilot runs a paid quality test each night", TRUE_ONLY),
+    "autopilot.conversation_parser_probe.enabled": paid("autopilot runs a paid parser test each night", TRUE_ONLY),
+    "takes.bootstrap_enabled": paid("a takes bootstrap run sends your pages to your chat model", { stored_on: ["true", "1"] }),
+    "dedupe.exa": paid("gbrain dedupe with Exa on pays for web searches", { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] }),
+    embedding_image_ocr: paid("text in imported images is read by a paid model", TRUE_ONLY),
+    embedding_multimodal: paid("imported images are embedded with your multimodal provider", TRUE_ONLY),
+    "search.reranker.enabled": paid("searches send their results to your reranker", SEARCH_WORDS),
+    "search.expansion": paid("searches ask your expansion model for other wordings", SEARCH_WORDS),
+    "search.cross_modal.llm_intent": paid("searches ask your expansion model whether an image is meant", SEARCH_WORDS),
+    "search.unified_multimodal": paid("searches are embedded with your multimodal provider", SEARCH_WORDS),
+    "search.unified_multimodal_only": paid("searches are embedded only with your multimodal provider", SEARCH_WORDS),
+    "search.crag_escalation": paid("a weak search is run again with query expansion", TRUE_ONLY),
+    "search.crag_think": paid("a weak search may ask your chat model for an answer", TRUE_ONLY),
+    "cycle.standing_questions.allow_unpriced": paid("pinned questions may use a model with no known price, which no spending cap covers", TRUE_ONLY),
+    "dream.budget.allow_unpriced": paid("nightly phases may use a model with no known price, which no spending cap covers"),
+    "fences.repair.llm": paid("fence repair may ask your chat model, up to its daily cap"),
+    chat_fallback_on_refusal: paid("a request your chat model refuses is also sent to the next model of your chain", { ...TRUE_ONLY, held: "unset" }),
+    "access.owner_reads_restricted": { stored_on: ["1"], spelling: ["1", "0"] },
+    "access.members_read_lineage": { stored_on: ["1"], spelling: ["1", "0"] },
+    ...Object.fromEntries(REMOTE_PRIVACY),
+    "mcp.publish_skills": TRUE_ONLY,
+    "mcp.publish_advisor": TRUE_ONLY,
+    "mcp.publish_episodes": TRUE_ONLY,
+    "mcp.publish_memory_settings": TRUE_ONLY,
+    "apple_contacts.destructive_writes": { stored_on: ["on"], any_case: "trimmed", spelling: ["on", "off"] },
+    "apple_contacts.enrich.create_cards": { stored_on: ["true", "on"], any_case: "trimmed" },
+    "dream.auto_think.allow_unpriced": TRUE_ONLY,
+    "dream.auto_think.auto_commit": TRUE_ONLY,
+    "dream.drift.auto_update": TRUE_ONLY,
+    "sync.apply_held_deletions": { stored_on: ["true"], any_case: "trimmed" },
+    "context.at_risk": ON_OFF,
+    "graph.edge_validity": ON_OFF,
+    "google_contacts.identity_links": ON_OFF,
+    "pages.segmented_storage": ON_OFF,
+    "recall.confidence_weighting": ON_OFF,
+    "recall.group_by_entity": ON_OFF,
+    "rules.session_start": ON_OFF,
+    "search.use_chunk_fts": ON_OFF,
+    ...plain("backup.check_enabled", "migrate.graduation", "push.allow_unverified_remote"),
+    ...plain("access.requester_scope_enforce", "agent.use_gateway_loop", "auto_chronicle", "auto_link", "auto_timeline", "autopilot.fanout_clamp_to_concurrency", "autopilot.git_pull", "autopilot.incremental_extract_include_frontmatter", "content_sanity.disabled", "content_sanity.junk_patterns_enabled", "content_sanity.prose_check_enabled", "context.hot_memory.session_only", "context.private_notes", "context.proactive_brief", "cycle.consolidate.enabled", "cycle.conversation_facts_backfill.require_parseable_flag", "cycle.extract_atoms.connector_pages", "cycle.extract_atoms.write_through", "cycle.grade_takes.auto_resolve.enabled", "cycle.lint.enabled", "cycle.lint_fix", "cycle.synthesize_concepts.write_through", "doctor.background_refresh", "dream.attribution_checks", "dream.propose_takes.attribution_rules", "dream.quote_verify", "dream.synthesize.attribution_rules", "dream.synthesize.link_manifest", "dream.synthesize.quote_verify", "dream.synthesize.summary_file_write", "dream.write_deferral.enabled", "embed.restamp.enabled", "embedding_disabled", "entity.name_variants", "entity.names_references", "entity.row_page_status", "entity_identity.union", "episodes.personal_default.enabled", "episodes.personal_default.project", "eval.capture", "eval.scrub_pii", "extraction.date_grounding", "facts.attribution", "facts.entity_inference", "facts.extraction_junk_filter", "facts.unbacked_entity_keys", "feedback.enabled", "feedback.implicit", "feedback.influence", "feedback.learn", "feedback.rating_prompt", "fences.normalize", "fences.repair.enabled", "generations.synthesis.retire_previous", "google.gmail.redact_credentials", "import.require_configured_root", "learning.note.push", "ledger.owner_only", "libraries.default_search", "line_grammar.allow_undeclared_types", "line_grammar.effective_ranges", "line_grammar.enabled", "link_resolution.cross_source", "link_resolution.global_basename", "loops.updates_require_reciprocity", "maintenance.auto", "mcp.allow_session_widen", "mcp.remote_auto_links", "memory.core.enabled", "memory.pressure.enabled", "memory_moment.bounded_response", "memory_moment.pre_action_check", "memory_moment.rule_resolution", "memory_moment.select_or_silent", "mentions.auto_link", "mentions.multiword_aliases", "mentions.newer_on_cards", "mentions.sibling_merge", "persistence.drift_classifier_shadow", "persistence.fast_import_ahead", "persistence.preadmit_cache", "persistence.preparation_deadlines", "persistence.refresh_barrier", "persistence.single_consumer", "persistence.single_write_group", "persistence.three_way_head_fence", "persistence.uncommitted_precheck", "planner.auto_analyze", "put_page.similar_pages", "schema.type_warnings", "search.adaptive_return", "search.autocut", "search.cache.enabled", "search.collapse", "search.contextual_retrieval_disabled", "search.demote_generated", "search.entity_anchoring", "search.evidence_date_header", "search.evidence_tail_trim", "search.evidence_titles", "search.fact_source_pages", "search.graph_signals", "search.intentWeighting", "search.keywordOrFallback", "search.keyword_phrase", "search.mcp_keyword_only", "search.qualified_aliases", "search.query_facts_arm", "search.query_facts_block", "search.rank_priors", "search.relational_orient_onehop", "search.relational_planner", "search.relational_retrieval", "search.saved_facts_supersede", "search.supersession_promote", "search.temporal_fact_reserve", "search.title_qualified", "search.track_retrieval", "search.vector_halfvec_index", "search.vector_legacy_guard", "serve.cli_socket", "serve.vector_prewarm", "shared_skills.migration.enabled", "skillopt.capture_enabled", "skillopt.models_strict", "sources.refresh_publish_diverged", "storage.git_lfs", "sync.bulk", "sync.federated_v2", "sync.foreground_priority", "sync.git_first_commit_dates", "sync.include_working_tree", "sync.job_drain", "sync.level_reuse", "sync.on_commit", "sync.origin_twins.auto_resolve", "sync.slug_conflicts.auto_remove", "sync.waive_batch", "sync.write_through", "think.quote_verify", "think.trajectory_enabled", "transcripts.archive.enabled", "transcripts.codex.include_guardian", "visibility.honor_aliases", "wanted_pages.enabled", "wanted_pages.remote", "write_gate.orphan_sweep", "writer.lint_on_put_page")
+  };
+  SWITCH_FAMILIES = [
+    [/^connectors\.[^.]+\.auto_sync$/, {}],
+    [/^minions\.coalesce_params\..+$/, {}],
+    [/^persistence\.adopt_local_edits\.source\..+$/, {}],
+    [/^sources\.auto_reconcile\.source\..+$/, {}],
+    [/^sync\.apply_held_deletions\.source\..+$/, { stored_on: ["true"], any_case: "trimmed" }]
+  ];
+});
+
 // src/core/types.ts
 var RANKING_ONLY_DEGRADED_STAGES, GBrainError;
 var init_types = __esm(() => {
@@ -166,9 +274,9 @@ async function applyDbPlaneReadSideMerge(merged, engine) {
     }
   }
   if (merged.chat_fallback_on_refusal === undefined) {
-    const rawOnRefusal = values.get("chat_fallback_on_refusal");
-    if (rawOnRefusal === "true" || rawOnRefusal === "false")
-      merged.chat_fallback_on_refusal = rawOnRefusal === "true";
+    const onRefusal = switchWord("chat_fallback_on_refusal", values.get("chat_fallback_on_refusal"));
+    if (onRefusal !== undefined)
+      merged.chat_fallback_on_refusal = onRefusal;
   }
   const dbCycle = {};
   for (const key of [...values.keys()].sort()) {
@@ -221,6 +329,7 @@ async function applyDbPlaneReadSideMerge(merged, engine) {
 }
 var DB_MERGED_PROVIDER_KEY_FIELDS, DB_MERGED_SCALAR_KEYS, CYCLE_PREFIX = "cycle.", CHAT_OPTIONS_PREFIX = "provider_chat_options.", UNSAFE_KEYS, DB_MERGE_MEMO_TTL_MS = 30000, dbMergeMemo, nowFn;
 var init_config_db_merge = __esm(() => {
+  init_config_switches();
   DB_MERGED_PROVIDER_KEY_FIELDS = [
     "openai_api_key",
     "anthropic_api_key",
@@ -1834,6 +1943,7 @@ function viewedEngine(engine) {
 }
 var WRITE_SWITCHES, WRITE_SWITCH_KEYS, snapshots, SNAPSHOT_KEYS, views;
 var init_switches = __esm(() => {
+  init_config_switches();
   init_preparation_budget();
   init_config_values();
   init_read_deadline();
@@ -6474,6 +6584,7 @@ function remotePolicyFrom(config) {
 }
 var REMOTE_PRIVATE_PAGES_KEY = "search.remote_private_pages", OWNER_MEMBER_KEY = "access.owner_member", OWNER_READS_RESTRICTED_KEY = "access.owner_reads_restricted", MEMBERS_READ_LINEAGE_KEY = "access.members_read_lineage", textArraySql = (values) => values.length ? `ARRAY[${values.map((v) => `'${v}'`).join(", ")}]::text[]` : "ARRAY[]::text[]", callerAccessStore, appliesRemoteReadPolicy = (remote) => remote !== false || callerAccessStore.getStore()?.applyRemoteReadPolicy === true, CONCEPT_INPUTS_PRIVATE_SINCE = 311, PRIVACY_ALIASES, WeakObjectSet, honorAliasEngines, aliasOptOutEngines, degradedRecoveryWatched, embeddedPolicy, cache, exposeEngines, strictEngines, ACCESS_RESTRICTIONS_KEY = "access.restrictions_present", SERVES_KEY = "access.serves", SERVES_DERIVED_KEY = "access.serves_derived", SERVES_SINCE_KEY = "access.serves_since", REQUESTER_SCOPE_ENFORCE_KEY = "access.requester_scope_enforce", SCHEMA_VERSION_KEY = "version";
 var init_private_visibility = __esm(() => {
+  init_config_switches();
   init_degraded_marker();
   init_engine_key();
   init_engine_scope_store();
@@ -6756,7 +6867,7 @@ function getConfigPath() {
   return configPath();
 }
 function isEnvDisabled(value) {
-  return /^(false|0|off|no)$/i.test(value.trim());
+  return onOffWord(value) === false;
 }
 function isThinClient(config) {
   return !!config?.remote_mcp;
@@ -6893,14 +7004,14 @@ function loadConfig() {
   }
   return merged;
 }
-async function mergeSearchScanKnobs(mergedSearch, dbStr, dbBoolStrict) {
-  const dbVectorLegacyGuard = await dbBoolStrict("search.vector_legacy_guard");
+async function mergeSearchScanKnobs(mergedSearch, dbStr, dbBool) {
+  const dbVectorLegacyGuard = await dbBool("search.vector_legacy_guard");
   if (mergedSearch.vector_legacy_guard === undefined && dbVectorLegacyGuard !== undefined)
     mergedSearch.vector_legacy_guard = dbVectorLegacyGuard;
   const dbHnswIterativeScan = await dbStr("search.hnsw_iterative_scan");
   if (mergedSearch.hnsw_iterative_scan === undefined && dbHnswIterativeScan !== undefined)
     mergedSearch.hnsw_iterative_scan = dbHnswIterativeScan;
-  const dbHalfvecIndex = await dbBoolStrict("search.vector_halfvec_index");
+  const dbHalfvecIndex = await dbBool("search.vector_halfvec_index");
   if (mergedSearch.vector_halfvec_index === undefined && dbHalfvecIndex !== undefined)
     mergedSearch.vector_halfvec_index = dbHalfvecIndex;
   const dbCjkDeadline = Number(await dbStr("search.cjk_keyword_deadline_ms"));
@@ -6920,10 +7031,7 @@ async function loadConfigWithEngine(engine, base) {
   }
   async function dbBool(key) {
     try {
-      const v = await dbRaw(key);
-      if (v === undefined || v === null || v === "")
-        return;
-      return v === "true";
+      return switchWord(key, await dbRaw(key) || undefined);
     } catch {
       return;
     }
@@ -7126,20 +7234,8 @@ async function loadConfigWithEngine(engine, base) {
       mergedDream.patterns = mergedPatterns;
     merged.dream = mergedDream;
   }
-  async function dbBoolStrict(key) {
-    try {
-      const v = await dbRaw(key);
-      if (v === "true")
-        return true;
-      if (v === "false")
-        return false;
-      return;
-    } catch {
-      return;
-    }
-  }
-  const dbEvalCapture = await dbBoolStrict("eval.capture");
-  const dbEvalScrubPii = await dbBoolStrict("eval.scrub_pii");
+  const dbEvalCapture = await dbBool("eval.capture");
+  const dbEvalScrubPii = await dbBool("eval.scrub_pii");
   const mergedEval = { ...merged.eval ?? {} };
   if (mergedEval.capture === undefined && dbEvalCapture !== undefined) {
     mergedEval.capture = dbEvalCapture;
@@ -7151,7 +7247,7 @@ async function loadConfigWithEngine(engine, base) {
     merged.eval = mergedEval;
   }
   const mergedSearch = { ...merged.search ?? {} };
-  const dbAdaptiveReturn = await dbBoolStrict("search.adaptive_return");
+  const dbAdaptiveReturn = await dbBool("search.adaptive_return");
   if (mergedSearch.adaptive_return === undefined && dbAdaptiveReturn !== undefined) {
     mergedSearch.adaptive_return = dbAdaptiveReturn;
   }
@@ -7162,7 +7258,7 @@ async function loadConfigWithEngine(engine, base) {
     if (Number.isFinite(n))
       mergedSearch[cap] = n;
   }
-  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBoolStrict);
+  await mergeSearchScanKnobs(mergedSearch, dbStr, dbBool);
   if (Object.keys(mergedSearch).length > 0) {
     merged.search = mergedSearch;
   }
@@ -7173,7 +7269,7 @@ async function loadConfigWithEngine(engine, base) {
   return mergeServeVectorPrewarm(mergeServeCliSocket(merged, snapshot), snapshot);
 }
 function isConfigTruthy(raw) {
-  return typeof raw === "string" && ["true", "1", "yes", "on"].includes(raw.trim().toLowerCase());
+  return typeof raw === "string" && onOffWord(raw) === true;
 }
 function saveConfig(config) {
   assertValidGbrainHomeForWrite();
@@ -7259,6 +7355,7 @@ function getDbUrlSource() {
 }
 var warnedCwdEnvDbUrlIgnored = false, KNOWN_CONFIG_KEYS, KNOWN_CONFIG_KEY_PREFIXES;
 var init_config = __esm(() => {
+  init_config_switches();
   init_types();
   init_config_db_merge();
   init_config_snapshot();
@@ -7741,6 +7838,9 @@ var init_config = __esm(() => {
     "persistence.preparation_ceiling_ms",
     "persistence.max_preparation_attempts",
     "persistence.preparation_deadlines",
+    "persistence.refresh_barrier",
+    "persistence.refresh_barrier_max_wait_ms",
+    "persistence.refresh_barrier_max_deferred",
     "persistence.max_transient_retries",
     "persistence.publication_ceiling_ms",
     "persistence.terminal_failures.window_days",
@@ -25435,7 +25535,7 @@ __export(exports_push, {
 async function learnedPushLine(engine, sourceId, now = new Date) {
   if (!hasCapability(engine, "raw_sql"))
     return null;
-  if ((await engine.getConfig(LEARNING_PUSH_KEY))?.trim().toLowerCase() === "false")
+  if (!await readSwitch(engine, LEARNING_PUSH_KEY, true))
     return null;
   if (!await learningTablePresent(engine))
     return null;
@@ -25475,6 +25575,7 @@ async function learnedPushLine(engine, sourceId, now = new Date) {
 var LEARNING_PUSH_KEY = "learning.note.push", list2 = (values) => values.map((v) => `'${v}'`).join(", "), liveFact = (alias) => `${alias}.expired_at IS NULL AND (${alias}.valid_until IS NULL OR ${alias}.valid_until > now())
   AND ${projectionEligibleSql("facts", alias, undefined)}`;
 var init_push = __esm(() => {
+  init_config_switches();
   init_engine_capabilities();
   init_sql();
   init_kinds();
