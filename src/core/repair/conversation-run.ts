@@ -95,22 +95,19 @@ const ofPage = (f: string, slug: string | null) => slug === null ? 'AND $6::text
 /** SQL: the conversation of fact `f` still has its row, deleted or not. An erased one leaves its facts behind, ended, on an unmanaged brain; those stay gone. */
 const hasPage = (f: string) => `EXISTS (SELECT 1 FROM pages own WHERE own.source_id=${f}.source_id AND own.slug=${f}.source_markdown_slug)`;
 const withdrawn = (f: string, fp: string) => isWithdrawnFactSql({ factAlias: f, subjectSql: `(w.subject='*' OR w.subject=${f}.entity_slug)`, fpExpr: `${fp}.fp`, fpV1Expr: `${fp}.fp_v1` });
+const HASHES = (w: string, f: string, fp: string) => `${w}.source_id=${f}.source_id AND ${w}.visibility IN ('private','world') AND ${w}.fact_hash IN (${fp}.fp, ${fp}.fp_v1)`;
 /**
- * SQL: what was forgotten, purged or corrected in `sources` from `since` on, by the sentence alone. A fact of another
- * writer that ended counts from its last write, whatever ended it: one struck out in a facts table names no withdrawal, no
- * successor and only a day.
+ * SQL columns: whether the sentence of fact `f` was forgotten or purged, and where it was corrected or struck out, in its
+ * source from `at` on, by the sentence alone. A fact of another writer that ended counts from its last write, whatever ended
+ * it: one struck out in a facts table names no withdrawal, no successor and only a day.
  */
-const goneSince = (sources: string, since: string) => `forgotten AS MATERIALIZED (
-      SELECT w.source_id, w.fact_hash, w.withdrawn_at AS at FROM fact_withdrawals w WHERE w.source_id=ANY(${sources}) AND w.withdrawn_at >= ${since}
-      UNION ALL SELECT x.source_id, x.fact_hash, x.purged_at FROM fact_purges x WHERE x.source_id=ANY(${sources}) AND x.purged_at >= ${since}),
-    ended AS (SELECT o.source_id, o.fact, n.fact AS now_fact, o.superseded_by,
-        CASE WHEN o.source LIKE '${RUN_SOURCE}%' THEN GREATEST(n.created_at, o.expired_at) ELSE COALESCE(o.last_written_at, GREATEST(n.created_at, o.expired_at, o.created_at)) END AS at
-      FROM facts o LEFT JOIN facts n ON n.id=o.superseded_by
-      WHERE o.source_id=ANY(${sources}) AND o.expired_at IS NOT NULL AND (o.superseded_by IS NOT NULL OR COALESCE(o.source,'') NOT LIKE '${RUN_SOURCE}%')),
-    corrected AS MATERIALIZED (SELECT e.*, gbrain_fact_fingerprint(e.fact) AS fp, COALESCE(gbrain_fact_fingerprint(e.now_fact)=gbrain_fact_fingerprint(e.fact), false) AS same_fp FROM ended e WHERE e.at >= ${since})`;
-/** SQL columns over goneSince: whether the sentence of fact `f` was forgotten, and where it was corrected or struck out, from `at` on. */
-const goneColumns = (f: string, fp: string, at: string) => `(${withdrawn(f, fp)} OR EXISTS (SELECT 1 FROM forgotten w WHERE w.source_id=${f}.source_id AND w.at >= ${at} AND w.fact_hash IN (${fp}.fp, ${fp}.fp_v1))) AS forgotten,
-           (SELECT json_agg(json_build_object('fact',c.fact,'now',c.now_fact,'same_fp',c.same_fp)) FROM corrected c WHERE c.source_id=${f}.source_id AND c.fp=${fp}.fp AND c.at >= ${at}) AS corrections`;
+const goneColumns = (f: string, fp: string, at: string) => `(${withdrawn(f, fp)}
+             OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE ${HASHES('w', f, fp)} AND w.withdrawn_at >= ${at})
+             OR EXISTS (SELECT 1 FROM fact_purges x WHERE ${HASHES('x', f, fp)} AND x.purged_at >= ${at})) AS forgotten,
+           (SELECT json_agg(json_build_object('fact',o.fact,'now',n.fact,'same_fp',COALESCE(gbrain_fact_fingerprint(n.fact)=${fp}.fp,false))) FROM facts o LEFT JOIN facts n ON n.id=o.superseded_by
+             WHERE o.source_id=${f}.source_id AND o.visibility IN ('private','world') AND gbrain_fact_fingerprint(o.fact)=${fp}.fp AND o.expired_at IS NOT NULL
+               AND (o.superseded_by IS NOT NULL OR COALESCE(o.source,'') NOT LIKE '${RUN_SOURCE}%')
+               AND CASE WHEN o.source LIKE '${RUN_SOURCE}%' THEN GREATEST(n.created_at, o.expired_at) ELSE COALESCE(o.last_written_at, GREATEST(n.created_at, o.expired_at, o.created_at)) END >= ${at}) AS corrections`;
 interface GoneRow { forgotten: boolean; corrections: Array<{ fact: string; now: string | null; same_fp: boolean }> | null }
 /** Why the sentence `fact` may not come back. One replaced by the same sentence (a copy with another mark or subject) was not corrected. */
 function goneBecause(fact: string, row: GoneRow): 'forgotten' | 'corrected' | null {
@@ -167,8 +164,7 @@ interface ReplacedRow extends PageFact { gone: 'forgotten' | 'corrected' | null 
 async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWindow, page: RunPage | null, goes: ReadonlySet<number>): Promise<ReplacedRow[]> {
   const rows = await db.executeRaw<GoneRow & { id: number | string; source_id: string; slug: string; fact: string; copies: Array<{ id: number | string; fact: string }> | null }>(`
     WITH run AS (SELECT DISTINCT r.source_id, r.source_markdown_slug, r.created_at FROM facts r
-      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', page?.slug ?? null)}),
-    ${goneSince('$1::text[]', '$3::timestamptz')}
+      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', page?.slug ?? null)})
     SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact, ${goneColumns('f', 'fp', '$3::timestamptz')},
            (SELECT json_agg(json_build_object('id',a.id,'fact',a.fact)) FROM facts a WHERE a.source_id=f.source_id AND ${onPage('a', 'f.source_markdown_slug')} AND a.source=$2 AND a.expired_at IS NULL
              AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug AND gbrain_fact_fingerprint(a.fact)=fp.fp) AS copies
@@ -518,8 +514,7 @@ async function restoreSlot(tx: BrainEngine, factId: number, field: 'replaced' | 
 
 async function restorePage(tx: BrainEngine, sourceId: string, id: string, page: RunPage, counts: StepCounts): Promise<void> {
   const { slug } = page;
-  const rows = await tx.executeRaw<Record<KeptReason, boolean> & GoneRow & { id: number | string; fact: string; source: string; expired: boolean; given_back: boolean }>(`WITH ${goneSince('ARRAY[$1::text]', "(SELECT min(g.expired_at) FROM facts g WHERE g.id=ANY($4::bigint[]) AND g.write_origin->'taken_back'->>'id'=$3)")}
-    SELECT f.id, f.fact, f.source, f.expired_at IS NOT NULL AS expired,
+  const rows = await tx.executeRaw<Record<KeptReason, boolean> & GoneRow & { id: number | string; fact: string; source: string; expired: boolean; given_back: boolean }>(`SELECT f.id, f.fact, f.source, f.expired_at IS NOT NULL AS expired,
       f.write_origin->'taken_back' ? 'was' AS given_back, ${goneColumns('f', 'fp', 'f.expired_at')}, ${KEPT_COLUMNS}
     FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3 AND ${hasPage('f')}
     ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id, page.rows ?? []]);
