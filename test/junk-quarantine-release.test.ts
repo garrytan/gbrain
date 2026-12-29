@@ -17,7 +17,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { releaseJunkQuarantine } from '../src/core/junk-quarantine-release.ts';
 import { isQuarantined, QUARANTINE_KEY } from '../src/core/quarantine.ts';
-import { beliefBrain } from './helpers/belief-ledger.ts';
+import { beliefBrain, beliefEngineCase } from './helpers/belief-ledger.ts';
+import { testBackends } from './helpers/test-backends.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -124,13 +125,17 @@ describe('releaseJunkQuarantine', () => {
     expect(await hits(engine)).toEqual(['notes/one', 'notes/three', 'notes/two']);
   }));
 
-  test('a managed brain publishes the release through its canonical owner', () => beliefBrain(async b => {
-    await b.engine.setConfig(HIDE, 'quarantine');
-    await b.put('notes/building', text('404'));
-    await b.engine.unsetConfig(HIDE);
-    expect(isQuarantined(await frontmatter(b.engine, 'notes/building'))).toBe(true);
-    expect(await releaseJunkQuarantine(b.engine)).toEqual({ released: 1, failed: [], remaining: 0 });
-    expect(await hits(b.engine)).toEqual(['notes/building']);
-    expect(isQuarantined(await frontmatter(b.engine, 'notes/building'))).toBe(false);
-  }, { managed: true, enable: false }));
+  for (const { name, databaseUrl } of testBackends().map(beliefEngineCase)) for (const managed of [false, true]) {
+    test(`${managed ? 'a managed brain publishes the release through its canonical owner' : 'an unmanaged brain'} (${name})`, () => beliefBrain(async b => {
+      await b.engine.setConfig(HIDE, 'quarantine');
+      await b.put('notes/building', text('404', 'visibility: private\n'));
+      await b.engine.unsetConfig(HIDE);
+      const before = (await b.engine.getPage('notes/building'))!;
+      expect(isQuarantined(before.frontmatter)).toBe(true);
+      expect(await releaseJunkQuarantine(b.engine)).toEqual({ released: 1, failed: [], remaining: 0 });
+      const after = (await b.engine.getPage('notes/building'))!;
+      expect(await hits(b.engine)).toEqual(['notes/building']);
+      expect([after.compiled_truth, after.frontmatter.visibility, isQuarantined(after.frontmatter)]).toEqual([before.compiled_truth, 'private', false]);
+    }, { managed, databaseUrl, enable: false }), 120_000);
+  }
 });

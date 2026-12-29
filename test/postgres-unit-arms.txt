@@ -718,6 +718,7 @@ test/inline-worker-own-job-12400.test.ts
 test/integration/multi-harness/continuity-phase-a.test.ts
 test/jobs-cli-arg-safety-wave.test.ts
 test/jobs-cli-arg-safety.serial.test.ts
+test/junk-quarantine-release.test.ts
 test/keep-ignored-files.serial.test.ts
 test/kept-long-page-search.test.ts
 test/kept-pages-back-again.test.ts
@@ -1186,7 +1187,6 @@ test/policy-hook-serve.test.ts
 test/policy-hooks-b2.test.ts
 test/policy-rule-replaces.test.ts
 test/policy-rule-text.test.ts
-test/privacy-label-ignored.test.ts
 test/private-page-facts-stay-out-of-git.test.ts
 test/private-page-second-copy.test.ts
 test/private-source-commits.test.ts
