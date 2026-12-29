@@ -23,9 +23,8 @@ async function publish(args: string[]) {
   console.log = () => {}; console.error = (line: string) => { printed += line; };
   try { await runPublish(args); } finally { console.log = log; console.error = error; }
   const html = readFileSync(out, 'utf8');
-  const field = (name: string) => JSON.parse(html.match(new RegExp(`window\\.__${name} = ("[^"]*")`))![1]!) as string;
-  const number = (name: string) => Number(html.match(new RegExp(`window\\.__${name} = (\\d+)`))![1]);
-  const opens = (password: string) => (decryptContent({ version: number('ENC_V'), iterations: number('PBKDF2_ITER'), salt: field('SALT'), iv: field('IV'), ciphertext: field('CT') } as never, password) ?? '').includes('Friday');
+  const values = new Map([...html.matchAll(/window\.__([A-Z0-9_]+) = ("[^"]*"|\d+)/g)].map(([, name, value]) => [name, JSON.parse(value!)]));
+  const opens = (password: string) => (decryptContent({ version: values.get('ENC_V'), iterations: values.get('PBKDF2_ITER'), salt: values.get('SALT'), iv: values.get('IV'), ciphertext: values.get('CT') } as never, password) ?? '').includes('Friday');
   return { generated: /^Password: (\S+)$/.exec(printed)?.[1], opens };
 }
 
