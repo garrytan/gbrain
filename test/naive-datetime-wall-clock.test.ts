@@ -20,7 +20,7 @@ import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
 import { validDate, validDateSql } from '../src/core/valid-time.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { chroniclePageDate } from '../src/core/chronicle/eligibility.ts';
-import { formatBrainDay } from '../src/core/effective-date.ts';
+import { formatBrainDay, storedInstant } from '../src/core/effective-date.ts';
 
 const ZONE = 'America/Los_Angeles';
 
@@ -152,6 +152,11 @@ describe('readers of the stored text do not move it by the host zone', () => {
       expect(chroniclePageDate({ effectiveDate: null, effectiveDateSource: 'fallback', frontmatter: { start: '2026-03-01T01:00:00+02:00' } })
         ?.toISOString()).toBe('2026-02-28T23:00:00.000Z');
       expect(formatBrainDay('2026-03-01')).toBe('2026-03-01');
+      // The one reader the meeting, onboarding and brief paths share: the stored text, a value with a zone, a plain date.
+      expect(storedInstant('2026-03-02T09:30:00.000')?.toISOString()).toBe('2026-03-02T09:30:00.000Z');
+      expect(storedInstant('2026-03-02T09:30:00+09:00')?.toISOString()).toBe('2026-03-02T00:30:00.000Z');
+      expect(storedInstant('2026-03-02')?.toISOString()).toBe('2026-03-02T00:00:00.000Z');
+      expect(storedInstant('not a date')).toBeNull();
     } finally {
       if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
     }

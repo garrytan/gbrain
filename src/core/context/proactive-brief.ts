@@ -15,6 +15,7 @@
  */
 
 import type { BrainEngine, FactRow } from '../engine.ts';
+import { storedInstant } from '../effective-date.ts';
 import { isConfigTruthy } from '../config.ts';
 import { HALFLIFE_DAYS } from '../facts/decay.ts';
 import { listOpenLoops, type OpenLoopRow } from '../loops/loops-store.ts';
@@ -286,7 +287,7 @@ export async function upcomingMeetings(engine: BrainEngine, clock: BriefClock, e
   );
   const out: UpcomingMeeting[] = [];
   for (const r of rows) {
-    const start = r.start ? Date.parse(r.start) : NaN;
+    const start = storedInstant(r.start)?.getTime() ?? NaN;
     if (!Number.isFinite(start) || start < clock.now || start > end) continue;
     const list = typeof r.attendees === 'string' ? safeJson(r.attendees) : r.attendees;
     const account = r.account ? normalizeAlias(r.account) : '';

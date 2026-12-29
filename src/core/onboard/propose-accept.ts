@@ -15,6 +15,7 @@
 import { randomUUID } from 'node:crypto';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
+import { storedInstant } from '../effective-date.ts';
 import { decideProposal, proposalDecisions, readProposeListReceipt, writeProposeListReceipt, type ProposalDecision, type ProposalState, type StoppedBy } from './first-session.ts';
 import { CORE_COMMAND, LOOP_TYPES, PROPOSE_DEFAULT_DAYS, PROPOSE_SIGNALS, isProposeSignal, proposeJobs, type Cite, type JobItem, type ProposeResult, type ProposeSignal } from './propose.ts';
 import type { Estimate } from './propose-estimate.ts';
@@ -208,7 +209,7 @@ async function measure(engine: BrainEngine, signal: ProposeSignal, st: ProposalS
       const start = r.start ?? '';
       if (!ISO_START.test(start)) return false;
       const day = new Date(Date.UTC(Number(start.slice(0, 4)), Number(start.slice(5, 7)) - 1, Number(start.slice(8, 10))));
-      return day.toISOString().slice(0, 10) === start.slice(0, 10) && new Date(r.created_at).getTime() < Date.parse(start);
+      return day.toISOString().slice(0, 10) === start.slice(0, 10) && new Date(r.created_at).getTime() < (storedInstant(start)?.getTime() ?? NaN);
     });
     return { status: 'measured', done: done.length, of: items.length, what };
   } catch (e) {
