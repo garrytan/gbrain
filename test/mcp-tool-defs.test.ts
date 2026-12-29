@@ -78,6 +78,8 @@ function legacyInlineMap(ops: typeof operations) {
     // read/write hints from explicit `mutating` tags; an untagged op without
     // annotations keeps the exact pre-v1 shape (pinned explicitly below).
     ...(referenceAnnotations(op) ? { annotations: referenceAnnotations(op) } : {}),
+    // #13137: the four tools that return a whole text declare Claude Code's higher result limit.
+    ...(['assemble_evidence', 'get_page', 'fetch', 'get_chunks'].includes(op.name) ? { _meta: { 'anthropic/maxResultSizeChars': 500_000 } } : {}),
   }));
 }
 function referenceAnnotations(op: (typeof operations)[number]) {

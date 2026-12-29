@@ -449,15 +449,13 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     const passages = (chunks.get(id) ?? []).map((c): Raw & { shown: string } => ({ ...c, shown: c.served === true ? s(c.chunk_text) : '' }));
     // Search in Postgres shows nobody a passage of an older text.
     sent.hidden_passages += passages.filter(c => c.served !== true).length;
-    if (everybody) {
-      // It leaves out of a passage what this reader may not see, and shows none that was cut before private rows were taken out first.
-      const left = new Map((await dropHeldFenceRows(tx, passages.filter(c => c.sealed === true && c.served === true).map(c => ({ slug: s(c.slug), source_id: s(c.source_id), chunk_text: c.shown, of: c })))).map(c => [c.of, s(c.chunk_text)]));
-      for (const c of passages) {
-        const shown = left.get(c) ?? '';
-        if (shown === c.shown) continue;
-        c.shown = shown;
-        sent.hidden_passages++;
-      }
+    // It leaves out of a passage what this reader may not see and the rows of forgotten claims, and shows everybody none that was cut before private rows were taken out first.
+    const left = new Map((await dropHeldFenceRows(tx, passages.filter(c => c.served === true && (!everybody || c.sealed === true)).map(c => ({ slug: s(c.slug), source_id: s(c.source_id), chunk_text: c.shown, of: c })), false, everybody)).map(c => [c.of, s(c.chunk_text)]));
+    for (const c of passages) {
+      const shown = left.get(c) ?? '';
+      if (shown === c.shown) continue;
+      c.shown = shown;
+      sent.hidden_passages++;
     }
     const vectors: Array<[number, string]> = [];
     for (const [i, c] of passages.entries()) {

@@ -3,6 +3,7 @@
  * `show` prints one, `restore` brings its page back and `erase` deletes copies for good.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { strictArgsRefusal } from '../cli/strict-args.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { loadConfig } from '../core/config.ts';
@@ -53,7 +54,7 @@ export async function runPagesKept(engine: BrainEngine, args: string[]): Promise
   }
   if (first === 'restore') {
     const { restoreKeptPage } = await import('../core/persistence/kept-restore.ts');
-    const ctx: OperationContext = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
+    const ctx: OperationContext = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', writeWaitMs: currentCliWriteWait().waitMs,
       logger: { info: console.error, warn: console.warn, error: console.error } };
     const result = await restoreKeptPage(ctx, keptId(rest[0]), flag(args, '--to'));
     return say(result, `Restored ${String(result.source_id)}/${String(result.slug)}.${result.visibility ? ' It is private.' : ''}${leftText(result)}`);

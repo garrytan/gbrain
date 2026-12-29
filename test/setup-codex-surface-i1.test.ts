@@ -59,7 +59,8 @@ const tomlPath = (b: Box) => join(b.home, '.codex', 'config.toml');
 const toml = (b: Box): any => Bun.TOML.parse(readFileSync(tomlPath(b), 'utf8'));
 const receiptPath = (b: Box) => join(b.home, '.codex', '.gbrain-connection-codex-gbrain.json');
 const receipt = (b: Box): any => JSON.parse(readFileSync(receiptPath(b), 'utf8'));
-const args = (b: Box): string[] => toml(b).mcp_servers.gbrain.args;
+/** The serve arguments these tests are about; the owner tie after them has its own (test/setup-ties-owner.test.ts). */
+const args = (b: Box): string[] => { const all: string[] = toml(b).mcp_servers.gbrain.args; return all.at(-2) === '--stdio-member' ? all.slice(0, -2) : all; };
 const setKnob = (b: Box, value: 'full' | 'starter' | null) => {
   const path = join(b.home, '.gbrain', 'config.json');
   const cfg = JSON.parse(readFileSync(path, 'utf8'));

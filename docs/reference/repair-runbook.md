@@ -2421,6 +2421,8 @@ once to an instant the preview and apply carry), `--key <owner>`
   `gbrain delete <slug>` if you don't want it. The release is refused when an
   edited page sits where the only new atom would go, and when the atoms' origin
   page changed after the hold (the next extraction reads it again).
+  A held Chronicle result of an older version of its page can't be released; the
+  next Chronicle run drops it once the page as it is now has been judged.
   A retired page's file stays (`file_holds`) when it holds an unsynced, staged
   or uncommitted edit, and the next sync brings that page back; it stays too when
   the source is not a Git checkout.
@@ -2454,11 +2456,17 @@ For the facts and takes tables, `--since` brings back only the lost rows. It
 adds them to the table as it is now and never ends a row, so facts saved since,
 also the ones `remember` saved between two edits, stay. Not restored: a row
 whose claim is on the page again, a withdrawn, purged, superseded or removed
-one, and a row reworded in place. Reworded rows are counted (`reworded`). GBrain
-can't tell a row you deleted on purpose from one that got lost, so read the
-names in the preview before you apply; `--since 30d --key page:<slug>` restores
-the lost rows of one page. A restored row gets no more trust than it had; a
-take, whose earlier trust is in no record, comes back at the lowest tier.
+one, and a row reworded in place. Reworded rows are counted (`reworded`).
+
+By default only facts that ended because the page's own table stood in a code
+block come back, also when the page has changed since: nobody removed those.
+The preview lists every other lost row as `ambiguous`, with the day it ended and
+the row that has the same words struck out: a row that a save left out of a
+table it kept, or a table that may have been a quoted example. GBrain can't tell
+whether somebody meant that. Show the names to the user;
+`--include-ambiguous --since 30d --key page:<slug>` brings back the lost rows of
+one page. A restored row gets no more trust than it had; a take, whose earlier
+trust is in no record, comes back at the lowest tier.
 
 `--key`, `--generation` and `--run` without `--since` undo a page's last table
 change whole: rows it added end, named in the preview. That restore writes the

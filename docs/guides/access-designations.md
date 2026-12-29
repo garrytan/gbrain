@@ -17,7 +17,8 @@ Five kinds of caller read a brain:
 - **The owner**: a remote credential (token or OAuth client) or stdio server bound to the member named by
   `gbrain access owner set <member>` (config `access.owner_member`). Bind each of the owner's agents, delegates and
   sub-agents included, with `gbrain auth rescope --token <name> --member <owner>`. A Claude Code or Codex install
-  only the owner uses: `gbrain setup <claude-code|codex> --stdio-member <owner>`, which binds that harness's stdio
+  only the owner uses is bound by `gbrain setup` on a new brain, and by `--as-owner` on one you already have
+  ([setup.md](setup.md#own-agent)). `gbrain setup <claude-code|codex> --stdio-member <owner>` binds that harness's stdio
   entry on that machine and nothing else (PGLite or Postgres); for a harness several people talk to, one key per
   person over `gbrain serve --http` (`gbrain auth create <name> --member <id>`, which mints read and write only; add
   `--scopes read,write,admin` for a key that also runs admin tools). On a single-user brain this is how the owner's own
