@@ -1393,10 +1393,13 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   };
   runStep('cron', () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined), 'cron', 'no cron');
   let backup = backupStillOn(repoPath, sourceId, opts);
-  const alone = isGitRepo(repoPath) && backup?.code !== 'backup_state_unknown' && !backup?.also_used_by.length && !probeBackup(repoPath).outside;
+  const probe = probeBackup(repoPath);
+  if (isGitRepo(repoPath)) backupUsers(probe, sourceId, repoPath, opts);
+  const users = probe.credentialUsers;
+  const alone = isGitRepo(repoPath) && backup?.code !== 'backup_state_unknown' && !backup?.also_used_by.length && !probe.outside;
   if (alone) {
     runStep('hook', () => (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)), 'hook', 'no gbrain hook');
-    runStep('credential', () => (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)), 'credential wiring', 'no gbrain credential wiring');
+    runStep('credential', () => !users.length && (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)), 'credential wiring', users.length ? `kept, because source ${users.join(', ')} uses it` : 'no gbrain credential wiring');
     backup = dryRun ? null : backupStillOn(repoPath, sourceId, opts);
   }
   if (!alone || backup) {

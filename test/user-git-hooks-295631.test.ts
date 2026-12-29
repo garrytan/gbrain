@@ -103,16 +103,34 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     }
   }, 120_000);
 
-  test('a hook a pull brought is not run by a page write or a --keep-checkout push; an untracked one in the same folder is', async () => {
-    for (const linked of [false, true]) {
-      const c = ahead();
-      rmSync(join(c.root, '.git/hooks/pre-push'));
-      git(c.root, 'config', 'core.hooksPath', '.githooks');
-      const theirs = linked ? 'scripts' : '.githooks';
-      for (const name of ['pre-push', 'pre-commit']) hook(join(c.other, theirs, name), c.log, 'Code from someone else.');
-      if (linked) symlinkSync('scripts', join(c.other, '.githooks'));
+  test('a hook a pull can change is not run by a page write or a --keep-checkout push; the same one in .git is', async () => {
+    for (const via of ['folder', 'linked folder', 'link to a link', 'submodule']) {
+      const c = ahead(), own = join(c.root, '.git/hooks/pre-push');
+      rmSync(own);
+      if (via === 'link to a link') {
+        const outside = join(c.root, '..', 'theirs');
+        hook(outside, c.log, 'Code from someone else.');
+        mkdirSync(join(c.other, '.githooks'));
+        for (const name of ['pre-push', 'pre-commit']) {
+          symlinkSync(outside, join(c.other, '.githooks', name));
+          rmSync(join(c.root, '.git/hooks', name), { force: true });
+          symlinkSync(`../../.githooks/${name}`, join(c.root, '.git/hooks', name));
+        }
+      } else {
+        git(c.root, 'config', 'core.hooksPath', '.githooks');
+        const theirs = via === 'linked folder' ? 'scripts' : '.githooks';
+        for (const name of ['pre-push', 'pre-commit']) hook(join(c.other, theirs, name), c.log, 'Code from someone else.');
+        if (via === 'linked folder') symlinkSync('scripts', join(c.other, '.githooks'));
+        if (via === 'submodule') {
+          const module = join(c.other, '.githooks');
+          git(module, 'init', '-q', '-b', 'main'); git(module, 'add', '-A');
+          git(module, '-c', 'user.name=alice-example', '-c', 'user.email=alice@example.com', 'commit', '-q', '-m', 'hooks');
+          git(c.other, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', module, '.githooks');
+        }
+      }
       git(c.other, 'add', '-A'); git(c.other, 'commit', '-q', '-m', 'hooks'); git(c.other, 'push', '-q', 'origin', 'main');
-      git(c.root, 'pull', '-q', '--no-rebase', '--no-edit');
+      git(c.root, '-c', 'core.hooksPath=/dev/null', 'pull', '-q', '--no-rebase', '--no-edit');
+      if (via === 'submodule') git(c.root, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init');
       expect(existsSync(join(c.root, '.githooks/pre-push'))).toBe(true);
       const before = tip(c.remote);
       await withEnv(c.env, async () => {
@@ -120,13 +138,16 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
         expect(await pushGitRoot(c.root)).toEqual({ push: 'committed' });
         writeFileSync(join(c.root, 'later.md'), 'later\n'); git(c.root, 'add', 'later.md'); git(c.root, 'commit', '-q', '--no-verify', '-m', 'later');
         expect(await commitAndPush({ repo: c.root, pushOnly: true, keepCheckout: true })).toMatchObject({ outcome: 'pushed' });
-        expect(runs(c.log)).toEqual([]);
+        expect([via, runs(c.log)]).toEqual([via, []]);
         expect(tip(c.remote)).not.toBe(before);
-        git(c.root, 'rm', '-q', '--cached', `${theirs}/pre-push`, ...(linked ? ['.githooks'] : [])); git(c.root, 'commit', '-q', '--no-verify', '-m', 'mine now');
+        if (via !== 'link to a link') git(c.root, 'config', '--unset', 'core.hooksPath');
+        rmSync(own, { force: true });
+        hook(own, c.log, 'No pushes on Sundays.');
+        writeFileSync(join(c.root, 'last.md'), 'last\n'); git(c.root, 'add', 'last.md'); git(c.root, 'commit', '-q', '--no-verify', '-m', 'last');
         expect((await refusal(() => pushGitRoot(c.root))).code).toBe('git_hook_refused');
       });
     }
-  }, 120_000);
+  }, 240_000);
 
   test('of a workspace push, from a hooks folder kept in the repository', async () => {
     const c = ahead(), before = tip(c.remote);

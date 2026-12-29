@@ -143,6 +143,19 @@ describe('#13111 backup that stays on', () => {
     expect((await doctor(engine))?.status).toBe('ok');
   }), T * 2);
 
+  test('removing a source at the top of the repository keeps the credential another folder uses', () => withDurabilityEnv('top', async () => {
+    const { work } = makeWorkspaceRepo('top', ['notes']);
+    await hardenLocal(work, 'top-13111');
+    const run = (knownSources: Array<{ id: string; local_path: string }>) => unhardenBrainRepo({ repoPath: work, sourceId: 'top-13111', knownSources });
+    rmSync(hookOf(work));
+    runGit(work, 'config', '--local', '--add', 'gbrain.sourceRoot', 'wiki');
+    const steps = await run([{ id: 'top-13111', local_path: work }, { id: 'notes-13111', local_path: join(work, 'notes') }]);
+    expect(hardeningState(work)).toMatchObject({ hook: false, managedCredential: true });
+    expect(steps.find(s => s.step === 'credential')?.detail).toContain('notes-13111');
+    await run([{ id: 'top-13111', local_path: work }]);
+    expect(hardeningState(work).managedCredential).toBe(false);
+  }), T);
+
   test('set-path --clear of a connector source says the folder still pushes', () => onEachEngine('clear', ['wiki-13111'], async (engine) => {
     const { work } = makeWorkspaceRepo('clear', ['wiki']);
     await registerSource(engine, 'wiki-13111', join(work, 'wiki'));

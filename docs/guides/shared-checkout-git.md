@@ -209,10 +209,11 @@ exactly what `gbrain frontmatter install-hook` wrote, in this or an earlier vers
 is yours and runs. A checkout gbrain cloned from a URL can have hooks turned off
 (`git config core.hooksPath` prints `/dev/null`); set `core.hooksPath` in it to use
 yours. 
-**A hook the repository itself tracks,** such as `.githooks/pre-push` that you
-committed, isn't run on page writes and `--keep-checkout` pushes: whoever can push to
-the repository could change it and run code on this machine. Keep a hook gbrain
-should obey there in `.git/hooks`, or leave its file untracked. Your own Git commands,
+**A hook in the repository's own folders,** such as `.githooks/pre-push`, or one that
+is a link into them, isn't run on page writes and `--keep-checkout` pushes: whoever can
+push to the repository could change it and run code on this machine. Keep a hook gbrain
+should obey there in `.git/hooks`. A hook there that itself starts a file from the
+repository does so, as it does under Git. Your own Git commands,
 a plain `gbrain git commit-push` and `gbrain sources push` run it as before.
 
 **Say to your agent:** *"My brain's Git backups stopped pushing. Find out why and get them moving again."*

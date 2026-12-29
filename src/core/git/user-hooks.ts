@@ -6,12 +6,12 @@
  * save, or the user's own retry, asks it again.
  *
  * Left out are gbrain's own frontmatter check, whose work these paths already do, as long as the file is exactly what
- * gbrain wrote, and on the paths that ran no hook before a file the repository itself tracks: whoever can push there could
- * run code here. A verdict is all a hook gives: a change it makes to the index is dropped.
+ * gbrain wrote, and on the paths that ran no hook before a file in the repository's own working tree: whoever can push
+ * there could run code here. A verdict is all a hook gives: a change it makes to the index is dropped.
  */
-import { accessSync, chmodSync, closeSync, constants, copyFileSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -63,32 +63,28 @@ const lookupFailed = (root: string, name: string) => opError('git_unavailable', 
   `Check that git -C ${root} rev-parse --git-path hooks names a folder this user may open, then repeat the write or push.`);
 
 /**
- * Whether a pull can bring or change this hook: the file, or a link on the way to it, is tracked in this repository (any of
- * its worktrees). Names are compared without case, as some disks do. A hook in `.git` or outside the repository never is.
+ * Whether a pull can decide what this hook runs: the file, or a folder or link on the way to it, lies in a working tree of
+ * this repository. Every link is followed one step at a time, and folders are compared by identity, not by name. Git never
+ * tracks a `.git`, so a hook in there or outside the repository is the user's own.
  */
-function tracked(root: string, hook: Hook): boolean {
-  const git = (at: string, ...args: string[]) => execFileSync('git', ['-C', at, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, maxBuffer: 1 << 30, env: gitChildEnv({ ...GIT_ENV }) }).toString();
-  const fold = (path: string) => path.normalize('NFC').toLowerCase();
-  const place = (at: string): [common: string, prefix: string, top: string] | null => {
-    try {
-      const [top, common, prefix] = git(at, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--show-prefix').split('\n');
-      return [realpathSync(common!), prefix!, top!];
-    } catch { return null; } // silent-read-ok: a folder in no working tree holds no tracked file
-  };
+function inWorkingTree(root: string, hook: Hook): boolean {
+  const id = (path: string) => { const { dev, ino } = statSync(path, { bigint: true }); return `${dev}:${ino}`; };
   try {
-    const links: string[] = [];
-    for (let at = hook.path; at !== dirname(at); at = dirname(at)) if (lstatSync(at).isSymbolicLink()) links.push(at);
-    let common: string | undefined;
-    return [realpathSync(hook.path), ...links].some(file => {
-      const found = place(dirname(file));
-      if (!found) return false;
-      common ??= realpathSync(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim());
-      if (found[0] !== common) return false;
-      const name = fold(found[1] + basename(file));
-      let head = '';
-      try { head = git(found[2], 'ls-tree', '-r', '-z', '--name-only', '--full-tree', 'HEAD'); } catch { /* silent-read-ok: no commit yet */ }
-      return `${git(found[2], 'ls-files', '-z')}${head}`.split('\0').some(path => fold(path) === name);
-    });
+    const trees = new Set([id(hook.top)]);
+    const listed = execFileSync('git', ['-C', root, 'worktree', 'list', '--porcelain'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString();
+    for (const [, tree] of listed.matchAll(/^worktree (.+)$/gm)) if (existsSync(tree!)) trees.add(id(tree!));
+    let at = parse(hook.path).root;
+    const steps = hook.path.slice(at.length).split(sep);
+    while (steps.length) {
+      const name = steps.shift()!, next = join(at, name);
+      if (name === '..' || name === '.' || !name) { at = next; continue; }
+      if (name !== '.git' && trees.has(id(at))) return true;
+      if (!lstatSync(next).isSymbolicLink()) { at = next; continue; }
+      const target = readlinkSync(next), from = parse(target).root;
+      if (from) at = from;
+      steps.unshift(...target.slice(from.length).split(sep));
+    }
+    return false;
   } catch { throw lookupFailed(root, hook.name); }
 }
 
@@ -97,7 +93,7 @@ const lookup = async (root: string, name: UserHook, signal?: AbortSignal): Promi
   signal?.throwIfAborted();
   if (listed.error) throw lookupFailed(root, name);
   const hook = pick(root, listed.stdout, name);
-  return hook && !tracked(root, hook) ? hook : null;
+  return hook && !inWorkingTree(root, hook) ? hook : null;
 };
 
 function listSync(root: string, name: string): string {
@@ -238,7 +234,7 @@ export async function obeyPrePush(root: string, push: Push, signal?: AbortSignal
  */
 export function obeyPrePushSync(root: string, push: Push, asked = push.sha, unattended = false, ownOnly = false): void {
   const hook = pick(root, listSync(root, 'pre-push'), 'pre-push');
-  if (!hook || (ownOnly && tracked(root, hook))) return;
+  if (!hook || (ownOnly && inWorkingTree(root, hook))) return;
   const git = (args: string[]) => {
     try { return execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 60_000, env: gitChildEnv({ ...GIT_ENV_AUTH }) }).toString(); } catch { return ''; }
   };
