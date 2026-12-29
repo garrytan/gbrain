@@ -213,6 +213,7 @@ test/embedding-completion-atomic.serial.test.ts
 test/embedding-disabled-no-provider-9715.test.ts
 test/embedding-disabled-rechecks-9715.test.ts
 test/embeddings-paid-once-12110.serial.test.ts
+test/ended-fact-below-timeline-13338.test.ts
 test/enforced-member-commit-push.serial.test.ts
 test/enforced-member-link-unlink.serial.test.ts
 test/enforced-member-receipts.serial.test.ts
@@ -543,6 +544,7 @@ test/facts-insert-guards-7105.test.ts
 test/facts-kept-when-a-save-fails.test.ts
 test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
+test/facts-numbers-stay-13567.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-saved-about-a-page.test.ts
@@ -1218,9 +1220,11 @@ test/readers-noncanonical.test.ts
 test/readers-stay.test.ts
 test/reads-follow-the-read-list.test.ts
 test/reason-trailers-gbra217.test.ts
+test/recall-cursor-unseen-13356.test.ts
 test/recall-other-names.test.ts
 test/recall-page-fill.test.ts
 test/recall-period.test.ts
+test/recall-thin-saved-window-13356.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
 test/reclone-keeps-local-work.test.ts
 test/reconcile-clears-stalled-hold-7364.test.ts
