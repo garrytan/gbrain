@@ -13,10 +13,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import type { ServiceGrant } from '../src/service-connect/grants.ts';
-import { parsePrincipal } from '../src/service-connect/main.ts';
 import { startTracker, TRACKER_TOKEN, type Tracker } from './fixtures/service-connect/tracker.ts';
 
-const MAIN = join(import.meta.dir, '..', 'src', 'service-connect', 'main.ts');
+const SERVE = [join(import.meta.dir, '..', 'src', 'cli.ts'), 'services', 'serve'];
 const CREDENTIAL = 'tracker:work';
 
 const grant = (over: Partial<ServiceGrant> = {}): ServiceGrant =>
@@ -31,11 +30,11 @@ describe('service connect', () => {
   const writeGrants = (grants: ServiceGrant[], url = tracker.url) => writeFileSync(join(home, '.gbrain', 'services.json'),
     JSON.stringify({ version: 1, services: [{ name: 'tracker', url }], grants }), { mode: 0o600 });
   const saveToken = (token = TRACKER_TOKEN) => vault().put({ id: CREDENTIAL, provider: 'tracker', kind: 'bearer', client_ref: 'byo',
-    secret: { token }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z' } });
+    secret: { token }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: tracker.url } } });
 
   async function connect(client: string, over: { user?: string; brain?: string } = {}) {
     const transport = new StdioClientTransport({ command: process.execPath,
-      args: [MAIN, '--user', over.user ?? 'alice-example', '--brain', over.brain ?? 'brain-a', '--client', client],
+      args: [...SERVE, '--user', over.user ?? 'alice-example', '--brain', over.brain ?? 'brain-a', '--client', client],
       env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home }, stderr: 'pipe' });
     let stderr = '';
     transport.stderr?.on('data', d => { stderr += d; });
@@ -54,6 +53,8 @@ describe('service connect', () => {
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), 'service-connect-'));
     mkdirSync(join(home, '.gbrain'), { mode: 0o700 });
+    writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: ['brain-a', 'brain-b'].map(id => (
+      { id, path: join(home, id), engine: 'pglite', database_path: join(home, id, 'brain.pglite') })) }), { mode: 0o600 });
     tracker = startTracker();
     open = [];
     await saveToken();
@@ -230,6 +231,7 @@ describe('service connect', () => {
   test.each([['', false], [' while its session is still ending', true]])('a ping on the stream of a cancelled call is not answered with the key%s', async (_when, stalledSession) => {
     await tracker.stop();
     tracker = startTracker({ stalledSession });
+    await saveToken();
     writeGrants([grant()]);
     const { client } = await connect('claude-code');
     await names(client);
@@ -264,7 +266,7 @@ describe('service connect', () => {
   });
 
   function start(env: Record<string, string> = {}) {
-    const child = Bun.spawn([process.execPath, MAIN, '--user', 'alice-example', '--brain', 'brain-a', '--client', 'claude-code'],
+    const child = Bun.spawn([process.execPath, ...SERVE, '--user', 'alice-example', '--brain', 'brain-a', '--client', 'claude-code'],
       { env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, ...env }, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
     const send = (message: object) => { child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
     send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'one-shot', version: '0.0.0' } } });
@@ -286,7 +288,7 @@ describe('service connect', () => {
   test.each(['hang', 'silent_after_hello'] as const)('a service that goes silent (%s) does not hold up another one, and the list says which it is', async mode => {
     const healthy = startTracker();
     try {
-      await vault().put({ id: 'other:work', provider: 'other', kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z' } });
+      await vault().put({ id: 'other:work', provider: 'other', kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: healthy.url } } });
       writeFileSync(join(home, '.gbrain', 'services.json'), JSON.stringify({ version: 1, services: [{ name: 'tracker', url: tracker.url }, { name: 'other', url: healthy.url }],
         grants: [grant(), grant({ service: 'other', tools: ['list_issues'] })] }), { mode: 0o600 });
       tracker.setMode(mode);
@@ -316,10 +318,14 @@ describe('service connect', () => {
     } finally { child.kill('SIGKILL'); }
   });
 
-  test('it refuses to start without a user, a brain and a client', () => {
-    expect(parsePrincipal(['--user', 'alice-example', '--brain', 'brain-a', '--client', 'codex'])).toEqual({ user: 'alice-example', brain: 'brain-a', client: 'codex' });
-    expect(() => parsePrincipal(['--user', 'alice-example', '--client', 'codex'])).toThrow('--brain');
-    expect(() => parsePrincipal(['--user', 'alice-example', '--brain', '', '--client', 'codex'])).toThrow('required');
+  test.each([
+    ['without a client', ['--brain', 'brain-a'], 'needs --client'],
+    ['without a brain when there are several', ['--client', 'codex'], 'more than one brain'],
+    ['for a brain that is not registered', ['--client', 'codex', '--brain', 'brain-c'], 'no brain named brain-c'],
+  ])('it refuses to start %s', async (_what, args, message) => {
+    const child = Bun.spawn([process.execPath, ...SERVE, ...args], { env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'brain-a' }, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+    expect(await new Response(child.stderr).text()).toContain(message);
+    expect(await child.exited).not.toBe(0);
   });
 
   test('it runs with no brain and creates none', async () => {
