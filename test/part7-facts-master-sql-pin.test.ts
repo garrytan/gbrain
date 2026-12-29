@@ -95,7 +95,7 @@ test('conversation publication leaves preserve master lock, outcome, move, stamp
 
 // #13276 added the last condition of each expiring statement: a fact a person confirmed stays. The expiring statements also
 // keep the slot of a replaced fact in write_origin, so `gbrain repair conversation-run` can give it back.
-const replacedOrigin = "COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status)))";
+const replacedOrigin = "COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('at', now(), 'dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status)))";
 test('conversation clear variants retain master statement order, whitespace, and repeated bind vectors', async () => {
   const window = { keys: ['1:2:sha'], keep: true, unanchored: false };
   const { exec: windowExec, calls: windowCalls } = recorder([[], [{ count: '3' }]]);

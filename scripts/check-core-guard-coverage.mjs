@@ -59,7 +59,6 @@ const EXEMPT = {
   'src/core/repair/open-facts.ts': 'owner-run, preview-first repair (#8194): its own intent only changes the visibility of named database-only fact rows in place; fenced rows publish through the keep_trust maintenance page, which preparePageMutation guards (openFactsPublication wraps it)',
   'src/core/repair/visibility.ts': 'owner-run, preview-first repair that only tightens database-only fact rows from world to private; page text is unchanged (fenced rows and page labels publish through put_page, preparePageMutation)',
   'src/core/repair/purged-page-facts.ts': 'owner-run repair expiring fact rows of pages that no longer exist (shrinks only; no page text)',
-  'src/core/repair/conversation-run.ts': 'owner-run, preview-bound repair expiring or restoring fact and take rows (no new text); its page edits strike or restore take rows through put_page, preparePageMutation',
   'src/core/repair/conversation-labels.ts': 'owner-run repair expiring fact rows and writing an outcome row (shrinks only; page text unchanged)',
   'src/core/shared-skills/publication.ts': 'skill bundles, not pages',
   'src/core/persistence/prepared-import.ts': 'type definitions shared by import preparers; prepares nothing itself',

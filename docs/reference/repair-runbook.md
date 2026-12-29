@@ -3030,10 +3030,16 @@ command exists). It makes no model calls.
   had already saved the same one. The run's report page under `extracts/`
   stays.
 
-A stopped apply goes on when you run the same command again. An undo restores
-the group as it was, except a fact you forgot since and a conversation that was
-read again since. Two take-backs of the same conversation are undone in reverse
-order.
+A stopped apply goes on when you run the same command again. A page that can't
+be changed, for example because its file holds an edit you have not synced,
+keeps its takes and its text: the result stops with `steps_left` and names it.
+Sync the page, then run the same command again within 7 days.
+
+An undo restores the group as it was, except a fact you forgot since and a
+conversation that was read again since. An older fact that came back and that
+you confirmed or built on since stays too. Two take-backs of the same
+conversation are undone in reverse order. After an undo, a very long
+conversation is read whole, and paid for whole, when it next grows.
 
 <a id="conversation-labels"></a>
 ### Conversation labels

@@ -31,7 +31,9 @@ import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { wholeBodySnapshot } from '../src/core/persistence/segmented-apply.ts';
 import { databaseInstant } from '../src/core/repair/conversation-run.ts';
+import { renderTakesFence, type ParsedTake } from '../src/core/takes-fence.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
+import { writePageThrough } from '../src/core/write-through.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -123,7 +125,7 @@ async function consolidate(world: World) {
   if (world.root) await settleManagedGitEffects(engine);
 }
 
-interface Result { affected: number; residuals: Record<string, number>; applied: number; apply_command: string; outcomes?: Record<string, number>; details?: Record<string, any>; warnings?: string[] }
+interface Result { affected: number; residuals: Record<string, number>; applied: number; apply_command: string; outcomes?: Record<string, number>; details?: Record<string, any>; warnings?: string[]; stopped?: { reason: string; message: string } }
 async function capture(run: () => Promise<unknown>): Promise<{ out: string; err: string; exitCode: number | string | undefined }> {
   const lines: string[] = [], errors: string[] = [];
   const { log, error } = console;
@@ -289,13 +291,104 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
       await engine.executeRaw("UPDATE takes SET resolved_at=now(), resolved_outcome=true, resolved_quality='correct', resolved_by='owner'");
       await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state)
         SELECT id, 'conversation_facts', 1, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'done' FROM pages WHERE slug=$1`, [OTHER]);
+      // A section of the same long page, and one page's progress, from before the run.
+      await engine.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, updated_at)
+        SELECT id, 'conversation_facts', n, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'done', now() - interval '1 day' FROM pages, unnest(ARRAY[2,-1]) AS n WHERE slug=$1`, [OTHER]);
     });
     const preview = await repair(w, ['--since', since]);
     expect(preview.residuals).toMatchObject({ facts: 1, conversations: 3, kept: 4, kept_page_built_on_it: 1, kept_replaces_a_fact: 1, kept_take_decided: 2, takes_struck: 0 });
     await approve(w, preview);
     expect((await activeFacts(engine)).sort()).toEqual(text(LATER, USED, revenue(20, '2026-02-01', 1), revenue(30, '2026-03-01', 1)).sort());
     expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
-    expect(await engine.executeRaw("SELECT 1 FROM page_segment_derivations WHERE pipeline='conversation_facts'")).toEqual([]);
+    expect((await engine.executeRaw<{ id: number }>("SELECT occurrence_id AS id FROM page_segment_derivations WHERE pipeline='conversation_facts'")).map(row => Number(row.id))).toEqual([2]);
+  }), 120_000);
+
+  test('the owner\'s entity page keeps its trust tier, and a step that can\'t write the page changes none of its rows', world(async w => {
+    const { engine } = w;
+    const { since, until } = await lived(w);
+    const root = w.root ?? mkdtempSync(join(tmpdir(), 'gbrain-conversation-run-pages-'));
+    const path = join(root, `${ACME}.md`), edited = '- a list item, edited in the file';
+    if (!w.root) {
+      // Consolidation writes no page of an unmanaged brain; a page and its file that show the take come from an export or a sync.
+      const [take] = await engine.executeRaw<{ claim: string; weight: number }>('SELECT claim, weight FROM takes');
+      const { page: shown } = (await engine.readPageSnapshot(ACME, { sourceId: 'default' }))!;
+      await put(w, ACME, serializePageToMarkdown({ ...shown, compiled_truth: `${shown.compiled_truth}\n\n${renderTakesFence([{ rowNum: 1, claim: take!.claim, kind: 'fact', holder: 'self', weight: Number(take!.weight), active: true } as ParsedTake])}\n` }, []));
+      expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+      expect(await writePageThrough(engine, ACME, { sourceId: 'default' })).toMatchObject({ written: true });
+    }
+    const [{ id: pageId }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [ACME]);
+    await fixture(engine, () => setRowTier(engine, { table: 'pages', id: Number(pageId), sourceId: 'default', tier: 'operator_curated', ceiling: 'operator_curated' }));
+    const page = async () => (await engine.executeRaw("SELECT trust_tier, write_origin, frontmatter - 'ingested_at' AS frontmatter FROM pages WHERE slug=$1", [ACME]))[0];
+    const now = async () => ({ ...await state({ ...w, root }), row: await page() });
+    const before = await now();
+    expect(before.row).toMatchObject({ trust_tier: 'operator_curated' });
+
+    // The page's file holds an edit the database lacks.
+    const preview = await repair(w, ['--since', since, '--until', until]);
+    const saved = readFileSync(path, 'utf8');
+    writeFileSync(path, saved.replace('- a list item', () => edited));
+    const held = await approve(w, preview);
+    expect(held).toMatchObject({ applied: 1, stopped: { reason: 'steps_left' } });
+    expect(await now()).toMatchObject({ takes: before.takes, page: before.page, row: before.row! });
+    expect(readFileSync(path, 'utf8')).toContain(edited);
+    writeFileSync(path, saved);
+    const taken = await approve(w, preview);
+    expect(taken.stopped).toBeUndefined();
+    expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: false }]);
+    expect(await page()).toEqual(before.row!);
+    expect(await engine.executeRaw("SELECT 1 FROM trust_proposals WHERE action='lower_page'")).toEqual([]);
+    if (w.root) await settleManagedGitEffects(engine);
+
+    const undo = await repair(w, ['--undo', taken.details!.id]);
+    const struck = readFileSync(path, 'utf8');
+    expect(struck).not.toBe(saved);
+    writeFileSync(path, struck.replace('- a list item', () => edited));
+    expect(await approve(w, undo)).toMatchObject({ applied: 1, stopped: { reason: 'steps_left' } });
+    expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: false }]);
+    writeFileSync(path, struck);
+    expect((await approve(w, undo)).stopped).toBeUndefined();
+    if (w.root) await settleManagedGitEffects(engine);
+    expect(await now()).toEqual(before);
+
+    // The same run is taken back a second time: the first requests are not replayed for it.
+    await approve(w, await repair(w, ['--since', since, '--until', until]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(LEAD, revenue(10, '2026-01-01', 1), revenue(8, '2025-12-01', 1), CONFIRMED, USED, CORRECTED).sort());
+    expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: false }]);
+    if (!w.root) rmSync(root, { recursive: true, force: true });
+  }), 240_000);
+
+  test('an undo keeps a given-back fact the owner has confirmed, and finds the rows of a page that was deleted and put back', world(async w => {
+    const { engine } = w;
+    await extract(w, { [PLAN]: [LEAD, LATER] });
+    const since = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [USED] }, { force: true });
+    const taken = await approve(w, await repair(w, ['--since', since]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(LATER, LEAD).sort());
+    const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [LEAD.fact]);
+    await fixture(engine, async () => {
+      await setRowTier(engine, { table: 'facts', id: Number(row!.id), sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' });
+      await engine.executeRaw('UPDATE facts SET row_num=NULL WHERE source_markdown_slug=$1 AND expired_at IS NOT NULL', [PLAN]);
+    });
+    await approve(w, await repair(w, ['--undo', taken.details!.id]));
+    expect((await activeFacts(engine)).sort()).toEqual(text(LEAD, USED).sort());
+    expect(await engine.executeRaw("SELECT 1 FROM facts WHERE write_origin ? 'taken_back'")).toEqual([]);
+  }), 120_000);
+
+  test('an older fact ended by something else during the run is not given back', world(async w => {
+    const { engine } = w;
+    await extract(w, { [PLAN]: [LEAD] });
+    const first = await databaseInstant(engine, { floor: true });
+    await extract(w, { [PLAN]: [USED] }, { force: true });
+    await approve(w, await repair(w, ['--since', first]));
+    const since = await databaseInstant(engine, { floor: true });
+    await Bun.sleep(5);
+    await fixture(engine, () => engine.executeRaw('UPDATE facts SET expired_at=now() WHERE fact=$1', [LEAD.fact]));
+    await extract(w, { [PRICE]: [LATER] });
+    const preview = await repair(w, ['--since', since]);
+    expect(preview.residuals).toMatchObject({ facts: 1, given_back: 0 });
+    await approve(w, preview);
+    expect(await activeFacts(engine)).toEqual([]);
   }), 120_000);
 
   test('a take is struck through on a page stored in segments, and its text stays', world(async w => {

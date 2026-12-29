@@ -18,11 +18,12 @@
  * again, and one that a taken-back fact had closed is open again (its recorded before-state, or the next fact that stays).
  * The take's `write_origin.taken_back` holds the before-state, so consolidate passes over it and an undo restores it.
  *
- * Order: conversation pages (phase 0, database only, in batches), then entity pages (phase 1). A take-back writes the
- * database first and derives the page edit from the marker; an undo writes the page first and removes the marker last, so a
- * stopped run goes on from the state it finds. Preview-bound and destructive (`--apply --expect <hash> --yes`); a fact that
- * changed since the preview stays and is counted. Never automatic.
+ * Order: conversation pages (phase 0, database only, in batches), then entity pages (phase 1). An entity page's takes, facts
+ * and own lines change in one publication (its text keeps its tier: the edit authors nothing), so a stopped, pending or
+ * refused step leaves it as it was, and the approved set stays until every entity page is done. Preview-bound and destructive
+ * (`--apply --expect <hash> --yes`); a fact that changed since the preview stays and is counted. Never automatic.
  */
+import type { GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { bumpConversationPublicationSeq } from '../facts/conversation-publication.ts';
@@ -37,21 +38,22 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
+import type { ClaimPhaseClock } from '../persistence/claim-phase.ts';
 import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
-import { submitPageMutation } from '../persistence/page-mutations.ts';
-import { consolidationCloses, fenceCloseInstant, maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
+import { preparePageMutation } from '../persistence/page-prepare.ts';
+import { consolidationCloses, fenceCloseInstant, maintenancePreflight, submitDatabaseMaintenanceIntent, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { shellQuote } from '../shell-quote.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
-import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairResult, type RepairScope } from './core.ts';
 
 export const CONVERSATION_RUN_INTENT = 'managed_maintenance_conversation_run';
-/** The request slug of every database step: a dot-led segment, which no page slug may have. */
+/** The request slug of a step that writes no page: a dot-led segment, which no page slug may have. */
 export const RUN_ANCHOR_SLUG = '.maintenance/conversation-run';
 const COMMAND = 'conversation-run';
 const RUN_SOURCE = 'cli:extract-conversation-facts';
@@ -78,16 +80,16 @@ const KEPT_DETAILS: Record<KeptReason, string> = {
   take_decided: 'you resolved or confirmed the take made from it',
 };
 
-/** One conversation page: the approved facts with the digest of what the preview read of each. */
-interface RunPage { slug: string; facts: Array<[id: number, hash: string]> }
+/** One conversation page: the approved facts with the digest of what the preview read of each, the older facts to give back, and, for an undo, the group's rows. */
+interface RunPage { slug: string; facts: Array<[id: number, hash: string]>; older?: number[]; rows?: number[] }
 interface RunEntity { slug: string; takes: number[] }
 type RunStep = { op: 'take' | 'undo'; id: string; window: RunWindow | null; pages?: RunPage[]; entity?: RunEntity };
 interface ApprovedStep { source_id: string; step: RunStep; selection: string }
-interface RunItem extends RepairItem { step: RunStep; hash: string; last: boolean }
+interface RunItem extends RepairItem { step: RunStep; hash: string }
 
 /** What one database step changed. */
-interface StepCounts { facts: number; changed: number; marks: number; given_back: number; read_again: number; takes: number; takes_left: number; reopened: number; close_left: number }
-const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back: 0, read_again: 0, takes: 0, takes_left: 0, reopened: 0, close_left: 0 });
+interface StepCounts { facts: number; changed: number; marks: number; given_back: number; read_again: number; takes: number; takes_left: number; reopened: number; close_left: number; page_lines: number }
+const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back: 0, read_again: 0, takes: 0, takes_left: 0, reopened: 0, close_left: 0, page_lines: 0 });
 
 const inWindow = (f: string, since: string, until: string, model: string) => `(${f}.created_at >= ${since}::timestamptz AND ${f}.created_at < ${until}::timestamptz
   AND (${model}::text IS NULL OR ${f}.write_origin->>'model' = ${model}::text))`;
@@ -108,6 +110,15 @@ const NO_SLOT = 'dimension=NULL,value=NULL,value_hash=NULL,dim_status=NULL';
 const iso = (column: string) => `to_json(${column})#>>'{}'`;
 const same = (a: string, b: string) => normalizeClaimWhitespace(a) === normalizeClaimWhitespace(b);
 
+/** SQL columns: why the owner's use of fact `f` keeps it (`t`: the take made from it, joined by KEPT_TAKE). */
+const KEPT_TAKE = 'LEFT JOIN takes t ON t.id=f.consolidated_into AND t.created_at >= f.created_at';
+const KEPT_COLUMNS = `${ownerTouched('f')} AS owner_confirmed, f.superseded_by IS NOT NULL AS corrected,
+           EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by=f.id) AS replaces_a_fact,
+           EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id=f.id) AS open_loop,
+           ${builtOn('facts', 'f.id')} OR (t.id IS NOT NULL AND ${builtOn('takes', 't.id')}) AS page_built_on_it,
+           t.id IS NOT NULL AND (t.resolved_at IS NOT NULL OR ${ownerTouched('t')}) AS take_decided`;
+const keptBecause = (row: Record<KeptReason, boolean>) => (Object.keys(KEPT_DETAILS) as KeptReason[]).find(reason => row[reason]) ?? null;
+
 interface FactRow { id: number; source_id: string; slug: string; fact: string; model: string | null; take_id: number | null; hash: string; kept: KeptReason | null }
 
 /** The run's active facts (of one page with `slug`), each with why it stays, or null. Read-only. */
@@ -115,41 +126,38 @@ async function runFacts(db: BrainEngine, sourceIds: string[], window: RunWindow,
   const rows = await db.executeRaw<Record<KeptReason, boolean> & { id: number | string; source_id: string; slug: string; fact: string; entity_slug: string | null; visibility: string;
     model: string | null; take_id: number | string | null }>(`
     SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact, f.entity_slug, f.visibility, f.write_origin->>'model' AS model, f.consolidated_into AS take_id,
-           ${ownerTouched('f')} AS owner_confirmed, f.superseded_by IS NOT NULL AS corrected,
-           EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by=f.id) AS replaces_a_fact,
-           EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id=f.id) AS open_loop,
-           ${builtOn('facts', 'f.id')} OR (t.id IS NOT NULL AND ${builtOn('takes', 't.id')}) AS page_built_on_it,
-           t.id IS NOT NULL AND (t.resolved_at IS NOT NULL OR ${ownerTouched('t')}) AS take_decided
-      FROM facts f LEFT JOIN takes t ON t.id=f.consolidated_into AND t.created_at >= f.created_at
+           ${KEPT_COLUMNS}
+      FROM facts f ${KEPT_TAKE}
      WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.expired_at IS NULL AND ${inWindow('f', '$3', '$4', '$5')}
        ${ofPage('f', slug)}
      ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, window.model, slug]);
   return rows.map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact, model: row.model, take_id: row.take_id === null ? null : Number(row.take_id),
     hash: digest([row.fact, row.entity_slug, row.visibility, row.take_id === null ? null : Number(row.take_id)]).slice(0, 16),
-    kept: (Object.keys(KEPT_DETAILS) as KeptReason[]).find(reason => row[reason]) ?? null }));
+    kept: keptBecause(row) }));
 }
 
 interface ReplacedRow { id: number; source_id: string; slug: string; fact: string }
 
 /**
  * The facts the run's publications replaced on their page and that are still gone: not the run's own, not corrected or
- * forgotten since, and not said by a fact still active on the page (`goes`: the active rows the take-back expires).
+ * forgotten since, and not said by a fact still active on the page (`goes`: the active rows the take-back expires). Of one
+ * page, only the ones its preview named (`older`, by id: a page deleted and put back since has no row numbers left on them).
  */
-async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWindow, slug: string | null, goes: ReadonlySet<number>): Promise<ReplacedRow[]> {
+async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWindow, page: RunPage | null, goes: ReadonlySet<number>): Promise<ReplacedRow[]> {
   const rows = await db.executeRaw<{ id: number | string; source_id: string; slug: string; fact: string; copies: Array<number | string> | null }>(`
     WITH run AS (SELECT DISTINCT r.source_id, r.source_markdown_slug, r.created_at FROM facts r
-      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', slug)})
+      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', page?.slug ?? null)})
     SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact,
            ARRAY(SELECT a.id FROM facts a WHERE a.source_id=f.source_id AND ${onPage('a', 'f.source_markdown_slug')} AND a.source=$2 AND a.expired_at IS NULL
              AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug AND gbrain_fact_fingerprint(a.fact)=fp.fp) AS copies
       FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
      WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.expired_at IS NOT NULL AND f.superseded_by IS NULL AND NOT COALESCE(${inWindow('f', '$3', '$4', '$5')}, false)
-       ${ofPage('f', slug)}
+       ${page ? 'AND f.id=ANY($8::bigint[]) AND f.source_markdown_slug=$6::text' : ''}
        AND (f.write_origin->'taken_back' IS NULL OR f.write_origin->'taken_back' ? 'was')
        AND (EXISTS (SELECT 1 FROM run WHERE run.source_id=f.source_id AND run.source_markdown_slug=f.source_markdown_slug AND run.created_at=f.expired_at)
-         OR ($5::text IS NULL AND f.write_origin ? 'replaced' AND f.expired_at >= $3::timestamptz AND f.expired_at < $4::timestamptz))
+         OR ($5::text IS NULL AND (f.write_origin->'replaced'->>'at')::timestamptz=f.expired_at AND f.expired_at >= $3::timestamptz AND f.expired_at < $4::timestamptz))
        AND NOT ${withdrawn('f', 'fp')}
-     ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, window.model, slug, MARKS]);
+     ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, window.model, page?.slug ?? null, MARKS, ...(page ? [page.older ?? []] : [])]);
   return rows.filter(row => (row.copies ?? []).every(id => goes.has(Number(id)))).map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact }));
 }
 
@@ -224,7 +232,7 @@ const previewCommand = (scope: RepairScope, all: number, run: ConversationRunSel
 
 /** The approved steps as items: conversation pages first, then entity pages. */
 const runItems = (approved: ApprovedStep[], hash: string): RunItem[] => approved.map(({ source_id, step }, i) => ({ cursor: { phase: step.entity ? 1 : 0, id: i }, source_id,
-  slug: step.entity?.slug ?? step.pages![0]!.slug, chars: 0, step, hash, last: i === approved.length - 1,
+  slug: step.entity?.slug ?? step.pages![0]!.slug, chars: 0, step, hash,
   action: step.entity ? `${step.op === 'take' ? 'take back' : 'restore'} ${step.entity.takes.length} take(s) made from the run's facts`
     : `${step.op === 'take' ? `take back ${step.pages!.reduce((n, p) => n + p.facts.length, 0)} fact(s) of` : 'restore'} ${step.pages!.length} conversation(s)` }));
 
@@ -270,7 +278,6 @@ export const conversationRunRepair: RepairHandler = {
       const approved = await loadApprovedSet<ApprovedStep>(engine, { command: COMMAND, hash: opts.expect, previewCommand: command, emptyHash: async () => hashOf([], []) });
       if (approved.items.some(item => item.selection !== selection)) throw previewChangedError(opts.expect, command);
       const items = runItems(approved.items, opts.expect).filter(item => afterCursor(item.cursor, after));
-      if (!items.length) await clearApprovedSet(engine, { command: COMMAND, hash: opts.expect });
       return { items, preview_hash: opts.expect, residuals: { pending_steps: items.length } };
     }
     if (run.undo !== undefined) return planUndo(engine, scope, run.undo, selection, hashOf);
@@ -279,21 +286,19 @@ export const conversationRunRepair: RepairHandler = {
     const window: RunWindow = { since: run.since, until: run.until ?? await databaseInstant(engine), model: run.model ?? null };
     return planTakeBack(engine, scope, window, selection, hashOf, opts?.remote === false);
   },
-  async apply(ctx, entry): Promise<RepairItemOutcome> {
+  async apply(ctx, entry, opts): Promise<RepairItemOutcome> {
     const item = entry as RunItem;
     const { step } = item;
-    let edited = 0;
-    if (step.entity && step.op === 'undo') edited = await editEntityPage(ctx, item);
-    const counts = await databaseStep(ctx.engine, item);
-    if (step.entity && step.op === 'take') edited = await editEntityPage(ctx, item);
-    if (item.last) await clearApprovedSet(ctx.engine, { command: COMMAND, hash: item.hash });
-    const detail = Object.fromEntries(Object.entries({ ...counts, page_lines: edited }).filter(([, count]) => count > 0));
-    const did = counts.facts + counts.marks + counts.given_back + counts.takes + counts.reopened + edited > 0;
+    const counts = await (step.entity ? entityStep : pagesStep)(ctx.engine, item, opts?.runId ?? item.hash, opts?.embed === true);
+    const detail = Object.fromEntries(Object.entries(counts).filter(([, count]) => count > 0));
+    const did = counts.facts + counts.marks + counts.given_back + counts.takes + counts.reopened + counts.page_lines > 0;
     return did ? { applied: true, outcome: step.op === 'take' ? 'taken_back' : 'restored', detail }
       : { applied: false, outcome: counts.read_again ? 'read_again_since' : 'changed_since_preview', detail };
   },
   async report(ctx, scope, result, opts) {
     if (result.mode !== 'apply') return {};
+    const left = result.complete ? await unfinished(ctx.engine, result, opts.expect!) : [];
+    if (result.complete && !left.length) await clearApprovedSet(ctx.engine, { command: COMMAND, hash: opts.expect! });
     const undo = opts.conversationRun?.undo;
     const id = undo ?? opts.expect!.slice(0, GROUP_ID_CHARS);
     const [row] = await ctx.engine.executeRaw<Record<string, number>>(`SELECT count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts,
@@ -301,7 +306,9 @@ export const conversationRunRepair: RepairHandler = {
         count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back,
         (SELECT count(*)::int FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=ANY($1::text[]) AND t.write_origin->'taken_back'->>'id'=$2 AND t.write_origin->'taken_back'->>'retired'='true') AS takes
       FROM facts WHERE source_id=ANY($1::text[]) AND source=ANY($4::text[] || $3::text) AND write_origin->'taken_back'->>'id'=$2`, [scope.source_ids, id, RUN_SOURCE, MARKS]);
-    return { details: undo === undefined ? { id, taken_back: row, undo_command: `gbrain repair ${COMMAND} --undo ${id}` } : { id, left_taken_back: row } };
+    return { ...(left.length ? { stopped: { reason: 'steps_left', message: `${left.length} page(s) could not be changed and are as they were: ${left.slice(0, EXAMPLES).join(', ')}${left.length > EXAMPLES ? ', …' : ''}. `
+      + `The rest is done. Clear what \`failed\` names, then rerun \`${result.apply_command}\`; it does only what is left.` } } : {}),
+    details: undo === undefined ? { id, taken_back: row, undo_command: `gbrain repair ${COMMAND} --undo ${id}` } : { id, left_taken_back: row } };
   },
   render(details) {
     const lines: string[] = [];
@@ -333,7 +340,8 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
     if (!pages.has(key)) pages.set(key, { source_id, slug, facts: [] });
     return pages.get(key)!;
   };
-  for (const row of [...marks, ...unfinished, ...givenBack]) pageOf(row);
+  for (const row of [...marks, ...unfinished]) pageOf(row);
+  for (const row of givenBack) (pageOf(row).older ??= []).push(row.id);
   for (const fact of goes) pageOf(fact).facts.push([fact.id, fact.hash]);
   const takeIds = [...new Set(goes.flatMap(f => f.take_id ?? []))];
   const takes = await readTakes(engine, takeIds);
@@ -370,9 +378,9 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
 }
 
 async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, selection: string, hashOf: (steps: ApprovedStep[], seen: unknown) => string): Promise<RepairPlan> {
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; facts: number; marks: number; given_back: number; again: boolean; later: boolean }>(`
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; ids: Array<number | string>; facts: number; marks: number; given_back: number; again: boolean; later: boolean }>(`
     SELECT g.*, EXISTS (${readAgainSql('g.source_id', 'g.slug', 'g.at')}) AS again, EXISTS (${laterGroupSql('g.source_id', 'g.slug', '$2')}) AS later FROM (
-      SELECT source_id, source_markdown_slug AS slug, count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts, count(*) FILTER (WHERE source<>$3)::int AS marks,
+      SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids, count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts, count(*) FILTER (WHERE source<>$3)::int AS marks,
              count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back, min(expired_at) AS at
         FROM facts WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin->'taken_back'->>'id'=$2 GROUP BY 1,2) g ORDER BY 1,2`, [scope.source_ids, id, RUN_SOURCE]);
   const takes = (await engine.executeRaw<{ id: number | string; source_id: string; slug: string }>(`SELECT t.id, p.source_id, p.slug FROM takes t JOIN pages p ON p.id=t.page_id AND p.deleted_at IS NULL
@@ -385,7 +393,7 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, sel
   }
   const waiting = rows.filter(row => !row.again && !row.later);
   const later = rows.filter(row => row.later).length;
-  const steps = [...pageSteps(waiting.map(({ source_id, slug }) => ({ source_id, slug, facts: [] })), { op: 'undo', id, window: null }, selection), ...entitySteps(takes, { op: 'undo', id, window: null }, selection)];
+  const steps = [...pageSteps(waiting.map(({ source_id, slug, ids }) => ({ source_id, slug, facts: [], rows: ids.map(Number) })), { op: 'undo', id, window: null }, selection), ...entitySteps(takes, { op: 'undo', id, window: null }, selection)];
   const hash = hashOf(steps, [rows, takes]);
   if (steps.length) await saveApprovedSet(engine, { command: COMMAND, hash }, steps);
   const sum = (key: 'facts' | 'marks' | 'given_back') => waiting.reduce((total, row) => total + row[key], 0);
@@ -404,62 +412,155 @@ const laterGroupSql = (source: string, slug: string, id: string) => `SELECT 1 FR
   AND jsonb_path_exists(n.write_origin->'taken_back'->'prev', '$.**.id ? (@ == $id)', jsonb_build_object('id',${id}::text))`;
 
 const stepSlugs = (step: RunStep) => step.entity ? [step.entity.slug] : step.pages!.map(page => page.slug);
+const moved = (what: string) => opError('revision_conflict', `${what} changed while its step was prepared; nothing was written.`, 'The run reads the page again; rerun the same apply command if it still says so.');
 
-/** One database step: a receipted maintenance request on a managed brain, one transaction under the page locks otherwise. */
-async function databaseStep(engine: BrainEngine, item: RunItem): Promise<StepCounts> {
-  if (!await managedPersistenceEnabled(engine)) {
-    return maintenanceTransaction(engine, async tx => {
-      await tx.lockPageKeys(stepSlugs(item.step).map(slug => ({ sourceId: item.source_id, slug })));
-      return applyStep(tx, item.source_id, item.step);
-    });
-  }
+/**
+ * One receipted maintenance request for a step: on the entity page at `revision` when its text changes, database-only
+ * otherwise. The id holds the run, so a resumed run replays its own request and a later run of the same set never does.
+ */
+async function submitStep(engine: BrainEngine, item: RunItem, step: RunStep, runId: string, revision: string | null): Promise<StepCounts> {
   const authority = (await maintenancePreflight(engine, item.source_id))!;
+  const intent = { kind: CONVERSATION_RUN_INTENT, expected_revision: revision, step };
   for (let attempt = 0; ; attempt++) {
-    const h = digest(['conversation-run-v1', item.hash, item.source_id, item.step, attempt]);
+    const h = digest(['conversation-run-v1', runId, item.source_id, step, revision, attempt]);
     const requestId = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
     if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
-    const receipt = await submitDatabaseMaintenanceIntent(engine, authority, RUN_ANCHOR_SLUG, { kind: CONVERSATION_RUN_INTENT, expected_revision: null, step: item.step }, requestId);
+    const receipt = revision === null ? await submitDatabaseMaintenanceIntent(engine, authority, RUN_ANCHOR_SLUG, intent, requestId)
+      : await submitMaintenanceIntent(engine, authority, step.entity!.slug, intent, requestId);
     return { ...noCounts(), ...receipt.counts as StepCounts };
   }
 }
 
-/** Preparer for `managed_maintenance_conversation_run`: a database-only publication holding every key of its pages. */
-export async function prepareConversationRunStep(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {
+/** Conversation pages: a receipted request on a managed brain, one transaction under the page locks otherwise. */
+async function pagesStep(engine: BrainEngine, item: RunItem, runId: string): Promise<StepCounts> {
+  if (await managedPersistenceEnabled(engine)) return submitStep(engine, item, item.step, runId, null);
+  return maintenanceTransaction(engine, async tx => {
+    await tx.lockPageKeys(stepSlugs(item.step).map(slug => ({ sourceId: item.source_id, slug })));
+    return applyPages(tx, item.source_id, item.step);
+  });
+}
+
+/** One entity page: its takes, facts and own lines change together or not at all. A page saved meanwhile is read again, up to three times. */
+async function entityStep(engine: BrainEngine, item: RunItem, runId: string, embed: boolean, tries = 3): Promise<StepCounts> {
+  const [page] = await readTakes(engine, item.step.entity!.takes);
+  const step: RunStep = page ? { ...item.step, entity: { ...item.step.entity!, slug: page.slug } } : item.step;
+  if (!await managedPersistenceEnabled(engine)) return writeEntityHere(engine, item.source_id, step, embed);
+  try {
+    const plan = await planEntity(engine, item.source_id, step);
+    return await submitStep(engine, item, step, runId, plan.content === null ? null : plan.revision);
+  } catch (error) {
+    if (tries > 1 && error instanceof OperationError && error.code === 'revision_conflict') return entityStep(engine, item, runId, embed, tries - 1);
+    throw error;
+  }
+}
+
+/** An unmanaged brain: the rows, the page and its file in the source's checkout, in one transaction under the page lock. */
+async function writeEntityHere(engine: BrainEngine, sourceId: string, step: RunStep, embed: boolean): Promise<StepCounts> {
+  const { slug } = step.entity!;
+  const { ownerRepairFile, restoreOwnerRepairFile } = await import('../trust/page-handlers.ts');
+  const { importFromContent } = await import('../import-file.ts');
+  const { writePageThrough } = await import('../write-through.ts');
+  const refused = (why: string) => opError('source_changed', `${sourceId}:${slug} was not changed: ${why}.`, `Run gbrain sync --source ${sourceId}, then rerun the same apply command.`);
+  const file = await ownerRepairFile(engine, sourceId, slug);
+  const target = file.ok ? file.target : null;
+  let written: Awaited<ReturnType<typeof writePageThrough>> | null = null, revision = '';
+  try {
+    return await maintenanceTransaction(engine, async tx => {
+      await tx.lockPageKeys([{ sourceId, slug }]);
+      const counts = noCounts();
+      const plan = await planEntity(tx, sourceId, step, true);
+      revision = plan.revision ?? '';
+      await withTrustKeep(tx, ['pages', 'facts', 'takes'], async () => {
+        await writeEntityRows(tx, step, plan, counts);
+        if (plan.content === null) return;
+        // A checkout gbrain only reads (a mirror, a clone it pulls) never held the page's takes: those are the database's alone.
+        if (!file.ok && !['mirror_read_only', 'url_clone'].includes(file.reason)) throw refused(file.reason === 'file_database_drift' ? 'its file holds an edit the database lacks' : `its file can't be written (${file.reason})`);
+        const result = await importFromContent(tx, slug, plan.content, { sourceId, noEmbed: !embed, preserveGateMarkers: true });
+        if (result.status === 'error') throw opError('invalid_params', `${sourceId}:${slug} was not changed: ${result.error ?? 'the import refused it'}.`, 'Fix the page, then rerun the same apply command.');
+        if (!target) return;
+        written = await writePageThrough(tx, slug, { sourceId, expectedFileBytes: target.expectedFileBytes });
+        if (!written.written) throw refused(`its file can't be written (${written.skipped ?? written.error})`);
+      });
+      return counts;
+    });
+  } catch (error) {
+    const done = written as Awaited<ReturnType<typeof writePageThrough>> | null;
+    if (done?.path && target) await restoreOwnerRepairFile(engine, { slug, sourceId, expectedRevision: revision }, target, done);
+    throw error;
+  }
+}
+
+/** Preparer for `managed_maintenance_conversation_run`: a database-only publication holding every key of its pages, or the entity page with its rows. */
+export async function prepareConversationRunStep(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   const step = row.intent?.step as RunStep | undefined;
   const slugs = step && (step.entity || Array.isArray(step.pages)) ? stepSlugs(step) : [];
-  if (row.slug !== RUN_ANCHOR_SLUG || !step || (step.op !== 'take' && step.op !== 'undo') || typeof step.id !== 'string' || !slugs.length || slugs.some(slug => typeof slug !== 'string')
-    || (step.op === 'take' && !step.window)) {
+  const revision = row.intent?.expected_revision;
+  if (!step || (step.op !== 'take' && step.op !== 'undo') || typeof step.id !== 'string' || !slugs.length || slugs.some(slug => typeof slug !== 'string') || (step.op === 'take' && !step.window)
+    || (row.slug === RUN_ANCHOR_SLUG ? revision !== null : !step.entity || row.slug !== step.entity.slug || typeof revision !== 'string')) {
     throw opError('invalid_params', `The ${COMMAND} intent does not name its pages.`,
       `Request ${row.request_id} in source ${row.source_id} does not name what it takes back, so nothing changed. Preview the repair again and apply the new preview after the user approves.`,
       { fix: readFix('Lists the repair kinds; changes nothing.', { argv: ['gbrain', 'repair', '--source', row.source_id, '--json'] }) });
   }
-  const authorize = async (db: BrainEngine) => { for (const slug of [row.slug, ...slugs]) await authorizeWrite(db, row.authority, 'submit_job', slug); };
+  const authorize = async (db: BrainEngine) => { for (const slug of new Set([row.slug, ...slugs])) await authorizeWrite(db, row.authority, 'submit_job', slug); };
   await authorize(engine);
-  return { observedRevision: null, noop: true, additionalPageKeys: slugs.map(slug => ({ sourceId: row.source_id, slug })), validate: authorize,
-    apply: async tx => ({ status: 'completed', counts: await applyStep(tx, row.source_id, step) }) };
+  if (!step.entity) {
+    return { observedRevision: null, noop: true, additionalPageKeys: slugs.map(slug => ({ sourceId: row.source_id, slug })), validate: authorize,
+      apply: async tx => ({ status: 'completed', counts: await applyPages(tx, row.source_id, step) }) };
+  }
+  const plan = await planEntity(engine, row.source_id, step);
+  if (plan.content !== null ? plan.revision !== revision : revision !== null) throw moved(`Page ${slugs[0]}`);
+  const written = plan.content === null ? null : await preparePageMutation(engine, { ...row, intent: { kind: 'managed_maintenance_page', content: plan.content, expected_revision: revision } }, config, undefined, undefined, { clock });
+  const page: PreparedMutation = written ? { ...written }
+    : { observedRevision: null, noop: true, additionalPageKeys: [{ sourceId: row.source_id, slug: slugs[0]! }], apply: async () => ({ status: 'completed' }) };
+  const seen = (p: EntityPlan) => digest([p.content, p.taken.map(t => [t.take.id, t.mark]), p.restored.map(t => [t.take.id, t.active, t.twin])]);
+  const current = async (tx: BrainEngine) => {
+    const now = await planEntity(tx, row.source_id, step, true);
+    if (seen(now) !== seen(plan)) throw moved(`What ${slugs[0]} says of these facts`);
+    return now;
+  };
+  return { ...page, validate: async tx => { await authorize(tx); await page.validate?.(tx); await current(tx); },
+    apply: (tx, preimage) => withTrustKeep(tx, ['pages', 'facts', 'takes'], async () => {
+      const counts = noCounts();
+      await writeEntityRows(tx, step, await current(tx), counts);
+      return { ...await page.apply(tx, preimage), counts };
+    }) };
 }
 
 /** The caller holds every page key of the step. Tiers stay as stored: taking a row back and restoring it writes no content. */
-async function applyStep(tx: BrainEngine, sourceId: string, step: RunStep): Promise<StepCounts> {
+async function applyPages(tx: BrainEngine, sourceId: string, step: RunStep): Promise<StepCounts> {
   const counts = noCounts();
   await withTrustKeep(tx, ['facts', 'takes'], async () => {
-    if (step.entity) await (step.op === 'take' ? takeBackTakes : restoreTakes)(tx, step.id, step.entity.takes, counts);
-    else for (const page of step.pages!) await (step.op === 'take' ? takeBackPage(tx, sourceId, step.id, step.window!, page, counts) : restorePage(tx, sourceId, step.id, page.slug, counts));
+    for (const page of step.pages!) await (step.op === 'take' ? takeBackPage(tx, sourceId, step.id, step.window!, page, counts) : restorePage(tx, sourceId, step.id, page, counts));
   });
   return counts;
 }
 
+/** The pages a finished pass left as they were: what failed or moved in this one, and every entity page of the approved set that still has something to change. */
+async function unfinished(engine: BrainEngine, result: RepairResult, hash: string): Promise<string[]> {
+  const left = new Set(result.failed.map(failed => failed.item));
+  const { items } = await loadApprovedSet<ApprovedStep>(engine, { command: COMMAND, hash, previewCommand: '', emptyHash: async () => hash });
+  for (const { source_id, step } of items) {
+    if (!step.entity) continue;
+    const plan = await planEntity(engine, source_id, step);
+    if (plan.taken.length || plan.restored.length) left.add(`${source_id}:${step.entity.slug}`);
+  }
+  const named = (result.outcomes?.read_again_since ?? 0) + (result.outcomes?.changed_since_preview ?? 0);
+  return !left.size && result.skipped > named ? [`${result.skipped - named} batch(es) of conversations`] : [...left];
+}
+
 async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, window: RunWindow, page: RunPage, counts: StepCounts): Promise<void> {
   const approved = new Map(page.facts);
-  await tx.executeRaw(`SELECT f.id FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} ORDER BY f.id FOR UPDATE`, [sourceId, page.slug]);
+  const rows = await tx.executeRaw<{ done: boolean }>(`SELECT COALESCE(f.write_origin->'taken_back'->>'id'=$3, false) AS done FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} ORDER BY f.id FOR UPDATE`, [sourceId, page.slug, id]);
+  // An earlier pass of this apply already did the whole page; what was read since stays.
+  if (rows.some(row => row.done)) return;
   const live = await runFacts(tx, [sourceId], window, page.slug);
   const goes = live.filter(f => !f.kept && approved.get(f.id) === f.hash).map(f => f.id);
   const expired = goes.length ? await tx.executeRaw(`UPDATE facts SET expired_at=now(), write_origin=${marked('$2', `'slot',${SLOT}`)}, ${NO_SLOT} WHERE id=ANY($1::bigint[]) RETURNING id`, [goes, id]) : [];
   const marks = await tx.executeRaw(`UPDATE facts f SET expired_at=now(), write_origin=${marked('$6', "'mark',true")}
     WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.source=ANY($7::text[]) AND f.expired_at IS NULL AND ${inWindow('f', '$3', '$4', '$5')} RETURNING f.id`,
   [sourceId, page.slug, window.since, window.until, window.model, id, MARKS]);
-  const older = await replacedFacts(tx, [sourceId], window, page.slug, new Set());
+  const older = await replacedFacts(tx, [sourceId], window, page, new Set());
   for (const row of older) {
     await tx.executeRaw(`UPDATE facts SET write_origin=${marked('$2', `'was',${iso('expired_at')}`)}, expired_at=NULL WHERE id=$1`, [row.id, id]);
     await restoreSlot(tx, row.id, 'replaced');
@@ -470,7 +571,10 @@ async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, windo
   counts.given_back += older.length;
   const [current] = await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, page.slug]);
   if (!current) return;
-  await tx.retireSegmentDerivations(Number(current.id), [], { kind: 'conversation_facts' });
+  // A section of a long page that was read before the run stays read; the saved progress of a page read whole (a negative id) goes.
+  const kept = await tx.executeRaw<{ id: number | string }>(`SELECT occurrence_id AS id FROM page_segment_derivations WHERE page_id=$1 AND pipeline='conversation_facts' AND occurrence_id > 0
+    AND updated_at < $2::timestamptz`, [current.id, window.since]);
+  await tx.retireSegmentDerivations(Number(current.id), kept.map(row => Number(row.id)), { kind: 'conversation_facts' });
   await bumpConversationPublicationSeq(tx, sourceId, page.slug);
 }
 
@@ -482,15 +586,19 @@ async function restoreSlot(tx: BrainEngine, factId: number, field: 'replaced' | 
       AND o.source_markdown_slug=f.source_markdown_slug AND o.dimension=${slot}->>'dimension' AND o.value_hash=${slot}->>'value_hash' AND o.valid_from=f.valid_from)`, [factId]);
 }
 
-async function restorePage(tx: BrainEngine, sourceId: string, id: string, slug: string, counts: StepCounts): Promise<void> {
-  const rows = await tx.executeRaw<{ id: number | string; source: string; expired: boolean; given_back: boolean; stays_gone: boolean }>(`SELECT f.id, f.source, f.expired_at IS NOT NULL AS expired,
-      f.write_origin->'taken_back' ? 'was' AS given_back, f.superseded_by IS NOT NULL OR ${withdrawn('f', 'fp')} AS stays_gone
-    FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.write_origin->'taken_back'->>'id'=$3 ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id]);
+async function restorePage(tx: BrainEngine, sourceId: string, id: string, page: RunPage, counts: StepCounts): Promise<void> {
+  const { slug } = page;
+  const rows = await tx.executeRaw<Record<KeptReason, boolean> & { id: number | string; source: string; expired: boolean; given_back: boolean; stays_gone: boolean }>(`SELECT f.id, f.source, f.expired_at IS NOT NULL AS expired,
+      f.write_origin->'taken_back' ? 'was' AS given_back, f.superseded_by IS NOT NULL OR ${withdrawn('f', 'fp')} AS stays_gone, ${KEPT_COLUMNS}
+    FROM facts f ${KEPT_TAKE} ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3
+    ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id, page.rows ?? []]);
   if (!rows.length) return;
-  const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(f.expired_at) AS at FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.write_origin->'taken_back'->>'id'=$3) g
-    WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})`, [sourceId, slug, id]);
+  const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(f.expired_at) AS at FROM facts f WHERE f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3) g
+    WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})`, [sourceId, slug, id, page.rows ?? []]);
   if (again) { counts.read_again++; return; }
-  for (const row of rows.filter(r => r.given_back)) {
+  // A given-back fact the owner has confirmed, corrected or built on since is his: it stays, and only leaves the group.
+  const leaves = (row: typeof rows[number]) => row.given_back ? !row.expired && keptBecause(row) !== null : row.stays_gone;
+  for (const row of rows.filter(r => r.given_back && !leaves(r))) {
     await tx.executeRaw(`UPDATE facts SET expired_at=COALESCE(expired_at,(write_origin->'taken_back'->>'was')::timestamptz), write_origin=${unmarked}, ${NO_SLOT} WHERE id=$1`, [row.id]);
     counts.given_back++;
   }
@@ -501,7 +609,7 @@ async function restorePage(tx: BrainEngine, sourceId: string, id: string, slug: 
     if (row.source === RUN_SOURCE) counts.facts++; else counts.marks++;
   }
   // A forgotten or corrected fact stays gone; it only leaves the group, so an earlier take-back can still be undone.
-  for (const row of rows.filter(r => !r.given_back && r.stays_gone)) await tx.executeRaw(`UPDATE facts SET write_origin=${unmarked} WHERE id=$1`, [row.id]);
+  for (const row of rows.filter(leaves)) await tx.executeRaw(`UPDATE facts SET write_origin=${unmarked} WHERE id=$1`, [row.id]);
   await bumpConversationPublicationSeq(tx, sourceId, slug);
 }
 
@@ -519,24 +627,95 @@ async function tableRows(db: BrainEngine, slug: string, body: string, ids: numbe
   return { cells: fence.facts, factOf };
 }
 
-async function takeBackTakes(tx: BrainEngine, id: string, takeIds: number[], counts: StepCounts): Promise<void> {
-  await tx.executeRaw('SELECT id FROM takes WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE', [takeIds]);
-  const members = await readMembers(tx, takeIds);
-  for (const take of await readTakes(tx, takeIds)) {
-    if (take.mark?.id === id) continue;
-    const rows = members.get(take.id) ?? [];
-    const back = new Set(rows.filter(m => (m.origin as { taken_back?: { id?: string; was?: string } } | null)?.taken_back?.id === id && m.expired).map(m => m.id));
-    const decision = decideTake(take, rows, back, m => !m.expired);
-    if (!decision) { counts.takes_left++; continue; }
-    counts.close_left += decision.closeLeft;
-    const { mark } = decision;
-    if (!mark.retired && !mark.facts!.length) { counts.takes_left++; continue; }
-    const closed = mark.facts!.filter(fact => fact.by !== undefined);
-    if (closed.length) {
-      const snapshot = await wholeBodySnapshot(tx, await tx.readPageSnapshot(take.slug, { sourceId: take.source_id }), `repair ${COMMAND}`);
-      const { cells, factOf } = await tableRows(tx, take.slug, snapshot?.page.compiled_truth ?? '', closed.map(fact => fact.id));
-      for (const fact of closed) if (cells.some(cell => factOf.get(cell.rowNum) === fact.id && seconds(cell.validUntil) === seconds(fact.before))) fact.shown = true;
+/** What an undo can put back of one take now: the taken-back facts that are active again, and an active take that says the same. */
+async function restorable(db: BrainEngine, take: TakeRow): Promise<{ active: number[]; twin: number | null }> {
+  const active = (await db.executeRaw<{ id: number | string }>('SELECT id FROM facts WHERE id=ANY($1::bigint[]) AND expired_at IS NULL ORDER BY id', [take.mark?.back ?? []])).map(row => Number(row.id));
+  const [twin] = await db.executeRaw<{ id: number | string }>("SELECT id FROM takes WHERE page_id=$1 AND claim=$2 AND kind='fact' AND holder='self' AND active AND id<>$3 ORDER BY id LIMIT 1", [take.page_id, take.claim, take.id]);
+  return { active, twin: twin ? Number(twin.id) : null };
+}
+
+/** What one entity step changes now: the takes to take back or restore, and the page's new text (null when no line of it changes). */
+interface EntityPlan {
+  taken: Array<{ take: TakeRow; mark: Omit<TakeMark, 'id'> }>;
+  restored: Array<{ take: TakeRow; active: number[]; twin: number | null }>;
+  left: number; close_left: number;
+  revision: string | null; content: string | null; lines: number;
+}
+
+/**
+ * Read-only; the caller that writes from it holds the page key and passes `lock`. The page's own lines: a retired take's row
+ * struck (or, on an undo, active again), and the `valid_until` cell of a fact in this page's facts table. Rows are matched by
+ * number and words, so a line the owner changed is left alone.
+ */
+async function planEntity(db: BrainEngine, sourceId: string, step: RunStep, lock = false): Promise<EntityPlan> {
+  const { op, id, entity } = step;
+  const plan: EntityPlan = { taken: [], restored: [], left: 0, close_left: 0, revision: null, content: null, lines: 0 };
+  if (lock) await db.executeRaw('SELECT id FROM takes WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE', [entity!.takes]);
+  const takes = await readTakes(db, entity!.takes);
+  const active = new Map<number, boolean>();
+  const ends = new Map<number, { from: string | null; to: string | null; found: () => void }>();
+  const members = op === 'take' ? await readMembers(db, entity!.takes) : new Map<number, MemberRow[]>();
+  for (const take of takes) {
+    if (op === 'take') {
+      if (take.mark?.id === id) continue;
+      const rows = members.get(take.id) ?? [];
+      const back = new Set(rows.filter(m => (m.origin as { taken_back?: { id?: string } } | null)?.taken_back?.id === id && m.expired).map(m => m.id));
+      const decision = decideTake(take, rows, back, m => !m.expired);
+      plan.close_left += decision?.closeLeft ?? 0;
+      if (!decision || (!decision.mark.retired && !decision.mark.facts!.length)) { plan.left++; continue; }
+      const { mark } = decision;
+      plan.taken.push({ take, mark });
+      if (mark.retired) active.set(take.id, false);
+      for (const fact of mark.facts!) if (fact.by !== undefined) ends.set(fact.id, { from: fact.before!, to: fact.after ?? null, found: () => { fact.shown = true; } });
+      continue;
     }
+    const { mark } = take;
+    if (mark?.id !== id || mark.undone) continue;
+    const now = await restorable(db, take);
+    if (!now.active.length) { plan.left++; continue; }
+    plan.restored.push({ take, ...now });
+    if (mark.retired && now.twin === null) active.set(take.id, true);
+    for (const fact of mark.facts ?? []) if (fact.shown && now.active.includes(fact.by!)) ends.set(fact.id, { from: fact.after ?? null, to: fact.before!, found: () => {} });
+  }
+  if (!active.size && !ends.size) return plan;
+  const snapshot = await wholeBodySnapshot(db, await db.readPageSnapshot(entity!.slug, { sourceId }), `repair ${COMMAND}`);
+  if (!snapshot) return plan;
+  plan.revision = snapshot.revision;
+  let body = snapshot.page.compiled_truth ?? '';
+  if (ends.size) {
+    const { cells, factOf } = await tableRows(db, entity!.slug, body, [...ends.keys()]);
+    const rows = cells.map(cell => {
+      const end = ends.get(factOf.get(cell.rowNum) ?? 0);
+      if (!end || seconds(cell.validUntil) !== seconds(end.from)) return cell;
+      end.found();
+      if (end.from === end.to) return cell;
+      plan.lines++;
+      return { ...cell, validUntil: end.to === null ? undefined : fenceCloseInstant(end.to) };
+    });
+    if (plan.lines) body = replaceOrInsertFactsFence(body, renderFactsTable(rows));
+  }
+  let content = serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags);
+  const fence = parseTakesFence(content);
+  if (!fenceRewriteWarnings(fence).length) {
+    const rows = fence.takes.map(row => {
+      const take = takes.find(t => t.row_num === row.rowNum && same(t.claim, row.claim));
+      const wanted = take && active.get(take.id);
+      if (wanted === undefined || row.active === wanted) return row;
+      plan.lines++;
+      return { ...row, active: wanted };
+    });
+    if (rows.some((row, i) => row !== fence.takes[i])) content = takesPreparation.replaceFence(content, rows);
+  }
+  if (plan.lines) plan.content = content;
+  return plan;
+}
+
+/** The rows of a plan: the takes with their marker and the facts that were in them. */
+async function writeEntityRows(tx: BrainEngine, { id }: RunStep, plan: EntityPlan, counts: StepCounts): Promise<void> {
+  counts.takes_left += plan.left;
+  counts.close_left += plan.close_left;
+  counts.page_lines += plan.lines;
+  for (const { take, mark } of plan.taken) {
     await tx.executeRaw(`UPDATE takes SET write_origin=${marked('$2', "'mark',true")} || '{}'::jsonb, active=active AND NOT $3::boolean, updated_at=now() WHERE id=$1`, [take.id, id, mark.retired]);
     await tx.executeRaw(`UPDATE takes SET write_origin=jsonb_set(write_origin,'{taken_back}',(write_origin->'taken_back') || $2::text::jsonb) WHERE id=$1`, [take.id, JSON.stringify(mark)]);
     for (const fact of mark.facts!) {
@@ -546,22 +725,8 @@ async function takeBackTakes(tx: BrainEngine, id: string, takeIds: number[], cou
     }
     if (mark.retired) counts.takes++;
   }
-}
-
-/** What an undo can put back of one take now: the taken-back facts that are active again, and an active take that says the same. */
-async function restorable(db: BrainEngine, take: TakeRow): Promise<{ active: number[]; twin: number | null }> {
-  const active = (await db.executeRaw<{ id: number | string }>('SELECT id FROM facts WHERE id=ANY($1::bigint[]) AND expired_at IS NULL ORDER BY id', [take.mark?.back ?? []])).map(row => Number(row.id));
-  const [twin] = await db.executeRaw<{ id: number | string }>("SELECT id FROM takes WHERE page_id=$1 AND claim=$2 AND kind='fact' AND holder='self' AND active AND id<>$3 ORDER BY id LIMIT 1", [take.page_id, take.claim, take.id]);
-  return { active, twin: twin ? Number(twin.id) : null };
-}
-
-async function restoreTakes(tx: BrainEngine, id: string, takeIds: number[], counts: StepCounts): Promise<void> {
-  await tx.executeRaw('SELECT id FROM takes WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE', [takeIds]);
-  for (const take of await readTakes(tx, takeIds)) {
-    const mark = take.mark;
-    if (mark?.id !== id || mark.undone) continue;
-    const { active, twin } = await restorable(tx, take);
-    if (!active.length) { counts.takes_left++; continue; }
+  for (const { take, active, twin } of plan.restored) {
+    const mark = take.mark!;
     for (const fact of mark.facts ?? []) {
       if (fact.by !== undefined && active.includes(fact.by)) {
         counts.reopened += (await tx.executeRaw('UPDATE facts SET valid_until=$2::text::timestamptz WHERE id=$1 AND valid_until IS NOT DISTINCT FROM $3::text::timestamptz RETURNING id', [fact.id, fact.before, fact.after ?? null])).length;
@@ -577,57 +742,4 @@ async function restoreTakes(tx: BrainEngine, id: string, takeIds: number[], coun
     await tx.executeRaw(`UPDATE takes SET write_origin=${unmarked}, active=active OR $2::boolean, updated_at=now() WHERE id=$1`, [take.id, mark.retired === true]);
     if (mark.retired) counts.takes++;
   }
-}
-
-/**
- * The entity page's own lines, as the takes' markers say: a retired take's row struck (or, on an undo, active again), and the
- * `valid_until` cell of a fact in this page's facts table. Rows are matched by number and words, so a line the owner changed
- * is left alone. One revision-bound `put_page`; none when nothing differs. Returns the lines changed.
- */
-async function editEntityPage(ctx: Parameters<RepairHandler['apply']>[0], item: RunItem): Promise<number> {
-  const { engine } = ctx;
-  const { op, id, entity } = item.step;
-  const takes = (await readTakes(engine, entity!.takes)).filter(take => take.mark?.id === id && !take.mark.undone);
-  if (!takes.length) return 0;
-  const snapshot = await wholeBodySnapshot(engine, await engine.readPageSnapshot(entity!.slug, { sourceId: item.source_id }), `repair ${COMMAND}`);
-  if (!snapshot) return 0;
-  const active = new Map<number, boolean>();
-  const ends = new Map<number, { from: string | null; to: string | null }>();
-  for (const take of takes) {
-    const now = op === 'undo' ? await restorable(engine, take) : null;
-    if (now && !now.active.length) continue;
-    if (take.mark!.retired && !(now && now.twin !== null)) active.set(take.id, op === 'undo');
-    for (const fact of take.mark!.facts ?? []) {
-      if (fact.by === undefined || (now && !now.active.includes(fact.by))) continue;
-      if (!now || fact.shown) ends.set(fact.id, op === 'take' ? { from: fact.before!, to: fact.after ?? null } : { from: fact.after ?? null, to: fact.before! });
-    }
-  }
-  let edited = 0;
-  let body = snapshot.page.compiled_truth ?? '';
-  if (ends.size) {
-    const { cells, factOf } = await tableRows(engine, entity!.slug, body, [...ends.keys()]);
-    const rows = cells.map(cell => {
-      const end = ends.get(factOf.get(cell.rowNum) ?? 0);
-      if (!end || seconds(cell.validUntil) !== seconds(end.from) || end.from === end.to) return cell;
-      edited++;
-      return { ...cell, validUntil: end.to === null ? undefined : fenceCloseInstant(end.to) };
-    });
-    if (edited) body = replaceOrInsertFactsFence(body, renderFactsTable(rows));
-  }
-  let content = serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags);
-  const fence = parseTakesFence(content);
-  if (!fenceRewriteWarnings(fence).length) {
-    const rows = fence.takes.map(row => {
-      const take = takes.find(t => t.row_num === row.rowNum && same(t.claim, row.claim));
-      const wanted = take && active.get(take.id);
-      if (wanted === undefined || row.active === wanted) return row;
-      edited++;
-      return { ...row, active: wanted };
-    });
-    if (rows.some((row, i) => row !== fence.takes[i])) content = takesPreparation.replaceFence(content, rows);
-  }
-  if (!edited) return 0;
-  await submitPageMutation(ctx, { operation: 'put_page', params: { slug: entity!.slug, source_id: item.source_id, content, expected_revision: snapshot.revision,
-    request_id: await repairRequestId(ctx, COMMAND, item, snapshot.revision) } });
-  return edited;
 }
