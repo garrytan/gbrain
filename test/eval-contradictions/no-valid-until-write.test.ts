@@ -82,6 +82,7 @@ import { join } from 'node:path';
 //     CLI, explicit-only, preview-bound, and the contradiction probe never
 //     calls it.
 const VALID_UNTIL_WRITE_ALLOWLIST: ReadonlySet<string> = new Set([
+  'src/core/brain-copy/bring-back.ts', // `gbrain engine back`, run by the owner: a copied fact that somebody forgot, replaced or took out on the Rust engine ends here too; it judges no contradiction
   'src/core/cycle/extract-facts.ts',
   'src/core/engine-sql/facts.ts', // #7214: insertFact's supersede closes the retired interval at the replacement's valid_from
   'src/core/engine-sql/fence-projection.ts', // moved canonical projection refresh preserves the published fence row’s valid_until, exactly as canonical-projections.ts does
