@@ -637,7 +637,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
  * A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves the
  * earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
  */
-function withSessionFiles(entries: ArchiveScanEntry[]): ArchiveScanEntry[] {
+export function withSessionFiles(entries: ArchiveScanEntry[]): ArchiveScanEntry[] {
   const filesBySession = new Map<string, ArchiveScanEntry[]>();
   for (const e of entries) if (e.harness === 'openclaw' && e.via === 'file') filesBySession.set(e.sessionId, [...(filesBySession.get(e.sessionId) ?? []), e]);
   const merged = new Set<ArchiveScanEntry>();

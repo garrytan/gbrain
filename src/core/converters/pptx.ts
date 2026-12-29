@@ -1,5 +1,5 @@
 import { currentConversionBudget } from './budget.ts';
-import { BoundedMarkdownWriter } from './guards/bounded-writer.ts';
+import { BoundedMarkdownWriter, type TextEdit } from './guards/bounded-writer.ts';
 import { SafeZipReader } from './guards/zip-guard.ts';
 import {
   findChild,
@@ -13,8 +13,10 @@ import {
   getRelIdAttr,
   parseOoxmlRelationships,
   readOoxmlCoreTitle,
+  readOptionalPart,
   resolveOoxmlInternalTarget,
 } from './ooxml-common.ts';
+import { renderSmartArtLines } from './pptx-smartart.ts';
 import {
   DocumentConversionError,
   MIME_PPTX,
@@ -34,6 +36,15 @@ interface SlideBlock {
   readonly order: number;
   readonly lines?: readonly string[];
   readonly rows?: readonly string[][];
+  /** Relationship id of a SmartArt data part. */
+  readonly diagramRelId?: string;
+}
+
+/** Where the text of a SmartArt diagram goes. `path` is unknown when the slide's relationships do not name it. */
+interface DiagramSlot {
+  readonly at: number;
+  readonly relId: string;
+  path?: string;
 }
 
 function readOffset(xfrm: XmlElement | undefined): { x: number; y: number } {
@@ -48,7 +59,7 @@ function readOffset(xfrm: XmlElement | undefined): { x: number; y: number } {
   };
 }
 
-function extractTxBodyLines(txBody: XmlElement): string[] {
+function extractTxBodyLines(txBody: XmlElement, withListMarkers = true): string[] {
   const lines: string[] = [];
   for (const p of findChildren(txBody, 'p')) {
     const pPr = findChild(p, 'pPr');
@@ -75,7 +86,7 @@ function extractTxBodyLines(txBody: XmlElement): string[] {
     }
     const text = parts.join('').replace(/\s+/g, ' ').trim();
     if (!text) continue;
-    if (hasBullet || lvl > 0) {
+    if (withListMarkers && (hasBullet || lvl > 0)) {
       lines.push(`${'  '.repeat(lvl)}- ${text}`);
     } else {
       lines.push(text);
@@ -133,6 +144,16 @@ function collectShapeTreeBlocks(
       const graphic = findChild(child, 'graphic');
       const graphicData = graphic ? findChild(graphic, 'graphicData') : undefined;
       const tbl = graphicData ? findChild(graphicData, 'tbl') : undefined;
+      const diagram = graphicData ? findChild(graphicData, 'relIds') : undefined;
+      if (diagram) {
+        out.push({
+          kind: 'text',
+          x: originX + off.x,
+          y: originY + off.y,
+          order: counter.seq++,
+          diagramRelId: getAttr(diagram, 'r:dm') ?? getAttr(diagram, 'dm') ?? '',
+        });
+      }
       if (!tbl) continue;
       const rows: string[][] = [];
       for (const tr of findChildren(tbl, 'tr')) {
@@ -161,6 +182,7 @@ function readNotesText(
   zip: SafeZipReader,
   slidePath: string,
   limits: ConversionBudgetLimits,
+  diagrams: readonly DiagramSlot[],
 ): string[] {
   try {
     const slash = slidePath.lastIndexOf('/');
@@ -168,6 +190,10 @@ function readNotesText(
     const file = slash === -1 ? slidePath : slidePath.slice(slash + 1);
     const relsPath = dir ? `${dir}/_rels/${file}.rels` : `_rels/${file}.rels`;
     const rels = parseOoxmlRelationships(zip, relsPath, limits);
+    for (const diagram of diagrams) {
+      const rel = rels.get(diagram.relId);
+      if (rel && !rel.external) diagram.path = resolveOoxmlInternalTarget(dir, rel.target) ?? undefined;
+    }
     const notesRel = [...rels.values()].find(
       (r) => !r.external && r.type.toLowerCase().endsWith('/notesslide'),
     );
@@ -197,6 +223,44 @@ function readNotesText(
     }
     return [];
   }
+}
+
+/** Reads the text of the diagrams with the XML budget the slides left, and says why some is missing, if any is. */
+function diagramEdits(
+  zip: SafeZipReader,
+  slots: readonly DiagramSlot[],
+  limits: ConversionBudgetLimits,
+): { edits: TextEdit[]; unread?: string } {
+  const edits: TextEdit[] = [];
+  const read = new Map<string, { readonly text: string } | { readonly missing: string }>();
+  const budget = currentConversionBudget();
+  let unread: string | undefined;
+  for (const { at, path } of slots) {
+    const name = (path === undefined ? undefined : zip.getEntry(path))?.name ?? '';
+    let result = read.get(name);
+    if (result === undefined) {
+      const maxXmlNodes = Math.max(0, Math.min(limits.maxXmlNodes, budget?.limits.maxXmlNodes ?? Infinity) - (budget?.xmlNodes ?? 0));
+      const maxXmlTextBytes = Math.max(0, Math.min(limits.maxXmlTextBytes, budget?.limits.maxXmlTextBytes ?? Infinity) - (budget?.xmlTextBytes ?? 0));
+      const part = readOptionalPart(zip, name, { ...limits, maxXmlNodes, maxXmlTextBytes }, {
+        onCost: (xmlNodes, xmlTextBytes) => {
+          budget?.chargeXmlNodes(Math.min(xmlNodes, maxXmlNodes));
+          budget?.chargeXmlTextBytes(Math.min(xmlTextBytes, maxXmlTextBytes));
+        },
+      });
+      const lines = part.root && renderSmartArtLines(part.root, (textBody) => extractTxBodyLines(textBody, false));
+      // Every slot that shows this diagram shares the one string.
+      result = lines
+        ? { text: lines.length > 0 ? `${lines.join('\n')}\n\n` : '' }
+        : { missing: (part.root ? undefined : part.reason) ?? 'missing_part' };
+      read.set(name, result);
+    }
+    if ('missing' in result) unread ??= result.missing;
+    else if (result.text) {
+      const { text } = result;
+      edits.push({ from: at, to: at, text: () => text });
+    }
+  }
+  return { edits, ...(unread ? { unread } : {}) };
 }
 
 export class PptxConverter implements DocumentConverter {
@@ -234,6 +298,7 @@ export class PptxConverter implements DocumentConverter {
 
     const slideNodes = findChildren(sldIdLst, 'sldId');
     let slideCount = 0;
+    const diagrams: DiagramSlot[] = [];
 
     for (const sldId of slideNodes) {
       currentConversionBudget()?.check();
@@ -270,10 +335,12 @@ export class PptxConverter implements DocumentConverter {
       if (!writer.appendLine(heading)) break;
       if (!writer.appendLine()) break;
 
+      const slideDiagrams: DiagramSlot[] = [];
       for (let i = 0; i < blocks.length; i++) {
         if (writer.truncated) break;
         if (i === titleIdx) continue;
         const block = blocks[i]!;
+        if (block.diagramRelId !== undefined) slideDiagrams.push({ at: writer.position, relId: block.diagramRelId });
         if (block.kind === 'table' && block.rows && block.rows.length > 0) {
           const maxCols = Math.max(...block.rows.map((r) => r.length));
           const pad = (r: string[]) => {
@@ -295,8 +362,9 @@ export class PptxConverter implements DocumentConverter {
         }
       }
 
+      diagrams.push(...slideDiagrams);
       if (!writer.truncated) {
-        const notes = readNotesText(zip, slidePath, limits);
+        const notes = readNotesText(zip, slidePath, limits, slideDiagrams);
         if (notes.length > 0) {
           if (writer.appendLine('### Speaker Notes') && writer.appendLine()) {
             for (const line of notes) {
@@ -308,7 +376,8 @@ export class PptxConverter implements DocumentConverter {
       }
     }
 
-    const finished = writer.finish();
+    const { edits, unread } = diagramEdits(zip, diagrams, limits);
+    const finished = writer.finishWithEdits(edits, 'SmartArt', unread);
     return {
       markdown: slideCount > 0 && finished.markdown ? finished.markdown : '*(Empty presentation.)*',
       ...(title ? { title } : {}),
