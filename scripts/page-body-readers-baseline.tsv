@@ -17,14 +17,18 @@ src/core/brain-copy/bring-back.ts	differs	field	NONE	compares the parsed parts o
 src/core/brain-copy/bring-back.ts	keepVersions	field	STREAM	a version from the Rust engine's answer, which always has its whole text
 src/core/brain-copy/bring-back.ts	keepVersions	sql	STREAM	writes page_versions rows from the Rust engine's answer, whole; reads only whether one is there
 src/core/brain-copy/bring-back.ts	textOf	field	STREAM	the whole text that read-postgres.ts readPages has put together from its segments
+src/core/brain-copy/bring-back.ts	textsOf	field	NONE	a version from the Rust engine's answer, which always has its whole text; no row of pages is read
 src/core/brain-copy/bring-back.ts	wholeFile	call:serializePageToMarkdown	STREAM	a page's file to compare, from the whole text that readPages has put together
 src/core/brain-copy/bring-back.ts	wholeFile	field	STREAM	gets the whole text that readPages has put together from its segments
+src/core/brain-copy/bring-check.ts	versionsAgainst	call:serializePageToMarkdown	NONE	a version from the Rust engine's answer, written to a file beside the brain; no row of pages is read
+src/core/brain-copy/bring-check.ts	versionsAgainst	field	NONE	a version from the Rust engine's answer and the parts of a file; no row of pages is read
 src/core/brain-copy/read-postgres.ts	fileOf	call:serializePageToMarkdown	STREAM	a page's file for the copy, from the whole text that pages has already put together
 src/core/brain-copy/read-postgres.ts	fileOf	field	STREAM	gets the row after pages has filled it from its segments
 src/core/brain-copy/read-postgres.ts	nextPages	sql	META	octet_length/body_bytes add up what the next pages weigh; no body is read
 src/core/brain-copy/read-postgres.ts	pages	field	STREAM	a segmented page's or version's body is put together from its segments first (pieces), and one with a missing segment stops the copy
 src/core/brain-copy/read-postgres.ts	pages	sql	STREAM	the whole-brain copy; a segmented row's empty body columns are filled from its segments before anything is sent
 src/core/brain-copy/read-postgres.ts	pieces	field	STREAM	the segment reader of the copy: joins a body's segments and checks their length against body_bytes
+src/core/brain-copy/read-postgres.ts	versionsOf	sql	STREAM	a hash of each version's inline text; one in segments matches none, so its text is kept once more and stays the owner's
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
