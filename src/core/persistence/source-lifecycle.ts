@@ -463,8 +463,8 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     let relocated:ReturnType<typeof inspectRelocatedPhysicalRoot>|undefined;
     if(input.operation==='rebind'){
       const binding=bindings.find(value=>value.source_id===input.sourceId);
-      if(!binding&&source?.local_path===null)throw new OperationError('writer_registration_required','This source has no canonical filesystem binding.',
-        WRITER_INSPECTION_HINT);
+      if(!binding&&source?.local_path===null)throw new OperationError('writer_registration_required','This source has no folder in this brain yet, so there is none to move.',
+        `Nothing changed. To give it one, preview it with gbrain sources writer claim ${input.sourceId} --path <directory> --dry-run.`);
       if(!binding?.local_path || !existsSync(binding.local_path)) throw opError('recovery_required','The original checkout is unavailable; recover its last verified manifest before rebinding.',
         `Nothing was rebound. Restore the original checkout of '${input.sourceId}' at the path the command in fix reports, with its last verified contents, then rerun set-path.`,
         {fix:ownerStatusFix(input.sourceId)});

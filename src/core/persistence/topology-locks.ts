@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
+import { hasRetiredRootStamp, assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
 import { describeForeignPhysicalRoot, inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootDirectoryChangedError, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -157,7 +157,7 @@ export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: 
   if (local.some(row => row.local_path && containsPath(row.local_path, root))) return;
   const foreign = await foreignPhysicalRootRefusalFor(engine, root, { sourceId, operation, requestedPath });
   if (foreign) throw foreign;
-  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return;
+  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root) || await hasRetiredRootStamp(engine, root)) return;
   throw await movedPhysicalRootRefusal(engine, root, { sourceId, operation }, hostId) ?? physicalRootError();
 }
 
