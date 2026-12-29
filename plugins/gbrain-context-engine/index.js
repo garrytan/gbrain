@@ -6047,7 +6047,8 @@ function factKeyRuledSql(f, satisfiedArraySql) {
   const key = `${f}.entity_slug`;
   return `${ruled(key)} OR CASE WHEN ${isRenamedKeySql(key)} THEN ${ruled(oldKeySql(key))} ELSE FALSE END`;
 }
-var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
+var PAGES_READABLE_SQL, FACTS_READABLE_SQL, SOURCES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, SLUG_ALIASES_READABLE_SQL, SLUG_RENAME_HISTORY_READABLE_SQL, RENAME_TABLES_READABLE_SQL, ORIGIN_AUX_TABLES_READABLE_SQL, FACT_PROJECTION_TABLES_READABLE_SQL, FACT_REDERIVE_TABLES_READABLE_SQL, ACCESS_TABLES_READABLE_SQL, closedInputKeySql = (id) => `('~closed:' || ${id})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
+    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`, sharedFromClosedPageSql = (f) => `(${f}.visibility = 'world' AND ${cameFromClosedPageSql(f)})`, pagePolicyColsSql = (p) => `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
 var init_provenance_slug_sql = __esm(() => {
   init_basename_dirs();
   PAGES_READABLE_SQL = tableReadableUnderRlsSql("pages", "elig_pg", { allowRestrictive: true });
@@ -6067,7 +6068,7 @@ var init_provenance_slug_sql = __esm(() => {
 function madeRows(closed) {
   const edge = `cl_d.derived_table || ':' || cl_d.derived_id`;
   const first = Object.entries(INPUT_SOURCES).map(([table, [join, source]]) => `SELECT ${edge} FROM derivation_inputs cl_d ${join}
-        WHERE cl_d.input_table = '${table}' AND (${source} IS NULL OR ${source} IN (${closed}))`);
+        WHERE cl_d.input_table = '${table}' AND NOT starts_with(cl_d.input_id, '~closed:') AND (${source} IS NULL OR ${source} IN (${closed}))`);
   return `WITH RECURSIVE cl_made(k) AS (SELECT cl_m.k FROM unnest(ARRAY(${first.join(`
         UNION ALL `)}
         UNION ALL SELECT ${edge} FROM derivation_inputs cl_d WHERE cl_d.input_table NOT IN ('${Object.keys(INPUT_SOURCES).join("', '")}'))) cl_m(k)
@@ -7575,6 +7576,7 @@ var init_config = __esm(() => {
     "cycle.consolidate.cluster_threshold",
     "brain.timezone",
     "rules.session_start",
+    "context.private_notes",
     "context.at_risk",
     "sync.git_first_commit_dates",
     "cycle.grade_takes.write_gstack_learnings",
@@ -15042,8 +15044,7 @@ function factPagesOpenSql(f) {
   return `NOT COALESCE(${factOnMemberPageSql(f)} OR ${factPageReasons(f).map(([, condition]) => `(${condition})`).join(" OR ")}, false)`;
 }
 var transcriptLanesSql = (f) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')
-  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`, cameFromClosedPageSql = (f) => `EXISTS (SELECT 1 FROM derivation_inputs closed_di
-    WHERE closed_di.derived_table = 'facts' AND closed_di.derived_id = ${f}.id::text AND closed_di.input_table = 'pages' AND starts_with(closed_di.input_id, '~closed:'))`;
+  OR ${f}.source LIKE 'transcript:%' OR ${f}.source LIKE 'connector:%')`, unpagedFactSql = (f) => `(${f}.source_markdown_slug IS NULL OR ${transcriptLanesSql(f)})`, anyPrivatePage = (f, slug, alias) => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${derivationPrivateSql(alias)})`, livePage = (f, slug, alias, extra = "true") => `EXISTS (SELECT 1 FROM pages ${alias} WHERE ${alias}.source_id = ${f}.source_id AND ${alias}.slug = ${slug} AND ${alias}.deleted_at IS NULL AND ${extra})`, INPUTS_READ_COMPLETE_SQL, endedWithoutInputSql = (f, states) => `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
 var init_private_fact_pages = __esm(() => {
   init_principals();
   init_quarantine();
@@ -15111,7 +15112,7 @@ function factOriginAllowedOnTargetSql(f, t, opts) {
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed("fo_rna.canonical_slug")}`,
     `SELECT 1 FROM slug_rename_history fo_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov} AND ${purgedSlugClosed("fo_rnh.new_slug")}`
   ];
-  return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM (${originPageArms.join(" UNION ALL ")}) fact_page WHERE NOT ${pageOk("fact_page")})` + ` AND NOT EXISTS (${renamedPurgedArms.join(" UNION ALL ")})` + ` AND NOT ${purgedSlugClosed(prov)}` + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
+  return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM (${originPageArms.join(" UNION ALL ")}) fact_page WHERE NOT ${pageOk("fact_page")})` + ` AND NOT EXISTS (${renamedPurgedArms.join(" UNION ALL ")})${skipOwnerOnly ? "" : ` AND NOT ${sharedFromClosedPageSql(f)}`}` + ` AND NOT ${purgedSlugClosed(prov)}` + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
 }
 function factOriginAllowedInSourceSql(f, opts) {
   return `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, "fo_src", { prospective: true, requireEntityWithinTarget: opts?.requireUnrestrictedEntity })})`;
@@ -16074,10 +16075,10 @@ function renderPointerBlock(pointers) {
   return lines.join(`
 `);
 }
-function renderPointerLine(p) {
+function renderPointerLine(p, openFirst = true) {
   const trusted = p.trust_tier ? ` ${renderTrustedInline(p.synopsis, { trust_tier: p.trust_tier, origin: p.origin ?? "legacy", ...p.unconfirmed ? { unconfirmed: true } : {} })}` : "";
   const syn = p.trust_tier ? trusted ? ` —${trusted}` : "" : p.synopsis ? ` — ${p.synopsis}` : "";
-  return `- **${p.display}** → \`${p.slug}\`${syn} (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)`;
+  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ""}`;
 }
 function logDeliveredReflexPointers(engine, pointers) {
   if (!pointers.length)
@@ -17250,7 +17251,7 @@ var PAGE_READER_TABLES, GUARD_TABLES, readsCompleteSql = (tables) => `NOT EXISTS
   SELECT 1 FROM pg_catalog.unnest(ARRAY[${tables.map((t) => `'public.${t}'`).join(",")}]::text[]) AS guard(rel)
    WHERE pg_catalog.to_regclass(guard.rel) IS NULL
       OR NOT (${ownerOnlyReadsCompleteExpr("pg_catalog.to_regclass(guard.rel)", "'r'")}))`, FACTS_NARROWABLE_SQL, LEFT_UNBACKED_SQL = `COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages b WHERE b.source_id = f.source_id AND b.slug = f.entity_slug AND b.deleted_at IS NULL
-      AND NOT COALESCE(b.id = ANY($5::bigint[]), false)), false)`, NARROW_SQL;
+      AND NOT COALESCE(b.id = ANY($5::bigint[]), false)), false)`, NARROW_SQL, LEFT_SHARED_KEY_SQL;
 var init_gone_page_readers = __esm(() => {
   init_owner_only();
   init_principals();
@@ -17289,6 +17290,7 @@ var init_gone_page_readers = __esm(() => {
         WHEN 'withdrawn' THEN f.expired_at IS NULL AND ${withdrawalCoversRowSql("w", "f", LEFT_UNBACKED_SQL)} ELSE NOT ${withdrawnFactHiddenSql("f")} END),
     narrowed AS (UPDATE facts SET visibility = 'private' WHERE id = ANY($1::text[]::bigint[]) AND visibility = 'world' AND id NOT IN (SELECT id FROM settled))
     SELECT 1`;
+  LEFT_SHARED_KEY_SQL = `SELECT ${closedInputKeySql("j.page::text")} WHERE f.visibility = 'world' AND NOT starts_with(COALESCE(f.source_markdown_slug, ''), '${MEMBER_PAGE_PREFIX}')`;
 });
 
 // src/core/grants/removed-source.ts
@@ -28464,6 +28466,29 @@ var init_unused_dynamic_stub = __esm(() => {
   unused_dynamic_stub_default = {};
 });
 
+// src/core/transcripts/codex.ts
+var CODEX_HEAD_WINDOW_BYTES, CODEX_SPEC_TARGET, UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RESUMED_ROLLOUT_RE;
+var init_codex = __esm(() => {
+  init_archive_message_id();
+  init_types3();
+  init_session_mark();
+  init_transcript_side_reads();
+  CODEX_HEAD_WINDOW_BYTES = 256 * 1024;
+  CODEX_SPEC_TARGET = {
+    id: "codex-rollout-2026-10",
+    status: "verified",
+    verifiedAt: "2026-10-05",
+    references: [
+      "local ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (codex CLI, live sample 2026-08-14)",
+      "codex-cli 0.154.0 and 0.159.3 rollout line shapes quoted in garrytan/gbrain#5163 (observed 2026-10-05)",
+      "test/fixtures/transcripts/codex-rollout.jsonl",
+      "test/fixtures/transcripts/codex-rollout-0154.jsonl"
+    ],
+    note: "One JSON object per line: {timestamp: ISO, type, payload}; 0.159 adds " + "ordinal/started_at_ms/completed_at_ms, ignored. type " + "'session_meta' header carries payload.{id, session_id, cwd, timestamp, " + "cli_version, source}; identity = payload.id (per-thread; session_id is the root " + "session shared by forked/subagent threads), first header wins. payload.source is a string ('cli', 'exec', ...) " + "or {subagent: ...} for a sub-agent thread, whose task arrives only as injected context. The app-server writes 'vscode' " + "for every client, whose name is in payload.originator (openai/codex bdb67be, 2026-12-22). User turns: type 'event_msg' with payload.type " + "'user_message' (payload.message = typed text) through 0.152; from 0.153 " + "type 'event_msg' with payload.type 'item_completed' and " + "payload.item.{type:'UserMessage', content:[{type:'text', text}]} (other " + "item types, AgentMessage included, skipped; non-text blocks skipped; " + "both shapes for one turn kept once). Assistant turns: type " + "'response_item' with payload.{type:'message', role:'assistant', " + "content:[{type:'output_text', text}]}. response_item rows with role " + "user/developer are injected context and are skipped. reasoning, " + "custom_tool_call*, function_call*, token_count, world_state, " + "turn_context, compacted: all skipped. Unknown fields tolerated."
+  };
+  RESUMED_ROLLOUT_RE = new RegExp(`-(${UUID})_(${UUID})\\.jsonl$`, "i");
+});
+
 // src/core/context/session-speaker.ts
 var exports_session_speaker = {};
 __export(exports_session_speaker, {
@@ -28471,7 +28496,7 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readlinkSync as readlinkSync2, readSync as readSync5, statSync as statSync10 } from "node:fs";
 import { basename as basename9, dirname as dirname12, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
@@ -28529,6 +28554,7 @@ var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT
 var init_session_speaker = __esm(() => {
   init_spawn();
   init_corpus_marks();
+  init_codex();
   init_corpus_segments();
   LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   RESERVED = new Set(["off", "owner"]);
@@ -29252,7 +29278,7 @@ import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute10, join as join27 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
+import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync11 } from "fs";
 import { join as join26 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
@@ -35629,7 +35655,7 @@ var MAX_TASKS_MD_BYTES = 1e6;
 function resolveTodayTasks(workspaceDir) {
   try {
     const path = join26(workspaceDir, "ops", "tasks.md");
-    if (statSync10(path).size > MAX_TASKS_MD_BYTES)
+    if (statSync11(path).size > MAX_TASKS_MD_BYTES)
       return [];
     const raw = readFileSync24(path, "utf8");
     const todayMatch = raw.match(/^##\s+(?:P\d\s*[—–-]\s*)?Today\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/m);

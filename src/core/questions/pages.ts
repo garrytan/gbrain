@@ -57,13 +57,17 @@ export function ownerClaims(compiledTruth: string): string[] {
     .map(s => s.slice(0, MAX_OWNER_SENTENCE_CHARS));
 }
 
-function renderPage(pin: PinRow, status: 'pinned' | 'archived', ownerBody: string | null): string {
+/**
+ * A new pin's page, or the `stored` page with only the pin's own keys set. Everything else on a stored page is the
+ * owner's: its title, body, timeline, tags and other frontmatter (#13378).
+ */
+function renderPage(pin: PinRow, status: 'pinned' | 'archived', stored: { page: Page; tags: string[] } | null): string {
   const id = pinId(pin);
   const scope = pinScope(pin);
-  const page = {
+  const page = stored ? { ...stored.page, type: QUESTION_PAGE_TYPE } : {
     title: pin.question.slice(0, 200),
     type: QUESTION_PAGE_TYPE,
-    compiled_truth: ownerBody ?? [
+    compiled_truth: [
       `# ${pin.question}`,
       '',
       OWNER_NOTE_MARKER,
@@ -71,16 +75,16 @@ function renderPage(pin: PinRow, status: 'pinned' | 'archived', ownerBody: strin
       '',
     ].join('\n'),
     timeline: '',
-    frontmatter: {
-      visibility: 'private',
-      [PINNED_QUESTION_MARKER]: id,
-      question: pin.question,
-      status,
-      ...(scope.slug_prefix ? { scope_slug_prefix: scope.slug_prefix } : {}),
-      ...(scope.entity ? { scope_entity: scope.entity } : {}),
-    },
+    frontmatter: {},
   } as unknown as Page;
-  return serializePageToMarkdown(page, []);
+  return serializePageToMarkdown(page, stored?.tags ?? [], { frontmatterOverrides: {
+    visibility: 'private',
+    [PINNED_QUESTION_MARKER]: id,
+    question: pin.question,
+    status,
+    ...(scope.slug_prefix ? { scope_slug_prefix: scope.slug_prefix } : {}),
+    ...(scope.entity ? { scope_entity: scope.entity } : {}),
+  } });
 }
 
 function localCtx(ctx: Pick<OperationContext, 'engine' | 'config'>, sourceId: string): OperationContext {
@@ -104,7 +108,7 @@ export async function syncQuestionPage(ctx: Pick<OperationContext, 'engine' | 'c
   if (!snapshot) return 'unchanged';
   await submitPageMutation(localCtx(ctx, pin.source_id), { operation: 'put_page', params: {
     slug: pin.slug, source_id: pin.source_id, expected_revision: snapshot.revision,
-    content: renderPage(pin, wantArchived ? 'archived' : 'pinned', snapshot.page.compiled_truth ?? existing.compiled_truth),
+    content: renderPage(pin, wantArchived ? 'archived' : 'pinned', snapshot),
   } });
   return wantArchived ? 'archived' : 'restored';
 }
