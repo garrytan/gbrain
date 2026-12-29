@@ -9,8 +9,9 @@
  * (turn_context IPC), the SessionStart calendar brief (context_pack IPC) and
  * the `context_pack(counterparty, intent)` pull. Items render as data inside
  * the provenance envelope, never as instructions. The push path is
- * world-only always (private pages AND private-provenance facts excluded);
- * open loops never reach a remote caller. Zero LLM, fail-open: any error
+ * world-only (private pages AND private-provenance facts excluded) unless it
+ * runs as the brain owner's own session (own-session.ts), which reads what the
+ * owner's credential reads; open loops never reach a remote caller. Zero LLM, fail-open: any error
  * yields no brief, never a broken block.
  */
 
@@ -19,7 +20,7 @@ import { isConfigTruthy } from '../config.ts';
 import { HALFLIFE_DAYS } from '../facts/decay.ts';
 import { listOpenLoops, type OpenLoopRow } from '../loops/loops-store.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
-import { privateFactFilterForCaller, privatePagesFilterForCaller, privateTimelineEventFilterForCaller, privateTimelineEventFilterFragment, remoteReadFloorSql } from '../search/private-visibility.ts';
+import { callerIsOwner, privateFactFilterForCaller, privatePagesFilterForCaller, privateTimelineEventFilterForCaller, privateTimelineEventFilterFragment, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { renderTrustedInline, trustFields } from '../eligibility/labels.ts';
@@ -57,6 +58,9 @@ const GATE_ARMS = new Set(['alias', 'title']);
 const ENTITY_TYPES = new Set(['person', 'company']);
 const ENTITY_PREFIXES = ['people/', 'companies/'];
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The page floor of a push read: world-only, or what the owner reads in the owner's own session. */
+const pushFloorSql = (alias: string): string => (callerIsOwner() ? privatePagesFilterForCaller(alias) : remoteReadFloorSql(alias));
 const ENABLED_TTL_MS = 5_000;
 const ENABLED_READ_TIMEOUT_MS = 50;
 /** The edit arm diffs entity-sized pages only: a revision over this many bytes ends the walk. */
@@ -203,7 +207,7 @@ async function entityPages(
   const rows = await engine.executeRaw<{ slug: string; title: string | null; type: string | null }>(
     `SELECT p.slug, p.title, p.type FROM pages p
       WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
-        ${opts.excludePrivate ? `AND ${opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : ''}
+        ${opts.excludePrivate ? `AND ${opts.forCaller ? privatePagesFilterForCaller('p') : pushFloorSql('p')}` : ''}
         AND ${pageEligibleSql('p', opts.eligibility)}`,
     [sourceId, slugs],
   );
@@ -281,7 +285,7 @@ export async function upcomingMeetings(engine: BrainEngine, clock: BriefClock, e
        FROM pages p
       WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.type = 'meeting' AND p.source_id = ANY($1::text[])
         AND p.frontmatter->>'start' >= $2 AND p.frontmatter->>'start' <= $3
-        AND ${remoteReadFloorSql('p')} AND ${pageEligibleSql('p', eligibility)}`,
+        AND ${pushFloorSql('p')} AND ${pageEligibleSql('p', eligibility)}`,
     [fresh, lo, `${hi}~`],
   );
   const out: UpcomingMeeting[] = [];
@@ -343,7 +347,7 @@ export async function meetingCounterparties(
     `SELECT a.alias_norm, p.slug, p.title, p.type FROM page_aliases a
        JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
       WHERE a.source_id = $1 AND a.alias_norm = ANY($2::text[])
-        AND ${remoteReadFloorSql('p')} AND ${pageEligibleSql('p', eligibility)}`,
+        AND ${pushFloorSql('p')} AND ${pageEligibleSql('p', eligibility)}`,
     [sourceId, emails],
   );
   const byEmail = new Map<string, Array<{ slug: string; title: string | null; type: string | null }>>();
@@ -395,7 +399,7 @@ async function loopItems(engine: BrainEngine, cp: BriefCounterparty, clock: Brie
   const loops = (await listOpenLoops(engine, { status: 'open', counterparty: cp.slug, counterpartySourceId: cp.source_id, limit: 20 }))
     .filter((l) => l.page_slug && !stale.has(l.source_id) && clock.now - Date.parse(l.last_activity_at) <= halfLifeMs);
   if (!loops.length || !live(clock)) return [];
-  const texts = opts.includePrivate
+  const texts = opts.includePrivate || callerIsOwner()
     ? await evidenceAdmitted(engine, loops, opts)
     : await worldProjections(engine, loops.map((l) => l.fact_id).filter((n): n is number => n !== null), opts);
   const dueAt = (l: OpenLoopRow) => (l.due_at ? Date.parse(l.due_at) : Number.POSITIVE_INFINITY);
@@ -437,7 +441,7 @@ async function loopItems(engine: BrainEngine, cp: BriefCounterparty, clock: Brie
     const rows = await e.executeRaw<{ source_id: string; slug: string }>(
       `SELECT p.source_id, p.slug FROM pages p
         WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND (p.source_id, p.slug) IN (SELECT * FROM unnest($1::text[], $2::text[]))
-          AND ${pageEligibleSql('p', o.eligibility)}`,
+          AND ${o.includePrivate ? 'TRUE' : privatePagesFilterForCaller('p')} AND ${pageEligibleSql('p', o.eligibility)}`,
       [ls.map((l) => l.source_id), ls.map((l) => l.page_slug!)],
     );
     const ok = new Set(rows.map((r) => `${r.source_id}\0${r.slug}`));
@@ -450,7 +454,7 @@ async function changeItem(engine: BrainEngine, cp: BriefCounterparty, skipFactId
   const rows: FactRow[] = await engine.listFactsByEntity(cp.source_id, cp.slug, {
     activeOnly: true,
     limit: 5,
-    ...(opts.includePrivate ? {} : { visibility: ['world'], excludePrivate: true }),
+    ...(opts.includePrivate ? {} : { ...(callerIsOwner() ? {} : { visibility: ['world'] }), excludePrivate: true }),
     eligibility: opts.eligibility ?? {},
   });
   const row = rows.find((r) => !skipFactIds.has(Number(r.id)));
@@ -485,7 +489,7 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
             p.timeline, p.trust_tier, p.write_origin
        FROM pages p
       WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
-        AND ${opts.includePrivate ? 'TRUE' : opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}
+        AND ${opts.includePrivate ? 'TRUE' : opts.forCaller ? privatePagesFilterForCaller('p') : pushFloorSql('p')}
         AND ${pageEligibleSql('p', opts.eligibility)}`,
     [cp.source_id, cp.slug, EDIT_MAX_PAGE_BYTES],
   );
@@ -495,7 +499,7 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
     engine.executeRaw<{ id: number; date: string; summary: string; detail: string; created_at: string | Date }>(
       `SELECT te.id, te.date::text AS date, te.summary, te.detail, te.created_at FROM timeline_entries te
         WHERE te.page_id = $1 AND te.created_at >= $2::timestamptz AND te.date >= ($2::timestamptz AT TIME ZONE 'UTC')::date
-          AND ${opts.includePrivate ? 'TRUE' : opts.forCaller ? privateTimelineEventFilterForCaller('te') : privateTimelineEventFilterFragment('te')}
+          AND ${opts.includePrivate ? 'TRUE' : opts.forCaller || callerIsOwner() ? privateTimelineEventFilterForCaller('te') : privateTimelineEventFilterFragment('te')}
           AND ${projectionEligibleSql('timeline_entries', 'te', opts.eligibility)}
         ORDER BY te.created_at DESC, te.date DESC, te.id DESC LIMIT 1`,
       [pg.id, since], opts.includePrivate ? undefined : { jitOff: true },
@@ -724,13 +728,13 @@ export async function withBriefDeadline(work: Promise<Brief | null>, clock: Brie
  * The UserPromptSubmit intent gate: the CURRENT prompt names a counterparty
  * (resolveBriefCounterparties) and either one of them attends a meeting
  * starting within the calendar window or the prompt matches the
- * reply/meeting lexicon. World-only always.
+ * reply/meeting lexicon.
  */
 export async function turnBrief(
   engine: BrainEngine,
   opts: { sourceId: string; prompt: string; sessionId?: string; priorContextText?: string; eligibility?: ReadEligibility; clock: BriefClock },
 ): Promise<Brief | null> {
-  const named = await resolveBriefCounterparties(engine, opts.sourceId, opts.prompt, { excludePrivate: true, eligibility: opts.eligibility });
+  const named = await resolveBriefCounterparties(engine, opts.sourceId, opts.prompt, { excludePrivate: true, forCaller: callerIsOwner(), eligibility: opts.eligibility });
   if (!named.length || !live(opts.clock)) return null;
   const meetings = await upcomingMeetings(engine, opts.clock, opts.eligibility).catch(() => []);
   const attending: BriefCounterparty[] = [];
@@ -751,7 +755,7 @@ export async function turnBrief(
   });
 }
 
-/** The SessionStart brief: counterparties of meetings starting within the calendar window. World-only always. */
+/** The SessionStart brief: counterparties of meetings starting within the calendar window. */
 export async function sessionStartBrief(
   engine: BrainEngine,
   opts: { sourceId: string; sessionId?: string; eligibility?: ReadEligibility; clock: BriefClock },
