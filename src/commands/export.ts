@@ -7,8 +7,10 @@ import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts'
 import { DERIVE_PHASE_DB_ONLY_DEFAULTS, loadStorageConfig, isDbOnly, isNeverFiledDerivedPage } from '../core/storage-config.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { ALL_SOURCES, assertValidSourceId } from '../core/source-id.ts';
-import { resolveRestoreTarget, restoreFilePath, restoreWritePath } from '../core/restore-target.ts';
+import { pathsOutsideCommits, resolveRestoreTarget, restoreFilePath, restoreWritePath } from '../core/restore-target.ts';
 import { EXPORT_COMPLETE_STATUS, EXPORT_MARKER, ExportPathCollision, ExportStage, EXPORT_PAYLOAD_LIMIT, EXPORT_SNAPSHOT_MS, EXPORT_STREAM_BYTES_PER_MS, exportPagePath, exportPayloadLimit, isPortableExportPath } from '../core/export-stage.ts';
+import type { ExportPageKey } from '../core/engine-sql/export-reads.ts';
+import { privacyClass } from '../core/persistence/git-declared.ts';
 import { slugPortabilityProblem } from '../core/portable-slug.ts';
 import { publishExport } from '../core/export-publish.ts';
 import { nativeFileTarget } from '../core/persistence/native-file-target.ts';
@@ -126,6 +128,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     const signedLinks: StableRefCount = { replaced: 0 };
     const collisions: ExportCollision[] = [];
     const unportable: string[] = [];
+    const privateInGit: string[] = [];
     let keptInDatabase = 0;
     const fileDates = new Map<string, Date>();
     const owners = new Map<string, { source_id: string; label: string }>();
@@ -182,6 +185,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               for (const row of rows) neverFiledDerivedIds.add(String(row.id));
             }
           }
+          const wanted: Array<{ key: ExportPageKey; target: ReturnType<typeof exportPagePath> }> = [];
           for (const key of sourceKeys) {
             checkDeadline();
             assertValidSourceId(key.source_id);
@@ -199,9 +203,16 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
                 target = { ...target, path };
               }
             }
+            wanted.push({ key, target });
+          }
+          const uncommitted = inPlace && wanted.length ? pathsOutsideCommits(inPlace, wanted.map(({ target }) => target.path)) : null;
+          for (const { key, target } of wanted) {
+            checkDeadline();
             if (Number(key.bytes) > (key.segmented ? segmentedLimit : EXPORT_PAYLOAD_LIMIT)) throw new Error('Export page payload limit exceeded. No destination output was published.');
             const read = await readExportPage(tx, key, withdrawals);
             const page = read.page;
+            // Git would commit this file, and its history can't forget a private page.
+            if (uncommitted && !uncommitted.has(target.path) && await privacyClass(tx, page.source_id, page)) { privateInGit.push(`${page.source_id}:${page.slug} -> ${target.path}`); continue; }
             const exported = Object.defineProperties({}, Object.getOwnPropertyDescriptors(page)) as typeof page;
             Object.assign(exported, { title: replaceSignedStorageLinks(page.title, signedLinks), frontmatter: replaceSignedStorageLinksDeep(page.frontmatter ?? {}, signedLinks) });
             const snapshot = { page: exported, tags: read.tags.map(tag => replaceSignedStorageLinks(tag, signedLinks)) };
@@ -259,6 +270,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     printEscaped(escaped);
     if (unportable.length) console.log(`${unportable.length} page(s) were not restored: the file name they record is not one every platform accepts. Add --dir <fresh directory> to write them there under their slugs:\n${unportable.map(line => `  - ${line}`).join('\n')}`);
     if (keptInDatabase) console.log(`${keptInDatabase} page(s) were left out: gbrain keeps them in the database without a file in this repository. Add --dir <fresh directory> to write them there.`);
+    if (privateInGit.length) console.log(`${privateInGit.length} private page(s) were left out: Git doesn't ignore their file, so the next commit would take it along. Add their folder to .gitignore and run this again, or add --dir <fresh directory> to write them there:\n${privateInGit.map(line => `  - ${line}`).join('\n')}`);
     if (undated) console.warn(`${undated} file(s) of pages without a date could not be given their page's date, so importing them elsewhere dates those pages to the export.`);
     if (closed.length) console.log(`Source ${closed.join(', ')} was left out: it is closed after a restore until you open it, because it may hold purged text. Run gbrain beliefs open at a terminal, then export again.`);
     if (madeFromClosed) console.log(`${madeFromClosed} page(s) in other sources were left out: a job made them from a source that is closed after a restore. They are exported again once you open it with gbrain beliefs open.`);

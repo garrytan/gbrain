@@ -97,9 +97,12 @@ function connectorAsset(id: string, connectorDatabase: boolean): BackupAssetVerd
   };
 }
 
-/** The recent full archive of this brain, or null. The record belongs to the home, so a mounted brain never reads it. */
+/**
+ * The recent full archive of this brain, or null. The record belongs to the home, so a mounted brain never reads it, and
+ * to a PGLite database: a copy on Postgres keeps the brain's id, but no such archive holds what is saved there.
+ */
 async function coveringFullBackup(engine: BrainEngine, nowMs: number): Promise<FullBackupRecord | null> {
-  const record = operatingOnHostBrain() ? recentFullBackup(nowMs) : null;
+  const record = engine.kind === 'pglite' && operatingOnHostBrain() ? recentFullBackup(nowMs) : null;
   return record && record.brain_id === await engine.readPersistenceBrainId() ? record : null;
 }
 

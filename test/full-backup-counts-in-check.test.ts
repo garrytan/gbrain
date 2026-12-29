@@ -45,6 +45,9 @@ for (const folder of ['a plain folder', 'no folder'] as const) test(`the backup 
         expect(fresh.totals.pages_at_risk).toBe(0);
         expect(fresh.assets.map(asset => asset.detail).join('\n')).toContain('brain.gbrain-backup');
         expect((await at(new Date(Date.now() + 31 * DAY_MS))).overall).toBe('warn');
+        // A copy of the brain on Postgres keeps its id; the archive holds nothing saved there.
+        const onPostgres = new Proxy(engine, { get: (target, key) => { const value = key === 'kind' ? 'postgres' : Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value; } });
+        expect((await computeBackupCoverage(onPostgres, { localGitProbes: true })).assets.map(asset => asset.detail).join('\n')).not.toContain('brain.gbrain-backup');
         await engine.executeRaw('UPDATE persistence_brain SET brain_id=gen_random_uuid() WHERE singleton=1');
         expect((await at()).overall).toBe('warn');
       });

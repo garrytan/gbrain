@@ -4,6 +4,7 @@
  * A page gbrain keeps in the database without a file is never written there.
  */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,6 +95,22 @@ for (const kind of testBackends()) {
     expect(logged.join('\n')).toContain('2 page(s) were left out');
   }), 120_000);
 
+  test(`${kind}: a private page goes back into a Git repository only where Git ignores its file`, () => brain(async ({ engine, repo }) => {
+    execFileSync('git', ['init', '-q', repo]);
+    for (const slug of [PAGES[0]!, RECORDED.slug]) await engine.executeRaw(`UPDATE pages SET frontmatter='{"visibility":"private"}'::jsonb WHERE source_id='default' AND slug=$1`, [slug]);
+    await engine.executeRaw("UPDATE pages SET source_path='notes/team-photo.md' WHERE source_id='default' AND slug=$1", [RECORDED.slug]);
+    await restore(engine, repo);
+    expect(existsSync(join(repo, `${PAGES[1]}.md`))).toBe(true);
+    for (const path of [`${PAGES[0]}.md`, 'notes/team-photo.md']) expect(existsSync(join(repo, path))).toBe(false);
+    expect(logged.join('\n')).toContain('2 private page(s) were left out');
+
+    writeFileSync(join(repo, '.gitignore'), 'media/x/\n');
+    await restore(engine, repo);
+    expect(existsSync(join(repo, `${PAGES[0]}.md`))).toBe(true);
+    expect(existsSync(join(repo, 'notes/team-photo.md'))).toBe(false);
+    expect(logged.at(-1)).toContain(`default:${RECORDED.slug} -> notes/team-photo.md`);
+  }), 120_000);
+
   test(`${kind}: a page saved through gbrain can be saved again after its lost file was restored`, () => managedBrain(async ({ engine, ctx, root }) => {
     const put = async (body: string, revision?: string) => await operationsByName.put_page.handler(ctx, { slug: PAGES[0], ...(revision ? { expected_revision: revision } : {}), content: `---\ntype: note\ntitle: Launch post\n---\n\n${body}\n` });
     const file = join(root, `${PAGES[0]}.md`);
@@ -112,6 +129,23 @@ for (const kind of testBackends()) {
 }
 
 const pglite = plainBrain();
+
+for (const [name, prepare] of [
+  ['a repository nested in the folder', (repo: string) => { mkdirSync(join(repo, 'media/x'), { recursive: true }); execFileSync('git', ['init', '-q', join(repo, 'media/x')]); }],
+  ['a repository nested in an ignored folder', (repo: string) => { mkdirSync(join(repo, 'media/x'), { recursive: true }); for (const dir of [repo, join(repo, 'media/x')]) execFileSync('git', ['init', '-q', dir]); writeFileSync(join(repo, '.gitignore'), 'media/x/\n'); }],
+  ['a checkout whose repository moved away', (repo: string) => writeFileSync(join(repo, '.git'), `gitdir: ${join(cwd, 'gone')}\n`)],
+] as const) test(`a private page is not written into ${name}`, () => pglite(async ({ engine, repo }) => {
+  prepare(repo);
+  await engine.executeRaw(`UPDATE pages SET frontmatter='{"visibility":"private"}'::jsonb WHERE source_id='default' AND slug=$1`, [PAGES[0]]);
+  await runExport(engine, ['--restore-only', '--repo', repo]);
+  expect([existsSync(join(repo, `${PAGES[0]}.md`)), existsSync(join(repo, `${PAGES[1]}.md`))]).toEqual([false, true]);
+}), 60_000);
+
+test('a private page goes back into a plain folder', () => pglite(async ({ engine, repo }) => {
+  await engine.executeRaw(`UPDATE pages SET frontmatter='{"visibility":"private"}'::jsonb WHERE source_id='default' AND slug=$1`, [PAGES[0]]);
+  await runExport(engine, ['--restore-only', '--repo', repo]);
+  expect(existsSync(join(repo, `${PAGES[0]}.md`))).toBe(true);
+}), 60_000);
 
 test('a page that records a bare file name comes back in its own folder, not at the repository root', () => pglite(async ({ engine, repo }) => {
   await engine.executeRaw("UPDATE pages SET source_path='launch-post.md' WHERE source_id='default' AND slug=$1", [PAGES[0]]);

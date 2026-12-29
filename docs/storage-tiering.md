@@ -120,6 +120,8 @@ The `--restore-only` flag:
 - Only exports pages that match `db_only` patterns AND are missing from disk.
 - Writes them back into the repository, each at the path its page records, and never over a file that is there.
   `--dir <path>` writes them to that directory instead.
+- Leaves out a private page whose file Git doesn't ignore, and names it: the next commit would take the page along.
+  Add its folder to `.gitignore` and run the restore again.
 - Ideal for container restart recovery and fresh clones.
 
 ### 3. `gbrain storage status` — storage-tier health dashboard
