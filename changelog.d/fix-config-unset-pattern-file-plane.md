@@ -1,6 +1,7 @@
 ---
 bump: patch
 ---
+**`gbrain config unset --pattern` now removes every key the single-key `unset` would.**
 
 ### Fixed
 
