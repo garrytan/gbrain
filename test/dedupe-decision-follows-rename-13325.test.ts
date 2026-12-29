@@ -28,6 +28,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { decidedSets, decisionId, IDENTITY_DIR, recordDecisions, syncIdentityDecisions } from '../src/core/entities/identity-decisions.ts';
 import { autoLinkCompanies } from '../src/core/entities/company-auto-link.ts';
 import { applyAutoLinks, planAutoLinks } from '../src/core/entities/evidence/auto.ts';
+import { scanPeople } from '../src/core/entities/evidence/people.ts';
 import { recordContactMove } from '../src/core/contact-page-apply.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -118,6 +119,42 @@ describe('without a repository', () => {
     await cli(['auto', '--apply']);
     expect((await engine.getPage('people/lee-sample-2', { sourceId: 'default' }))!.frontmatter.merged_into).toBe('people/lee-sample');
     expect((await engine.getPage(junior, { sourceId: 'default' }))!.frontmatter.merged_into).toBeUndefined();
+  });
+
+  const contact = { phone: '+12025550124' }, keyed = { ...contact, linkedin: 'jose-silva-example' };
+  const home = 'people/jose-silva', office = 'people/jose-silva-office';
+  /** The page leaves `from` and is written anew in `to`, as a note moved between two folders is. */
+  const moveSource = async (slug: string, frontmatter: Record<string, unknown>, from: string, to: string) => {
+    await engine.softDeletePage(slug, { sourceId: from });
+    await page(slug, 'Jose Silva', frontmatter, to);
+    await cli(['reconcile']);
+  };
+
+  test('#14775: a rejected pair with one LinkedIn name stays apart after that page moves to another source', async () => {
+    await page(home, 'José Silva', contact);
+    await page(office, 'Jose Silva', keyed, 'source-b');
+    await cli(['reject', (await groupOf(home, office))!]);
+    expect(await groupOf(home, office)).toBeUndefined();
+    await moveSource(office, keyed, 'source-b', 'default');
+    expect(await groupOf(home, office)).toBeUndefined();
+    const { pairs, skipped } = await scanPeople(engine);
+    expect(pairs).toEqual([]);
+    expect(skipped.decided_apart).toBe(1);
+
+    await rename(home, 'people/jose-silva-senior');
+    expect(await groupOf('people/jose-silva-senior', office)).toBeUndefined();
+  });
+
+  test('#14775: two copies of the one page that has the LinkedIn name, and a third person, are still proposed', async () => {
+    await page(home, 'José Silva', contact);
+    await page(office, 'Jose Silva', keyed, 'source-b');
+    await cli(['reject', (await groupOf(home, office))!]);
+    await engine.softDeletePage(home, { sourceId: 'default' });
+    await page('people/jose-silva-copy', 'Jose Silva', keyed);
+    expect(await groupOf(office, 'people/jose-silva-copy')).toBeDefined();
+    await engine.softDeletePage('people/jose-silva-copy', { sourceId: 'default' });
+    await page('people/jose-silva-third', 'Jose Silva', contact);
+    expect(await groupOf(office, 'people/jose-silva-third')).toBeDefined();
   });
 
   test('a confirmed page keeps its decision when a second page at its old name is deleted for good and a third takes the name', async () => {

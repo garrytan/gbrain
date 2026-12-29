@@ -96,6 +96,14 @@ Each narrower PR behavior is a named exception whose comment names the run
 covering it (`test/scripts/ci-pr-scope.test.ts` fails on an unclassified one).
 Table, audit rule and cost: [docs/ci-event-parity.md](ci-event-parity.md).
 
+Pushes to `master` run one at a time: the running run finishes, one more waits,
+and a newer push replaces the waiting one. A replaced run shows as cancelled
+with no jobs, which means "not run": the next run that starts tests a tree that
+contains its commit, so "is `master` green" is the newest run that wasn't
+cancelled. Release commits and re-runs keep their own runs
+([release CI gate](RELEASING.md#release-ci-gate)). The gitleaks job therefore
+scans a master push back to the last release tag.
+
 The `changes` job classifies a pull request's changed files with
 `scripts/ci-native-scope.sh`: native lock sources, the native toolchain, IPC,
 persistence, publication, backup, export and sync sources, their native tests,

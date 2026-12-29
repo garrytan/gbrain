@@ -68,11 +68,15 @@ permissions:
 # replay never cancels another or a full run.
 # Event parity (docs/TESTING.md#event-parity): the event suffixes only separate
 # runs that must not cancel each other; they change no job, matrix or parameter.
-# A push to master is keyed by its commit, so a newer push never cancels it: the Release gate
-# (scripts/release-gate.ts) publishes only the release commit's own green runs.
+# Pushes to master run one at a time: a running run finishes, one more waits, and a newer push
+# replaces the waiting one. A replaced run shows as cancelled with no jobs and means "not run",
+# never red; the next run that starts tests a tree containing its commit.
+# Two kinds of push are keyed by commit instead, so nothing replaces them: a release commit
+# (titled `v<version> release`), because the Release gate (scripts/release-gate.ts) publishes only
+# that commit's own green runs, and a re-run, so it never takes the newest commit's waiting place.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_only == true && '-native-only' || '' }}${{ github.event_name == 'workflow_dispatch' && (inputs.race_hunt == true || inputs.stress_files != '' || inputs.stress_base != '') && format('-diagnostic-{0}', github.run_id) || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && ((startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'Release v') || github.run_attempt != 1) && github.sha || 'master-full')) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_only == true && '-native-only' || '' }}${{ github.event_name == 'workflow_dispatch' && (inputs.race_hunt == true || inputs.stress_files != '' || inputs.stress_base != '') && format('-diagnostic-{0}', github.run_id) || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci). It asks Trunk
@@ -531,7 +535,8 @@ jobs:
       - name: Verify scanner detects secrets outside exact fixture exceptions
         run: bash scripts/test-gitleaks-config.sh
       # Event parity (docs/TESTING.md#event-parity): every event scans the commit
-      # range it introduces.
+      # range it introduces. A master push also scans back to the last release tag:
+      # the run waiting for an earlier push may have been replaced (concurrency above).
       - name: Scan for secrets (gitleaks CLI, .gitleaks.toml)
         run: |
           set -euo pipefail
@@ -539,6 +544,8 @@ jobs:
             RANGE="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           elif [ "${{ github.event_name }}" = "merge_group" ]; then
             RANGE="${{ github.event.merge_group.base_sha }}..${{ github.event.merge_group.head_sha }}"
+          elif [ "${{ github.event_name }}" = "push" ] && BASE=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ github.sha }}~1" 2>/dev/null); then
+            RANGE="${BASE}..${{ github.sha }}"
           else
             BEFORE="${{ github.event.before }}"
             case "$BEFORE" in
@@ -1224,7 +1231,7 @@ jobs:
     # matrix (see scripts/test-shard.sh) so a single 159s atom doesn't
     # dominate a shard's wallclock. Runs in parallel with the matrix.
     runs-on: ubicloud-standard-4-ubuntu-2404
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

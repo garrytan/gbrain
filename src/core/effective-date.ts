@@ -167,6 +167,12 @@ export function dayInZone(instant: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant);
 }
 
+/** The brain's calendar day now: in `brain.timezone`, or UTC when that is unset or no known zone. */
+export async function brainToday(engine: { getConfig(key: string): Promise<string | null> }, now = new Date()): Promise<string> {
+  const zone = (await engine.getConfig('brain.timezone'))?.trim();
+  return dayInZone(now, zone && isValidTimeZone(zone) ? zone : 'UTC');
+}
+
 /**
  * The one rule for rendering a stored date as YYYY-MM-DD (think's `<page
  * date>`, C1 evidence headers): exactly midnight UTC is a day-only date and

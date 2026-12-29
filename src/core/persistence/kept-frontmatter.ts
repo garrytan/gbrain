@@ -57,3 +57,6 @@ function keyBlocks(block: string): KeyBlock[] | null {
   }
   return blocks;
 }
+
+/** Whether the file at `path` shows a secret that `content`, the page as gbrain renders it, does not. */
+export const fileShowsMoreSecrets = (path: string, content: string): boolean => secretOnlyInRawText(readFileSync(path, 'utf8'), content);
