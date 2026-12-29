@@ -300,7 +300,7 @@ impl Ask<'_> {
                     return refuse("invalid_params", format!("Fact {id} is in the source {}, and this one would go to {source}. Nothing was saved.", was.source), format!("Pass source_id: {}.", was.source));
                 }
                 if was.path == path {
-                    text = self.without(&source, &text, id, &gone, Some(row), &format!("{REPLACED}{row}"))?;
+                    text = self.without(&source, &text, id, &gone, Some((Some(row), &from)), &format!("{REPLACED}{row}"))?;
                 } else if was.is_private() != is_apart && !self.is_whole_private(&source) {
                     return refuse(
                         "invalid_params",
@@ -308,7 +308,7 @@ impl Ask<'_> {
                         format!("Save it without replaces, then forget {id}."),
                     );
                 } else {
-                    let text = self.without(&source, &was.file, id, &gone, None, &format!("superseded by a fact on {on}"))?;
+                    let text = self.without(&source, &was.file, id, &gone, Some((None, &from)), &format!("superseded by a fact on {on}"))?;
                     files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
                 }
                 answer["status"] = "superseded".into();
@@ -404,10 +404,7 @@ impl Ask<'_> {
     /// A fact he may read, and the page it is written on.
     fn fact(&self, id: &str) -> Result<(rows::Fact, Shown)> {
         let now = self.host.store().snapshot()?;
-        let number = id
-            .split_once('-')
-            .and_then(|(n, _)| u32::from_str_radix(n, 16).ok())
-            .map_or(0, |n| mixed(self.host.store().made(), n, true).into());
+        let number = number_of(self.host.store(), id).map_or(0, u64::from);
         let found = now
             .read_fact(&self.who.caller, number)?
             .filter(|f| fact_id(self.host.store(), number, f) == id);
@@ -434,20 +431,21 @@ impl Ask<'_> {
             ),
         }
     }
-    /// The page with this fact struck out, and every other row that says the same to the same readers, but not the new one.
+    /// The page with this fact struck out, and every other row that says the same to the same readers. `new` is the fact that
+    /// replaces it, with its row if that is on this page, and when it begins.
     fn without(
         &self,
         source: &str,
         file: &str,
         id: &str,
         fact: &rows::Fact,
-        new: Option<u64>,
+        new: Option<(Option<u64>, &str)>,
         why: &str,
     ) -> Result<String> {
         let mut all = self.unsaid(source, facts(file))?;
         all.retain(|f| {
             f.active
-                && Some(f.row) != new
+                && new.is_none_or(|(row, _)| row != Some(f.row))
                 && f.claim == trim(&fact.text)
                 && f.visibility == fact.visibility
         });
@@ -464,8 +462,14 @@ impl Ask<'_> {
             );
         }
         let today = time::today(self.who.now);
-        all.iter()
-            .try_fold(file.to_owned(), |text, f| struck(&text, f.row, &today, why))
+        all.iter().try_fold(file.to_owned(), |text, f| {
+            let end = match new {
+                Some((_, begins)) => time::replaced(&f.valid_from, &f.valid_until, begins, self.who.now),
+                None if f.valid_until.is_empty() => today.clone(),
+                None => f.valid_until.clone(),
+            };
+            struck(&text, f.row, &end, why)
+        })
     }
 
     /// The id of a fact that was saved.
@@ -508,6 +512,11 @@ pub fn fact_id(store: &Store, number: u64, fact: &rows::Fact) -> String {
     // The store has room for far fewer facts.
     let number = mixed(store.made(), number as u32, false);
     format!("{number:08x}-{}", &said[..6])
+}
+/// The number of the fact with this id, if the store still has it: whoever uses it checks that with `fact_id`.
+pub fn number_of(store: &Store, id: &str) -> Option<u32> {
+    let (number, _) = id.split_once('-')?;
+    Some(mixed(store.made(), u32::from_str_radix(number, 16).ok()?, true))
 }
 /// Every number becomes another one, and `back` gives it again (a Feistel network).
 fn mixed(key: u128, number: u32, back: bool) -> u32 {

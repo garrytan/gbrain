@@ -88,6 +88,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-push-health-relocated-root-12084.test.ts
+test/bootstrap-verify-id-collision.test.ts
 test/bound-dates-utc-days-12516-12809.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
@@ -1615,10 +1616,10 @@ test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts
 test/upkeep-leaves-notes-and-values.test.ts
 test/url-source-origin.test.ts
+test/user-git-hooks-295631.test.ts
 test/user-owned-facts-purge.test.ts
 test/user-owned-facts-restore.test.ts
 test/user-owned-facts.test.ts
-test/user-git-hooks-295631.test.ts
 test/utc-timezone-persistence-12465-11992.test.ts
 test/v273-validate-timeouts.test.ts
 test/valid-time-gbra217.test.ts
