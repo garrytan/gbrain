@@ -1191,7 +1191,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
       let wasOff = false;
       try {
-        wasOff = await engine.getConfig(key) === 'off';
+        wasOff = await engine.getConfig('memory.auto_writeback') === 'off';
         await engine.setConfig(key, normalized);
       } catch (e) {
         // Non-zero exit (adversarial review, this wave): the serve-side gate

@@ -532,7 +532,7 @@ export async function isDurabilityHardenedAsync(repoPath: string): Promise<boole
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     throw durabilityProbeFailure(`The post-commit hook could not be read (${typeof code === 'string' && /^E[A-Z]+$/.test(code) ? code : 'read error'}).`);
   }
-  return hook.includes(HOOK_BANNER);
+  return hook.includes(HOOK_BANNER) && await gitProbe(repoPath, ['config', '--get', '--local', UNHARDENED_KEY]) !== 'true';
 }
 
 /**
@@ -1163,6 +1163,7 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
   push('hook', installLocalHook(repoPath, dryRun));
   if (!dryRun) {
     gitConfigUnset(repoPath, UNHARDENED_KEY);
+    if (isUnhardened(repoPath)) push('hook', { status: 'needs_attention', detail: `${UNHARDENED_KEY} could not be taken out of the repository's Git config, so its commits are not pushed` });
     try {
       gitConfigSet(repoPath, 'gbrain.cliPath', resolveGbrainCliPath());
       gitConfigSet(repoPath, 'rebase.autoStash', 'false');
@@ -1277,7 +1278,7 @@ function probeAt(locate: () => { top: string; rel: string } | null): BackupProbe
     if (list(CRED_MANAGED_KEY, '--local').at(-1) === 'true') probe.credential = ourHelper(list('credential.helper', '--local'));
     let body = '';
     try { body = readFileSync(probe.hookPath, 'utf-8'); } catch (err) { if (!isMissing(err)) throw err; }
-    probe.obeysMark = body.includes('--push-only --require-clean');
+    probe.obeysMark = body.includes(HOOK_BANNER) && body.includes('--push-only --require-clean');
     if (probe.obeysMark && list(UNHARDENED_KEY, '--local').at(-1) === 'true') return probe;
     if (body.includes(HOOK_BANNER)) Object.assign(probe, { hook: 'on', hookCopy: freeName(`${pathContains(common, dir) ? dir : common}/post-commit.gbrain-off`) });
     else if (/^[^#\n]*\bpush\b/m.test(body)) Object.assign(probe, { hook: 'unknown', why: `${probe.hookPath} is not marked as gbrain's, but it mentions a push.` });

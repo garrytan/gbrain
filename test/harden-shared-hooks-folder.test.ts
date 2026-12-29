@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backupStillOn, hardenBrainRepo, isDurabilityHardened, teardownDeletedSourceDurability, unhardenBrainRepo } from '../src/core/brain-repo-durability.ts';
+import { backupStillOn, hardenBrainRepo, isDurabilityHardened, isDurabilityHardenedAsync, teardownDeletedSourceDurability, unhardenBrainRepo } from '../src/core/brain-repo-durability.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -87,6 +87,7 @@ test.each(['unhardened', 'removed'])('a brain that was %s is not pushed by the s
   // The shared hook stays for the other brain, and what gbrain says about this one is what the hook does.
   expect(readFileSync(join(shared, 'post-commit'), 'utf8')).toContain('--push-only --require-clean');
   expect(await run(async () => [backupStillOn(mine, sourceId), isDurabilityHardened(mine), isDurabilityHardened(brain)])).toEqual([null, false, true]);
+  expect(await run(async () => [await isDurabilityHardenedAsync(mine), await isDurabilityHardenedAsync(brain)])).toEqual([false, true]);
   expect((await hookPush(mine, '--scan-secrets')).exitCode).toBe(1);
   await harden(brain, 'notes');
   expect(readFileSync(join(shared, 'post-commit'), 'utf8')).toContain('--push-only --require-clean');
