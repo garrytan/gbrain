@@ -837,7 +837,9 @@ content (pending text projections, files sync holds, pages held from
 embedding) in `_meta.retrieval.coverage` on every call, with `could_affect`:
 how many of each could match this query (one of the returned pages, a result
 type or a `types` filter, or a query word in the title, slug or file path; an
-empty result counts every one). The `held_files` notice, the
+empty result counts every one). A file held as `file_drift` whose page still
+lives counts only when that page is returned or the result is empty: the search
+read the page's text. The `held_files` notice, the
 `projection_pending` part of `degraded_recall` and the CLI `Retrieval
 incomplete:` line appear only when some could, and name the count. The same
 state shows once per stdio session, HTTP session id or, for CLI calls, 30
