@@ -271,6 +271,18 @@ describe('extractEntityRefs', () => {
     expect(slugsOf('see <http://x.example/<!--> [[people/s-example]]\n')).toEqual(['people/s-example']);
   });
 
+  test('after list or quote markers, or a bare CR, a <!-- first on its line opens an HTML block that CommonMark hides', () => {
+    expect(slugsOf('- todo\n- <!-- draft\n\n  ask [[people/alice-example]] later\n  -->\n- done [[people/bob-example]]\n')).toEqual(['people/bob-example']);
+    expect(slugsOf('- <!-- ask [[people/alice-example]] later\n')).toEqual([]);
+    expect(slugsOf('1. item\n\n    <!-- old\n\n    [[people/alice-example]]\n    -->\n')).toEqual([]);
+    expect(slugsOf('intro\r<!-- hidden [[people/alice-example]]\r\rmore\r')).toEqual([]);
+    expect(slugsOf('> <!-- note\n>\n> [[people/alice-example]]\n> -->\n')).toEqual([]);
+    // Not a block start: text before it on the line, or `-` with no space after it; a bare-CR blank line ends the paragraph.
+    expect(slugsOf('- a <!-- not closed [[people/alice-example]]\n\nb\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('-<!-- [[people/alice-example]]\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('a <!-- x\r\r[[people/alice-example]]\r-->\r')).toEqual(['people/alice-example']);
+  });
+
   test('a comment inside a line may span lines of one paragraph, and a doubled backslash does not escape it', () => {
     expect(slugsOf('a <!-- one\n[[people/hidden-example]] two --> b [[people/alice-example]]\n')).toEqual(['people/alice-example']);
     expect(slugsOf('x \\\\<!-- [[people/hidden-example]] --> [[people/alice-example]]\n')).toEqual(['people/alice-example']);

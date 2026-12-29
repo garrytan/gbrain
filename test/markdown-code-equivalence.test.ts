@@ -8,6 +8,7 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
   let inline: MarkdownCodeMap | undefined;
   let out = '';
   let i = 0;
+  let htmlLineEnd = -1;
   while (i < content.length) {
     if (i === 0 || content[i - 1] === '\n') {
       const newline = content.indexOf('\n', i);
@@ -23,22 +24,29 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
       }
     }
     if (opts.onHtmlComment && content.startsWith('<!--', i)) {
-      // CommonMark 0.31, written the plain way: escaped or empty comments, an HTML block at a line start
-      // (to the next --> or the end), and inside a line only a comment --> closes before a blank line.
-      const slashes = /\\*$/.exec(content.slice(0, i))![0].length;
+      // CommonMark 0.31, written the plain way. First on its line after indent and list or quote markers, or later on
+      // the line an HTML block's comment ended on, <!-- opens a block comment, to the next --> or the end. Elsewhere:
+      // escaped is text, <!--> and <!---> are empty comments, and a comment needs --> before a blank line.
+      const lineStart = Math.max(content.lastIndexOf('\n', i - 1), content.lastIndexOf('\r', i - 1)) + 1;
+      const block = i < htmlLineEnd
+        || (i - lineStart <= 64 && /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*$/.test(content.slice(lineStart, i)));
+      const slashes = block ? 0 : /\\*$/.exec(content.slice(0, i))![0].length;
       const close = content.indexOf('-->', i + 4);
-      const lineStart = content.lastIndexOf('\n', i - 1) + 1;
-      const paragraphEnd = /\n[ \t]*(?:\r?\n|$)/.exec(content.slice(i));
+      const paragraphEnd = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r|\n|$)/.exec(content.slice(i));
       let end: number;
       if (slashes % 2 === 1) end = -1;
       else if (content.startsWith('<!-->', i)) end = i + 5;
       else if (content.startsWith('<!--->', i)) end = i + 6;
-      else if (/^ {0,3}$/.test(content.slice(lineStart, i))) end = close === -1 ? content.length : close + 3;
+      else if (block) end = close === -1 ? content.length : close + 3;
       else end = close !== -1 && (!paragraphEnd || close < i + paragraphEnd.index) ? close + 3 : -1;
       if (end === -1) {
         out += '<!--';
         i += 4;
         continue;
+      }
+      if (block) {
+        const nextBreak = content.slice(end).search(/[\r\n]/);
+        htmlLineEnd = Math.max(htmlLineEnd, nextBreak === -1 ? content.length : end + nextBreak);
       }
       opts.onHtmlComment(i, end);
       out += content.slice(i, end).replace(/[^\r\n]/g, ' ');

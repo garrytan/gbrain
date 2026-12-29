@@ -1,5 +1,19 @@
 import { inlineCodeEndAt, scanMarkdownCode, type MarkdownCodeMap } from './fence-scan.ts';
 
+/** Indent and container markers (`>`, `-`, `*`, `+`, `1.`, `1)`) only: what may precede an HTML block's `<!--`. */
+const BLOCK_PREFIX = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*$/;
+
+/**
+ * The text between the line start and `at`, read back at most 64 characters;
+ * a NUL past that, which no block prefix matches.
+ */
+function linePrefix(content: string, at: number): string {
+  const from = Math.max(0, at - 64);
+  const head = content.slice(from, at);
+  const lineStart = Math.max(head.lastIndexOf('\n'), head.lastIndexOf('\r'));
+  return lineStart !== -1 ? head.slice(lineStart + 1) : from === 0 ? head : '\0';
+}
+
 /**
  * Strip fenced code blocks (```...```) and inline code (`...`) from markdown,
  * replacing non-newline characters with spaces. Preserves CR/LF characters
@@ -21,26 +35,40 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
   let i = 0;
   // The next `-->` and the next blank line at or after a position, cached so many `<!--` stay linear.
   let close = -2, blank = -2;
-  const blankLine = /\n[ \t]*(?:\r?\n|$)/g;
+  // The end of the line an HTML block's comment ended on: the rest of that line is raw HTML too, so a `<!--` there
+  // opens another comment the way a browser reads it.
+  let htmlLineEnd = -1;
+  const blankLine = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r|\n|$)/g;
+  const lineBreak = /[\r\n]/g;
   // Where the comment a `<!--` at `at` opens ends (CommonMark 0.31), or -1 when that `<!--` is text: escaped, or
-  // inside a line with no `-->` before the paragraph ends. At the start of a line it opens an HTML block, which
-  // runs to the next `-->` or the end of the text.
+  // inside a line with no `-->` before the paragraph ends. First on its line, after any indent and list or quote
+  // markers, it opens an HTML block, which runs to the next `-->` or the end of the text.
   const commentEnd = (at: number): number => {
+    const block = at < htmlLineEnd || BLOCK_PREFIX.test(linePrefix(content, at));
     let slashes = 0;
-    while (content[at - 1 - slashes] === '\\') slashes++;
+    while (!block && content[at - 1 - slashes] === '\\') slashes++;
     if (slashes % 2) return -1;
-    if (content.startsWith('<!-->', at)) return at + 5;
-    if (content.startsWith('<!--->', at)) return at + 6;
-    if (close !== -1 && close < at + 4) close = content.indexOf('-->', at + 4);
-    let indent = 0;
-    while (indent < 4 && content[at - 1 - indent] === ' ') indent++;
-    if (indent < 4 && (at - indent === 0 || content[at - indent - 1] === '\n')) return close === -1 ? content.length : close + 3;
-    if (close === -1) return -1;
-    if (blank !== -1 && blank < at) {
-      blankLine.lastIndex = at;
-      blank = blankLine.exec(content)?.index ?? -1;
+    let end: number;
+    if (content.startsWith('<!-->', at)) end = at + 5;
+    else if (content.startsWith('<!--->', at)) end = at + 6;
+    else {
+      if (close !== -1 && close < at + 4) close = content.indexOf('-->', at + 4);
+      if (block) end = close === -1 ? content.length : close + 3;
+      else {
+        if (close === -1) return -1;
+        if (blank !== -1 && blank < at) {
+          blankLine.lastIndex = at;
+          blank = blankLine.exec(content)?.index ?? -1;
+        }
+        if (blank !== -1 && close >= blank) return -1;
+        end = close + 3;
+      }
     }
-    return blank === -1 || close < blank ? close + 3 : -1;
+    if (block && end > htmlLineEnd) {
+      lineBreak.lastIndex = end;
+      htmlLineEnd = lineBreak.exec(content)?.index ?? content.length;
+    }
+    return end;
   };
   while (i < content.length) {
     if (i === 0 || content[i - 1] === '\n') {
