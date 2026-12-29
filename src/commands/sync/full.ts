@@ -136,6 +136,8 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
+  if (holds && !company) holds.pageFiles = async () => collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored, includeHidden: opts.includeHidden, metafilePages })
+    .filter(abs => !opts.exclude?.length || !matchesAnyGlob(relative(syncScopeRoot, abs), opts.exclude)).map(abs => relative(holdRoot, abs));
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   // #13778: before the renames are read, and so before a renamed file gets a page of its own, fetch the history the synced commit is in.
   if (!company && !opts.noPull && previousCommit) await hasSyncedCommit(gitContextRoot, previousCommit, opts.sourceId ?? DEFAULT_SOURCE_ID, opts.signal);
