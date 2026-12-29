@@ -1,7 +1,7 @@
 //! What goes on by itself: saves go to Git, the store follows Git, and Git is pushed.
 
 use crate::{Inner, Push, Source, gone, itself, made_from, names};
-use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, hash};
+use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, Times, hash};
 use gbrain_records::beside::{self, AllWaiting, Held};
 use gbrain_records::date_and_time;
 use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
@@ -89,10 +89,11 @@ pub fn names_since(
     Ok(out)
 }
 /// Notes their names in `all` too.
-pub fn on_disk(some: Vec<(String, Vec<u8>)>, all: &mut Vec<String>) -> Vec<OnDisk> {
+pub fn on_disk(some: Vec<(String, Vec<u8>)>, all: &mut Vec<String>, times: &Times) -> Vec<OnDisk> {
     all.extend(some.iter().map(|f| f.0.clone()));
     some.into_iter()
         .map(|(path, b)| OnDisk {
+            times: times.of(&path),
             path,
             bytes: Some(b),
             ..OnDisk::default()
@@ -665,8 +666,9 @@ impl Inner {
             if !moved.is_empty() {
                 self.engine.will_be_called(source, &moved)?;
             }
+            let times = s.repo.times(None, to)?;
             let odd = s.repo.each_file(to, |some| {
-                h.files = on_disk(some, &mut h.all);
+                h.files = on_disk(some, &mut h.all, &times);
                 self.engine.read_files(&h)
             })?;
             h.odd = odd.into_iter().map(|p| (p, true)).collect();
@@ -688,8 +690,10 @@ impl Inner {
             .into_iter()
             .map(|(from, to)| (to, from))
             .collect();
+        let times = s.repo.times(since, to)?;
         for (path, bytes) in changed.files {
             h.files.push(OnDisk {
+                times: times.of(&path),
                 from: from.get(&path).cloned(),
                 was: changed.was.remove(&path),
                 was_private: private.contains(&path),
