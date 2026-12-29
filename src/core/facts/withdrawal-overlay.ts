@@ -187,10 +187,10 @@ export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>):
 }
 
 /**
- * Strike the rows in `strikeRows` (or rewrite one that is still active) inside a facts fence that parses without warnings, keeping every other line, such as a
+ * Strike the rows in `strikeRows` (with `keepActive`, rewrite those that are still active) inside a facts fence that parses without warnings, keeping every other line, such as a
  * person's note, byte for byte. So does a row that is struck already, whose padding would otherwise set a page apart from its file.
  */
-export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
+export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>, keepActive = false): string {
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
@@ -256,9 +256,9 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
     if (!struck) { kept.push(line); continue; }
     const cr = line.endsWith('\r') ? '\r' : '';
     const before = cells.map(c => escapeFenceCell(c)), escaped = [...before];
-    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
+    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = keepActive && struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
-    if (contextCol >= 0 && (struck.context !== undefined || struck.active)) {
+    if (contextCol >= 0 && (struck.context !== undefined || (keepActive && struck.active))) {
       while (escaped.length <= contextCol) escaped.push('');
       escaped[contextCol] = escapeFenceCell(joinClaimOrigin(struck.context, struck.origin));
     }

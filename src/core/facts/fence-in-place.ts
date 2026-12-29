@@ -118,7 +118,7 @@ export function noteFactRow(body: string, rowNum: number, origin: ClaimOrigin | 
   if (parsed.warnings.length > 0 || !target || hasRepeatedSectionFactsFence(body)) return null;
   const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
   const blockEnd = endIdx + FACTS_FENCE_END.length;
-  const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, { ...target, origin }]])) + body.slice(blockEnd);
+  const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, { ...target, origin }]]), true) + body.slice(blockEnd);
   const after = parseFactsFenceFor(next, opts);
   return after.warnings.length === 0 && after.facts.find(fact => fact.rowNum === rowNum)?.origin === origin && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
 }
