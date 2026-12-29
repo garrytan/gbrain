@@ -12,6 +12,7 @@ import { LINKS_FENCE_ORIGIN_FIELD, LinksFenceRewriteRefusal, MANAGED_LINK_SOURCE
   renderLinksFence, replaceOrInsertLinksFence, upsertLinksFenceRow, type LinksFenceRow } from '../links-fence.ts';
 import { formerRowNames, linksFenceProjectionRows, oldNameLinks, projectLinksFence } from '../links-fence-projection.ts';
 import { removeManualTransitions } from '../link-temporal-apply.ts';
+import { relationSemantics } from '../link-validity.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { enforcedMemberReadsEnds } from '../access/enforced-view.ts';
@@ -211,13 +212,14 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const kept = keptLinksFenceRows(storedKept);
   if (row.operation === 'remove_link' && absent) await assertRemovalAttributable(engine, pageId, { to: target, linkType, linkSource });
   const current = kept.length ? replaceOrInsertLinksFence(snapshot.page[section] ?? '', renderLinksFence(kept)) : snapshot.page[section] ?? '';
-  let body: string, written = '';
+  let body: string, written = '', storedSource = linkSource ?? 'manual';
   try {
     if (row.operation === 'add_link') {
       const added = upsertLinksFenceRow(current, { to: target, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
-        ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) }, aliases, sameLink);
+        ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) }, aliases, sameLink, relationSemantics(linkType ?? '') === 'event');
       ({ body } = added);
       written = added.row.context;
+      storedSource = added.row.source;
     } else body = removeLinksFenceRows(snapshot.page[section] ?? '', { to: target, aliases, type: linkType, source: linkSource }, sameLink).body;
   } catch (error) {
     if (!(error instanceof LinksFenceRewriteRefusal)) throw error;
@@ -271,9 +273,10 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       const outcome = await prepared.apply(tx);
       // A note the row does not state stays with its edge and out of the page, unless the request replaced it under the page's own name.
       await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL
-        AND ($7::boolean OR COALESCE(l.context, '') IN ('', $8))`, [pageId, row.source_id, target, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual', !!p.context && target === to, written]);
+        AND ($7::boolean OR COALESCE(l.context, '') IN ('', $8))`, [pageId, row.source_id, target, MANAGED_LINK_SOURCES, linkType ?? '', storedSource, !!p.context && target === to, written]);
       if (fence) await projectLinksFence(tx, origin, fence, priorFence);
-      return { ...outcome, status: 'ok' };
+      return { ...outcome, status: 'ok', ...(storedSource !== (linkSource ?? 'manual') ? { link_source: storedSource,
+        period_message: `${row.slug} already had ${linkType || 'this link'} to ${to} with other dates, so these dates are in a row of their own (link_source ${storedSource}) and the earlier dates are kept. If one of the two is wrong, remove it with remove_link and its link_source.` } : {}) };
     } };
   }
   const linksTo = (slug: string) => [pageId, row.source_id, slug, MANAGED_LINK_SOURCES, linkType ?? null, linkSource ?? null];

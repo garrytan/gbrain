@@ -41,6 +41,7 @@ export async function runChatPastSizeLimit(host: string, opts: { agent: string; 
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
+    if (!body || !request.complete) return void response.writeHead(400).end();
     const payload = JSON.parse(body) as { messages: WireMessage[]; tools?: Array<{ function?: { name?: string } }> };
     calls += 1;
     const base = { id: `fixture-${calls}`, object: 'chat.completion.chunk', created: 1, model: 'fixture' };
