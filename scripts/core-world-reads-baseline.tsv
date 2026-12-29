@@ -979,6 +979,7 @@ src/core/pglite-lock.ts	fs_import	1	W7: filesystem boundary moves to the local a
 src/core/pglite-lock.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/pglite-lock.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/pglite-repair-consent.ts	load_config	1	W6: settings plane out of the core
+src/core/pglite-repair-rebuild.ts	fs_import	1	W7: same filesystem boundary as pglite-repair.ts: the marker in the data dir
 src/core/pglite-repair.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/pglite-repair.ts	process_env	2	W6: settings plane out of the core
 src/core/pglite-resetwal.ts	fs_import	2	W7: filesystem boundary moves to the local app
