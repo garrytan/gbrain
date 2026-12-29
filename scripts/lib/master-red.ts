@@ -8,7 +8,7 @@
  * the high-water mark stored in the JSON block of the newest master-red issue
  * of that workflow (open or closed). A dropped watch therefore loses nothing,
  * an out-of-order completion is ignored, a successful re-run is a newer
- * attempt, and a run cancelled by a newer push changes no state. A missing or
+ * attempt, and a run a newer push replaced while it waited changes no state. A missing or
  * malformed block is rebuilt from the actions API (fold from the last green
  * run before the newest red one), never guessed.
  *
