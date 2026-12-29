@@ -1339,7 +1339,6 @@ export class MinionQueue {
     }
 
     await applyKilledChildPolicy(tx, rows, errorText);
-
     // Unblock any aggregator parents whose last open child we just killed.
     for (const parentId of [...parentIds].sort((a, b) => a - b)) {
       await tx.executeRaw(

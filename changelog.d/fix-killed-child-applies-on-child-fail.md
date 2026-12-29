@@ -1,6 +1,7 @@
 ---
 bump: patch
 ---
+**A Minions child job killed by a timeout or the stall sweep now follows its `on_child_fail` policy.**
 
 ### Fixed
 
