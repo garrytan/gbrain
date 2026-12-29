@@ -16672,6 +16672,8 @@ function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId) {
     const sourceKey = kind !== "persistence" && sourceId ? `-${hash12(sourceId)}` : "";
     return localIpcSocketPath(join11(ipcRunDir(), `${kind}-${hash12(cfg.database_url)}${sourceKey}.sock`));
   }
+  if (isRustNext(cfg) && cfg.database_path && kind === "resolve")
+    return localIpcSocketPath(join11(ipcRunDir(), `resolve-${hash12(cfg.database_path)}.sock`));
   return null;
 }
 async function hookResolveSocketForConfig(cfg, sourceId, opts = {}) {
@@ -16694,6 +16696,8 @@ function ipcSecretPathForConfig(cfg) {
   if (cfg.engine === "postgres" && typeof cfg.database_url === "string" && cfg.database_url) {
     return join11(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
   }
+  if (isRustNext(cfg) && cfg.database_path)
+    return join11(ipcRunDir(), `secret-${hash12(cfg.database_path)}`);
   return null;
 }
 function ensureIpcSecretForConfig(cfg) {

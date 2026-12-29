@@ -32,7 +32,7 @@ export function referrer(row: unknown): Omit<ReferenceRow, 'date'> & { date: str
 
 interface Other { slug: string; title: string; source_id: string; share: number | null }
 interface Who { name: string; found: true; slug: string; source_id: string; title: string; type: string | null; aka: string[]; trust_tier: EntityCard['trust_tier']; others: Other[] }
-interface Brief extends Who { lead: string; referenced_by_count: number }
+export interface Brief extends Who { lead: string; referenced_by_count: number }
 export interface Whole extends Who {
   summary: string; updated_at: string | null; page_status?: string; last_timeline_date: string | null; active_fact_count: number; backlink_count: number;
   open_threads: EntityCard['open_threads']; edges: EntityCard['edges']; ties: NoteEdge[];
