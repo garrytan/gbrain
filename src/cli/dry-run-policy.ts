@@ -61,6 +61,7 @@ export const DRY_RUN_PREVIEWS: Readonly<Record<string, readonly PreviewForm[]>> 
   dream: [{ notPaths: ['reset-key'] }],
   embed: ANY,
   embeddings: paths('prewarm', 'halfvec build', 'halfvec drop'),
+  eval: paths('prune'),
   episodes: paths('import'),
   extract: [{ notPaths: ['status', 'benchmark'], not: ['--explain'] }],
   'extract-conversation-facts': ANY,

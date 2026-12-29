@@ -184,7 +184,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     ? await (await import('./put-page-revision-source.ts')).findMatchingRevisionSource(ctx, row.source_id, row.slug, expectedRev)
     : null;
   const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
-  return {
+  return (await import('../persistence/kept-facts.ts')).withKeptFacts(ctx, row, {
     ...receipt,
     ...(remoteRead && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
     ...(danglingLinks ? { dangling_links: danglingLinks } : {}),
@@ -204,7 +204,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
       const hint = effect.reason ? receiptDeliveredHint({ error_code: effect.reason, source_id: row.source_id, slug: row.slug }) : null;
       return hint ? { ...effect, suggestion: hint.suggestion, docs: hint.docs } : effect;
     }),
-  };
+  });
 }
 
 /**
