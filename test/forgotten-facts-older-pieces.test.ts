@@ -15,6 +15,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atOneMoment, nothingSent, readBrain, survey } from '../src/core/brain-copy/read-postgres.ts';
 import { defaultEvidenceRetriever } from '../src/core/cycle/grade-takes.ts';
+import type { JudgeOutput } from '../src/core/eval-contradictions/judge.ts';
+import { runContradictionProbe } from '../src/core/eval-contradictions/runner.ts';
 import type { BrainEngine, Take } from '../src/core/engine.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
 import { stampPageTrust } from '../src/core/eligibility/stamp.ts';
@@ -49,7 +51,7 @@ async function answers({ ctx, engine }: Two, sourceId: string, slug: string, que
   return out;
 }
 
-/** What is made from a page's pieces outside a read: the question `think` sends, the evidence a take is graded by, and the copy of a brain. */
+/** What is made from a page's pieces outside a read: the question `think` sends, the evidence a take is graded by, the pairs judged for contradictions, and the copy of a brain. */
 async function material({ engine }: Two, sourceId: string, query: string, remote: boolean): Promise<Record<string, string>> {
   const sent: string[] = [];
   const client: ThinkLLMClient = { create: async params => { sent.push(JSON.stringify(params)); return { id: 'm', type: 'message', role: 'assistant', model: 'stub', stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'text', text: '{"answer":"none","citations":[],"gaps":[]}' }] } as never; } };
@@ -60,7 +62,12 @@ async function material({ engine }: Two, sourceId: string, query: string, remote
     for await (const line of readBrain(tx, await survey(tx, (model, dims) => `${model}_${dims}`, []), 0, nothingSent())) texts.push(...((JSON.parse(line) as { page?: { chunks: Array<{ text?: string }> } }).page?.chunks ?? []).map(c => c.text));
     return texts;
   }), { readOnly: true });
-  return { think: current(sent), copy: current(copy),
+  const judged: string[] = [];
+  await runContradictionProbe({ engine, queries: [query], noCache: true, yesOverride: true, judgeFn: async input => {
+    judged.push(JSON.stringify([input.a, input.b]));
+    return { verdict: { contradicts: false, verdict: 'no_contradiction', severity: 'low', axis: '', confidence: 0.9, resolution_kind: null }, usage: { inputTokens: 1, outputTokens: 1 } } as unknown as JudgeOutput;
+  } });
+  return { think: current(sent), copy: current(copy), judged: current(judged),
     evidence: current(await defaultEvidenceRetriever(engine, { page_slug: 'notes/other', claim: query, holder: 'alice-example', kind: 'bet', since_date: '2026-01-01' } as unknown as Take, { sourceId })) };
 }
 
@@ -95,7 +102,7 @@ for (const kind of testBackends()) {
           expect(read.search_exact).toBe('[]');
           const made = await material(two, 'private', `What rebate and what discount does Widget-co ${size} give?`, remote);
           expect({ size, remote, shown: having(made, ['rebate of 24 percent']) }).toEqual({ size, remote, shown: [] });
-          for (const name of ['think', 'copy']) expect({ name, kept: made[name]!.includes(`${size} gives a discount of 9 percent`) }).toEqual({ name, kept: true });
+          for (const name of ['think', 'copy', 'judged']) expect({ name, kept: made[name]!.includes(`${size} gives a discount of 9 percent`) }).toEqual({ name, kept: true });
           expect(made.evidence).toContain(slug);
         }
       }
@@ -143,6 +150,13 @@ for (const kind of testBackends()) {
         expect({ remote, shown: having(read, ['rebate of 24 percent']) }).toEqual({ remote, shown: [] });
         expect(read.recall!).toContain('discount of 9 percent');
       }
+      await engine.transaction(async tx => {
+        await tx.executeRaw('SET LOCAL session_replication_role = replica');
+        await tx.executeRaw("UPDATE pages SET chunker_version = 3 WHERE slug = 'companies/cloned-example'");
+      });
+      const found = current(await op('search_exact').handler({ ...two.ctx, remote: false, sourceId: 'default' }, { phrase: 'Widget-co' }));
+      expect(found).toContain('discount of 9 percent');
+      expect(found).not.toContain('rebate of 24 percent');
     }), 240_000);
 
     test('a page kept in segments', () => brain(async two => {
@@ -167,8 +181,9 @@ for (const kind of testBackends()) {
       const struck = `Facts\n| 1 | ~~${claim}~~ | fact | 1.0 | world | medium |  | 2026-12-01 | test | forgotten: wrong |\nEnd`;
       expect(await text('companies/one-example', 'default', `Facts\n${row}\nEnd`)).toBe('Facts\nEnd');
       expect(await text('companies/one-example', 'default', [...HEAD, row].join('\n'))).toBeUndefined();
+      for (const cells of ['', ' fa', ' fact |', ' fact | 1.0 |']) expect(await text('companies/one-example', 'default', `Facts\n| 1 | ${claim} |${cells}`)).toBe('Facts');
       for (const [slug, source, kept] of [['companies/two-example', 'default', `Facts\n${row}\nEnd`], ['companies/one-example', 'private', `Facts\n${row}\nEnd`],
-        ['companies/one-example', 'default', own], ['companies/one-example', 'default', struck]] as const) expect(await text(slug, source, kept)).toBe(kept);
+        ['companies/one-example', 'default', own], ['companies/one-example', 'default', `Offers we compared\n| 1 | ${claim} | yes`], ['companies/one-example', 'default', 'Offers we compared\n| 1 | Widget-co | a pallet'], ['companies/one-example', 'default', struck]] as const) expect(await text(slug, source, kept)).toBe(kept);
     }), 120_000);
   });
 }

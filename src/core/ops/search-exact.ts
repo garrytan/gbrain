@@ -28,7 +28,7 @@ const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
  * caller reads without the rows of forgotten claims; one that may read every fact (no `worldOnly`) has a page scanned
  * again only when a shown snippet comes from such a row.
  */
-async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, matches: M[], find: (text: string) => [number, number] | null, excludePrivate: boolean, worldOnly: boolean): Promise<M[]> {
+async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, matches: M[], find: (text: string) => [number, number] | null, excludePrivate: boolean, worldOnly: boolean, requireSafeChunks: boolean): Promise<M[]> {
   const keys = matches.flatMap(m => m.snippets.map(s => ({ m, s })));
   if (!keys.length) return matches;
   const found = await engine.readExactSnippetChunks(keys.map(k => ({ pageId: k.m.page_id, chunkIndex: k.s.chunk_index, snippet: k.s.text })), { excludePrivate });
@@ -46,7 +46,7 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
   });
   const rescan = matches.filter(m => (worldOnly && m.matching_chunks !== m.snippets.length) || m.snippets.some(s => touched.has(s)));
   if (!rescan.length) return matches;
-  const rows = await engine.listExactRescanChunks(rescan.map(m => m.page_id), { excludePrivate });
+  const rows = await engine.listExactRescanChunks(rescan.map(m => m.page_id), { excludePrivate, requireSafeChunks });
   const owner = new Map(rescan.map(m => [m.page_id, m] as const));
   const lines = await heldFenceLines(engine, rows.map(r => ({ source_id: owner.get(Number(r.page_id))?.source_id, slug: owner.get(Number(r.page_id))?.slug ?? '', chunk_text: r.chunk_text })), false, worldOnly);
   const hits = new Map<number, ExactMatch['snippets']>();
@@ -156,8 +156,8 @@ const search_exact: Operation = {
       return o === -1 ? null : [at[o]!, at[o + needle.length - 1]! + 1];
     };
     const worldOnly = worldOnlyFacts(ctx.remote);
-    const visible = pattern ? await withoutHeldSnippets(ctx.engine, result.matches, find, excludePrivate, worldOnly) : worldOnly ? [] : result.matches;
-    const matches = await stampPageTrust(ctx.engine, visible.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);
+    const visible = pattern ? await withoutHeldSnippets(ctx.engine, result.matches, find, excludePrivate, worldOnly, appliesRemoteReadPolicy(ctx.remote)) : worldOnly ? [] : result.matches;
+    const matches = await stampPageTrust(ctx.engine, visible.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor, undefined, 'checked');
     // GST-687: an untrusted reader gets a chat page's snippets, or snippets below the owner's tier, quoted (tool calls summarized on a chat page).
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');
     // GST-4961: a verified operator-authored meeting whose snippets still read as notes is quoted by its tier alone.

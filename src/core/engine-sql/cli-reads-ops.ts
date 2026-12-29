@@ -255,15 +255,16 @@ export async function readExactSnippetChunks(raw: EngineRawRead, keys: readonly 
 }
 
 /**
- * search_exact's rescan: every visible chunk past the safe-chunk fence of `pageIds`, by page id then chunk index. With
+ * search_exact's rescan: every visible chunk of `pageIds`, by page id then chunk index, past the safe-chunk fence
+ * unless `requireSafeChunks` is false (the owner). With
  * `excludePrivate` a private page the caller may not read gives no rows.
  */
-export async function listExactRescanChunks(raw: EngineRawRead, pageIds: readonly number[], opts: { excludePrivate: boolean }): Promise<ExactRescanChunkRow[]> {
+export async function listExactRescanChunks(raw: EngineRawRead, pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean }): Promise<ExactRescanChunkRow[]> {
   if (!pageIds.length) return [];
   const privacy = trustedSql(opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '');
   const { text, params } = renderFragment(sqlFragment`SELECT cc.page_id, cc.chunk_index, cc.chunk_source, cc.chunk_text
       FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-      WHERE cc.page_id = ANY(${[...pageIds]}::int[]) AND ${trustedSql(chunkVisibleFilter('p', 'cc'))} AND ${trustedSql(safeChunksFilter('p'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}${privacy}
+      WHERE cc.page_id = ANY(${[...pageIds]}::int[]) AND ${trustedSql(chunkVisibleFilter('p', 'cc'))} AND ${trustedSql(opts.requireSafeChunks === false ? 'true' : safeChunksFilter('p'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}${privacy}
       ORDER BY cc.page_id, cc.chunk_index`);
   const rows = await raw<{ page_id: number | string; chunk_index: number | string; chunk_source: string; chunk_text: string }>(text, params);
   return rows.map(r => ({ page_id: Number(r.page_id), chunk_index: Number(r.chunk_index), chunk_source: r.chunk_source, chunk_text: r.chunk_text }));
