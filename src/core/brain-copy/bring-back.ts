@@ -144,7 +144,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       const stored = textOf(body);
       try {
         const whole = withHiddenFacts(file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? [], page.slug);
-        await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true });
+        await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true, facts_settled: true });
         isLive = true;
         if (isHoldingSlug(page.slug)) await nameSubjects(engine, await reading(tx => factsOn(tx, at)), (c.facts ?? []).map(([, f]) => f).filter(f => !f.expired_at));
       } catch (e) {

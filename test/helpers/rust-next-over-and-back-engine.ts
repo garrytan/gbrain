@@ -386,6 +386,13 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
       const about = [['Works at Acme', 'world', 'dana'], ['Likes tea', 'world', 'dana'], ['Likes tea', 'private', 'finn']] as const;
       await page('default', 'memory/unattributed', facts(...about.map(([claim, visibility, who]) => `${claim} | fact | 0.9 | ${visibility} | medium |  |  | chat |  | people/${who}-example`)));
       for (const [i, [claim, visibility, who]] of about.entries()) await e.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence, row_num) VALUES ('default', $1, $2, 'fact', $3, 'chat', 'memory/unattributed', 0.9, $4)", [`people/${who}-example`, claim, visibility, i + 1]);
+      // Somebody added all of these, and says less, or something else, on the Rust engine.
+      const club = ['Meets on Monday', 'Meets in Austin', 'Meets in Paris'];
+      await page('default', 'notes/club', `The club.\n\n${facts(...club.map(claim => `${claim} | fact | 0.9 | world | medium |  |  | chat | `)).replace(' entity |', '').replace('---|\n', '\n')}`);
+      for (const [i, claim] of club.entries()) await e.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence, row_num) VALUES ('default', 'notes/club', $1, 'fact', 'world', 'chat', 'notes/club', 0.9, $2)", [claim, i + 1]);
+      // GBrain read this one from the page.
+      await page('default', 'notes/depot', 'The depot has 17 trucks.\n\nIt opens early.');
+      await e.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_session, source_markdown_slug, confidence, row_num) VALUES ('default', 'notes/depot', 'The depot has 17 trucks', 'fact', 'world', 'mcp:put_page', 'put_page:notes/depot', 'notes/depot', 0.9, 1)");
       await watch(e);
       // Only the coordinator may write here.
       await e.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
@@ -422,6 +429,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await goTo(home, 'notes/onto', 'default', 'desk');
     await goTo(home, 'notes/plan', 'hers', 'default');
     await edit('notes/emptied', t => t.replace('All of this goes.', ''));
+    await edit('notes/depot', t => t.replace('17 trucks', '19 trucks'));
+    await edit('notes/club', t => t.replace(/\| \d+ \| Meets in Austin .*\n/, '').replace('Meets on Monday', 'Meets on Tuesday'));
     await edit('memory/unattributed', t => t.replace('people/dana-example', 'people/erin-example'));
     const inRome = (row: string, i: number, who: string) => row.replace(/\| \d+ \|/, `| ${i} |`).replace('Likes tea', 'Lives in Rome').replace('dana', who);
     const tea = /\| \d+ \| Likes tea .*dana-example \|\n/;
@@ -451,6 +460,10 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect([page('notes/onto'), page('notes/onto', 'desk')]).toEqual([undefined, expect.objectContaining({ deleted: false, text: expect.stringContaining('It goes to the desk.') })] as never);
     expect([page('notes/plan', 'hers'), page('notes/plan').visibility]).toEqual([undefined, 'private'] as never);
     expect(await sql(home, "SELECT entity_slug AS who, fact, visibility FROM facts WHERE source_markdown_slug = 'memory/unattributed' AND expired_at IS NULL ORDER BY fact, who")).toEqual([['people/dana-example', 'Likes tea', 'world'], ['people/finn-example', 'Likes tea', 'private'], ['people/gil-example', 'Lives in Rome', 'private'], ['people/hal-example', 'Lives in Rome', 'world'], [null, 'Somebody lives in Austin', 'world'], ['people/erin-example', 'Works at Acme', 'world']].map(([who, fact, visibility]) => ({ who, fact, visibility })) as never);
+    expect(await sql(home, "SELECT fact FROM facts WHERE source_markdown_slug = 'notes/club' AND expired_at IS NULL ORDER BY fact")).toEqual(['Meets in Paris', 'Meets on Tuesday'].map(fact => ({ fact })));
+    expect(page('notes/club').text).not.toMatch(/Meets (in Austin|on Monday)/);
+    expect(err).not.toMatch(/notes\/(club|depot)/);
+    expect(await sql(home, "SELECT fact FROM facts WHERE source_markdown_slug = 'notes/depot' AND expired_at IS NULL")).toEqual([{ fact: 'The depot has 17 trucks' }]);
     // Postgres opens no page by a mere save, so it's named.
     expect(err).toContain('default/notes/origin3: it is open there and private here');
     const texts = await sql(home, "SELECT v.compiled_truth AS text, v.frontmatter->>'visibility' AS visibility FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.slug = 'notes/again'");
