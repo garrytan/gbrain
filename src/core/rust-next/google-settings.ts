@@ -13,7 +13,8 @@ export interface GoogleSettings {
   redact_credentials?: boolean;
   gmail?: { history: string; since: number; read: number };
   contacts?: { token: string | null; fields: string; groups?: Record<string, string> };
-  calendar?: { token: string | null; id: string; horizon?: number };
+  /** `since`: how far back it was listed. */
+  calendar?: { token: string | null; id: string; since: number; horizon?: number };
   waiting?: Waiting[];
   last?: GoogleRun;
 }

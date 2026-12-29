@@ -106,11 +106,14 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
     return null;
   }
 
-  /** The new text with everything on the page that isn't Google's. The engine keeps the tables of facts and takes itself. */
-  function withTheirs(page: Page, render: string, ours: Item | undefined): { content: string; own: boolean } {
+  /** The new text with everything on the page that isn't Google's, or null if nobody can tell what that is. The engine keeps the tables of facts and takes itself. */
+  function withTheirs(page: Page, render: string, ours: Item | undefined): { content: string; own: boolean } | null {
     const labelled = withLabels(render, parseMarkdown(page.content).frontmatter);
     const [was, is] = [parseMarkdown(page.content), parseMarkdown(labelled)];
     const before = page.revision !== ours?.revision && ours ? lastRender(page.slug, ours.revision) : null;
+    // A line there can be of a message that is gone now, or yours.
+    const ids = (of: typeof was) => [of.frontmatter.message_ids].flat().filter(Boolean);
+    if (page.revision !== ours?.revision && before === null && ids(was).some(id => !ids(is).includes(id))) return null;
     const own = ownTextBeside(was, is, page.revision === ours?.revision ? 'page' : before === null ? null : { sure: true, text: parseMarkdown(before) });
     const tags = [...new Set([...is.tags, ...was.tags])];
     if (own.length === 0 && !was.timeline && tags.length === is.tags.length) return { content: labelled, own: labelled !== render };
@@ -135,13 +138,15 @@ function pagesOf(gbrain: GBrainConfig, dir: string, source: string, root: string
       page ??= await get(slug);
       if (page?.deleted && ours?.gone) { await run('restore_page', { slug }); page = await get(slug); }
       if (!page) {
-        // One that we deleted has expired since. Any other was purged.
-        if (!ours || ours.gone) done(await put(slug, render)); else items.set({ ...ours, left: true });
+        // One that was here was purged, also after we had deleted it.
+        if (ours) items.set({ ...ours, left: true }); else done(await put(slug, render));
         return;
       }
       if (page.deleted) { items.set({ k, slug, revision: page.revision, left: true }); return; }
       if (!isOf(page, k)) { ran.notes.push(`${page.slug} is a page of your own, so nothing from Google was written there.`); return; }
-      const { content, own } = withTheirs(page, render, ours);
+      const text = withTheirs(page, render, ours);
+      if (!text) { ran.notes.push(`${page.slug} stays as it is: a message of it is gone from Gmail, somebody changed the page, and what was changed can't be told from that message.`); return; }
+      const { content, own } = text;
       done(content.trim() === page.content.trim() ? page.revision : await put(page.slug, content, page.revision), own ? { own } : {});
     },
     async remove(k: string) {
@@ -321,7 +326,7 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
     const range = new CalendarSyncWindow(Date.now(), cfg.historyDays, cfg.futureDays ?? CALENDAR_HORIZON_DAYS);
     const was = settings.calendar?.id === cfg.calendarId ? settings.calendar : undefined;
     const list = (how: { syncToken: string } | { timeMinIso: string; timeMaxIso: string }) => client.listEvents(cfg.account, { calendarId: cfg.calendarId, ...how });
-    let token = full ? null : was?.token ?? null;
+    let token = full || !was || range.floorMs < was.since ? null : was.token;
     let events: CalendarEventData[], next: string | null;
     try {
       let got;
@@ -347,8 +352,8 @@ async function readGoogle(gbrain: GBrainConfig, dir: string, source: string, roo
     // A change list never names an event that only came into range.
     const from = range.coverageStartMs(was?.horizon, !token);
     if (from !== null) await each((await list(range.listBounds(from))).events);
-    if (full) for (const { k } of missing('calendar', staleCalendarPages(pages.live('e:').map(i => ({ ...i, event_id: i.k.slice(2), start_iso: i.date ?? null })), new Set(events.map(e => e.id)), range))) await pages.remove(k);
-    settings.calendar = { token: next ?? token, id: cfg.calendarId, horizon: !token || from !== null ? range.ceilMs : was?.horizon };
+    if (full) first(missing('calendar', staleCalendarPages(pages.live('e:').map(i => ({ ...i, event_id: i.k.slice(2), start_iso: i.date ?? null })), new Set(events.map(e => e.id)), range)).map(i => ({ k: i.k, unlisted: true as const })));
+    settings.calendar = { token: next ?? token, id: cfg.calendarId, since: token ? was!.since : range.floorMs, horizon: !token || from !== null ? range.ceilMs : was?.horizon };
     save();
     await drain('e', id => client.getEvent(cfg.account, cfg.calendarId, id), (_, e) => apply(e));
   }
@@ -409,12 +414,13 @@ export async function addGoogle(config: RustNextConfig, args: string[], sources:
   await preflightGoogleAccess({ access, tokenCommand: flags.get('--token-command'), tokenEnv: flags.get('--token-env'), account, services, tuning });
   if (!sources.some(s => s.id === word)) {
     await newSource(config, word);
-    if (flags.has('--federated')) await ask(config, { op: 'change_source', source: word, open: true });
   }
+  if (flags.has('--federated') || flags.has('--no-federated')) await ask(config, { op: 'change_source', source: word, open: flags.has('--federated') });
+  const { open } = ((await ask(config, { op: 'sources' })).sources as Array<{ id: string; open: boolean }>).find(s => s.id === word)!;
   keep(config.dir, word, { ...was, config: {
     g_account: account, g_services: (services ?? ALL_GOOGLE_SERVICES).join(','), g_history_days: tuning.historyDays, ...googleTuningConfig(tuning),
     ...(access && access !== 'vault' ? { g_access: access } : {}), ...(flags.has('--token-command') ? { g_token_command: flags.get('--token-command') } : {}), ...(flags.has('--token-env') ? { g_token_env: flags.get('--token-env') } : {}),
   }, ...(flags.has('--redact-credentials') || was?.redact_credentials ? { redact_credentials: true } : {}) });
-  if (json) { await writeJsonDocument(JSON.stringify({ id: word, name: word, kind: 'google', account, services: services ?? ALL_GOOGLE_SERVICES, federated: flags.has('--federated') })); return; }
-  process.stdout.write(`${was ? 'Changed' : 'Added'} ${word}: ${(services ?? ALL_GOOGLE_SERVICES).join(', ')} of ${account}. ${flags.has('--federated') ? 'Everybody in this brain reads what isn\'t private in it.' : 'Only you read it.'}\n\`gbrain sync --source ${word}\` reads it now, the last ${tuning.historyDays} days first.\n`);
+  if (json) { await writeJsonDocument(JSON.stringify({ id: word, name: word, kind: 'google', account, services: services ?? ALL_GOOGLE_SERVICES, federated: open })); return; }
+  process.stdout.write(`${was ? 'Changed' : 'Added'} ${word}: ${(services ?? ALL_GOOGLE_SERVICES).join(', ')} of ${account}. ${open ? 'Everybody in this brain reads what isn\'t private in it.' : 'Only you read it.'}\n\`gbrain sync --source ${word}\` reads it now, the last ${tuning.historyDays} days first.\n`);
 }

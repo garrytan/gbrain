@@ -50,6 +50,8 @@ const google = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
     events.changed = [];
     return answer({ items: events.all.filter(e => { const at = Date.parse((e.start as { dateTime: string }).dateTime); return at >= from! && at < to!; }), nextSyncToken: 'next' });
   }
+  const single = /\/events\/([^/?]+)$/.exec(url.pathname)?.[1];
+  if (single) { const is = events.all.find(e => e.id === single); return is ? answer(is) : answer({ error: { code: 404, message: 'gone' } }, 404); }
   return answer({ error: { code: 400, message: `unhandled ${url.pathname}` } }, 400);
 } });
 const env = { ...rest, GBRAIN_HOME: home, HOME: home, TZ: 'UTC', PATH: rest.PATH!, FAKE_TOKEN: 'made-up', GBRAIN_GOOGLE_API_BASE_URL: `http://127.0.0.1:${google.port}` };
@@ -175,6 +177,32 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect(did(await sync('mail'))).toEqual([1, 0, 0, {}]);
     const text = await page(slug, 'mail');
     for (const has of ['Fourth thread.', 'A note on the fourth.']) expect(text.split(has).length).toBe(2);
+    // Purged while it was away, it stays away.
+    mail.threads.get('aaa4')!.messages[0]!.labelIds = ['TRASH'];
+    changed('aaa4');
+    expect(did(await sync('mail'))).toEqual([0, 1, 0, {}]);
+    const { revision: at } = JSON.parse(await ok(['get', slug, '--source', 'mail', '--include-deleted', '--json']));
+    await ok(['delete', slug, '--source', 'mail', '--purge', '--expected-revision', at]);
+    mail.threads.get('aaa4')!.messages[0]!.labelIds = ['INBOX'];
+    changed('aaa4');
+    expect(did(await sync('mail'))).toEqual([0, 0, 0, {}]);
+    expect(await there(slug, 'mail')).toBe(false);
+  }, 60_000);
+
+  test('a note on a private page is not lost when a message of the thread goes', async () => {
+    addThread(mail, 'aab1', Date.now() - DAY, 'Fifth thread.', 'Fifth');
+    more('aab1', 'A second message.');
+    expect(did(await sync('mail'))).toEqual([1, 0, 0, {}]);
+    const slug = slugs('mail')['t:aab1']!;
+    await over(slug, 'mail', (await page(slug, 'mail')).replace(/^---\n/, '---\nvisibility: private\n'));
+    more('aab1', 'A third message.');
+    expect(did(await sync('mail'))).toEqual([1, 0, 0, {}]);
+    await over(slug, 'mail', (await page(slug, 'mail')).replace('Fifth thread.', 'Fifth thread.\n\nA note in the middle.\n'));
+    mail.threads.get('aab1')!.messages.pop();
+    changed('aab1');
+    const ran = await sync('mail');
+    expect([ran.saved, ran.notes]).toEqual([0, [expect.stringContaining(slug)]]);
+    expect(await page(slug, 'mail')).toContain('A note in the middle.');
   }, 60_000);
 
   test('an expired history, a thread that fails and a usage limit lose nothing', async () => {
@@ -250,8 +278,18 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     expect(did(await sync('days'))).toEqual([0, 1, 0, {}]);
     events.all = [event('e1', 'Tea', now + 4 * DAY)];
     expect(did(await sync('days', '--full'))).toEqual([1, 0, 0, {}]);
+    // A list that leaves out an event that is still there takes no page away.
+    const [tea] = events.all;
+    events.all = Object.assign([] as Item[], { find: () => tea });
+    expect(did(await sync('days', '--full'))).toEqual([0, 0, 0, {}]);
     events.all = [];
     expect(did(await sync('days', '--full'))).toEqual([0, 1, 0, {}]);
+    // Going further back reads what was before.
+    events.all = [event('e9', 'Long ago', now - 200 * DAY)];
+    expect(did(await sync('days'))).toEqual([0, 0, 0, {}]);
+    await add('days', 'calendar', '--history-days', '300');
+    expect(did(await sync('days'))).toEqual([1, 0, 0, {}]);
+    expect(did(await sync('days'))).toEqual([0, 0, 0, {}]);
   }, 60_000);
 
   test('what isn\'t there yet is refused, and the same command again changes the settings', async () => {
@@ -265,6 +303,11 @@ describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
     await add('mail', 'gmail', '--redact-credentials', '--history-days', '30');
     const kept = JSON.parse(readFileSync(join(dir, 'google', 'mail.json'), 'utf8'));
     expect([kept.redact_credentials, kept.config.g_history_days, kept.gmail.history !== undefined]).toEqual([true, 30, true]);
+    const isOpen = async () => JSON.parse(await ok(['sources', 'list', '--json'])).sources.find((s: { id: string }) => s.id === 'mail').federated;
+    for (const [how, open] of [['--federated', true], ['--json', true], ['--no-federated', false], ['--json', false]] as const) {
+      const said = await add('mail', 'gmail', ...new Set([how, '--json']));
+      expect([JSON.parse(said).federated, await isOpen()]).toEqual([open, open]);
+    }
     const file = join(dir, 'google', 'mail.json');
     writeFileSync(file, JSON.stringify({ ...kept, config: { ...kept.config, g_private_senders_file: '/tmp/none' } }));
     expect((await gbrain(['sync', '--source', 'mail'])).all).toContain('private senders');
