@@ -523,6 +523,7 @@ test/entity-duplicates-finder.test.ts
 test/entity-markdown-file-names-13278.test.ts
 test/eval-log-tables-parity.test.ts
 test/export-restore-only-in-place.test.ts
+test/export-skipped-names-11919.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
 test/extract-atoms-concurrent-run-7923.test.ts
 test/extract-atoms-input-truncated-6503.test.ts
@@ -1423,6 +1424,7 @@ test/shared-skills-retention-capacity.test.ts
 test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
 test/slack-large-day.test.ts
+test/slash-command-args-scrubber.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
@@ -1455,6 +1457,7 @@ test/strict-fact-paths-gst2692.test.ts
 test/strict-fallback-refusal-gst2635.test.ts
 test/strip-nul-page-writes-gst3170.test.ts
 test/stuck-recovery-keeps-text.test.ts
+test/sweep-hook-corpus-folder-13376.serial.test.ts
 test/sweep-segmented-entity-9279.test.ts
 test/sync-absent-from-worktree-s27.test.ts
 test/sync-admission-6712.test.ts

@@ -4,8 +4,8 @@
  * `gbrain export`. runImport throws ImportAbortError with the returned reason; the CLI prints nothing more, so the
  * reason and next step print here.
  */
-import { lstatSync, readdirSync, readFileSync, type Stats } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, type Stats } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../core/company-brain/profile.ts';
 import { EXPORT_COMPLETE_STATUS, EXPORT_MARKER } from '../core/export-stage.ts';
@@ -13,6 +13,7 @@ import { readGuestSource } from '../core/guests/sources.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { assertNotOwnedRoot } from '../core/owned-folder/paths.ts';
 import { shellQuote } from '../core/shell-quote.ts';
+import { hasMalformedPathSegment } from '../core/sync.ts';
 import { rethrowHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
 import { errnoCodeOf, isConfirmedMissingError } from './sync/uncheckable.ts';
 
@@ -76,6 +77,28 @@ export function incompleteExportProblem(dir: string): { marker: string; unreadab
     if (stat?.isFile() && readFileSync(marker, 'utf8').replaceAll('\r\n', '\n').trimEnd() === EXPORT_COMPLETE_STATUS) return null;
   } catch (e) { unreadable = errnoCodeOf(e); }
   return { marker, unreadable };
+}
+
+/**
+ * #11919: `files` plus the pages a completed gbrain export holds under names the walk leaves out (`log.md`, `vendor/x.md`).
+ * In a person's own folder such files are usually no notes; in an export every one is a page. An export that became a Git
+ * checkout is the person's own folder again.
+ */
+export function withExportedPages(dir: string, files: string[]): string[] {
+  if (!existsSync(join(dir, EXPORT_MARKER)) || incompleteExportProblem(dir) || existsSync(join(dir, '.git'))) return files;
+  const pages: string[] = [];
+  const walk = (folder: string): void => {
+    let entries;
+    // silent-read-ok: the import's own walk has already reported a folder it could not read
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const path = join(folder, entry.name);
+      if (entry.name.startsWith('.') || hasMalformedPathSegment(relative(dir, path).split(sep).join('/'))) continue;
+      if (entry.isDirectory()) walk(path); else if (entry.isFile() && entry.name.endsWith('.md')) pages.push(path);
+    }
+  };
+  walk(dir);
+  return [...new Set([...files, ...pages])].sort();
 }
 
 /** True only when the directory was listed and holds no status file. */
