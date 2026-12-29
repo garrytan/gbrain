@@ -3,7 +3,7 @@
 use crate::files::{Files, read, sync_dir, sync_objects};
 use crate::run::{Going, Objects, git, line, output, run};
 use crate::{Error, Result, Save, Step, Who};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
@@ -140,6 +140,21 @@ pub struct Changed {
     pub anew: bool,
     /// Files that are left out because their names aren't UTF-8, and whether they are there now.
     pub odd: BTreeMap<String, bool>,
+}
+
+/// When files were first and last changed, in seconds since 1970.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Times {
+    files: HashMap<String, (u64, u64)>,
+    /// The time of the newest commit.
+    newest: u64,
+}
+impl Times {
+    /// Of one that only a merge has changed, no commit says it. It's no newer than the newest.
+    pub fn of(&self, path: &str) -> Option<(u64, u64)> {
+        let newest = (self.newest != 0).then_some((self.newest, self.newest));
+        self.files.get(path).copied().or(newest)
+    }
 }
 
 /// Git's lock on the index, as long as this lives.
@@ -1074,6 +1089,46 @@ impl Repo {
             .iter()
             .filter_map(|d| Some((short(&d.from)?, short(&d.to)?)));
         Ok(all.collect())
+    }
+    /// When each file was first and last changed, by the commits after `since` or by all of them. Read as Git says it, because there can be very many.
+    pub fn times(&self, since: Option<&str>, to: &str) -> Result<Times> {
+        let after = since.filter(|s| self.is_part_of(s, to));
+        let mut c = self.git();
+        // Somebody's settings for his own `git log` don't count here.
+        c.args(["-c", "log.showRoot=true", "-c", "log.follow=false", "log"])
+            .args(["--no-show-signature", "--no-color", "--reverse"])
+            .args(["--topo-order", "--name-status", "-z", "-M"])
+            .args(["--format=%x01%ct"])
+            .arg(after.map_or(to.into(), |s| format!("{s}..{to}")))
+            .args(["--", self.here()]);
+        let mut all = Times::default();
+        let (mut now, mut how, mut from) = (0, String::new(), None);
+        crate::run::parts(&mut c, |part| {
+            let part = text(part);
+            if how.is_empty() {
+                match part.trim_start().strip_prefix('\u{1}') {
+                    Some(at) => {
+                        now = at.trim().parse().unwrap_or(0);
+                        all.newest = all.newest.max(now);
+                    }
+                    None => how = part.trim().into(),
+                }
+                return;
+            }
+            if how.starts_with(['R', 'C']) && from.is_none() {
+                from = Some(part);
+                return;
+            }
+            let moved = from.take().filter(|_| how.starts_with('R'));
+            how.clear();
+            let short = |p: &str| p.strip_prefix(&self.files.prefix).map(String::from);
+            let was = moved.and_then(|p| all.files.remove(&short(&p)?));
+            if let Some(path) = short(&part).filter(|_| now != 0) {
+                let its = all.files.entry(path).or_insert(was.unwrap_or((now, now)));
+                *its = (its.0.min(now), its.1.max(now));
+            }
+        })?;
+        Ok(all)
     }
     /// Whether the history of `to` has this commit.
     pub fn is_part_of(&self, commit: &str, to: &str) -> bool {
