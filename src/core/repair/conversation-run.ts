@@ -6,7 +6,7 @@
  * source or one model (`write_origin.model`, recorded since this kind exists). A fact is expired, never deleted, and
  * carries `write_origin.taken_back` (the group's id and its slot), which is all an undo needs; it is no withdrawal, so a
  * later extraction may save the same claim again. With the marks goes what the run read in the page's saved progress and window
- * records (readWindowsAgain), so that text is read again and what other runs paid for is not.
+ * records (readWindowsAgain), so that text is read again and what other runs paid for is not; an undo puts the records back.
  *
  * Kept, and counted by reason (KEPT_DETAILS): what the owner confirmed, edited, corrected or built on.
  *
@@ -50,6 +50,8 @@ const EXAMPLES = 5;
 const GROUP_ID_CHARS = 12;
 const EXAMPLE_CHARS = 160;
 const MARKS = [...AUDIT_ROW_SOURCES];
+/** A page's reading records as they were before a take-back lie together in one record of the page below this id: no reader of the pipeline uses it, a purge finds its text, and finishing the page clears it. */
+const SAVED_READING = -(2 ** 40);
 
 /** What the command line selects: the window of a run (`until` a concrete instant), or the taken-back group to undo. */
 export interface ConversationRunSelection { since?: string; until?: string; model?: string; undo?: string }
@@ -74,13 +76,15 @@ interface ApprovedStep { source_id: string; step: RunStep; selection: string }
 interface RunItem extends RepairItem { step: RunStep; hash: string }
 
 /** What one database step changed. */
-interface StepCounts { facts: number; changed: number; marks: number; given_back: number; read_again: number }
-const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back: 0, read_again: 0 });
+interface StepCounts { facts: number; changed: number; marks: number; given_back: number; reading: number; read_again: number }
+const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back: 0, reading: 0, read_again: 0 });
 
 const inWindow = (f: string, since: string, until: string, model: string) => `(${f}.created_at >= ${since}::timestamptz AND ${f}.created_at < ${until}::timestamptz
   AND (${model}::text IS NULL OR ${f}.write_origin->>'model' = ${model}::text))`;
 /** SQL: the reading record `d` was first written in the run and not touched since. A later run rewrites the records it only reuses, their model too, but keeps `created_at`. */
-const readByRun = (d: string, since: string, until: string) => `(${d}.created_at >= ${since}::timestamptz AND ${d}.updated_at < ${until}::timestamptz)`;
+const readByRun = (d: string, since: string, until: string) => `(${d}.occurrence_id > ${SAVED_READING} AND ${d}.created_at >= ${since}::timestamptz AND ${d}.updated_at < ${until}::timestamptz)`;
+/** SQL: record `d` holds the reading of its page as it was before a take-back. */
+const savedReading = (d: string) => `${d}.pipeline='conversation_facts' AND ${d}.occurrence_id < ${SAVED_READING}`;
 /** One page's rows by its index, which holds numbered rows (every row of the extractor has a number); a whole table is read per page otherwise. */
 const onPage = (f: string, slug: string) => `${f}.source_markdown_slug=${slug} AND ${f}.row_num IS NOT NULL`;
 const ofPage = (f: string, slug: string | null) => slug === null ? 'AND $6::text IS NULL' : `AND ${onPage(f, '$6::text')}`;
@@ -211,7 +215,7 @@ export const conversationRunRepair: RepairHandler = {
     const { step } = item;
     const counts = await pagesStep(ctx.engine, item, opts?.runId ?? item.hash);
     const detail = Object.fromEntries(Object.entries(counts).filter(([, count]) => count > 0));
-    const did = counts.facts + counts.marks + counts.given_back > 0;
+    const did = counts.facts + counts.marks + counts.given_back + counts.reading > 0;
     return did ? { applied: true, outcome: step.op === 'take' ? 'taken_back' : 'restored', detail }
       : { applied: false, outcome: counts.read_again ? 'read_again_since' : 'changed_since_preview', detail };
   },
@@ -292,6 +296,13 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, sel
       SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids, count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts, count(*) FILTER (WHERE source<>$3)::int AS marks,
              count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back, min(expired_at) AS at
         FROM facts WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin->'taken_back'->>'id'=$2 GROUP BY 1,2) g ORDER BY 1,2`, [scope.source_ids, id, RUN_SOURCE]);
+  // Of a conversation with no fact and no mark yet, only the reading was taken back.
+  for (const page of await engine.executeRaw<{ source_id: string; slug: string; later: boolean }>(`SELECT p.source_id, p.slug, EXISTS (${laterReadingSql('d')}) AS later FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id
+    WHERE p.source_id=ANY($1::text[]) AND p.deleted_at IS NULL AND ${savedReading('d')} AND d.output->>'taken_back'=$2 ORDER BY 1,2`, [scope.source_ids, id])) {
+    const row = rows.find(r => r.source_id === page.source_id && r.slug === page.slug);
+    if (row) row.later ||= page.later;
+    else rows.push({ ...page, ids: [], facts: 0, marks: 0, given_back: 0, again: false });
+  }
   if (!rows.length) {
     const known = await engine.executeRaw<{ id: string; at: string; facts: number }>(`SELECT write_origin->'taken_back'->>'id' AS id, min(${iso('expired_at')}) AS at, count(*)::int AS facts FROM facts
       WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin ? 'taken_back' AND expired_at IS NOT NULL GROUP BY 1 ORDER BY 2 DESC NULLS LAST LIMIT 10`, [scope.source_ids]);
@@ -316,6 +327,9 @@ const readAgainSql = (source: string, slug: string, at: string) => `SELECT 1 FRO
 /** SQL: a later take-back of the page took back facts that group `id` had given back, so that one is undone first. */
 const laterGroupSql = (source: string, slug: string, id: string) => `SELECT 1 FROM facts n WHERE n.source_id=${source} AND ${onPage('n', slug)} AND n.source LIKE '${RUN_SOURCE}%'
   AND jsonb_path_exists(n.write_origin->'taken_back'->'prev', '$.**.id ? (@ == $id)', jsonb_build_object('id',${id}::text))`;
+
+/** SQL: a later take-back changed the reading of the same page, so that one is undone first. */
+const laterReadingSql = (d: string) => `SELECT 1 FROM page_segment_derivations l WHERE l.page_id=${d}.page_id AND ${savedReading('l')} AND l.occurrence_id < ${d}.occurrence_id`;
 
 const stepKeys = (sourceId: string, step: RunStep) => step.pages.map(({ slug }) => ({ sourceId, slug }));
 
@@ -389,7 +403,7 @@ async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, windo
   counts.given_back += older.length;
   const [current] = await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, page.slug]);
   if (!current) return;
-  await readWindowsAgain(tx, Number(current.id), sourceId, page.slug, window, goes);
+  counts.reading += await readWindowsAgain(tx, Number(current.id), sourceId, page.slug, id, window, goes);
   await bumpConversationPublicationSeq(tx, sourceId, page.slug);
 }
 
@@ -397,28 +411,51 @@ async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, windo
  * Makes the page's saved reading forget what the run read, window by window, and keeps every other window as paid for:
  * a window goes when one of its facts was just taken back, and from a record only the run wrote, unless a fact that stays
  * was found in it (an earlier run's window moves into the record of the section that grew). A replacement still being
- * read holds its facts beside its progress (ids below 0), so there the run's own ids say what it read.
+ * read holds its facts beside its progress (ids below 0), so there the run's own ids say what it read. The records it
+ * changes are saved for the undo first. Returns how many it changed.
  */
-async function readWindowsAgain(tx: BrainEngine, pageId: number, sourceId: string, slug: string, window: RunWindow, goes: number[]): Promise<void> {
+async function readWindowsAgain(tx: BrainEngine, pageId: number, sourceId: string, slug: string, id: string, window: RunWindow, goes: number[]): Promise<number> {
   const own = new Set(window.model ? [] : (await tx.executeRaw<{ id: number | string }>(`SELECT d.occurrence_id AS id FROM page_segment_derivations d
     WHERE d.page_id=$1 AND d.pipeline='conversation_facts' AND ${readByRun('d', '$2', '$3')}`, [pageId, window.since, window.until])).map(row => Number(row.id)));
   const found = await tx.executeRaw<{ at: string; gone: boolean }>(`SELECT DISTINCT (f.source_window->>'occurrence_id')||':'||(f.source_window->>'window_text_sha') AS at, f.id=ANY($3::bigint[]) AS gone
     FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.source=$4 AND f.source_window IS NOT NULL AND (f.expired_at IS NULL OR f.id=ANY($3::bigint[]))`, [sourceId, slug, goes, RUN_SOURCE]);
   const gone = new Set(found.filter(row => row.gone).map(row => row.at)), stays = new Set(found.filter(row => !row.gone).map(row => row.at));
-  if (!own.size && !gone.size) return;
-  const rows = await tx.readSegmentDerivations(pageId, { kind: 'conversation_facts' });
+  if (!own.size && !gone.size) return 0;
+  const all = await tx.readSegmentDerivations(pageId, { kind: 'conversation_facts' });
   const retired = new Set<number>(), trimmed: SegmentDerivationInput[] = [];
-  for (const row of rows) {
-    const id = row.occurrenceId, mine = own.has(id), list = id === WHOLE_PAGE_OCCURRENCE_ID ? 'completed' : 'windows';
-    if (id < WHOLE_PAGE_OCCURRENCE_ID) { if (mine) retired.add(id); continue; }
+  for (const row of all) {
+    const at = row.occurrenceId, mine = own.has(at), list = at === WHOLE_PAGE_OCCURRENCE_ID ? 'completed' : 'windows';
+    if (at < WHOLE_PAGE_OCCURRENCE_ID) { if (mine) retired.add(at); continue; }
     const output = (row.output ?? {}) as { staged?: boolean } & Partial<Record<typeof list, Array<{ ordinal: number; sha: string }>>>;
     const read = output[list] ?? [];
-    const left = read.filter(w => output.staged ? !mine && !own.has(stagedOccurrenceIdForOrdinal(w.ordinal)) : !gone.has(`${id}:${w.sha}`) && (!mine || stays.has(`${id}:${w.sha}`)));
+    const left = read.filter(w => output.staged ? !mine && !own.has(stagedOccurrenceIdForOrdinal(w.ordinal)) : !gone.has(`${at}:${w.sha}`) && (!mine || stays.has(`${at}:${w.sha}`)));
     if (left.length < read.length && left.length) trimmed.push({ ...row, state: 'partial', output: { ...output, [list]: left } });
-    else if (left.length < read.length || (mine && !read.length)) retired.add(id);
+    else if (left.length < read.length || (mine && !read.length)) retired.add(at);
   }
-  if (retired.size) await tx.retireSegmentDerivations(pageId, rows.map(row => row.occurrenceId).filter(id => !retired.has(id)), { kind: 'conversation_facts' });
+  const changed = [...retired, ...trimmed.map(row => row.occurrenceId)], ids = all.map(row => row.occurrenceId), savedAt = Math.min(SAVED_READING, ...ids) - 1;
+  if (!changed.length) return 0;
+  await tx.executeRaw(`INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, output)
+    SELECT d.page_id, 'conversation_facts', $3::bigint, 0, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'skipped', jsonb_build_object('taken_back',$4::text,'rows',jsonb_agg(to_jsonb(d)))
+      FROM page_segment_derivations d WHERE d.page_id=$1 AND d.pipeline='conversation_facts' AND d.occurrence_id=ANY($2::bigint[]) GROUP BY d.page_id`,
+  [pageId, changed, savedAt, id]);
+  if (retired.size) await tx.retireSegmentDerivations(pageId, [savedAt, ...ids.filter(at => !retired.has(at))], { kind: 'conversation_facts' });
   if (trimmed.length) await tx.upsertSegmentDerivations(trimmed);
+  return changed.length;
+}
+
+/** Puts the page's reading records back as they were, unless something read the page since: then what is there stays. */
+async function restoreReading(tx: BrainEngine, sourceId: string, slug: string, id: string): Promise<number> {
+  const [saved] = await tx.executeRaw<{ page_id: number; at: number | string; untouched: boolean }>(`SELECT d.page_id, d.occurrence_id AS at, NOT EXISTS (SELECT 1 FROM page_segment_derivations n
+      WHERE n.page_id=d.page_id AND n.pipeline=d.pipeline AND n.occurrence_id > ${SAVED_READING} AND n.updated_at > d.created_at) AS untouched
+    FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL AND ${savedReading('d')} AND d.output->>'taken_back'=$3`, [sourceId, slug, id]);
+  if (!saved) return 0;
+  const one = [saved.page_id, saved.at], rows = `SELECT r.* FROM page_segment_derivations s, jsonb_populate_recordset(NULL::page_segment_derivations, s.output->'rows') r WHERE s.page_id=$1 AND s.pipeline='conversation_facts' AND s.occurrence_id=$2::bigint`;
+  if (saved.untouched) {
+    await tx.executeRaw(`DELETE FROM page_segment_derivations d WHERE d.page_id=$1 AND d.pipeline='conversation_facts' AND d.occurrence_id IN (SELECT occurrence_id FROM (${rows}) r)`, one);
+    await tx.executeRaw(`INSERT INTO page_segment_derivations ${rows}`, one);
+  }
+  await tx.executeRaw("DELETE FROM page_segment_derivations WHERE page_id=$1 AND pipeline='conversation_facts' AND occurrence_id=$2::bigint", one);
+  return saved.untouched ? 1 : 0;
 }
 
 /** Puts a fact's slot back from its marker, unless another row of the page took the slot's key meanwhile. */
@@ -435,9 +472,9 @@ async function restorePage(tx: BrainEngine, sourceId: string, id: string, page: 
       f.write_origin->'taken_back' ? 'was' AS given_back, f.superseded_by IS NOT NULL OR ${withdrawn('f', 'fp')} AS stays_gone, ${KEPT_COLUMNS}
     FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3
     ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id, page.rows ?? []]);
-  if (!rows.length) return;
   const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(f.expired_at) AS at FROM facts f WHERE f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3) g
-    WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})`, [sourceId, slug, id, page.rows ?? []]);
+    WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})
+      OR EXISTS (SELECT 1 FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL AND ${savedReading('d')} AND d.output->>'taken_back'=$3 AND EXISTS (${laterReadingSql('d')}))`, [sourceId, slug, id, page.rows ?? []]);
   if (again) { counts.read_again++; return; }
   // A given-back fact the owner has confirmed, corrected or built on since is his: it stays, and only leaves the group.
   const leaves = (row: typeof rows[number]) => row.given_back ? !row.expired && keptBecause({ ...row, made_into_a_take: false }) !== null : row.stays_gone;
@@ -453,5 +490,8 @@ async function restorePage(tx: BrainEngine, sourceId: string, id: string, page: 
   }
   // A forgotten or corrected fact stays gone; it only leaves the group, so an earlier take-back can still be undone.
   for (const row of rows.filter(leaves)) await tx.executeRaw(`UPDATE facts SET write_origin=${unmarked} WHERE id=$1`, [row.id]);
+  const reading = await restoreReading(tx, sourceId, slug, id);
+  counts.reading += reading;
+  if (!rows.length && !reading) { counts.read_again++; return; }
   await bumpConversationPublicationSeq(tx, sourceId, slug);
 }

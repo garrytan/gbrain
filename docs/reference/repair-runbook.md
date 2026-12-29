@@ -3037,10 +3037,10 @@ batch of conversations that can't be changed stays whole: the result stops with
 
 An undo restores the group as it was, except a fact you forgot since and a
 conversation that was read again since. An older fact that came back and that
-you confirmed or built on since stays too. Two take-backs of the same
-conversation are undone in reverse order. After an undo, the parts of a very
-long conversation that were taken back are read, and paid for, again when it
-next grows.
+you confirmed or built on since stays too. What the run had read counts as
+read again, so nothing is paid for twice, unless an extraction read part of
+the conversation in between: then only that newer reading counts. Two
+take-backs of the same conversation are undone in reverse order.
 
 <a id="conversation-labels"></a>
 ### Conversation labels

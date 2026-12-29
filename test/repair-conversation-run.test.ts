@@ -119,13 +119,26 @@ const records = (engine: BrainEngine, slug: string, rows: Array<[id: number, cre
     SELECT id, 'conversation_facts', $2, 1, decode(repeat('00',32),'hex'), decode(repeat('00',32),'hex'), 'partial', $3::text::timestamptz, $4::text::timestamptz FROM pages WHERE slug=$1`, [slug, id, created, updated ?? created]);
 });
 const recorded = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ id: number }>(`SELECT occurrence_id AS id FROM page_segment_derivations
-  WHERE pipeline='conversation_facts' AND page_id=(SELECT id FROM pages WHERE slug=$1) ORDER BY 1`, [slug])).map(row => Number(row.id));
+  WHERE pipeline='conversation_facts' AND occurrence_id > -1000 AND page_id=(SELECT id FROM pages WHERE slug=$1) ORDER BY 1`, [slug])).map(row => Number(row.id));
 
 /** A take an older gbrain made from saved facts, by itself. */
 const madeIntoTake = (engine: BrainEngine, ...claims: Claim[]) => fixture(engine, async () => {
   const [take] = await engine.executeRaw<{ id: number }>("INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) SELECT id, 1, $2, 'fact', 'self', 0.9 FROM pages WHERE slug=$1 RETURNING id", [ACME, claims[0]!.fact]);
   await engine.executeRaw('UPDATE facts SET consolidated_at=now(), consolidated_into=$1 WHERE fact=ANY($2::text[]) AND expired_at IS NULL', [take!.id, text(...claims)]);
 });
+
+/** The reading records of one conversation, whole. */
+const reading = async (engine: BrainEngine, slug: string) => engine.executeRaw(`SELECT to_jsonb(d) AS row FROM page_segment_derivations d
+  WHERE pipeline='conversation_facts' AND page_id=(SELECT id FROM pages WHERE slug=$1) ORDER BY occurrence_id`, [slug]);
+/** Takes a run back and undoes that: the reading records of `slug` change, and are as they were afterwards. */
+async function thereAndBack(world: World, slug: string, window: string[]): Promise<void> {
+  const before = [await reading(world.engine, slug), (await state(world)).facts];
+  const taken = await approve(world, await repair(world, window));
+  expect(taken.outcomes).toEqual({ taken_back: 1 });
+  expect(await reading(world.engine, slug)).not.toEqual(before[0]!);
+  expect((await approve(world, await repair(world, ['--undo', taken.details!.id]))).outcomes).toEqual({ restored: 1 });
+  expect([await reading(world.engine, slug), (await state(world)).facts]).toEqual(before);
+}
 
 interface Result { affected: number; residuals: Record<string, number>; applied: number; apply_command: string; outcomes?: Record<string, number>; details?: Record<string, any>; warnings?: string[]; stopped?: { reason: string; message: string } }
 async function capture(run: () => Promise<unknown>): Promise<{ out: string; err: string; exitCode: number | string | undefined }> {
@@ -321,7 +334,7 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     await approve(w, preview);
     expect((await activeFacts(engine)).sort()).toEqual(text(LATER, USED, revenue(20, '2026-02-01', 1), revenue(30, '2026-03-01', 1)).sort());
     expect(await engine.executeRaw('SELECT active FROM takes')).toEqual([{ active: true }]);
-    expect((await engine.executeRaw<{ id: number }>("SELECT occurrence_id AS id FROM page_segment_derivations WHERE pipeline='conversation_facts'")).map(row => Number(row.id)).sort()).toEqual([-1, 2]);
+    expect((await engine.executeRaw<{ id: number }>("SELECT occurrence_id AS id FROM page_segment_derivations WHERE pipeline='conversation_facts' AND occurrence_id > -1000")).map(row => Number(row.id)).sort()).toEqual([-1, 2]);
   }), 120_000);
 
   test('reading of an earlier or a later run stays, whatever it only passed over', world(async w => {
@@ -377,6 +390,7 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
       const before = await facts();
       expect([first.length > 100, run.length > 0, run.length < 10, later.length > 0]).toEqual([true, true, true, grows]);
 
+      await thereAndBack(w, slug, ['--since', since, '--until', until]);
       await approve(w, await repair(w, ['--since', since, '--until', until]));
       const again = (await read(engine, slug)).calls;
       expect(again.filter(text => first.includes(text) || later.includes(text)).length).toBe(0);
@@ -387,6 +401,32 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
       expect(before.filter(f => !ids.has(f.id)).length).toBe(again.length);
       expect(kept.filter(f => ids.has(f.id)).length).toBeGreaterThan(100);
     }
+  }), 300_000);
+
+  test('after an undo a long conversation that grows is not paid for again, and reading done in between stays', world(async w => {
+    const { engine } = w;
+    if (w.root) return;
+    await fixture(engine, async () => { for (const key of [PAGE_EMBED_CAP_KEY, PAGE_DERIVATION_CAP_KEY]) await engine.setConfig(key, 'off'); });
+    const slug = 'conversations/2025-01-01-undone', body = chatDays(0, 100, 1);
+    await put(w, slug, chatPage('Undone', body));
+    const since = await databaseInstant(engine, { floor: true });
+    const first = (await read(engine, slug)).calls;
+    await thereAndBack(w, slug, ['--since', since]);
+    await put(w, slug, chatPage('Undone', `${body}\n\n${chatDays(100, 2, 1)}`));
+    const grown = (await read(engine, slug)).calls;
+    expect([grown.length > 0, grown.length < 10, grown.filter(text => first.includes(text))]).toEqual([true, true, []]);
+
+    const short = 'conversations/2025-01-01-between';
+    await put(w, short, chatPage('Between', chatDays(0, 4, 2)));
+    const run = await databaseInstant(engine, { floor: true });
+    await expect(read(engine, short, { abortAfter: 2 })).rejects.toThrow('aborted');
+    const facts = (await activeFacts(engine)).length;
+    const taken = await approve(w, await repair(w, ['--since', run]));
+    expect((await activeFacts(engine)).length).toBe(facts - 2);
+    await records(engine, short, [[0, await databaseInstant(engine)]]);
+    await approve(w, await repair(w, ['--undo', taken.details!.id]));
+    expect((await activeFacts(engine)).length).toBe(facts);
+    expect(await recorded(engine, short)).toEqual([0]);
   }), 300_000);
 
   test('of a conversation several runs are still reading, only the sections of the run taken back are paid for again', world(async w => {
@@ -410,6 +450,7 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     const middle = await stopped();
     await stopped();
     expect(await progress()).toMatchObject({ segment_count: 10, completed: [0, 1, 2, 3, 4, 5].map(ordinal => ({ ordinal })) });
+    await thereAndBack(w, slug, middle);
     await take(middle);
     expect((await progress()).completed.map(section => section.ordinal)).toEqual([0, 1, 4, 5]);
     expect((await read(engine, slug)).calls.length).toBe(6);
@@ -423,6 +464,8 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
     await stopped();
     const { segment_count: sections, staged } = await progress();
     expect([staged, (await progress()).completed.length]).toEqual([true, 6]);
+    // No fact of this run is saved yet, only what it read.
+    await thereAndBack(w, slug, replaced);
     await take(replaced);
     expect((await progress()).completed.map(section => section.ordinal)).toEqual([0, 1, 4, 5]);
     await take(whole);
