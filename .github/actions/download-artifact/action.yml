@@ -1,0 +1,44 @@
+name: Download an artifact, with retries
+description: >-
+  actions/download-artifact, tried up to three times. The action itself gives up on the first dropped connection to
+  GitHub's artifact service (ECONNRESET), which failed jobs whose tests had passed. Only the transfer is repeated.
+inputs:
+  name:
+    description: Artifact name.
+    default: ''
+  path:
+    description: Where to put the files.
+    required: true
+  pattern:
+    description: Download every artifact whose name matches, each into its own folder.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 10
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 30
+    - if: steps.second.outcome == 'failure'
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}

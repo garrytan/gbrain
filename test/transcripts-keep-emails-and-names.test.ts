@@ -396,6 +396,11 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
     }));
     const pages = async () => (await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'conversations' AND deleted_at IS NULL AND slug NOT LIKE 'conversations/days/%' ORDER BY slug")).map(row => row.compiled_truth);
+    /** The pages as an earlier version left them: its text under a hash of that text, and indexed. With today's hash left on it, a page the indexer has read again passes for unchanged. */
+    const savedAs = async (text: string) => {
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = ${text}, content_hash = 'earlier' WHERE source_id = 'conversations'`);
+      await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE source_id = 'conversations'");
+    };
     /** The row as earlier versions wrote it: where a secret stood in its message, not which login it was. */
     const placesOnly = () => engine.executeRaw("UPDATE config SET value = replace((value::jsonb - 'logins')::text, '\"logins\": true', '\"was\": true') WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'");
     /** As a release saved it that masked every address and recorded no login. */
@@ -491,7 +496,7 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       await save(10, said);
       // As the earlier version left them: the login on the page, and its own rules in the ledger.
       const olderRules = createHash('sha256').update('archive-redaction-1\u0000').digest('hex');
-      await engine.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, 'I tried <REDACTED:user-pattern> and', 'I tried p@ss.co and') WHERE source_id = 'conversations'");
+      await savedAs("replace(compiled_truth, 'I tried <REDACTED:user-pattern> and', 'I tried p@ss.co and')");
       await engine.executeRaw(`UPDATE config SET value = ((value::jsonb) || '{"redaction":"${olderRules}","hash":"earlier"}'::jsonb)::text WHERE key LIKE 'transcripts.archive.ledger.%' AND key LIKE '%2026-12-10'`);
       await placesOnly();
       expect((await pages())[1]).toContain('p@ss.co');
@@ -774,7 +779,7 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       await save(10, left);
       // As that version left them: every address hidden, the days finished, and its own rules in the ledger.
       const itsRules = createHash('sha256').update('archive-redaction-2\u0000').digest('hex');
-      await engine.executeRaw("UPDATE pages SET compiled_truth = regexp_replace(compiled_truth, '(bob|carol|dave)@widget-co.example', '<REDACTED:user-pattern>', 'g') WHERE source_id = 'conversations'");
+      await savedAs("regexp_replace(compiled_truth, '(bob|carol|dave)@widget-co.example', '<REDACTED:user-pattern>', 'g')");
       await engine.executeRaw(`UPDATE config SET value = jsonb_set((value::jsonb) || '{"redaction":"${itsRules}","hash":"earlier","reread":true}'::jsonb, '{ids}', '["only-on-page"]'::jsonb || (value::jsonb->'ids'))::text WHERE key LIKE 'transcripts.archive.ledger.%' AND (key LIKE '%2026-12-09' OR key LIKE '%2026-12-10')`);
       expect((await pages()).join('\n')).not.toContain('@widget-co.example');
       await save(10, left);
