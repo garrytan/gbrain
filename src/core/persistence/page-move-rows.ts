@@ -20,16 +20,18 @@ import { claimContextFacts, closeDoubtfulFacts } from './context-facts.ts';
 import { LIMITED_SQL } from './kept-pages.ts';
 import { followRename } from './moved-on.ts';
 
-/** `opens`: the page leaves someone's private source and is opened on purpose. */
-export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number; opens: boolean }
+/** `opens`: the page leaves someone's private source and is opened on purpose. `near`: the facts to look at (nearFacts). */
+export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number; opens: boolean; near: number[] }
 type Exec = Pick<BrainEngine, 'executeRaw'>;
+type Row = Record<string, unknown>;
+const FACTS_PER_STATEMENT = 1000;
 
 /** Binds the `:name` parameters a statement uses, so none is sent unused (Postgres cannot type those). */
 function bind(sql: string, keys: MoveKeys): [string, unknown[]] {
   const params: unknown[] = [], at = new Map<string, number>();
-  const text = sql.replace(/(?<!:):(from_incarnation|to_incarnation|from|to|slug|page_id)\b/g, (_, name: Exclude<keyof MoveKeys, 'opens'>) => {
+  const text = sql.replace(/(?<!:):(from_incarnation|to_incarnation|from|to|slug|page_id|near)\b/g, (_, name: Exclude<keyof MoveKeys, 'opens'>) => {
     if (!at.has(name)) at.set(name, params.push(keys[name]));
-    return `$${at.get(name)}::${name === 'page_id' ? 'bigint' : name.endsWith('incarnation') ? 'uuid' : 'text'}`;
+    return `$${at.get(name)}::${name === 'near' ? 'bigint[]' : name === 'page_id' ? 'bigint' : name.endsWith('incarnation') ? 'uuid' : 'text'}`;
   });
   return [text, params];
 }
@@ -42,15 +44,32 @@ const fromAnotherPageSql = (f: string) => `((${f}.source IN (${PAGE_EXTRACTION_S
  * own. A page that is opened on purpose doesn't take the last kind: opening a page says nothing about what the private
  * source remembers besides it.
  */
-const ownFactSql = (f: string, opens: boolean, source = ':from') => `(${f}.source_id = ${source} AND (${f}.source_markdown_slug = :slug OR ${readFromPageAloneSql(f, ':slug')}${opens ? '' : ` OR (${f}.source_markdown_slug IS NULL AND ${f}.entity_slug = :slug AND NOT COALESCE(${fromAnotherPageSql(f)}, false))`}))`;
+const ownFactSql = (f: string, opens: boolean, source = ':from') => `(${f}.id = ANY(:near) AND ${f}.source_id = ${source} AND (${f}.source_markdown_slug = :slug OR ${readFromPageAloneSql(f, ':slug')}${opens ? '' : ` OR (${f}.source_markdown_slug IS NULL AND ${f}.entity_slug = :slug AND NOT COALESCE(${fromAnotherPageSql(f)}, false))`}))`;
 /** A fact that names the page, by its slug or as the bare name `recall` reads as that page. */
-const aboutSql = (f: string) => `${f}.source_id = :from AND (${f}.entity_slug = :slug OR (strpos(${f}.entity_slug, '/') = 0 AND :slug = ANY(${nameKeyPagesSql(`${f}.entity_slug`)})))`;
+const aboutSql = (f: string) => `${f}.id = ANY(:near) AND ${f}.source_id = :from AND (${f}.entity_slug = :slug OR (strpos(${f}.entity_slug, '/') = 0 AND :slug = ANY(${nameKeyPagesSql(`${f}.entity_slug`)})))`;
 /** What another page, or the private source itself, holds about this page: it stays. */
 const foreignFactSql = (f: string, opens: boolean) => `(${aboutSql(f)} AND NOT COALESCE(${ownFactSql(f, opens)}, false))`;
+const NAMES = `SELECT :slug UNION SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = :from AND a.canonical_slug = :slug
+    UNION SELECT h.old_slug FROM slug_rename_history h WHERE h.source_id = :from AND h.new_slug = :slug`;
+const MADE_FACTS = "FROM derivation_inputs d WHERE d.derived_table = 'facts' AND d.input_table = 'pages' AND d.input_id IN (:page_id::text, :from || ':' || :slug)";
 /** A fact made from the page, under its name or one it had before, wherever it is filed. */
-const madeFromSql = (f: string) => `(${f}.source_id = :from AND (${factProvenanceSlugSql(f)} IN (SELECT :slug UNION SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = :from AND a.canonical_slug = :slug
-    UNION SELECT h.old_slug FROM slug_rename_history h WHERE h.source_id = :from AND h.new_slug = :slug)
-  OR ${f}.id::text IN (SELECT d.derived_id FROM derivation_inputs d WHERE d.derived_table = 'facts' AND d.input_table = 'pages' AND d.input_id IN (:page_id::text, :from || ':' || :slug))))`;
+const madeFromSql = (f: string) => `(${f}.id = ANY(:near) AND ${f}.source_id = :from AND (${factProvenanceSlugSql(f)} IN (${NAMES})
+  OR ${f}.id::text IN (SELECT d.derived_id ${MADE_FACTS})))`;
+
+/**
+ * The facts every statement below looks at: all of the two sources that can have to do with the page. No index finds an
+ * expired fact, or one under a bare name, by what it is about, so this one query reads the facts of both sources once
+ * instead of every statement doing it. In the transaction it sees what was written up to then.
+ */
+export async function nearFacts(exec: Exec, page: Omit<MoveKeys, 'near'>): Promise<number[]> {
+  const rows = await exec.executeRaw<Row>(...bind(`WITH names AS MATERIALIZED (SELECT array_agg(n.slug) AS all_names FROM (${NAMES}) n(slug))
+    SELECT f.id FROM facts f, names WHERE f.source_id IN (:from, :to) AND (f.source_markdown_slug = :slug OR f.entity_slug = :slug
+      OR ${contextHeadSql('f')} = ANY(all_names) OR ${factProvenanceSlugSql('f')} = ANY(all_names)
+      OR (strpos(f.entity_slug, '/') = 0 AND :slug = ANY(${nameKeyPagesSql('f.entity_slug')})))
+    UNION SELECT d.derived_id::bigint ${MADE_FACTS} AND d.derived_id ~ '^[0-9]{1,18}$'`, { ...page, near: [] }));
+  return rows.map(row => Number(row.id));
+}
+
 const GENERATION_KEYS = "ARRAY['source_slug:' || :slug, 'depth:' || :slug, 'page:' || :slug || ':conversation']";
 
 const bySlug = (table: string, column = 'slug', free = '') => `UPDATE ${table} t SET source_id = :to WHERE t.source_id = :from AND t.${column} = :slug${free}`;
@@ -60,8 +79,8 @@ const byPage = (table: string) => `UPDATE ${table} t SET source_id = :to WHERE t
 const copies = (opens: boolean): ReadonlyArray<readonly [table: string, sql: string]> => [
   ['fact_withdrawals', `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash, withdrawn_at)
     SELECT :to, w.visibility, w.subject, w.fact_hash, w.withdrawn_at FROM fact_withdrawals w WHERE w.source_id = :from AND (w.subject = :slug
-      OR EXISTS (SELECT 1 FROM facts f WHERE ${ownFactSql('f', opens)} AND f.visibility = w.visibility AND w.subject IN ('*', f.entity_slug)
-        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))))
+      OR (w.visibility, w.subject, w.fact_hash) IN (SELECT f.visibility, subject, fact_hash FROM facts f, unnest(ARRAY['*', f.entity_slug]) subject,
+        unnest(ARRAY[gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)]) fact_hash WHERE ${ownFactSql('f', opens)}))
     ON CONFLICT DO NOTHING`],
   ['fact_purges', `INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id, actor, reason, purged_at)
     SELECT :to, p.visibility, p.subject, p.fact_hash, p.request_id, p.actor, p.reason, p.purged_at FROM fact_purges p WHERE p.source_id = :from AND p.subject IN ('*', :slug)
@@ -92,14 +111,14 @@ const moves = (opens: boolean): ReadonlyArray<readonly [table: string, sql: stri
   ['write_gate_holds', byPage('write_gate_holds')],
   ['entity_identities', byPage('entity_identities')],
   ['secret_store_occurrence', byPage('secret_store_occurrence')],
-  ['link_transitions', 'UPDATE link_transitions t SET source_id = :to WHERE t.source_id = :from AND COALESCE(t.origin_page_id, t.from_page_id) = :page_id'],
+  ['link_transitions', 'UPDATE link_transitions t SET source_id = :to WHERE t.source_id = :from AND (t.origin_page_id = :page_id OR (t.origin_page_id IS NULL AND t.from_page_id = :page_id))'],
   ['link_edge_proposals', 'UPDATE link_edge_proposals t SET source_id = :to WHERE t.source_id = :from AND t.from_page_id = :page_id'],
   ['wanted_links', 'UPDATE wanted_links t SET source_id = :to WHERE t.source_id = :from AND t.origin_page_id = :page_id'],
   ['context_volunteer_events', bySlug('context_volunteer_events')],
-  ...(['needs_rederive', 'derivation_inputs'] as const).map(table => [table, `UPDATE ${table} t SET source_id = :to WHERE t.source_id = :from AND ((t.derived_table = 'pages' AND t.derived_id = :page_id::text)
-    OR (t.derived_table = 'facts' AND t.derived_id IN (SELECT f.id::text FROM facts f WHERE ${ownFactSql('f', opens, ':to')}))
-    OR (t.derived_table IN ('takes', 'timeline_entries') AND t.derived_id IN (SELECT k.id::text FROM takes k WHERE t.derived_table = 'takes' AND k.page_id = :page_id
-      UNION ALL SELECT e.id::text FROM timeline_entries e WHERE t.derived_table = 'timeline_entries' AND e.page_id = :page_id)))`] as const),
+  ...(['needs_rederive', 'derivation_inputs'] as const).map(table => [table, `UPDATE ${table} t SET source_id = :to WHERE t.source_id = :from AND (t.derived_table, t.derived_id) IN (SELECT 'pages', :page_id::text
+    UNION ALL SELECT 'facts', f.id::text FROM facts f WHERE ${ownFactSql('f', opens, ':to')}
+    UNION ALL SELECT 'takes', k.id::text FROM takes k WHERE k.page_id = :page_id
+    UNION ALL SELECT 'timeline_entries', e.id::text FROM timeline_entries e WHERE e.page_id = :page_id)`] as const),
 ];
 
 /** Tables that name a source and a page (by slug or id) and whose rows a move leaves where they are. */
@@ -138,7 +157,7 @@ export const movedTables = (): string[] => [...new Set([...moves(false), ...copi
 
 /** Rows left in the target under this page's name (a purged page's, for example) that the move would mix with its own. */
 export async function targetLeftovers(exec: Exec, keys: MoveKeys): Promise<string[]> {
-  const rows = await exec.executeRaw<{ what: string }>(...bind(`SELECT 'facts' AS what WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = :to AND (f.source_markdown_slug = :slug OR ${readFromPageAloneSql('f', ':slug')}))
+  const rows = await exec.executeRaw<{ what: string }>(...bind(`SELECT 'facts' AS what WHERE EXISTS (SELECT 1 FROM facts f WHERE f.id = ANY(:near) AND f.source_id = :to AND (f.source_markdown_slug = :slug OR ${readFromPageAloneSql('f', ':slug')}))
     UNION ALL SELECT 'generated notes' WHERE EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id = :to AND g.owner_key = ANY(${GENERATION_KEYS}))
     UNION ALL SELECT 'proposed takes' WHERE EXISTS (SELECT 1 FROM take_proposals p WHERE p.source_id = :to AND p.page_slug = :slug)
     UNION ALL SELECT 'aliases' WHERE EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = :to AND a.slug = :slug)`, keys));
@@ -157,23 +176,32 @@ export async function moveCounts(exec: Exec, keys: MoveKeys): Promise<MoveCounts
  * Puts the page and its rows in the target source. The caller holds both page keys, writes as the coordinator of both
  * sources and keeps the stored trust tiers: nothing here authors text.
  */
-export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ facts: number[] }> {
-  const run = (sql: string) => tx.executeRaw<Record<string, unknown>>(...bind(sql, keys));
+export async function rehomeRows(tx: BrainEngine, move: Omit<MoveKeys, 'near'>): Promise<{ facts: number[] }> {
+  const keys: MoveKeys = { ...move, near: await nearFacts(tx, move) };
+  const run = (sql: string) => tx.executeRaw<Row>(...bind(sql, keys));
+  // A person who is on every page can have thousands of facts, and each one is checked, so a statement takes FACTS_PER_STATEMENT of them.
+  const runByFacts = async (sql: string) => {
+    const rows: Row[] = [];
+    for (let at = 0; at === 0 || at < keys.near.length; at += FACTS_PER_STATEMENT) {
+      rows.push(...await tx.executeRaw<Row>(...bind(sql, { ...keys, near: keys.near.slice(at, at + FACTS_PER_STATEMENT) })));
+    }
+    return rows;
+  };
   // Facts read out of the page under a name it had before take the present one and go along; where that can't be told, they stay and close.
   await claimContextFacts(tx, keys.from, [keys.slug]);
   await closeDoubtfulFacts(tx, [keys.page_id]);
   // The target has neither the other pages such a fact is about or was made from nor their folder's rules, so if one of them is hidden, or a rule covers one that is gone, the fact needs a mark of its own. One in the page's own facts table stands in the page's text and is read with it.
   const open = `EXISTS (SELECT 1 FROM pages p WHERE p.id = pp.id AND ${privatePagesFilterFragment('p')} AND NOT ${LIMITED_SQL})`;
-  await run(`UPDATE facts t SET visibility = 'private' WHERE ${ownFactSql('t', keys.opens)} AND (t.source_markdown_slug IS NULL OR t.row_num IS NULL) AND t.visibility = 'world'
+  await runByFacts(`UPDATE facts t SET visibility = 'private' WHERE ${ownFactSql('t', keys.opens)} AND (t.source_markdown_slug IS NULL OR t.row_num IS NULL) AND t.visibility = 'world'
     AND (NOT ${factProvenancePagesAllowedSql('t', `pp.id = :page_id OR ${open}`)} OR NOT (true ${factProvenanceOriginRuledSql('t', { satisfiedArraySql: 'ARRAY[]::text[]' })}) OR (t.entity_slug IS NOT NULL AND t.entity_slug <> :slug AND (${factKeyRuledSql('t', 'ARRAY[]::text[]')})) OR EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = :from AND pp.id <> :page_id AND NOT ${open}
       AND (pp.slug = t.entity_slug OR (strpos(t.entity_slug, '/') = 0 AND pp.slug = ANY(${nameKeyPagesSql('t.entity_slug')})))))`);
   // A fact is hidden while the page it is about is private in the fact's own source. With the page gone, only its own mark hides it; the same goes for one that was made from the page.
   const [page] = await run(`SELECT NOT ${privacyPartSql('p')} AS hidden FROM pages p WHERE p.id = :page_id`);
-  if (page!.hidden === true) await run(`UPDATE facts t SET visibility = 'private' WHERE (${foreignFactSql('t', keys.opens)} OR (${madeFromSql('t')} AND NOT COALESCE(${ownFactSql('t', keys.opens)}, false))) AND t.visibility = 'world'`);
+  if (page!.hidden === true) await runByFacts(`UPDATE facts t SET visibility = 'private' WHERE (${foreignFactSql('t', keys.opens)} OR (${madeFromSql('t')} AND NOT COALESCE(${ownFactSql('t', keys.opens)}, false))) AND t.visibility = 'world'`);
   // Whatever names the page as what it was made from, in any source, keeps naming it: the page's rules go on hiding it, and a purge finds it.
   await run(`UPDATE derivation_inputs d SET input_id = :to || ':' || :slug WHERE d.input_table = 'pages' AND d.input_id = :from || ':' || :slug
     AND NOT EXISTS (SELECT 1 FROM derivation_inputs o WHERE o.derived_table = d.derived_table AND o.derived_id = d.derived_id AND o.input_table = 'pages' AND o.input_id = :to || ':' || :slug)`);
-  for (const [, sql] of copies(keys.opens)) await run(sql);
+  for (const [, sql] of copies(keys.opens)) await (sql.includes(':near') ? runByFacts : run)(sql);
   // A trigger forgets that the page was already read for atoms when its source changes, and reading it again costs money.
   const scanned = await run('SELECT to_jsonb(s) AS state FROM extract_atoms_page_state s WHERE s.page_id = :page_id');
   await run(`UPDATE pages p SET source_id = :to, source_path = NULL, withheld_source_path = NULL, database_only_reason = NULL,
@@ -184,7 +212,7 @@ export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ fac
   }
   let facts: number[] = [];
   for (const [table, sql] of moves(keys.opens)) {
-    const rows = await run(table === 'facts' ? `${sql} RETURNING t.id` : sql);
+    const rows = await (sql.includes(':near') ? runByFacts : run)(table === 'facts' ? `${sql} RETURNING t.id` : sql);
     if (table === 'facts') facts = rows.map(row => Number(row.id));
   }
   await run('UPDATE open_loops t SET counterparty_source_id = :to WHERE t.counterparty_source_id = :from AND t.counterparty_slug = :slug');

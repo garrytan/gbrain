@@ -221,8 +221,13 @@ and `--apply` finishes that one instead of starting another.
 **Who can read it.** A move opens nothing. When a page is private only because
 of the page it was made from, and the two get separated, it gets
 `visibility: private` first. A page that leaves a private source gets that mark
-too, unless you pass `--open`. With `--open`, what the private source remembers
-about it besides the page stays there.
+too, and so does a page that would get new readers: the new source is federated
+and the old one isn't, the old one belongs to one member, or a connection may
+read the new one and not the old one. The preview says who they are, and a move
+stops when somebody gets access after it. `--open`
+moves the page without the mark; what the old source remembers about it besides
+the page then stays there. Between two sources with the same readers nothing
+is marked.
 
 **Facts saved later.** When you save a fact in another source about somebody
 whose page is private here, `remember` saves it private and says so. To keep it
@@ -235,7 +240,8 @@ usual. A link from a page in the default source to a moved page disappears
 from the graph the next time that page is saved, unless
 `link_resolution.cross_source` is on.
 
-**What it refuses,** with the reason and the way out: a name that is taken in
+**What it refuses,** with the reason and the way out: a page whose move the
+other way isn't finished, a name that is taken in
 the other source (also by a page deleted less than 72 hours ago), a file with
 changes that aren't imported yet, a path the other repository ignores, a page
 that only some readers may read (`readable_by` or an access rule), a source
