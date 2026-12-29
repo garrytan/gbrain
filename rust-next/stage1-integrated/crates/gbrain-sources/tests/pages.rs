@@ -97,6 +97,8 @@ fn rows(b: &Brain) -> Vec<Value> {
             "uid",
             "updated_lsn",
             "text_lsn",
+            // It says when it came here, and after a rebuild when its file was last changed. See the test of times below.
+            "updated_at",
             "versions",
             "waits",
             "to",
@@ -471,6 +473,10 @@ fn a_withdrawal_that_is_given_up_leaves_the_claim() {
     }
 }
 
+fn now() -> String {
+    gbrain_records::date_and_time(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs())
+}
+
 /// Somebody commits at that second.
 fn at(t: &Test, seconds: u64, files: &[(&str, Option<&str>)]) {
     for (path, text) in files {
@@ -505,10 +511,11 @@ fn a_page_is_as_old_as_its_file_and_not_as_the_store() {
     let is = |a: &str, b: &str, f: Option<&str>| (a.to_string(), b.to_string(), f.map(String::from));
     // 2020-09-13, and each a million seconds later.
     let (one, two, three) = ("2020-09-13T12:26:40Z", "2020-09-25T02:13:20Z", "2020-10-06T16:00:00Z");
+    let before = now();
     at(&t, 1_600_000_000, &[("old/a.md", Some(ALICE)), ("old/b.md", Some("Bob.\n")), ("old/c.md", Some("Cleo.\n"))]);
     at(&t, 1_601_000_000, &[("old/b.md", Some("Bob, more.\n")), ("old/c.md", None), ("people/cleo.md", Some("Cleo.\n"))]);
     t.commits();
-    at(&t, 1_602_000_000, &[("old/b.md", Some("Bob, most.\n"))]);
+    at(&t, 1_602_000_000, &[("old/b.md", Some("Bob, most.\n")), ("old/d.md", Some(&ALICE.replace("Bergen", "Oslo")))]);
     t.commits();
     // Its request was from before the newest commit.
     t.put("s1", "people/cleo.md", Some("Cleo, more.\n"));
@@ -519,10 +526,17 @@ fn a_page_is_as_old_as_its_file_and_not_as_the_store() {
         if again.starts_with("made") {
             t.made_again();
         }
-        assert_eq!(times(&t, "old/a"), is(one, one, Some(one)), "{again}");
-        assert_eq!(times(&t, "old/b"), is(one, three, None), "{again}");
         // 1,790,000,000, as the save says.
-        assert_eq!(times(&t, "people/cleo"), is(one, "2026-09-21T14:13:20Z", None), "{again}");
+        let should = [("old/a", one, one, Some(one)), ("old/b", one, three, None), ("old/d", three, three, Some(three)), ("people/cleo", one, "2026-09-21T14:13:20Z", None)];
+        for (slug, first, last, facts) in should {
+            let got = times(&t, slug);
+            if again.starts_with("made") {
+                assert_eq!(got, is(first, last, facts), "{again}: {slug}");
+            } else {
+                // Whoever asks what has changed since yesterday hears of it, however old the commits are that a pull brought today.
+                assert!(got.0 == first && got.1 >= before && got.2.is_some() == facts.is_some() && got.2.is_none_or(|f| f >= before), "{again}: {slug}");
+            }
+        }
     }
     assert_ne!(two, three);
     // What only the queue has is as old as its save.

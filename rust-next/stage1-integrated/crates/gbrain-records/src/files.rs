@@ -91,7 +91,8 @@ pub struct OnDisk {
     pub was: Option<String>,
     /// The file it was moved from said in Git that it's private.
     pub was_private: bool,
-    /// When it was first and last changed, in seconds since 1970, as far as Git's commits or the save say. Otherwise it's from when it is read.
+    /// When it was first and last changed, in seconds since 1970, as far as Git's commits or the save say. Otherwise it's from when it is read. A store that
+    /// only goes on to a newer commit takes the time when it does so for the last.
     pub times: Option<(u64, u64)>,
 }
 /// How many older texts of a file are kept in mind, and for how many days.
@@ -157,6 +158,14 @@ pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Rea
         })
     };
     files.iter().filter_map(one).collect()
+}
+/// What a pull brings is new to whoever asks what has changed here, however old its commits are. Asked once nobody else can write, so that nothing older comes
+/// after it.
+pub(crate) fn come_now(read: &mut [Read]) {
+    let now = date_and_time(crate::engine::now());
+    for t in read.iter_mut().filter_map(|r| r.now.as_mut()?.as_mut().ok()) {
+        t.content.page.updated_at.clone_from(&now);
+    }
 }
 fn days_ago() -> String {
     date_and_time(crate::engine::now().saturating_sub(OLDER.1 * 86_400))
