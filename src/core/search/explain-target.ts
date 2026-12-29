@@ -69,7 +69,7 @@ export class TargetTrace {
 
 /** The ordered post-arm stages a target can be lost at, with the code each loss maps to. */
 const LOSS_STAGES: ReadonlyArray<{ stage: string; code: string; why: string }> = [
-  { stage: 'fused', code: 'target_dropped_relaxed_keyword', why: 'Only the relaxed (OR-of-terms) keyword match found the page, and relaxed rows do not vote while the semantic arm is healthy.' },
+  { stage: 'fused', code: 'target_dropped_relaxed_keyword', why: 'Only the relaxed (OR-of-terms) match found the page, and it holds too little of the question to vote while the semantic arm is healthy.' },
   { stage: 'deduped', code: 'target_dropped_dedup', why: 'Result dedup removed the page (per-page chunk cap, near-duplicate text, or type-diversity cap) in favor of a higher-ranked row.' },
   { stage: 'reranked', code: 'target_dropped_rerank', why: 'The page fell out during reranking.' },
   { stage: 'return_pool', code: 'target_dropped_return_sizing', why: 'Return sizing cut the page: autocut found a relevance cliff above it, or adaptive return sizing trimmed the tail.' },
