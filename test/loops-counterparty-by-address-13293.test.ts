@@ -127,6 +127,10 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await promise('Quinn', 'quinn@elsewhere.example.invalid')).toMatchObject({ page: null, email: 'quinn@elsewhere.example.invalid', fact: null, edges: [] });
     expect(await promise('Quinn', '')).toMatchObject({ page: 'people/quinn-example' });
     expect(await promise('people/quinn-example', 'quinn@elsewhere.example.invalid')).toMatchObject({ page: 'people/quinn-example' });
+    await contactPage({ ...contact('c9', 'Avery'), phones: ['+1-555-0100'] } as ContactData);
+    expect(await promise('Avery', 'avery@elsewhere.example.invalid')).toMatchObject({ page: null, fact: null, edges: [] });
+    await page('people/zhang-example', 'type: person\ntitle: 张例');
+    expect(await promise('张例', 'zhang@elsewhere.example.invalid')).toMatchObject({ page: 'people/zhang-example' });
     await page('companies/widget-co', 'type: company\ntitle: Widgetco');
     expect(await promise('Widgetco', 'billing@widget-co.example.invalid')).toMatchObject({ page: 'companies/widget-co' });
   }, 60_000);

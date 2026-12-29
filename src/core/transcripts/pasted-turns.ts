@@ -65,14 +65,14 @@ interface TurnStart { at: number; textAt: number; speaker: string; key: string }
 interface TurnBlock { anchor: string; key: string; speaker: string; text: string; trailing: string }
 
 /**
- * Where the Facts and Takes sections gbrain keeps at the end of a page start: they are not the last message's words, so an
+ * Where the Facts, Takes and Links sections gbrain keeps at the end of a page start: they are not the last message's words, so an
  * unclosed paste does not swallow them. A saved message cannot hold their markers (neutralizeOutsideText escapes them).
  */
 function ownSectionsAt(body: string): number {
   let at = body.length;
   for (;;) {
     const before = body.slice(0, at).trimEnd();
-    const kind = /gbrain:(facts|takes):end -{2,3}>$/.exec(before.slice(-40))?.[1];
+    const kind = /gbrain:(facts|takes|links):end -{2,3}>$/.exec(before.slice(-40))?.[1];
     const begin = kind ? before.lastIndexOf(`gbrain:${kind}:begin`) : -1;
     if (begin < 0) return at;
     const section = before.slice(0, before.lastIndexOf('\n', begin) + 1);

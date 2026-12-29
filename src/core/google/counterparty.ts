@@ -144,11 +144,12 @@ export async function findCounterparty(engine: BrainEngine, sourceId: string, re
   const slug = await pageNamed(name) ?? person;
   if (!slug) return { page: null, entity: name };
   if (!email) return here(slug);
-  const [page] = await engine.executeRaw<{ title: string | null; email: unknown; emails: unknown; aliases: unknown }>(
-    `SELECT title, frontmatter->'email' AS email, frontmatter->'emails' AS emails, frontmatter->'aliases' AS aliases FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [sourceId, slug]);
+  const [page] = await engine.executeRaw<{ type: string; title: string | null; email: unknown; emails: unknown; aliases: unknown }>(
+    `SELECT type, title, frontmatter->'email' AS email, frontmatter->'emails' AS emails, frontmatter->'aliases' AS aliases FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [sourceId, slug]);
   const own = page ? [page.email, page.emails, page.aliases].flatMap(strings) : [];
-  // Many people share a first name: from an address on no card, one word names a page only when it is the page's whole title or its slug.
-  const firstNameOnly = !/\s/.test(name) && name !== slug && normalizeAlias(name) !== normalizeAlias(page?.title ?? '');
+  // Many people share a first name, also when a card holds nothing else: from an address on no card, one word names no person.
+  // A slug, a company's whole title and a name in a script without capitals (often a full name in one word) still do.
+  const firstNameOnly = !/[\s\p{Lo}]/u.test(name) && name !== slug && (page?.type === 'person' || normalizeAlias(name) !== normalizeAlias(page?.title ?? ''));
   return own.some((v) => v.includes('@')) || firstNameOnly ? { page: null, entity: null } : here(slug);
 }
 

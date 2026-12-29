@@ -481,7 +481,7 @@ describe('pasteCarriedInto', () => {
     const open = `**User** ${at(1)}: mine <pasted_content id="1">\nSOMEONE wrote this.`;
     expect(typedPageText(page(open, section))).toContain(section);
     expect(typedPageText(page(open, section))).not.toContain('SOMEONE');
-    expect(typedPageText(page(open, section, section.replaceAll('Facts', 'Takes').replaceAll('facts', 'takes')))).toBe(`**User** ${at(1)}: mine\n\n${section}\n\n${section.replaceAll('Facts', 'Takes').replaceAll('facts', 'takes')}`);
+    for (const kind of ['Takes', 'Links']) expect(typedPageText(page(open, section, section.replaceAll('Facts', kind).replaceAll('facts', kind.toLowerCase())))).toBe(`**User** ${at(1)}: mine\n\n${section}\n\n${section.replaceAll('Facts', kind).replaceAll('facts', kind.toLowerCase())}`);
     expect(typedPageText(`${section}\n</pasted_content id="1"> too`.replace(/^/, `**User** ${at(1)}: `), { at: 0, before: 'mine <pasted_content id="1">\n' })).toBe(`**User** ${at(1)}: too`);
     expect(typedPageText(`${page(open, section)}\n</pasted_content id="1"> too`)).toBe(`**User** ${at(1)}: mine   too`);
   });
