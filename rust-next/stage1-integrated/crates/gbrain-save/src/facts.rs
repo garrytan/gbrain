@@ -7,7 +7,7 @@ use gbrain_pages::tables::{self, FACTS, Row};
 use gbrain_pages::text::{lines, space, trim, without_code};
 use gbrain_records::files::Pages;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 /// How many columns a table has that needs no others.
@@ -428,30 +428,29 @@ pub fn shown_to_others(file: &str) -> String {
 /// `anew: false` leaves the numbers of the rows, and has the same lines.
 pub(crate) fn as_shown(file: &str, anew: bool) -> String {
     let file = &*as_the_store(file);
-    let mut out = file.to_owned();
     if let Some(at) = closed(file) {
+        let mut out = file.to_owned();
         out.replace_range(at, "");
         return out;
     }
     let Ok(Some(table)) = table(file) else {
-        return out;
+        return file.to_owned();
     };
-    let open: Vec<u64> = table
-        .rows
-        .iter()
-        .filter(|r| !is_private(r))
-        .map(number)
-        .collect();
-    let anew_of = |n: u64| open.iter().position(|o| *o == n).map(|at| at as u64 + 1);
-    for row in table.rows.iter().rev() {
+    let open = table.rows.iter().filter(|r| !is_private(r)).map(number);
+    let open: BTreeMap<u64, u64> = open.zip(1..).collect();
+    let anew_of = |n: u64| open.get(&n).copied();
+    let (mut out, mut from) = (String::with_capacity(file.len()), 0);
+    for row in &table.rows {
         let new = match anew_of(number(row)) {
             None => String::new(),
             Some(_) if !anew => continue,
             Some(n) => counted(&file[row.line.clone()], row, n, &anew_of),
         };
-        out.replace_range(row.line.clone(), &new);
+        out.push_str(&file[from..row.line.start]);
+        out.push_str(&new);
+        from = row.line.end;
     }
-    out
+    out + &file[from..]
 }
 /// "superseded by #2" without the number: beside rows that somebody can't see, it would say that they're there.
 pub fn without_row_numbers(context: &str) -> String {

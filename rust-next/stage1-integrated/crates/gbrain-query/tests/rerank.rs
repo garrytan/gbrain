@@ -107,6 +107,23 @@ fn a_model_never_gets_what_the_caller_cannot_read() {
 }
 
 #[test]
+fn a_page_that_its_owner_keeps_from_embedding_models_goes_to_no_reranker_and_keeps_its_place() {
+    let t = brain("stays", false);
+    let place = |slug: &str, a: &Answer| slugs(a).iter().position(|s| *s == slug);
+    let before = ask(&t, None, 40, 0);
+    put(&t.0, "notes/n-02", "The kettle number 2 whistles softly softly", json!({ "embed_skip": true }), "r2");
+    put(&t.0, "notes/n-03", "The kettle number 3 whistles softly softly softly", json!({ "embed_skip": { "reason": "oversized" } }), "r2");
+    let asked = ask(&t, first(25), 40, 0);
+    assert_eq!(asked.passages.len(), 25);
+    let sent = |n: &str| asked.passages.iter().any(|p| p.text.contains(n));
+    assert!(!sent("number 2 ") && sent("number 3 "));
+    let better = backwards(&t, 40, 0);
+    assert_eq!(place("notes/n-02", &better), place("notes/n-02", &before));
+    assert_ne!(place("notes/n-03", &better), place("notes/n-03", &before));
+    assert_eq!(better.results.len(), 30);
+}
+
+#[test]
 fn a_page_that_was_closed_or_changed_while_the_model_read_it_takes_no_place_by_the_order() {
     let t = brain("meanwhile", false);
     let asked = ask(&t, first(25), 10, 0);

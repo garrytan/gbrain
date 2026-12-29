@@ -64,6 +64,11 @@ pub fn never_embedded(page: &Page) -> bool {
     page.frontmatter.get("embed_skip").is_some()
 }
 
+/// The same, set by the owner and not by GBrain because the page is too long. No reranker gets its text either.
+pub fn stays_here(page: &Page) -> bool {
+    never_embedded(page) && page.frontmatter["embed_skip"]["reason"] != "oversized"
+}
+
 /// The day a page says it is about. The day it was saved isn't one.
 pub fn date(page: &Page) -> Option<&str> {
     dated(page).map(|d| d.1)

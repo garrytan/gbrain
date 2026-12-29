@@ -548,9 +548,11 @@ impl Writer<'_> {
         lsn: u64,
     ) -> Result<()> {
         let mut had = BTreeMap::new();
+        let mut saying = BTreeMap::<_, Vec<_>>::new();
         for id in self.r.facts_of(page)? {
             if let Some(f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page == page) {
-                had.insert(id, (exactly(&f.text), f));
+                saying.entry(exactly(&f.text)).or_default().push(id);
+                had.insert(id, f);
             }
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
@@ -579,20 +581,21 @@ impl Writer<'_> {
             // A copied row is the one with its number. What isn't in the file stays beside it, or it would go with this one.
             let number = row_num(&fact.kept);
             let mut same = None;
-            for (id, (said, f)) in &had {
+            for id in saying.get(&words).into_iter().flatten() {
+                let Some(f) = had.get(id) else { continue };
                 let is_copied = is_copied(&f.kept);
                 let is_another = match row_num(&f.kept).filter(|_| is_copied) {
                     _ if is_copied && !f.in_file => true,
                     Some(n) => Some(n) != number,
                     None => false,
                 };
-                if !is_another && *said == words && self.r.subject_of(f)?.is(&subject) {
+                if !is_another && self.r.subject_of(f)?.is(&subject) {
                     let order = (!is_copied || !still_says(&f.kept, &print), *id);
                     same = Some(same.map_or(order, |s: (bool, u64)| s.min(order)));
                 }
             }
             let same = same.map(|s| s.1);
-            let found = same.and_then(|id| Some((id, had.remove(&id)?.1)));
+            let found = same.and_then(|id| Some((id, had.remove(&id)?)));
             closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
             let id = match &found {
                 Some((id, _)) => *id,
@@ -650,7 +653,7 @@ impl Writer<'_> {
                 self.put(id, 0, &new)?;
             }
         }
-        for (id, _) in had.iter().filter(|(_, (_, f))| f.in_file) {
+        for (id, _) in had.iter().filter(|(_, f)| f.in_file) {
             self.drop_fact(*id)?;
         }
         for (id, by) in replaced {

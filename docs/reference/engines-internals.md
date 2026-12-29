@@ -1260,7 +1260,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Switching a search off.** `GBRAIN_SEARCH_ARMS` or `search_arms` in the config: `hybrid`, `keyword` or `vector`.
 - **Reranking.** A model reads the first passages again and sorts them, with the same settings, providers and time limit as on Postgres: on in `balanced` and `tokenmax` once the
   model's key is there (`voyage:rerank-3-lite` unless you name another), off in `conservative`. It gets the question and the first 25 passages (50 in `tokenmax`, and up to 50 for a higher `limit`), and only
-  what this caller's search found, so for the owner private pages too. A provider that is down, slow or refuses costs only the sorting: the answer keeps its order, and `degraded` and
+  what this caller's search found, so for the owner private pages too, but no page that you marked `embed_skip`: that one keeps its place. A provider that is down, slow or refuses costs only the sorting: the answer keeps its order, and `degraded` and
   `_meta.retrieval.rerank` say why. A page that is closed or changed meanwhile isn't shown for its old text. `search` with `match: keyword`, lists and a brain without embeddings send nothing. Results that are there for another name keep their places
   between the others.
 - **Search settings.** They have the names they have on Postgres and are in config.json, set with `gbrain config set`: `search.mode`, `search.reranker.enabled`, `search.reranker.model`, `search.reranker.top_n_in`,
