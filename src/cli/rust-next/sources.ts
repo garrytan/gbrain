@@ -68,7 +68,7 @@ function named(command: string, id: string | undefined): string {
   validId(id);
   return id;
 }
-function validId(id: string): void {
+export function validId(id: string): void {
   if (!isValidSourceId(id)) throw usage(`${id} is no name for a source.`, 'Use 1 to 32 lowercase letters, digits and hyphens inside, such as team-notes.');
 }
 const git = (at: string, ...args: string[]) => execFileSync('git', ['-C', at, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitChildEnv({}), maxBuffer: 1 << 28 });
@@ -150,6 +150,13 @@ function make(root: string, fill: (at: string) => void) {
       throw new Error(`There is something in ${root} already.`);
     }
   } finally { rmSync(beside, { recursive: true, force: true }); }
+}
+
+/** A new and empty one in the brain's folder, which only the owner reads and which isn't pushed. */
+export async function newSource(config: RustNextConfig, id: string): Promise<void> {
+  const root = join(config.dir, 'files', id);
+  if (!existsSync(join(root, '.git'))) make(root, at => { git(at, 'init', '-q', '-b', 'main'); });
+  await ask(config, { op: 'add_source', place: { source: id, root, branch: branchOf(root), push: 'never' }, open: false });
 }
 
 async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[]) {

@@ -2530,6 +2530,9 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   if (command === 'recall' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     await (await import('./rust-next/recall.ts')).runRustNextRecallCommand(loadConfig()!, args); return null;
   } catch (e) { exitCliError(e, command); }
+  if (command === 'transcripts' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/archive.ts')).runRustNextTranscripts(loadConfig()!, args); return null;
+  } catch (e) { exitCliError(e, command); }
   if (command === 'correct' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') {
     const { runRustNextCorrect } = await import('./rust-next/command.ts');
     await (await import('../commands/correct.ts')).runCorrectCli(null, args, params => runRustNextCorrect(loadConfig()!, params, getCliOptions())); return null;

@@ -1168,7 +1168,7 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain backlinks`, `gbrain graph`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain backlinks`, `gbrain graph`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain transcripts archive`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
@@ -1354,6 +1354,11 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Corrections.** `correct` saves the user's rule as a page, `rules/me/…` or `rules/team/…`, and puts right the fact it corrects: `corrected_fact` replaces it, and without one it is struck out. The user's own rule goes into his own source and is private.
   A rule for everybody in a source is its owner's decision: from anybody else it is a proposal, and the fact stays as it is until the owner saves the same rule. Only the owner can change a rule's page or end it, with `status: retired`.
   Fact and rule are two saves, because one of them may be private. If the second one doesn't happen, the answer says `partial`, and the same call does only what is missing.
+- **Chats.** `gbrain transcripts archive run` saves a page for each chat and day from the files that agents keep on this machine, as [on the other engines](../guides/conversation-archive.md), with the same names, layout and redaction. `backfill --from <day>` does it for older days.
+  `run` goes back to the last run that saved everything, two days at least. The pages go to the source `conversations`, a repository in the brain's folder that isn't pushed and that only the brain's owner reads; `on --source <id>` names another one. A chat that took place in
+  the folder of a source not everybody reads isn't saved in one that everybody does. There is no ledger: a page's `transcript_archive` field says how far it goes and has the hash of its text. A page that still has that text is written again as the chat grows. To one that somebody changed, or that has
+  turns the chat has lost, only the newer turns are added. A chat page that was deleted, purged or taken out in Git isn't made again: the page of its day, `conversations/days/<day>`, still lists it.
+  `chats.json` in the brain's folder has the source, whether it's off, the time zone of the first run, which stays, and what the last run read. Nothing runs by itself yet. `allow`, `adopt-legacy`, `setup-import` and `gbrain transcripts ingest` aren't there.
 - **Two versions.** If the same lines were changed in Git meanwhile, or somebody put the text back that was there before the save or took its commit out of the branch (`undone`), the file's version counts and the save is held, unless its commit was taken out. `write-conflicts` shows both. Save the merged page, then `cancel-write-request`
   gives up the held save. Only whoever made it, the source's owner or the command line can do that.
 - **Moving.** `gbrain pages move <page> --from <source> --to <source>`, on the brain's machine only, takes a page to another source with [today's arguments, preview and answers](../guides/multi-source-brains.md#move-a-page-to-another-source).
