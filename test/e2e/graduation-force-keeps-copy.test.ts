@@ -10,8 +10,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runMigrateEngine } from '../../src/commands/migrate-engine.ts';
+import { clearTargetKeepingCopy } from '../../src/commands/migrate-force.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cli-force-exit.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { GRADUATION_INVENTORY } from '../../src/core/persistence/graduation-inventory.ts';
+import { keepCopyOfTarget, lockBrainTables } from '../../src/core/persistence/graduation-kept-copy.ts';
 import { codeOf, DATABASE_URL, digestChanges, emptyTarget, gbrain, graduationTest, planHashOf, stateDigest, TARGET_ENV } from '../helpers/graduation-e2e.ts';
 import { useGraduationCases } from '../helpers/graduation-cli-cases.ts';
 import { rollback, withTarget, type Case } from '../helpers/graduation-scenarios.ts';
@@ -28,6 +31,15 @@ async function occupied(name: string) {
   for (const n of [1, 2, 3]) expect((await other(['put', `notes/old-${n}`, '--source', 'default'], `# Old ${n}\n\nOnly in this database ${n}.\n`)).code).toBe(0);
   expect((await other(['remember', 'Widget-co ships on Fridays', '--entity', 'companies/widget-co', '--provenance', 'test'])).code).toBe(0);
   return { c, other, digest: async () => (await stateDigest(join(c.fx.dir, '.none'), c.target.url)).target };
+}
+
+/** Runs the SQL of the guide, with the schema put in, the way its reader does. */
+async function bringBack(url: string, schema: string): Promise<void> {
+  const guide = readFileSync(join(import.meta.dir, '../../docs/guides/move-to-postgres.md'), 'utf8');
+  const sql = /```sql\n(DO \$restore\$[\s\S]*?)```/.exec(guide)![1]!.replace(/gbrain_kept_[0-9a-f]+/, schema);
+  const { default: postgres } = await import('#postgres');
+  const client = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
+  try { await client.unsafe(sql); } finally { await client.end(); }
 }
 
 describe.skipIf(!DATABASE_URL)('migrate --force into a database that holds a brain (#14075)', () => {
@@ -55,11 +67,7 @@ describe.skipIf(!DATABASE_URL)('migrate --force into a database that holds a bra
     const result = back.confirmed ?? back.first;
     expect({ code: result.code, said: result.code === 0 ? '' : result.stdout.slice(-3000) }).toEqual({ code: 0, said: '' });
     expect(result.json?.kept_copy?.schema).toBe(kept.schema);
-    const guide = readFileSync(join(import.meta.dir, '../../docs/guides/move-to-postgres.md'), 'utf8');
-    const sql = /```sql\n(DO \$restore\$[\s\S]*?)```/.exec(guide)![1]!.replace(/gbrain_kept_[0-9a-f]+/, kept.schema);
-    const { default: postgres } = await import('#postgres');
-    const client = postgres(c.target.url, { max: 1, prepare: false, onnotice: () => {} });
-    try { await client.unsafe(sql); } finally { await client.end(); }
+    await bringBack(c.target.url, kept.schema);
 
     const after = await digest();
     const changed = Object.keys({ ...before, ...after }).filter(name => before[name] !== after[name] && !name.endsWith('_seq'));
@@ -86,18 +94,15 @@ describe.skipIf(!DATABASE_URL)('migrate --force into a database that holds a bra
   const homes: string[] = [];
   afterAll(() => { for (const home of homes) rmSync(home, { recursive: true, force: true }); });
 
-  test('the older copier keeps the same copy, in the transaction that deletes', async () => {
-    const target = await emptyTarget();
+  type Target = Awaited<ReturnType<typeof emptyTarget>>;
+  /** Moves a brain with one page over `target` with the older copier; returns the schema it names, if any. */
+  async function olderCopier(target: Target): Promise<string | undefined> {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-force-legacy-'));
     homes.push(home);
     const source = new PGLiteEngine();
+    const lines: string[] = [];
+    const log = console.log;
     try {
-      await withTarget(target.url, async t => {
-        await t.initSchema();
-        await t.putPage('notes/old', { type: 'note', title: 'Old', compiled_truth: 'Only in this database.', timeline: '', frontmatter: {} });
-      });
-      const lines: string[] = [];
-      const log = console.log;
       await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
         const { saveConfig } = await import('../../src/core/config.ts');
         const path = join(home, 'source.pglite');
@@ -110,11 +115,87 @@ describe.skipIf(!DATABASE_URL)('migrate --force into a database that holds a bra
         expect(currentExitCode()).toBe(0);
         _resetCliExitVerdictForTests();
       });
-      const schema = /gbrain_kept_[0-9a-f]+/.exec(lines.join('\n'))![0];
+    } finally { await source.disconnect(); }
+    return /gbrain_kept_[0-9a-f]+/.exec(lines.join('\n'))?.[0];
+  }
+  const old = { type: 'note' as const, title: 'Old', compiled_truth: 'Only in this database.', timeline: '', frontmatter: {} };
+
+  test('the older copier keeps the same copy, which the documented SQL brings back without touching anything else', async () => {
+    const target = await emptyTarget();
+    try {
+      await withTarget(target.url, async t => {
+        await t.initSchema();
+        await t.putPage('notes/old', old);
+        await t.executeRaw("SELECT setval('page_body_occurrence_id_seq', 500)");
+        await t.executeRaw('CREATE TABLE public.example_invoices (id int)');
+      });
+      const schema = (await olderCopier(target))!;
       await withTarget(target.url, async t => {
         expect(await t.executeRaw('SELECT slug FROM public.pages')).toEqual([{ slug: 'notes/new' }]);
         expect(await t.executeRaw(`SELECT slug, compiled_truth FROM ${schema}.pages`)).toEqual([{ slug: 'notes/old', compiled_truth: 'Only in this database.' }]);
+        expect(await t.executeRaw('SELECT relname FROM pg_class WHERE relnamespace = to_regnamespace($1) AND relkind = \'r\' AND NOT relrowsecurity', [schema])).toEqual([]);
+        await t.executeRaw('INSERT INTO public.example_invoices VALUES (7)');
+        await t.executeRaw("SELECT setval('page_body_occurrence_id_seq', 1, false)");
       });
-    } finally { await source.disconnect(); await target.close(); }
+      await bringBack(target.url, schema);
+      await withTarget(target.url, async t => {
+        expect(await t.executeRaw('SELECT slug FROM public.pages')).toEqual([{ slug: 'notes/old' }]);
+        expect(await t.executeRaw('SELECT id FROM public.example_invoices')).toEqual([{ id: 7 }]);
+        expect(await t.executeRaw("SELECT nextval('page_body_occurrence_id_seq')::int AS next")).toEqual([{ next: 501 }]);
+      });
+    } finally { await target.close(); }
+  }, 180_000);
+
+  test('copies the brain where the connection finds it, also when an empty schema is the current one', async () => {
+    const target = await emptyTarget();
+    try {
+      await withTarget(target.url, async t => {
+        await t.initSchema();
+        await t.putPage('notes/old', old);
+        // The usual search_path is "$user", public.
+        await t.executeRaw('DO $$ BEGIN EXECUTE format(\'CREATE SCHEMA %I\', current_user); END $$');
+        const kept = await t.transaction(async tx => keepCopyOfTarget(tx, 'gbrain_kept_example', await lockBrainTables(tx, GRADUATION_INVENTORY)));
+        expect(kept.tables).toContainEqual({ relation: 'pages', rows: 1 });
+      });
+    } finally { await target.close(); }
+  }, 180_000);
+
+  test('the older copier keeps a fact another computer saved after it looked', async () => {
+    const target = await emptyTarget();
+    const { default: postgres } = await import('#postgres');
+    const other = postgres(target.url, { max: 1, prepare: false, onnotice: () => {} });
+    try {
+      await withTarget(target.url, t => t.initSchema());
+      const locked = Promise.withResolvers<void>();
+      const saving = other.begin(async tx => {
+        await tx`LOCK TABLE facts IN SHARE ROW EXCLUSIVE MODE`;
+        await tx`INSERT INTO facts (source_id, fact, source) VALUES ('default', 'saved meanwhile', 'cli:remember')`;
+        locked.resolve();
+        for (let waiting = 0; !waiting; await Bun.sleep(50)) [{ waiting }] = await tx`SELECT count(*)::int AS waiting FROM pg_locks WHERE relation = 'facts'::regclass AND NOT granted` as unknown as [{ waiting: number }];
+      });
+      await locked.promise;
+      await withTarget(target.url, async t => {
+        await Promise.all([clearTargetKeepingCopy(t, { engine: 'postgres', database_url: target.url }), saving]);
+        expect(await t.executeRaw('SELECT fact FROM public.facts')).toEqual([]);
+        const [kept] = await t.executeRaw<{ name: string }>("SELECT nspname AS name FROM pg_namespace WHERE nspname LIKE 'gbrain\\_kept\\_%'");
+        expect(await t.executeRaw(`SELECT fact FROM ${kept!.name}.facts`)).toEqual([{ fact: 'saved meanwhile' }]);
+      });
+    } finally { await other.end(); await target.close(); }
+  }, 180_000);
+
+  test('the older copier keeps marks and holds when no page is left, and makes no copy of an empty brain', async () => {
+    const target = await emptyTarget();
+    try {
+      await withTarget(target.url, t => t.initSchema());
+      expect(await olderCopier(target)).toBeUndefined();
+      await withTarget(target.url, async t => {
+        await t.executeRaw('DELETE FROM pages');
+        await t.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', '12')");
+      });
+      const schema = await olderCopier(target);
+      await withTarget(target.url, async t => {
+        expect(await t.executeRaw(`SELECT row_table, row_id::text FROM ${schema}.owner_only_marks WHERE row_table <> '*'`)).toEqual([{ row_table: 'facts', row_id: '12' }]);
+      });
+    } finally { await target.close(); }
   }, 180_000);
 });

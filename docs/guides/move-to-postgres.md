@@ -421,8 +421,7 @@ the agent reruns the command. Details:
 <a id="kept-copy"></a>
 ## Bring back what `--force` replaced
 
-Before `--force` replaces a brain, gbrain copies it: every table that held rows,
-into a schema named `gbrain_kept_` and the run. The move names that schema when
+Before `--force` replaces a brain, gbrain copies all its tables into a schema named `gbrain_kept_` and the run. The move names that schema when
 it is done, and so does `gbrain migrate --status`. gbrain never reads or deletes
 it. Look inside it with any Postgres client:
 
@@ -451,18 +450,16 @@ BEGIN
     EXECUTE format('DROP TRIGGER gbrain_graduation_fence ON %s', r.tbl);
   END LOOP;
   DELETE FROM public.persistence_graduation;
-  EXECUTE (SELECT 'TRUNCATE ' || string_agg(format('public.%I', tablename), ', ')
-    FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'persistence_graduation');
-  FOR r IN SELECT tablename AS tbl FROM pg_tables WHERE schemaname = kept LOOP
+  EXECUTE (SELECT 'TRUNCATE ' || string_agg(format('public.%I', p.tablename), ', ')
+    FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept);
+  FOR r IN SELECT p.tablename AS tbl FROM pg_tables p JOIN pg_tables k USING (tablename) WHERE p.schemaname = 'public' AND k.schemaname = kept LOOP
     SELECT string_agg(quote_ident(k.attname), ', ') INTO cols FROM pg_attribute k JOIN pg_attribute p USING (attname)
       WHERE k.attrelid = to_regclass(format('%I.%I', kept, r.tbl)) AND p.attrelid = to_regclass(format('public.%I', r.tbl))
         AND k.attnum > 0 AND NOT k.attisdropped AND p.attnum > 0 AND p.attgenerated = '';
     EXECUTE format('INSERT INTO public.%I (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM %I.%I', r.tbl, cols, cols, kept, r.tbl);
   END LOOP;
-  FOR r IN SELECT c.table_name AS tbl, c.column_name AS col, coalesce(pg_get_serial_sequence(format('public.%I', c.table_name), c.column_name),
-      substring(c.column_default FROM 'nextval\(''([^'']+)''')) AS seq FROM information_schema.columns c
-      WHERE c.table_schema = 'public' AND (c.is_identity = 'YES' OR c.column_default LIKE 'nextval(%') LOOP
-    EXECUTE format('SELECT setval(%L, greatest((SELECT last_value FROM %s), (SELECT max(%I) FROM public.%I)))', r.seq, r.seq, r.col, r.tbl);
+  FOR r IN EXECUTE format('SELECT * FROM %I._sequences', kept) LOOP
+    EXECUTE format('SELECT setval(%L, greatest(last_value, %s), is_called OR %L) FROM public.%I', format('public.%I', r.name), r.last_value, r.is_called, r.name);
   END LOOP;
   FOR r IN SELECT value ->> 'def' AS def FROM jsonb_array_elements(indexes) LOOP
     EXECUTE replace(r.def, 'CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS ');

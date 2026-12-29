@@ -133,6 +133,15 @@ export async function emptyRefilledTables(source: BrainEngine, target: BrainEngi
   });
 }
 
+const FORCE_CLEARED = [...TARGET_TABLES, 'needs_rederive', 'derivation_inputs'];
+
+/** Whether `--force` would delete anything here. */
+export async function forceDeletesRows(target: BrainEngine): Promise<boolean> {
+  for (const table of ['pages', ...FORCE_CLEARED]) if (await tableHasRows(target, table)) return true;
+  const [mark] = await target.executeRaw<{ any: boolean }>("SELECT EXISTS (SELECT 1 FROM owner_only_marks WHERE row_table <> '*') AS any");
+  return mark!.any;
+}
+
 /**
  * After `--force` has deleted the target's pages, clears what doesn't go with a page, in the same transaction. Holds,
  * owner-only marks and lineage name rows by id only, and the copy reuses fact and take ids. Marks go last, because
@@ -140,7 +149,7 @@ export async function emptyRefilledTables(source: BrainEngine, target: BrainEngi
  */
 export async function clearForcedTarget(tx: BrainEngine): Promise<void> {
   await clearCopyRun(tx);
-  for (const table of [...TARGET_TABLES, 'needs_rederive', 'derivation_inputs']) await tx.executeRaw(`DELETE FROM ${table}`);
+  for (const table of FORCE_CLEARED) await tx.executeRaw(`DELETE FROM ${table}`);
   await tx.executeRaw("DELETE FROM owner_only_marks WHERE row_table <> '*'");
 }
 
