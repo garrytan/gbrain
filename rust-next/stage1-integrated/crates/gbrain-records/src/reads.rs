@@ -152,15 +152,20 @@ impl Look<'_> {
             let source = self.now.saved(from)?.unwrap_or_default().source;
             l.to = self.elsewhere(&source, &l.to_slug)?.unwrap_or(0);
         }
-        let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.page(l.origin)?);
+        let may = self.on(from)? && self.on(l.to)? && (l.origin == 0 || self.on(l.origin)?);
         may.then(|| self.give(l)).transpose()
     }
-    /// The page of this name in another source, for a link that finds none in its own: in a private source of whoever asks, or if the link is in one,
-    /// anywhere he reads. Of two, nobody knows which is meant.
+    /// The page of this name in another source that he reads, for a link in a private source that finds none in its own. Of two, nobody knows which is meant.
+    /// A link in any other source leads to no other: that it's followed would say that its own source has no page of that name, not even one he may not read.
     fn elsewhere(&self, source: &str, slug: &str) -> Result<Option<u64>> {
+        if !self.access.is_private(source) {
+            return Ok(None);
+        }
         let mut found = None;
-        for s in self.near(source) {
-            if let Some(p) = self.now.page_meant(s, slug, false)?
+        for s in &self.access.sources {
+            if s.id != source
+                && self.access.may_read(&self.rights, &s.id, false)
+                && let Some(p) = self.means(&s.id, slug)?
                 && self.on(p)?
                 && found.replace(p).is_some()
             {
@@ -169,25 +174,33 @@ impl Look<'_> {
         }
         Ok(found)
     }
-    /// The other sources whose pages a link in this one can mean, and the other way round.
-    fn near(&self, source: &str) -> impl Iterator<Item = &str> {
-        let is_own = self.access.is_private(source);
-        let others = self.access.sources.iter().filter(move |s| {
-            s.id != source
-                && (is_own || self.access.is_private(&s.id))
-                && self.access.may_read(&self.rights, &s.id, false)
-        });
-        others.map(|s| &*s.id)
+    /// The page that this name means to him: the one that has it, or the newest that had it. One that he may not read changes nothing.
+    fn means(&self, source: &str, slug: &str) -> Result<Option<u64>> {
+        let mut found = None;
+        for (p, how) in self.now.called(source, slug)? {
+            if self.page(p)? {
+                if how == Called::Now {
+                    return Ok(Some(p));
+                }
+                found = found.max(Some(p));
+            }
+        }
+        Ok(found)
     }
-    /// Links to this page from other sources, which say only its name.
+    /// Links to this page from private sources, which say only its name.
     fn links_from_elsewhere(&self, page: u64) -> Result<Vec<(u64, u64)>> {
         let mut all = Vec::new();
         let Some(row) = self.now.get::<Page>(page, 0)? else {
             return Ok(all);
         };
         for slug in std::iter::once(&row.slug).chain(row.other_names.iter().map(|n| &n.slug)) {
-            for source in self.near(&row.source) {
-                all.extend(self.now.links_to_name(source, slug)?);
+            for s in &self.access.sources {
+                if s.id != row.source
+                    && self.access.is_private(&s.id)
+                    && self.access.may_read(&self.rights, &s.id, false)
+                {
+                    all.extend(self.now.links_to_name(&s.id, slug)?);
+                }
             }
         }
         Ok(all)
@@ -514,7 +527,7 @@ impl Snapshot<'_> {
             let rows = kept["rows"]["link_transitions"].as_array();
             for row in rows.into_iter().flatten().filter_map(|r| r.as_str()) {
                 let turn: Turn = serde_json::from_str(row)?;
-                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.page(o))? {
+                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.on(o))? {
                     out.push(turn);
                 }
             }

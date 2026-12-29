@@ -710,6 +710,68 @@ fn a_page_in_quarantine_is_in_no_answer() {
     assert_eq!(reads(&b, &owner, page, facts), [true; 9]);
 }
 
+/// What a page in quarantine says of others counts for nobody.
+#[test]
+fn a_link_that_only_a_page_in_quarantine_states_is_not_there() {
+    let b = Brain::with_people("junk-says");
+    b.go(put("target", json!({})));
+    b.go(put("says", json!({})));
+    let mut c = put("p", json!({}));
+    if let Change::PutPage { links, .. } = &mut c {
+        let link = Link { stated_on: "says".into(), ..Link::default() };
+        links.push(("target".into(), link));
+    }
+    let page = b.go(c);
+    let bob = from("bob", None);
+    let links = |c: &Caller| b.now().read_links(c, page, Way::From, &[], 9).unwrap().items.len();
+    assert_eq!(links(&bob), 1);
+    b.go(set("says", "quarantine", json!({ "reason": "junk" })));
+    assert_eq!([links(&bob), links(&Caller::local())], [0, 0]);
+}
+
+/// A link in a source that others read too leads into no private source: it would tell whoever has a page of that name whether there is another one that
+/// he may not read. A link in his private source can mean any page that he reads, and one that he doesn't changes nothing.
+#[test]
+fn a_link_leads_into_a_private_source_from_no_other() {
+    let b = Brain::with_people("name-taken");
+    for (id, who) in [("b", "bob"), ("o", "owner")] {
+        b.save(&private_to(id, who));
+    }
+    let to = |page: Change, all: &[&str]| {
+        let mut c = page;
+        if let Change::PutPage { links, .. } = &mut c {
+            links.extend(all.iter().map(|to| ((*to).into(), Link::default())));
+        }
+        b.go(c)
+    };
+    let list = to(put("list", json!({})), &["free", "taken"]);
+    b.go(put("taken", private()));
+    for source in ["b", "o"] {
+        for slug in ["free", "taken"] {
+            b.go(in_source(source, put(slug, json!({}))));
+        }
+    }
+    let ends = |who: &str, page: u64, way: Way| {
+        let all = b.now().read_links(&from(who, None), page, way, &[], 9).unwrap().items;
+        all.into_iter().map(|(from, l)| (from, l.to)).collect::<Vec<_>>()
+    };
+    assert_eq!(ends("bob", list, Way::From), []);
+    // The owner reads the private page in the same source.
+    assert_eq!(ends("owner", list, Way::From).len(), 1);
+
+    let older = b.go(put("deal", json!({})));
+    b.save(&Change::Rename { source: "s".into(), from: "deal".into(), to: "deal-was".into() });
+    let notes = to(in_source("b", put("notes", json!({}))), &["deal", "list"]);
+    let his = [(notes, older), (notes, list)];
+    assert_eq!(ends("bob", notes, Way::From), his);
+    // Somebody gives the name to a private page, and deletes it.
+    b.go(put("deal", private()));
+    assert_eq!(ends("bob", notes, Way::From), his);
+    assert_eq!(ends("bob", older, Way::To), his[..1]);
+    b.save(&Change::DeletePage { source: "s".into(), slug: "deal".into(), at: "2026-03-01T00:00:00Z".into() });
+    assert_eq!(ends("bob", notes, Way::From), his);
+}
+
 const SOURCES: [&str; 5] = ["s", "of-alice", "of-bob", "closed", "alone"];
 const WHO: [&str; 3] = ["owner", "alice", "bob"];
 

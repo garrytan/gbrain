@@ -18,6 +18,8 @@ import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
 import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
+import { budgetMcpRecallResult } from '../../mcp/recall-inline-budget.ts';
+import { DEFAULT_ANSWER_BYTES, MAX_ANSWER_BYTES, namesSize } from '../../core/search/answer-size.ts';
 import { armsOf, noticesOf, pinnedSource, runRustNextQuery, runRustNextSearch, type Caller } from './query.ts';
 import { runRustNextRecall } from './recall.ts';
 import { isLinksOp, runRustNextLinks, runRustNextWhoami } from './links.ts';
@@ -114,13 +116,20 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
       if (!isSearch) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
+        if (params.name === 'remember' && pinned !== undefined && answer.source_id !== pinned) {
+          answer.notices = [...(answer.notices as object[] | undefined ?? []), { code: 'saved_elsewhere', why: `This fact is in the source ${answer.source_id}, and questions here go only to ${pinned}. To find it, ask with source_id: ${answer.source_id}.` }];
+        }
         if (!isRead(params.name)) unembedded();
         return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
       }
       if (params.name === 'recall') {
         const { answer, notices, meta } = await runRustNextRecall(config, caller, params.arguments ?? {}, pinned);
         if (meta && lacksEmbeddings(meta)) unembedded();
-        return { content: [JSON.stringify(answer), ...notices].map(text => ({ type: 'text' as const, text })), ...(meta ? { _meta: { retrieval: meta } } : {}) };
+        // As on the other engines, an answer is as long as a client shows it.
+        const asked = params.arguments ?? {};
+        const room = (namesSize(asked) ? MAX_ANSWER_BYTES : DEFAULT_ANSWER_BYTES) - notices.reduce((n, text) => n + Buffer.byteLength(text), 1_000);
+        const shown = budgetMcpRecallResult(answer, asked, { remote: true, maxBytes: room, wholeRows: namesSize(asked) });
+        return { content: [JSON.stringify(shown), ...notices].map(text => ({ type: 'text' as const, text })), ...(meta ? { _meta: { retrieval: meta } } : {}) };
       }
       if (params.name === 'whoami') {
         return { content: [{ type: 'text' as const, text: JSON.stringify(await runRustNextWhoami(config, caller, key, params.arguments ?? {}, transport)) }] };

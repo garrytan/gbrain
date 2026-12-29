@@ -285,6 +285,19 @@ describe('gbrain serve', () => {
     expect(requests.map(r => r.caller)).toEqual([{}]);
   }, 60_000);
 
+  test('recall gives as much as a client shows, and more if the call names a size', async () => {
+    const fact = { fact: `The kettle is on. ${'It has to be filled again. '.repeat(8)}`, kind: 'fact', source_id: 's', entity_slug: 'things/kettle', page: 'things/kettle', visibility: 'world', confidence: 1, valid_from: null, valid_until: null, expired_at: null, created_at: null, superseded_by: null, said: null };
+    recalled = { facts: Array.from({ length: 100 }, (_, i) => ({ ...fact, fact_id: `${i}` })) };
+    const recall = (id: number, args: object) => rpc(id, 'tools/call', { name: 'recall', arguments: { entity: 'kettle', ...args } });
+    const lines = [rpc(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } }), recall(2, {}), recall(3, { limit: 100 })];
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(), stdin: new Blob([lines.map(l => `${JSON.stringify(l)}\n`).join('')]), stdout: 'pipe', stderr: 'ignore' });
+    const text = new Map((await new Response(p.stdout).text()).trim().split('\n').map(l => JSON.parse(l)).map(r => [r.id, r.result.content?.[0].text as string]));
+    const [plain, asked] = [2, 3].map(id => ({ bytes: Buffer.byteLength(text.get(id)!), ...JSON.parse(text.get(id)!) }));
+    expect([plain.bytes < 24_000, asked.bytes > 30_000, asked.bytes < 45_000]).toEqual([true, true, true]);
+    for (const said of [plain, asked]) expect({ first: said.facts[0].id, cut: said.truncated, all: said.total_available.facts }).toEqual({ first: '0', cut: true, all: 100 });
+    expect(asked.facts.at(-1).fact).toBe(fact.fact);
+  }, 60_000);
+
   test('only config.json on the brain\'s machine switches the engine on, never the caller of a tool', async () => {
     const home = join(root, 'plain');
     mkdirSync(home);
