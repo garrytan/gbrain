@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 374901,
-    "stdoutSha256": "2b1680002d048dcfcc23e37614c8b446ad3bf4e72866c84dab476d6f32f43b2f",
+    "stdoutBytes": 375402,
+    "stdoutSha256": "c05c9ea3b7aaa25780aa5939169b07c0ef5f48f80105d9faadda25728c5d7d2d",
     "toolNames": [
       "remember",
       "entity",
@@ -8997,11 +8997,13 @@
           "intent": "string?",
           "min_trust": "string?",
           "prefer_source_id": "string?",
+          "prior_context": "string?",
           "profile": "boolean?",
           "project": "string?",
           "session_id": "string?",
           "since": "string?",
-          "source_id": "string?"
+          "source_id": "string?",
+          "window": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -9050,7 +9052,7 @@
               "type": "array"
             },
             "include_private": {
-              "description": "Local trusted callers only.",
+              "description": "false leaves out private notes; only the brain owner gets them.",
               "type": "boolean"
             },
             "include_quarantined": {
@@ -9085,6 +9087,10 @@
               "description": "Source to try first (thin clients send .gbrain-source here); never narrows.",
               "type": "string"
             },
+            "prior_context": {
+              "description": "With window: context already shown, not repeated.",
+              "type": "string"
+            },
             "profile": {
               "description": "true: add your own profile (facets, constraints, relationships, preferences).",
               "type": "boolean"
@@ -9103,6 +9109,10 @@
             },
             "source_id": {
               "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
+              "type": "string"
+            },
+            "window": {
+              "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
               "type": "string"
             }
           },
@@ -9158,7 +9168,7 @@
               "description": "Entities for thread events (array or CSV, max 8)."
             },
             "include_private": {
-              "description": "Local trusted callers only.",
+              "description": "false leaves out private notes; only the brain owner gets them.",
               "type": "boolean"
             },
             "min_trust": {
