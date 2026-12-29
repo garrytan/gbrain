@@ -71,7 +71,7 @@ export async function runRules(engine: BrainEngine, args: string[]): Promise<voi
     // A rule belongs to one source, so under GBRAIN_SOURCE=__all__ this still means `default`.
     const named = flag(rest, '--source');
     const current = named ?? (await currentSource(engine, sub === 'approve' || sub === 'retire' ? { name: `rules ${sub}`, mutating: true } : undefined)).sourceId;
-    const sourceId = current === ALL_SOURCES ? 'default' : current;
+    const sourceId = !named && current === ALL_SOURCES ? 'default' : current;
     // The same words give a rule the same id in every source, so a command that names no source says where else that rule applies.
     const elsewhere = named || !['show', 'approve', 'retire'].includes(sub) ? [] : await sourcesWithRule(engine, words[0], sourceId);
     const commands = elsewhere.map(id => `gbrain rules ${sub} ${words[0]} --source ${id}`).join(' or ');

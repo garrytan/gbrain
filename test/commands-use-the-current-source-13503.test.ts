@@ -22,6 +22,7 @@ import { runRules } from '../src/commands/rules.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { makeExtractHandler } from '../src/core/minions/handlers/extract.ts';
+import { listRulePages } from '../src/core/rules/section.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { persistTakeFromSynthesis } from '../src/core/think/persist-take.ts';
@@ -202,6 +203,13 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       const refused = await cli(runCorrectCli, [`Rule for nowhere ${run}.`], { GBRAIN_SOURCE: '__all__' });
       expect(refused.text).toContain('exactly one source');
       expect(await slugs('default', 'rules')).toEqual(before);
+    }, 60_000);
+
+    test('rules retire --source __all__ retires nothing', async () => {
+      await cli(runCorrectCli, [`Rule that stays ${run}.`, '--source', 'default']);
+      const id = (await listRulePages(engine, 'default')).find(r => r.rule.text.includes(`Rule that stays ${run}.`))!.rule.id;
+      await cli(runRules, ['retire', id, '--source', '__all__']);
+      expect((await listRulePages(engine, 'default')).find(r => r.rule.id === id)!.rule.status).not.toBe('retired');
     }, 60_000);
 
     test('claims check reads the approved facts of the current source', async () => {
