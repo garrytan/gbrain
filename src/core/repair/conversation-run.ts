@@ -11,7 +11,9 @@
  * Kept, and counted by reason (KEPT_DETAILS): what the owner confirmed, edited, corrected or built on.
  *
  * Given back: the page's facts that the run's publication replaced (expired at the instant it saved its own rows, or marked
- * `write_origin.replaced` in the window), with their slots.
+ * `write_origin.replaced` in the window), with their slots, and `world` where the run made one private
+ * (`write_origin.narrowed`) and nothing else keeps it so. A sentence that was forgotten or corrected since never comes back
+ * by itself, whatever subject or private mark the older fact has; the preview names each one.
  *
  * A fact an older gbrain made a take from stays with its take: gbrain no longer makes takes from facts, so no later run has one.
  *
@@ -38,6 +40,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { shellQuote } from '../shell-quote.ts';
+import { lockNamedPages, openFactsReasonSql } from './open-facts.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairResult, type RepairScope } from './core.ts';
 
 export const CONVERSATION_RUN_INTENT = 'managed_maintenance_conversation_run';
@@ -48,6 +51,7 @@ const RUN_SOURCE = 'cli:extract-conversation-facts';
 const BATCH_PAGES = 25;
 const BATCH_FACTS = 400;
 const EXAMPLES = 5;
+const STAYS_GONE_SHOWN = 500;
 const GROUP_ID_CHARS = 12;
 const EXAMPLE_CHARS = 160;
 const MARKS = [...AUDIT_ROW_SOURCES];
@@ -70,15 +74,15 @@ const KEPT_DETAILS: Record<KeptReason, string> = {
   made_into_a_take: 'an older gbrain made a take from it',
 };
 
-/** One conversation page: the approved facts with the digest of what the preview read of each, the older facts to give back, and, for an undo, the group's rows. */
-interface RunPage { slug: string; facts: Array<[id: number, hash: string]>; older?: number[]; rows?: number[] }
+/** One conversation page: the approved facts with the digest of what the preview read of each, the older facts to give back, those of its facts to make `world` again, and, for an undo, the group's rows. */
+interface RunPage { slug: string; facts: Array<[id: number, hash: string]>; older?: number[]; open?: number[]; rows?: number[] }
 type RunStep = { op: 'take' | 'undo'; id: string; window: RunWindow | null; pages: RunPage[] };
 interface ApprovedStep { source_id: string; step: RunStep; selection: string }
 interface RunItem extends RepairItem { step: RunStep; hash: string }
 
 /** What one database step changed. */
-interface StepCounts { facts: number; changed: number; marks: number; given_back: number; reading: number; read_again: number }
-const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back: 0, reading: 0, read_again: 0 });
+interface StepCounts { facts: number; changed: number; marks: number; given_back: number; world_again: number; reading: number; read_again: number }
+const noCounts = (): StepCounts => ({ facts: 0, changed: 0, marks: 0, given_back: 0, world_again: 0, reading: 0, read_again: 0 });
 
 const inWindow = (f: string, since: string, until: string, model: string) => `(${f}.created_at >= ${since}::timestamptz AND ${f}.created_at < ${until}::timestamptz
   AND (${model}::text IS NULL OR ${f}.write_origin->>'model' = ${model}::text))`;
@@ -92,6 +96,22 @@ const ofPage = (f: string, slug: string | null) => slug === null ? 'AND $6::text
 /** SQL: the conversation of fact `f` still has its row, deleted or not. An erased one leaves its facts behind, ended, on an unmanaged brain; those stay gone. */
 const hasPage = (f: string) => `EXISTS (SELECT 1 FROM pages own WHERE own.source_id=${f}.source_id AND own.slug=${f}.source_markdown_slug)`;
 const withdrawn = (f: string, fp: string) => isWithdrawnFactSql({ factAlias: f, subjectSql: `(w.subject='*' OR w.subject=${f}.entity_slug)`, fpExpr: `${fp}.fp`, fpV1Expr: `${fp}.fp_v1` });
+/** SQL: what was forgotten, purged or corrected in `sources` from `since` on, by the sentence alone. */
+const goneSince = (sources: string, since: string) => `forgotten AS MATERIALIZED (
+      SELECT w.source_id, w.fact_hash, w.withdrawn_at AS at FROM fact_withdrawals w WHERE w.source_id=ANY(${sources}) AND w.withdrawn_at >= ${since}
+      UNION ALL SELECT x.source_id, x.fact_hash, x.purged_at FROM fact_purges x WHERE x.source_id=ANY(${sources}) AND x.purged_at >= ${since}),
+    corrected AS MATERIALIZED (SELECT o.source_id, gbrain_fact_fingerprint(o.fact) AS fp, o.expired_at AS at, o.fact, n.fact AS now_fact, gbrain_fact_fingerprint(n.fact)=gbrain_fact_fingerprint(o.fact) AS same_fp
+      FROM facts o JOIN facts n ON n.id=o.superseded_by WHERE o.source_id=ANY(${sources}) AND o.expired_at >= ${since})`;
+/** SQL columns over goneSince: whether the sentence of fact `f` was forgotten, and what replaced it, from `at` on. */
+const goneColumns = (f: string, fp: string, at: string) => `(${withdrawn(f, fp)} OR EXISTS (SELECT 1 FROM forgotten w WHERE w.source_id=${f}.source_id AND w.at >= ${at} AND w.fact_hash IN (${fp}.fp, ${fp}.fp_v1))) AS forgotten,
+           (SELECT json_agg(json_build_object('fact',c.fact,'now',c.now_fact,'same_fp',c.same_fp)) FROM corrected c WHERE c.source_id=${f}.source_id AND c.fp=${fp}.fp AND c.at >= ${at}) AS corrections`;
+interface GoneRow { forgotten: boolean; corrections: Array<{ fact: string; now: string; same_fp: boolean }> | null }
+/** Why the sentence `fact` may not come back. One replaced by the same sentence (a copy with another mark or subject) was not corrected. */
+function goneBecause(fact: string, row: GoneRow): 'forgotten' | 'corrected' | null {
+  if (row.forgotten) return 'forgotten';
+  const marks = claimMarks(fact);
+  return (row.corrections ?? []).some(c => claimMarks(c.fact) === marks && !(c.same_fp && claimMarks(c.now) === marks)) ? 'corrected' : null;
+}
 /** `write_origin` with the group's marker; `extra` adds its fields. A marker of an earlier group is kept under `prev`. */
 const marked = (id: string, extra: string) => `COALESCE(write_origin,'{}'::jsonb) || jsonb_build_object('taken_back',
   jsonb_strip_nulls(jsonb_build_object('id',${id}::text,'prev',write_origin->'taken_back',${extra})))`;
@@ -127,18 +147,21 @@ async function runFacts(db: BrainEngine, sourceIds: string[], window: RunWindow,
     kept: keptBecause(row) }));
 }
 
-interface ReplacedRow { id: number; source_id: string; slug: string; fact: string }
+interface PageFact { id: number; source_id: string; slug: string; fact: string }
+interface ReplacedRow extends PageFact { gone: 'forgotten' | 'corrected' | null }
 
 /**
- * The facts the run's publications replaced on their page and that are still gone: not the run's own, not corrected or
- * forgotten since, and not said by a fact still active on the page (`goes`: the active rows the take-back expires). Of one
+ * The facts the run's publications replaced on their page and that are still ended: not the run's own, and not said by a
+ * fact still active on the page (`goes`: the active rows the take-back expires). `gone`: the sentence was forgotten or
+ * corrected since, so this one stays ended. Of one
  * page, only the ones its preview named (`older`, by id: a page deleted and put back since has no row numbers left on them).
  */
 async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWindow, page: RunPage | null, goes: ReadonlySet<number>): Promise<ReplacedRow[]> {
-  const rows = await db.executeRaw<{ id: number | string; source_id: string; slug: string; fact: string; copies: Array<{ id: number | string; fact: string }> | null }>(`
+  const rows = await db.executeRaw<GoneRow & { id: number | string; source_id: string; slug: string; fact: string; copies: Array<{ id: number | string; fact: string }> | null }>(`
     WITH run AS (SELECT DISTINCT r.source_id, r.source_markdown_slug, r.created_at FROM facts r
-      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', page?.slug ?? null)})
-    SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact,
+      WHERE r.source_id=ANY($1::text[]) AND (r.source=$2 OR r.source=ANY($7::text[])) AND ${inWindow('r', '$3', '$4', '$5')} ${ofPage('r', page?.slug ?? null)}),
+    ${goneSince('$1::text[]', '$3::timestamptz')}
+    SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact, ${goneColumns('f', 'fp', '$3::timestamptz')},
            (SELECT json_agg(json_build_object('id',a.id,'fact',a.fact)) FROM facts a WHERE a.source_id=f.source_id AND ${onPage('a', 'f.source_markdown_slug')} AND a.source=$2 AND a.expired_at IS NULL
              AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug AND gbrain_fact_fingerprint(a.fact)=fp.fp) AS copies
       FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
@@ -147,9 +170,27 @@ async function replacedFacts(db: BrainEngine, sourceIds: string[], window: RunWi
        AND (f.write_origin->'taken_back' IS NULL OR f.write_origin->'taken_back' ? 'was')
        AND (EXISTS (SELECT 1 FROM run WHERE run.source_id=f.source_id AND run.source_markdown_slug=f.source_markdown_slug AND run.created_at=f.expired_at)
          OR ($5::text IS NULL AND (f.write_origin->'replaced'->>'at')::timestamptz=f.expired_at AND f.expired_at >= $3::timestamptz AND f.expired_at < $4::timestamptz))
-       AND NOT ${withdrawn('f', 'fp')} AND ${hasPage('f')}
+       AND ${hasPage('f')}
      ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, window.model, page?.slug ?? null, MARKS, ...(page ? [page.older ?? []] : [])]);
-  return rows.filter(row => (row.copies ?? []).every(copy => goes.has(Number(copy.id)) || claimMarks(copy.fact) !== claimMarks(row.fact))).map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact }));
+  return rows.filter(row => (row.copies ?? []).every(copy => goes.has(Number(copy.id)) || claimMarks(copy.fact) !== claimMarks(row.fact)))
+    .map(row => ({ id: Number(row.id), source_id: row.source_id, slug: row.slug, fact: row.fact, gone: goneBecause(row.fact, row) }));
+}
+
+/**
+ * The facts the run made private (`write_origin.narrowed`, and no other run since) that are active, or in `back`, and may
+ * be `world` again: nothing else keeps them private (openFactsReasonSql), and no private fact that stays says the same.
+ */
+async function narrowedFacts(db: BrainEngine, sourceIds: string[], window: RunWindow, page: RunPage | null, back: number[], goes: number[]): Promise<PageFact[]> {
+  if (window.model !== null) return [];
+  const rows = await db.executeRaw<PageFact>(`SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact
+      FROM facts f CROSS JOIN LATERAL jsonb_populate_record(f, '{"expired_at":null,"valid_until":null}'::jsonb) r
+     WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.visibility='private' AND (f.expired_at IS NULL OR f.id=ANY($5::bigint[])) AND NOT f.id=ANY($6::bigint[])
+       AND (f.write_origin->'narrowed'->>'at')::timestamptz >= $3::timestamptz AND (f.write_origin->'narrowed'->>'last')::timestamptz < $4::timestamptz
+       ${page ? 'AND f.source_markdown_slug=$7 AND f.id=ANY($8::bigint[])' : ''} AND ${openFactsReasonSql('r')} IS NULL
+       AND NOT EXISTS (SELECT 1 FROM facts a WHERE a.source_id=f.source_id AND ${onPage('a', 'f.source_markdown_slug')} AND a.source=$2 AND a.expired_at IS NULL AND a.visibility='private'
+         AND a.id<>f.id AND NOT a.id=ANY($6::bigint[]) AND NOT COALESCE(a.write_origin ? 'narrowed', false) AND gbrain_fact_fingerprint(a.fact)=gbrain_fact_fingerprint(f.fact))
+     ORDER BY f.source_id, f.source_markdown_slug, f.id`, [sourceIds, RUN_SOURCE, window.since, window.until, back, goes, ...(page ? [page.slug, page.open ?? []] : [])]);
+  return rows.map(row => ({ ...row, id: Number(row.id) }));
 }
 
 const ms = (at: string) => new Date(at).getTime();
@@ -218,7 +259,7 @@ export const conversationRunRepair: RepairHandler = {
     const { step } = item;
     const counts = await pagesStep(ctx.engine, item, opts?.runId ?? item.hash);
     const detail = Object.fromEntries(Object.entries(counts).filter(([, count]) => count > 0));
-    const did = counts.facts + counts.marks + counts.given_back + counts.reading > 0;
+    const did = counts.facts + counts.marks + counts.given_back + counts.world_again + counts.reading > 0;
     return did ? { applied: true, outcome: step.op === 'take' ? 'taken_back' : 'restored', detail }
       : { applied: false, outcome: counts.read_again ? 'read_again_since' : 'changed_since_preview', detail };
   },
@@ -228,7 +269,7 @@ export const conversationRunRepair: RepairHandler = {
     if (result.complete && !left.length) await clearApprovedSet(ctx.engine, { command: COMMAND, hash: opts.expect! });
     const undo = opts.conversationRun?.undo;
     const id = undo ?? opts.expect!.slice(0, GROUP_ID_CHARS);
-    const [row] = await ctx.engine.executeRaw<Record<string, number>>(`SELECT count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts,
+    const [row] = await ctx.engine.executeRaw<Record<string, number>>(`SELECT count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ?| ARRAY['was','narrowed'])::int AS facts,
         count(DISTINCT source_id||':'||source_markdown_slug)::int AS conversations, count(*) FILTER (WHERE source=ANY($4::text[]))::int AS done_marks,
         count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back
       FROM facts WHERE source_id=ANY($1::text[]) AND source=ANY($4::text[] || $3::text) AND write_origin->'taken_back'->>'id'=$2 AND ${hasPage('facts')}`, [scope.source_ids, id, RUN_SOURCE, MARKS]);
@@ -253,7 +294,9 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
   const facts = await runFacts(engine, scope.source_ids, window);
   const goes = facts.filter(f => !f.kept);
   const goesIds = new Set(goes.map(f => f.id));
-  const givenBack = await replacedFacts(engine, scope.source_ids, window, null, goesIds);
+  const replaced = await replacedFacts(engine, scope.source_ids, window, null, goesIds);
+  const givenBack = replaced.filter(f => !f.gone), staysGone = replaced.filter(f => f.gone);
+  const opened = await narrowedFacts(engine, scope.source_ids, window, null, givenBack.map(f => f.id), [...goesIds]);
   const marks = await engine.executeRaw<{ source_id: string; slug: string; n: number }>(`SELECT source_id, source_markdown_slug AS slug, count(*)::int AS n FROM facts f
     WHERE f.source_id=ANY($1::text[]) AND f.source=ANY($2::text[]) AND f.expired_at IS NULL
       AND (${inWindow('f', '$3', '$4', '$5')} OR (f.source_id, f.source_markdown_slug) IN (SELECT * FROM unnest($6::text[], $7::text[]))) GROUP BY 1,2 ORDER BY 1,2`,
@@ -269,25 +312,27 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
   };
   for (const row of [...marks, ...unfinished]) pageOf(row);
   for (const row of givenBack) (pageOf(row).older ??= []).push(row.id);
+  for (const row of opened) (pageOf(row).open ??= []).push(row.id);
   for (const fact of goes) pageOf(fact).facts.push([fact.id, fact.hash]);
-  const seen = [facts.map(f => [f.id, f.hash, f.kept]), givenBack.map(f => f.id)];
+  const seen = [facts.map(f => [f.id, f.hash, f.kept]), givenBack.map(f => f.id), staysGone.map(f => [f.id, f.gone]), opened.map(f => f.id)];
   const sorted = [...pages.values()].sort((a, b) => a.source_id.localeCompare(b.source_id) || a.slug.localeCompare(b.slug));
   const build = (id: string) => pageSteps(sorted, { op: 'take', id, window }, selection);
   const hash = hashOf(build(''), sorted.length ? seen : []);
   const steps = build(hash.slice(0, GROUP_ID_CHARS));
   if (steps.length) await saveApprovedSet(engine, { command: COMMAND, hash }, steps);
   const kept = facts.filter(f => f.kept);
-  const example = (rows: ReadonlyArray<{ source_id: string; slug: string; id: number; fact: string }>, why?: (row: never) => string) => rows.slice(0, EXAMPLES).map(row =>
+  const example = (rows: ReadonlyArray<{ source_id: string; slug: string; id: number; fact: string }>, why?: (row: never) => string, limit = EXAMPLES) => rows.slice(0, limit).map(row =>
     `${row.source_id}:${row.slug}#${row.id}${showText ? ` ${row.fact.replace(/\s+/g, ' ').slice(0, EXAMPLE_CHARS)}` : ''}${why ? ` (${why(row as never)})` : ''}`);
   const examples = [{ title: 'Facts to take back', examples: example(goes) }, { title: 'Facts that stay', examples: example(kept, (row: FactRow) => KEPT_DETAILS[row.kept!]) },
-    { title: 'Older facts the run had replaced, to give back', examples: example(givenBack) }].filter(e => e.examples.length);
+    { title: 'Older facts the run had replaced, to give back', examples: example(givenBack) },
+    { title: 'Older facts that stay gone, because their sentence was forgotten or corrected since', examples: example(staysGone, (row: ReplacedRow) => row.gone!, STAYS_GONE_SHOWN) }].filter(e => e.examples.length);
   const unnamed = facts.filter(f => f.model === null).length;
   const others = window.model ? Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts f WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.expired_at IS NULL
     AND ${inWindow('f', '$3', '$4', 'NULL')} AND f.write_origin->>'model' IS NULL`, [scope.source_ids, RUN_SOURCE, window.since, window.until]))[0]!.n) : 0;
   return { items: runItems(steps, hash), preview_hash: hash,
     residuals: { facts: goes.length, conversations: sorted.length, done_marks: marks.reduce((n, m) => n + m.n, 0), kept: kept.length,
       ...Object.fromEntries(Object.entries(tally(kept.map(f => f.kept!))).map(([reason, count]) => [`kept_${reason}`, count!])),
-      given_back: givenBack.length },
+      given_back: givenBack.length, not_given_back: staysGone.length, ...(opened.length ? { world_again: opened.length } : {}) },
     warnings: ['This command makes no model calls. The conversations it takes back are read again, and paid for again, by the next extraction.',
       'It takes what every extraction saved in this time, also one that ran beside the one you mean, such as the nightly one.',
       ...(others ? [`${others} fact(s) of this time name no model (saved before the model was recorded), so --model leaves them.`] : [])],
@@ -297,7 +342,7 @@ async function planTakeBack(engine: BrainEngine, scope: RepairScope, window: Run
 async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, selection: string, hashOf: (steps: ApprovedStep[], seen: unknown) => string): Promise<RepairPlan> {
   const rows = await engine.executeRaw<{ source_id: string; slug: string; ids: Array<number | string>; facts: number; marks: number; given_back: number; again: boolean; later: boolean }>(`
     SELECT g.*, EXISTS (${readAgainSql('g.source_id', 'g.slug', 'g.at')}) AS again, EXISTS (${laterGroupSql('g.source_id', 'g.slug', '$2')}) AS later FROM (
-      SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids, count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ? 'was')::int AS facts, count(*) FILTER (WHERE source<>$3)::int AS marks,
+      SELECT source_id, source_markdown_slug AS slug, array_agg(id ORDER BY id) AS ids, count(*) FILTER (WHERE source=$3 AND NOT write_origin->'taken_back' ?| ARRAY['was','narrowed'])::int AS facts, count(*) FILTER (WHERE source<>$3)::int AS marks,
              count(*) FILTER (WHERE write_origin->'taken_back' ? 'was')::int AS given_back, min(expired_at) AS at
         FROM facts WHERE source_id=ANY($1::text[]) AND source LIKE '${RUN_SOURCE}%' AND write_origin->'taken_back'->>'id'=$2 AND ${hasPage('facts')} GROUP BY 1,2) g ORDER BY 1,2`, [scope.source_ids, id, RUN_SOURCE]);
   // Of a conversation with no fact and no mark yet, only the reading was taken back.
@@ -320,7 +365,7 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, id: string, sel
   const sum = (key: 'facts' | 'marks' | 'given_back') => waiting.reduce((total, row) => total + row[key], 0);
   return { items: runItems(steps, hash), preview_hash: hash,
     residuals: { facts: sum('facts'), conversations: waiting.length, done_marks: sum('marks'), older_facts_replaced_again: sum('given_back'), conversations_read_again: rows.length - waiting.length - later, ...(later ? { conversations_taken_back_again: later } : {}) },
-    warnings: ['A conversation that was read again since keeps its new facts. A fact forgotten since stays forgotten.',
+    warnings: ['A conversation that was read again since keeps its new facts. A fact forgotten or corrected since stays gone.',
       ...(later ? [`${later} conversation(s) were taken back again by a later run of this command. Undo that one first, then this one.`] : [])], details: { id } };
 }
 
@@ -386,6 +431,7 @@ function unfinished(result: RepairResult): string[] {
 
 async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, window: RunWindow, page: RunPage, counts: StepCounts): Promise<void> {
   const approved = new Map(page.facts);
+  if (page.open?.length) await lockNamedPages(tx, sourceId, page.open);
   const rows = await tx.executeRaw<{ done: boolean }>(`SELECT COALESCE(f.write_origin->'taken_back'->>'id'=$3, false) AS done FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} ORDER BY f.id FOR UPDATE`, [sourceId, page.slug, id]);
   // An earlier pass of this apply already did the whole page; what was read since stays.
   if (rows.some(row => row.done)) return;
@@ -396,15 +442,19 @@ async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, windo
   const marks = await tx.executeRaw(`UPDATE facts f SET expired_at=now(), write_origin=${marked('$6', "'mark',true")}
     WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.source=ANY($7::text[]) AND f.expired_at IS NULL AND ($8::boolean OR ${inWindow('f', '$3', '$4', '$5')}) RETURNING f.id`,
   [sourceId, page.slug, window.since, window.until, window.model, id, MARKS, goes.length > 0]);
-  const older = await replacedFacts(tx, [sourceId], window, page, new Set());
+  const older = (await replacedFacts(tx, [sourceId], window, page, new Set())).filter(f => !f.gone);
   for (const row of older) {
     await tx.executeRaw(`UPDATE facts SET write_origin=${marked('$2', `'was',${iso('expired_at')}`)}, expired_at=NULL WHERE id=$1`, [row.id, id]);
     await restoreSlot(tx, row.id, 'replaced');
   }
+  const opened = page.open?.length ? await narrowedFacts(tx, [sourceId], window, page, [], []) : [];
+  for (const row of opened) await tx.executeRaw(`UPDATE facts SET visibility='world', write_origin=(CASE WHEN write_origin->'taken_back'->>'id'=$2::text
+    THEN jsonb_set(write_origin,'{taken_back,narrowed}',write_origin->'narrowed') ELSE ${marked('$2', "'narrowed',write_origin->'narrowed'")} END) - 'narrowed' WHERE id=$1`, [row.id, id]);
   counts.facts += expired.length;
   counts.changed += page.facts.length - goes.length;
   counts.marks += marks.length;
   counts.given_back += older.length;
+  counts.world_again += opened.length;
   const [current] = await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, page.slug]);
   if (!current) return;
   counts.reading += await readWindowsAgain(tx, Number(current.id), sourceId, page.slug, id, window, goes);
@@ -472,21 +522,28 @@ async function restoreSlot(tx: BrainEngine, factId: number, field: 'replaced' | 
 
 async function restorePage(tx: BrainEngine, sourceId: string, id: string, page: RunPage, counts: StepCounts): Promise<void> {
   const { slug } = page;
-  const rows = await tx.executeRaw<Record<KeptReason, boolean> & { id: number | string; source: string; expired: boolean; given_back: boolean; stays_gone: boolean }>(`SELECT f.id, f.source, f.expired_at IS NOT NULL AS expired,
-      f.write_origin->'taken_back' ? 'was' AS given_back, f.superseded_by IS NOT NULL OR ${withdrawn('f', 'fp')} AS stays_gone, ${KEPT_COLUMNS}
+  const rows = await tx.executeRaw<Record<KeptReason, boolean> & GoneRow & { id: number | string; fact: string; source: string; expired: boolean; given_back: boolean; opened: boolean }>(`WITH ${goneSince('ARRAY[$1::text]', "(SELECT min(g.expired_at) FROM facts g WHERE g.id=ANY($4::bigint[]) AND g.write_origin->'taken_back'->>'id'=$3)")}
+    SELECT f.id, f.fact, f.source, f.expired_at IS NOT NULL AS expired,
+      f.write_origin->'taken_back' ? 'was' AS given_back, f.write_origin->'taken_back' ? 'narrowed' AS opened, ${goneColumns('f', 'fp', 'f.expired_at')}, ${KEPT_COLUMNS}
     FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3 AND ${hasPage('f')}
     ORDER BY f.id FOR UPDATE OF f`, [sourceId, slug, id, page.rows ?? []]);
   const [again] = await tx.executeRaw(`SELECT 1 FROM (SELECT min(f.expired_at) AS at FROM facts f WHERE f.id=ANY($4::bigint[]) AND f.write_origin->'taken_back'->>'id'=$3) g
     WHERE EXISTS (${readAgainSql('$1', '$2', 'g.at')}) OR EXISTS (${laterGroupSql('$1', '$2', '$3')})
       OR EXISTS (SELECT 1 FROM page_segment_derivations d JOIN pages p ON p.id=d.page_id WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL AND ${savedReading('d')} AND d.output->>'taken_back'=$3 AND EXISTS (${laterReadingSql('d')}))`, [sourceId, slug, id, page.rows ?? []]);
   if (again) { counts.read_again++; return; }
+  // What the run had made private is private again, whoever holds the fact now.
+  for (const row of rows.filter(r => r.opened)) {
+    await tx.executeRaw("UPDATE facts SET visibility='private', write_origin=jsonb_set(write_origin,'{narrowed}',write_origin->'taken_back'->'narrowed') WHERE id=$1", [row.id]);
+    counts.world_again++;
+  }
+  const back = (row: typeof rows[number]) => !row.given_back && !row.opened && !row.corrected && goneBecause(row.fact, row) === null;
   // A given-back fact the owner has confirmed, corrected or built on since is his: it stays, and only leaves the group.
-  const leaves = (row: typeof rows[number]) => row.given_back ? !row.expired && keptBecause({ ...row, made_into_a_take: false }) !== null : row.stays_gone;
+  const leaves = (row: typeof rows[number]) => row.given_back ? !row.expired && keptBecause({ ...row, made_into_a_take: false }) !== null : !back(row);
   for (const row of rows.filter(r => r.given_back && !leaves(r))) {
     await tx.executeRaw(`UPDATE facts SET expired_at=COALESCE(expired_at,(write_origin->'taken_back'->>'was')::timestamptz), write_origin=${unmarked}, ${NO_SLOT} WHERE id=$1`, [row.id]);
     counts.given_back++;
   }
-  for (const row of rows.filter(r => !r.given_back && !r.stays_gone && r.expired)) {
+  for (const row of rows.filter(r => back(r) && r.expired)) {
     await tx.executeRaw('UPDATE facts SET expired_at=NULL WHERE id=$1', [row.id]);
     await restoreSlot(tx, Number(row.id), 'slot');
     await tx.executeRaw(`UPDATE facts SET write_origin=${unmarked} WHERE id=$1`, [row.id]);

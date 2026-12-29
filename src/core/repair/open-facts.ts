@@ -388,7 +388,7 @@ type PinnedRow = { id: number; row_num: number | null; fact_md5: string };
 const pinned = (facts: readonly FactRef[]): PinnedRow[] => facts.map(f => ({ id: f.id, row_num: f.row_num, fact_md5: md5(f.fact) }));
 
 /** Locks every page the facts name (holding, provenance, entity; every row with the slug) FOR SHARE, in page id order. */
-async function lockNamedPages(tx: BrainEngine, sourceId: string, ids: readonly number[]): Promise<void> {
+export async function lockNamedPages(tx: BrainEngine, sourceId: string, ids: readonly number[]): Promise<void> {
   await tx.executeRaw(`SELECT p.id FROM pages p WHERE p.source_id = $1 AND p.slug IN (
       SELECT v.s FROM facts f CROSS JOIN LATERAL (VALUES (f.source_markdown_slug), (${factProvenanceSlugSql('f')}), (f.entity_slug)) AS v(s)
       WHERE f.source_id = $1 AND f.id = ANY($2::bigint[]) AND v.s IS NOT NULL)

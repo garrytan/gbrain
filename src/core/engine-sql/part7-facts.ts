@@ -20,9 +20,11 @@ export async function maxConversationRowNum(exec: SqlExecutor, sourceId: string,
   const [row] = await exec.executeRaw<{ n: number | string | null }>('SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
   return row?.n ?? null;
 }
+/** A fact this makes private keeps when, and when a run last did so again, in `write_origin.narrowed`, for the same repair. */
 export async function narrowConversationExpiredCopies(exec: SqlExecutor, sourceId: string, slug: string, facts: readonly string[]): Promise<void> {
-  await exec.executeRaw(`UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
+  await exec.executeRaw(`UPDATE facts SET visibility='private', write_origin=COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('narrowed',
+      jsonb_build_object('at', CASE WHEN visibility <> 'private' THEN to_jsonb(now()) ELSE write_origin->'narrowed'->'at' END, 'last', now())) WHERE source_id=$1 AND source_markdown_slug=$2
+    AND source LIKE 'cli:extract-conversation-facts%' AND (visibility <> 'private' OR write_origin ? 'narrowed')
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, [...facts]]);
 }
 /** A fact this replaces keeps its slot and the time in `write_origin.replaced`, so `gbrain repair conversation-run` can give it back. */

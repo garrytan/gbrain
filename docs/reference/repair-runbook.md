@@ -3022,8 +3022,13 @@ conversations in the preview.
 - **What goes:** the facts the extraction saved in that time. They are expired,
   not deleted. No page, file or take changes.
 - **What comes back:** an older fact the run had replaced, also one that an
-  earlier run saved. To take back several runs that read the same conversations,
-  give one `--since` that covers them all.
+  earlier run saved, open to other agents again if the run made it private and
+  nothing else keeps it so. To take back several runs that read the same
+  conversations, give one `--since` that covers them all.
+- **What stays gone:** an older fact whose sentence was forgotten or corrected
+  since the run started, by anyone and about anyone in that source. The preview
+  counts these as `not_given_back` and lists each with the reason. An older fact
+  that says the same in other words does come back.
 - **What stays, counted by reason:** a fact you confirmed or edited, one a newer
   fact replaced, one that replaced another fact, one an open loop points at,
   one a saved page was written from, and one an older gbrain made a take from
@@ -3044,8 +3049,8 @@ A stopped apply goes on when you run the same command again within 7 days. A
 batch of conversations that can't be changed stays whole: the result stops with
 `steps_left` and names it, and the same command does what is left.
 
-An undo restores the group as it was, except a fact you forgot since and a
-conversation that was read again since. An older fact that came back and that
+An undo restores the group as it was, except a fact you forgot or corrected
+since and a conversation that was read again since. An older fact that came back and that
 you confirmed or built on since stays too. What the run had read counts as
 read again, so nothing is paid for twice, unless an extraction read part of
 the conversation in between: then only that newer reading counts. Two
