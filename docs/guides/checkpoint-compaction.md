@@ -131,7 +131,9 @@ to the folder `config.json` names, else to the default one, while
 sweep, the serve's flush and drain, `sweep --retry-failed`, `sweep
 --assign-corpus` and `doctor` therefore read both folders on your own brain
 (`sessionCorpusDirs`). A mounted brain reads only a folder its own settings name,
-and never your sessions.
+and never your sessions. A database that only `GBRAIN_DATABASE_URL` or
+`DATABASE_URL` names is read as before: one folder, the one in its settings or
+else the default. Put its address in `config.json` to have both read.
 
 **A folder of your own is safe to name there.** Only in gbrain's default folder
 does the end of a session delete old files. In any other folder nothing is

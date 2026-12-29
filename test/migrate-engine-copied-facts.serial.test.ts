@@ -211,6 +211,19 @@ test.each([
   expect(await onTarget(readAsEveryone)).toEqual(before);
 }, 180_000);
 
+test('a source made owner-only while the move runs stops the switch, and the next run keeps it owner-only', async () => {
+  await source.putPage('notes/kept', note());
+  const run = source.executeRaw;
+  source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
+    if (/FROM loop_suppressions/.test(call[0])) { source.executeRaw = run; await source.executeRaw("UPDATE sources SET config = config || '{\"owner_only\": true}' WHERE id = 'default'"); }
+    return run.apply(this, call);
+  } as typeof run;
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+  expect(output.join('\n')).toContain('source default became owner-only on this brain while the move ran');
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(async (target) => (await target.executeRaw<{ flag: string }>("SELECT config->>'owner_only' AS flag FROM sources WHERE id = 'default'"))[0]?.flag)).toBe('true');
+}, 180_000);
+
 test('a purged page is noticed when another page has its name in a different spelling', async () => {
   await source.putPage('notes/same', note());
   await source.executeRaw("UPDATE pages SET slug = 'notes/Same' WHERE slug = 'notes/same'");

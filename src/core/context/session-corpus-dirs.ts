@@ -14,12 +14,12 @@ import type { BrainEngine } from '../engine.ts';
 const absolute = (value: unknown): string | null => typeof value === 'string' && isAbsolute(value.trim()) ? value.trim() : null;
 const identity = (dir: string): string => { try { return realpathSync(dir); } catch { return resolve(dir); } };
 
-/** Which brain this process has open: the `host` one that `config.json` and the hooks belong to, a `mounted` one, or `another` database that the environment or an unreadable config.json leaves in doubt. */
+/** Which brain this process has open: the `host` one that `config.json` and the hooks belong to, a `mounted` one, or `another` database: the environment names it and `config.json` doesn't, or that file can't be read. */
 type Opened = 'host' | 'mounted' | 'another';
 function openedBrain(file: GBrainConfig | null): Opened {
   try { if (resolveBrainId(getCliOptions().brain ?? null) !== HOST_BRAIN_ID) return 'mounted'; } catch { return 'mounted'; }
   const named = file?.database_url ?? file?.database_path;
-  return !named || [process.env.GBRAIN_DATABASE_URL, process.env.DATABASE_URL].every(url => !url || url === named) ? 'host' : 'another';
+  return [process.env.GBRAIN_DATABASE_URL, process.env.DATABASE_URL].every(url => !url || url === named) ? 'host' : 'another';
 }
 
 /** Set once per open engine: a serve keeps its database for life, whatever the selection says later. */

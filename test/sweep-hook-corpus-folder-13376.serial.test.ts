@@ -244,6 +244,17 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       process.env[variable] = named;
       expect(await sessionCorpusDirs(fresh())).toEqual([mine, hooks]);
     }, 60_000);
+
+    test(`${variable} keeps the hooks' folder out when config.json names no database or is missing`, async () => {
+      put(spoolPath(hooks, 'sess-host.txt'));
+      process.env[variable] = 'postgresql://localhost:1/other';
+      expect(await sessionCorpusDirs(fresh())).toEqual([mine]);
+      mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+      writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite' }));
+      expect(await sessionCorpusDirs(fresh())).toEqual([mine]);
+      delete process.env[variable];
+      expect(await sessionCorpusDirs(fresh())).toEqual([mine, hooks]);
+    }, 60_000);
   }
 
   test('an open brain keeps its folders when the selected brain changes later', async () => {

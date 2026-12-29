@@ -1,5 +1,5 @@
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { OWNER_ONLY_LINEAGE_SINCE } from '../core/access/owner-only.ts';
+import { OWNER_ONLY_LINEAGE_SINCE, READ_SOURCE_OWNER_ONLY_SQL } from '../core/access/owner-only.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { classifyItemFailure } from '../core/item-failure.ts';
@@ -395,6 +395,10 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
         const changed = await changedDuringCopy(stx, move);
         if (changed.length > 0) throw stopSwitch(`${changed.length} page(s) changed on this brain while the move ran, such as ${changed[0]}. Run the migration again, and it copies them again`);
         if (await factsState(stx) !== move.facts) throw stopSwitch('facts changed on this brain while the move ran. Run the migration again, and it copies them again');
+        const ownerOnly = `SELECT id FROM sources read_source WHERE ${READ_SOURCE_OWNER_ONLY_SQL}`;
+        const closed = new Set((await tx.executeRaw<{ id: string }>(ownerOnly)).map(s => s.id));
+        const opened = (await stx.executeRaw<{ id: string }>(ownerOnly)).find(s => !closed.has(s.id));
+        if (opened) throw stopSwitch(`source ${opened.id} became owner-only on this brain while the move ran. Run the migration again, and the copy is owner-only too`);
         await assertReadRulesCanMove(stx, 'The move stopped before the switch, so this brain stays in use.');
         await copyOwnerOnlyMarks(stx, tx, hasTakes);
         if (hasTakes) {
