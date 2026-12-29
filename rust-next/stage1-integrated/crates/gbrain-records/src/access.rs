@@ -173,6 +173,11 @@ impl Access {
     pub fn is_all_private(&self, source: &str) -> bool {
         self.source(source).is_some_and(|s| s.all_private)
     }
+    /// Whether anybody besides its owner has a name in this brain.
+    pub fn is_shared(&self) -> bool {
+        let owner = &self.settings.owner;
+        self.members.values().any(|m| !m.disabled && m.id != *owner)
+    }
     pub fn is_archived(&self, source: &str) -> bool {
         self.source(source).is_some_and(|s| s.archived)
     }

@@ -191,7 +191,7 @@ test('over stdio the caller, the source and the right to save come from how it w
   const [all, reads] = await Promise.all([[], ['--access', 'read-only']].map(args => stdio(args, [rpc(2, 'tools/list', {})])));
   const names = (r: any[]) => r[0].result.tools.map((t: any) => t.name);
   expect(names(reads!)).toEqual(['query', 'search', 'recall', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'whoami', 'get_page', 'get_write_request', 'list_write_conflicts']);
-  expect(names(all!)).toEqual(['query', 'search', 'recall', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'whoami', 'get_page', 'put_page', 'edit_page', 'delete_page', 'restore_page', 'remember', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
+  expect(names(all!)).toEqual(['query', 'search', 'recall', 'resolve_slugs', 'get_backlinks', 'traverse_graph', 'whoami', 'get_page', 'put_page', 'capture', 'add_timeline_entry', 'edit_page', 'delete_page', 'restore_page', 'remember', 'correct', 'memory_conversation_mode', 'forget', 'get_write_request', 'list_write_conflicts', 'cancel_write_request']);
 }, 60_000);
 
 test('over HTTP they come from the entry of the token, as it is in config.json then', async () => {

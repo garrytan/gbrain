@@ -28,7 +28,6 @@ import { runConversationRelink } from '../src/core/facts/conversation-relink.ts'
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { SLOT_TAG_SYSTEM } from '../src/core/facts/slot-tagging.ts';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { factEntitySlugs } from '../src/core/mentions/siblings.ts';
 import { operations } from '../src/core/operations.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -294,18 +293,6 @@ for (const backend of testBackends()) {
       await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\nvisibility: private\n---\n# Alice Example\n', { sourceId: 'default' });
       expect(await recall('owner')).toContain('moved to Lisbon');
       expect(await recall('bob')).not.toContain('moved to Lisbon');
-    });
-
-    test('consolidate reads no bucket whose entity has no page', async () => {
-      const old = new Date(Date.now() - 10 * 86_400_000);
-      for (let i = 0; i < 4; i++) await engine.executeRaw(`INSERT INTO facts (source_id, fact, kind, entity_slug, visibility, source, confidence, valid_from, source_markdown_slug, row_num)
-        VALUES ('default', $1, 'fact', 'alice-example', 'world', 'cli:extract-conversation-facts:seg', 1, $2, $3, $4)`, [`Alice Example fact ${i}`, old, CONVO, i]);
-      const reads = spyOn(engine, 'listFactsByEntity');
-      try {
-        const result = await runPhaseConsolidate(engine, { minOldestAgeMs: 0 });
-        expect(reads).toHaveBeenCalledTimes(0);
-        expect(result.details).toMatchObject({ buckets_processed: 0 });
-      } finally { reads.mockRestore(); }
     });
   });
 }

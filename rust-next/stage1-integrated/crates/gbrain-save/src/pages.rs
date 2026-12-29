@@ -251,7 +251,7 @@ impl Ask<'_> {
     }
 
     /// There is no page to change.
-    fn gone<T>(&self, source: &str, slug: &str) -> Result<T> {
+    pub(crate) fn gone<T>(&self, source: &str, slug: &str) -> Result<T> {
         if let Some(p) = self.page_called(source, slug)? {
             return refuse(
                 "page_not_found",
@@ -288,7 +288,8 @@ impl Ask<'_> {
     }
 
     /// The finished save of a page's new text.
-    fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str) -> Result<Plan> {
+    /// The files for this new text of a page. It says who wrote it, unless he only added an entry: that has its own line with whom it's from.
+    pub(crate) fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str, is_entry: bool) -> Result<Plan> {
         let was = old.map(|o| o.file.as_str());
         let all_private = self.is_all_private(&source);
         if all_private && mark(new) == Mark::World {
@@ -315,8 +316,8 @@ impl Ask<'_> {
         let kept = with_mark(was_private || all_private, new)?;
         let is_kept = mark(&kept) != mark(new);
         let file = match was {
-            Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept)?,
-            Some(was) if was == kept => kept,
+            Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept, is_entry)?,
+            Some(was) if was == kept || is_entry => kept,
             _ => with_trust_of(was, &kept)?,
         };
         let is_private = mark(&file) == Mark::Private;
@@ -389,7 +390,7 @@ impl Ask<'_> {
             let source = self.target()?;
             let old = self.to_change(&source, &slug)?;
             let before = if old.is_none() { self.page_called(&source, &slug)? } else { None };
-            let mut plan = self.changed(source, &slug, old.as_ref(), new)?;
+            let mut plan = self.changed(source, &slug, old.as_ref(), new, false)?;
             if let Some(p) = before {
                 let said = format!("This is a new page. {} was called {slug} before, and is only found by its own name from now on.", p.page.slug);
                 let mut all = plan.answer["notices"].as_array().cloned().unwrap_or_default();
@@ -413,7 +414,7 @@ impl Ask<'_> {
                 (None, Some(section)) => with_section(&old.seen, section)?,
                 _ => return refuse("invalid_params", "edit_page needs either edits or section.", "Pass edits: [{ \"old_text\": \"…\", \"new_text\": \"…\" }], or section: { \"heading\": \"…\", \"mode\": \"append\", \"content\": \"…\" }."),
             };
-            self.changed(source, &slug, Some(&old), &new)
+            self.changed(source, &slug, Some(&old), &new, false)
         })
     }
 

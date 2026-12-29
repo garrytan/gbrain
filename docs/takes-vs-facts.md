@@ -52,7 +52,7 @@ Personal knowledge from the brain owner's conversations. Real-time capture.
   (`idea` is extractor/DB-only — the frozen `remember` verb enum stays at five,
   per `docs/protocol/MEMORY_VERBS_v1.md`)
 - **Lifecycle:** Hot storage, real-time. Captured as conversations happen.
-- **Bridge:** Dream cycle `consolidate` phase promotes hot facts → cold takes nightly
+- **Bridge:** none by itself. A fact becomes a take only when you or your agent writes one
 
 **Example facts:**
 - `kind=event` "I have a meeting with alice-example tomorrow"
@@ -69,23 +69,20 @@ beliefs (a partner's assessment of a company, an investor's view on markets, a
 founder's revenue claims). These are NOT the brain owner's personal facts.
 
 **Never dump facts into the takes table without transformation.** Facts are
-scoped to what the owner said in conversation. They become takes only through
-the dream cycle's consolidate phase, which adds proper attribution, deduplication,
-and temporal reasoning.
+scoped to what the owner said in conversation. A take needs a holder, a weight
+and a date, so write it as a take (`takes_add`) instead of copying the fact.
 
 ## The Bridge
 
-The dream cycle's `consolidate` phase is the one-way bridge:
+Earlier versions had a nightly `consolidate` step that turned facts into takes and
+ended the older facts of a group. It could end a fact that was still true, so it
+is gone. Facts and takes it already wrote stay. `consolidated_at` and
+`consolidated_into` still name the take a fact became.
 
-```
-hot facts → [dream consolidate] → cold takes
-```
-
-Facts flow in ONE direction. The consolidate phase:
-1. Groups related facts by entity
-2. Deduplicates against existing takes
-3. Promotes durable facts to takes with proper holder/weight
-4. Marks consolidated facts with `consolidated_at` + `consolidated_into`
+To replace an old fact, say which one: `remember` with `replaces: "<fact_id>"` and
+`valid_from`. A fact an earlier version ended is still saved:
+`gbrain recall <page> --include-expired --json` shows it with its end date
+(`valid_until`). If it is still true, save it again.
 
 ## Production Extraction Data
 
@@ -117,9 +114,8 @@ Full takes extraction on a ~100K-page brain (measured 2026-05-10):
 
 ## Owner-holder canonicalization
 
-"The brain owner" defaults to the holder string **`self`** (the value the dream
-`consolidate` phase stamps when it promotes the owner's hot facts into cold
-takes), while extraction often records owner takes under `people/<owner>`,
+"The brain owner" defaults to the holder string **`self`** (the value earlier
+versions stamped when they promoted the owner's hot facts into cold takes), while extraction often records owner takes under `people/<owner>`,
 `<owner>`, or an alias of the owner's person page. Trusted local callers
 (calibration, `lsd` / `brainstorm`, `think`, `doctor`, and `gbrain takes
 scorecard|calibration|journal --who self`) resolve the owner through

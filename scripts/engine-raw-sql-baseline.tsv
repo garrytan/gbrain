@@ -429,7 +429,6 @@ src/core/cycle/patterns-plan.ts	execute_raw	1
 src/core/cycle/patterns.ts	execute_raw	11
 src/core/cycle/phantom-redirect-managed.ts	execute_raw	6
 src/core/cycle/phantom-redirect.ts	execute_raw	8
-src/core/cycle/phases/consolidate.ts	execute_raw	10
 src/core/cycle/propose-takes-failures.ts	execute_raw	5
 src/core/cycle/propose-takes.ts	execute_raw	5
 src/core/cycle/source-window.ts	execute_raw	4
@@ -559,7 +558,7 @@ src/core/function-search-path.ts	execute_raw	3
 src/core/generations/adapters/atoms.ts	execute_raw	3
 src/core/generations/adapters/chronicle-events.ts	execute_raw	13
 src/core/generations/adapters/extracted-facts.ts	execute_raw	4
-src/core/generations/adapters/fact-rows.ts	execute_raw	7
+src/core/generations/adapters/fact-rows.ts	execute_raw	5	+2 #13216: a consolidation restore locks each fact and refuses one the user has forgotten since the preview, and reads which facts a withdrawal or purge covers (until generations get a typed engine member)
 src/core/generations/adapters/page.ts	execute_raw	2
 src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
@@ -827,7 +826,7 @@ src/core/persistence/database-write.ts	execute_raw	2
 src/core/persistence/deactivation.ts	execute_raw	21
 src/core/persistence/derived-origin-hold.ts	execute_raw	10
 src/core/persistence/derived-retirement-hold.ts	execute_raw	1
-src/core/persistence/detached-pages.ts	execute_raw	6	#13816: marks the import record of a republished page as a working-tree file in the publication's transaction, and reads which deleted pages a write brought back
+src/core/persistence/detached-pages.ts	execute_raw	7	detachPages: a full sync forgets the file of pages it can't prove were never committed; #13816: marks the import record of a republished page as a working-tree file in the publication's transaction, and reads which deleted pages a write brought back
 src/core/persistence/diagnostics.ts	execute_raw	8	GST-5715: exact uncapped fast_import_active_count query for rollback drain verification (guarded by !lacksRawSql)
 src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
@@ -928,7 +927,7 @@ src/core/persistence/plain-directory-drift.ts	execute_raw	4	#8079: reads and rec
 src/core/persistence/pre-activation-release.ts	execute_raw	8	#13375: which claims a save made, PGLite only; sync-policy.ts loses its one
 src/core/persistence/preadmit-cache.ts	execute_raw	4
 src/core/persistence/preparation-budget.ts	execute_raw	1
-src/core/persistence/prepared-maintenance.ts	execute_raw	16	a held fact about a page a connector writes leaves the holding page and stays in the database (one UPDATE guarded by the same pins). GST-4049: the managed consolidation preparer reads its members' save times (created_at) to place undated facts in the valid_until chain. GST-3612: the think take preparer reads back the take row id its takes_add wrote (page_id, row_num) inside the publication transaction, as the consolidation preparer does, so the derivation lowers that take; no typed engine method reads one take by row yet
+src/core/persistence/prepared-maintenance.ts	execute_raw	10	a held fact about a page a connector writes leaves the holding page and stays in the database (one UPDATE guarded by the same pins). GST-4049: the managed consolidation preparer reads its members' save times (created_at) to place undated facts in the valid_until chain. GST-3612: the think take preparer reads back the take row id its takes_add wrote (page_id, row_num) inside the publication transaction, as the consolidation preparer does, so the derivation lowers that take; no typed engine method reads one take by row yet
 src/core/persistence/preview-approval.ts	execute_raw	3
 src/core/persistence/private-fork.ts	execute_raw	1	one read-only lookup of the pages a fact subject names in other sources; moves with the persistence engine-sql conversion
 src/core/persistence/protocol.ts	execute_raw	2

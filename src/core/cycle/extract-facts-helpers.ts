@@ -44,12 +44,13 @@ function numbersDiffer(stored: number | string | null, desired: number | null | 
 }
 
 /**
- * #10055: a superseded row's fence cell reads back as the generated `superseded by #N` marker, so while the row stays
- * retired it keeps the context it was written with; any other note in the cell is the owner's and replaces it.
+ * #10055: a superseded row's fence cell reads back as the generated `superseded by #N` marker, with the row's own
+ * context after it, so while the row stays retired it keeps the context it was written with; any other note in the cell is the owner's and replaces it.
  */
 export function reconciledContext(stored: ExistingPageFact, desired: FenceExtractedFact): string | null {
+  const cell = /^superseded by #\d+(?: \| ([\s\S]+))?$/i.exec(desired.context ?? '');
   const marker = stored.expired_at != null && desired.expired_at != null && stored.superseded_by != null
-    && /^superseded by #\d+$/i.test(desired.context ?? '');
+    && cell !== null && (cell[1] === undefined || cell[1] === stored.context?.trim());
   return marker ? stored.context ?? null : desired.context ?? null;
 }
 
