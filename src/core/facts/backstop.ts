@@ -1152,7 +1152,7 @@ async function runPipelineBodyInner(
   const { resolveEntityForSave } = await import('../entities/name-key.ts');
   const { cosineSimilarity } = await import('./classify.ts');
   const { writeFactsToFence, lookupSourceLocalPath } = await import('./fence-write.ts');
-  const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
+  const { isSettledClaim } = await import('./settled-claims.ts');
 
   if (abortSignal?.aborted) {
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] };
@@ -1234,6 +1234,7 @@ async function runPipelineBodyInner(
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
+  const originPages = input.pageSlug ? derivation.inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []) : [];
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
@@ -1267,7 +1268,8 @@ async function runPipelineBodyInner(
 
     // B-10: a claim withdrawn for this entity (or its pre-binding target), at any visibility, is never re-written.
     const originalSubject = binding.originalSubjects.get(f) ?? null;
-    if (await isBoundFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, resolvedSlug, originalSubject)) { countWithdrawnSkip(counts); continue; }
+    // #13259: nor is one from this page that the user replaced.
+    if (await isSettledClaim(ctx.engine, ctx.sourceId, { ...f, visibility, entity_slug: resolvedSlug, valid_from: factEventTime(f, ctx) }, originalSubject, originPages)) { countWithdrawnSkip(counts); continue; }
 
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence

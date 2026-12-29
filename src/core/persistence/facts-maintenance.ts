@@ -111,10 +111,11 @@ export interface ManagedFactIntent extends Record<string, unknown> {
   /** #13216: writeSingleFact's `extracted`: the one saved fact these facts may replace, and only identical text is a duplicate. */
   extracted?: { updates: number | null };
   /**
-   * #6506: automatic extraction only. A candidate whose exact claim was forgotten in this source and visibility is
-   * skipped and counted (`withdrawn_skipped`) instead of refusing the entity's whole group; a purge tombstone still
-   * refuses. Explicit writers (remember, the fence writers) never set it and keep the refusal. Frozen in the stored
-   * intent, so a replay and a resumed batch decide exactly as the admission did.
+   * #6506: automatic extraction only. A candidate whose exact claim was forgotten or purged in this source, or that the
+   * user replaced since the page of `origin` said it (#13259), is skipped and counted (`withdrawn_skipped`) instead of
+   * refusing the entity's whole group; a purge committed after the facts were prepared still refuses it. Explicit writers
+   * (remember, the fence writers) never set it and keep the refusal. Frozen in the stored intent, so a replay and a
+   * resumed batch decide exactly as the admission did.
    */
   withdrawn?: 'skip';
   /**

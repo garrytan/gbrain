@@ -633,15 +633,18 @@ Only the database backup has them. A page write or sync of a struck row imports
 an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
-pages, the sweep) skips a candidate whose exact claim was forgotten in that
-source, at either visibility,
+pages, the sweep) skips a candidate whose exact claim was forgotten or purged in
+that source, at either visibility, or that you replaced (`remember` with
+`replaces`) since the same page said it,
 and still saves the other facts it found about the same entity; the entity and
 completion write receipts and the extraction result count the skips as
-`withdrawn_skipped`, and a group of only forgotten claims completes with nothing
-inserted. A conversation page whose new extraction finds only such claims keeps
+`withdrawn_skipped`, and a group of only such claims completes with nothing
+inserted. A replaced claim is saved again when another page says it, when the
+page now gives it a later date, or once its correction was forgotten or ran out.
+A conversation page whose new extraction finds only such claims keeps
 the facts it already had. Explicitly remembering the forgotten claim still refuses with
-`fact_withdrawn`, and a purge tombstone still refuses the whole write with
-`purged_content`. A claim forgotten after an extraction's facts were prepared
+`fact_withdrawn`, and a purged one with `purged_content`; so does a purge that
+lands after an extraction's facts were prepared. A claim forgotten after an extraction's facts were prepared
 refuses that entity's write with `revision_conflict` and a detail naming the
 withdrawal; nothing is published. An extraction keyed by its input alone (sync
 import or the sweep, which have no request id) recovers on its next run from
