@@ -92,7 +92,7 @@ async function remoteCall(params: Record<string, unknown>, opts: DispatchOpts = 
   const res = await dispatchToolCall(engine as never, 'find_contradictions', params, { remote: true, transport: 'stdio', sourceId: 'default', ...opts });
   const text = res.content.map(c => (c as { text?: string }).text ?? '').join('\n');
   return { text, body: JSON.parse((res.content[0] as { text: string }).text) as {
-    contradictions: Array<{ a: { slug: string; source_id: string; text: string; trust_tier: string }; b: { slug: string; source_id: string; text: string; trust_tier: string }; resolution_kind: string; resolution_command: string; supersede_withheld?: string; axis: string }>;
+    contradictions: Array<{ a: { slug: string; source_id: string; text: string; trust_tier: string }; b: { slug: string; source_id: string; text: string; trust_tier: string }; severity: string; resolution_kind: string; resolution_command: string; supersede_withheld?: string; axis: string }>;
     total_visible?: number; total_in_run?: number; note?: string;
   }, isError: res.isError === true };
 }
@@ -314,8 +314,8 @@ test('a finding stays readable when a forgotten fact was left out of the judged 
   await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1))", [claim]);
   const side = (text: string): Member => ({ marker: 'OLDERPIECEMARK', member: chunkMember('notes/older-piece', a.chunkId, text), visibleRemote: true, source: 'default' });
   const other: Member = { marker: 'OTHERPIECEMARK', member: chunkMember('notes/other-piece', b.chunkId, b.text), visibleRemote: true, source: 'default' };
-  await writeReport([finding(side(`${a.text}\nEnd`), other), finding(side(`${a.text}\n${row}\nEnd`), other)], 'older-piece-run');
+  await writeReport([finding(side(`${a.text}\nEnd`), other), finding(side(`${a.text}\n${row}\nEnd`), other, 'temporal_supersede', 'low')], 'older-piece-run');
   const { body, text } = await remoteCall({});
-  expect(body.contradictions.map(c => c.a.text)).toEqual([expect.stringContaining('OLDERPIECEMARK')]);
+  expect(body.contradictions.map(c => [c.severity, c.a.text])).toEqual([['high', expect.stringContaining('OLDERPIECEMARK')]]);
   expect(text).not.toContain(claim);
 });
