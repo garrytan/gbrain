@@ -9614,6 +9614,9 @@ function parseTakesFence(body) {
       warnings.push(`TAKES_TABLE_MALFORMED: non-numeric weight "${weightRaw}"`);
       continue;
     }
+    const usualWeight = formatWeight(weight), percentWeight = /^(.*)%$/.exec(weightRaw.trim())?.[1];
+    const usual = percentWeight === undefined ? plainDecimal(usualWeight) === plainDecimal(weightRaw) : plainDecimal((Number(usualWeight) * 100).toFixed(0)) === plainDecimal(percentWeight);
+    const writtenWeight = usual ? undefined : weightRaw.trim();
     const { text: claimText, struck } = stripStrikethrough(claimRaw);
     if (struck && claimText === TAKE_RESERVATION_CLAIM && sourceRaw.trim() === TAKE_RESERVATION_SOURCE) {
       reservedRowNums.push(rowNum);
@@ -9664,7 +9667,8 @@ function parseTakesFence(body) {
       resolvedEvidence: evidenceRaw ? parseStringCell2(evidenceRaw) : undefined,
       resolvedValue,
       resolvedUnit: unitRaw ? parseStringCell2(unitRaw) : undefined,
-      resolvedBy: byRaw ? parseStringCell2(byRaw) : undefined
+      resolvedBy: byRaw ? parseStringCell2(byRaw) : undefined,
+      ...writtenWeight ? { writtenWeight } : {}
     });
   }
   if (!sawHeader && takes.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
@@ -9688,7 +9692,7 @@ function renderTakesFence(takes, reservedRowNums = []) {
   const rows = ordered.map((t) => {
     const claimCell = t.active ? t.claim : `~~${t.claim}~~`;
     const sinceCell = t.untilDate ? `${t.sinceDate ?? ""} → ${t.untilDate}` : t.sinceDate ?? "";
-    const w = formatWeight(t.weight);
+    const w = t.writtenWeight && parseWeightCell(t.writtenWeight) === t.weight ? escapeFenceCell(t.writtenWeight) : formatWeight(t.weight);
     const source = t.source ?? "";
     const safe = escapeFenceCell;
     const baseCells = `| ${t.rowNum} | ${safe(claimCell)} | ${t.kind} | ${safe(t.holder)} | ${w} | ${safe(sinceCell)} | ${safe(source)} |`;
