@@ -1693,7 +1693,7 @@ export class PostgresEngine implements BrainEngine {
     const runScoped = <T>(cb: (tx: ReturnType<typeof postgres>) => Promise<T>, settings?: Readonly<Record<string, string>>) =>
       this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, cb, { alwaysTransaction: true, jitOff: true, settings });
     const scopeKey = this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '';
-    const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>) => {
+    const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>, fewMatches = false) => {
       let routingKey = peekChunkFtsRoutingKey(this, undefined, scopeKey);
       const startedAt = Date.now();
       const bound = params.map((v, i) => i === 0 ? collapseWebsearchDashRuns(queryText) : i === rankIdx && !opts?.rankQuery ? collapseWebsearchDashRuns(rankText) : v) as Parameters<ReturnType<typeof postgres>['unsafe']>[1];
@@ -1716,7 +1716,7 @@ export class PostgresEngine implements BrainEngine {
       const settingsFor = (timeout: string, preferIndex: boolean, base: Readonly<Record<string, string>> = KEYWORD_STATEMENT_SETTINGS) => ({ statement_timeout: timeout, ...(preferIndex ? { enable_seqscan: 'off' } : {}), ...base });
       // The leading statement (search/chunk-fts-statement.ts): the full statement's answer from fewer blocks, when it can prove it.
       const leading = async (retry: boolean) => {
-        if (this.rlsScopeBindingEnabled) return null;
+        if (this.rlsScopeBindingEnabled || fewMatches && !retry) return null;
         const routing = await resolveChunkFtsRouting(this, makeBoundedChunkFtsExecutor(this, baseTimeout, computeChunkFtsAttemptDeadline(baseTimeout, startedAt)), undefined, { inTransaction: false, scopeKey, peekConfigOnly: true });
         used = routing;
         if ((routing.chunkEstimate ?? 0) < this.leadingMinChunks) return null;
@@ -1748,16 +1748,17 @@ export class PostgresEngine implements BrainEngine {
       runProbe: (match, rank) => runKeyword(match, true, rank),
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout: baseTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery) => {
-        const rareScope = rareTermScopeOf(opts), shares = opts?.beforeDate || opts?.afterDate ? [] : await readOrTokenShares((sql, p) => this.executeRaw(sql, p, opts?.excludePrivate ? { jitOff: true } : undefined), query, ftsLang, { table: lastUseCf ? 'chunk_fts' : 'content_chunks' });
-        const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
-        const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
+        const rareScope = rareTermScopeOf(opts), dated = !!(opts?.beforeDate || opts?.afterDate), shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, opts?.excludePrivate ? { jitOff: true } : undefined), query, ftsLang, { table: lastUseCf ? 'chunk_fts' : 'content_chunks' });
+        // The statistics cover every date, so they never narrow a dated question or rule out a word as rare within its dates.
+        const narrowed = dated ? null : narrowedOrFallbackText(shares), common = commonOrTokens(dated ? [] : shares, RARE_TERM_CHUNK_CAP);
+        const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common, dated);
         let rarityRows: RareTermPages[] | undefined = outOfTime ? [] : undefined; const runRareProbe = (tx: ReturnType<typeof postgres>, terms: string[], useCf: boolean) => { const q = buildRareTermPagesQuery(ftsLang, terms, RARE_TERM_CHUNK_CAP, rareScope, useCf, shares.length === 0); return tx.unsafe<RareTermPages[]>(q.sql, q.params as Parameters<typeof tx.unsafe>[1]); };
         const rows = await runKeyword(narrowed ?? orQuery, true, orQuery, rareTerms ? async (tx, useCf) => {
           // silent-read-ok: best-effort rarity ordering; rankOrFallbackByRarity falls back to relaxed rows on failure
           rarityRows = rareTerms.length ? await runRareProbe(tx, rareTerms, useCf).catch(() => []) : [];
         } : undefined);
         if (narrowed || Number(rows[0]?.bounded_rows) >= lastCap) opts?.onKeywordIncomplete?.('candidate_budget');
-        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, shares, runRare: q => runKeyword(q, true, orQuery),
+        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, shares, runRare: q => runKeyword(q, true, orQuery, undefined, true),
           readTermPages: terms => rarityRows !== undefined || outOfTime ? Promise.resolve(rarityRows ?? []) : runScoped(tx => runRareProbe(tx, terms.filter(t => !common.has(t)), lastUseCf), { statement_timeout: baseTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }) });
       } });
   }

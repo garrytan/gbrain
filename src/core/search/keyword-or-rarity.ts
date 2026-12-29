@@ -124,10 +124,14 @@ export function buildRareTermPagesQuery(
 
 export interface RareTermPages { term: string; chunks: number | string; page_ids: unknown[]; /** False for a word the text index drops (a stopword). */ is_word?: boolean; total?: number | string }
 
+/** Past this many words a dated question reads no rare words: within dates every match of every word has to be looked up. Its rows still rank by the words they hold. */
+const DATED_MAX_TERMS = 12;
+
 /** Rare-term candidates eligible for the rarity probe, or null when rarity ranking does not apply. */
-export function rareTermsToRead(query: string, offset: number, common: ReadonlySet<string>): string[] | null {
+export function rareTermsToRead(query: string, offset: number, common: ReadonlySet<string>, dated = false): string[] | null {
   const terms = orFallbackTokens(query);
   if (terms.length < 2 || terms.length > RARITY_MAX_KEYWORD_TERMS || offset > 0) return null;
+  if (dated && terms.length > DATED_MAX_TERMS) return [];
   return terms.filter(t => !common.has(t));
 }
 

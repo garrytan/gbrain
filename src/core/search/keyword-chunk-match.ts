@@ -91,8 +91,9 @@ export function wordsHeldSql(ftsLang: string, rankParam: string | null, rows: st
         SELECT u.word, websearch_to_tsquery('${ftsLang}', u.word) AS q FROM unnest(string_to_array(${rankParam}, ' OR ')) AS u(word)
       )`,
     // chunk-visibility-ok: reads by id the words of rows the statement already returns under its visibility clause
-    column: `, ARRAY(SELECT a.word FROM asked_words a WHERE numnode(a.q) > 0 AND (
-          SELECT hc.search_vector || to_tsvector('${ftsLang}', COALESCE(${rows}.title, '')) FROM content_chunks hc WHERE hc.id = ${rows}.chunk_id) @@ a.q) AS words_held`,
+    column: `, ARRAY(SELECT a.word FROM (
+          SELECT hc.search_vector || to_tsvector('${ftsLang}', COALESCE(${rows}.title, '')) AS words FROM content_chunks hc WHERE hc.id = ${rows}.chunk_id LIMIT 1
+        ) h JOIN asked_words a ON numnode(a.q) > 0 AND h.words @@ a.q) AS words_held`,
   };
 }
 
