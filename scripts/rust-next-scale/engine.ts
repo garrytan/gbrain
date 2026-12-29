@@ -32,7 +32,7 @@ export function watch(pid: number) {
   let own = 0, whole = 0;
   const look = () => {
     try {
-      const s = readFileSync(`/proc/${pid}/status`, 'utf8'), kb = (name: string) => Number(new RegExp(`${name}:\\s+(\\d+)`).exec(s)?.[1] ?? 0);
+      const s = readFileSync(`/proc/${pid}/status`, 'utf8'), kb = (name: string) => parseInt(s.split(`\n${name}:`)[1] ?? '0', 10);
       own = Math.max(own, kb('RssAnon')); whole = Math.max(whole, kb('VmHWM'));
     } catch { /* it has ended */ }
   };
