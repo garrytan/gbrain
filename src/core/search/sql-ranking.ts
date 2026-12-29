@@ -433,6 +433,9 @@ function nowExprToSql(now: NowExpr): string {
  * Prefixes sorted longest-first so 'media/articles/' matches before 'media/'
  * (mirror of buildSourceFactorCase's ordering).
  *
+ * days_old is clamped to 0, so a page whose date is in the future gets the max
+ * boost (coefficient) instead of a zero or negative denominator.
+ *
  * Output is a single SQL expression suitable for SELECT / ORDER BY.
  *
  * @param slugColumn — qualified column reference (engine-supplied, trusted)
@@ -453,7 +456,13 @@ export function buildRecencyComponentSql(opts: {
   const { slugColumn, dateExpr, decayMap, fallback } = opts;
   const now = opts.now ?? { kind: 'now' };
   const nowSql = nowExprToSql(now);
-  const daysOldSql = `EXTRACT(EPOCH FROM (${nowSql} - ${dateExpr})) / 86400.0`;
+  // Clamp to 0: effective_date can sit in the future (a planned meeting, a post-dated
+  // note), which would make days_old negative and the hyperbolic denominator
+  // (halflife + days_old) hit zero (division by zero, the whole query throws) or go
+  // negative (inflated, then negative recency). A future page gets the max boost,
+  // matching the Rust port's days_old.max(0.0) in
+  // rust-next/crates/gbrain-next-domain/src/memory.rs.
+  const daysOldSql = `GREATEST(0.0, EXTRACT(EPOCH FROM (${nowSql} - ${dateExpr})) / 86400.0)`;
 
   const prefixes = Object.keys(decayMap).sort((a, b) => b.length - a.length);
   const branches: string[] = [];
