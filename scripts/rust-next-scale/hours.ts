@@ -54,7 +54,7 @@ async function fillUp() {
 
 interface Saved { id: string; who: string; slug: string; kind: string; mark: string }
 const saved: Saved[] = [], refusals = new Map<string, number>(), waits: number[] = [], waitsUp: number[] = [];
-let conflicts = 0, repeats = 0, wrongRepeats = 0;
+let conflicts = 0, refused = 0, repeats = 0, wrongRepeats = 0;
 const note = (r: Reply) => { const e = r.refused ?? r.error; if (e) { const why = `${e.code}${isFull ? ' while the disk is full' : ''}: ${String(e.message).replace(/[0-9a-z]*\d[0-9a-z]*/g, '#').slice(0, 160)}`; refusals.set(why, (refusals.get(why) ?? 0) + 1); } };
 class Agent {
   private c: Connection | null = null;
@@ -104,6 +104,8 @@ async function saves(k: number) {
       }
       if (said.request_id) { (ups === ended && !isFull ? waitsUp : waits).push(performance.now() - at); }
     }
+    // The engine said that it saved nothing. An agent would ask again with another id.
+    if (said.refused) { refused++; continue; }
     if (kind !== 'edit') (ups === ended && !isFull ? waitsUp : waits).push(performance.now() - at);
     const one: Saved = { id: said.request_id ?? id, who: a.who, slug, kind, mark };
     saved.push(one);
@@ -171,7 +173,7 @@ const part = (of: Search[]) => Object.fromEntries(['word', 'meaning', 'plain'].m
 say('searches while people save', part(searched.filter(s => s.up && !s.quiet)));
 say('searches while nobody saves', part(searched.filter(s => s.up && s.quiet)));
 say('searches during a start or a full disk', part(searched.filter(s => !s.up)));
-say('saves', { confirmed: saved.length, ms: spread(waitsUp), ms_during_a_start_or_a_full_disk: spread(waits), newer_revision_first: conflicts, asked_again: repeats, answered_otherwise: wrongRepeats, refusals: Object.fromEntries(refusals) });
+say('saves', { confirmed: saved.length, ms: spread(waitsUp), ms_during_a_start_or_a_full_disk: spread(waits), newer_revision_first: conflicts, refused_and_not_saved: refused, asked_again: repeats, answered_otherwise: wrongRepeats, refusals: Object.fromEntries(refusals) });
 say('the engine', { kills, ended, back_after_ms: spread(downs), disk_full: fulls, by_hand: byHand.length, embedded: embedded.reduce((a, b) => a + b, 0), embed_runs: embedded.length, embed_failed: embedFailed });
 
 /** What is wrong, with some examples. */
@@ -180,7 +182,7 @@ async function check(when: string) {
   const wrong = (what: string, s: string) => { const all = bad.get(what) ?? []; all.push(s); bad.set(what, all); };
   const own = new Map(MEMBERS.map(m => [m, new Agent(m)]));
   // Git gets the last ones within seconds.
-  let waiting: Saved[] = saved;
+  let waiting: Saved[] = saved, drained = 0;
   while (waiting.length > 0 && seconds(since) < 900) {
     const still: Saved[] = [];
     for (const s of waiting) {
@@ -188,10 +190,10 @@ async function check(when: string) {
       if (state === 'queued') still.push(s); else states.set(state, (states.get(state) ?? 0) + 1);
     }
     waiting = still;
-    if (waiting.length > 0) await Bun.sleep(1000);
+    if (waiting.length > 0) { drained = seconds(since); await Bun.sleep(1000); }
   }
   waiting.forEach(s => wrong('never in Git', s.id));
-  const drained = seconds(since), text = new Map<string, string>();
+  const text = new Map<string, string>();
   const inGit = (path: string) => { let t = text.get(path); if (t === undefined) { const p = Bun.spawnSync(['git', 'show', `main:${path}`], { cwd: repo, maxBuffer: 1 << 28 }); text.set(path, t = p.exitCode === 0 ? p.stdout.toString() : ''); } return t; };
   const times = (t: string, mark: string) => t.split(mark).length - 1, held = JSON.stringify((await a.do('list_write_conflicts', {}))?.answer ?? {});
   for (const s of saved) {
