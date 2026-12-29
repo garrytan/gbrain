@@ -267,6 +267,7 @@ export function validateStorageConfig(config: StorageConfig): string[] {
  *   1. Cosmetic fixups are applied silently with a one-time info message
  *      naming what changed:
  *        - missing trailing `/` is added
+ *        - leading `./` or `/` is removed (a directory is relative to the source root, as slugs are)
  *      The message helps the user learn the canonical form without nagging.
  *   2. Semantic problems THROW (don't return warnings):
  *        - same directory in both tiers (ambiguous routing)
@@ -276,17 +277,17 @@ export function validateStorageConfig(config: StorageConfig): string[] {
  */
 let _normalizationInfoEmitted = false;
 
+/** A declared directory the way slugs are compared with it: `./drafts` is `drafts/`; '' when it names no directory. */
+const tierDir = (path: string): string => `${path}/`.replace(/\/+$/, '/').replace(/^(?:\.?\/)+/, '');
+
 export function normalizeAndValidateStorageConfig(input: StorageConfig): StorageConfig {
   const normalize = (paths: string[]): { normalized: string[]; changed: string[] } => {
     const normalized: string[] = [];
     const changed: string[] = [];
     for (const p of paths) {
-      if (p.endsWith('/')) {
-        normalized.push(p);
-      } else {
-        normalized.push(p + '/');
-        changed.push(`"${p}" → "${p}/"`);
-      }
+      const dir = tierDir(p);
+      if (dir) normalized.push(dir);
+      if (dir !== p) changed.push(dir ? `"${p}" → "${dir}"` : `"${p}" → ignored, it names no directory in the source`);
     }
     return { normalized, changed };
   };
@@ -300,7 +301,7 @@ export function normalizeAndValidateStorageConfig(input: StorageConfig): Storage
     _normalizationInfoEmitted = true;
     console.warn(
       `Note: normalized ${allChanged.length} storage path(s) in gbrain.yml — ` +
-        `${allChanged.join(', ')}. Add trailing "/" to suppress this note.`,
+        `${allChanged.join(', ')}. Write them this way to suppress this note.`,
     );
   }
 
@@ -353,8 +354,8 @@ export function isDbOnly(slug: string, config: StorageConfig): boolean {
  * derive-phase defaults may be file-backed on some brains.
  */
 function ignoredDbOnly(ignored: string[] | undefined, dbOnly: string[]): { ignored_db_only?: string[] } {
-  const uncovered = (ignored ?? []).map((dir) => (dir.endsWith('/') ? dir : dir + '/'))
-    .filter((dir) => !dbOnly.some((declared) => dir.toLowerCase() === declared.toLowerCase() || matchesTierDir(dir.toLowerCase(), declared.toLowerCase())));
+  const uncovered = (ignored ?? []).map(tierDir)
+    .filter((dir) => dir && !dbOnly.some((declared) => dir.toLowerCase() === declared.toLowerCase() || matchesTierDir(dir.toLowerCase(), declared.toLowerCase())));
   return uncovered.length ? { ignored_db_only: uncovered } : {};
 }
 

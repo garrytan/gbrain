@@ -4,8 +4,8 @@
  * master text (SQL-text golden `sql-text/files.json`); PGLite runs the same
  * statements (docs/designs/refactor-wave-1/w1-inventory.md). Image bytes never
  * touch the DB (storage_path references a path inside the brain repo).
- * Identity is (source_id, storage_path); re-upsert with same content_hash is
- * a no-op, different content_hash overwrites in place. Reads were unscoped on
+ * Identity is storage_path; re-upsert by the page that holds it overwrites in
+ * place, and another page or source is refused (`storage_path_held`). Reads were unscoped on
  * master (EO4 inventory): `LegacyUnscopedRead`.
  */
 import type { FileRow, FileSpec, ListFilesOptions } from '../engine.ts';
@@ -16,6 +16,9 @@ import { compileRowNormalizer } from './normalize.ts';
 
 /** files.size_bytes is BIGINT, which postgres.js decodes as a BigInt; FileRow says number on every engine. */
 const fileRow = compileRowNormalizer<FileRow>({ size_bytes: 'bigint' });
+
+/** `code` of upsertFile's refusal when another page or source holds the storage path. */
+export const STORAGE_PATH_HELD = 'storage_path_held';
 
 export async function upsertFile(exec: SqlExecutor, spec: FileSpec): Promise<{ id: number; created: boolean }> {
     const sourceId = spec.source_id ?? 'default';
@@ -31,9 +34,12 @@ export async function upsertFile(exec: SqlExecutor, spec: FileSpec): Promise<{ i
         size_bytes = EXCLUDED.size_bytes,
         content_hash = EXCLUDED.content_hash,
         metadata = EXCLUDED.metadata
+      WHERE files.source_id = EXCLUDED.source_id
+        AND (files.page_id = EXCLUDED.page_id OR (files.page_id IS NULL AND files.page_slug IS NOT DISTINCT FROM EXCLUDED.page_slug))
       RETURNING id, (xmax = 0) AS created
     `);
-    if (rows.length === 0) throw new Error(`upsertFile returned no rows for ${spec.storage_path}`);
+    // storage_path is unique across sources and pages: a row another page or source holds (an attachment) stays theirs.
+    if (rows.length === 0) throw Object.assign(new Error(`storage path ${spec.storage_path} is held by another page or source`), { code: STORAGE_PATH_HELD });
     return { id: rows[0].id, created: !!rows[0].created };
   }
 

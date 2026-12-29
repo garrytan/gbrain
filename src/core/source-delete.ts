@@ -4,6 +4,7 @@ import { readFix } from './ops/op-fix.ts';
 import { dropKeptFromSource } from './persistence/kept-pages.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 import { keepFactReadersWithoutPages } from './facts/gone-page-readers.ts';
+import { dropSourceFromGrants } from './grants/removed-source.ts';
 import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { inspectSourceEpisodeEnrollments, partialSchemaError } from './engine-sql/episode-removal.ts';
@@ -54,8 +55,8 @@ const PAGES_CASCADE_SQL = `EXISTS (
  * pages is deleted only when the pages cascade (#7072), in the same statement;
  * otherwise nothing is deleted and `source_pages_remain` is thrown. #10924: the statement first moves a
  * `needs_rederive` mark filed under this source for a row another source owns to that source
- * (rehomeNeedsRederiveSql), so the delete's cascade never removes another source's mark. Returns whether a row
- * was deleted.
+ * (rehomeNeedsRederiveSql), so the delete's cascade never removes another source's mark. Every live key that names the
+ * source loses it in the same transaction (dropSourceFromGrants); stderr names each one. Returns whether a row was deleted.
  */
 export async function deleteSourceRow(
   engine: Pick<BrainEngine, 'executeRaw' | 'transaction'>,
@@ -66,6 +67,7 @@ export async function deleteSourceRow(
     ? `AND ${EXPIRED_ARCHIVE_SQL}`
     : '';
   const kept = Symbol('source kept');
+  let grants: string[] = [];
   try {
     // One transaction: the facts of a source that stays are left as they were.
     await engine.transaction(async tx => {
@@ -90,6 +92,7 @@ export async function deleteSourceRow(
       const stranded = rows.find(row => row.id === null);
       if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
       if (!rows.length) throw kept;
+      grants = await dropSourceFromGrants(tx, id);
     });
   // capability-refusal-ok: `kept` is this function's own signal; every refusal is rethrown on the next line
   } catch (err) {
@@ -104,6 +107,7 @@ export async function deleteSourceRow(
   await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
   await engine.executeRaw(`WITH ${removedSourceScrubCtes('NOT EXISTS (SELECT 1 FROM sources WHERE id = $1)')} SELECT 1`, [id]);
   await dropKeptFromSource(engine, id);
+  for (const line of grants) console.error(`[gbrain] ${line}`);
   return true;
 }
 

@@ -17277,6 +17277,13 @@ var init_gone_page_readers = __esm(() => {
     narrowed AS (UPDATE facts SET visibility = 'private' WHERE id = ANY($1::text[]::bigint[]) AND visibility = 'world' AND id NOT IN (SELECT id FROM settled))
     SELECT 1`;
 });
+
+// src/core/grants/removed-source.ts
+var init_removed_source = __esm(() => {
+  init_actor_model();
+  init_legacy_token_scope();
+  init_model();
+});
 // src/core/engine-sql/sources.ts
 async function listActiveSourceConfigs(exec) {
   return exec.executeRaw(`SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id`);
@@ -17335,6 +17342,7 @@ var init_sources = __esm(() => {
   init_fragment();
   init_fragment();
   init_gone_page_readers();
+  init_removed_source();
   init_quarantine();
   init_owner_only_sources();
   ADVANCE_SYNC_CHECKPOINT_SQL = [
