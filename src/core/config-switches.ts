@@ -120,7 +120,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
     'fences.normalize', 'fences.repair.enabled', 'generations.synthesis.retire_previous', 'google.gmail.redact_credentials', 'import.require_configured_root',
     'learning.note.push', 'ledger.owner_only', 'libraries.default_search', 'line_grammar.allow_undeclared_types', 'line_grammar.effective_ranges', 'line_grammar.enabled',
     'link_resolution.cross_source', 'link_resolution.global_basename', 'loops.updates_require_reciprocity', 'maintenance.auto', 'mcp.allow_session_widen',
-    'mcp.remote_auto_links', 'memory.core.enabled', 'memory.core.remote_edit', 'memory.pressure.enabled', 'memory_moment.bounded_response', 'memory_moment.pre_action_check',
+    'mcp.remote_auto_links', 'memory.core.enabled', 'memory.pressure.enabled', 'memory_moment.bounded_response', 'memory_moment.pre_action_check',
     'memory_moment.rule_resolution', 'memory_moment.select_or_silent', 'mentions.auto_link', 'mentions.multiword_aliases', 'mentions.newer_on_cards', 'mentions.sibling_merge',
     'persistence.drift_classifier_shadow', 'persistence.fast_import_ahead', 'persistence.preadmit_cache', 'persistence.preparation_deadlines', 'persistence.refresh_barrier',
     'persistence.single_consumer', 'persistence.single_write_group', 'persistence.three_way_head_fence', 'persistence.uncommitted_precheck', 'planner.auto_analyze',

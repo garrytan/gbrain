@@ -33,6 +33,7 @@ import { KNOB_CONFIG_KEY, MODE_BUNDLES, loadOverridesFromConfig, resolveSearchMo
 import { ON_OFF_WORDS, scanConfigReads } from './helpers/config-reader-scan.ts';
 import { keylessDreamTest } from './helpers/keyless-dream-test.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const ON = ['true', 'on', 'yes', '1', 'ON', ' Yes '];
@@ -223,6 +224,29 @@ describe('gbrain config set', () => {
     expect(await engine.getConfig(key)).toBeNull();
   });
 
+  test('no listed switch has a check of its own that refuses on or off', async () => {
+    const locked: string[] = [];
+    await withEnv({ GBRAIN_HOME: corpus }, async () => {
+      for (const key of KEYS) {
+        for (const word of ['true', 'false']) {
+          printed = [];
+          const { exit, output } = await refused(key, word);
+          if (exit) locked.push(`${key} ${word}: ${output.trim()}`);
+        }
+      }
+    });
+    expect(locked).toEqual([]);
+  });
+
+  test('what agents may do to core pages keeps its own three words', async () => {
+    for (const mode of ['allow', 'notify', 'refuse']) {
+      await set('memory.core.remote_edit', mode);
+      expect(await engine.getConfig('memory.core.remote_edit')).toBe(mode);
+      expect((await doctor()).status).toBe('ok');
+    }
+    expect((await refused('memory.core.remote_edit', 'true')).output).toContain('must be allow, notify or refuse');
+  });
+
   test('a setting with modes still takes its modes', async () => {
     await set('apple_contacts.write', 'dry_run');
     expect(await engine.getConfig('apple_contacts.write')).toBe('dry_run');
@@ -284,7 +308,7 @@ const SHIPPED_MIGRATION = 'src/core/questions/auto-think-migration.ts';
 /** Rows gbrain writes itself and compares with the one word it wrote. */
 const MARKERS = ['memory.auto_writeback_notice_shown', 'search.mode_upgrade_notice_shown', 'mcp.publish_skills_prompted', 'minions.ttl_notice_shown'];
 /** Read in one loop with an on/off sibling; each has its own number check. */
-const NUMBERS = ['memory.core.max_chars', 'memory.pressure.context_window', 'memory.pressure.warn_ratio'];
+const NOT_ON_OFF = ['memory.core.max_chars', 'memory.core.remote_edit', 'memory.pressure.context_window', 'memory.pressure.warn_ratio'];
 /**
  * decide.* has its own list of keys and values (core/ai/decide/config.ts); `config set` refuses other words there.
  * The Memorable relay is a consent switch: only an on word plus the prompt turns it on, anything else revokes consent.
@@ -312,7 +336,7 @@ describe('a new switch cannot be forgotten', () => {
 
   test('every on/off setting the source reads is in CONFIG_SWITCHES, so config set checks its value', () => {
     const missing = reads.flatMap(r => boolean(r.words) || r.shared ? readKeys(r).map(key => ({ r, key })) : [])
-      .filter(({ key }) => !configSwitch(key) && !MARKERS.includes(key) && !NUMBERS.includes(key) && !OWN_VALIDATOR.some(p => key.startsWith(p)));
+      .filter(({ key }) => !configSwitch(key) && !MARKERS.includes(key) && !NOT_ON_OFF.includes(key) && !OWN_VALIDATOR.some(p => key.startsWith(p)));
     expect(missing.map(({ r, key }) => `${r.file}:${r.line} reads ${key} as on/off: add it to CONFIG_SWITCHES in src/core/config-switches.ts`)).toEqual([]);
   });
 
