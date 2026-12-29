@@ -1,7 +1,7 @@
 /**
  * #11623: the check of every writer that puts back text it read from a user's file, such as an instructions file gbrain keeps
  * its own block in. Kept free of imports beyond node: the atomic writers use it, and they are bundled where the operation
- * contract is not. The writers of brain pages use file-encoding.ts, which says how to bring the page in line again.
+ * contract is not.
  */
 import { isUtf8 } from 'node:buffer';
 import { existsSync, readFileSync } from 'node:fs';
