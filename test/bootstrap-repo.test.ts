@@ -309,6 +309,13 @@ describe('createPrivateRepo', () => {
       expect({ state, code: err.code }).toEqual({ state, code: 'REPO_NOT_PRIVATE' });
     }
     expect(git('rev-list', '--count', 'HEAD', '--', '.gbrain-owned').trim()).not.toBe('0');
+    // Taken out again on a branch that is then merged: the push would still send them.
+    const tip = git('rev-parse', 'HEAD').trim();
+    git('checkout', '-q', '-b', 'phone'); git('rm', '-rq', '.gbrain-owned'); git('commit', '-qm', 'not here'); git('commit', '-q', '--allow-empty', '-m', 'plan');
+    const without = git('commit-tree', 'HEAD^{tree}', '-m', 'a main that never had them').trim();
+    git('checkout', '-q', '-B', 'main', without); git('merge', '-q', '--no-ff', '--allow-unrelated-histories', '-m', 'merge phone', 'phone');
+    expect((await expectBootstrapError(attempt())).code).toBe('REPO_NOT_PRIVATE');
+    git('checkout', '-q', '-B', 'main', tip);
     await withEnv({ GBRAIN_HOME: home }, async () => writeVisibilityCache('https://github.com/alice/chats', { verdict: 'private', via: 'rest', detail: '', rungs: [] }));
     expect((await expectBootstrapError(attempt())).code).toBe('REPO_NOT_PRIVATE'); // private an hour ago, public now
     expect(pushed).toEqual([]);

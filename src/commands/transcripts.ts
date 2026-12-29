@@ -334,7 +334,9 @@ export async function expandPaths(specs: string[]): Promise<string[]> {
   );
 }
 
-export function fmtSummary(r: TranscriptsIngestResult): string {
+const PURGED_NAMED = 5;
+
+export function fmtSummary(r: TranscriptsIngestResult, sourceId = 'default'): string {
   const byHarness = new Map<string, number>();
   for (const f of r.files) {
     for (const s of f.sessions) {
@@ -348,6 +350,7 @@ export function fmtSummary(r: TranscriptsIngestResult): string {
       `${r.sessionsFiltered} filtered, ${r.sessionsErrored} errored, ` +
       (r.sessionsPending ? `${r.sessionsPending} pending, ` : '') +
       (r.sessionsSkippedNoTimestamp ? `${r.sessionsSkippedNoTimestamp} skipped (no timestamps), ` : '') +
+      (r.sessionsSkippedPurged ? `${r.sessionsSkippedPurged} left out (purged), ` : '') +
       `${r.sessionsSeen} seen`,
   );
   lines.push(
@@ -357,6 +360,12 @@ export function fmtSummary(r: TranscriptsIngestResult): string {
       (r.pages.pending ? `, ${r.pages.pending} accepted and still publishing (the next run finishes them without a second write)` : '') +
       (r.partsDeleted ? `, ${r.partsDeleted} stale parts deleted` : ''),
   );
+  if (r.sessionsSkippedPurged) {
+    const slugs = r.files.flatMap(f => f.sessions).flatMap(s => s.purgedSlug ?? []);
+    lines.push(`left out: ${slugs.length} chat(s) with a page that was purged. To let one back in, run its command, then import the chat again without --since:`,
+      ...slugs.slice(0, PURGED_NAMED).map(slug => `  gbrain pages unpurge ${slug} --source ${sourceId}`),
+      ...(slugs.length > PURGED_NAMED ? [`  and ${slugs.length - PURGED_NAMED} more: gbrain pages purges list --source ${sourceId}`] : []));
+  }
   if (r.redactions > 0) lines.push(`redactions: ${r.redactions} secrets/patterns redacted before write`);
   if (r.imperatives > 0) lines.push(`flagged: ${r.imperatives} agent-directed imperative(s) noted in frontmatter`);
   if (r.keptTurns) lines.push(`kept: ${r.keptTurns} saved turn(s) that the chat files no longer hold`);
@@ -598,7 +607,7 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   if (parsed.json) {
     console.log(JSON.stringify({ ...result, facts: factsSummary ?? null, source_id: sourceId }, null, 2));
   } else if (!parsed.quiet) {
-    console.log(fmtSummary(result));
+    console.log(fmtSummary(result, sourceId));
     if (factsSummary) {
       console.log(
         `facts: attempted ${factsSummary.pages} page(s), ${factsSummary.pagesFailed} failed` +

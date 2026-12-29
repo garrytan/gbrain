@@ -54,7 +54,7 @@ import { privacyAliasSql, privacyPartSql, readHonorAliases } from '../search/pri
 import { parseSourceConfig } from '../sources-load.ts';
 import { isWriteThroughDisabled, scannerSlugRootMode } from '../write-through.ts';
 import { factDerivationInputPageJoinSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from './provenance-slug-sql.ts';
-import { factInputGoneSql } from './private-fact-pages.ts';
+import { mayHaveBeenOpenSql } from './private-fact-pages.ts';
 import { withdrawalCoversRowSql } from './withdrawal-schema.ts';
 import { recordFactWithdrawal } from './withdrawal.ts';
 
@@ -144,7 +144,7 @@ async function recordLoaded(engine: BrainEngine, sourceId: string, loaded: reado
       UNION SELECT f.id, w.visibility, w.subject, w.withdrawn_on, w.fact_hash FROM w JOIN facts f ON w.visibility = 'world' AND f.source_id = $1 AND f.visibility = 'private' AND gbrain_fact_fingerprint(f.fact) = w.fact_hash
       UNION SELECT o.id, w.visibility, w.subject, w.withdrawn_on, w.fact_hash FROM w JOIN older o ON o.fact_hash = w.fact_hash)
     SELECT DISTINCT f.id, f.fact, f.visibility, w.subject, w.fact_hash, w.withdrawn_on, g.lost AS lost_input FROM matched w JOIN facts f ON f.id = w.id
-      CROSS JOIN LATERAL (SELECT f.visibility = 'private' AND ${schema?.inputs ? factInputGoneSql('f') : 'false'} AS lost) g
+      CROSS JOIN LATERAL (SELECT f.visibility = 'private' AND ${schema?.inputs ? mayHaveBeenOpenSql('f') : 'false'} AS lost) g
     WHERE f.source_id = $1 AND (f.visibility = w.visibility OR (w.visibility = 'world' AND g.lost)) AND f.expired_at IS NULL AND ${withdrawalCoversRowSql('w', 'f')} ORDER BY f.id, w.subject`, [sourceId, rows]);
   const managed = active.length > 0 && await managedPersistenceEnabled(engine);
   const attribution = await maintenanceAttribution(engine);

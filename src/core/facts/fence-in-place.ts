@@ -4,7 +4,7 @@
  * A re-render (`renderFactsTable`) writes the table's rows and nothing else, so a table with other lines inside its
  * markers is never re-rendered (#13031, `rewriteWarnings`). An automatic writer that stops there loses the page's new
  * facts, and a fact it ends in the database alone comes back with the next read of the page. The writers here add
- * their row after the last table line, or strike their own row, and keep every other line as it is.
+ * their row after the last table line, or strike or relabel their own row, and keep every other line as it is.
  *
  * A table with a row the parser could not read (`warnings`), or a section that repeats its markers, still refuses: which
  * row a number names is unknown there.
@@ -63,6 +63,38 @@ export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact)
   const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, ended]])) + body.slice(blockEnd);
   const after = parseFactsFenceFor(next, opts);
   return after.warnings.length === 0 && after.facts.some(fact => fact.rowNum === rowNum && !fact.active) && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
+}
+
+/** One cell of a table line up to its closing pipe; an escaped pipe belongs to the cell. */
+const CELL_RE = /(?:\\\||[^|])*/y;
+
+/**
+ * `body` with the visibility cell of row `rowNum` set to `to(row)`, and every other byte as it was, a person's lines in the
+ * table included. Null when `to` answers null, when the table lacks the row or has one that cannot be read, and when the
+ * row no longer holds `opts.fact`, whose number another row may have taken since. `opts.slug` names the page, so a holding
+ * page's `entity` column is read. A struck row is never opened.
+ */
+export function setFactRowVisibility(body: string, rowNum: number, to: (fact: ParsedFact) => ParsedFact['visibility'] | null, opts: FactsFenceParseOpts & { fact: IndexedFact }): string | null {
+  const parsed = parseFactsFenceFor(body, opts);
+  const target = parsed.facts.find(fact => fact.rowNum === rowNum);
+  const visibility = target && parsed.warnings.length === 0 && rowHoldsFact(target, opts.fact, opts.slug) ? to(target) : null;
+  if (!visibility || (visibility === 'world' && !target!.active)) return null;
+  const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  const lines = body.slice(beginIdx, endIdx).split('\n');
+  const headerAt = lines.findIndex(line => parseRowCells(line) !== null);
+  const header = factsHeaderLayout(parseRowCells(lines[headerAt] ?? '') ?? [], isHoldingSlug(opts.slug) ? HOLDING_FACTS_COLUMNS : FACTS_FENCE_COLUMNS);
+  if ('problem' in header) return null;
+  const [numberAt, visibilityAt] = [header.layout.indexOf('#'), header.layout.indexOf('visibility')];
+  const at = lines.findIndex((line, i) => i > headerAt && parseInt(parseRowCells(line)?.[numberAt] ?? '', 10) === rowNum);
+  if (at === -1) return null;
+  const line = lines[at]!;
+  let start = line.indexOf('|') + 1;
+  const cellEnd = () => { CELL_RE.lastIndex = start; return start + CELL_RE.exec(line)![0].length; };
+  for (let i = 0; i < visibilityAt; i++) start = cellEnd() + 1;
+  lines[at] = `${line.slice(0, start)} ${visibility} ${line.slice(cellEnd())}`;
+  const next = body.slice(0, beginIdx) + lines.join('\n') + body.slice(endIdx);
+  const after = parseFactsFenceFor(next, opts);
+  return after.warnings.length === 0 && after.facts.length === parsed.facts.length && sameRows(parsed.facts.map(fact => fact === target ? { ...fact, visibility } : fact), after, new Set()) ? next : null;
 }
 
 /** `body` with `rows` added after the last line of its facts table, which holds other text too. Throws `FenceRewriteRefusal` when that cannot keep the rows it has. */

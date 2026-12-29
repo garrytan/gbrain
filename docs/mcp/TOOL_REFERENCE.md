@@ -299,8 +299,8 @@ Read a page by slug (supports optional fuzzy matching). Slug aliases left by ren
 | --- | --- | --- | --- |
 | `slug` (required) | string | starter | Page slug |
 | `fuzzy` | boolean | full only | Enable fuzzy slug resolution (default: false) |
-| `include_content` | boolean | starter | Include the canonical serialized `content` field (frontmatter + body + timeline sentinel) for lossless get→edit→put_page round-trips. Default false — it roughly duplicates compiled_truth + timeline, so read-only callers should not pay for it. |
-| `content_only` | boolean | full only | With include_content: true, return only the round-trip fields: `slug`, `source_id`, `type`, `title`, `revision`, `tags` and `content` (plus `deleted_at`, `resolved_slug`, `content_flag`, `file_held` and `timeline_entries` when they apply), without the duplicate compiled_truth / timeline / frontmatter. Ignored without include_content. To write back, send `content` to put_page with this `source_id` and `revision` as expected_revision: on a multi-source brain the same slug can live in several sources, and a write without source_id goes to your default source. |
+| `include_content` | boolean | starter | Include the canonical serialized `content` field (frontmatter + body + timeline sentinel) for lossless get→edit→put_page round-trips. Default false. An agent gets the page text once: with this set, compiled_truth and timeline are left out, because `content` holds both. gbrain's own CLI and a host with `mcp.result_rows: full` get every field. |
+| `content_only` | boolean | full only | With include_content: true, return only the round-trip fields: `slug`, `source_id`, `type`, `title`, `revision`, `tags` and `content` (plus `deleted_at`, `resolved_slug`, `content_flag`, `file_held` and `timeline_entries` when they apply), without the page's other metadata. Ignored without include_content. To write back, send `content` to put_page with this `source_id` and `revision` as expected_revision: on a multi-source brain the same slug can live in several sources, and a write without source_id goes to your default source. |
 | `body` | string (`auto`, `full`, `none`, `outline`, `window`) | starter (callable) | auto: whole up to 256 KB, else outline + window; a window's edit_target is edit_page `within`. none: revision + size + tail_sha256 (append_page expected_tail_sha256). |
 | `lines` | object { from, count } | starter (callable) | Window: 1-based lines. |
 | `bytes` | object { offset, length } | starter (callable) | Window: UTF-8 bytes of size.total_bytes, not body_bytes (snapped to a line start). |
@@ -468,6 +468,7 @@ Like `search`, every call also reports how many pages match the query's keywords
 | `image_mime` | string | full only | MIME type for the image bytes (auto-derived from path on CLI; required when calling op directly). |
 | `limit` | number | starter | Max results. Omitted or 0 resolves from the active search mode (10 conservative / 25 balanced / 50 tokenmax by default, or the configured `search.searchLimit` override) — for both text queries and image-similarity queries (`image` param). |
 | `offset` | number | starter | Skip first N results (for pagination) |
+| `cursor` | string | starter (callable) | From the "Next part" line. |
 | `types` | string[] | starter | Filter results to pages whose `type` is in this list (e.g. ['person','company']). CLI: --types person,company. Applied at SQL level on every retrieval leg — the same filter `whoknows` uses. Stacks with all other filters. |
 | `where` | object | full only | Frontmatter equality, e.g. {status: "active"}; a list matches any. |
 | `snippet_chars` | number | full only | Cap each result's chunk_text at N characters (a "… [truncated]" marker names the get_page recovery move). 0 forces full text. Unset: subagent tool loops default to the agent.search_snippet_chars config (300; 0=full); every other caller gets full text. A row widened by `search.long_page_unit` (`delivered: {unit, reason: "long_page"}`) is exempt and comes back whole; every other row is still cut. |
@@ -529,6 +530,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 | `return_window` | number | full only | Neighbor chunks on each side for return_unit 'window' (integer 1-3, default 1). |
 | `include_meta` | boolean | starter | Restore full `delivered` token accounting, happy-path `delivery`, and full `_meta` diagnostics on remote MCP (does not enable `_meta.brain_hot_memory`). |
 | `min_trust` | string (`user_confirmed`, `operator_curated`, `tool_observed`, `agent_written`, `unknown`, `external_untrusted`) | full only | Lowest trust tier to return (the connection floor still applies). |
+| `cursor` | string | starter (callable) | From the "Next part" line. |
 | `max_chars` | integer | starter (callable) | Cap on fact (then results) text, 200-12000; whole items only, truncated says if cut. |
 | `libraries` | string[] | starter (callable) | Scope search to specific reference library slugs. |
 | `include_libraries` | boolean | starter (callable) | Include attached reference libraries (default true; pass false for personal brain only). |

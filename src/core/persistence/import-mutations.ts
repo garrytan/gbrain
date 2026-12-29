@@ -38,7 +38,7 @@ import { realpathOrResolve } from '../path-confine.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { sameSafetyAssessments } from './reconcile-safety.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
-import { editedSince, folderImportRefusal, otherOriginFile, pageHoldsFile, readImportBases } from './folder-import-merge.ts';
+import { editedSince, folderImportRefusal, otherOriginFile, pageHoldsFile, readErasedPages, readImportBases } from './folder-import-merge.ts';
 import { isCodeFilePath } from '../sync.ts';
 
 /** One file of a managed import batch: its path and the source-relative path its slug is derived from. */
@@ -208,6 +208,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     const live = opts.folder && screened ? [...screened.values()].filter((entry): entry is PageSnapshot => !!entry) : [];
     const root = join(binding.local_path!, binding.relative_path);
     const bases = await readImportBases(engine, sourceId, root, live);
+    const erased = opts.folder ? await readErasedPages(engine, sourceId, binding.source_incarnation, unscreened.map(ref => ref.slug).filter(slug => !screened?.get(pageSnapshotKey(sourceId, slug)))) : null;
     await withScreeningPaths(async () => { for (const member of members) {
       try {
         const stored = pending.get(member.key);
@@ -225,7 +226,12 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         const assertRead = async () => { if (external && targetHash && targetHash !== member.inputHash && /\.mdx?$/i.test(member.path)) await assertCanonicalFileRead(screening, binding, root, member, snapshot, opts.activePack); };
         let recorded = true;
         // A file inside the source root is the page's own file and holds what the brain wrote.
-        if (opts.folder && snapshot && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath)) {
+        const fromFolder = opts.folder && external && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath);
+        if (fromFolder && !snapshot && erased?.has(member.slug)) {
+          if (erased.get(member.slug) === member.inputHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+          throw folderImportRefusal(member.slug, sourceId, member.inputPath, { erased: true });
+        }
+        if (fromFolder && snapshot) {
           const base = (screened ? bases : await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug)) ?? null;
           if (snapshot.page.deleted_at) {
             // Deleting a page is a change made in the brain: an unchanged file leaves it so, and for any other only a person can answer, by restoring the page.

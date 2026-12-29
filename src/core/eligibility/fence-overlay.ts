@@ -130,6 +130,11 @@ export function splitFenceOverlay(text: string, overlay: FenceChunkOverlay | nul
   return { main, lowTier: renderFenceLowTier(fenceLowTierRows(text, overlay)) };
 }
 
+/** The same page without the rows below its tier: `splitFenceOverlay` then renders only the page's own text and rows. */
+export function ownRowsOverlay(overlay: FenceChunkOverlay | undefined): FenceChunkOverlay | undefined {
+  return overlay?.demote.size ? { ...overlay, omit: new Set([...overlay.omit, ...overlay.demote.keys()]), demote: new Map() } : overlay;
+}
+
 /** A visible world fence row of a body whose tier is below the page tier, with that tier, in body order. */
 export interface FenceLowTierRow { tier: TrustTier; unconfirmed: boolean; row: ParsedFact }
 

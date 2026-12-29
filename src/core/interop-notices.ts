@@ -383,6 +383,20 @@ export function crossEntityDuplicateNotice(opts: {
   };
 }
 
+/**
+ * remember saved a fact private by default: its source has no page for the subject, and the caller's own private page
+ * about it is in another source. Emitted only for a caller who reads that page itself.
+ */
+export function privatePageElsewhereNotice(sourceId: string, entitySlug: string, page: { source: string; slug: string }): Notice {
+  return {
+    code: 'private_page_elsewhere',
+    kind: 'info',
+    dedupe_key: [sourceId, entitySlug].join('\0'),
+    why: `This fact was saved private: ${sourceId} has no page for ${entitySlug}, and the page about it, ${page.slug} in source ${page.source}, is private. `
+      + `To keep such facts with that page, call remember with source_id "${page.source}". If the user wants everyone who reads ${sourceId} to see this fact, call remember with visibility "world".`,
+  };
+}
+
 /** Local CLI remember with visibility private: recall-only, never pushed into agent sessions (#6606). */
 export function privateFactNotice(factId?: string | number): Notice {
   const forget = factId !== undefined ? ` (then \`${commandOnThisBrain('forget', String(factId))}\` drops the private copy; replaces cannot change visibility)` : '';

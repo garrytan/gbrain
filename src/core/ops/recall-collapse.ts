@@ -30,6 +30,8 @@ import { QUARANTINE_KEY } from '../quarantine.ts';
 import { trackSearchArm } from '../search/outcome-telemetry.ts';
 import { isDatetimeInputError } from '../utils.ts';
 import type { DateBounds } from '../search/date-bounds.ts';
+import { withAliasFanOut, type ResolvedEntity } from '../search/alias-fanout.ts';
+import { aliasDeclarations, emitFanoutNotices } from './search.ts';
 
 const MAX_SUPERSEDE_HOPS = 5;
 const MAX_PROMOTE_LOOKUPS = 10;
@@ -853,4 +855,30 @@ export async function recallKeylessKeywordRows(
   }
   if (rows.some(r => r.superseded)) sortByScorePreferringActive(rows);
   return promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
+}
+
+/**
+ * The pages that use another name of the subject the question names (its code, a nickname), after the top two rows,
+ * as in search and query (search/alias-fanout.ts), read under the caller's own scope and trust floor. They take at
+ * most half of `limit`, and the rows stay within it. A superseded page is marked, and a copy from another source is
+ * collapsed, as for recall's other rows.
+ */
+export async function recallRowsUnderOtherNames(
+  ctx: OperationContext, rows: SearchResult[], queryText: string, limit: number, excludePrivate: boolean,
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
+  resolving: Promise<ResolvedEntity | null>, operators?: ParsedQueryOperators,
+): Promise<SearchResult[]> {
+  const scope = { ...searchScope, excludePrivate };
+  const requireSafeChunks = appliesRemoteReadPolicy(ctx.remote);
+  const fanned = await withAliasFanOut(ctx.engine, rows, queryText, scope, { ...scope, requireSafeChunks }, top => aliasDeclarations(top.slice(0, 10), queryText), resolving);
+  await emitFanoutNotices(ctx, fanned.fanout, searchScope);
+  let room = Math.floor(limit / 2);
+  let out = fanned.results.filter(r => !r.matched_alias || room-- > 0);
+  if (operators) out = filterExcludedRows(out, operators);
+  const added = out.filter(r => r.matched_alias);
+  if (!added.length) return rows;
+  await stampContentFlags(ctx.engine, added, scope);
+  await applySupersedeDownrank(added, ctx.engine, { ...scope, requireSafeChunks }).catch(rethrowCapabilityRefusal);
+  if (hasCrossSourceDuplicateSlug(out)) out = await collapseResults(ctx.engine, out, { ...scope, skipRedirectReads: true });
+  return out.slice(0, limit);
 }

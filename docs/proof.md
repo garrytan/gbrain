@@ -147,7 +147,7 @@ labels, while people could not agree well enough to check the session-page judge
    regression) but trailed by **−16.25 pp** (66/80 vs 79/80) where two sources disagree.
    Measured with gbrain's `starter` tools all listed; an install with `gbrain setup claude-code` lists fewer
    ([report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-19-cat40-hard-newest.md)). Section delivery
-   (`search.long_page_unit=section`, default on since `v0.60.778.0`) recovers +9.58 pp on Opus on six unseen worlds
+   (`search.long_page_unit=section`, the default from `v0.60.778.0` until matching passages replaced it, [how](evidence-delivery.md#matching-passages)) recovers +9.58 pp on Opus on six unseen worlds
    with ≥20k-char governing pages (still −4.58 pp behind files on Sol), while shorter governing documents (<20k chars)
    get no section delivery and shipping defaults at the current pin remain unmeasured.
 
@@ -545,7 +545,7 @@ worlds with ≥20,000-character governing documents, comparing `search.long_page
     −5).
 - **Graded by:** Cross-family judges (`gpt-6.2-sol` graded Opus; `claude-opus-5-5` graded Sol and `particle-1`), with the claims judge checked against construction labels.
 - **Build and date:** Measured 2026-11-26 on gbrain **`v0.60.775.0`** (`f832b4928`) as an opt-in setting;
-  `search.long_page_unit=section` shipped **on by default since `v0.60.778.0`**.
+  `search.long_page_unit=section` shipped **on by default from `v0.60.778.0`**; later builds show a page's [matching passages](evidence-delivery.md#matching-passages) by default, which this benchmark has not measured.
 - **Limits and caveats:**
   - Measured with gbrain's `starter` tools all listed; an install with `gbrain setup claude-code` lists fewer.
   - Worlds are unseen seeds of the public generator (not sealed; the sealed generator had no H4 page ≥20,000 chars so
@@ -812,7 +812,7 @@ agent (`grep`, `list_dir`, `read_file`).
     plain files (**+2.50 pp**, `z = 1.98` CI `[-1.50, +6.50]`); an October build control (`09d21554d`) scored
     82.75% on the same tasks, showing the smaller lead on new worlds is not a gbrain regression.
   - **Conflicting sources loss (H4):** where two sources disagree, gbrain trailed plain files by **−16.25 pp** (66/80
-    vs 79/80, `[-23.75, -10.0]`). Section delivery (`search.long_page_unit=section`, default on since `v0.60.778.0`,
+    vs 79/80, `[-23.75, -10.0]`). Section delivery (`search.long_page_unit=section`, the default from `v0.60.778.0` until matching passages replaced it,
     Section 8 above) recovers +9.58 pp on Opus on ≥20,000-char governing pages (still −4.58 pp behind files on Sol),
     while governing documents shorter than 20,000 chars still receive no section delivery and current-pin defaults
     remain unmeasured.

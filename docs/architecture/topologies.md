@@ -629,19 +629,50 @@ gbrain sources writer transfer accept default --brain host --self-transfer \
 # After separate approval, rerun accept without --dry-run.
 ```
 
-<a id="recreated-root"></a>**Recreated or moved canonical root (#5914).** A
-directory deleted and recreated at its recorded path (a restore from backup, a
-container rebuilt without its volume, a Migration Assistant copy) keeps its
-path but not its inode and birth time, so every verb refused
-`recovery_required`, self-transfer included. The recovery depends on which
-ownership records remain:
+<a id="recreated-root"></a>**After a copy, restore or move (#5914, #7671).** The
+ownership records name one directory, by path, inode and birth time, so a folder
+that was restored from a backup, copied to a new computer, renamed or cloned again
+is not the one they name. The next write saves nothing there and names one command,
+which is the user's word that this folder is the right one:
+
+```bash
+gbrain sources set-path <source>            # the folder at its recorded path
+gbrain sources set-path <source> <folder>   # its new place
+```
+
+It compares every page with its file, moves the records and reports `folder_check`:
+whether the folder agrees with the database, else the first difference and the pages
+that differ. For those the database's text stays: no later sync replaces it with the
+folder's, plain or `--full`, until the user chooses with `gbrain repair file-drift`.
+A page whose file Git changed in a later commit syncs as always. A source converted
+with `gbrain sources canonical --to git` takes its text from Git alone, so there an
+older folder is refused until it has the newest commits.
+
+*One writer.* Every takeover leaves a new value in the folder's reservation and in
+the database. Another folder that held this checkout before, on this computer or
+another one that shares the Postgres and even its machine id, is refused
+`physical_root_directory_changed` at its next write; running `set-path` there takes
+the checkout back. Refused writes are not replayed; save them again.
+
+*By itself* GBrain goes on in one case only, with one line on stderr: a copy at the
+same path, on the computer the brain was made on (same machine id and hostname), on
+PGLite, when **every** page and the last imported commit agree with the database
+within 8 s. That is a restored backup or a copied disk with nothing newer in the
+database. A shared Postgres always asks, because a cloned computer looks the same;
+so do computers without `/etc/machine-id` (macOS, many containers), a clone without
+an ownership stamp, and a folder that another computer stamped through a synced drive.
+
+A `config.json` that still names the database at the home's old path opens the one
+beside it instead of creating an empty brain there.
+
+Other cases, by the ownership records that remain:
 
 - *Removed source, fresh clone at the same path:* the worktree can still be
   reserved even though it has no source to transfer. Use a non-overlapping
   path or review a brain-wide switch to classic mode. See
   [unbound recreated root](../guides/write-refusals.md#unbound-recreated-root).
-- *Bound source, same path, new directory:* add `--confirm-relocated-root` to both
-  self-transfer phases. It waives only the inode and birth-time comparison, and
+- *Bound source, same path, new directory, as a reviewed handover:* instead of
+  `set-path`, add `--confirm-relocated-root` to both self-transfer phases. It waives only the inode and birth-time comparison, and
   only when the token, brain id, worktree id, root and coordination path of the
   stamp and the **outside-root reservation** all agree; a copied in-root stamp
   without the reservation beside the root is never authority. Prepare records
@@ -673,8 +704,8 @@ ownership records remain:
   `sha256(root)` name, the old one is removed and the stamp names the new root.
   A token or worktree mismatch keeps the refusal and moves nothing.
 - <a id="moved-root"></a>*Moved to a new path, no symlink (#8625):* `gbrain sources
-  set-path <source> <new>`, `gbrain sources add <id> --path <new>` and
-  `gbrain sources writer claim <id> --path <new>`, dry runs included, refuse
+  set-path <source> <new>` moves the records. `gbrain sources add <id> --path <new>`
+  and `gbrain sources writer claim <id> --path <new>`, dry runs included, refuse
   `recovery_required` with detail `physical_root_moved` when the folder's stamp
   names this brain, a worktree this host owns and a recorded root that no longer
   exists, and the reservation under the recorded name carries the stamp's token.
@@ -682,14 +713,13 @@ ownership records remain:
   beside the new root when a parent folder was renamed and carried it along; the
   refusal then names that parent. The refusal names the recorded path, the
   worktree and its sources, and the exit (its `fix` is `ask_user`, since it
-  moves the user's folders):
-  - *The worktree still has sources:* `ln -s <new> <old>` (the moved folder or
-    parent), `gbrain sources set-path <source> <new>` (the symlinked relocation
-    above), `rm <old>`, then `set-path` for each further source of the worktree.
+  is about the user's folders):
+  - *The worktree still has sources:* `gbrain sources set-path <source> <new>`,
+    once for all of them.
   - *Its source was removed* (`remove` keeps the worktree and its history):
     `mv <new> <old>`, then `gbrain sources add <id> --path <old>` (add `--force`
-    for a plain directory), which reattaches the worktree; move it again with the
-    steps above.
+    for a plain directory), which reattaches the worktree; move it again and
+    run `set-path`.
   - *The folder is a copy* (another filesystem, a copy and delete: its device,
     inode or birth time differs from the stamp) *and its source was removed:*
     moving it back would not reattach the worktree, so restore the original from a
@@ -718,9 +748,9 @@ home (see [where the coordination lock lives](#coordination-lock)): set
 survives recreation, because the default `~/.gbrain/persistence` usually sits on the
 container's ephemeral filesystem.
 A prebuilt brain copied into each container (its checkout and the reservation beside
-it) is a new directory at its recorded path, usually on a new filesystem device: its
-first write refuses with `physical_root_directory_changed`, and the relocated-root
-self-transfer that refusal names re-stamps it once per container.
+it) is a new directory at its recorded path, usually on a new filesystem device. Its first
+write is refused `physical_root_directory_changed`, and `gbrain sources set-path <source>`
+confirms it once per container.
 
 <a id="coordination-lock"></a>**Where the coordination lock lives.** Every
 canonical checkout has one native lock file that all of its writers share, and

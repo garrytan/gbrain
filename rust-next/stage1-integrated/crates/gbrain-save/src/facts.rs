@@ -453,6 +453,18 @@ pub(crate) fn as_shown(file: &str, anew: bool) -> String {
     }
     out
 }
+/// "superseded by #2" without the number: beside rows that somebody can't see, it would say that they're there.
+pub fn without_row_numbers(context: &str) -> String {
+    let mut out = String::new();
+    let mut rest = context;
+    while let Some(at) = rest.to_ascii_lowercase().find(REPLACED) {
+        let (before, after) = rest.split_at(at + REPLACED.len());
+        out.push_str(&before[..before.len() - " by #".len()]);
+        rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out + rest
+}
+
 /// The row's line with this number, and with the new one of the row that took its place.
 fn counted(line: &str, row: &Row, n: u64, anew_of: &dyn Fn(u64) -> Option<u64>) -> String {
     let mut changes = Vec::new();

@@ -33,8 +33,14 @@ const CLI = join(import.meta.dir, '../../src/cli.ts');
  * Search hits carry no page size, so it cannot be skipped without one.
  * search +1 (#12596): every connect reads the language the keyword index was built in, so a brain that is not in
  * English is searched in its own language when GBRAIN_FTS_LANGUAGE is unset (engine-sql/search-vector-stamp.ts).
+ * search +1, recall +2 (#14745): one read of the matching pages' text, for all rows at once, which shows the passages
+ * that match the question (search/evidence-delivery.ts showMatchingPassages); recall also reads
+ * `search.long_page_unit`, the setting that turns them off.
+ * recall +3 (#14745's follow-up): the alias, title and case-sensitive alias reads that find which page the question
+ * names, so its other names are searched too, as search does (search/alias-fanout.ts resolveQueryEntities). They run
+ * at once and while the search runs.
  */
-const BUDGET: Record<string, number> = { search: 67, get: 19, recall: 38 };
+const BUDGET: Record<string, number> = { search: 68, get: 19, recall: 43 };
 
 const run = process.env.DATABASE_URL ? describe : describe.skip;
 let home = '';

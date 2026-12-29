@@ -10,7 +10,7 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ownerOnlyReadsCompleteExpr } from '../access/reads-complete-sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { derivationPrivateSql } from '../search/private-visibility.ts';
+import { derivationPrivateSql, privacyPartSql } from '../search/private-visibility.ts';
 import { ACCESS_TABLES_READABLE_SQL, DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, PAGES_READABLE_SQL, RENAME_TABLES_READABLE_SQL } from './provenance-slug-sql.ts';
 
 export { factProvenanceSlugSql };
@@ -50,10 +50,11 @@ const INPUTS_READ_COMPLETE_SQL = `(SELECT ${ownerOnlyReadsCompleteExpr("'public.
  * An input page recorded for fact `f` has no row, or only the one it keeps after giving its slug to another page
  * (`purgedSlug`), which no longer carries every rule it had; or this login cannot tell. Every page that goes records itself on the
  * facts it judged (gone-page-readers.ts), so a private fact this holds for stays private when its fence row is read again.
+ * With `counts`, only the inputs (rows of `derivation_inputs`, alias `input`) it holds for count.
  */
-export function factInputGoneSql(f: string): string {
+export function factInputGoneSql(f: string, counts?: (input: string) => string): string {
   return `(NOT ${INPUTS_READ_COMPLETE_SQL} OR (${factDerivationInputPagesExistSql('odm_any')}
-    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id))))`;
+    AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'odm', 'odmp', { leftJoin: true })} AND (odmp.id IS NULL OR odmp.slug LIKE '%~purged-' || odmp.id)${counts ? ` AND ${counts('odm')}` : ''})))`;
 }
 
 /**
@@ -63,6 +64,19 @@ export function factInputGoneSql(f: string): string {
  */
 export const endedWithoutInputSql = (f: string, states: string): string =>
   `(${f}.expired_at IS NOT NULL AND ${f}.row_num IS NOT NULL AND ${f}.visibility = 'private' AND ${states} AND ${factInputGoneSql(f)})`;
+
+/**
+ * Fact `f` has no row on any page because a page it came from is private (deleted or not), in a source that keeps private pages
+ * out of Git (facts-prepare.ts). Once that page is purged, only the input it left on the fact says so, and the fact is private.
+ */
+export const keptOutOfGitSql = (f: string): string => `(${f}.row_num IS NULL AND EXISTS (SELECT 1 FROM sources kept_s WHERE kept_s.id = ${f}.source_id
+    AND COALESCE(kept_s.config->>'canonical', '') = 'git' AND btrim(COALESCE(kept_s.config->>'private_to', '')) = '')
+  AND ((${f}.visibility = 'private' AND (${factInputGoneSql(f)})) OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(f, 'kept_di', 'kept_p')} AND NOT ${privacyPartSql('kept_p')})))`;
+
+/** The input a private fact records that is kept out of Git because of `ref`, the fact it corrects (which `keptOutOfGitSql` holds for) or the hold it was released from. No page has such a key. */
+export const privateOriginInput = (ref: number | string): { table: 'pages'; id: string } => ({ table: 'pages', id: `~private:${ref}` });
+/** A page that private fact `f` came from is gone, so it may have been `world` before. A `privateOriginInput` says the opposite: private from the start. */
+export const mayHaveBeenOpenSql = (f: string): string => factInputGoneSql(f, input => `NOT starts_with(${input}.input_id, '~private:')`);
 
 /** The input a fact on a member's own page records for page id `id` (text), when that page went and the member could not read it. No page has such a key. */
 export const closedInputKeySql = (id: string): string => `('~closed:' || ${id})`;
@@ -76,7 +90,7 @@ export const cameFromClosedPageSql = (f: string): string => `EXISTS (SELECT 1 FR
  */
 export async function privateFactLostInput(engine: Pick<BrainEngine, 'executeRaw'>, where: string, params: unknown[]): Promise<boolean> {
   const [schema] = await engine.executeRaw<{ present: boolean }>("SELECT pg_catalog.to_regclass('public.derivation_inputs') IS NOT NULL AS present");
-  return schema?.present === true && (await engine.executeRaw(`SELECT 1 FROM facts f WHERE f.visibility = 'private' AND ${where} AND ${factInputGoneSql('f')} LIMIT 1`, params)).length > 0;
+  return schema?.present === true && (await engine.executeRaw(`SELECT 1 FROM facts f WHERE f.visibility = 'private' AND ${where} AND ${mayHaveBeenOpenSql('f')} LIMIT 1`, params)).length > 0;
 }
 
 /** The page reasons fact `f` stays private, in the order the open-facts preview reports them: [reason, condition]. */

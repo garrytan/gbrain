@@ -14,12 +14,18 @@ concept-provenance links), reports progress on stderr, lists one window
 ```bash
 gbrain repair visibility --class facts        # one class: facts, events, aliases or lineage
 gbrain repair visibility --class facts --apply --expect <hash>   # exactly that window
+gbrain repair visibility --class other-source                    # open facts about pages that are private in another source; only when named
 gbrain repair visibility --slug notes/a-example                  # make named pages private (repeatable)
 gbrain repair visibility --slug notes/a-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers alice-example,group:team-a   # set who reads it
 gbrain repair visibility --slugs-file pages.txt --readers alice-example --apply --expect <hash>
 gbrain repair visibility --slug notes/a-example --readers none   # remove readable_by
 ```
+
+`--class other-source` lists open facts whose own source has no page for their
+entity while another source has a private one. A fact somebody opened on purpose
+looks the same, so read the list before you apply it. The other previews, `gbrain
+doctor` and a bare `--apply` leave these facts out.
 
 Every visibility write is label-only: the page keeps its trust tier, files no
 `lower_page` proposal, and its file changes only on the `visibility` line (a fact
@@ -3365,6 +3371,7 @@ The preview puts each fact in one group:
 | `held_fact_unmovable` | Nothing: a held row whose page cannot take it, with the reason. `entity_ambiguous` names the pages a bare name could mean; save the fact again with the page slug and forget the held one. |
 | `held_over_30_days` | Nothing: a held row whose entity still has no page after 30 days, with the nearest existing page gbrain finds. |
 | `fenced_page_missing` | Nothing: a row of a page that was deleted. Restore the page or purge it. |
+| `private_origin` | Nothing: the fact, or the one it corrects, was taken from a private page, which this source keeps out of Git. It stays in the database only. |
 | `ontology_observation` | Nothing: an ontology observation belongs to its entity's ontology and has no Facts row. |
 
 The apply writes exactly the facts the preview listed. A hash that no longer

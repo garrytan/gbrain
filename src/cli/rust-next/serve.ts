@@ -1,5 +1,5 @@
 /**
- * `gbrain serve` on the opt-in Rust engine: `query` and the commands in save.ts, over stdio or HTTP. The caller comes from how the server was started
+ * `gbrain serve` on the opt-in Rust engine: `query`, `search`, `recall`, the lookups in links.ts and the commands in save.ts, over stdio or HTTP. The caller comes from how the server was started
  * (`--stdio-member`) or from the connection's token, never from a request. A caller nobody named is the owner's own agent on this machine: it reads
  * and writes what isn't private.
  */
@@ -18,27 +18,83 @@ import { hold, rustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
 import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
-import { armsOf, noticesOf, refuseSourcePin, runRustNextQuery, type Caller } from './query.ts';
+import { budgetMcpRecallResult } from '../../mcp/recall-inline-budget.ts';
+import { DEFAULT_ANSWER_BYTES, MAX_ANSWER_BYTES, namesSize } from '../../core/search/answer-size.ts';
+import { armsOf, noticesOf, pinnedSource, runRustNextQuery, runRustNextSearch, type Caller } from './query.ts';
+import { runRustNextRecall } from './recall.ts';
+import { isLinksOp, runRustNextLinks, runRustNextWhoami } from './links.ts';
+import { toolResultWithNotices, type Transport } from '../../core/agent-output.ts';
 
-const INSTRUCTIONS = 'Ask `query` before answering from memory. Every result cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates. Save what the user asks you to remember, and say in which source it is.';
-const TOOL = {
-  name: 'query', description: 'Search the brain for a question, a topic or a name. Returns passages with their citations, best first. Without query, lists the pages of the given types and dates, newest first.', annotations: { readOnlyHint: true },
-  inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+const INSTRUCTIONS = 'Ask `query` before answering from memory, and `recall` for what is known about a person or thing and what the user said before. Every result of query and search cites its page and revision. A block that starts with [gbrain degraded: means that results may be missing: say so instead of saying there is nothing. It takes the words as they are: pass types and dates as arguments, and search again with other words, or a name you found, if the first results don\'t answer. The list_coverage notice says how many pages have those types and dates. Save what the user asks you to remember, and say in which source it is.';
+const SOURCES = {
+  source_id: { type: 'string', description: 'Only this source. __all__: every one you can read.' },
+  source_ids: { type: 'array', items: { type: 'string' }, description: 'Only these sources.' },
+};
+const FOUND = {
+  offset: { type: 'integer', description: 'Results to skip.' },
+  types: { type: 'array', items: { type: 'string' }, description: 'Only pages of these types.' },
+  since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. Turn "last year" into since and until.' },
+  until: { type: 'string', description: 'Only pages about this day or earlier.' },
+  fields: { type: 'string', enum: ['lean', 'full'], description: 'lean (default) or full.' },
+  explain: { type: 'boolean', description: 'Show which search found each result, and at which rank.' },
+  include_meta: { type: 'boolean', description: 'false leaves only the mode and what is degraded.' },
+  token_budget: { type: 'integer', description: 'Most tokens of evidence.' },
+  snippet_chars: { type: 'integer', description: 'Characters per result. 0 for all.' },
+};
+const reads = (name: string, description: string, properties: Record<string, object>, required: string[] = []) =>
+  ({ name, description, annotations: { readOnlyHint: true }, inputSchema: { type: 'object' as const, additionalProperties: false, properties, required } });
+const TOOLS = [
+  reads('query', 'Search the brain for a question, a topic or a name. Returns passages with their citations, best first. Without query, lists the pages of the given types and dates, newest first.', {
     query: { type: 'string', description: 'Question, topic or name. Leave it out to list every page of types, since and until.' },
     limit: { type: 'integer', description: 'Most results to return, up to 100. Default 10.' },
-    offset: { type: 'integer', description: 'Results to skip.' },
-    types: { type: 'array', items: { type: 'string' }, description: 'Only pages of these types.' },
-    since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. Turn "last year" into since and until.' },
-    until: { type: 'string', description: 'Only pages about this day or earlier.' },
-    fields: { type: 'string', enum: ['lean', 'full'], description: 'lean (default) or full.' },
-    explain: { type: 'boolean', description: 'Show which search found each result, and at which rank.' },
-    include_meta: { type: 'boolean', description: 'false leaves only the mode and what is degraded.' },
-    token_budget: { type: 'integer', description: 'Most tokens of evidence.' },
-    snippet_chars: { type: 'integer', description: 'Characters per result. 0 for all.' },
+    ...FOUND,
     expand: { type: 'boolean', description: 'Only false: this engine never rewrites the question.' },
     cross_modal: { type: 'string', enum: ['text', 'auto'], description: 'Text only: this engine has no images.' },
-  } },
-};
+    ...SOURCES,
+  }),
+  reads('search', 'Find pages by words, a name or a title. The same search as query, with more results.', {
+    query: { type: 'string', description: 'Words, a name or a title.' },
+    limit: { type: 'integer', description: 'Most results to return, up to 100. Default 20.' },
+    match: { type: 'string', enum: ['hybrid', 'keyword'], description: 'keyword: only by the words themselves, and nothing goes to an embedding model. Default hybrid.' },
+    ...FOUND, ...SOURCES,
+  }, ['query']),
+  reads('recall', 'The facts that were saved about a person or thing, or that answer a question, and with query or question also the pages that do. With nothing at all: the newest facts.', {
+    entity: { type: 'string', description: 'Whom or what: a page, such as people/alice-example, or a name.' },
+    question: { type: 'string', description: 'The user\'s question. Facts come in the order in which they answer it.' },
+    query: { type: 'string', description: 'What to look for in pages, next to the facts.' },
+    grep: { type: 'string', description: 'Only facts with exactly this text.' },
+    since: { type: 'string', description: 'Only facts that hold from then on, or were saved since if they have no date: a date, a time or "8 hours ago".' },
+    until: { type: 'string', description: 'Only with query or question: pages up to this day come first.' },
+    include_undated: { type: 'boolean', description: 'With since: also facts without a date.' },
+    include_expired: { type: 'boolean', description: 'Also facts that no longer hold.' },
+    limit: { type: 'integer', description: 'Most facts, and most pages, up to 100. Default 50.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of facts and pages.' },
+    budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'What the budget goes to first. Default facts_first.' },
+    max_chars: { type: 'integer', description: 'Most characters of the whole answer.' },
+    ...SOURCES,
+  }),
+  reads('resolve_slugs', 'Find the page that a part of a slug or title means. Returns up to 5 slugs, the likeliest first.', {
+    partial: { type: 'string', description: 'A part of a slug or title.' }, source_id: SOURCES.source_id,
+  }, ['partial']),
+  reads('get_backlinks', 'What links to a page: who works there, who attended, what mentions it. group: "page" gives one row for each page that links there, newest first.', {
+    slug: { type: 'string', description: 'The page, such as companies/acme-example.' },
+    status: { type: 'string', enum: ['live', 'all'], description: 'all: also what ended, with its dates. Default live.' },
+    as_of: { type: 'string', description: 'What was true on this day: YYYY-MM-DD.' },
+    type: { type: 'string', description: 'Only links from pages of this type, such as meeting.' },
+    group: { type: 'string', enum: ['page'], description: 'One row for each page.' },
+    limit: { type: 'integer', description: 'Most rows, up to 5000, or 500 with group. Default 500, or 50.' },
+    cursor: { type: 'string', description: 'next_cursor, or with group cursor, of the last answer.' },
+    source_id: SOURCES.source_id,
+  }, ['slug']),
+  reads('traverse_graph', 'Follow links from a page to those around it, step by step.', {
+    slug: { type: 'string', description: 'Where to start.' },
+    depth: { type: 'integer', description: 'How many steps, up to 10. Default 2, or 5 with direction.' },
+    link_type: { type: 'string', description: 'Only links of this type, such as works_at.' },
+    direction: { type: 'string', enum: ['in', 'out', 'both'], description: 'Default both.' },
+    source_id: SOURCES.source_id,
+  }, ['slug']),
+  reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
+];
 
 /** What a harness sends when the answer isn't for the caller alone, in `_meta` or as a header. */
 const FOR_OTHERS = ['on_behalf_of', 'room', 'guest'];
@@ -48,21 +104,42 @@ let running = 0;
 /** Tells whoever embeds that there may be something to do. */
 let unembedded = () => {};
 
-function server(config: GBrainConfig, caller: Caller, key: Key, header?: string): Server {
+function server(config: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
-  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [TOOL, ...commandTools(key)] }));
+  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     running++;
     try {
-      if (params.name !== TOOL.name && !isCommand(params.name)) throw rustNextRefusal(`the tool ${params.name}`);
+      const isSearch = TOOLS.some(t => t.name === params.name);
+      if (!isSearch && !isCommand(params.name)) throw rustNextRefusal(`the tool ${params.name}`);
       const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
-      if (params.name !== TOOL.name) {
+      if (!isSearch) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
+        if (params.name === 'remember' && pinned !== undefined && answer.source_id !== pinned) {
+          answer.notices = [...(answer.notices as object[] | undefined ?? []), { code: 'saved_elsewhere', why: `This fact is in the source ${answer.source_id}, and questions here go only to ${pinned}. To find it, ask with source_id: ${answer.source_id}.` }];
+        }
         if (!isRead(params.name)) unembedded();
         return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
       }
-      const answer = await runRustNextQuery(config, caller, params.arguments ?? {});
+      if (params.name === 'recall') {
+        const { answer, notices, meta } = await runRustNextRecall(config, caller, params.arguments ?? {}, pinned);
+        if (meta && lacksEmbeddings(meta)) unembedded();
+        // As on the other engines, an answer is as long as a client shows it.
+        const asked = params.arguments ?? {};
+        const room = (namesSize(asked) ? MAX_ANSWER_BYTES : DEFAULT_ANSWER_BYTES) - notices.reduce((n, text) => n + Buffer.byteLength(text), 1_000);
+        const shown = budgetMcpRecallResult(answer, asked, { remote: true, maxBytes: room, wholeRows: namesSize(asked) });
+        return { content: [JSON.stringify(shown), ...notices].map(text => ({ type: 'text' as const, text })), ...(meta ? { _meta: { retrieval: meta } } : {}) };
+      }
+      if (params.name === 'whoami') {
+        return { content: [{ type: 'text' as const, text: JSON.stringify(await runRustNextWhoami(config, caller, key, params.arguments ?? {}, transport)) }] };
+      }
+      if (isLinksOp(params.name)) {
+        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned);
+        const result = toolResultWithNotices(answer, notices, { transport, isCallable: name => TOOLS.some(t => t.name === name), preapproved: () => false });
+        return { ...result, _meta: { ...result._meta, ...meta } };
+      }
+      const answer = await (params.name === 'search' ? runRustNextSearch : runRustNextQuery)(config, caller, params.arguments ?? {}, pinned);
       if (lacksEmbeddings(answer.meta)) unembedded();
       return { content: [JSON.stringify(answer.rows), ...noticesOf(answer)].map(text => ({ type: 'text' as const, text })), _meta: { retrieval: answer.meta } };
     } catch (e) {
@@ -103,7 +180,7 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, { member: token.member }, token.key, FOR_OTHERS_HEADERS.find(name => name in req.headers));
+      const mcp = server(config, { member: token.member }, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
@@ -135,7 +212,9 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   if (values.has('--http') && (values.has('--access') || values.has('--save-to'))) throw opError('invalid_params', '--access and --save-to are for stdio.', 'Over HTTP, read_only and source of an entry in http_tokens do it.');
   const member = parseStdioMemberFlag(args);
   armsOf(config);
-  refuseSourcePin();
+  const pinned = pinnedSource();
+  // Each token has a member and a source of its own.
+  if (pinned !== undefined && values.has('--http')) throw rustNextRefusal(`\`gbrain serve --http\` for one source (${pinned}, from GBRAIN_SOURCE or .gbrain-source)`);
   const { configureGateway } = await import('../../core/ai/gateway.ts');
   configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
   const engine = rustNextConfig(config);
@@ -154,7 +233,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     process.exit(0);
   }
 
-  const mcp = server(config, member === undefined ? {} : { member }, { source: values.get('--save-to'), read_only: values.get('--access') === 'read-only' });
+  const mcp = server(config, member === undefined ? {} : { member }, { source: values.get('--save-to') ?? pinned, read_only: values.get('--access') === 'read-only' }, { transport: 'stdio', pinned });
   let closing = false;
   const mcpStdio = process.env.MCP_STDIO === '1';
   const triggers = installStdioShutdownTriggers({

@@ -482,6 +482,37 @@ impl Vectors {
         Ok(missing)
     }
 
+    /// Those of the page that aren't as these, bit for bit, once these are rounded as `put` does it: missing, others, or more.
+    pub fn others(&self, page: u32, items: &[(u32, Origin, &[f32])]) -> io::Result<Vec<u32>> {
+        let known = self.known.read().unwrap();
+        let held = known.pages.get(&page).map_or(&[][..], |h| &h.items);
+        let mut out: Vec<u32> = held
+            .iter()
+            .map(|h| h.number)
+            .filter(|n| items.iter().all(|i| i.0 != *n))
+            .collect();
+        for (number, origin, vector) in items {
+            let v = self.rotation.unit(vector).unwrap_or_default();
+            let bytes: Vec<u8> = v.iter().flat_map(|x| to_f16(*x).to_le_bytes()).collect();
+            let mut there = vec![0; self.vector_bytes()];
+            let same = match held
+                .iter()
+                .find(|h| h.number == *number && h.origin == *origin)
+            {
+                Some(h) => {
+                    self.vectors.read_at(&mut there, self.vector_at(h.slot))?;
+                    there == bytes
+                }
+                None => false,
+            };
+            if !same {
+                out.push(*number);
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
     /// The vector in `slot` of a file, if it's still the one that `entry` says.
     fn vector_of(&self, file: &Handle, slot: u32, entry: Entry) -> io::Result<Option<(Entry, Vec<u8>)>> {
         let mut bytes = vec![0; self.vector_bytes()];

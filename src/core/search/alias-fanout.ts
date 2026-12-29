@@ -28,6 +28,8 @@ import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
+import { admitsTrust, type TrustTier } from '../trust/tier.ts';
+import { lowestFenceTrustMarker } from '../eligibility/fence-overlay.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { ALIAS_ORIGIN_RANK, titleName, type AliasOrigin } from '../mentions/aliases.ts';
 import { readIdentitySiblings } from '../mentions/siblings.ts';
@@ -78,15 +80,22 @@ export async function searchAliasRequired(engine: BrainEngine, alias: string, te
   return engine.searchKeyword(phrase, { ...opts, orFallback: false, offset: 0, rankQuery: aliasRankQuery(phrase, terms) });
 }
 
-interface Scope { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }
+interface Scope { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean; minTrust?: TrustTier; suppressFlagged?: boolean }
 
-/** Filter candidate page refs to those dated on or before `scope.beforeDate` (fail-closed if unreadable). */
-async function filterRefsByCutoff(
+/** True when `scope` hides pages the alias and title reads do not hide themselves: a date cutoff or a trust floor. */
+const narrowed = (scope: Scope) => Boolean(scope.beforeDate || scope.minTrust || scope.suppressFlagged);
+
+/** What a sibling read must hide under `scope`: a page the caller can't read gives no name and doesn't break the group that does. */
+const siblingScope = ({ excludePrivate, minTrust, suppressFlagged, beforeDate, beforeDateInclusive }: Scope) =>
+  ({ excludePrivate, excludeQuarantined: true, minTrust, suppressFlagged, beforeDate, beforeDateInclusive });
+
+/** The candidate pages a narrowed scope admits, so no name comes from a page it hides (fail-closed if unreadable); null when it is not narrowed. */
+async function admittedRefs(
   engine: BrainEngine,
   refs: ReadonlyArray<{ slug: string; source_id: string }>,
   scope: Scope,
 ): Promise<Set<string> | null> {
-  if (!scope.beforeDate || refs.length === 0) return null;
+  if (!narrowed(scope) || refs.length === 0) return null;
   const dates = await engine.getEffectiveDates([...refs], scope);
   return new Set([...dates.keys()].map(k => k.replace('::', '\0')));
 }
@@ -134,18 +143,18 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
       ? Promise.resolve([])
       : engine.resolveCaseSensitiveAliases(norms, sources).catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return []; }),
   ]);
-  const allRefs = scope.beforeDate
+  const allRefs = narrowed(scope)
     ? [...titleRows.map(r => ({ slug: r.slug, source_id: r.source_id })), ...[...aliasHits.values()].flat()]
     : [];
-  const allowedByCutoff = scope.beforeDate
-    ? await filterRefsByCutoff(engine, allRefs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); })
+  const admitted = narrowed(scope)
+    ? await admittedRefs(engine, allRefs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); })
     : null;
-  const withinCutoff = (r: { slug: string; source_id: string }) => !allowedByCutoff || allowedByCutoff.has(`${r.source_id}\0${r.slug}`);
+  const isAdmitted = (r: { slug: string; source_id: string }) => !admitted || admitted.has(`${r.source_id}\0${r.slug}`);
   const covered = new Set<number>();
   for (const g of grams) {
     if ([...Array(g.to - g.from + 1).keys()].some(k => covered.has(g.from + k))) continue;
-    const titled = titleRows.filter(r => r.t === g.norm && withinCutoff(r)).map(r => ({ slug: r.slug, source_id: r.source_id }));
-    const aliased = (aliasHits.get(g.norm) ?? []).filter(h => withinCutoff(h) && !caseRows.some(c => c.slug === h.slug && c.alias_norm === g.norm && c.alias_text !== g.text));
+    const titled = titleRows.filter(r => r.t === g.norm && isAdmitted(r)).map(r => ({ slug: r.slug, source_id: r.source_id }));
+    const aliased = (aliasHits.get(g.norm) ?? []).filter(h => isAdmitted(h) && !caseRows.some(c => c.slug === h.slug && c.alias_norm === g.norm && c.alias_text !== g.text));
     const hits = titled.length ? titled : aliased;
     if (!hits.length) continue;
     const gramTokens = tokens.slice(g.from, g.to + 1).map(t => t.text);
@@ -154,7 +163,7 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
     const [first] = hits;
     let pages: ResolvedEntity['pages'] | null = hits.length === 1 ? hits : null;
     if (!pages) {
-      const sib = await readIdentitySiblings(engine, first!.source_id, { slug: first!.slug, title: await titleOf(engine, first!) }, { excludePrivate: scope.excludePrivate, ...(scope.beforeDate ? { beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive } : {}) });
+      const sib = await readIdentitySiblings(engine, first!.source_id, { slug: first!.slug, title: await titleOf(engine, first!) }, siblingScope(scope));
       const group = new Set([first!.slug, ...sib.pages.map(p => p.slug)]);
       if (hits.every(h => h.source_id === first!.source_id && group.has(h.slug))) pages = hits;
     }
@@ -175,12 +184,12 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
   for (const p of pages) {
     const title = await titleOf(engine, p);
     all.set(`${p.source_id}\0${p.slug}`, { ...p, title });
-    const sib = await readIdentitySiblings(engine, p.source_id, { slug: p.slug, title }, { excludePrivate: scope.excludePrivate, ...(scope.beforeDate ? { beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive } : {}) });
+    const sib = await readIdentitySiblings(engine, p.source_id, { slug: p.slug, title }, siblingScope(scope));
     for (const s of sib.pages) all.set(`${p.source_id}\0${s.slug}`, { slug: s.slug, source_id: p.source_id, title: s.title });
   }
   let refs = [...all.values()];
-  if (scope.beforeDate && refs.length > 0) {
-    const allowed = await filterRefsByCutoff(engine, refs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); });
+  if (narrowed(scope) && refs.length > 0) {
+    const allowed = await admittedRefs(engine, refs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); });
     if (allowed) refs = refs.filter(r => allowed.has(`${r.source_id}\0${r.slug}`));
   }
   if (refs.length === 0) return [];
@@ -222,15 +231,30 @@ export async function aliasFanoutMax(engine: BrainEngine): Promise<number> {
   return Number.isInteger(n) && n >= 0 ? Math.min(n, 16) : DEFAULT_ALIAS_FANOUT_MAX;
 }
 
+/** The names the ranked rows declare. A narrowed scope drops some of those rows only later, so none of them gives a name here. */
+async function admittedDeclarations(engine: BrainEngine, results: SearchResult[], scope: Scope,
+  declared: (rows: SearchResult[]) => Array<{ name: string; alias: string; slug: string }>): Promise<Array<{ name: string; alias: string; slug: string }>> {
+  const all = declared(results);
+  if (!all.length || !narrowed(scope)) return all;
+  const top = results.slice(0, 10);
+  const refOf = (r: SearchResult) => ({ slug: r.slug, source_id: r.source_id ?? scope.sourceId ?? 'default' });
+  const admitted = await admittedRefs(engine, top.map(refOf), scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); });
+  return declared(top.filter(r => {
+    const { slug, source_id } = refOf(r);
+    const marked = lowestFenceTrustMarker(r.chunk_text);
+    return admitted?.has(`${source_id}\0${slug}`) && (!marked || !scope.minTrust || admitsTrust(marked, scope.minTrust));
+  }));
+}
+
 /**
  * Splice rows found under the entity's other names into `results`. `fallback`
- * supplies (name, alias) pairs the top rows declare, used when no entity
- * resolves. `resolving` is `resolveQueryEntity` for the same query and scope,
+ * supplies the (name, alias) pairs the rows it is given declare, used when no
+ * entity resolves; it gets only rows the scope admits. `resolving` is `resolveQueryEntity` for the same query and scope,
  * when the caller started it before the search. Fail-soft: any error returns
  * `results` unchanged.
  */
 export async function withAliasFanOut(engine: BrainEngine, results: SearchResult[], queryText: string, scope: Scope, searchOpts: SearchOpts,
-  fallback: () => Array<{ name: string; alias: string; slug: string }>, resolving?: Promise<ResolvedEntity | null>): Promise<{ results: SearchResult[]; fanout?: FanoutMeta; entity?: ResolvedEntity }> {
+  fallback: (rows: SearchResult[]) => Array<{ name: string; alias: string; slug: string }>, resolving?: Promise<ResolvedEntity | null>): Promise<{ results: SearchResult[]; fanout?: FanoutMeta; entity?: ResolvedEntity }> {
   try {
     const max = await aliasFanoutMax(engine);
     if (max === 0) {
@@ -250,7 +274,7 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
       names = (await namesOf(engine, resolved.pages, scope)).filter(n => !inQuery(n.alias));
       usedTokens = resolved.tokens;
     } else {
-      names = fallback().map(d => inQuery(d.name) ? { alias: d.alias, page: d.slug } : { alias: d.name, page: d.slug }).filter(n => !inQuery(n.alias));
+      names = (await admittedDeclarations(engine, results, scope, fallback)).map(d => inQuery(d.name) ? { alias: d.alias, page: d.slug } : { alias: d.name, page: d.slug }).filter(n => !inQuery(n.alias));
     }
     const seenNames = new Set<string>();
     names = names.filter(n => { const k = normalizeAlias(n.alias); if (seenNames.has(k)) return false; seenNames.add(k); return true; });

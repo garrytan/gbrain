@@ -28,7 +28,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 - **Give a private source a repository of its own.** A folder in somebody else's isn't enough, because whoever has the repository reads it all. Saves to such a source are refused as `repository_shared`.
 - **Show `Brain::now`** for each source: what waits for a person, where Git has another text than a private page that is read here, what went wrong, whether commits are pushed, and which hooks don't run.
 - **Show the files that aren't pages, or not wholly** (`Reader::unread`), and why: they can't be read, another page has the name, their text was purged here, the mark is gone from the file while the page stays private, or their name isn't UTF-8.
-- **Back up the small file** `not-in-git` beside the store, or a copy of it (`Engine::copy_beside`). With it and the repositories the store can be made again; what was never pushed is lost with the disk.
+- **Back up what Git doesn't have** with `Engine::copy_beside` (`gbrain-engine backup`), not by copying `not-in-git`: the newest saves can be only in the log beside it. With that file and the repositories the store can be made again; what was never pushed is lost with the disk.
 - **Back up the search index's folder too,** if you don't want to pay twice. Git brings back everything except the embeddings, which are only in that folder. As long as it's there, none is paid for again. If it's lost, show the estimated price and wait for a yes before you make them all again; until then, search works by words.
 - **A power cut:** Git leaves what a person commits in memory for up to half a minute. GBrain has it written before it commits on top, but if the power fails before that, his commit can be damaged, as it would be without GBrain. The status then names it, saves that were confirmed wait, and new ones are refused until he sets the branch back to the commit before. His file is still in the checkout.
 
@@ -40,7 +40,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 - A private page belongs to whoever owns the source it's in now. So the host refuses a move by somebody who couldn't read it there (`Access::owners_of`).
 - Refused with `private_fact` if the store keeps a fact of an open page private that its file calls open, unless it goes to a source of one's own.
 - Refused if the name is taken. If somebody makes a file of that name in Git meanwhile, both saves are held as `conflict` and the page is back where it was. If somebody changes the old file meanwhile, it stays, and `<id>:out` is held.
-- A link that finds no page in its own source finds one in the reader's private source, and the other way round. Whoever may not read that page sees no link.
+- A link on the moved page that finds no page in its new private source finds one in the source it came from. Whoever may not read that page sees no link. A link in a source that others read too leads into no private source, for its owner neither.
 
 **A name is free again once its private page is gone.** Another text of that name in Git is another page, and as open as it says. What only the queue had of the deleted one is kept as `undone`.
 
