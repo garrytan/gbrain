@@ -1335,6 +1335,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     let result: {
       id: string;
       expired: boolean;
+      also_expired?: string[];
       similar_active?: { candidates?: Array<{ fact_id: string; similarity: number }>; next?: string };
       stale_compiled_views?: Array<{ path: string; command: string; cwd: string }>;
     };
@@ -1354,6 +1355,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     else {
       const which = brain ? ` in brain ${brain}` : '';
       process.stdout.write(result.expired ? `Forgot fact id=${id}${which}\n` : `Fact id=${id} was already withdrawn${which}\n`);
+      if (result.also_expired?.length) process.stdout.write(`Same text, so also forgotten: ${result.also_expired.map(other => `#${other}`).join(', ')}\n`);
       const similar = result.similar_active;
       if (similar?.candidates?.length) {
         process.stdout.write(`Close matches still active: ${similar.candidates.map(c => `#${c.fact_id} (${c.similarity})`).join(', ')}\n`);

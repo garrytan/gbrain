@@ -213,9 +213,9 @@ for (const kind of testBackends()) {
       }, 120_000);
     }
 
-    test('context_pack stays world-only for every remote caller, the owner included', async () => {
-      expect(await local('context_pack', { entities: 'Carol Example', include_private: true })).toContain(SECRET[ALICE]);
-      expect(await local('context_pack', { entities: 'Carol Example' })).not.toContain(SECRET[ALICE]);
+    test('context_pack stays world-only for every remote caller that is not the brain owner, a private-pages grant included', async () => {
+      expect(await local('context_pack', { entities: 'Carol Example' })).toContain(SECRET[ALICE]);
+      expect(await local('context_pack', { entities: 'Carol Example', include_private: false })).not.toContain(SECRET[ALICE]);
       for (const who of ['alice-example', 'client-alice', 'bot-all', 'floor']) {
         const out = await call(tokens[who], 'context_pack', { entities: 'Carol Example', include_private: true });
         for (const secret of Object.values(SECRET)) expect({ who, leaked: out.text.includes(secret) }).toEqual({ who, leaked: false });
@@ -257,10 +257,10 @@ for (const kind of testBackends()) {
       }
     });
 
-    test('delta stays world-only for every remote caller, the owner included', async () => {
+    test('delta stays world-only for every remote caller that is not the brain owner, a private-pages grant included', async () => {
       const since = '2000-01-01T00:00:00Z';
-      expect(await local('delta', { since, include_private: true })).toContain(PRIVATE_SLUG);
-      expect(await local('delta', { since })).not.toContain(PRIVATE_SLUG);
+      expect(await local('delta', { since })).toContain(PRIVATE_SLUG);
+      expect(await local('delta', { since, include_private: false })).not.toContain(PRIVATE_SLUG);
       for (const who of ['alice-example', 'client-alice', 'bot-all', 'floor']) {
         const out = await call(tokens[who], 'delta', { since, include_private: true });
         expect({ who, isError: out.isError, listed: out.text.includes(PRIVATE_SLUG) }).toEqual({ who, isError: false, listed: false });

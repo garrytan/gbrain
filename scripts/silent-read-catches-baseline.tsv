@@ -1246,7 +1246,7 @@ src/core/op-checkpoint.ts#loadOpCheckpoint	capability_refusal_swallowed	1
 src/core/op-checkpoint.ts#purgeStaleCheckpoints	capability_refusal_swallowed	1
 src/core/ops/backlinks-paged.ts#readLinkPageStatus	promise_catch_empty	1
 src/core/ops/chronicle.ts#chronicle_backfill.handler	catch_empty	1
-src/core/ops/facts.ts#context_pack.handler	promise_catch_empty	2
+src/core/ops/facts.ts#context_pack.handler<anon@1>	promise_catch_empty	2	same two reads, now inside the withPackPrivacy wrapper
 src/core/ops/facts.ts#withProvenance	capability_refusal_swallowed	1
 src/core/ops/facts.ts#withProvenance	promise_catch_empty	1
 src/core/ops/get-page-body.ts#inlineBodyBytes	catch_empty	1

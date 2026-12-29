@@ -42,13 +42,13 @@
     }
   },
   "context_pack": {
-    "description": "MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing entities — entity cards + open threads + hot facts, zero-LLM, sub-second. Call at session start (warm cold context) and after compaction (rehydrate what the summary lost). WORLD-ONLY by default; pass include_private (honored for LOCAL trusted callers only) to widen all arms. budget_tokens packs server-side (response reports budget_used + dropped_count; cards pack first, then facts). Branch on structured fields, never prose. protocol_version rides every response.",
+    "description": "MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing entities — entity cards + open threads + hot facts, zero-LLM, sub-second. Call at session start (warm cold context) and after compaction (rehydrate what the summary lost). Private notes go to the brain owner only; include_private: false leaves them out. budget_tokens packs server-side (response reports budget_used + dropped_count; cards pack first, then facts). Branch on structured fields, never prose. protocol_version rides every response.",
     "params": {
       "entities": "Entity names/slugs as a string array or comma-separated string. Capped at 8.",
       "budget_tokens": "Server-side token budget (char/4). Cards pack first, then facts; each item costs its rendered line and the envelope + section headers are reserved, so `text` fits the budget. Response adds budget_tokens, budget_used (tokens of `text`), dropped_count.",
       "since": "ISO 8601 datetime. When set, open-thread events are filtered to those after this cursor.",
       "session_id": "Opaque session id; keys the hot-memory cache and (on the push path) the session cursor.",
-      "include_private": "Local trusted callers only: widen ALL arms to include private facts. Ignored (world-only) for remote callers. Default false."
+      "include_private": "false leaves out private notes and facts. The brain owner gets them unless context.private_notes is off (a local true overrides that); any other caller never does."
     }
   },
   "correct": {
@@ -69,14 +69,14 @@
     }
   },
   "delta": {
-    "description": "MEMORY VERB (v1): \"what changed since T\" for heartbeats — pages updated after `since` + hot facts newer than `since` + open-thread events after `since`, zero-LLM. Lets a periodic wake maintain warm state in O(changes) instead of re-deriving. Optionally scope thread deltas to `entities`. WORLD-ONLY by default; include_private honored for local trusted callers only. budget_tokens packs server-side (pages first, then facts; threads are never dropped). protocol_version rides every response.",
+    "description": "MEMORY VERB (v1): \"what changed since T\" for heartbeats — pages updated after `since` + hot facts newer than `since` + open-thread events after `since`, zero-LLM. Lets a periodic wake maintain warm state in O(changes) instead of re-deriving. Optionally scope thread deltas to `entities`. Private notes go to the brain owner only; include_private: false leaves them out. budget_tokens packs server-side (pages first, then facts; threads are never dropped). protocol_version rides every response.",
     "params": {
       "since": "ISO 8601 cursor. Returns pages/facts/thread-events newer than this timestamp. Optional when session_id carries an established cursor.",
       "since_slug": "Stateless keyset resume: pass back `next_cursor.slug` from the previous response (paired with `since`=next_cursor.since) to page through pages sharing one timestamp. Ignored when session_id is set (the session cursor carries it).",
       "entities": "Optional entity scope (string array or comma-separated string) for thread-event deltas. Capped at 8.",
       "budget_tokens": "Server-side token budget (char/4). Pages pack first, then facts; each item costs its rendered line and the envelope + section headers + every thread line are reserved, so `text` fits the budget. Threads are never dropped (budget_used can exceed the budget only when the header + threads alone do). Response adds budget_tokens, budget_used (tokens of `text`), dropped_count.",
       "session_id": "Opaque session id. Drives the per-session cursor: the first call establishes it, each call advances it to the newest DELIVERED change (at-least-once — with has_more:true the undelivered tail returns on the next wake). Without it, pass an explicit `since` for a stateless delta.",
-      "include_private": "Local trusted callers only: widen ALL arms to include private facts. Ignored (world-only) for remote callers. Default false."
+      "include_private": "false leaves out private notes and facts. The brain owner gets them unless context.private_notes is off (a local true overrides that); any other caller never does."
     }
   },
   "edit_page": {

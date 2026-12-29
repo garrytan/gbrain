@@ -66,6 +66,7 @@ import { countSegmentedEmbedRows, embedSegmentedPage, readSealedSegmentedEmbedPa
 import {
   restampIfDemotedToTitleTier,
   embedBatchWithBackoff,
+  isEmbedProviderDown, noteEmbedProviderDown,
 } from '../core/embed-retry.ts';
 
 // Peeled to src/core/embed-retry.ts (core→commands layering fix: core modules
@@ -1984,6 +1985,7 @@ async function embedAllStale(
     ? 'updated_desc'
     : 'page_id';
 
+  let providerDown = false; // ends the pass: the pages not sent stay queued, and none counts toward quarantine (#12513)
   const processedPageKeys = new Set<string>(); // #5226: a page spanning listing batches counts once
   const unavailablePages = new Map<string, string>(); // #5804: key -> slug, summarized once after the drain
   let afterPageId = 0;
@@ -2090,6 +2092,7 @@ async function embedAllStale(
 
       async function embedOneKey(key: string) {
         if (result.reason === 'wrong_width') return;
+        if (providerDown) return;
         let stale = byKey.get(key)!;
         const census = stale.length;
         const keySourceId = stale[0]?.source_id ?? 'default';
@@ -2188,7 +2191,8 @@ async function embedAllStale(
           if (isAIInvocationPolicyError(e)) throw e;
           if (recordFailure(result, stale.length, slug, e)) return;
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
-          noteEmbedQuarantineFailure(key, slug); await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
+          if (!(providerDown ||= isEmbedProviderDown(e))) noteEmbedQuarantineFailure(key, slug);
+          await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
         } finally {
           const tally = staleProgress.pageDone(census, stale.length); onProgress?.(tally.done, tally.total, result.embedded);
         }
@@ -2220,6 +2224,7 @@ async function embedAllStale(
       });
 
       if (result.reason === 'wrong_width') break;
+      if (providerDown) { noteEmbedProviderDown(); break; }
       // E-4: extend the work budget by any paced-sleep time accrued this batch.
       rearmBudgetForPacing();
 
