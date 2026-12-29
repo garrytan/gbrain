@@ -945,6 +945,17 @@ export function purgeReplayNotes(result: PurgeReplayResult, backup?: string): st
 const RECORD_CONFIRMED_KEY = 'purge_replay.record_confirmed';
 
 /**
+ * The incarnation each source of an archive goes by in the purges made after it, for an archive from before sources had one:
+ * the first that a purge names, since a source added again later has another.
+ */
+export function laterIncarnations(lines: PurgeMirrorLine[] | null, archivedAt: string): Array<{ id: string; incarnation: string }> {
+  const named = new Map<string, string>();
+  const intents = (lines ?? []).filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.recorded_at > archivedAt && !!l.source_incarnation);
+  for (const l of intents.sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)) if (!named.has(l.source_id)) named.set(l.source_id, l.source_incarnation);
+  return [...named].map(([id, incarnation]) => ({ id, incarnation }));
+}
+
+/**
  * Replays the purges newer than `archivedAt` for the restored database's sources, in
  * recorded order, then appends `coverage.restored` naming the archive time and the outcome on every source with
  * coverage. `lines` null means no mirror could be read: `purge_replay: 'unavailable'`. An archive older than the
