@@ -11347,14 +11347,14 @@ function scanInternal(text, opts) {
     const spans = { all: [] };
     let escaped;
     let taken = null;
-    const claim = (pattern, value, start, from) => {
+    const claim = (pattern, value, start, from, part = false) => {
       if (work)
         work.claims++;
       taken.fill(1, start, start + value.length);
       if (pem.length > 0 && insideClaim(pem, lineStart + start, lineStart + start + value.length))
         return;
       spans.all.push({ pattern, value, start });
-      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans });
+      hits.push({ pattern, value, start, abs: lineStart + start, from: lineStart + from, line: i + 1, lineText: line, spans, ...part ? { part } : {} });
     };
     for (const p of patterns) {
       if (p.continuation && p.continuation !== dangling)
@@ -11409,7 +11409,7 @@ function scanInternal(text, opts) {
             if (k < end && !taken[k])
               continue;
             if (a < k)
-              claim(p.name, line.slice(a, k), a, m.index);
+              claim(p.name, line.slice(a, k), a, m.index, true);
             a = k + 1;
           }
           continue;
@@ -11429,7 +11429,7 @@ function scanInternal(text, opts) {
           if (k < end && !taken[k])
             continue;
           if (a < k)
-            claim("cookie_header", line.slice(a, k), a, c.from);
+            claim("cookie_header", line.slice(a, k), a, c.from, k - a < c.value.length);
           a = k + 1;
         }
       }
@@ -11533,7 +11533,7 @@ function scanTextSpans(text, opts = {}) {
   const allowlist = opts.allowlist ?? [];
   return scanInternal(text, opts).map((hit) => {
     const fullHex = sha256Hex(hit.value);
-    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
+    return { start: hit.abs, end: hit.abs + hit.value.length, from: hit.from, part: hit.part === true, finding: valueAllowlisted(fullHex, allowlist) ? null : toFinding(hit, fullHex) };
   });
 }
 function looksBinaryBuffer(buf) {
@@ -11608,7 +11608,7 @@ function planRedaction(text, opts = {}) {
     if (valueAllowlisted(fullHex, allowlist))
       continue;
     redactions.push(toFinding(hit, fullHex));
-    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern });
+    claimed.push({ abs: hit.abs, end: hit.abs + hit.value.length, pattern: hit.pattern, ...hit.part ? { part: true } : {} });
     addEchoValue(echoValues, hit.pattern, hit.value);
   }
   claimed.sort((a, b) => a.abs - b.abs);
