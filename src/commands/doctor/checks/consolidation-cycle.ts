@@ -337,8 +337,8 @@ async function sourcePageCensus(engine: BrainEngine, ids: string[], cursors: Map
 /** GBRA-438: a keyless brain has no paid phase to run, so the fix asks no paid consent there. */
 function cycleFix(sourceId: string, paid: boolean): Action {
   return agentFix(['gbrain', 'dream', '--source', sourceId], paid
-    ? `Runs one full maintenance cycle for source '${sourceId}' (sync, extract, consolidate). Phases that call a chat model spend provider credits when keys are configured; \`gbrain autopilot --install\` keeps every source cycled.`
-    : `Runs one full maintenance cycle for source '${sourceId}' (sync, extract, consolidate). No model key is configured, so no phase spends anything.`, 'cycle_freshness',
+    ? `Runs one full maintenance cycle for source '${sourceId}' (sync, extract, reconcile facts). Phases that call a chat model spend provider credits when keys are configured; \`gbrain autopilot --install\` keeps every source cycled.`
+    : `Runs one full maintenance cycle for source '${sourceId}' (sync, extract, reconcile facts). No model key is configured, so no phase spends anything.`, 'cycle_freshness',
     { consent: paid ? ['paid'] : [], requires_exclusive: true });
 }
 
