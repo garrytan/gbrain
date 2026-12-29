@@ -3,7 +3,7 @@
 
 use crate::fuse::{Entry, never_rising};
 use crate::gate::Gate;
-use crate::lookup::date;
+use crate::lookup::{date, stays_here};
 use gbrain_records::rows::Page;
 use gbrain_records::store::Result;
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,8 @@ pub struct Passage {
     pub date: Option<String>,
 }
 
-/// The first passages, each with its place in `ranked`. All of them were read through the gate.
+/// The first passages, each with its place in `ranked`. All of them were read through the gate. A page that its owner keeps from the embedding
+/// model isn't among them, and stays where it is.
 fn first(gate: &Gate, first: usize, ranked: &[Entry], pages: &HashMap<u32, Option<Page>>) -> Result<Vec<(usize, Passage)>> {
     let mut out = Vec::new();
     for (place, e) in ranked.iter().enumerate() {
@@ -38,6 +39,9 @@ fn first(gate: &Gate, first: usize, ranked: &[Entry], pages: &HashMap<u32, Optio
             break;
         }
         let Some(Some(page)) = pages.get(&e.page) else { continue };
+        if stays_here(page) {
+            continue;
+        }
         if let Some(text) = gate.passages(e.page)?.get(e.chunk as usize) {
             let id = format!("{}\n{}\n{}\n{}", page.source, page.slug, page.revision, e.chunk);
             out.push((place, Passage { id, title: page.title.clone(), text: text.clone(), date: date(page).map(String::from) }));
