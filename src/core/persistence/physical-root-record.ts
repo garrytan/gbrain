@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from '../spawn.ts';
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
@@ -106,8 +106,9 @@ function createPrivate(path: string, value: unknown): boolean {
   let fd: number;
   try { fd = openSync(path, 'wx', 0o600); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw physicalRootError('Cannot reserve the physical checkout privately.'); }
-  try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); }
-  finally { closeSync(fd); }
+  let written = false;
+  try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); written = true; }
+  finally { closeSync(fd); if (!written) rmSync(path, { force: true }); } // a full disk leaves no half record that refuses every later write
   flushDirectory(dirname(path));
   return true;
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pipelined } from '../page-state/transactions.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -27,13 +27,13 @@ import { hardenedGitSync } from '../hardened-git.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { recordClaimOrigin, savesClaimFolders } from './claim-origins.ts';
 import { LockUnavailableError } from '../db-lock.ts';
-import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
+import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, inspectPhysicalRootRecovery, matchesExpectedCheckoutFile, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
 import type { ContentReceiptRebind } from '../shared-skills/receipt-root.ts';
 import type { RawSqlEngine } from './model.ts';
 import { readWedgedPhysicalRootReservation } from './physical-root-record.ts';
 import { getWorktreeBindingRaw, type GitDurabilitySetting, type WorktreeBinding } from '../engine-sql/write-misc.ts';
 import { claimWorktreeBinding } from '../engine-sql/worktree-claim.ts';
-import { writerAdminTransaction } from '../engine-sql/writer-admin.ts';
+import { writerAdminTransaction, type WriterAdminStore } from '../engine-sql/writer-admin.ts';
 
 const writerStatusFix = (sourceId: string): Action => readFix(
   `Shows source ${sourceId}'s owner host, epoch, worktree state, admin_state and any publication still recovering, read-only.`,
@@ -246,11 +246,20 @@ export function joinWorktreeLease(binding: WorktreeBinding): NativeLockHandle | 
 async function assertNotReplaced(binding: WorktreeBinding, engine: BrainEngine | undefined): Promise<void> {
   if (takenOverElsewhere(binding) && (!engine || takenOverElsewhere(await getWorktreeBinding(engine, binding.source_id, hostIdFor(engine)) ?? binding))) throw physicalRootDirectoryChangedError(binding.source_id, binding.local_path!);
 }
+/** Whether the folder holds this write: its commit, else the file as it was written or changed since. */
+function holdsWrite(root: string, write: Awaited<ReturnType<WriterAdminStore['newestFileWrite']>>): boolean {
+  if (!write) return true;
+  if (write.commit) return sourceHistory(root, write.folder, write.commit) === 'held';
+  if (matchesExpectedCheckoutFile(root, write.path, write.hash)) return true;
+  const file = lstatSync(join(root, write.path), { throwIfNoEntry: false });
+  return !!file && file.mtimeMs > write.asked;
+}
 /**
  * Writes the reservation beside the checkout again when only it is gone: a container whose persistent disk is mounted at
  * the checkout itself loses the folder around it at every deploy. The caller holds the outside-root native lock. It takes
  * what the self-transfer asks for: the stamp names this brain, worktree and exact directory (inode and birth time), the
- * database says that this host owns it here, no transfer is prepared, and Git still holds what sync imported last. The
+ * database says that this host owns it here, no transfer is prepared, Git still holds what sync imported last, and the
+ * folder holds GBrain's own newest write: a disk set back to an older snapshot keeps its inode and birth time. The
  * stamp's `adoption` goes back with it, so a folder that another one replaced stays refused (`takenOverElsewhere`).
  */
 async function restoreLostReservation(engine: BrainEngine, binding: WorktreeBinding, hostId: string): Promise<boolean> {
@@ -260,9 +269,9 @@ async function restoreLostReservation(engine: BrainEngine, binding: WorktreeBind
     const owner = await store.lockWorktree(binding.worktree_id), bound = await getWorktreeBinding(tx, binding.source_id, hostId);
     if (owner?.owner_host_id !== hostId || owner.state === 'draining' || bound?.worktree_id !== binding.worktree_id
       || bound.local_path !== root || bound.coordination_path !== binding.coordination_path || await store.brainId() !== stamp.brainId) return null;
-    return { synced: await store.syncedSources(binding.worktree_id) };
+    return { synced: await store.syncedSources(binding.worktree_id), newest: await store.newestFileWrite(binding.worktree_id) };
   });
-  if (!owned || owned.synced.some(source => sourceHistory(root, source.path, source.commit) !== 'held')) return false;
+  if (!owned || owned.synced.some(source => sourceHistory(root, source.path, source.commit) !== 'held') || !holdsWrite(root, owned.newest)) return false;
   try { applyLocalCheckoutRebind(inspectLivePhysicalRootForRebind(root, { brainId: stamp.brainId, worktreeId: binding.worktree_id, hostId, coordinationPath: binding.coordination_path! })); }
   catch (error) { if (error instanceof OperationError) return false; throw error; }
   process.stderr.write(`[persistence] the ownership reservation beside ${root} was gone; the folder is the same one, so it was written again.\n`);

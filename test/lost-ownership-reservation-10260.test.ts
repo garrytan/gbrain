@@ -19,14 +19,15 @@
  * (d) A checkout that never was a Git repository (a repo-less brain's folder) recovers the same way, also when a source
  *     folder inside it is its own Git repository.
  * (e) The owner's write re-creates the reservation from the stamp, also on a new device number, and never for a folder that
- *     another one replaced, while a transfer is prepared, or when Git lost what sync imported last.
+ *     another one replaced, while a transfer is prepared, when Git lost what sync imported last, or
+ *     when the folder lacks GBrain's own newest write (a disk set back to an older snapshot).
  *
  * Synthetic content only. PGLite and, with DATABASE_URL, Postgres.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -366,5 +367,41 @@ for (const kind of testBackends()) describe(`#10260 lost ownership reservation (
     await refusedWrite();
     await administer('writer_transfer_accept', { source_id: s.id, path: s.root, expected_epoch: prepared.owner_epoch, manifest: prepared.manifest.digest, self_transfer: true });
     redeploy(s.root); await saveLock(s);
+  }), 120_000);
+
+  test('(e) a disk set back to before GBrain\'s newest write stays refused, and an edit made since does not hold it back', () => withEnv(env(), async () => {
+    const s = await managedSource();
+    await withSyncedCommit(s.id, git(s.root, 'rev-parse', 'HEAD'));
+    const file = join(s.root, 'notes', 'a.md'), older = readFileSync(file, 'utf8'), newer = `${older}Saved by GBrain.\n`;
+    const wrote = async (outcome: Record<string, unknown>) => {
+      const id = randomUUID();
+      await engine.executeRaw(`INSERT INTO persistence_requests(id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,worktree_id,digest,authority,state,intent_bytes,terminal_reservation,outcome)
+        SELECT $1::uuid,'local_cli',$2,$3::uuid,'put_page',s.id,s.incarnation,'notes/a',$5::uuid,'d','{}'::jsonb,'committed',1,1,'{}'::jsonb FROM sources s WHERE s.id=$4`, [id, randomUUID(), randomUUID(), s.id, s.binding.worktree_id]);
+      await engine.executeRaw(`INSERT INTO persistence_effects(request_id,kind,revision,data,state,worktree_id,outcome) VALUES($1::uuid,'git',$2::uuid,$3::text::jsonb,'committed',$4::uuid,$5::text::jsonb)`,
+        [id, randomUUID(), JSON.stringify({ relative_path: 'notes/a.md', expected_hash: createHash('sha256').update(newer).digest('hex') }), s.binding.worktree_id, JSON.stringify(outcome)]);
+    };
+    const refusedWrite = async () => {
+      redeploy(s.root);
+      expect(await refused(acquireWorktree((await getWorktreeBinding(engine, s.id))!, 0, undefined, engine))).toMatchObject({ code: 'recovery_required', detail: 'ownership_reservation_missing' });
+      expect(existsSync(physicalRootReservationPath(s.root))).toBe(false);
+    };
+    const past = new Date(Date.now() - 3_600_000);
+    await wrote({ git: 'skipped', reason: 'durability_not_enabled' });
+    utimesSync(file, past, past);
+    await refusedWrite();
+    rmSync(file);
+    await refusedWrite();
+    writeFileSync(file, newer); utimesSync(file, past, past);
+    redeploy(s.root); await saveLock(s);
+    writeFileSync(file, `${newer}Edited by hand.\n`);
+    const later = new Date(Date.now() + 60_000); utimesSync(file, later, later);
+    redeploy(s.root); await saveLock(s);
+
+    // With Git durability on, the commit GBrain made is the proof, whatever the file holds.
+    git(s.root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qam', 'saved by GBrain');
+    await wrote({ git: 'committed', commit: git(s.root, 'rev-parse', 'HEAD') });
+    redeploy(s.root); await saveLock(s);
+    await wrote({ git: 'committed', commit: 'a'.repeat(40) });
+    await refusedWrite();
   }), 120_000);
 });
