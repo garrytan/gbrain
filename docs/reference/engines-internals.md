@@ -1224,7 +1224,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Search and recall.** `search` is `query` with 20 results instead of 10, and `match: keyword` sends nothing to an embedding model. `recall` gives saved facts: about a person or thing (by page, title or alias), the newest, those with an exact text (`grep`),
   or those that share the most words with a `question`. With `query` or `question` it also gives the pages that `query` finds. If several people or things have the name, it gives no facts and lists them in `ambiguous_entity`. What
   somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
-- **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step.
+- **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step. `list_pages` gives the pages that changed last, or all of them by name or time.
   A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
@@ -1266,13 +1266,15 @@ What it does differently from the PostgreSQL engine today:
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
 | Rows carry `page_id` and `chunk_id` | They don't: gaps in the numbers would tell a caller about pages it can't see |
 | `recall` ranks facts for a question by words and by meaning | By words only: a fact needs more than a third of the question's words, so two of three or four. Its `facts_degraded` says `keyword_only` |
-| A fact's `created_at` is when it was first saved | It is when this brain first saw it, so it is new after a rebuild |
+| A fact's `created_at` is when it was first saved | It is that too, but after a rebuild it is the time of the last commit to its page |
+| A page's `created_at` and `updated_at` are when it was saved in this brain | After a rebuild they are the times of the first and the last commit to its file, renames included. A page made again under an old name is as old as the first file of that name |
+| `list_pages` ignores a `sort` it doesn't know, and takes `include_deleted` | It refuses both by name. Pages of the same time come in the order of their names, not of their numbers. A page whose time isn't known comes as the oldest, with `updated_at: null` and the notice `page_times_unknown` |
 | `recall` answers with `evidence` and `create_safety` for pages, and `source_session`, `effective_confidence` and what was consolidated for facts | None of them. Facts name their `page`, pages their `citation` |
 | `gbrain recall` has `--watch`, `--since-last-run`, `--supersessions`, `--pending`, `--rollup`, `--as-context` and `--session-id` | It refuses them by name |
 | `get_backlinks` lists links in the order they were saved | By the name of the page they come from. A cursor holds names, not numbers, and is good for the same list on this engine only |
 | The kind of a link in the text can be worked out from the words around it, and the text around it is kept | It is always `mentions`, and only its own line is kept. `works_at`, `attended` and others come from a page's fields and from its links table |
 | `[[source:page]]` is a link to a page of another source | It is no link. Links lead to pages of the same source. Only a page in somebody's private source can also link to others that he reads |
-| `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild that would be the time of the rebuild. `status: "ended"` and `during` are refused |
+| `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild nobody knows. `status: "ended"` and `during` are refused |
 | `group: "page"` also lists pages that only name the page in their text. A page without a date gets the time it was saved, and `origin` says which way it came in | Pages with a link only, and the notice `mention_index` says so. A page without a date comes last, with `date: null`, and `origin` is `unrecorded` |
 | `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
 | A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |

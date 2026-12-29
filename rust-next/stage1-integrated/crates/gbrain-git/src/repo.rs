@@ -1094,7 +1094,10 @@ impl Repo {
     pub fn times(&self, since: Option<&str>, to: &str) -> Result<Times> {
         let after = since.filter(|s| self.is_part_of(s, to));
         let mut c = self.git();
-        c.args(["log", "--reverse", "--topo-order", "--name-status", "-z", "-M"])
+        // Somebody's settings for his own `git log` don't count here.
+        c.args(["-c", "log.showRoot=true", "-c", "log.follow=false", "log"])
+            .args(["--no-show-signature", "--no-color", "--reverse"])
+            .args(["--topo-order", "--name-status", "-z", "-M"])
             .args(["--format=%x01%ct"])
             .arg(after.map_or(to.into(), |s| format!("{s}..{to}")))
             .args(["--", self.here()]);

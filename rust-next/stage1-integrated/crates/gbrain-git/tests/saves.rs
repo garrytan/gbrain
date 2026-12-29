@@ -1100,4 +1100,13 @@ fn a_file_is_as_old_as_its_first_commit_and_as_new_as_its_last() {
     assert_eq!(last.of("é.md"), Some((day(200), day(200))));
     assert_eq!(last.of("side.md"), Some((day(300), day(300))));
     assert!(r.times(None, &began).unwrap().of(ALICE).unwrap().0 > day(400));
+    for (name, value) in [
+        ("log.showRoot", "false"),
+        ("log.follow", "true"),
+        ("log.showSignature", "true"),
+        ("color.ui", "always"),
+    ] {
+        git(&repo, &["config", name, value]);
+        assert_eq!(r.times(None, &head).unwrap(), all, "{name}");
+    }
 }
