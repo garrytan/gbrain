@@ -142,6 +142,7 @@ test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
+test/cycle/concept-edited-text-kept-13355.test.ts
 test/cycle/derived-write-through-commit.test.ts
 test/cycle/dream-reverse-write-commit.test.ts
 test/cycle/synthesize-concepts-merge.test.ts
@@ -1086,6 +1087,7 @@ test/pathological/lp-f-split-fence-withdrawal-capacity.test.ts
 test/pathological/lp-g-file-digest-fence-bound.test.ts
 test/pathological/lp-h-purge-orphan-segment-text.test.ts
 test/pathological/w1-write-through-staging-window.serial.test.ts
+test/patterns-keep-edits-13524.test.ts
 test/people-candidates-9906.test.ts
 test/people-promotion-receipts-pre-v347.test.ts
 test/people-synthesize-9906.test.ts
@@ -1171,6 +1173,8 @@ test/provenance-stamps-7873.test.ts
 test/prune-noisy-mentions-belief-fastpath.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/published-works-gates.test.ts
+test/published-works-keep-text-13360.test.ts
+test/published-works-late-captions-13360.test.ts
 test/published-works-speakers-and-text-13206.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-closed-source-cli.test.ts
@@ -1612,3 +1616,4 @@ test/write-wait-and-retry-11606.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
+test/writes-keep-your-frontmatter-13043.test.ts
