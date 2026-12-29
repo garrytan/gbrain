@@ -393,7 +393,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     const walked = await gbrain(['graph', 'people/pia-example', '--depth', '1', '--json']);
     expect(walked.json().map((p: any) => [p.slug, p.depth])).toEqual([['people/pia-example', 0], ['companies/gloop-example', 1], ['meetings/gloop-kickoff', 1]].slice(0, walked.json().length));
 
-    expect(await alice.call('whoami', {})).toMatchObject({ transport: 'stdio', scopes: ['read', 'write'], write_source: 'team', read_sources: ['alice', 'default', 'team'], access: { member: 'alice', bound_by: 'stdio_registration' } });
+    expect(await alice.call('whoami', {})).toMatchObject({ transport: 'stdio', scopes: ['read', 'write'], write_source: 'team', facts_source: 'alice', read_sources: ['alice', 'default', 'team'], access: { member: 'alice', bound_by: 'stdio_registration' } });
     expect((await agent.call('whoami', {})).access).toMatchObject({ member: null, bound_by: 'none' });
     expect((await gbrain(['whoami', '--json'])).json()).toMatchObject({ transport: 'local', access: { member: null } });
     await Promise.all([bob.end(), alice.end(), agent.end(), olga.end()]);

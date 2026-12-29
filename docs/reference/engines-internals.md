@@ -1225,7 +1225,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   or those that share the most words with a `question`. With `query` or `question` it also gives the pages that `query` finds. If several people or things have the name, it gives no facts and lists them in `ambiguous_entity`. What
   somebody alone knows of a person in the shared source, in a source of his own, comes with the rest, only for him and the brain's owner.
 - **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step.
-  A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go.
+  A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go; `facts_source` is where `remember` puts facts, if that is another source.
 - **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
   `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
   reads. It is read again for each request.

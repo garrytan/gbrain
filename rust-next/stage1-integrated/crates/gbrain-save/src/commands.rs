@@ -533,7 +533,11 @@ impl Ask<'_> {
         let one = |mut all: Vec<String>| if all.len() == 1 { all.pop() } else { None };
         let usual = self.who.source.clone();
         if self.who.caller.local || self.is_unnamed() {
-            let all = self.host.sources();
+            let mut all = self.host.sources();
+            // Whoever has no name isn't told by a missing answer that there are more than he can read.
+            if !self.who.caller.local {
+                all.retain(|s| access.is_everybodys(s) && !access.is_archived(s));
+            }
             return usual
                 .or_else(|| all.iter().find(|s| *s == "default").cloned())
                 .or_else(|| one(all));
