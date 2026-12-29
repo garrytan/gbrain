@@ -56,6 +56,13 @@ for (const kind of testBackends()) describe(`[${kind}] a rule that only its memb
       expect((await as(other, 'cancel_write_request', { request_id: own.request_id })).error).toBe('not_found');
       for (const resume of [undefined, true]) expect((await as(other, 'correct', { receipt_id: done.receipt_id, ...(resume ? { resume } : {}) })).error).toBe('correct_receipt_not_found');
     }
+    await as(undefined, 'remember', { fact: 'The quillfeather hall is let', entity: 'things/hall', provenance: 'a talk', visibility: 'world' });
+    const [machines] = (await as(undefined, 'list_write_requests', {})).requests as Array<{ request_id: string }>;
+    const ruled = await as(undefined, 'correct', { rule: 'Keep the quillfeather hall quiet.', scope: 'team' });
+    expect(await as(undefined, 'correct', { receipt_id: ruled.receipt_id })).toMatchObject({ receipt_id: ruled.receipt_id });
+    expect(await as(undefined, 'get_write_request', { request_id: machines!.request_id })).toMatchObject({ operation: 'remember' });
+    expect((await as('bob-example', 'get_write_request', { request_id: machines!.request_id })).error).toBe('not_found');
+    expect((await as('bob-example', 'correct', { receipt_id: ruled.receipt_id })).error).toBe('correct_receipt_not_found');
     await as('bob-example', 'remember', { fact: 'Bob fixes the gate', provenance: 'a talk', share: true });
     const [bobs] = (await as('bob-example', 'list_write_requests', {})).requests as Array<{ request_id: string }>;
     expect(await as('bob-example', 'get_write_request', { request_id: bobs!.request_id })).toMatchObject({ operation: 'remember', state: 'committed' });

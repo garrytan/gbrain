@@ -571,13 +571,20 @@ const readLimitedPages = async (engine: BrainEngine, sourceId: string) => new Ma
 /**
  * What the user reads when `path` has the name of a page that has no file and that fewer people may read than the file says;
  * null for any other file. Its import would write over that page, and open the facts, links and data saved on it.
+ * A file that can't be read or parsed is null too: its import fails or holds it for that reason, and writes nothing.
  */
 async function opensLimitedPage(engine: BrainEngine, holds: LegacyHolds, root: string, path: string): Promise<string | null> {
   const slug = resolveSlugForPath(path);
   const page = slug ? (await (holds.limitedPages ??= readLimitedPages(engine, holds.sourceId))).get(slug) : undefined;
   const filePath = page && fileUnderRoot(root, path);
-  if (!page || !filePath) return null;
-  const file = isCodeFilePath(path) || !/\.mdx?$/i.test(path) ? { frontmatter: {} } : parseMarkdown(readImportContent(filePath)?.content ?? '', path);
+  if (!page || !filePath || typeof currentVersion(filePath) !== 'string') return null;
+  let file: { frontmatter: Record<string, unknown> } = { frontmatter: {} };
+  try {
+    if (!isCodeFilePath(path) && /\.mdx?$/i.test(path)) file = parseMarkdown(readImportContent(filePath)!.content, path);
+  } catch (error) { // silent-read-ok: as in pageFacts, the import screen holds a file whose first line names a frontmatter language (#13849)
+    if (error instanceof FrontmatterLanguageError) return null;
+    throw error;
+  }
   const readers = normalizeReaders(page.frontmatter);
   const isOpener = (isPrivacyPrivatePage(page) && !isPrivacyPrivatePage(file)) || (readers && !normalizeReaders(file.frontmatter)?.every(reader => readers.includes(reader)));
   return isOpener ? `${path} gives the page name ${slug}, which a page without a file has, and fewer people may read that page than ${path} says. `
