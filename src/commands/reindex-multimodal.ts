@@ -238,7 +238,7 @@ export async function runReindexMultimodal(
         ? Math.min(BATCH_SIZE, opts.limit - processed)
         : BATCH_SIZE;
       const rows = await sql`
-        SELECT cc.id::text AS id, cc.chunk_text
+        SELECT cc.id::text AS id, chunk_text
         FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
         WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
           AND cc.id > ${lastId}
