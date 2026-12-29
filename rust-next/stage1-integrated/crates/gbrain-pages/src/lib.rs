@@ -438,6 +438,9 @@ fn rest(row: &Row, columns: &[(&str, &str)], number: u64) -> Value {
     kept
 }
 
+type AboutWhom = (Fact, Option<String>);
+type Merged = (Fact, Option<String>, u64);
+
 /// Their `superseded_by` is the number of a row. Each comes with the name of whom it is about. Then the open rows that say the same as an earlier
 /// one, with the number of that.
 fn facts(
@@ -446,10 +449,7 @@ fn facts(
     page_trust: &str,
     day: &str,
     skipped: &mut Vec<String>,
-) -> (
-    Vec<(Fact, Option<String>)>,
-    Vec<(Fact, Option<String>, u64)>,
-) {
+) -> (Vec<AboutWhom>, Vec<Merged>) {
     // `2024` and `2024-05` are the day they begin.
     let date = |text: &str| {
         let whole = format!(
