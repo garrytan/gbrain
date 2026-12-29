@@ -9,7 +9,9 @@ import {
   DELTA_FACT_FETCH_LIMIT, deltaHeaderCost, ENTITY_FACTS_HEADER, isAfter, PACK_DEFAULT_MAX_ENTITIES, packHeaderCost,
   renderCardLine, renderDelta, renderFactLine, renderPack, renderPageLine, renderThreadLine, type DeltaPage, type TurnContextFact,
 } from '../../core/context/turn-context.ts';
+import { startedByOpenClaw } from '../../core/context/session-speaker.ts';
 import { opError } from '../../core/ops/contract.ts';
+import { privateNotes } from '../../core/rust-next/search-settings.ts';
 import { estimateTokens, packToBudget } from '../../core/search/token-budget.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { ambientMissNotice } from '../../core/verbs/entity-source.ts';
@@ -53,10 +55,16 @@ function namesOf(op: string, given: unknown): string[] {
   if (!Array.isArray(list) || !list.every(n => typeof n === 'string')) throw invalid(`${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as ["people/alice-example", "companies/acme-example"], or as "people/alice-example, companies/acme-example".');
   return [...new Set(list.map(n => n.trim()).filter(Boolean))];
 }
-/** The same caller, without what is marked private. Only at the terminal of the brain's own machine can that be asked for. */
+/**
+ * The same caller, as a brief is for: the brain's owner gets his private notes, unless he said no, in this call or with `context.private_notes`, or
+ * OpenClaw runs the command, where other people read along. Everybody else gets nothing that is marked private. Whether a member is the owner, the engine knows.
+ */
 function openTo(c: Call): Caller {
   if (c.params.include_private !== undefined && typeof c.params.include_private !== 'boolean') throw invalid('include_private must be true or false.', 'Correct include_private.');
-  return c.params.include_private === true && c.ctx.remote === false ? c.caller : { ...c.caller, open: true };
+  const [asked, isLocal] = [c.params.include_private, c.ctx.remote === false];
+  if (isLocal && asked === true) return c.caller;
+  const isWanted = asked !== false && !(isLocal && startedByOpenClaw(process.env)) && privateNotes(c.config);
+  return { ...c.caller, open: true, ...(isWanted ? { but_the_owner: true } : {}) };
 }
 
 /** A fact as `renderFactLine` takes it. Its id is text here. */
@@ -195,9 +203,9 @@ function microsOf(time: string): number {
 }
 
 /** Where a session was is in a small file of its own, beside the brain and not in it: reading isn't a change to what the brain knows. */
-function sessionFile(c: Call, session: string): string {
+function sessionFile(c: Call, caller: Caller, session: string): string {
   // With what is private it is a session of its own: its cursor can name a private page.
-  const name = createHash('sha256').update(JSON.stringify([rustNextConfig(c.config).dir, c.caller, session])).digest('hex');
+  const name = createHash('sha256').update(JSON.stringify([rustNextConfig(c.config).dir, caller, session])).digest('hex');
   return join(gbrainPath('delta-sessions'), `${name}.json`);
 }
 async function placeOf(file: string): Promise<Place | null> {
@@ -238,7 +246,7 @@ export async function delta(c: Call): Promise<void> {
   const since = momentOf('delta', p.since);
   const given = p.cursor === undefined || p.cursor === '' ? null : decode(text('cursor', p.cursor).trim());
   if (p.cursor && !given) throw invalid('delta: cursor is no cursor of this engine.', 'Pass next_cursor.cursor of the last answer unchanged. After a move from another engine, pass since once.');
-  const file = session === null ? null : sessionFile(c, session);
+  const file = session === null ? null : sessionFile(c, caller, session);
   // A fact has only the second that it was saved in.
   const at = since && since.getTime() / 1000;
   const start = given ?? (at === undefined ? file && await placeOf(file) : after(Number.isInteger(at) ? at : Math.floor(at) - 1));

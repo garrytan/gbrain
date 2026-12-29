@@ -1,4 +1,4 @@
-/** `gbrain config` for the search settings of a rust-next brain, which are in config.json. Every other key is refused as before. */
+/** `gbrain config` for the settings of a rust-next brain that are in config.json. Every other key is refused as before. */
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { loadConfig, loadConfigFileOnly, saveConfig } from '../../core/config.ts';
 import { opError } from '../../core/ops/contract.ts';
@@ -8,6 +8,7 @@ const IN_EFFECT: Record<string, (k: ReturnType<typeof searchSettings>['knobs']) 
   'search.mode': k => k.resolved_mode, 'search.reranker.enabled': k => k.reranker_enabled, 'search.reranker.model': k => k.reranker_model,
   'search.reranker.top_n_in': k => k.reranker_top_n_in, 'search.reranker.timeout_ms': k => k.reranker_timeout_ms,
   'search.contextual_retrieval': k => k.contextual_retrieval, 'search.contextual_retrieval_disabled': k => k.contextual_retrieval_disabled,
+  'context.private_notes': () => true,
 };
 
 /** Whether `args` was about one of them, and is done. */

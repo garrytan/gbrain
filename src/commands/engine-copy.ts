@@ -184,7 +184,7 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   if (seen.settings.length) out(`Settings, not copied: ${seen.settings.join(', ')}.`);
   const search = Object.entries(seen.searchSettings);
   if (search.length) {
-    out('Search has these settings here. On the rust-next brain, set them again:');
+    out('These settings are on here. On the rust-next brain, set them again:');
     for (const [key, value] of search) out(`  gbrain config set ${key} ${/^[\w.:/@-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`}`);
   }
   out(ok ? 'Everything is there.' : 'The copy is NOT the same as the Postgres brain.');

@@ -1,6 +1,6 @@
 /**
- * The search settings of a rust-next brain. They have the names that the other engines keep in the brain's config table, and are in config.json here,
- * under `search`. A value that means nothing is an error: a mistyped "off" would go on spending money.
+ * The search settings of a rust-next brain, and whether its owner's briefs have his private notes. They have the names that the other engines keep in the brain's config table, and are in config.json here,
+ * under `search` and `context`. A value that means nothing is an error: a mistyped "off" would go on spending money.
  */
 import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
@@ -27,7 +27,9 @@ const RULES: Readonly<Record<string, Rule>> = {
   'search.reranker.timeout_ms': { ...count, example: '5000' },
   'search.contextual_retrieval': { ...oneOf(CR_MODES), example: 'title' },
   'search.contextual_retrieval_disabled': { ...yesNo, example: 'true' },
+  'context.private_notes': { ...yesNo, example: 'false' },
 };
+export const PRIVATE_NOTES = 'context.private_notes';
 export const SEARCH_SETTINGS = Object.keys(RULES);
 
 /** The value of a setting as config.json keeps it. */
@@ -37,7 +39,7 @@ export function readSetting(key: string, value: string): { value: string | numbe
   return read === undefined ? { problem: `${key} must be ${rule.must} (got '${value}').`, example: rule.example } : { value: read };
 }
 
-/** What config.json has under `search`, by the names of the settings. */
+/** What config.json has of them, by the names of the settings. */
 export function givenSettings(config: GBrainConfig): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of SEARCH_SETTINGS) {
@@ -47,14 +49,19 @@ export function givenSettings(config: GBrainConfig): Record<string, unknown> {
   return out;
 }
 
+const checked = (key: string, given: unknown) => {
+  const read = readSetting(key, String(given));
+  if ('problem' in read) throw opError('config_error', read.problem, `Correct it with \`gbrain config set ${key} ${read.example}\`, or take it out with \`gbrain config unset ${key}\`.`);
+  return read.value;
+};
+
+/** On unless the owner turned it off. */
+export const privateNotes = (config: GBrainConfig): boolean => checked(PRIVATE_NOTES, givenSettings(config)[PRIVATE_NOTES] ?? true) === true;
+
 /** The settings in effect, with what the search mode says about the rest. `search_rerank` stands above them, for one command. */
 export function searchSettings(config: GBrainConfig, only?: { reranker: string }): { knobs: ResolvedSearchKnobs; overrides: SearchKeyOverrides } {
   const settings: Record<string, string> = {};
-  for (const [key, given] of Object.entries(givenSettings(config))) {
-    const read = readSetting(key, String(given));
-    if ('problem' in read) throw opError('config_error', read.problem, `Correct it with \`gbrain config set ${key} ${read.example}\`, or take it out with \`gbrain config unset ${key}\`.`);
-    settings[key] = String(read.value);
-  }
+  for (const [key, given] of Object.entries(givenSettings(config))) settings[key] = String(checked(key, given));
   const overrides = { ...loadOverridesFromConfig(settings), ...(only ? { reranker_enabled: true, reranker_model: only.reranker } : {}) };
   return { knobs: resolveSearchMode({ mode: settings['search.mode'], overrides }), overrides };
 }

@@ -10,7 +10,7 @@ import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { heldRowsForCaller, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
 import { ownerOnlySourceSql } from '../access/owner-only.ts';
-import { SEARCH_SETTINGS } from '../rust-next/search-settings.ts';
+import { PRIVATE_NOTES, SEARCH_SETTINGS } from '../rust-next/search-settings.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { noteSchemaVersion } from '../migrate-pending.ts';
 import { opError } from '../ops/contract.ts';
@@ -164,7 +164,7 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 2 },
     columns: model ? { [columnName(model, dims)]: dims } : {},
     rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there })), notNeeded, settings: [...said.keys()],
-    searchSettings: Object.fromEntries(SEARCH_SETTINGS.flatMap(key => { const value = said.get(key); return value === undefined ? [] : [[key, value]]; }).map(([key, value]) => [key, /abled$/.test(key!) ? String(value === '1' || value!.toLowerCase() === 'true') : value])),
+    searchSettings: Object.fromEntries(SEARCH_SETTINGS.flatMap(key => { const value = said.get(key); return value === undefined ? [] : [[key, value]]; }).map(([key, value]) => [key, key === PRIVATE_NOTES ? String(!['off', 'false', '0', 'no'].includes(value!.trim().toLowerCase())) : /abled$/.test(key!) ? String(value === '1' || value!.toLowerCase() === 'true') : value])),
     notes: {
       'embeddings of facts and takes, which are made again from their text': await count('facts WHERE embedding IS NOT NULL') + await count('takes WHERE embedding IS NOT NULL'),
       'chunks of older texts, which no search reads': await count(`content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE NOT ${chunkGenerationFilter('p', 'cc')}`),

@@ -502,7 +502,7 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await Promise.all([bob.end(), olga.end()]);
   }, 60_000);
 
-  test('a session starts with a brief, later gets what is new once, and neither has anything private', async () => {
+  test('a session starts with a brief, later gets what is new once, with what is private only for the owner', async () => {
     const [bob, olga] = await Promise.all([session('bob', 'team'), session('olga', 'team')]);
     const put = async (who: typeof bob, slug: string, content: string, more = {}) => expect({ slug, ...(await who.call('put_page', { slug, content, ...more })) }).toMatchObject({ slug, status: 'created_or_updated' });
     await put(bob, 'people/vera-example', '---\ntitle: Vera Example\ntype: person\n---\n# Vera\n\nVera paints boats.\n');
@@ -510,15 +510,18 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await remember(bob, 'Vera owes a sketch', { kind: 'commitment', valid_from: '2026-02-01', visibility: 'world' });
     await remember(olga, 'Vera is broke', { kind: 'fact', visibility: 'private' });
 
-    const brief = await olga.call('context_pack', { entities: ['Vera Example', 'nobody at all'] });
+    const brief = await bob.call('context_pack', { entities: ['Vera Example', 'nobody at all'] });
     expect(validateAgainstSchema(brief, RESPONSE_SCHEMAS.context_pack)).toEqual([]);
     expect(brief).toMatchObject({ entities: ['Vera Example', 'nobody at all'], cards: [{ slug: 'people/vera-example', source_id: 'team', summary: 'Vera paints boats.' }], open_threads: [{ kind: 'commitment', text: 'Vera owes a sketch' }], entity_facts: [{ fact: 'Vera owes a sketch', slug: 'people/vera-example' }] });
     expect(brief.facts.length).toBeLessThanOrEqual(10);
     expect(brief.text).toContain('Vera paints boats.');
     expect(JSON.stringify(brief)).not.toContain('broke');
-    expect((await olga.call('context_pack', { entities: ['Vera Example'], include_private: true })).entity_facts).toHaveLength(1);
-    expect((await gbrain(['context-pack', '--entities', 'people/vera-example', '--source', 'team'])).out).not.toContain('broke');
-    expect((await gbrain(['context-pack', '--entities', 'people/vera-example', '--source', 'team', '--include-private'])).out).toContain('broke');
+    // The owner hears of it, at the terminal too, unless she says no or OpenClaw asks. Nobody else can ask for it.
+    const facts = async (who: typeof bob, more: object) => (await who.call('context_pack', { entities: ['Vera Example'], ...more })).entity_facts.length;
+    expect(await Promise.all([facts(olga, {}), facts(olga, { include_private: false }), facts(bob, {}), facts(bob, { include_private: true })])).toEqual([2, 1, 1, 1]);
+    const typed = async (args: string[], env = {}) => { const { out } = await gbrain(['context-pack', '--entities', 'people/vera-example', '--source', 'team', ...args], '', env); expect(out).toContain('Vera owes a sketch'); return out.includes('broke'); };
+    const CLAW = { OPENCLAW_CLI: '1' };
+    expect([await typed([]), await typed(['--as', 'bob']), await typed([], CLAW), await typed(['--include-private'], CLAW)]).toEqual([true, false, false, true]);
     const small = await bob.call('context_pack', { entities: ['Vera Example'], budget_tokens: 60 });
     expect(small.budget_used).toBeLessThanOrEqual(60);
     expect(small.dropped_count).toBeGreaterThan(0);
@@ -535,8 +538,15 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
       const all = await who.call('delta', { since });
       expect(validateAgainstSchema(all, RESPONSE_SCHEMAS.delta)).toEqual([]);
       expect(has(all)).toEqual([true, true]);
-      expect(JSON.stringify(all)).not.toMatch(/secret-boat|Vera lies/);
+      const open = who === olga ? await who.call('delta', { since, include_private: false }) : all;
+      expect(JSON.stringify(open)).not.toMatch(/secret-boat|Vera lies/);
+      if (who === olga) expect(JSON.stringify(all)).toMatch(/secret-boat.*Vera lies/);
     }
+    // A session with what is private and one without are two, so no cursor of the second one names a private page.
+    const placed = async (more: object) => (await olga.call('delta', { session_id: 'two', ...more })).next_cursor?.cursor;
+    await placed({ since });
+    await placed({ include_private: false, since: new Date().toISOString() });
+    expect(Buffer.from((await placed({ include_private: false })) ?? '', 'base64url').toString()).not.toContain('secret-boat');
     // One at a time brings each of them, and none twice.
     let cursor = (await bob.call('delta', { since })).next_cursor.cursor;
     const empty = await soon(async () => { const d = await bob.call('delta', { cursor }); cursor = d.next_cursor.cursor; return d; }, d => d.pages.length + d.facts.length === 0);

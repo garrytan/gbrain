@@ -71,11 +71,13 @@ struct Who {
     only: Option<BTreeSet<String>>,
     /// Nothing that is marked private, not even what is his.
     open: bool,
+    /// With `open`: the brain's owner gets it all the same.
+    but_the_owner: bool,
 }
 
 impl Who {
     fn caller(&self, brain: &Brain) -> Caller {
-        let he = Caller { open: self.open, ..self.whoever(brain) };
+        let he = Caller { open: self.open, but_the_owner: self.but_the_owner, ..self.whoever(brain) };
         match &self.only {
             Some(only) => he.only(only),
             None => he,

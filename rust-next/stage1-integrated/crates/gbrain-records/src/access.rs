@@ -29,6 +29,8 @@ pub struct Caller {
     pub sources: Option<BTreeSet<String>>,
     /// He doesn't want to hear of what is marked private, not even of what is his: the answer goes where others may see it.
     pub open: bool,
+    /// With `open`: the brain's owner hears of it all the same.
+    pub but_the_owner: bool,
 }
 impl Caller {
     pub fn local() -> Self {
@@ -97,7 +99,7 @@ impl Access {
         if caller.local {
             return Some(Rights {
                 local: true,
-                open: caller.open,
+                open: caller.open && !caller.but_the_owner,
                 sources: caller.sources.clone(),
                 ..Rights::default()
             });
@@ -132,12 +134,14 @@ impl Access {
         if caller.acting_for.as_ref().is_some_and(Vec::is_empty) {
             return None;
         }
-        Some(Rights {
+        let mut rights = Rights {
             local: false,
             open: caller.open,
             who,
             sources: caller.sources.clone(),
-        })
+        };
+        rights.open &= !(caller.but_the_owner && self.is_for_the_owner(&rights));
+        Some(rights)
     }
 
     /// Whether a caller with these rights reads the pages of this source that aren't private.
@@ -149,7 +153,9 @@ impl Access {
         self.may_read(r, source, true)
     }
     pub(crate) fn may_read(&self, r: &Rights, source: &str, private: bool) -> bool {
-        !(private && r.open)
+        // For the owner, a source that one person reads is private too. A member's own one is what he works with.
+        let closed = || private || self.is_for_the_owner(r) && self.read_by_one(source).is_some();
+        !(r.open && closed())
             && r.sources.as_ref().is_none_or(|s| s.contains(source))
             && (r.local
                 || r.who.iter().all(|p| self.covers(p, source))
