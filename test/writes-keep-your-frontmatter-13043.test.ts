@@ -122,19 +122,33 @@ for (const kind of ENGINES) describe(kind, () => {
     });
   }
 
-  run('the backup to Git commits that file as GBrain\'s own write, so a value in the page that looks like a key does not hold it', engine => withEnv({ GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, async () => {
-    const n = await note(engine, `${HEAD('Alice Example')}\nAlice works at Acme Example.\n`, false), remote = `${n.root}.git`;
+  const TOKEN = 'ghp_' + 'Zt4q'.repeat(9);
+  const backup = async (engine: BrainEngine) => {
+    const n = await note(engine, `${HEAD('Alice Example')}\nAlice works at Acme Example.\n`, false), remote = `${n.root}.git`, path = join(n.root, `${n.slug}.md`);
     git(home, 'init', '-q', '--bare', '-b', 'main', remote);
     git(n.root, 'branch', '-M', 'main'); git(n.root, 'remote', 'add', 'origin', remote); git(n.root, 'push', '-q', '-u', 'origin', 'main');
     await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
-    await n.op('append_page', { slug: n.slug, text: `The old test token was ${'ghp_' + 'Zt4q'.repeat(9)}.`, request_id: randomUUID() });
-    const pushed = () => git(remote, 'show', `main:${n.slug}.md`);
-    for (let i = 0; i < 40 && pushed() !== n.read().trim(); i++) {
-      await runPersistenceEffects(engine, { engine: engine.kind } as Parameters<typeof runPersistenceEffects>[1], { hostId: localHostId() });
-      await Bun.sleep(250);
-    }
-    expect(pushed()).toBe(n.read().trim());
+    const effects = () => runPersistenceEffects(engine, { engine: engine.kind } as Parameters<typeof runPersistenceEffects>[1], { hostId: localHostId() });
+    const append = (text: string) => n.op('append_page', { slug: n.slug, text, request_id: randomUUID() });
+    return { ...n, path, append, effects, pushed: () => git(remote, 'show', `main:${n.slug}.md`) };
+  };
+  const pushes = { GBRAIN_SECRETS_ON_PUSH: 'refuse', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' };
+
+  run('the backup to Git commits that file as GBrain\'s own write, so a value in the page that looks like a key does not hold it', engine => withEnv(pushes, async () => {
+    const n = await backup(engine);
+    await n.append(`The old test token was ${TOKEN}.`);
+    for (let i = 0; i < 40 && n.pushed() !== n.read().trim(); i++) { await n.effects(); await Bun.sleep(250); }
+    expect(n.pushed()).toBe(n.read().trim());
     expect(withoutStamp(n.head())).toBe(HEAD('Alice Example'));
+  }));
+
+  run('a comment with a token that the owner adds to the file by hand does not reach the backup', engine => withEnv(pushes, async () => {
+    const n = await backup(engine);
+    writeFileSync(n.path, n.read().replace('zip: 02134\n', `zip: 02134\n# token ${TOKEN}\n`));
+    await n.append('She moved to Lisbon.');
+    for (let i = 0; i < 40 && n.pushed() !== n.read().trim(); i++) { await n.effects(); await Bun.sleep(250); }
+    expect(n.pushed()).toContain('moved to Lisbon');
+    expect(n.pushed()).not.toContain(TOKEN);
   }));
 
   run('a new tag changes only the tags', async engine => {
