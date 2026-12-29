@@ -77,6 +77,25 @@ export const KEYWORD_RANKED_ROWS_CTE = `ranked_rows AS (
           FROM pages pg WHERE pg.id = rc.page_id LIMIT 1) p
       )`;
 
+/**
+ * Which words of an any-word retry each returned row holds, as `words_held`: in its own passage or its page's title.
+ * `rankParam` is the retry's full OR text (`a OR b OR c`), whatever narrower text it matched with. Read only for the
+ * rows that leave the statement, so its cost follows the answer's size, never the number of matches
+ * (search/keyword-or-rarity.ts turns it into the order and the vote). A strict run has no such words and skips it.
+ */
+export function wordsHeldSql(ftsLang: string, rankParam: string | null, rows: string): { cte: string; column: string } {
+  if (!rankParam) return { cte: '', column: '' };
+  return {
+    cte: `,
+       asked_words AS MATERIALIZED (
+        SELECT u.word, websearch_to_tsquery('${ftsLang}', u.word) AS q FROM unnest(string_to_array(${rankParam}, ' OR ')) AS u(word)
+      )`,
+    // chunk-visibility-ok: reads by id the words of rows the statement already returns under its visibility clause
+    column: `, ARRAY(SELECT a.word FROM asked_words a WHERE numnode(a.q) > 0 AND (
+          SELECT hc.search_vector || to_tsvector('${ftsLang}', COALESCE(${rows}.title, '')) FROM content_chunks hc WHERE hc.id = ${rows}.chunk_id) @@ a.q) AS words_held`,
+  };
+}
+
 export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean | undefined): { from: string; match: string; modality: string } {
   const tsq = `websearch_to_tsquery('${ftsLang}', $1)`;
   if (!excludePrivate) return { from: 'content_chunks cc', match: `cc.search_vector @@ ${tsq}`, modality: `AND cc.modality = 'text'` };
