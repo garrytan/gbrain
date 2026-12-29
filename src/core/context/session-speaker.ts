@@ -226,8 +226,8 @@ interface SessionOwnerQuery {
  * feeds it, it is a named agent, under OpenClaw, or an enforced member runs it. `unsure`: the ancestry cannot be read or
  * holds a program GBrain doesn't know, no terminal, editor or login GBrain knows opened the terminal (terminal-host.ts), or
  * nobody is attached to its tmux or screen. A Codex session that an app-server runs goes by the client its rollout
- * (`transcript`) names (appServerSession). A script that logs in with a terminal of its own (`ssh -tt`) looks like the
- * owner: its author names it with GBRAIN_SESSION_AGENT.
+ * (`transcript`) names (appServerSession). A script that logs in with a terminal of its own (`ssh -tt`) or types into a container's
+ * shell (`docker exec -it`) looks like the owner: its author names it with GBRAIN_SESSION_AGENT.
  */
 export function whoseSession(opts: SessionOwnerQuery): SessionOwner {
   const { env } = opts;
@@ -311,7 +311,9 @@ function codexTerminals(): CodexTerminal[] {
   return [...processes.values()].filter((p) => p.uid === uid && harnessOfArgs(p.args.slice(0, 1)) === 'codex' && !NO_TERMINAL_CODEX(p.args)).map((p) => {
     const ancestry: AncestorProcess[] = [];
     for (let at: typeof p | undefined = p; at && ancestry.length < 64; at = processes.get(at.ppid)) ancestry.push(at);
-    return { ancestry, env: environment(p.pid, p.line) };
+    // One that can't be followed up to the init process, or out of its container, can't be placed.
+    const top = ancestry.at(-1)! as typeof p;
+    return { ancestry, env: top.pid === 1 || top.ppid <= 1 ? environment(p.pid, p.line) : null };
   });
 }
 

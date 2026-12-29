@@ -20,10 +20,12 @@ const pageKey = (p: PageRef): string => `${p.source_id}\u0000${p.slug}`;
 export class OpenNotes {
   private readonly pages = new Set<string>();
   private readonly facts = new Set<number>();
+  private readonly asked = new Set<number>();
   constructor(private readonly engine: BrainEngine) {}
 
   async check(pages: readonly PageRef[], facts: readonly FactRef[] = []): Promise<void> {
     if (!pages.length && !facts.length) return;
+    for (const f of facts) this.asked.add(Number(f.id));
     try {
       const rows = await asOtherReader(this.engine, () => this.engine.executeRaw<{ source_id: string | null; slug: string | null; id: number | null }>(
         `SELECT p.source_id, p.slug, NULL::bigint AS id FROM pages p JOIN unnest($1::text[], $2::text[]) AS n(source_id, slug) ON n.source_id = p.source_id AND n.slug = p.slug
@@ -34,10 +36,13 @@ export class OpenNotes {
         if (row.id === null) this.pages.add(pageKey({ source_id: row.source_id!, slug: row.slug! }));
         else this.facts.add(Number(row.id));
       }
+    // capability-refusal-ok: on every engine a record that couldn't be checked stays private
     } catch { /* silent-read-ok: a check that failed leaves its records private */ }
   }
 
   isOpen(page: PageRef): boolean { return this.pages.has(pageKey(page)); }
+  /** A fact it was asked about that isn't open: marked private itself, or from or about a page others don't get. */
+  isClosed(fact: FactRef): boolean { return this.asked.has(Number(fact.id)) && !this.facts.has(Number(fact.id)); }
   allOpen(pages: readonly PageRef[], facts: readonly FactRef[]): boolean {
     return pages.every(p => this.isOpen(p)) && facts.every(f => this.facts.has(Number(f.id)));
   }
@@ -67,10 +72,10 @@ const unspaced = (text: string): boolean => /[\p{Script=Han}\p{Script=Hiragana}\
  * one private fact would make every session of its day private. It fits when a name stands in its text or in the name of
  * its entity, or a plain word in the entity's name, or two plain words in its text. Facts open to every reader stay.
  */
-export function unfitPrivateFact(names: ReadonlyArray<Pick<EntityCandidate, 'query' | 'weak' | 'sentenceStart'>>): (fact: { fact: string; entity_slug: string | null; entity_slugs?: string[] }) => boolean {
+export function unfitPrivateFact(names: ReadonlyArray<Pick<EntityCandidate, 'query' | 'weak' | 'sentenceStart'>>, open: OpenNotes): (fact: { id: number; fact: string; entity_slug: string | null; entity_slugs?: string[] }) => boolean {
   const asked = names.map(n => ({ words: wordsOf(n.query), text: n.query.toLowerCase(), plain: n.weak === true || n.sentenceStart === true, unspaced: unspaced(n.query) })).filter(n => n.words.length);
   return fact => {
-    if (getTaggedRecordVisibility(fact) !== 'private') return false;
+    if (getTaggedRecordVisibility(fact) !== 'private' && !open.isClosed(fact)) return false;
     const entities = [...new Set([fact.entity_slug, ...(fact.entity_slugs ?? [])])].filter((s): s is string => !!s).map(s => s.split('/').pop()!);
     const text = wordsOf(fact.fact);
     const plainWords = new Set<string>();

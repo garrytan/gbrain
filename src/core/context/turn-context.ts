@@ -547,7 +547,7 @@ export async function assembleTurnContext(
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
       const suppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine);
-      const unfit = own ? unfitPrivateFact(namesInWindow(window)) : undefined;
+      const unfit = open ? unfitPrivateFact(namesInWindow(window), open) : undefined;
       const isExcluded = matchesPrior || suppressRuleMeta || unfit
         ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || Boolean(unfit?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
         : undefined;
@@ -561,9 +561,8 @@ export async function assembleTurnContext(
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
-      const kept = isExcluded ? all.filter((f) => !isExcluded(f)) : all;
-      await open?.check([], kept);
-      return kept;
+      await open?.check([], all);
+      return isExcluded ? all.filter((f) => !isExcluded(f)) : all;
     } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'hot_facts'));
       return [];
@@ -617,7 +616,7 @@ export async function assembleTurnContext(
   const degradedReason = budget.degradedReason ?? (armsTimedOut || correctionsCut || correctionsTimedOut ? 'server_budget' : mergedCorrections.truncated ? 'budget_trimmed' : undefined);
 
   const baseResult: TurnContextResult = {
-    text: !open || open.allOpen([...budget.pointers, ...budget.volunteered], budget.facts) ? mergedCorrections.text : markPrivate(mergedCorrections.text, maxBytes),
+    text: !open || (!snappedCorrections.length && open.allOpen([...budget.pointers, ...budget.volunteered], budget.facts)) ? mergedCorrections.text : markPrivate(mergedCorrections.text, maxBytes),
     pointers: budget.pointers,
     // Post-trim survivors: exactly the set present in `text` — never the
     // pre-budget pool (logging a trimmed-out page would corrupt precision stats).
@@ -801,8 +800,9 @@ async function fetchHotFacts(
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
     const suppressRuleMeta = suppressRuleMetaOverride ?? await shouldSuppressRuleMetaInHotMemory(engine);
-    const unfit = opts.ownSession === true && callerIsOwner() ? unfitPrivateFact(namesOfEntities(opts.entities ?? [])) : undefined;
-    const excludeRuleMeta = (f: Pick<TurnContextFact, 'fact' | 'entity_slug' | 'context'>) => (suppressRuleMeta && isRuleMetaFact(f)) || Boolean(unfit?.(f));
+    const open = opts.ownSession === true && callerIsOwner() ? new OpenNotes(engine) : undefined;
+    const unfit = open ? unfitPrivateFact(namesOfEntities(opts.entities ?? []), open) : undefined;
+    const excludeRuleMeta = (f: Pick<TurnContextFact, 'id' | 'fact' | 'entity_slug' | 'context'>) => (suppressRuleMeta && isRuleMetaFact(f)) || Boolean(unfit?.(f));
     const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
@@ -813,6 +813,7 @@ async function fetchHotFacts(
     });
     const meta = strictWorld ? await strictWorld(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
+    if (Array.isArray(hot?.facts)) await open?.check([], hot.facts);
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => (!floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) && !excludeRuleMeta(f)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0, incomplete };
   } catch (err) { // silent-read-ok: pack hot-facts error empties arm and surfaces coverage failure

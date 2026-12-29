@@ -27931,9 +27931,10 @@ var init_codex = __esm(() => {
 });
 
 // src/core/context/terminal-host.ts
-var TERMINALS;
+var MAC_APP, TERMINALS;
 var init_terminal_host = __esm(() => {
-  TERMINALS = new Set(("gnome-terminal gnome-terminal-server gnome-terminal- kgx gnome-console ptyxis ptyxis-agent konsole yakuake xterm uxterm lxterm urxvt urxvtd rxvt st foot footclient alacritty kitty " + "wezterm wezterm-gui wezterm-mux-server ghostty terminator guake tilix tilda terminology xfce4-terminal mate-terminal lxterminal qterminal deepin-terminal cool-retro-term blackbox blackbox-terminal " + "tabby hyper warp warp-terminal rio contour waveterm sakura roxterm termite mlterm x-terminal-emulator " + "code code-insiders codium vscodium cursor windsurf zed zed-editor emacs vim nvim gvim kate dolphin " + "idea pycharm webstorm goland clion rider rubymine phpstorm datagrip rustrover studio fleet").split(" "));
+  MAC_APP = new RegExp(`^(?:/[^/]*[^/ ])*/(?:Terminal|iTerm2?|Ghostty|kitty|Alacritty|WezTerm|Warp|Hyper|Tabby|Rio|Wave|cmux|Conductor|Termius|Emacs|MacVim|Nova|Xcode|Visual Studio Code|Code|VSCodium|Cursor|Windsurf|Zed|Kiro|Trae|Antigravity` + "|IntelliJ IDEA|PyCharm|WebStorm|GoLand|CLion|Rider|RubyMine|PhpStorm|DataGrip|RustRover|Android Studio|Fleet|Claude|Codex)(?:[ -][^/]*)?\\.app/Contents/|^(?:/[^/]*[^/ ])*/iTermServer-");
+  TERMINALS = new Set(("gnome-terminal gnome-terminal-server gnome-terminal- kgx gnome-console ptyxis ptyxis-agent konsole yakuake xterm uxterm lxterm urxvt urxvtd rxvt st foot footclient alacritty kitty " + "wezterm wezterm-gui ghostty terminator guake tilix tilda terminology xfce4-terminal mate-terminal lxterminal qterminal deepin-terminal cool-retro-term blackbox blackbox-terminal " + "tabby hyper warp warp-terminal rio contour waveterm sakura roxterm termite mlterm x-terminal-emulator " + "code code-insiders codium vscodium cursor windsurf kiro trae antigravity zed zed-editor emacs vim nvim gvim kate dolphin " + "idea pycharm webstorm goland clion rider rubymine phpstorm datagrip rustrover studio fleet").split(" "));
 });
 
 // src/core/context/session-speaker.ts

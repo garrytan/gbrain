@@ -19,13 +19,20 @@ import { runHook } from '../src/commands/hook.ts';
 import { __setChatTransportForTests, resetGateway } from '../src/core/ai/gateway.ts';
 import { corpusFilePrivate, factsOfSession } from '../src/core/context/corpus-source.ts';
 import { showedPrivateNotes } from '../src/core/context/private-notes-mark.ts';
+import { appendCheckpointManifest } from '../src/core/context/session-state.ts';
 import { composeSessionStart } from '../src/core/context/session-start-output.ts';
 import { PRIVATE_NOTES_MARK, PRIVATE_NOTES_MARK_TEXT } from '../src/core/context/turn-context-envelope.ts';
 import { privateTranscripts } from '../src/core/cycle/dream-visibility.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
+import { captureScopedCorrection } from '../src/core/facts/scoped-correction-capture.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { CORRECTION_MODE_CONFIG_KEY } from '../src/core/memory-moment/correction-mode.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { withRuleWriter } from '../src/core/rules/admission.ts';
+import { approvalDigest, saveConfirmation } from '../src/core/rules/confirm.ts';
+import { renderRulePage, RULE_TYPE, ruleDigest } from '../src/core/rules/record.ts';
+import { RULES_SESSION_START_KEY } from '../src/core/rules/section.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
@@ -106,8 +113,8 @@ for (const backend of testBackends()) describe(`[${backend}] a session that was 
   const promptBlock = async (says: string, own = true): Promise<string> => (await turnContextWithBrief(engine, SRC, {
     kind: 'turn_context', protocol: 2, secret: 's', sessionId: `block-${backend}-${++session}`, window: [{ role: 'user', text: says }], channel: 'claude-code', ...(own ? { ownSession: {} } : {}),
   }, undefined, 30_000, undefined, 'owner'))!.text;
-  const startPack = async (says: string, own = true) => (await makeContextPackIpcHandler(engine, SRC, { firstSessionLane: 'owner', deadlineMs: 30_000 })({
-    kind: 'context_pack', protocol: 2, secret: 's', sessionId: `start-${backend}-${++session}`, window: [{ role: 'user', text: says }], trigger: 'session-start:startup', ...(own ? { ownSession: {} } : {}),
+  const startPack = async (says: string, own = true, extra: Record<string, unknown> = {}) => (await makeContextPackIpcHandler(engine, SRC, { firstSessionLane: 'owner', deadlineMs: 30_000 })({
+    kind: 'context_pack', protocol: 2, secret: 's', sessionId: `start-${backend}-${++session}`, window: [{ role: 'user', text: says }], trigger: 'session-start:startup', ...(own ? { ownSession: {} } : {}), ...extra,
   }))!;
 
   /** A finished session as its harness records it: the prompt, what the hook added, and an answer. */
@@ -159,6 +166,61 @@ for (const backend of testBackends()) describe(`[${backend}] a session that was 
       expect(composeSessionStart(input).text).not.toContain(PRIVATE_NOTES_MARK_TEXT);
       const long = { ...input, blocks: [{ key: 'pack', priority: 45, text: `## Notes\n${Array.from({ length: 900 }, (_, i) => `- note ${i} about the harbor project`).join('\n')}`, kind: 'pack' as const }] };
       expect(Buffer.byteLength(composeSessionStart({ ...long, privateNotes: true, limit: 4_000 }).text)).toBeLessThanOrEqual(4_000);
+    }
+  }, 60_000);
+
+  test('an open fact about a private page doesn\'t come into an unrelated session, and is marked where it fits', async () => {
+    const fact = 'canaryaboutprivate';
+    await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, confidence) VALUES ($1, 'people/pat-example', $2, 'fact', 'world', 'test', 0.9)`, [SRC, `The new office opens in May ${fact}`]);
+    __resetHotMemoryCacheForTests();
+    for (const block of [await promptBlock(ABOUT_OPEN), await promptBlock(UNRELATED)]) for (const absent of [fact, PRIVATE_NOTES_MARK_TEXT]) expect(block).not.toContain(absent);
+    const start = await startPack(ABOUT_OPEN);
+    expect([start.text.includes(fact), start.text.includes(OPEN_PAGE), start.privateNotes]).toEqual([false, true, false]);
+    expect((await promptBlock(ABOUT_PRIVATE)).startsWith(PRIVATE_NOTES_MARK)).toBe(true);
+  }, 60_000);
+
+  test('an own correction beside a prompt carries the mark', async () => {
+    const claim = 'Never send the quarterly harbor letter without a review.';
+    const saved = await captureScopedCorrection(engine, { source_id: SRC, claim, disposition: 'draft_only', action_class: 'send', provenance: '2026-11-09 · owner', owner_confirmed: true, remote: false });
+    try {
+      await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft_only');
+      const block = await promptBlock('Please send the quarterly harbor letter to the partners.');
+      expect(block).toContain('quarterly harbor letter');
+      expect(block.startsWith(PRIVATE_NOTES_MARK)).toBe(true);
+    } finally {
+      await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+      await engine.executeRaw('DELETE FROM facts WHERE id = $1', [saved.fact_id!]);
+    }
+  }, 60_000);
+
+  test('a link to a saved part of the session counts as private when its page is; an open one leaves the session open', async () => {
+    for (const [slug, title, expected] of [['people/dana-example', 'Dana Example', false], ['people/pat-example', 'Pat Example', true]] as const) {
+      const id = `links-${backend}-${++session}`;
+      expect(await appendCheckpointManifest(engine, SRC, null, id, [{ slug, title }], { seg: 'a1', n: 1 })).toBe(true);
+      const pack = await startPack(UNRELATED, true, { sessionId: id, trigger: 'session-start:compact' });
+      expect([slug, pack.text.includes(slug), pack.privateNotes]).toEqual([slug, true, expected]);
+    }
+  }, 60_000);
+
+  test('a standing rule only the owner gets makes the session private, one everybody gets doesn\'t', async () => {
+    await engine.setConfig(RULES_SESSION_START_KEY, 'true');
+    try {
+      for (const [scope, expected] of [['team', false], ['me', true]] as const) {
+        const text = `Write the ${scope} summary in one paragraph.`;
+        const slug = `rules/${scope}/summary`;
+        const own = scope === 'me' ? { visibility: 'private' as const } : {};
+        await withRuleWriter(() => engine.putPage(slug, {
+          type: RULE_TYPE as never, title: text, ...own, frontmatter: { scope, status: 'active', rule: text, attribution: 'gbrain correct', receipt: `r-${scope}` },
+          compiled_truth: renderRulePage({ scope, status: 'active', text, corrects: null, attribution: 'gbrain correct', receipt: `r-${scope}`, checks: [], ...own }),
+        }, { sourceId: SRC }));
+        const digest = ruleDigest({ slug, scope, text, checks: [], corrects: null });
+        await saveConfirmation(engine, { source_id: SRC, slug, revision: String((await engine.readPageSnapshot(slug, { sourceId: SRC }))!.revision), digest, proof: { method: 'owner_session', by: 'owner', at: '2026-11-09T00:00:00Z', digest: approvalDigest(digest, null) } });
+        const pack = await startPack(UNRELATED, true, { sections: ['standing_rules'] });
+        expect([scope, JSON.stringify(pack).includes(text), pack.privateNotes]).toEqual([scope, true, expected]);
+      }
+    } finally {
+      await engine.unsetConfig(RULES_SESSION_START_KEY);
+      await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'rules/%'");
     }
   }, 60_000);
 

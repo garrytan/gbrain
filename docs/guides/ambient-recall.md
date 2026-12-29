@@ -88,7 +88,8 @@ If the line stands in a terminal you do type in, start the harness with
 **If you run a bot that other people write to,** start it with
 `GBRAIN_SESSION_AGENT=<name>`, and it gets world-visible notes only. GBrain sees by
 itself that a script or an unknown program opened the bot's terminal, but not every way
-to run one: a script that logs in with a terminal of its own (`ssh -tt`) looks like you.
+to run one: a script that logs in with a terminal of its own (`ssh -tt`), or types into a
+shell it opened in a container (`docker exec -it`), looks like you.
 
 **What is kept of such a session stays private.** When a hook showed one of your private
 notes in a Claude Code or Codex session, an answer can repeat it in other words. So the

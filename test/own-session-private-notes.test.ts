@@ -474,11 +474,16 @@ describe('which hook sessions claim to be the owner\'s own', () => {
       ['a program that has ended', [claude, shell, init], true, 'unsure'],
       ['a container that runs its agent first', [claude, { pid: 1, args: ['claude'] }], true, 'unsure'],
       ...['alacritty', '/usr/libexec/gnome-terminal-server', 'wezterm-gui', '/usr/bin/konsole', '/usr/share/code/code', 'nvim', 'agetty', 'sshd: alice@pts/0', 'sshd-session: alice@pts/0'].map((name): [string, AncestorProcess[], boolean, SessionOwner] => [name, [claude, shell, piped(name)], true, 'owner']),
-      ['a macOS app', [claude, shell, p('login', '-pf', 'alice'), piped('/Applications/My', 'Terminal.app/Contents/MacOS/Terminal')], true, 'owner'],
+      ['a macOS app', [claude, shell, p('login', '-pf', 'alice'), piped('/Applications/Visual', 'Studio', 'Code.app/Contents/MacOS/Electron')], true, 'owner'],
       ['iTerm\'s own server', [claude, shell, p('login'), piped('/Users/alice/Library/Application', 'Support/iTerm2/iTermServer-3.6.1', '/socket')], true, 'owner'],
       ['a login at the console', [claude, shell, p('/bin/login', '-p', '--'), init], true, 'owner'],
       ['a shell Windows opened in WSL', [claude, shell, { pid: 9, args: ['/init'] }, init], true, 'owner'],
       ['a shell opened in a running container', [claude, shell, { ...init, args: ['node', 'server.js'], entered: true }], true, 'owner'],
+      ['a shell in a running container that was given its command', [claude, p('bash', '-lc', 'claude'), { ...init, entered: true }], true, 'unsure'],
+      ['a macOS app GBrain does not know', [claude, shell, piped('/Applications/Chat', 'Bridge.app/Contents/MacOS/bridge')], true, 'unsure'],
+      ['a script inside a macOS app', [claude, shell, piped('/Applications/Terminal.app.d/bridge')], true, 'unsure'],
+      ['another macOS terminal', [claude, shell, piped('/Applications/iTerm.app/Contents/MacOS/iTerm2')], true, 'owner'],
+      ['a terminal kept open for a client that has left', [claude, shell, piped('wezterm-mux-server')], true, 'unsure'],
       ['an agent started in a running container without a shell', [claude, { ...init, entered: true }], true, 'unsure'],
     ] as Array<[string, AncestorProcess[], boolean, SessionOwner]>) {
       expect({ why, whose: whose(ancestry, CLI, attached) }).toEqual({ why, whose: expected });
