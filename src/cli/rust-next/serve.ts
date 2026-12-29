@@ -127,6 +127,29 @@ const TOOLS = [
     slugPrefix: { type: 'string', description: 'Only pages whose slug begins with this.' },
     source_id: SOURCES.source_id,
   }),
+  reads('context_pack', 'What to know at the start of a session: cards of the people and projects it is about, what is open with them, and the newest facts, also as one text. Nothing in it is marked private.', {
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names or slugs.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text.' },
+    since: { type: 'string', description: 'Only what is open since this time: 2026-08-11T00:00:00Z.' },
+    session_id: { type: 'string', description: 'Any name for the session. It changes nothing here.' },
+    source_id: { type: 'string', description: 'Only this source. Default: yours first, then every one you can read.' },
+    entity_refs: { type: 'array', items: { type: 'object', properties: { source_id: { type: 'string' }, slug: { type: 'string' } }, required: ['source_id', 'slug'] }, description: 'Pages of one source each: [{"source_id": "wiki", "slug": "people/alice-example"}].' },
+    prefer_source_id: { type: 'string', description: 'The source to look in first.' },
+  }),
+  reads('delta', 'What is new since you last asked: changed pages and saved facts, the oldest first, also as one text. With the same session_id each time it goes on by itself. Nothing in it is marked private.', {
+    session_id: { type: 'string', description: 'A name that stays the same, such as agent-main. The first call says where it starts.' },
+    cursor: { type: 'string', description: 'next_cursor.cursor of the last answer, to go on without a session.' },
+    since: { type: 'string', description: 'What came after this time: 2026-08-11T00:00:00Z.' },
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names, for what is open with them too.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text. What has no room comes with the next call.' },
+    source_id: SOURCES.source_id,
+  }),
+  reads('synthesize', 'An answer to a broad question, made from many pages and saved facts by a model, with the page of each claim. Slow, and each answer costs money. For one name or fact use entity or recall.', {
+    question: { type: 'string', description: 'The question.' },
+    since: { type: 'string', description: 'Only what is from this day on: 2026-08-11.' },
+    until: { type: 'string', description: 'Only what is up to this day.' },
+    source_id: SOURCES.source_id,
+  }, ['question']),
   reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
 ];
 
@@ -138,7 +161,13 @@ let running = 0;
 /** Tells whoever embeds that there may be something to do. */
 let unembedded = () => {};
 
-function server(config: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
+/** What a running server reads again for each call: a reranker that was turned off costs nothing from then on, and private notes stay out of the next brief. */
+function current(config: GBrainConfig): GBrainConfig {
+  const now = loadConfigFileOnly();
+  return now ? { ...config, search: now.search, context: now.context } : config;
+}
+
+function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -149,6 +178,7 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
       const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
       await ready();
+      const config = current(started);
       if (!isSearch) {
         const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
         if (params.name === 'remember' && pinned !== undefined && answer.source_id !== pinned) {
@@ -281,7 +311,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   const engine = rustNextConfig(config);
   let stopEmbedding = () => {};
   const letGo = await holdWhenReady(engine, () => {
-    const embedding = keepEmbedded(config);
+    const embedding = keepEmbedded(config, () => current(config));
     [unembedded, stopEmbedding] = [embedding.wake, embedding.close];
   });
   const release = () => { stopEmbedding(); letGo(); };

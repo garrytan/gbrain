@@ -177,7 +177,7 @@ function ownerPhrase(state: StatusModeState): string {
 export function statusHeadline(state: StatusModeState): string {
   if (state.reason === 'lock_held') return `This brain (${state.brain_path ?? 'its data directory'}) is open in ${ownerPhrase(state)}, so this server cannot open it.${concurrentSession(state) ? ` ${CONCURRENT_OK}` : ''}`;
   if (state.reason === 'config_unreadable') return `The gbrain config at ${state.config_path} exists but cannot be read (invalid JSON or unreadable), so this server cannot open a brain.`;
-  if (state.reason === 'brain_unopenable') return `The brain at ${state.brain_path ?? 'its configured path'} exists, but its writer lock file next to it cannot be opened (a read-only or unmounted drive, or permissions), so this server cannot open it.`;
+  if (state.reason === 'brain_unopenable') return `The brain at ${state.brain_path ?? 'its configured path'} exists, but gbrain cannot write to it or to its lock file next to it (a full, read-only or unmounted disk, or permissions), so this server cannot open it.`;
   if (state.reason === 'missing_brain') return `The brain configured in ${state.config_path} is not at ${state.brain_path ?? 'its configured path'} (an unmounted drive or a moved folder?), so this server cannot open it. Nothing was created there.`;
   if (state.reason === 'engine_graduated') return `This brain moved to Postgres; ${state.brain_path ?? 'its old PGLite path'} is a tombstone, and this server's config still points at it.`;
   if (state.reason === 'repair_failed') return `The brain at ${state.brain_path ?? 'its data directory'} is damaged and gbrain's automatic repair failed, so gbrain refuses to open it until the user decides how to recover.`;
@@ -220,7 +220,7 @@ export function statusFix(state: StatusModeState, t: StatusTransport = 'stdio'):
     const where = state.brain_path ?? 'its configured path';
     const user_message = state.reason === 'missing_brain'
       ? `Your gbrain brain is configured at ${where}, but nothing is there right now. Is it on a drive that needs mounting, or did it move? Once it's back I'll reconnect. If it's gone for good I can create a new empty brain, but your old notes would not be in it.`
-      : `Your gbrain brain at ${where} is there, but gbrain can't open its lock file next to it (a read-only or unmounted drive, or a permissions problem). Can you check that drive? Once it's writable I'll reconnect.`;
+      : `Your gbrain brain at ${where} is there, but gbrain can't write to it or to its lock file next to it (a full, read-only or unmounted disk, or a permissions problem). Can you check that disk? Once it takes writes I'll reconnect.`;
     return {
       fix: {
         ...statusCall(t), consent: [], actor: 'user', requires_exclusive: false,

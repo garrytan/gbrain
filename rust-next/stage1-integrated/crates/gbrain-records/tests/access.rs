@@ -192,6 +192,40 @@ fn a_private_source_is_read_by_one_person() {
     }
 }
 
+/// A brief has what is private for the brain's owner alone. If he wants none of it, what he alone reads is left out too, marked or not.
+#[test]
+fn a_brief_has_what_is_private_for_the_owner_alone() {
+    let b = Brain::with_people("brief");
+    b.save(&private_to("a", "alice"));
+    b.save(&private_to("o", "owner"));
+    let mut pages = Vec::new();
+    for at in ["a", "o", "team"] {
+        if at == "team" {
+            b.save(&source(at, false, &[]));
+        }
+        pages.push(b.go(in_source(at, put("open", json!({})))));
+        pages.push(b.go(in_source(at, put("marked", private()))));
+    }
+    let read = |c: &Caller| pages.iter().map(|p| b.reads(c, *p)).collect::<Vec<_>>();
+    let brief = |c: Caller| Caller {
+        open: true,
+        but_the_owner: true,
+        ..c
+    };
+    let (yes, no) = (true, false);
+    // Alice's own source, the owner's, and everybody's: a page without a mark and one with it.
+    for (who, of_his, none_private) in [
+        (Caller::local(), [yes; 6], [no, no, no, no, yes, no]),
+        (Caller::member("owner"), [no, no, yes, yes, yes, yes], [no, no, no, no, yes, no]),
+        (Caller::member("alice"), [yes, no, no, no, yes, no], [yes, no, no, no, yes, no]),
+        (Caller::member("bob"), [no, no, no, no, yes, no], [no, no, no, no, yes, no]),
+        (speaking(Some("owner"), &["guest"], None), [no, no, no, no, yes, no], [no, no, no, no, yes, no]),
+    ] {
+        assert_eq!(read(&brief(who.clone())), of_his, "{who:?}");
+        assert_eq!(read(&who.clone().open()), none_private, "{who:?}");
+    }
+}
+
 /// Only a call that says so opens a private source. What is marked itself stays private then.
 #[test]
 fn a_private_source_is_opened_by_a_call_of_its_own() {

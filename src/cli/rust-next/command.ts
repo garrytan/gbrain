@@ -98,10 +98,10 @@ export async function runRustNextOperation(name: string, config: GBrainConfig, p
   if (!isSearch && !isLookup && !isCommand(name)) throw rustNextRefusal(`\`${name}\``);
   if (enforced) throw rustNextRefusal('GBRAIN_ENFORCED_MEMBER');
   if (o.room !== undefined) throw rustNextRefusal('--room');
+  configureGateway(buildGatewayConfig(config));
   if (isLookup) return runLinks(name, config, params, o.as, format);
   if (!isSearch) return runCommand(name, config, params, o.as, format);
   const { json, ...asked } = oneSource(params);
-  configureGateway(buildGatewayConfig(config));
   const answer = await withSearchCost(async () => {
     const got = await (name === 'search' ? runRustNextSearch : runRustNextQuery)(config, o.as === undefined ? { local: true } : { member: o.as }, { ...asked, ...(o.explain ? { explain: true } : {}) }, pinnedSource());
     return { ...got, cost: searchCostSnapshot() };

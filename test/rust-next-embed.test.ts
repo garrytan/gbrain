@@ -40,7 +40,7 @@ function answer(request: any): object {
   }
   if (busy) return { busy: true };
   const skip = new Set(request.skip.map((w: any) => w.number));
-  return { passages: [...missing].filter(([number]) => !skip.has(number)).slice(0, request.most).map(([number, text]) => ({ which: { page: 1, text_lsn: 7, number }, page: 'team/a', text })) };
+  return { passages: [...missing].filter(([number]) => !skip.has(number)).slice(0, request.most).map(([number, text]) => ({ which: { page: 1, text_lsn: 7, number }, page: 'team/a', title: 'Alice Example', kind: number === 1 ? 'fenced_code' : 'truth', text })) };
 }
 
 beforeAll(() => {
@@ -95,9 +95,20 @@ test('a save starts it and doesn\'t wait for it', async () => {
   expect({ code: saved.code, status: JSON.parse(saved.out).status }).toEqual({ code: 0, status: 'created_or_updated' });
   await until(() => existsSync(last));
   expect(missing.size).toBe(0);
-  expect(asked).toEqual([['one', 'two', 'three']]);
+  // With its page's title before it, as on Postgres. Code goes as it is.
+  expect(asked).toEqual([['<context>Alice Example\n</context>\none', 'two', '<context>Alice Example\n</context>\nthree']]);
   expect(JSON.parse(readFileSync(last, 'utf8'))).toMatchObject({ state: 'done', embedded: 3, refused: [] });
   expect(statSync(last).mode & 0o777).toBe(0o600);
+}, 60_000);
+
+test('the search settings can leave the title out', async () => {
+  for (const search of [{ mode: 'conservative' }, { contextual_retrieval: 'none' }, { contextual_retrieval_disabled: true }]) {
+    missing = new Map([[0, 'one']]);
+    asked = [];
+    config({ search });
+    expect((await gbrain(['embed'])).code).toBe(0);
+    expect(asked).toEqual([['one']]);
+  }
 }, 60_000);
 
 test('a model that is down fails no save, is left alone for a while, and what is missing can be seen and caught up', async () => {
@@ -121,7 +132,7 @@ test('a model that is down fails no save, is left alone for a while, and what is
 
 test('a passage that the model refuses is named and keeps no other one waiting', async () => {
   missing = new Map(Array.from({ length: 150 }, (_, i) => [i, `text ${i}`]));
-  model = texts => texts.includes('text 7') || texts.includes('text 8') ? 500 : texts.map(t => t === 'text 120' ? [0, 0] : [1, 0]);
+  model = texts => texts.some(t => /text [78]$/.test(t)) ? 500 : texts.map(t => t.endsWith('text 120') ? [0, 0] : [1, 0]);
   const run = await gbrain(['embed', '--json']);
   const said = JSON.parse(run.out);
   expect({ state: said.state, embedded: said.embedded, refused: said.refused.map((r: any) => [r.page, r.which.number]) }).toEqual({ state: 'done', embedded: 147, refused: [['team/a', 7], ['team/a', 8], ['team/a', 120]] });
@@ -139,7 +150,7 @@ test('it asks before it spends much, and only one does it at a time', async () =
   column = 'voyage_voyage_4_2';
   left = { passages: 100_000, bytes: 60_000_000 };
   const refused = await gbrain(['embed', '--json']);
-  expect({ code: refused.code, said: refused.said.includes('$1.20') }).toEqual({ code: 3, said: true });
+  expect({ code: refused.code, said: refused.said.includes('$1.36') }).toEqual({ code: 3, said: true });
   await gbrain(['embed', '--background']);
   expect(JSON.parse(readFileSync(last, 'utf8'))).toMatchObject({ state: 'needs_approval', embedded: 0, left });
   config();

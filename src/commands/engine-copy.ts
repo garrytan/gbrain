@@ -156,7 +156,7 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   const ok = found.private_marks.count === 0 && found.differences.count === 0 && counts.every(c => c.postgres === c.copy);
   if (json) {
     out(JSON.stringify({ ok, about: A_COPY, private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, files: found.files, private: sent, hidden_only_here: found.hidden_only_here,
-      left_out: seen.leftOut, not_needed: seen.notNeeded, settings_not_copied: seen.settings, notes: seen.notes }));
+      left_out: seen.leftOut, not_needed: seen.notNeeded, settings_not_copied: seen.settings, search_settings: seen.searchSettings, notes: seen.notes }));
     return ok ? 0 : 1;
   }
   const rows = (d: Differences) => d.first.slice(0, 20).map(r => `    ${r.what} ${r.name}: ${typeof r.how === 'string' ? r.how : JSON.stringify(r.how)}`);
@@ -178,6 +178,11 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   for (const l of seen.leftOut) out(`Left out, as you said: ${l.kind} (${l.rows} rows): ${l.what}.`);
   if (seen.notNeeded.length) out(`Not copied, because only Postgres needs them (logs, jobs and caches): ${seen.notNeeded.map(t => `${t.table} ${t.rows}`).join(', ')}.`);
   if (seen.settings.length) out(`Settings, not copied: ${seen.settings.join(', ')}.`);
+  const search = Object.entries(seen.searchSettings);
+  if (search.length) {
+    out('These settings are on here. On the rust-next brain, set them again:');
+    for (const [key, value] of search) out(`  gbrain config set ${key} ${/^[\w.:/@-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`}`);
+  }
   out(ok ? 'Everything is there.' : 'The copy is NOT the same as the Postgres brain.');
   if (files.none.length) {
     out(`${files.none.length} pages have no file. A search finds them, and they can't be opened or changed in the copy:`);
