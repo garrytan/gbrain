@@ -109,6 +109,7 @@ const FOLDER: Record<string, string> = {
   source_exists: 'Choose another name. To push its commits or keep them here, stop the engine with `gbrain-engine stop <dir>` and set `push` in its sources.json to `usual` or `never`.',
   repository_shared: 'Put the pages into a repository of their own, and add that one.', push_differs: 'Add it with --push if the other one is pushed, and without it if the other one isn\'t.',
   same_source_twice: 'Choose another name.', overlapping_path: 'Name a folder that is outside of the others.',
+  older_copy: 'Use `git pull` there from the lost folder or its remote, then ask the same again. If the newer commits are nowhere, copy what you need with `gbrain get` first: with --older-copy the brain goes on from this folder, and the pages and changes it lacks go from the brain.',
   limited_source: 'Nothing was changed.', no_sources: 'Make a brain with `gbrain-engine create <dir> --columns <...> --sources <file>`, or move your brain with `gbrain-engine copy`.',
   git: 'Correct that in the folder, then ask the same again.',
 };

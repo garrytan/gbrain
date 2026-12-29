@@ -51,7 +51,8 @@ export function CredentialsPage() {
     setAdding(null); setEditing(undefined); setReplacing(undefined);
     if (addLinkName(window.location.hash) !== null) window.history.replaceState(null, '', '#credentials');
   };
-  const saved = (text: string) => { closeForm(); setNotice(text); void load(); };
+  /** The form closes only over the new list: a key shown on the old one would vanish when the new one arrives. */
+  const saved = async (text: string) => { await load(); closeForm(); setNotice(text); };
   const act = async (id: string, run: () => Promise<{ notice?: string | null }>, done: string) => {
     setBusy(id); setError('');
     let failed = '';
@@ -97,7 +98,7 @@ export function CredentialsPage() {
             {provider?.saved_key_used && !switchable && <div style={{ color: 'var(--text-secondary)' }}>GBrain isn’t using it.</div>}
             {provider?.saved_key_used && provider.saved_key_note && <div className="grant-help" style={{ margin: '4px 0 0' }}>{provider.saved_key_note}</div>}</td>
           <td data-label="Username" style={{ overflowWrap: 'anywhere' }}>{row.username ?? '—'}</td>
-          {buttons ? <><td data-label={isLogin(row) ? 'Password' : 'Key'}><ShownSecret key={`${row.credential_id}:${row.grant_generation}`} id={row.credential_id} name={name} allowed={list!.can_show_keys} csrf={list!.csrf_token} /></td>
+          {buttons ? <><td data-label={isLogin(row) ? 'Password' : 'Key'}><ShownSecret key={`${row.credential_id}:${row.grant_generation}`} id={row.credential_id} name={name} allowed={list!.can_show_keys && busy === ''} csrf={list!.csrf_token} /></td>
             <td data-label="Saved">{day(row.connected_at)}{row.status === 'expired' && <div><span className="badge badge-error">Expired</span></div>}</td>
             <td style={{ whiteSpace: 'nowrap' }}>
               <button type="button" className="btn btn-secondary" disabled={busy !== ''} aria-label={`Edit ${name}`} onClick={() => { setNotice(''); setEditing(row); }}>Edit</button>{' '}

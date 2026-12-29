@@ -26,10 +26,12 @@ const HELP = `Usage: gbrain sources <command>
 
   list [--json]                     Every source: its folder, its pages, and who reads it
   status [<id>] [--json]            How each one is doing: files that can't be read, trouble with Git, pushing
-  add <id> [--path <folder> | --url <https-url>] [--clone-dir <folder>] [--federated] [--push] [--json]
+  add <id> [--path <folder> | --url <https-url>] [--clone-dir <folder>] [--federated] [--push] [--older-copy] [--json]
                                     Follow one more Git repository from now on. With neither --path nor --url, a new and
                                     empty one in the brain's folder. Only you read it, unless you say --federated.
-                                    Its commits stay on this machine, unless you say --push.
+                                    Its commits stay on this machine, unless you say --push. A source whose folder is lost gets
+                                    this one. If that is an older copy, it's refused, because what was saved since would go
+                                    from the brain; --older-copy goes on from it all the same.
   archive <id> | restore <id>       Hide a source from every search, or show it again. Its files and pages stay
   federate <id> | unfederate <id>   Let everybody in the brain read what isn't private in it, or keep it to you
   attach <id> | detach | current    The source that commands in this folder use
@@ -153,7 +155,7 @@ function make(root: string, fill: (at: string) => void) {
 }
 
 async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[]) {
-  const { word, flags, json } = read('gbrain sources add', args, ['--path', '--url', '--clone-dir'], ['--federated', '--no-federated', '--push', '--no-harden', '--json'], 1);
+  const { word, flags, json } = read('gbrain sources add', args, ['--path', '--url', '--clone-dir'], ['--federated', '--no-federated', '--push', '--older-copy', '--no-harden', '--json'], 1);
   const id = named('gbrain sources add', word);
   const [path, url, clone, open] = [flags.get('--path'), flags.get('--url'), flags.get('--clone-dir'), flags.has('--federated')];
   if (path && url) throw usage('--path is a folder you have, and --url is one to clone.', 'Leave one of them out.');
@@ -172,7 +174,7 @@ async function add(gbrain: GBrainConfig, config: RustNextConfig, args: string[])
       if (url || !existsSync(join(root, '.git'))) throw usage((e as Error).message.trim(), existsSync(root) ? `Nothing was added. If you want what is there, name it with --path ${root}.` : `Nothing was added. Check ${url ? 'the address, and that git on this machine may read it' : 'that git can write there'}.`);
     }
   }
-  const added = await ask(config, { op: 'add_source', place: { source: id, root, branch: same && there?.branch ? there.branch : branchOf(root), push: flags.has('--push') ? 'usual' : 'never' }, open }) as { added: boolean; open: boolean };
+  const added = await ask(config, { op: 'add_source', place: { source: id, root, branch: same && there?.branch ? there.branch : branchOf(root), push: flags.has('--push') ? 'usual' : 'never' }, open, is_older: flags.has('--older-copy') }) as { added: boolean; open: boolean };
   const [done] = (await ask(config, { op: 'sync', source: id, pull: false })).synced as Synced[];
   embedLater(gbrain);
   const pages = (await all(config)).find(s => s.id === id)!;

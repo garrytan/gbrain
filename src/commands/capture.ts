@@ -241,6 +241,11 @@ interface CaptureResult {
   captured_at: string;
   revision?: string;
   write_request?: WriteReceipt;
+  facts_kept?: { message: string; facts?: Array<{ fact: string; forget: { command?: string } }> };
+}
+
+function factsKeptLines({ facts_kept: kept }: CaptureResult): string[] {
+  return kept ? [`facts_kept: ${kept.message}`, ...(kept.facts ?? []).map(({ fact, forget }) => `  - ${fact}${forget.command ? ` (remove it: ${forget.command})` : ''}`)] : [];
 }
 
 function printReceipt(result: CaptureResult, quiet: boolean, json: boolean): void {
@@ -259,6 +264,7 @@ function receiptText(result: CaptureResult, quiet: boolean, json: boolean): stri
     `  captured_at:   ${result.captured_at}`,
     ...(result.revision ? [`  revision:      ${result.revision}`] : []),
     ...(result.write_request ? [`  request_id:    ${result.write_request.request_id}`] : []),
+    ...factsKeptLines(result).map(line => `  ${line}`),
   ].join('\n');
 }
 
@@ -545,8 +551,10 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       captured_at: receipt?.created_at ?? capturedAt,
       ...(receipt ? { write_request: receipt } : {}),
       ...(typeof result.revision === 'string' ? { revision: result.revision } : {}),
+      ...(result.facts_kept ? { facts_kept: result.facts_kept as CaptureResult['facts_kept'] } : {}),
     } satisfies CaptureResult, parsed.json ?? false, meta);
     printReceipt(printed as CaptureResult, parsed.quiet ?? false, parsed.json ?? false);
+    if (parsed.quiet && !parsed.json) for (const line of factsKeptLines(printed as CaptureResult)) console.error(line);
     if (stderr) process.stderr.write(stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
