@@ -121,7 +121,11 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     // The whole way back.
     expect((await gbrain(['delete', 'people/alice-example', '--source', 'team', '--force'])).json().status).toBe('soft_deleted');
     expect((await gbrain(['get', 'people/alice-example', '--source', 'team'])).code).toBe(1);
-    expect((await gbrain(['restore', 'people/alice-example', '--source', 'team'])).json().revision).toBe(first.json().revision);
+    const back = (await gbrain(['restore', 'people/alice-example', '--source', 'team'])).json();
+    expect(back.revision).toBe(first.json().revision);
+    // Saves of two people that wait at the same time go to Git as one commit, and the next test looks at who made its own.
+    const inGit = await soon(async () => (await gbrain(['write-request', back.request_id, '--json'])).json(), s => s.persistence?.git_state === 'committed');
+    expect(inGit.persistence.git_state).toBe('committed');
   }, 60_000);
 
   test('a save is found at once and in Git soon after, and the brain follows what others commit', async () => {
