@@ -726,7 +726,7 @@ function render(
   worldTools = false,
 ): string {
   if (!pointers.length && !volunteered.length && !facts.length) return '';
-  const lines: string[] = worldTools ? [TURN_CONTEXT_ENVELOPE, OWN_SESSION_CUE] : [TURN_CONTEXT_ENVELOPE];
+  const lines: string[] = worldTools ? [OWN_SESSION_CUE, '', TURN_CONTEXT_ENVELOPE] : [TURN_CONTEXT_ENVELOPE];
   if (pointers.length) {
     lines.push('', '## Brain pages mentioned this turn', ...(worldTools ? [] : [GET_PAGE_REACH]));
     for (const p of pointers) lines.push(renderPointerLine(p, !worldTools));

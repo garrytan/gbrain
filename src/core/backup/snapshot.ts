@@ -25,6 +25,7 @@ import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { suppressConnectRootRefresh } from '../persistence/filesystem-guard.ts';
 import { protectNewBackupPath } from './private-path.ts';
+import { recordFullBackup } from './status-file.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 import { adoptSourceIncarnations } from '../engine-sql/facts-purge.ts';
 import { finalizeReplayedPurgeRestore, laterIncarnations, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
@@ -216,6 +217,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     // The engine holds its real PGLite writer lock until publication completes.
     await engine.connect({ engine: 'pglite', database_path: dbPath });
     const restore_blockers = await restoreBlockers(engine);
+    const brainId = await engine.readPersistenceBrainId().catch(() => null); // silent-read-ok: an older schema has no brain id; the backup is whole, only the check can't count it
     // A record from before there were markers gets its own now, while the database that knows every purge is open.
     await markExistingRecord(engine, join(root, '.gbrain'));
     const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
@@ -274,6 +276,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
         ...outside.files,
       ]);
     });
+    if (brainId && !restore_blockers.length) recordFullBackup(root, { brain_id: brainId, created_at: (manifest as unknown as BackupMetadata).created_at, archive: output });
     return { archive: output, manifest, restore_blockers, ...(kept ? { kept_pages: kept } : {}) };
   } finally {
     try { await engine.disconnect(); } finally {
