@@ -17,6 +17,7 @@ import { activateGeneration, itemSetHash, readLiveGeneration } from '../../src/c
 import { resolveRepairScope, type RepairResult } from '../../src/core/repair/core.ts';
 import { repairRunner } from '../../src/core/repair/registry.ts';
 import { handleToolCall } from '../../src/mcp/server.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { managedPersistenceEnabled } from '../../src/core/persistence/ownership.ts';
 import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts';
 import { isolatedSharedSkillsEngine } from '../helpers/shared-skills-engine.ts';
@@ -36,7 +37,7 @@ async function withBrain(databaseUrl: string | undefined, run: (engine: BrainEng
         expect(await managedPersistenceEnabled(engine)).toBe(false);
         await engine.executeRaw("INSERT INTO pages(slug,type,title) VALUES($1,'company','Probe Example') ON CONFLICT DO NOTHING", [SLUG]);
         await run(engine);
-      } finally { await close(); }
+      } finally { await disposePersistenceConsumer(engine); await close(); }
     });
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
@@ -53,7 +54,11 @@ async function seed(engine: BrainEngine, fact: string, at: string, claim?: { met
 const facts = (engine: BrainEngine) => engine.executeRaw<{ id: number; valid_until: string | null; consolidated: boolean; into: number | null }>(
   'SELECT id::int AS id, valid_until::text AS valid_until, consolidated_at IS NOT NULL AS consolidated, consolidated_into::int AS "into" FROM facts ORDER BY id');
 
+/** `gbrain init` makes a brain with managed writes, so the restore has to work there too. */
+let managed = false;
+
 async function repair(engine: BrainEngine, selection: GenerationsSelection, expectHash?: string): Promise<RepairResult> {
+  if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   const scope = await resolveRepairScope(engine, 'default');
   const quiet = { info: () => {}, warn: () => {}, error: () => {} };
   return (await repairRunner(engine, { apply: expectHash !== undefined, noEmbed: true, logger: quiet })).run('generations', scope,
@@ -87,8 +92,9 @@ async function closeChain(engine: BrainEngine, ids: number[]): Promise<void> {
 beforeAll(() => configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} }));
 afterAll(() => resetGateway());
 
-for (const { backend, databaseUrl } of pathologicalArms()) {
-  describe(`GBRA-161 PR 2 consolidation generations (${backend})`, () => {
+for (const { backend, databaseUrl } of pathologicalArms()) for (const managedWrites of [false, true]) {
+  describe(`GBRA-161 PR 2 consolidation generations (${backend}, ${managedWrites ? 'managed' : 'direct'} writes)`, () => {
+    beforeAll(() => { managed = managedWrites; });
 
     test('repair generations restore reopens a chain an earlier version closed', async () => {
       await withBrain(databaseUrl, async engine => {

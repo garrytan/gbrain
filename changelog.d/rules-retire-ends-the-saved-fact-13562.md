@@ -5,7 +5,7 @@
 - If this happened to you, run the same `gbrain rules retire` command once more.
 - If the fact can't be ended, the message says that the rule is retired and the fact is still active.
 - While enforcement is on, a saved send rule still applies until you let it go with `gbrain policy release`. The command now says so.
-- When a connector couldn't take back a fact because the write failed, it got the same stored error on every later run. It now tries again.
+- `gbrain repair generations --kind consolidation --mode restore` brings back the facts that the old nightly `consolidate` step ended. On a brain with managed writes, which is what `gbrain init` makes, the preview listed them and the command then refused every group. Reported by @DaCal90.
 
 Fixes #13562
 

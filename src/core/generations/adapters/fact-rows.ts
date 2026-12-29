@@ -131,7 +131,8 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
   modelProduced: false,
   strictOrder: true,
   replacesOnly: true,
-  lockKeys: () => [],
+  databaseOnly: true,
+  lockKeys: key => [{ sourceId: key.sourceId, slug: key.ownerKey.slice('entity:'.length, key.ownerKey.lastIndexOf(':cluster:')) }],
   async readInput(engine, key) {
     const ids = clusterIds(key.ownerKey);
     const rows = await factPreimages(engine, key.sourceId, ids);
