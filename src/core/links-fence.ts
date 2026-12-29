@@ -195,15 +195,44 @@ function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | nu
 /** Whether a row under one of the target's old names is a link to the target (`oldNameLinks`), not to a later page of that name. */
 type SameLink = (row: LinksFenceRow) => boolean;
 
+/** Whether `row`'s dates name another period than `stored` holds: one after its end, one before its start, or, for an event, another day. */
+function namesAnotherPeriod(stored: LinksFenceRow, row: LinksFenceRow, event: boolean): boolean {
+  if (row.validFrom && row.validFrom === stored.validFrom) return false;
+  if (event) return !!row.validFrom && !!stored.validFrom;
+  if (row.validFrom && stored.validUntil && row.validFrom >= stored.validUntil) return true;
+  return !!row.validUntil && !!stored.validFrom && (row.validFrom ? row.validUntil <= stored.validFrom : row.validUntil < stored.validFrom);
+}
+
+/**
+ * The source of the row that `row`'s dates belong to (#13059). A row holds one period, so a second period of a
+ * relationship (left and rejoined, or a second event) gets its own row: `manual`, then `manual-2`, `manual-3`. Dates
+ * that fit a stored period update that one; of several, the last that started by then.
+ */
+function periodSource(rows: readonly LinksFenceRow[], row: LinksFenceRow, event: boolean): string {
+  const same = rows.filter(r => r.to === row.to && r.type === row.type);
+  const periods = same.filter(r => r.source === row.source || (r.source.startsWith(`${row.source}-`) && /^([2-9]|[1-9]\d+)$/.test(r.source.slice(row.source.length + 1))))
+    .sort((a, b) => (a.validFrom ?? '') < (b.validFrom ?? '') ? -1 : 1);
+  const day = row.validFrom ?? row.validUntil;
+  if (!day) return (periods.find(r => r.source === row.source) ?? periods[0] ?? row).source;
+  const fitting = periods.filter(r => !namesAnotherPeriod(r, row, event));
+  const found = fitting.findLast(r => (r.validFrom ?? '') <= day) ?? fitting[0];
+  if (found) return found.source;
+  let source = row.source;
+  for (let n = 2; same.some(r => r.source === source); n++) source = `${row.source}-${n}`;
+  return source;
+}
+
 /**
  * Add the row keyed (to, type, source), or update it: an empty context or an omitted date keeps the stored one.
  * A row under one of the target's old names (`aliases`) is the same link: it takes the new values when no row has the
  * current name, and is folded into the written row, as long as that row then states everything it did. One that states
  * another period or note stays as it is, beside the row this writes.
+ * Dates of another period than the stored one go into a row of their own (`periodSource`); the returned row has its source.
  * An identical row leaves the body unchanged (`changed` false).
  */
-export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true): { body: string; changed: boolean; row: LinksFenceRow } {
+export function upsertLinksFenceRow(body: string, given: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true, event = false): { body: string; changed: boolean; row: LinksFenceRow } {
   const rows = rewritableRows(body);
+  const row = { ...given, source: periodSource(rows, given, event) };
   const matches = rows.filter(r => (r.to === row.to || (aliases.includes(r.to) && sameLink(r))) && r.type === row.type && r.source === row.source);
   const existing = matches.find(r => r.to === row.to) ?? matches.find(r => absorbRow(row, r));
   const validFrom = row.validFrom ?? existing?.validFrom;
