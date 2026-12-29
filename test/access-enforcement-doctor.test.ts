@@ -61,3 +61,40 @@ describe('member-access doctor checks (pglite, repo-less)', () => {
     expect(after.access_page_readers_backfill).toMatchObject({ status: 'warn', details: { count: 1 }, fix: { argv: ['gbrain', 'repair', 'access', '--apply'], preview_argv: ['gbrain', 'repair', 'access', '--json'], ask_user: true, verify: { argv: ['gbrain', 'doctor', '--only', 'access_page_readers_backfill', '--json'] } } });
   }, 60_000);
 });
+
+describe('#11447 access_unknown_readers diagnostic ordering', () => {
+  let engine: BrainEngine;
+  const ORDER_SRC = 'ad-order';
+  const run = async () => Object.fromEntries((await memberAccessEntry.run({ engine } as unknown as DoctorContext) as Array<{ name: string }>).map(c => [c.name, c])) as Record<string, any>;
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema();
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [ORDER_SRC]);
+  }, 120_000);
+  afterAll(async () => { await engine.disconnect(); });
+
+  test('20 empty groups keep empty-only ok but never hide unknown or retired readers', async () => {
+    for (let i = 1; i <= 20; i++) {
+      const g = `empty-${String(i).padStart(2, '0')}`;
+      await engine.executeRaw('INSERT INTO access_groups (id) VALUES ($1)', [g]);
+      await importFromContent(engine, `notes/empty-${i}`, page(`Empty ${i}`, `[group:${g}]`), { sourceId: ORDER_SRC, noEmbed: true });
+    }
+    const emptyOnly = (await run()).access_unknown_readers;
+    expect(emptyOnly.status).toBe('ok');
+    expect(emptyOnly.details.unknown).toEqual([]);
+    expect(emptyOnly.details.empty_groups).toHaveLength(20);
+
+    await importFromContent(engine, 'notes/missing-reader', page('Missing', '[group:zz-missing]'), { sourceId: ORDER_SRC, noEmbed: true });
+    await engine.executeRaw("INSERT INTO access_members (id, tombstoned_at) VALUES ('zz-retired', now())");
+    await importFromContent(engine, 'notes/retired-reader', page('Retired', '[zz-retired]'), { sourceId: ORDER_SRC, noEmbed: true });
+
+    const mixed = (await run()).access_unknown_readers;
+    expect(mixed.status).toBe('warn');
+    expect(mixed.details.unknown.map((u: { reader: string; kind: string }) => [u.reader, u.kind])).toEqual([
+      ['member:zz-retired', 'retired'],
+      ['group:zz-missing', 'unknown'],
+    ]);
+    expect(mixed.details.empty_groups).toHaveLength(18);
+    expect(mixed.details.truncated).toBe(true);
+  }, 120_000);
+});

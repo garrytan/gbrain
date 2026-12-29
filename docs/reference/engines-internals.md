@@ -1319,6 +1319,7 @@ What it does differently from the PostgreSQL engine today:
 | `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true` if the text is still on it, and takes any type |
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
+| `find_conflicts` lists what notes and facts say differently about somebody or something | There is no such tool: it rests on values that GBrain works out of the text. `recall` with an `entity` gives the saved facts to compare |
 
 ### Saving on the rust-next engine
 

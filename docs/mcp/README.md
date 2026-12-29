@@ -255,6 +255,8 @@ The body then adds `truncated: true`, `total_available`, and `inline_budget` (ke
 
 With `include_content: true` an agent gets the page text once, in `content`; `compiled_truth` and `timeline`, which `content` already holds, are left out. gbrain's own CLI and `mcp.result_rows: full` hosts get all three.
 
+A page is not cut to fit. `get_page`, `fetch`, `get_chunks` and `assemble_evidence` tell Claude Code to show up to 500,000 characters, so a long page reaches the model instead of a file path. `body: "outline"` gives the headings of a long page first.
+
 ### Fact rows in `query`
 
 `query` can return saved facts as rows of their own, after the page rows and

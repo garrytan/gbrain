@@ -42,6 +42,7 @@ import { hybridSearch } from '../search/hybrid.ts';
 import { embedSkippedByOwnerSql } from '../embed-skip.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
+import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import type { SearchResult } from '../types.ts';
 import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
 import { GRADE_TAKES_MAX_PARSE_ATTEMPTS, GradeParseBackoff, JudgeParseError, isJudgeParseError, takeClaimSig } from './grade-takes-backoff.ts';
@@ -553,7 +554,7 @@ export async function defaultEvidenceRetriever(
       ...(take.page_slug ? { exclude_slugs: [take.page_slug] } : {}),
     }));
     // Belt-and-suspenders on top of exclude_slugs.
-    const filtered = hits.filter((h) => h.slug !== take.page_slug);
+    const filtered = await dropHeldFenceRows(engine, hits.filter((h) => h.slug !== take.page_slug), false, false);
     return formatEvidenceBlock(take, await servableEvidenceHits(engine, filtered));
   } catch (err) {
     rethrowCapabilityRefusal(err);
