@@ -51,6 +51,7 @@ const EXEMPT = {
   'src/core/persistence/coordinator.ts': 'takes the ordered source lock from exclusiveSources; prepares nothing itself',
   'src/core/persistence/effect-journal.ts': 'post-publication effects; no page text',
   'src/core/repair/file-drift.ts': 'removes a held file whose page is deleted: no live page records the path (re-read under the publication guard), the page row is untouched, and core counts only live pages; --prefer file publishes through file-repair.ts',
+  'src/core/repair/conversation-run.ts': 'owner-approved take-back of an extraction run, or its undo: expires and restores conversation fact rows and their reading records; no page text',
   'src/core/repair/captured-facts.ts': 'owner-run repair that expires fact rows (shrinks only)',
   'src/core/repair/agent-session-facts.ts': 'owner-run repair that re-attributes capture-lane facts and retires their takes (no content added)',
   'src/core/repair/extractor-facts.ts': 'owner-run repair restoring expired fact rows',
