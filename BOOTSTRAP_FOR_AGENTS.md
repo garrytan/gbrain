@@ -237,7 +237,9 @@ placeholder). Trust the CLI's detection over your own guesses.
 
 - **No crontab, no surviving background processes.** The VM is reclaimed after
   inactivity. The scheduled pull is skipped honestly; the per-turn (Stop hook)
-  and session-end pushes carry persistence. Decline nothing, fabricate nothing.
+  and session-end pushes carry persistence once this session is attached. A
+  session that does not push says so and names the command: run it before the
+  work. Decline nothing, fabricate nothing.
 - **GitHub GraphQL is always blocked** by the egress proxy, and **REST reaches
   only repos attached to the session** — a repo created mid-session is NOT
   attached, so `gbrain bootstrap repo` refuses fast in cloud with the flow
@@ -261,6 +263,8 @@ placeholder). Trust the CLI's detection over your own guesses.
 3. Inside the session: `gbrain bootstrap attach`, then
    `gbrain bootstrap hooks --harness claude-code` (writes the committed
    carrier), commit + push, and tell the human the hooks go live next session.
+4. In every later cloud session, run `gbrain bootstrap attach` before the work. Its
+   record is gone with the previous machine, and nothing is pushed without it.
 
 ## Failure modes, and what they actually mean
 
