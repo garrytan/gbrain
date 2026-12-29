@@ -81,44 +81,84 @@ export function gitDurabilityState(binding: Pick<WorktreeBinding, 'git_durabilit
   return binding?.git_durability === 'enabled' ? 'on' : binding?.git_durability === 'disabled' ? 'off' : 'unknown';
 }
 
-export interface GitDurabilityCatchUpEffect { id: string; request_id: string; relative_path: string | null; slug: string | null }
+export interface GitDurabilityCatchUpEffect { id: string; request_id: string; source_id: string; relative_path: string | null; slug: string | null }
 
 /**
- * The Git effects of this worktree (current source incarnation) that completed
- * as skipped because durability was off: one per file, the latest. A page
- * written several times needs one commit of its current file, so earlier
- * skipped effects for the same path are left completed. Source scans and
+ * The Git effects of this worktree that completed as skipped because durability
+ * was off and that nothing has caught up since. The setting belongs to the
+ * worktree, so every source bound to it is covered (its current incarnation),
+ * whichever one was named (#14194). A source that is archived or a read-only
+ * mirror is left out: its effects stay skipped until it is restored or
+ * writable again. A page written several times needs one commit of its
+ * current file, so a file counts once, by its newest effect: an
+ * earlier skipped effect is left completed, and a file whose newest effect ran
+ * is not listed again. A skill bundle or a write that changed several pages
+ * (`targets`) names no single path and counts by itself. Source scans and
  * recovered or claimed effects are not catch-up candidates.
  */
-export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<WorktreeBinding, 'worktree_id' | 'source_id' | 'source_incarnation'>): Promise<GitDurabilityCatchUpEffect[]> {
+export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<WorktreeBinding, 'worktree_id'>): Promise<GitDurabilityCatchUpEffect[]> {
   return engine.executeRaw<GitDurabilityCatchUpEffect>(`
-    SELECT DISTINCT ON (COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.id::text))
-           e.id::text AS id,
-           e.request_id::text AS request_id,
-           COALESCE(e.data->>'relative_path', e.data->'bundle_files'->0->>'relative_path') AS relative_path,
-           e.data->>'slug' AS slug
-      FROM persistence_effects e
-     WHERE e.worktree_id=$1::uuid AND e.source_id=$2 AND e.source_incarnation=$3::uuid AND e.kind='git' AND e.state='committed'
-       AND e.outcome->>'reason'=$4 AND e.recovery IS NULL AND e.execution_token IS NULL
-       AND COALESCE((e.data->>'source_scan')::boolean,false)=false
-       AND (e.data->>'relative_path' IS NOT NULL OR COALESCE((e.data->>'skill_bundle')::boolean,false)=true)
-     ORDER BY COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.id::text),e.id DESC`, [binding.worktree_id, binding.source_id, binding.source_incarnation, DURABILITY_NOT_ENABLED_REASON]);
+    SELECT id,request_id,source_id,relative_path,slug FROM (
+      SELECT DISTINCT ON (COALESCE(e.data->>'relative_path', 'effect:' || e.id::text))
+             e.id::text AS id,
+             e.request_id::text AS request_id,
+             e.source_id,
+             COALESCE(e.data->>'relative_path', e.data->'bundle_files'->0->>'relative_path') AS relative_path,
+             COALESCE(e.data->>'slug', e.data->'targets'->0->>'slug') AS slug,
+             e.state='committed' AND e.outcome->>'reason'=$2 AND e.recovery IS NULL AND e.execution_token IS NULL AS skipped
+        FROM persistence_effects e
+        JOIN persistence_source_bindings b ON b.source_id=e.source_id AND b.source_incarnation=e.source_incarnation AND b.worktree_id=e.worktree_id
+        JOIN sources s ON s.id=e.source_id AND s.incarnation=e.source_incarnation AND s.archived IS NOT TRUE AND COALESCE(s.config->>'mirror_read_only','false')<>'true'
+       WHERE e.worktree_id=$1::uuid AND e.kind='git'
+         AND COALESCE((e.data->>'source_scan')::boolean,false)=false
+         AND (e.data->>'relative_path' IS NOT NULL OR COALESCE((e.data->>'skill_bundle')::boolean,false)=true OR jsonb_typeof(e.data->'targets')='array')
+       ORDER BY COALESCE(e.data->>'relative_path', 'effect:' || e.id::text),e.id DESC) newest
+     WHERE skipped ORDER BY relative_path,id::bigint`, [binding.worktree_id, DURABILITY_NOT_ENABLED_REASON]);
 }
 
 /**
  * Re-arm the planned effects inside the caller's transaction. Every predicate of
  * the plan is repeated, so an effect the worker touched since the plan was read
  * (or that is no longer skipped) is left alone; the returned ids are the rows
- * actually queued.
+ * actually queued. A page removal the skipped run ticked off was never
+ * committed, so it runs again too.
  */
-export async function requeueGitDurabilityCatchUp(tx: SqlEngine & Pick<BrainEngine, 'declarePersistence'>, binding: Pick<WorktreeBinding, 'worktree_id' | 'source_incarnation'>, ids: readonly string[]): Promise<string[]> {
+export async function requeueGitDurabilityCatchUp(tx: SqlEngine & Pick<BrainEngine, 'declarePersistence'>, binding: Pick<WorktreeBinding, 'worktree_id'>, ids: readonly string[]): Promise<string[]> {
   if (!ids.length) return [];
   await declarePersistenceProtocol(tx);
   const rows = await tx.executeRaw<{ id: string }>(`
-    UPDATE persistence_effects SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=NULL,outcome=NULL,
-           next_attempt_at=now(),updated_at=now(),data=data||jsonb_build_object('durability_catch_up',COALESCE((data->>'durability_catch_up')::int,0)+1)
-     WHERE id=ANY($1::text[]::bigint[]) AND kind='git' AND state='committed' AND outcome->>'reason'=$4 AND worktree_id=$2::uuid AND source_incarnation=$3::uuid
+    UPDATE persistence_effects e SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=NULL,outcome=NULL,
+           next_attempt_at=now(),updated_at=now(),data=(data-'deleted_target_done')||jsonb_build_object('durability_catch_up',COALESCE((data->>'durability_catch_up')::int,0)+1)
+     WHERE id=ANY($1::text[]::bigint[]) AND kind='git' AND state='committed' AND outcome->>'reason'=$3 AND worktree_id=$2::uuid
+       AND EXISTS (SELECT 1 FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation AND s.archived IS NOT TRUE AND COALESCE(s.config->>'mirror_read_only','false')<>'true'
+         WHERE b.source_id=e.source_id AND b.source_incarnation=e.source_incarnation AND b.worktree_id=e.worktree_id)
        AND recovery IS NULL AND execution_token IS NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}
-     RETURNING id::text AS id`, [[...ids], binding.worktree_id, binding.source_incarnation, DURABILITY_NOT_ENABLED_REASON]);
+     RETURNING id::text AS id`, [[...ids], binding.worktree_id, DURABILITY_NOT_ENABLED_REASON]);
   return rows.map(row => row.id);
+}
+
+/**
+ * #14194: the catch-up without the verb, for a checkout whose setting is already on. Releases before this one caught up
+ * only the source the user named, and only writes of one page; what they left is queued again here, once per owner
+ * process (consumer.ts). Only a checkout recorded as `enabled` on this host is read, so nothing is committed or pushed
+ * where the user has not turned Git on. Returns how many effects were queued.
+ */
+export async function catchUpEnabledWorktrees(engine: BrainEngine, hostId: string): Promise<number> {
+  const bindings = await engine.executeRaw<{ worktree_id: string; local_path: string; git_durability: 'enabled' }>(`
+    SELECT h.worktree_id::text AS worktree_id,h.local_path,h.git_durability FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id
+     WHERE h.host_id=$1::uuid AND w.owner_host_id=$1::uuid AND w.state='active' AND h.git_durability='enabled'`, [hostId]);
+  let queued = 0;
+  for (const binding of bindings) {
+    if (!(await gitDurabilityPolicy(binding, binding.local_path)).durable) continue;
+    const plan = await planGitDurabilityCatchUp(engine, binding);
+    if (!plan.length) continue;
+    queued += await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx); // the brain row before the binding, as the administration commands lock them
+      const [on] = await tx.executeRaw(`SELECT 1 FROM persistence_worktrees w JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=w.owner_host_id
+        WHERE w.id=$1::uuid AND w.owner_host_id=$2::uuid AND w.state='active' AND h.git_durability='enabled' FOR SHARE`,
+        [binding.worktree_id, hostId]);
+      return on ? (await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id))).length : 0;
+    });
+  }
+  return queued;
 }
