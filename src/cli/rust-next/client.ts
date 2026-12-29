@@ -7,7 +7,10 @@ import { createConnection, type Socket } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import type { GBrainConfig } from '../../core/config.ts';
 import { opError } from '../../core/ops/contract.ts';
+import { configuredEngine, engineProgram } from '../../core/rust-next/program.ts';
+import { parseSemver, semverGt } from '../../core/semver.ts';
 import { spawn } from '../../core/spawn.ts';
+import { VERSION } from '../../version.ts';
 
 /** Unix limits a socket's path: 104 bytes on macOS, 108 on Linux. */
 const SOCKET_PATH_MOST = 103;
@@ -22,15 +25,21 @@ const IN_USE_MS = 30_000;
 /** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
 const IDLE_SECONDS = 90;
 
-export interface RustNextConfig { dir: string; bin: string }
+/** `bin` is the program that somebody chose. Without one it is the one of this release. */
+export interface RustNextConfig { dir: string; bin: string | null }
 
 export function rustNextConfig(config: GBrainConfig): RustNextConfig {
   const dir = config.database_path;
-  const bin = process.env.GBRAIN_RUST_NEXT_BIN || (config as { rust_next_bin?: string }).rust_next_bin;
   if (!dir || !isAbsolute(dir)) throw opError('config_error', 'A rust-next brain needs an absolute database_path.', 'Set database_path in config.json to the brain\'s folder.');
-  if (!bin || !isAbsolute(bin)) throw opError('config_error', 'A rust-next brain needs the absolute path of the gbrain-engine program.', 'Set rust_next_bin in config.json, or GBRAIN_RUST_NEXT_BIN.');
   if (Buffer.byteLength(join(dir, 'engine.sock')) > SOCKET_PATH_MOST) throw opError('config_error', `The brain's folder has too long a path for a socket (${SOCKET_PATH_MOST} bytes with /engine.sock).`, 'Move the brain to a folder with a shorter path.');
-  return { dir, bin };
+  return { dir, bin: configuredEngine(config) };
+}
+
+/** After an upgrade the engine of the release before may still run, for a server that wasn't restarted. The newer one takes over. */
+async function isOlder(socket: Socket): Promise<boolean> {
+  const said = await exchange(socket, { op: 'version' }).catch(() => ({}));
+  const [its, ours] = [parseSemver(String((said as { engine?: { release?: unknown } }).engine?.release ?? '')), parseSemver(VERSION)];
+  return !!its && !!ours && semverGt(ours, its);
 }
 
 function connectOnce(dir: string): Promise<Socket | null> {
@@ -54,14 +63,22 @@ export const stillStarting = () => opError('rust_engine_starting', 'The rust-nex
 
 async function connect(config: RustNextConfig, startMs = START_MS): Promise<Socket> {
   const running = await connectOnce(config.dir);
-  if (running) return running;
+  if (running && (config.bin || !await isOlder(running))) return running;
   if (!existsSync(config.dir)) throw opError('config_error', `There is no rust-next brain in ${config.dir}.`, 'Create one with `gbrain-engine create`.');
+  let bin: string;
+  try {
+    bin = config.bin ?? await engineProgram(null);
+  } catch (e) {
+    if (running) return running;
+    throw e;
+  }
+  if (running) await exchange(running, { op: 'stop' }).catch(() => undefined).finally(() => running.destroy());
   const log = join(config.dir, 'engine.log');
   let ended: number | null = null;
   const start = () => {
     ended = null;
     const file = openSync(log, 'w', 0o600);
-    const child = spawn(config.bin, ['serve', config.dir, '--idle-seconds', String(IDLE_SECONDS)], { detached: true, stdio: ['ignore', 'ignore', file] });
+    const child = spawn(bin, ['serve', config.dir, '--idle-seconds', String(IDLE_SECONDS)], { detached: true, stdio: ['ignore', 'ignore', file] });
     closeSync(file);
     child.unref();
     child.once('exit', code => { ended = code ?? 1; });
@@ -84,7 +101,7 @@ async function connect(config: RustNextConfig, startMs = START_MS): Promise<Sock
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
   if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
   const said = lastError(log);
-  throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that rust_next_bin is a gbrain-engine program of this release.`);
+  throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that ${bin} is a gbrain-engine program of this release.`);
 }
 
 function exchange(socket: Socket, request: object): Promise<Record<string, unknown>> {
@@ -126,7 +143,7 @@ function checked(reply: Record<string, unknown>): Record<string, unknown> {
 }
 
 /** One request on a connection of its own, asked again if the engine stopped before it answered. A save has an id, by which the engine knows it. */
-export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'sync' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'sync' | 'status' | 'version' } & Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     // After the first attempt nobody knows any more whether the engine did it.
     const socket = await connect(config).catch(e => { throw attempt === 0 ? e : opError('internal_error', (e as Error).message, (e as { suggestion?: string }).suggestion ?? ''); });
