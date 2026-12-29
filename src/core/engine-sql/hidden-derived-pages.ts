@@ -92,6 +92,7 @@ interface AncestorStats {
   missingOrDeletedCount: number;
   hasMarkedDeletedAncestor: boolean;
   hasCrossSourceHiddenAncestor: boolean;
+  hasOrderedPurgeAncestor: boolean;
 }
 
 async function loadRetentionAndTombstoneProofs(
@@ -170,6 +171,7 @@ async function loadRetentionAndTombstoneProofs(
       missing_or_deleted_count: number | string;
       has_marked_deleted_ancestor: boolean;
       has_cross_source_hidden_ancestor: boolean;
+      has_ordered_purge_ancestor: boolean;
     }>(
       `WITH RECURSIVE anc(root_id, root_source_id, input_table, input_id) AS (
           SELECT p.id::text AS root_id, p.source_id AS root_source_id, d.input_table, d.input_id
@@ -184,6 +186,24 @@ async function loadRetentionAndTombstoneProofs(
             JOIN derivation_inputs d
               ON d.derived_table = a.input_table AND d.derived_id = a.input_id
            WHERE NOT (d.input_table = 'pages' AND d.input_id = a.root_id)
+        ),
+        -- Pages somebody ordered purged, refused or not. A compacted request no longer says, so it counts unless its outcome
+        -- is an expiry or a plain delete.
+        ordered AS MATERIALIZED (
+          SELECT o.source_id, o.page_id, o.slug
+            FROM persistence_requests o
+           WHERE o.operation = 'delete_page'
+             AND CASE WHEN o.intent IS NOT NULL THEN o.intent->>'purge' = 'true' AND COALESCE(o.intent->>'retention', '') <> 'true'
+                   ELSE COALESCE(o.outcome->>'retention', '') <> 'true' AND COALESCE(o.outcome->>'status', '') <> 'soft_deleted' END
+        ),
+        -- Every name a deleted page went by in its own requests; a refused order may carry the name only.
+        deleted_names AS MATERIALIZED (
+          SELECT DISTINCT r.source_id, r.page_id, r.slug FROM persistence_requests r WHERE r.operation = 'delete_page' AND r.page_id IS NOT NULL
+        ),
+        ordered_pages AS MATERIALIZED (
+          SELECT page_id FROM ordered WHERE page_id IS NOT NULL
+          UNION SELECT n.page_id FROM ordered o JOIN deleted_names n ON n.source_id = o.source_id AND n.slug = o.slug
+          UNION SELECT g.id FROM ordered o JOIN pages g ON g.source_id = o.source_id AND g.slug = o.slug AND g.deleted_at IS NOT NULL
         )
         SELECT d.root_id,
                count(*) FILTER (WHERE
@@ -206,7 +226,12 @@ async function loadRetentionAndTombstoneProofs(
                    ip.deleted_at IS NOT NULL
                    OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
                  )
-               ) AS has_cross_source_hidden_ancestor
+               ) AS has_cross_source_hidden_ancestor,
+               bool_or(
+                 d.input_table = 'pages'
+                 AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL)
+                 AND EXISTS (SELECT 1 FROM ordered_pages op WHERE op.page_id::text = d.input_id)
+               ) AS has_ordered_purge_ancestor
           FROM anc d
           LEFT JOIN pages ip
             ON d.input_table = 'pages'
@@ -240,6 +265,7 @@ async function loadRetentionAndTombstoneProofs(
         missingOrDeletedCount: Number(r.missing_or_deleted_count),
         hasMarkedDeletedAncestor: Boolean(r.has_marked_deleted_ancestor),
         hasCrossSourceHiddenAncestor: Boolean(r.has_cross_source_hidden_ancestor),
+        hasOrderedPurgeAncestor: Boolean(r.has_ordered_purge_ancestor),
       },
     ]),
   );
@@ -517,6 +543,10 @@ export async function scanHiddenDerivedPages(
         }
       }
     }
+
+    // The user ordered a purge of a note this page was made from, and the order was refused because the note was already in
+    // the trash or gone: the page stays hidden (--slug brings it back).
+    if (!explicitHeld && ancestorStatsMap.get(pid)?.hasOrderedPurgeAncestor) explicitHeld = true;
 
     if (!explicitHeld && pagesWithFactPurgeConflict.has(pid)) {
       explicitHeld = true;

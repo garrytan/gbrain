@@ -25,10 +25,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
-import { DELETE_INVALID_SQL, INSERT_INVALID_SQL } from '../engine-sql/access-policy.ts';
+import { CLOSE_DELETED_SQL, DELETE_INVALID_SQL, INSERT_INVALID_SQL } from '../engine-sql/access-policy.ts';
 import { classifyRulebook, coversDerived, folderRulesAllow, ruleCovers, rulebookDigest, rulesFromJson, sortRules, type Classification, type FolderRule, type RuleChange } from './folder-rules.ts';
 import { identityFor } from './principals.ts';
+import { declareWriteSource } from '../engine-sql/facts-purge.ts';
 import { listMembers } from './members.ts';
+import { declarePersistenceProtocol } from '../persistence/protocol.ts';
+import { raisePageLabelGuard } from '../trust/page-write.ts';
 
 export type AccessStore = 'git' | 'database';
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -212,7 +215,7 @@ export async function restampSource(engine: BrainEngine, sourceId: string, opts:
     const [row] = await engine.executeRaw<{ last: number | null; scanned: number; changed: number }>(
       `WITH w AS (SELECT id FROM pages WHERE source_id = $1 AND id > $2 ORDER BY id LIMIT $3),
         u AS (UPDATE pages p SET folder_rule_ids = gbrain_access_folder_rules(p.source_id, p.slug) FROM w
-              WHERE p.id = w.id AND p.folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(p.source_id, p.slug) RETURNING p.id)
+              WHERE p.id = w.id AND p.deleted_at IS NULL AND p.folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(p.source_id, p.slug) RETURNING p.id)
       SELECT (SELECT max(id) FROM w) AS last, (SELECT count(*) FROM w)::int AS scanned, (SELECT count(*) FROM u)::int AS changed`,
       [sourceId, after, batch]);
     if (!row || row.last === null || row.last === undefined) break;
@@ -222,7 +225,12 @@ export async function restampSource(engine: BrainEngine, sourceId: string, opts:
     opts.onProgress?.({ ...progress });
   }
   await engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx); // before any row lock (persistence/protocol.ts)
     await lockSource(tx, sourceId);
+    await declareWriteSource(tx.executeRaw.bind(tx), sourceId);
+    const closed = await tx.executeRaw<{ slug: string }>(CLOSE_DELETED_SQL, [sourceId]);
+    for (const page of closed) await raisePageLabelGuard(tx, sourceId, page.slug);
+    progress.pages_restamped += closed.length;
     const changed = await tx.executeRaw<{ id: number }>(
       `UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug)
         WHERE source_id = $1 AND folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(source_id, slug) RETURNING id`, [sourceId]);

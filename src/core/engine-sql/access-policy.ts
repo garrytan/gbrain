@@ -185,8 +185,16 @@ export const UPSERT_PENDING_SQL = `INSERT INTO access_pending_coverage (source_i
 
 export const RESTAMP_WINDOW_SQL = `WITH w AS (SELECT id FROM pages WHERE source_id = $1 AND id > $2 ORDER BY id LIMIT $3),
         u AS (UPDATE pages p SET folder_rule_ids = gbrain_access_folder_rules(p.source_id, p.slug) FROM w
-              WHERE p.id = w.id AND p.folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(p.source_id, p.slug) RETURNING p.id)
+              WHERE p.id = w.id AND p.deleted_at IS NULL AND p.folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(p.source_id, p.slug) RETURNING p.id)
       SELECT (SELECT max(id) FROM w) AS last, (SELECT count(*) FROM w)::int AS scanned, (SELECT count(*) FROM u)::int AS changed`;
+
+/**
+ * A deleted page that loses a rule becomes private as it loses it, so it comes back closed (`gbrain restore`, and the copy
+ * the cleanup keeps). Runs before RESTAMP_ALL_SQL; the labels are those of putKeptPageBack.
+ */
+export const CLOSE_DELETED_SQL = `UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug),
+          frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility": "private", "readable_by": []}'::jsonb
+        WHERE source_id = $1 AND deleted_at IS NOT NULL AND NOT folder_rule_ids <@ COALESCE(gbrain_access_folder_rules(source_id, slug), '{}') RETURNING slug`;
 
 export const RESTAMP_ALL_SQL = `UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug)
         WHERE source_id = $1 AND folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(source_id, slug) RETURNING id`;
@@ -216,6 +224,7 @@ export async function restampAccessWindow(exec: AccessPolicyExec, sourceId: stri
 }
 
 export async function finishAccessRestamp(exec: AccessPolicyExec, sourceId: string): Promise<number> {
+  await exec.executeRaw(CLOSE_DELETED_SQL, [sourceId]);
   const changed = await exec.executeRaw<{ id: number }>(RESTAMP_ALL_SQL, [sourceId]);
   await exec.executeRaw(DELETE_PENDING_SQL, [sourceId]);
   await exec.executeRaw(MARK_APPLIED_SQL, [sourceId]);
