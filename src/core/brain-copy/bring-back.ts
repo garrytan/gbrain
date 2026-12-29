@@ -148,25 +148,31 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const { source, ...w } of there.withdrawals()) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);
   const leaves = new Map<string, Set<string>>();
   for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && light.get(p.id)!.source !== p.source) leaves.set(p.source, (leaves.get(p.source) ?? new Set()).add(p.slug));
-  const forget = async (isLast: boolean) => {
+  const hiddenThere = [...light].filter(([, p]) => p.private).map(([id]) => id);
+  /** `ofNobody`: also a name without a page. */
+  const forget = async (isLast: boolean, ofNobody: boolean) => {
     const ended: number[] = [], sources = new Set((await engine.executeRaw<Raw>('SELECT id FROM sources')).map(o => s(o.id)));
     for await (const c of changes()) {
       const id = c.number - seen.factsAfter;
       if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) ended.push(id);
     }
     for (const [source, every] of withdrawn) {
-      // Here such a page is still another one than the page that has its name there.
-      const some = isLast ? every : every.filter(w => !(w.subject.includes('/') ? leaves.get(source)?.has(w.subject) : leaves.has(source)));
-      if (!some.length || !sources.has(source)) continue;
+      if (!sources.has(source)) continue;
+      const left = isLast ? undefined : leaves.get(source);
+      // A page that leaves would take them along, and its name can be another page's there.
+      const goes = new Set(left ? (await engine.executeRaw<Raw>(`SELECT unnest(ARRAY[gbrain_fact_fingerprint(fact), gbrain_fact_fingerprint_v1(fact)]) AS print FROM facts WHERE source_id = $1 AND source_markdown_slug = ANY($2::text[])`, [source, [...left]])).map(o => s(o.print)) : []);
+      const some = every.filter(w => !left?.has(w.subject) && !goes.has(w.fact_hash));
+      if (!some.length) continue;
       brought.forgotten += await writeRows(engine, async tx => {
         const over = await tx.executeRaw(`UPDATE facts f SET expired_at = now(), valid_until = LEAST(COALESCE(f.valid_until, now()), now()) FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text)
-          WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND f.expired_at IS NULL AND f.visibility = w.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')} RETURNING f.id`, [source, JSON.stringify(some), ended]);
-        await insertWithdrawals(tx, source, isLast ? await forWhom(tx, source, some) : some);
+          WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND f.expired_at IS NULL AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')}
+            AND (f.visibility = w.visibility OR (w.visibility = 'private' AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.id = ANY($4::int[])))) RETURNING f.id`, [source, JSON.stringify(some), ended, hiddenThere]);
+        await insertWithdrawals(tx, source, ofNobody ? await forWhom(tx, source, some) : some);
         return over.length;
       });
     }
   };
-  await forget(false);
+  await forget(false, false);
   // Rows that say something as valid although no fact there does, because it was forgotten.
   const forgotten = new Map<number, Set<string>>();
   for await (const c of pages()) {
@@ -194,7 +200,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const isSame = before !== undefined && before.private === c.private && (file === undefined || differs(file, s(before.file), hidden, before.body, page.slug) === null);
     if (isSame && at.deleted === Boolean(page.deleted_at)) return;
     let isLive = at.id !== undefined && !at.deleted;
-    if (!isSame && torn) refused.set(nameOf(page), 'its facts table can\'t be read whole, and has a private fact');
+    if (!isSame && torn) refused.set(nameOf(page), 'its facts table can\'t be read whole, and has a private fact or a forgotten one');
     else if (!isSame && file !== undefined) {
       if (at.deleted) { await save('restore_page', at, { force: true }); isLive = true; }
       const body = before?.body ?? {};
@@ -220,7 +226,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   await folders.finish();
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
-  await forget(true);
+  await forget(true, refused.size === 0);
   const gone = [...light].filter(([id, p]) => p.gone && isCopied(id)).map(([id]) => id);
   for (const p of await engine.executeRaw<Raw>('SELECT source_id AS source, slug FROM pages WHERE id = ANY($1::int[])', [gone])) brought.differences.push({ name: `${s(p.source)}/${s(p.slug)}`, how: 'it was purged there and is still here', what: 'lost' });
   for (const { source, path, text } of await there.held()) {
@@ -333,18 +339,19 @@ function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<C
   const live = new Set((facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(page.slug, f.text, f.subject)));
   const said = typeof file === 'string' ? withForgotten(file, here ? textOf(here.body) : '', live, forgotten, page.slug) : undefined;
   const open = new Set((facts ?? []).filter(([, f]) => f.visibility === 'world').map(([, f]) => factKey(page.slug, f.text, f.subject)));
-  const whole = said === undefined || c.private ? said : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
+  const whole = said == null || c.private ? said : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
   return {
-    ...(said === undefined ? {} : { file: whole ?? said }), torn: whole === null && (mine.length > 0 || forgotten.size > 0 || here?.facts.some(f => f.private) === true),
+    ...(typeof file === 'string' ? { file: whole ?? said ?? file } : {}), torn: said === null || (whole === null && (mine.length > 0 || here?.facts.some(f => f.private) === true)),
     hidden: { facts: new Set(mine.map(f => factKey(page.slug, f.text, f.subject))), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },
   };
 }
 /** Somebody can save an older text there, from before a fact was forgotten. No fact there counts by that, and here such a row stays struck. */
-function withForgotten(file: string, stored: string, live: ReadonlySet<string>, forgotten: ReadonlySet<string>, slug: string): string {
+function withForgotten(file: string, stored: string, live: ReadonlySet<string>, forgotten: ReadonlySet<string>, slug: string): string | null {
   const said = factsIn(file, slug), keyOf = (f: { claim: string; entity?: string }) => factKey(slug, f.claim, f.entity);
   const struck = new Map(factsIn(stored, slug).facts.filter(f => f.forgotten).map(f => [keyOf(f), f]));
   const isForgotten = (f: (typeof said.facts)[number]) => f.active && !live.has(keyOf(f)) && (struck.has(keyOf(f)) || forgotten.has(keyOf(f)));
-  if (!said.facts.some(isForgotten) || fenceRewriteWarnings(said).length || file.split(FACTS_FENCE_BEGIN).length > 2) return file;
+  if (!said.facts.some(isForgotten)) return file;
+  if (fenceRewriteWarnings(said).length || file.split(FACTS_FENCE_BEGIN).length > 2) return null;
   return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isForgotten(f) ? withdrawnFact(f, struck.get(keyOf(f))?.validUntil ?? new Date().toISOString().slice(0, 10)) : f))));
 }
 /** What others read of a page here. */

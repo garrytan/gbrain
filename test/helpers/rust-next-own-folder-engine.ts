@@ -14,6 +14,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { writeRows } from '../../src/core/brain-copy/bring-close.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
@@ -305,6 +306,8 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect((await over(home)).code).toBe(0);
     await done(home, remember(page, 'Widget hires in June'));
     for (const text of ['Widget moves in May', 'Widget hires in June']) await forgetThere(home, page, text);
+    await done(home, remember('alice', 'Works at Acme'));
+    await forgetThere(home, 'alice', 'Works at Acme');
     await put(home, page, (await shownOf(home, page)).replace(/^.*~~Widget.*\n/gm, ''));
     await forgetThere(home, other, 'Acme closes on Sundays');
     await put(home, other, (await shownOf(home, other)).replace(/^.*~~Acme.*$/m, '| 1 | Acme closes on Sundays | fact | 1.0 | world | medium |  |  | chat | since June |'));
@@ -312,7 +315,8 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     const back = await gbrain(home, ['engine', 'back']);
     expect([back.code, back.err]).toEqual([0, expect.any(String)]);
     expect((await factsOf(home)).filter(f => !f.ended)).toEqual([]);
-    for (const [slug, text] of [[page, 'Widget moves in May'], [page, 'Widget hires in June'], [other, 'Acme closes on Sundays']] as const) {
+    await put(home, 'people/alice', '# Alice\n');
+    for (const [slug, text] of [['people/alice', 'Works at Acme'], [page, 'Widget moves in May'], [page, 'Widget hires in June'], [other, 'Acme closes on Sundays']] as const) {
       const again = await gbrain(home, remember(slug, text));
       expect([text, again.code === 0, again.err + again.out]).toEqual([text, false, expect.stringContaining('fact_withdrawn')]);
     }
@@ -332,7 +336,7 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
 
   test('a fact that was made and forgotten on the Rust engine stays forgotten, whomever it was about and whatever its page says now', async () => {
     const home = await empty(), page = 'companies/widget-co', twin = 'companies/acme-example', torn = 'companies/torn', text = 'Works at Acme';
-    for (const slug of [page, twin, torn]) await put(home, slug, `---\ntitle: ${slug}\ntype: company\n---\n\nIt sells paper.\n`);
+    for (const slug of [page, twin, torn]) await put(home, slug, `---\ntitle: ${slug}\n---\n\nIt sells paper.\n`);
     await done(home, remember(twin, 'Acme closes on Sundays'));
     await done(home, remember(twin, 'Acme closes on Sundays', '--visibility', 'private'));
     expect((await factsOf(home)).map(f => f.visibility)).toEqual(['world', 'private']);
@@ -344,18 +348,41 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     await forgetThere(home, torn, 'It hires in June');
     const log = () => Bun.spawnSync(['git', '-C', join(home, 'rust', 'files', 'default'), 'show', `HEAD:${torn}.md`]).stdout.toString();
     for (let i = 0; i < 100 && !log().includes('~~It hires in June~~'); i++) await Bun.sleep(200);
-    await tableByHand(home, torn, 'glue', 'It hires in June', 'A note between the rows.\n');
+    await tableByHand(home, torn, 'glue', 'It hires in June', `| 3 | ${text} | fact | 1.0 | world | medium |  |  | chat |  |\nA note between the rows.\n`);
     const facts = (JSON.parse(await done(home, ['recall', '--entity', twin, '--json'])) as { facts: Row[] }).facts;
     await done(home, ['forget', String(facts.find(f => f.visibility === 'world')!.id)]);
     await put(home, twin, older.split('\n').filter(l => !l.includes('| private |')).join('\n').replace('sells paper', 'sells ink'));
     const back = await gbrain(home, ['engine', 'back', '--keep-beside']);
     expect([back.code, back.err]).toEqual([0, expect.stringContaining(`default/${torn}: this brain doesn't take it`)]);
-    expect((await factsOf(home)).filter(f => !f.ended)).toEqual([expect.objectContaining({ fact: 'Acme closes on Sundays', visibility: 'private' })]);
-    await put(home, 'people/alice', '# Alice\n');
-    for (const [slug, said] of [['people/alice', text], [torn, 'It hires in June'], [twin, 'Acme closes on Sundays']] as const) {
+    expect((await factsOf(home)).filter(f => !f.ended).map(f => [f.fact, f.visibility])).toEqual([['Acme closes on Sundays', 'private']]);
+    // The page that this brain didn't take says it about somebody else, so nobody is kept from saying it.
+    expect((await inOld(home, e => e.executeRaw<Row>('SELECT subject FROM fact_withdrawals'))).map(w => w.subject).sort()).toEqual(['alice', twin, torn].sort());
+    for (const [slug, said] of [[torn, 'It hires in June'], [twin, 'Acme closes on Sundays']] as const) {
       const again = await gbrain(home, remember(slug, said));
       expect([said, again.code === 0, again.err + again.out]).toEqual([said, false, expect.stringContaining('fact_withdrawn')]);
     }
+  }, 300_000);
+
+  test('what was forgotten on a private page stays forgotten, and what a page took along is not forgotten where it went', async () => {
+    const home = await empty(), [gone, leaves, about] = ['notes/gone', 'notes/meeting', 'companies/acme-example'] as const, text = 'It hires in June';
+    await done(home, ['sources', 'add', 'desk']);
+    await put(home, gone, '---\ntitle: Gone\nvisibility: private\n---\n\nIt sells paper.\n');
+    for (const slug of [leaves, about]) await put(home, slug, `---\ntitle: ${slug}\n---\n\nIt sells paper.\n`);
+    await done(home, remember(gone, 'It moves in May'));
+    await done(home, remember(leaves, text));
+    await inOld(home, e => writeRows(e, async tx => {
+      await tx.executeRaw("UPDATE facts SET visibility = 'world' WHERE source_markdown_slug = $1", [gone]);
+      await tx.executeRaw('UPDATE facts SET entity_slug = $1 WHERE source_markdown_slug = $2', [about, leaves]);
+    }));
+    expect((await over(home)).code).toBe(0);
+    await forgetThere(home, gone, 'It moves in May');
+    await put(home, gone, (await shownOf(home, gone)).split('## Facts')[0]!);
+    await move(home, leaves, 'default', 'desk');
+    await done(home, remember(about, text));
+    await forgetThere(home, about, text);
+    const back = await gbrain(home, ['engine', 'back', '--keep-beside']);
+    expect([back.code, back.err]).toEqual([0, expect.any(String)]);
+    expect((await factsOf(home)).filter(f => !f.ended).map(f => [f.source_id, f.fact])).toEqual([['desk', text]]);
   }, 300_000);
 
   test('a private fact that was forgotten before the move doesn\'t open by a table that can\'t be read whole', async () => {
