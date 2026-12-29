@@ -6,6 +6,6 @@
 
 ### Fixed
 - `recall` on that engine sends an agent as much as its client shows whole, like the other engines. Before, 50 facts could be written to a file instead of being read. Contributed by @DaCal90.
-- A link that only a page in quarantine states no longer counts there, and a link in a source that others read too leads into somebody's private source only for the owner of the first one.
+- A link that only a page in quarantine states no longer counts there, and a link in a source that others read too leads into no private source.
 
 What they do differently from PostgreSQL and PGLite is in the [engine reference](docs/reference/engines-internals.md#the-rust-next-engine-a-preview). Nothing changes for other brains.
