@@ -90,6 +90,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   'dream.budget.allow_unpriced': paid('nightly phases may use a model with no known price, which no spending cap covers'),
   // Paid work that already took every on word.
   'fences.repair.llm': paid('fence repair may ask your chat model, up to its daily cap'),
+  chat_fallback_on_refusal: paid('a request your chat model refuses is also sent to the next model of your chain', { ...TRUE_ONLY, held: 'unset' }),
   // Opens access, or changes something the person did not name: a stored word that did nothing keeps doing nothing.
   'access.owner_reads_restricted': { stored_on: ['1'], spelling: ['1', '0'] },
   'access.members_read_lineage': { stored_on: ['1'], spelling: ['1', '0'] },
@@ -107,8 +108,8 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   // The rest.
   ...plain(
     'access.requester_scope_enforce', 'agent.use_gateway_loop', 'auto_chronicle', 'auto_link', 'auto_timeline', 'autopilot.fanout_clamp_to_concurrency', 'autopilot.git_pull',
-    'autopilot.incremental_extract_include_frontmatter', 'chat_fallback_on_refusal', 'content_sanity.disabled', 'content_sanity.junk_patterns_enabled',
-    'content_sanity.prose_check_enabled', 'context.hot_memory.session_only', 'context.proactive_brief', 'cycle.consolidate.enabled',
+    'autopilot.incremental_extract_include_frontmatter', 'content_sanity.disabled', 'content_sanity.junk_patterns_enabled',
+    'content_sanity.prose_check_enabled', 'context.hot_memory.session_only', 'context.private_notes', 'context.proactive_brief', 'cycle.consolidate.enabled',
     'cycle.conversation_facts_backfill.require_parseable_flag', 'cycle.extract_atoms.connector_pages', 'cycle.extract_atoms.write_through',
     'cycle.grade_takes.auto_resolve.enabled', 'cycle.lint.enabled', 'cycle.lint_fix', 'cycle.synthesize_concepts.write_through', 'doctor.background_refresh',
     'dream.attribution_checks', 'dream.propose_takes.attribution_rules', 'dream.quote_verify', 'dream.synthesize.attribution_rules', 'dream.synthesize.link_manifest',
@@ -163,6 +164,11 @@ export function switchWord(key: string, raw: string | null | undefined): boolean
 /** A switch as the brain has it now, `fallback` when it is unset. A failed read throws, as getConfig does. */
 export async function readSwitch(engine: { getConfig(key: string): Promise<string | null> }, key: string, fallback: boolean): Promise<boolean> {
   return switchWord(key, await engine.getConfig(key)) ?? fallback;
+}
+
+/** A yes that must be the owner's own: only `true`, which `config set` stores for every on word. Another on word an older gbrain stored was no yes then and is none now. */
+export async function switchConfirmed(engine: { getConfig(key: string): Promise<string | null> }, key: string): Promise<boolean> {
+  return await engine.getConfig(key) === 'true';
 }
 
 /** What `config set` stores for a value typed for a switch, or why it stores nothing; null when the key is no switch. */

@@ -283,6 +283,8 @@ describe('doctor config_switch_words', () => {
 const SHIPPED_MIGRATION = 'src/core/questions/auto-think-migration.ts';
 /** Rows gbrain writes itself and compares with the one word it wrote. */
 const MARKERS = ['memory.auto_writeback_notice_shown', 'search.mode_upgrade_notice_shown', 'mcp.publish_skills_prompted', 'minions.ttl_notice_shown'];
+/** `switchConfirmed` there asks for a stored `true` on purpose. */
+const SHARED_PARSER = 'src/core/config-switches.ts';
 /** Read in one loop with an on/off sibling; each has its own number check. */
 const NUMBERS = ['memory.core.max_chars', 'memory.pressure.context_window', 'memory.pressure.warn_ratio'];
 /**
@@ -320,7 +322,7 @@ describe('a new switch cannot be forgotten', () => {
     const partial = reads.filter(r => {
       const has = (words: readonly string[]) => words.filter(w => r.words.includes(w)).length;
       const complete = [0, 4].includes(has(['true', '1', 'yes', 'on'])) && [0, 4].includes(has(['false', '0', 'no', 'off']));
-      if (complete || readKeys(r).some(key => MARKERS.includes(key)) || r.file === SHIPPED_MIGRATION) return false;
+      if (complete || readKeys(r).some(key => MARKERS.includes(key)) || r.file === SHIPPED_MIGRATION || r.file === SHARED_PARSER) return false;
       const strict = readKeys(r).every(key => r.words.every(w => configSwitch(key)?.stored_on?.includes(w)));
       return r.target.kind === 'keys' ? !strict && (boolean(r.words) || readKeys(r).some(key => configSwitch(key))) : boolean(r.words);
     });
