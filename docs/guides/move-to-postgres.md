@@ -446,6 +446,45 @@ A **fresh, quiesced** `pg_dump` / `pg_restore` cutover is supported when you sto
 
    A dump carries each table's row-level security setting. If the old server had no Data API and the new one does (Supabase always does), tables can arrive with it off and be readable through that API. `doctor`'s `rls` check fails then and prints the SQL that turns it on: run that SQL before you use the new server. See [RLS and you](rls-and-you.md#a-plain-postgres-role).
 
+<a id="lost-computer"></a>
+## When the computer with your folders is gone
+
+**Say to your agent:** *"My old laptop is gone. Make my brain work on this computer."*
+
+A Postgres brain remembers which computer has each source's folder, and only that computer
+writes the files. After a lost laptop, or after you restored a `pg_dump` for a new computer,
+you can read everything, but a save waits for the old computer (`write_pending`, exit 10).
+Tell gbrain that it is gone:
+
+1. **Open the brain here:** `gbrain init --url <database>`. It names the computer that has the folders.
+2. **Look first:** `gbrain sources writer release --lost-owner <host-id> --dry-run`. The host id is
+   the `owner_host_id` in `gbrain sources writer status --json`. The preview lists the sources,
+   the saves that wait and the pages whose file was not committed yet, and changes nothing.
+3. **Release:** run the command the preview prints. The waiting saves are finished, and every
+   computer that opens this brain can save again. The pages are in the database, also those
+   whose files are lost. Imports the old computer had begun end; they start again with the next sync.
+4. **Connect the folders again, if you want files.** Put each source's folder on this computer, from
+   its Git remote or your own copy. For a folder without Git, let gbrain write the files from the
+   database into a new folder: `gbrain export --source <source> --dir <folder>`. Then run
+   `gbrain sources writer claim <source> --path <folder> --admin-intent writer_claim --expected-state <admin_state>`
+   with the `admin_state` that `gbrain sources writer status --json` shows, and `gbrain sync --source <source>`.
+5. **If the files are older than the database,** a save to such a page is refused until you choose a
+   side. `gbrain repair file-drift --source <source> --all-drifted --prefer database` previews
+   writing the database's text into the files. In a Git folder, a page you saved before you
+   connected it has no file. It stays in the database only, and you can read, search and edit it there.
+
+Only do this when the computer won't come back. gbrain refuses while that computer runs gbrain, but
+one that is only switched off looks the same as a lost one. If it does come back, it changes no
+pages with its old files: its saves go to the database, and its sync is refused until you connect a
+folder to it again.
+
+**A stolen computer still has the database address and password.** Change that password at your
+database provider, and put the new address into `config.json` on your other computers.
+
+A `pg_dump` holds no files. Copy these too: each source's folder, a local attachment store,
+`~/.gbrain/schema-packs`, and the keys you saved on that computer
+([credential custody](credential-custody.md)).
+
 ## Other directions and the legacy copier
 
 - `gbrain config set migrate.graduation false` sends PGLite to Postgres

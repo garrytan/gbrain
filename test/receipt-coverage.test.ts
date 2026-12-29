@@ -62,6 +62,7 @@ const RECEIPT_COVERAGE: Record<string, Coverage> = {
   'src/core/persistence/checkout-copy.ts': { sites: 1, tables: ['pages'], todo: 'TODO(receipts): gbrain sources set-path on a copied or moved folder (#7671) gives each page whose file differs a new knowledge_revision (no content column), so sync holds the file instead of importing older text, in withCoordinatedWrite as the owner\'s attributed maintenance without a request; publish it as an owner request' },
   'src/core/persistence/database-write.ts': { sites: 1, tables: [], other: 'manual links and chronicle ontology observations (unguarded tables)' },
   'src/core/shared-skills/retention.ts': { sites: 1, tables: [], other: 'shared-skill revision retention (unguarded table)' },
+  'src/core/persistence/lost-owner.ts': { sites: 1, tables: ['sources'], other: 'sources writer release --lost-owner clears local_path of the sources a lost computer owned (source registration, not knowledge)' },
   'src/core/persistence/connector-path.ts': { sites: 1, tables: ['sources'], other: 'clears an unbound connector source local_path (source registration, not knowledge)' },
   'src/commands/sync/plain-directory.ts': { sites: 1, tables: ['sources'], other: 'the plain-directory sync freshness stamp on its own source row (#7973)' },
   'src/core/persistence/connector-sync.ts': { sites: 1, tables: ['sources'], other: 'the connector lease freshness stamp on its own source row' },
