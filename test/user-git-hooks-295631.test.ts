@@ -149,6 +149,13 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     }
   }, 240_000);
 
+  test('a hook of a bare repository runs for a working tree linked to it', async () => {
+    const c = ahead(), bare = join(c.root, '..', 'bare.git'), tree = join(c.root, '..', 'tree');
+    git(c.root, 'clone', '-q', '--bare', c.root, bare); git(bare, 'worktree', 'add', '-q', tree);
+    hook(join(bare, 'hooks/pre-commit'), c.log, 'Not today.');
+    expect((await refusal(() => obeyCommitHook(tree, 'pre-commit', [], () => ({})))).code).toBe('git_hook_refused');
+  }, 60_000);
+
   test('of a workspace push, from a hooks folder kept in the repository', async () => {
     const c = ahead(), before = tip(c.remote);
     rmSync(join(c.root, '.git/hooks/pre-push'));

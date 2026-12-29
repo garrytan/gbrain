@@ -72,7 +72,7 @@ function inWorkingTree(root: string, hook: Hook): boolean {
   try {
     const trees = new Set([id(hook.top)]);
     const listed = execFileSync('git', ['-C', root, 'worktree', 'list', '--porcelain'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString();
-    for (const [, tree] of listed.matchAll(/^worktree (.+)$/gm)) if (existsSync(tree!)) trees.add(id(tree!));
+    for (const [, tree] of listed.matchAll(/^worktree (.+)$(?!\nbare$)/gm)) if (existsSync(tree!)) trees.add(id(tree!));
     let at = parse(hook.path).root;
     const steps = hook.path.slice(at.length).split(sep);
     while (steps.length) {
