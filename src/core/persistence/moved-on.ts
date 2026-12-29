@@ -95,7 +95,7 @@ export async function backWithoutRecordsNotice(engine: BrainEngine, sourceId: st
     if (!pairs.length) return null;
     const one = pairs.length === 1, named = pairs.map(pair => `${pair.back} (now on ${pair.has})`).sort();
     return { code: 'page_back_without_records', kind: 'info',
-      why: `${named.slice(0, 5).join(', ')}${named.length > 5 ? ` and ${named.length - 5} more` : ''} ${one ? 'is' : 'are'} back, but what gbrain had saved about ${one ? 'it' : 'them'} stays on the other page: `
+      why: `${named.slice(0, 5).join(', ')}${named.length > 5 ? ` and ${named.length - 5} more` : ''} ${one ? 'is' : 'are'} back, but what gbrain had saved about ${one ? 'it' : 'them'} outside the file stays on the other page: `
         + `facts, predictions, timeline and saved versions were joined there when the ${one ? 'page' : 'pages'} went away, and gbrain can't tell them apart any more. Nothing was deleted.` };
   } catch (error) { // silent-read-ok: nothing is lost without the notice, and the next sync says it
     rethrowCapabilityRefusal(error);
