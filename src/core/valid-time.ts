@@ -4,8 +4,9 @@
  * (link-validity.ts).
  *
  * One date normaliser serves TypeScript (`validDate`) and the SQL pick (`validDateSql`): a calendar date
- * `YYYY-MM-DD`, a YAML Date, or a midnight-UTC ISO timestamp (the form an unquoted YAML date is stored as). Anything
- * else (a partial date, a time of day, another zone) makes that version undated, never guessed.
+ * `YYYY-MM-DD`, a YAML Date, or a midnight ISO timestamp in UTC or with no zone (the forms an unquoted YAML date and a
+ * zone-less YAML midnight are stored as). Anything else (a partial date, a time of day, another zone) makes that
+ * version undated, never guessed.
  *
  * `validTimeVerdict` holds the status rules of a read, as a pure function over what the pick statement measured.
  */
@@ -21,7 +22,7 @@ export type ValidTimeWhy = 'history_pruned' | 'history_gap' | 'history_unknown' 
   | 'edition_pruned' | 'ambiguous_edition_dates' | 'undated_editions';
 
 /** The accepted forms; the same pattern runs in TypeScript and in Postgres (ARE), the date is the first group. */
-const DATE_FORM = '^([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T00:00:00(?:[.]0+)?(?:Z|[+]00:00))?$';
+const DATE_FORM = '^([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T00:00:00(?:[.]0+)?(?:Z|[+]00:00)?)?$';
 const DATE_RE = new RegExp(DATE_FORM);
 
 /** The calendar date a frontmatter value declares, or null when it is not one of the accepted forms. */

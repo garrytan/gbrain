@@ -14,6 +14,8 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { backfillEffectiveDate } from '../src/core/backfill-effective-date.ts';
 import { readExportPage, inlineExportMarkdown } from '../src/core/export-snapshot.ts';
 import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
+import { validDate, validDateSql } from '../src/core/valid-time.ts';
+import { operationsByName } from '../src/core/operations.ts';
 
 const ZONE = 'America/Los_Angeles';
 
@@ -95,5 +97,32 @@ describe('the parsed value', () => {
     const { data } = parseDataFrontmatter('---\ndate: 2026-03-01 01:00:00\nat: 2026-03-01T01:00:00Z\n---\n');
     expect(JSON.parse(JSON.stringify(data))).toEqual({ date: '2026-03-01T01:00:00.000', at: '2026-03-01T01:00:00.000Z' });
     expect((data.date as Date).toISOString()).toBe('2026-03-01T01:00:00.000Z');
+  });
+});
+
+describe('a zone-less midnight valid_from still dates its edition', () => {
+  // Midnight with no zone names the same calendar day in every zone, so the stored wall-clock text
+  // (`2026-03-01T00:00:00.000`) must read as 2026-03-01, like the `...Z` text master stored.
+  const rule = (validFrom: string) => `---\ntype: note\ntitle: Rule\nvalid_from: ${validFrom}\n---\nRule text.\n`;
+
+  test('get_page as_of finds the edition in force, as for a plain date', async () => {
+    const ctx = { engine, config: {}, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' };
+    for (const [slug, value] of [['notes/naive-midnight-example', '2026-03-01T00:00:00'], ['notes/plain-date-example', '2026-03-01']]) {
+      await importFromContent(engine, slug, rule(value), { noEmbed: true });
+      const [row] = await engine.executeRaw<{ d: string | null }>(
+        `SELECT ${validDateSql("frontmatter->>'valid_from'")} AS d FROM pages WHERE slug = $1`, [slug]);
+      expect(row.d).toBe('2026-03-01');
+      const read = await operationsByName.get_page!.handler(ctx as never, { slug, as_of: '2026-06-01' }) as { valid_time: { status: string } };
+      expect(read.valid_time.status).toBe('in_force');
+    }
+  });
+
+  test('validDate reads the stored text; a time of day or another zone stays undated', () => {
+    expect(validDate('2026-03-01T00:00:00.000')).toBe('2026-03-01');
+    expect(validDate('2026-03-01T00:00:00')).toBe('2026-03-01');
+    expect(validDate('2026-03-01T00:00:00.000Z')).toBe('2026-03-01');
+    expect(validDate('2026-03-01T09:00:00.000')).toBeNull();
+    expect(validDate('2026-03-01T00:00:00+02:00')).toBeNull();
+    expect(validDate('2026-02-30T00:00:00.000')).toBeNull();
   });
 });

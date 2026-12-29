@@ -383,8 +383,9 @@ function stringish(v: unknown): string | null {
   if (v instanceof Date) return v.toISOString().slice(0, 10);
   if (typeof v === 'number') return String(v);
   if (typeof v !== 'string') return null;
-  // A YAML date (`since: 2021-04-09`) round-trips through page storage as a UTC-midnight timestamp.
-  return /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$/.test(v) ? v.slice(0, 10) : v;
+  // A YAML date (`since: 2021-04-09`) round-trips through page storage as a UTC-midnight timestamp, a zone-less
+  // YAML midnight as the same text without the Z.
+  return /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z?$/.test(v) ? v.slice(0, 10) : v;
 }
 
 function nameMatch(name: string, slug: string): 'exact' | 'prefix' | null {
