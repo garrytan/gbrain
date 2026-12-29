@@ -670,6 +670,40 @@ fn an_older_version_keeps_the_mark_it_had() {
     assert_eq!(read("bob"), ["open", "private still"]);
 }
 
+/// Two members share a source. What is private there is for the brain's owner, whenever it is marked, and for a source that belongs to them it's theirs.
+#[test]
+fn whom_a_source_is_shared_with_reads_only_what_is_open_there() {
+    let b = Brain::with_people("shared");
+    b.save(&Change::PutSource(Source {
+        id: "s".into(),
+        readers: vec!["bob".into()],
+        ..Source::default()
+    }));
+    let p = b.go(put("p", json!({})));
+    let read = |c: &Caller| {
+        let newest = b.e.store.newest();
+        let listed = newest.readable(c).contains(u32::try_from(p).unwrap());
+        assert_eq!(b.now().read_page(c, p).unwrap().is_some(), listed);
+        listed
+    };
+    let all = || ["owner", "bob", "alice"].map(|w| read(&Caller::member(w)));
+    assert_eq!(all(), [true, true, false]);
+    assert!(!read(&speaking(
+        None,
+        &["member:bob", "group:team"],
+        Some(&["s"])
+    )));
+    b.go(put("p", json!({ "visibility": "private" })));
+    assert_eq!(all(), [true, false, false]);
+    let access = b.e.store.newest().access.clone();
+    assert_eq!(
+        (access.owners_of("s"), access.is_everybodys("s")),
+        (&["owner".to_owned()][..], false)
+    );
+    b.save(&source("s", false, &["bob"]));
+    assert_eq!(all(), [false, true, false]);
+}
+
 /// Old material. It's in no list for anybody, and can still be opened.
 #[test]
 fn an_archived_source_is_in_no_list() {
