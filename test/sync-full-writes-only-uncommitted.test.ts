@@ -2,12 +2,15 @@
 // gone, names them, and writes nothing into the checkout. PGLite, and Postgres when DATABASE_URL is set.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -107,6 +110,52 @@ for (const backend of testBackends()) describe(`[${backend}] full sync without t
     await sync({}, desktop);
     expect(await live()).toEqual(['notes/plan', 'private/journal']);
     expect(await journal()).toEqual(linked);
+  }, 60_000);
+
+  test('a page kept without its file can still be edited, tagged and deleted, and no file is written', async () => {
+    const { repo, sync, live } = await source('foxtrot-example');
+    commit(repo, { 'notes/idea.md': 'Idea', 'notes/tagged.md': 'Tagged', 'notes/gone.md': 'Gone' }, 'three notes');
+    await sync();
+    git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+    await sync({ full: true });
+    await withEnv({ GBRAIN_HOME: home }, () => claimWorktree(engine, 'foxtrot-example', repo)); // PGLite claims the folder with the first write; Postgres waits for the owner
+    const call = async (op: string, slug: string, params: Record<string, unknown>) => {
+      const { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'foxtrot-example' }))!;
+      const result = await withEnv({ GBRAIN_HOME: home }, () => dispatchToolCall(engine, op, { slug, expected_revision: revision, request_id: randomUUID(), ...params }, { remote: false, sourceId: 'foxtrot-example' } as never));
+      expect({ op, error: result.isError ? result.content.map((c: { text?: string }) => c.text).join('') : null }).toEqual({ op, error: null });
+    };
+    await call('put_page', 'notes/idea', { content: note('Idea').replace('The text', 'The new text') });
+    await call('append_page', 'notes/idea', { text: 'One more line.' });
+    await call('add_tag', 'notes/tagged', { tag: 'red' });
+    await call('delete_page', 'notes/gone', {});
+    await sync({ full: true });
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    expect(await live()).toEqual(['notes/idea', 'notes/plan', 'notes/tagged']);
+    const text = (await engine.getPage('notes/idea', { sourceId: 'foxtrot-example' }))!.compiled_truth;
+    expect(text).toContain('The new text of Idea.');
+    expect(text).toContain('One more line.');
+    expect(await engine.getTags('notes/tagged', { sourceId: 'foxtrot-example' })).toEqual(['red']);
+    commit(repo, { 'notes/idea.md': 'Idea' }, 'the note comes back');
+    await sync();
+    expect((await engine.getPage('notes/idea', { sourceId: 'foxtrot-example' }))!.source_path).toBe('notes/idea.md');
+    expect((await engine.getVersions('notes/idea', { sourceId: 'foxtrot-example' })).some(version => version.compiled_truth.includes('The new text of Idea.'))).toBe(true);
+  }, 60_000);
+
+  test('a committed file with a quote mark in its name, or added by a merge commit, is not written back after git rm', async () => {
+    const { repo, sync, live } = await source('golf-example');
+    commit(repo, { 'notes/a "b" note.md': 'Quoted' }, 'quoted');
+    git(repo, 'checkout', '-q', '-b', 'side', 'HEAD~1');
+    commit(repo, { 'notes/side.md': 'Side' }, 'side');
+    git(repo, 'checkout', '-q', 'main');
+    git(repo, 'merge', '-q', '--no-commit', 'side');
+    commit(repo, { 'notes/merged.md': 'Merged' }, 'merge');
+    await sync();
+    expect(await live()).toHaveLength(4);
+    git(repo, 'rm', '-q', 'notes/a "b" note.md', 'notes/merged.md');
+    git(repo, 'commit', '-qm', 'removed');
+    await sync({ full: true });
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+    expect(await live()).toEqual(['notes/plan', 'notes/side']);
   }, 60_000);
 
   test('a code file that comes back unchanged is linked to its page again', async () => {
