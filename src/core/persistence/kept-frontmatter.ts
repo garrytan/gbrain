@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
-import { comparableFrontmatter, parseMarkdown, parseMarkdownHead, type ParseOpts } from '../markdown.ts';
+import { comparableFrontmatter, parseMarkdown, parseMarkdownHead, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
 import { digest } from './digest.ts';
 import { fileContentHash } from './large-file.ts';
 import { secretOnlyInRawText } from './kept-import-file.ts';
@@ -12,7 +12,7 @@ const KEY_LINE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?!-(?:\s|$))[^\s#"'][^\n]*
  * #13043: what a write publishes over a canonical file that holds its page. `content` is gbrain's rendering of the page after
  * the write; the file's own frontmatter stays as the person wrote it (comments, key order, `02134`, `1.10`, dates, quoting)
  * and only the keys the write changes, adds or removes take their lines from the rendering. The body is the rendering's, so
- * its line endings are too. The rendering is published whole when the file has no frontmatter block, when the result would
+ * its line endings are too. The rendering is published whole when the file has no frontmatter block or one gbrain printed, when the result would
  * not read back as exactly `content`, and when a comment holds what looks like a key: gbrain's own commit skips the secret
  * scan. Over a file this already wrote it gives the same bytes back, so a replay and the Git effect find what was published.
  */
@@ -21,6 +21,7 @@ export function keepFrontmatter(slug: string, fileText: string, content: string,
   if (!file || !rendered || file[0] === rendered[0]) return content;
   const read = (text: string) => ({ page: parseMarkdown(text, slug, { activePack }), raw: parseMarkdownHead(text).frontmatter });
   const before = read(fileText), wanted = read(content);
+  if (HEAD.exec(serializePageToMarkdown({ ...before.page, compiled_truth: '', timeline: '' } as never, before.page.tags))?.[0] === file[0]) return content;
   // `type`, `title` and `tags` compare as the page reads them, so `type: Person` stays; one the file leaves out is written.
   const value = ({ page, raw }: ReturnType<typeof read>, key: string) => digest(raw[key] === undefined ? { absent: true }
     : key === 'tags' ? [...new Set(page.tags)].sort() : key === 'type' || key === 'title' ? page[key] : raw[key]);
