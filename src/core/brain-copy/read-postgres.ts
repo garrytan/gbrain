@@ -67,7 +67,7 @@ const FOLDER_RULES = 'access_rules';
 const PAGES_AT_ONCE = 200;
 const BYTES_AT_ONCE = 16 << 20;
 const FACTS_AT_ONCE = 1000;
-const LINKS_AT_ONCE = 200;
+const LINKS_AT_ONCE = 100;
 
 const time = (column: string) => `COALESCE(to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '')`;
 /** A day stays one, and another time keeps its hour. */
@@ -432,6 +432,14 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       for (const r of await read(`SELECT ${page} AS id, to_jsonb(t)::text AS row FROM ${of} r JOIN ${table} t ON t.${on.table} = '${of}' AND t.${on.id} = r.id::text WHERE ${page} = ANY($1::int[]) ORDER BY 1, 2`)) keep(r.id, table, r.row);
     }
   }
+  // What others may see of each link's text. Asked for all these pages together: one question for each page would be most of what a copy asks.
+  const said = new Map<Raw, string>();
+  const allLinks = [...links.values()].flat();
+  for (let at = 0; at < allLinks.length; at += LINKS_AT_ONCE) {
+    const some = allLinks.slice(at, at + LINKS_AT_ONCE);
+    const shown = await worldLinkContexts(tx, true, some as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) }));
+    for (const [i, l] of some.entries()) said.set(l, s(shown[i]?.context));
+  }
   const all: Raw[] = [];
   for (const p of rows) {
     const id = n(p.id);
@@ -474,12 +482,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     }
     // What Postgres would show only the owner on a page others may read says so, for the day they may read this one.
     const forOwner = (row: Raw, isOpen: boolean) => ({ ...kept(row.row), ...(isOpen ? {} : { private: true }) });
-    let edges: Raw[] = links.get(id) ?? [];
-    const shown: Raw[] = [];
-    for (let at = 0; at < edges.length; at += LINKS_AT_ONCE) {
-      shown.push(...await worldLinkContexts(tx, true, edges.slice(at, at + LINKS_AT_ONCE) as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) })));
-    }
-    edges = everybody ? shown : edges.map((l, i) => ({ ...l, for_owner: s(shown[i]?.context) !== s(l.context) }));
+    const edges: Raw[] = (links.get(id) ?? []).map(l => (everybody ? { ...l, context: said.get(l) ?? '' } : { ...l, for_owner: said.get(l) !== s(l.context) }));
     // The other side hides an entry only with its page. What Postgres shows nobody else, such as one from a private meeting or somebody's own take, stays beside an open page, where only the owner sees it. So does what it shows nobody at all.
     const mayGo = (table: string, row: Raw) => {
       if (row.shown === true && (!everybody || row.open === true)) return true;
