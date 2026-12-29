@@ -19,13 +19,13 @@ export interface FenceBody { id?: number | string | null; compiled_truth?: strin
 const VERSION_BATCH = 50;
 const VERSIONS_MAX = 1000;
 
-const rowKey = (row: { row_num: number | null; fact: string; visibility?: string | null }) => `${Number(row.row_num)}\u0000${row.fact}\u0000${row.visibility ?? 'private'}`;
+export const fenceRefKey = (row: { row_num: number | null; fact: string; visibility?: string | null }) => `${Number(row.row_num)}\u0000${row.fact}\u0000${row.visibility ?? 'private'}`;
 
 /** The (row number, claim, visibility) of every row a body's facts fence holds; nothing for a body that was not read whole. */
 export function fenceRowKeys(body: FenceBody, slug: string, sourceId: string): Set<string> {
   if (bodyUnread(body) || body.compiled_truth == null) return new Set();
   const scan = scanCanonicalFences({ compiled_truth: body.compiled_truth, timeline: body.timeline ?? '', slug });
-  return new Set(extractFactsFromFenceText(scan.facts, slug, sourceId).map(rowKey));
+  return new Set(extractFactsFromFenceText(scan.facts, slug, sourceId).map(fenceRefKey));
 }
 
 /** fenceRowKeys of a stored page, a segmented one read from the runs that hold its fence markers. */
@@ -34,7 +34,7 @@ export async function pageFenceRowKeys(db: BrainEngine, page: FenceBody, slug: s
     return fenceRowKeys(page, slug, sourceId);
   }
   const view = await segmentedFactsFenceView(db, { id: Number(page.id), slug, source_id: sourceId });
-  return new Set(extractFactsFromFenceText([...view.body.facts, ...view.timeline.facts], slug, sourceId).map(rowKey));
+  return new Set(extractFactsFromFenceText([...view.body.facts, ...view.timeline.facts], slug, sourceId).map(fenceRefKey));
 }
 
 /**
@@ -54,7 +54,7 @@ export async function factsFenceHeld(db: BrainEngine, input: { sourceId: string;
      WHERE g.source_id = $1 AND g.kind = $2 AND g.owner_key = $3 AND g.state <> 'held' AND i.action <> 'retired' AND i.item_key = ANY($4::text[])`,
   [sourceId, FACT_FENCE_KIND, fenceOwnerKey(slug), open().map(keyOf)])).map(row => row.item_key));
   for (const row of open()) if (recorded.has(keyOf(row))) held.add(Number(row.id));
-  const markHeld = (keys: Set<string>) => { for (const row of open()) if (keys.has(rowKey(row))) held.add(Number(row.id)); };
+  const markHeld = (keys: Set<string>) => { for (const row of open()) if (keys.has(fenceRefKey(row))) held.add(Number(row.id)); };
   if (input.prior) markHeld(new Set(input.prior));
   let before: number | null = null;
   let complete = !open().length || !(await db.executeRaw(`SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id
