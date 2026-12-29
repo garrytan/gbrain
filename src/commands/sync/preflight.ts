@@ -27,7 +27,7 @@ import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, 
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
-import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { confirmRangeRenames, confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
   isWithinRoot,
@@ -1206,7 +1206,7 @@ async function computeFilteredDelta(
     );
     return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
   }
-  const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
+  const confirmed = await confirmRangeRenames(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
   const manifest = importWorkingTree ? mergeSyncManifests(confirmed, workingTreeManifest) : confirmed;
   if (company) {
     manifest.added.push(...manifest.renamed.map(rename => rename.to));

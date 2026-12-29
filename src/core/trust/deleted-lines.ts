@@ -17,8 +17,10 @@ export function readsFile(trust: WriteTrust | null): boolean {
 }
 
 const WAITS = (tp: string) => `${tp}.status = 'pending' AND ${tp}.action = 'forget' AND ${tp}.before_state->>'from_file' = 'true'`;
+/** A fact waits after a deletion, or after the owner reworded it in the file: then its new words stand there and a `supersede_fact` proposal asks about the old ones. */
+const FACT_WAITS = (tp: string) => `((${WAITS(tp)}) OR (${tp}.status = 'pending' AND ${tp}.action = 'supersede_fact' AND ${tp}.before_state->>'reworded_in_file' = 'true'))`;
 /** The fact row `f` waits for the owner's decision. */
-export const waitingFactSql = (f: string) => `EXISTS (SELECT 1 FROM trust_proposals wait_tp WHERE wait_tp.target_table = 'facts' AND wait_tp.target_id = ${f}.id AND ${WAITS('wait_tp')})`;
+export const waitingFactSql = (f: string) => `EXISTS (SELECT 1 FROM trust_proposals wait_tp WHERE wait_tp.target_table = 'facts' AND wait_tp.target_id = ${f}.id AND ${FACT_WAITS('wait_tp')})`;
 
 /** For a waiting proposal `tp`: the slug its note has now, and what the line says. */
 export const waitingLineSql = (tp: string) => ({
@@ -42,7 +44,7 @@ export async function waitingTimelineRows(engine: BrainEngine, ids: readonly num
 /** How many live facts of each note wait: `extract_facts` leaves such a note alone, since it would expire a fact the file doesn't have. */
 export async function waitingFactPages(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
   const rows = await engine.executeRaw<{ slug: string; n: number }>(`SELECT f.source_markdown_slug AS slug, count(*)::int AS n FROM trust_proposals tp JOIN facts f ON f.id = tp.target_id
-    WHERE tp.source_id = $1 AND tp.target_table = 'facts' AND ${WAITS('tp')} AND f.expired_at IS NULL AND f.row_num IS NULL AND f.source_markdown_slug IS NOT NULL GROUP BY 1`, [sourceId]);
+    WHERE tp.source_id = $1 AND tp.target_table = 'facts' AND ${FACT_WAITS('tp')} AND f.expired_at IS NULL AND f.row_num IS NULL AND f.source_markdown_slug IS NOT NULL GROUP BY 1`, [sourceId]);
   return new Map(rows.map(row => [row.slug, Number(row.n)]));
 }
 

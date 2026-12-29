@@ -125,11 +125,15 @@ only — never content.
   the error stands and the sweep resumes the segment. Only the writeback
   lane re-queues a busy-writer refusal.
 
-**Single-corpus-dir invariant:** the hook resolves the corpus dir from file
-config while serve resolves it from DB config. Keep
-`dream.synthesize.session_corpus_dir` consistent (or unset on both) — a split
-resolves as a typed `not_found` skip on the flush and the sweep extracts from
-wherever the hook actually wrote.
+**Two corpus folders are fine:** the hook never opens the database, so it writes
+to the folder `config.json` names, else to the default one, while
+`gbrain config set dream.synthesize.session_corpus_dir` changes the database. The
+sweep, the serve's flush and drain, `sweep --retry-failed`, `sweep
+--assign-corpus` and `doctor` therefore read both folders on your own brain
+(`sessionCorpusDirs`). A mounted brain reads only a folder its own settings name,
+and never your sessions. A database that only `GBRAIN_DATABASE_URL` or
+`DATABASE_URL` names is read as before: one folder, the one in its settings or
+else the default. Put its address in `config.json` to have both read.
 
 **A folder of your own is safe to name there.** Only in gbrain's default folder
 does the end of a session delete old files. In any other folder nothing is

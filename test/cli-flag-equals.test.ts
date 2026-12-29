@@ -429,6 +429,7 @@ describe('#7619 split rules', () => {
       'src/core/persistence/hosted-repo.ts': 'git child argv',
       'src/core/persistence/sync-freshness.ts': 'git child argv',
       'src/core/persistence/sync-origin-evidence.ts': 'git child argv',
+      'src/core/sync-unseen-moves.ts': 'git child argv',
       'src/core/persistence/sync-undone-rename.ts': 'git child argv',
       'src/core/persistence/topology-filesystem.ts': 'git child argv',
       'src/core/persistence/worktree-refresh.ts': 'git child argv',

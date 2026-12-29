@@ -2393,6 +2393,15 @@
             "terminates": true,
             "thinClientCheck": false,
             "unconditionalFor": []
+          },
+          {
+            "condition": "command === 'transcripts' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": false,
+            "thinClientCheck": false,
+            "unconditionalFor": []
           }
         ],
         "thinClient": "route-then-refuse",

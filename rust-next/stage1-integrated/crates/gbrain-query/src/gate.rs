@@ -10,7 +10,7 @@
 
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Body, Page};
-use gbrain_records::store::{Part, Replaced, Result, Snapshot, Store};
+use gbrain_records::store::{Part, Replaced, Result, Snapshot, Store, Way};
 use gbrain_search::Pages;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,6 +34,11 @@ struct Given {
     /// The save each page's text is from. None if the caller was told that there is no such page.
     pages: HashMap<u32, Option<u64>>,
     replaced: Vec<(u32, usize, Part<Replaced>)>,
+    superseded: Vec<(u32, bool)>,
+}
+
+fn is_superseded(at: &Snapshot, caller: &Caller, page: u32) -> Result<bool> {
+    Ok(!at.read_links(caller, u64::from(page), Way::To, &["supersedes"], 1)?.items.is_empty())
 }
 
 /// Whether this caller is somebody the brain knows, and not disabled.
@@ -105,6 +110,13 @@ impl<'a> Gate<'a> {
         Ok(found)
     }
 
+    /// Whether a page that the caller may read says that it `supersedes` this one.
+    pub fn superseded(&self, page: u32) -> Result<bool> {
+        let found = is_superseded(&self.snapshot, self.caller, page)?;
+        self.given.borrow_mut().superseded.push((page, found));
+        Ok(found)
+    }
+
     /// The last look before anything leaves. The last save it took in, or None if the question has to be asked again.
     pub fn unchanged(&self) -> Result<Option<u64>> {
         let now = self.store.snapshot()?;
@@ -116,6 +128,11 @@ impl<'a> Gate<'a> {
         }
         for (page, max, found) in &given.replaced {
             if now.read_replaced(self.caller, u64::from(*page), *max)? != *found {
+                return Ok(None);
+            }
+        }
+        for (page, found) in &given.superseded {
+            if is_superseded(&now, self.caller, *page)? != *found {
                 return Ok(None);
             }
         }

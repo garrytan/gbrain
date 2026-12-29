@@ -14,7 +14,7 @@ import { parseMarkdown } from '../../core/markdown.ts';
 import { isPrivatePage } from '../../core/search/private-visibility.ts';
 import { createProgress } from '../../core/progress.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests } from '../../core/sync-delta.ts';
-import { confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, workingTreeHead, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { confirmRangeRenames, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, workingTreeHead, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import { DEFAULT_SOURCE_ID, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdUnreadableRenames, screenLegacyFile, type LegacyHolds } from './holds.ts';
@@ -51,11 +51,10 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
   if (!previousCommit || delta?.status !== 'ok') return { failedFiles: [], ...await followUnchangedText(engine, sourceId, input) };
 
   const modePath = (path: string) => pagePath(path) ?? path;
-  const confirm = (base: string, target: string | null, manifest: SyncManifest) => confirmRenameIdentities(engine, gitContextRoot, base, target, manifest,
-    { sourceId, sourcePathOf: modePath, holdUnreadable: !!holds?.active });
-  const committed = await confirm(previousCommit, headCommit, delta.manifest);
+  const confirmOpts = { sourceId, sourcePathOf: modePath, holdUnreadable: !!holds?.active };
+  const committed = await confirmRangeRenames(engine, gitContextRoot, previousCommit, headCommit, delta.manifest, confirmOpts);
   // The walk reads the working tree, so an uncommitted rename counts too.
-  const uncommitted: ConfirmedManifest = await confirm('HEAD', null, (await buildLosslessWorkingTreeManifest(gitContextRoot)).manifest);
+  const uncommitted: ConfirmedManifest = await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, (await buildLosslessWorkingTreeManifest(gitContextRoot)).manifest, confirmOpts);
   const later = new Map(uncommitted.renamed.map(pair => [pair.from, pair]));
   for (const pair of committed.renamed) {
     const next = later.get(pair.to);

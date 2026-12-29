@@ -34,6 +34,7 @@ import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from
 import { pageReadFilter } from './read-policy-sql.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { safeSplitIndex } from '../text-safe.ts';
+import { strikeWithdrawnFacts } from '../page-state/snapshot.ts';
 import { chunkFenceMarker, loadFenceChunkOverlay, ownRowsOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
@@ -1238,6 +1239,7 @@ async function readEvidencePages(engine: BrainEngine, requests: ChunkWindowReque
     chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
     maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
   });
+  await strikeWithdrawnFacts((sql, params) => engine.executeRaw(sql, params), rows.filter(p => !p.segmented));
   for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
   return rows;
 }

@@ -201,7 +201,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
         const replacement = fresh.has(Number(g.row_num)) ? await at(Number(g.row_num)) : undefined;
         if (replacement) {
           refs.push((await recordContestedFact(db, { sourceId, oldId: Number(g.id), oldTier: storedTrustTier(g.trust_tier), newId: Number(replacement.id),
-            newTier: storedTrustTier(replacement.trust_tier), guard: 'fence_projection',
+            newTier: storedTrustTier(replacement.trust_tier), guard: 'fence_projection', rewordedInFile: readsFile(await writerTrust(db)),
             ...(widened.has(Number(g.row_num)) ? { visibility: { from: widened.get(Number(g.row_num))!.from, to: 'world' } } : {}) })).proposal_ref);
         } else {
           const { id } = await insertTrustProposal(db, { action: 'forget', sourceId, target: { table: 'facts', id: Number(g.id) }, proposer: 'fence_projection',
