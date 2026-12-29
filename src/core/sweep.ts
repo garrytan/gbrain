@@ -61,7 +61,6 @@ import { isSegmentedPage } from './page-body/page-shape.ts';
 import { TextScanLimitError } from './text-scan.ts';
 import { recordLinkExtractionFailures } from './persistence/links-extraction-holds.ts';
 import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
-import { speakerOf } from './context/session-speaker.ts';
 
 /** Delay before the serve-startup sweep fires (post-connect settle). */
 export const STARTUP_SWEEP_DELAY_MS = 3_000;
@@ -828,7 +827,7 @@ async function runCorpusIngestPass(
   // files even when the brain cannot extract — otherwise they linger eligible
   // and a later re-enable would extract text the operator already revoked.
   const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
-  const { resolveCorpusFileSource } = await import('./context/corpus-source.ts');
+  const { factsOfSession, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   const gate = await resolveCaptureGate(engine);
   const retireCandidatesIfOff = async (): Promise<Set<string>> => {
     const retired = new Set<string>();
@@ -952,7 +951,7 @@ async function runCorpusIngestPass(
         // notability filter so batch-extracted turns are indistinguishable
         // from prompt-harvested ones.
         source: wbMeta ? 'hook:writeback' : 'sweep:corpus',
-        ...speakerOf(full),
+        ...factsOfSession(full),
         mode: 'inline',
         remote: false,
         abortSignal: signal,
@@ -960,7 +959,7 @@ async function runCorpusIngestPass(
         turnAt: corpusTurnAt(name, windows.corpusFactTime(fileStat.mtime_ms), log),
         reAdmitFileRefusals: true,
         ...(wbMeta && gate.mode === 'salient' ? { notabilityFilter: 'medium-and-up' as const } : {}),
-        // visibility deliberately unset → resolveDefaultVisibility [ENG-8]
+        // visibility unset unless the session is private → resolveDefaultVisibility [ENG-8]
       };
       // #5812: pasted blocks never reach the extractor (file unchanged). A wb
       // file is one gated turn: one call. Every other corpus file is windowed

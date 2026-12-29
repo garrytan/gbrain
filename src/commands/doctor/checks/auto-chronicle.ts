@@ -12,6 +12,7 @@ import {
   autoChronicleSetting, chronicleSettings,
 } from '../../../core/chronicle/config.ts';
 import { describeChronicleActivity, readChronicleDuplicateEvents, readChronicleLedgerStats } from '../../../core/chronicle/ledger-stats.ts';
+import { readChronicleDroppedPages } from '../../../core/engine-sql/chronicle-dropped-pages.ts';
 import { CHRONICLE_REASONS, CHRONICLE_RUN_NOW_ARGV, chronicleBackfillArgv } from '../../../core/chronicle/reasons.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import type { ReadinessState } from '../../../core/readiness.ts';
@@ -71,6 +72,7 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
   } else {
     const stats = await readChronicleLedgerStats(engine);
     const chat = await chatAvailable();
+    const dropped = stats.available ? await readChronicleDroppedPages(engine) : { pages: 0, since: null };
     const activity = stats.available ? describeChronicleActivity(stats, settings.dailyLimit)
       : 'The chronicle ledger is not created yet; run `gbrain apply-migrations --yes --no-autopilot-install`.';
     const summary = { enabled: true, source: raw == null ? 'default' : 'explicit', daily_limit: settings.dailyLimit,
@@ -92,6 +94,13 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
       checks.push({ name: 'auto_chronicle', ...warn(reason,
         `auto_chronicle is on; ${stats.last7d.failed} automatic extraction(s) failed in 7 days, most often ${reason}: ${entry.meaning(ctxFix)} ${activity}`,
         fix, { ...summary, readiness: 'degraded' }) });
+    } else if (dropped.pages > 0 && dropped.since) {
+      const fix = CHRONICLE_REASONS.no_write_decision.fix({ since: dropped.since });
+      checks.push({ name: 'auto_chronicle', ...warn('no_write_decision',
+        `auto_chronicle is on; ${dropped.pages} page(s) saved in the last 30 days were never read for events: a tag, timeline entry or lint fix changed them before the ` +
+        `nightly run, and an earlier release then dropped them (#14088). This release keeps such pages. Preview: \`${command(fix.preview_argv!)}\`; ` +
+        `reading them is paid, so ask the user first. ${activity}`,
+        fix, { ...summary, dropped_pages: dropped.pages, readiness: 'degraded' }) });
     } else {
       const limited = stats.pending > 0 && stats.autoCalls24h >= settings.dailyLimit
         ? ' The daily limit is used up, so pending pages wait for a free slot; raising chronicle.auto_daily_limit needs the user\'s agreement.' : '';

@@ -191,6 +191,18 @@ describe('S6 on', () => {
     expect(rows[0]).toMatchObject({ slot: 'recall_needed', mode: 'on', outcome: 'fire', call_site: 'turn_context', lane: 'hot', answer_value: 0.9, error_reason: null });
   });
 
+  test('a forgotten fact in the found piece is not put before the model', async () => {
+    transport({ p: 0.9 });
+    await setConfig(S6_ON);
+    const claim = 'Zebrafish tank leaks each morning';
+    await importFromContent(engine, 'notes/tank', `---\ntitle: Tank\ntype: note\n---\n\n| 4 | ${claim} | fact | 1.0 | world | medium |  |  | test |  |\n\nThe zebrafish tank stands by the door.\n`, { noEmbed: true });
+    const ask = async () => (await turn('why does the zebrafish tank smell each morning?')).pointers.find(p => p.slug === 'notes/tank')?.synopsis;
+    expect(await ask()).toContain(claim);
+    await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1))", [claim]);
+    expect(await ask()).toBe('The zebrafish tank stands by the door.');
+    await engine.executeRaw("DELETE FROM pages WHERE slug = 'notes/tank'");
+  });
+
   test('below threshold on a silent reflex: no_fire, block unchanged', async () => {
     transport({ p: 0.3 });
     await setConfig(S6_ON);

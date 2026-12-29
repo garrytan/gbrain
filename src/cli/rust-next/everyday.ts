@@ -167,7 +167,7 @@ async function correct(run: Engine, params: Params, caller: Caller, key: Key): P
     try {
       fact = old
         ? await run('remember', given({ fact: corrected, provenance, entity: entity ?? (old.about || undefined), replaces: fact_id, content_origin: 'user_said', source_id: old.source_id, visibility: old.is_private ? 'private' : undefined, request_id: request }))
-        : await run('forget', { fact_id, reason: `corrected: ${rule}`, request_id: request });
+        : await run('forget', { fact_id, reason: 'corrected', request_id: request });
     } catch (e) {
       if (codeOf(e) !== 'internal_error') throw e;
       throw opError('internal_error', `It isn't known whether the fact was put right: ${(e as Error).message}`, 'Repeat the same call of correct: what was saved is not saved twice.', { retryable: true });

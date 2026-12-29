@@ -232,7 +232,7 @@ export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): str
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--') break;
-    const m = /^--([a-z0-9][a-z0-9-]*)(=[\s\S]*)?$/i.exec(a);
+    const m = /^--([a-z0-9_][a-z0-9_-]*)(=[\s\S]*)?$/i.exec(a);
     if (!m) continue;
     // Casing typo = unknown flag: every handler in the repo is
     // case-sensitive-lowercase, so `--MIGRATE-ONLY` passing validation would
