@@ -86,7 +86,7 @@ async function converse(bin: string, what: string, dir: string, begin: unknown, 
   }
   return last;
 }
-function reason(errors: string): { code: string; message: string } {
+export function reason(errors: string): { code: string; message: string } {
   const line = errors.trim().split('\n').at(-1) ?? '';
   try {
     const { error } = JSON.parse(line) as { error?: { code?: string; message?: string } };
@@ -122,24 +122,8 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   try {
     const bin = deps.bin ?? await engineProgram(loadConfig());
     engine = await (deps.open ?? openPostgres)();
-    return await engine.transaction(tx => withEngineScope(tx, async () => {
-      await atOneMoment(tx);
-      const seen = await survey(tx, columnOf, leaveOut);
-      const begin = { from: seen.from, columns: seen.columns };
-      const say = json ? () => undefined : err;
-      if (command === 'copy') {
-        await converse(bin, 'copy', dir, begin, first => {
-          if (first.whole) { say('This copy is complete already.'); return null; }
-          const after = Number(first.after ?? 0);
-          if (after) say(`Going on after row ${after}.`);
-          return readBrain(tx, seen, after, nothingSent());
-        }, said => { if (said.saved_to) say(`Saved to row ${String(said.saved_to)}.`); });
-        say('Everything is in. Comparing both brains, row by row.');
-      }
-      const sent = nothingSent();
-      const found = await converse(bin, 'compare', dir, begin, first => readBrain(tx, { ...seen, factsAfter: Number((first.from as { pages?: unknown } | undefined)?.pages ?? seen.factsAfter) }, 0, sent), () => undefined) as unknown as Compared;
-      return report(await countAgain(tx), seen, sent, found, json, out);
-    }), { readOnly: true });
+    const all = await copyBrain(engine, bin, dir, leaveOut, json ? () => undefined : err, command);
+    return report(all, json, out, A_COPY) ? 0 : 1;
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
     if (json) out(JSON.stringify({ ok: false, about: A_COPY, error: e.toJSON() }));
@@ -150,14 +134,37 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   }
 }
 
-function report(counted: Record<string, number>, seen: Survey, sent: Sent, found: Compared, json: boolean, out: (line: string) => void): number {
+export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared }
+/** Copies the brain, or goes on with it, and compares both. All of it sees one moment of the brain. */
+export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy'): Promise<Copied> {
+  return engine.transaction(tx => withEngineScope(tx, async () => {
+    await atOneMoment(tx);
+    const seen = await survey(tx, columnOf, leaveOut);
+    const begin = { from: seen.from, columns: seen.columns };
+    if (command === 'copy') {
+      await converse(bin, 'copy', dir, begin, first => {
+        if (first.whole) { say('This copy is complete already.'); return null; }
+        const after = Number(first.after ?? 0);
+        if (after) say(`Going on after row ${after}.`);
+        return readBrain(tx, seen, after, nothingSent());
+      }, said => { if (said.saved_to) say(`Saved to row ${String(said.saved_to)}.`); });
+      say('Everything is in. Comparing both brains, row by row.');
+    }
+    const sent = nothingSent();
+    const found = await converse(bin, 'compare', dir, begin, first => readBrain(tx, { ...seen, factsAfter: Number((first.from as { pages?: unknown } | undefined)?.pages ?? seen.factsAfter) }, 0, sent), () => undefined) as unknown as Compared;
+    return { counted: await countAgain(tx), seen, sent, found };
+  }), { readOnly: true });
+}
+
+/** Says what was compared, and whether everything is there. */
+export function report({ counted, seen, sent, found }: Copied, json: boolean, out: (line: string) => void, about: string, more: Record<string, unknown> = {}): boolean {
   const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes };
   const counts = Object.entries(counted).map(([kind, there]) => ({ kind, postgres: there, copy: (found.here[kind] ?? 0) + (beside[kind] ?? 0) }));
   const ok = found.private_marks.count === 0 && found.differences.count === 0 && counts.every(c => c.postgres === c.copy);
   if (json) {
-    out(JSON.stringify({ ok, about: A_COPY, private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, files: found.files, private: sent, hidden_only_here: found.hidden_only_here,
+    out(JSON.stringify({ ok, about, ...more, private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, files: found.files, private: sent, hidden_only_here: found.hidden_only_here,
       left_out: seen.leftOut, not_needed: seen.notNeeded, settings_not_copied: seen.settings, search_settings: seen.searchSettings, notes: seen.notes }));
-    return ok ? 0 : 1;
+    return ok;
   }
   const rows = (d: Differences) => d.first.slice(0, 20).map(r => `    ${r.what} ${r.name}: ${typeof r.how === 'string' ? r.how : JSON.stringify(r.how)}`);
   out(`Private marks: ${found.private_marks.count === 0 ? 'the same' : `${found.private_marks.count} differ`} (${sent.private_pages} pages, ${sent.private_versions} versions and ${sent.private_facts} facts are for the owner alone).`);
@@ -179,7 +186,7 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
   if (seen.notNeeded.length) out(`Not copied, because only Postgres needs them (logs, jobs and caches): ${seen.notNeeded.map(t => `${t.table} ${t.rows}`).join(', ')}.`);
   if (seen.settings.length) out(`Settings, not copied: ${seen.settings.join(', ')}.`);
   const search = Object.entries(seen.searchSettings);
-  if (search.length) {
+  if (search.length && !('moved_to' in more)) {
     out('These settings are on here. On the rust-next brain, set them again:');
     for (const [key, value] of search) out(`  gbrain config set ${key} ${/^[\w.:/@-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`}`);
   }
@@ -189,6 +196,6 @@ function report(counted: Record<string, number>, seen: Survey, sent: Sent, found
     for (const { name, why } of files.none.slice(0, NAMED_WITHOUT_FILE)) out(`  ${name}: ${why}`);
     if (files.none.length > NAMED_WITHOUT_FILE) out(`  and ${files.none.length - NAMED_WITHOUT_FILE} more: --json names them all.`);
   }
-  out(A_COPY);
-  return ok ? 0 : 1;
+  out(about);
+  return ok;
 }

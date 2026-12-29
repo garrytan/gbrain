@@ -248,6 +248,7 @@ fn saving(id: &str, files: &[(&str, Option<&str>)]) -> Saving {
         purged: Vec::new(),
         undone: false,
         moved_from: None,
+        restores: false,
         after: String::new(),
         frees: Vec::new(),
         answer: Value::Null,
