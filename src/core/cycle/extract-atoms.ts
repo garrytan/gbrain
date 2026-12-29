@@ -1099,10 +1099,10 @@ export async function runPhaseExtractAtoms(
     // disposition instead of a completion stamp (extract-atoms-input.ts).
     let origin: AtomOrigin | null = null;
     try {
-      const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }) : undefined;
       const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
       const mailThread = sourcePage?.type === 'email' && typeof sourcePage.frontmatter?.thread_id === 'string';
       const typed = item.kind === 'page' ? await readTypedPage(engine, { slug: item.slug, source_id: sourceId }, item.content) : item.content;
+      const omitRows = item.kind === 'page' ? await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: typed }) : undefined;
       const input = item.kind === 'page'
         ? extractAtomsInput({ ...item, content: typed }, maxInputChars, (await readPageWatermark(engine, sourceId, item.slug, 'extract_atoms')).stored, omitRows, mailThread ? clipLongMessages : undefined)
         : extractAtomsInput(item, maxInputChars, await readTranscriptWatermark(engine, sourceId, item));

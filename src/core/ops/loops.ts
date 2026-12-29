@@ -295,7 +295,7 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
 
 /**
  * The loops a remote reader gets: not one the owner hid, nor one whose page is gone or closed to that reader. The owner keeps hidden ones and those of a page that is gone.
- * A counterparty page closed to that reader isn't named (#13293): the mail's own address stays, and a filter by that page finds nothing.
+ * A counterparty page that reader cannot open, or that is gone, isn't named (#13293): the mail's own address stays, and a filter by that page finds nothing.
  */
 async function loopsForOthers(ctx: OperationContext, loops: OpenLoopRow[], filter?: string): Promise<OpenLoopRow[]> {
   const owner = !worldOnlyFacts(ctx.remote);
@@ -308,7 +308,8 @@ async function loopsForOthers(ctx: OperationContext, loops: OpenLoopRow[], filte
     const page = `${loop.source_id}\u0000${loop.page_slug}`;
     return !loop.page_slug || (owner ? !closed.has(page) : readable.has(page));
   }).flatMap(loop => {
-    if (!loop.counterparty_slug || !closed.has(`${loop.counterparty_source_id ?? loop.source_id}\u0000${loop.counterparty_slug}`)) return [loop];
+    const person = `${loop.counterparty_source_id ?? loop.source_id}\u0000${loop.counterparty_slug}`;
+    if (!loop.counterparty_slug || (owner ? !closed.has(person) : readable.has(person))) return [loop];
     return filter && filter !== loop.counterparty_email ? [] : [{ ...loop, counterparty_slug: null, counterparty_source_id: null }];
   });
 }

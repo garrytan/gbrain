@@ -91,3 +91,7 @@ test('a page date before 1990 is kept in the dotted form as in the others', () =
   const day = (date: string) => computeEffectiveDate({ slug: 'notes/a', frontmatter: { date }, createdAt: never, updatedAt: never }).date?.toISOString();
   expect([day('12.04.1955'), day('1955-04-12')]).toEqual([at('1955-04-12'), at('1955-04-12')]);
 });
+
+test('a date written year first is read whatever stands after it', () => {
+  expect(parseDateLoose('2024-03-15 (v1.99.00)')?.toISOString().slice(0, 10)).toBe('2024-03-15');
+});

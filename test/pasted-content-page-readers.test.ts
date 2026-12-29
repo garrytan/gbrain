@@ -27,7 +27,7 @@ import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { truthLead } from '../src/core/page-body/segment-blocks.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { pasteCarriedInto, readTypedPage, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
+import { carryInWindow, pasteCarriedInto, readTypedPage, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
 import { parseConversation } from '../src/core/conversation-parser/parse.ts';
 import { splitIntoSegments, keepQuietClaimsForMessages, ownerHasSurvivingTextInSegment } from '../src/core/facts/conversation-windows.ts';
 import { renderSessionParts } from '../src/core/transcripts/render.ts';
@@ -400,7 +400,7 @@ describe('pasteCarriedInto', () => {
     expect(await into([open, `**User** ${at(2)}: a new message`])).toBeNull();
   });
   test('without the part before it, a closing tag alone still marks a piece', async () => {
-    expect(await pasteCarriedInto(parts([]), { slug: 's-p2' }, `**User** ${at(1)}: y </pasted_content id="1"> mine`)).toEqual({ at: 0, before: '<pasted_content id="">' });
+    expect(await pasteCarriedInto(parts([]), { slug: 's-p2' }, `**User** ${at(1)}: y </pasted_content id="1"> mine`)).toMatchObject({ at: 0, before: '<pasted_content id="">' });
   });
   test('an indented line, a tag cut in two and a new message in the same minute at the cut', async () => {
     expect(await typed([open, page(`**User** ${at(1)}:     indented();\n</pasted_content id="1"> mine`)])).toBe(`**User** ${at(1)}: mine`);
@@ -476,18 +476,30 @@ describe('pasteCarriedInto', () => {
     }
   });
 
-  test('read from the page\'s newest window, the rest of a paste is found wherever the window starts', () => {
-    const carry = { at: 1, before: 'mine <pasted_content id="1">\nx', from: 0 };
-    const note = `**User** ${at(1)}: My short note.`;
+  test('read from the page\'s newest window, only the message that continues a paste loses it', () => {
     const rest = `**User** ${at(1)}: SOMEONE wrote this.\n</pasted_content id="1"> too`;
+    const carry = { at: 1, before: 'mine <pasted_content id="1">\nx', text: 'SOMEONE wrote this.\n</pasted_content id="1"> too' };
+    const note = `**User** ${at(1)}: My short note.`;
     const later = `**User** ${at(3)}: My next message.`;
+    const read = (window: string) => {
+      const { messages } = parseConversation(window);
+      return splitIntoSegments(messages, { pasteCarry: carryInWindow(carry, messages) }).flatMap(segment => segment.messages.map(m => m.text)).join('\n');
+    };
     for (const window of [page(note, rest, later), page('the end of the note', rest, later), page(rest, later)]) {
-      for (const read of [typedPageText(window, carry), splitIntoSegments(parseConversation(window).messages, { pasteCarry: carry }).flatMap(segment => segment.messages.map(m => m.text)).join('\n')]) {
-        expect(read).toContain('too');
-        expect(read).not.toContain('SOMEONE');
-      }
+      expect(read(window)).toContain('too');
+      expect(read(window)).not.toContain('SOMEONE');
+      expect(read(window)).toContain('My next message.');
     }
-    expect(typedPageText(page(note, rest, later), carry)).toContain('My next message.');
+    expect(read(page(note, rest, later))).toContain('My short note.');
+    expect(read(page(later, `**User** ${at(4)}: My last message.`))).toBe('My next message.\nMy last message.');
+  });
+
+  test('a Facts section gbrain wrote after an unclosed paste stays, and one inside a paste goes', () => {
+    const section = `## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim |\n|---|---|\n| 1 | Alice rents the harbor office |\n${FACTS_FENCE_END}`;
+    const open = `**User** ${at(1)}: mine <pasted_content id="1">\nSOMEONE wrote this.`;
+    expect(typedPageText(page(open, section))).toContain(section);
+    expect(typedPageText(page(open, section))).not.toContain('SOMEONE');
+    expect(typedPageText(`${page(open, section)}\n</pasted_content id="1"> too`)).toBe(`**User** ${at(1)}: mine   too`);
   });
 
   test('after an unclosed paste at the end of a part, a new message in the same minute is left out rather than risk the paste; one a minute later is read', async () => {

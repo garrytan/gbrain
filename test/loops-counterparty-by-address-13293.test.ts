@@ -122,6 +122,12 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await promise('Drew Example', 'drew@example.invalid')).toMatchObject({ page: 'people/drew-example', fact: 'people/drew-example' });
   }, 60_000);
 
+  test('a first name from an address on no card is nobody\'s, also when the only card with that name has no address', async () => {
+    await page('people/quinn-example', 'type: person\ntitle: Quinn Example\naliases: [Quinn]');
+    expect(await promise('Quinn', 'quinn@elsewhere.example.invalid')).toMatchObject({ page: null, email: 'quinn@elsewhere.example.invalid', fact: null, edges: [] });
+    expect(await promise('Quinn', '')).toMatchObject({ page: 'people/quinn-example' });
+  }, 60_000);
+
   test('without an address, a name two people share names neither', async () => {
     const loop = await promise('Alex Example', '');
     expect(loop).toMatchObject({ page: null, fact: null, edges: [] });
@@ -164,10 +170,17 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       expect(await call('open_loops', { ...params, counterparty: 'people/private-zed' })).not.toContain(loop.threadId);
       expect(await call('open_loops', { ...params, counterparty: 'zed@example.invalid' })).toContain(loop.threadId);
     }
+    await page('people/gone-contact', 'type: person\ntitle: Gone Contact\nemail: gone@example.invalid\nvisibility: private');
+    expect(await promise('Accounts', 'gone@example.invalid', 'owed_to_me')).toMatchObject({ page: 'people/gone-contact' });
     expect((await runPhaseLearningDerive(engine, { runId: crypto.randomUUID(), dryRun: false })).status).toBe('ok');
     const learned = { since: '2026-01-01T00:00:00Z', limit: 100 };
     expect(await call('learned', learned, false)).toContain('people/private-zed');
     expect(await call('learned', learned)).not.toContain('private-zed');
     expect(await call('learned', learned)).toContain('"subject":"people/alex-example"');
+    await engine.executeRaw(`DELETE FROM pages WHERE source_id = $1 AND slug = 'people/gone-contact'`, [SRC]);
+    for (const [tool, params] of [['open_loops', { limit: 50 }], ['open_loops', { group_by: 'none' }], ['learned', learned]] as const) {
+      expect(await call(tool, params, false)).toContain('gone-contact');
+      expect(await call(tool, params)).not.toContain('gone-contact');
+    }
   }, 60_000);
 });

@@ -119,7 +119,7 @@ const LOOSE_MONTH_YEAR_RE = /^([a-z]{3,9})\.?,?\s+(\d{4})$/i;
 /** Chat-export style "1:56 pm on 8 May, 2023": the clock time is dropped and the date parsed. */
 const TIME_ON_PREFIX_RE = /^\d{1,2}:\d{2}\s*(?:am|pm)?\s+on\s+/i;
 
-const DOTTED_DATE_RE = /(?<![\d.])(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4}|\d{2})(?![\d.])/;
+const DOTTED_DATE_RE = /(?<![\w.])(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4}|\d{2})(?![\d.])/;
 const DAY_FIRST_DATE_RE = /(?<![\d/-])(1[3-9]|2\d|3[01])([/-])(0?[1-9]|1[0-2])\2(\d{4})(?![\d/-])/;
 
 /**
@@ -129,6 +129,7 @@ const DAY_FIRST_DATE_RE = /(?<![\d/-])(1[3-9]|2\d|3[01])([/-])(0?[1-9]|1[0-2])\2
  */
 function dayFirstToIso(text: string): string | null {
   const iso = (year: string, month: string, day: string) => `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  if (/(?<!\d)\d{4}-\d{1,2}-\d{1,2}(?!\d)/.test(text)) return text;
   const dotted = DOTTED_DATE_RE.exec(text);
   if (dotted) {
     const [match, a, b, y] = dotted;
