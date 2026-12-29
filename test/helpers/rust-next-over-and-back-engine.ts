@@ -324,7 +324,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const { put } = rust(other);
     await put('notes/nul', '# Nul\n\nThis can\'t go back.\n');
     await put('notes/new', '# New\n\nThis can.\n');
-    expect((await back(other)).code).toBe(1);
+    expect((await back(other, ['--only-if-same'])).code).toBe(1);
     expect((await back(other, ['--discard'])).code).toBe(1);
     stop(other);
     Bun.spawnSync(['mv', join(other, 'r2'), join(other, 'away')]);
@@ -540,6 +540,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const { on, put, edit, remove } = rust(home);
     await put('notes/nul', '# Nul\n\nWindows can\'t have a file of this name.\n');
     await edit('notes/nul', t => `${t}\nNo folder of it either.\n`);
+    await on('remember', { source_id: 'default', entity: 'notes/nul', fact: 'Zoe looks for a flat', provenance: 'chat', visibility: 'private' });
     await put('notes/new', '# New\n\nThe first text.\n');
     await goTo(home, 'notes/torn', 'hers', 'default');
     await edit('notes/torn', x => `${x}\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind |\n|---|---|---|\n| 1 | Torn |\n<!--- gbrain:facts:end -->\n`);
@@ -566,6 +567,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(done.code, done.err).toBe(0);
     expect(done.out).toContain('except for the');
     const list = readFileSync(join(home, '.gbrain', 'moved-back', 'held.md'), 'utf8');
+    // A private fact about an open page stands on a private page of its own, and that one is taken.
+    expect(await sql(home, "SELECT entity_slug, visibility FROM facts WHERE fact = 'Zoe looks for a flat' AND expired_at IS NULL")).toEqual([{ entity_slug: 'notes/nul', visibility: 'private' }]);
     for (const slug of ['notes/nul', 'notes/torn', 'notes/loose', 'notes/twice']) expect([list, done.err].every(x => x.includes(`default/${slug}: this brain doesn't take it`)), slug).toBe(true);
     const [nul, older] = ['nul.md', 'nul.before-1.md'].map(name => readFileSync(join(home, '.gbrain', 'moved-back', 'default', 'notes', name), 'utf8'));
     expect(nul).toContain('No folder of it either.');

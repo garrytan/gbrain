@@ -395,6 +395,12 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect([back.code, back.err]).toEqual([0, expect.any(String)]);
     expect((await factsOf(home)).filter(f => !f.ended).map(f => [f.source_id, f.fact])).toEqual([['desk', text], ['desk', 'It closes in June']]);
     expect(await inOld(home, e => e.executeRaw("SELECT 1 FROM fact_withdrawals WHERE source_id = 'desk'"))).toEqual([]);
+    // Everybody could have read them here, so nobody may say them openly again either.
+    expect(await shownOf(home, stays)).toContain('~~It moves in August~~');
+    for (const [slug, said] of [[gone, 'It moves in May'], [opens, 'It moves in July'], [stays, 'It moves in August']] as const) {
+      const again = await gbrain(home, remember(slug, said));
+      expect([said, again.code === 0, again.err + again.out]).toEqual([said, false, expect.stringContaining('fact_withdrawn')]);
+    }
   }, 300_000);
 
   test('a fact that the old brain doesn\'t take is held and named, and the way back ends all the same', async () => {
