@@ -65,6 +65,11 @@ existing install gets the line from `gbrain post-upgrade` or by running
 `gbrain setup codex` again. Set it to `true` to undo that: setup keeps a value
 you set, and `--remove` deletes only its own `false`. If your `features` are
 written as an inline table or dotted keys, setup leaves them alone and says so.
+Codex before 0.169 doesn't know the setting: it warns at every start, and
+`--strict-config` stops it. It starts every server with the session anyway, so
+setup doesn't write the line there, and `gbrain setup codex` or
+`gbrain post-upgrade` takes out one that setup wrote. After you update such a
+Codex to 0.180 or newer, run `gbrain setup codex` once to get the line.
 With the plugin or `codex mcp add` alone, add the line yourself.
 
 ## Install as a Codex plugin (recommended)

@@ -31,6 +31,7 @@
  * leaves pending fingerprints the next run treats as owned, so a resume never
  * duplicates an entry, and an untrusted hook never runs.
  */
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
@@ -52,6 +53,8 @@ import { stdioServeArgv } from '../mcp-registration.ts';
 import { withStdioMember } from '../stdio-member-flag.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
 import { isPlainServeEntryOf, SetupAbortInjected, type SetupConsent, type SetupStep } from './claude-code.ts';
+import { detectHarnessBinary } from '../../commands/setup-harness-binary.ts';
+import { isNewerVersion } from '../semver.ts';
 import { ensureHookLauncher, hookLauncherPath, launcherStdioCommand } from './hook-launcher.ts';
 
 export const CODEX_SETUP_RECEIPT_VERSION = 2;
@@ -69,10 +72,22 @@ export const CODEX_STARTUP_GRACE_KEY = 'mcp_optional_startup_grace_ms';
 /**
  * Codex 0.180 starts a stdio MCP server only at the session's first call to one of its tools. The hooks ask the running
  * `gbrain serve`, so until then they get no answer and the session no context. `false` in `[features]` makes Codex
- * start every stdio server with the session, as before 0.180; older versions ignore the key. Setup writes it only when
- * absent, never changes a value the user set, and `--remove` deletes only its own `false`.
+ * start every stdio server with the session, as before 0.180. Setup writes it only when absent, never changes a value the
+ * user set, and `--remove` deletes only its own `false`. A Codex before 0.169 does not know the key: it warns about it at
+ * every start, and with `--strict-config` it does not start. Such a Codex never needed it, so setup does not write it
+ * there and takes its own line out again.
  */
 export const CODEX_LAZY_START_KEY = 'mcp_lazy_stdio_startup';
+const CODEX_LAZY_START_SINCE = '0.169.0';
+
+/** False only when the installed Codex says it is older than the key. No Codex found, or no readable version, counts as current. */
+function codexKnowsLazyStart(): boolean {
+  const { path } = detectHarnessBinary('codex');
+  if (!path) return true;
+  const r = spawnSync(path, ['--version'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const version = r.status === 0 ? /^codex\S*\s+(\d+\.\d+\.\d+)/m.exec(r.stdout ?? '')?.[1] : undefined;
+  return !version || !isNewerVersion(version, CODEX_LAZY_START_SINCE);
+}
 const lazyStartComment = (name: string) => `gbrain setup (${name}): Codex starts gbrain with the session, so its hooks can answer; \`gbrain setup codex --remove\` deletes it while it is false`;
 
 type Hashes = Partial<Record<CodexSetupEvent, string>>;
@@ -156,9 +171,12 @@ export interface CodexInspection {
   trustCurrent: boolean;
   /** CODEX_STARTUP_GRACE_KEY: `ours` = setup's 0, `user` = a value setup did not write (kept as is), `absent` = unset. */
   grace: { state: 'ours' | 'user' | 'absent'; value?: unknown };
-  /** CODEX_LAZY_START_KEY, likewise; `unwritable`: unset, and `features` has a shape setup cannot add a key to. */
-  lazyStart: { state: 'ours' | 'user' | 'absent' | 'unwritable'; value?: unknown };
+  /** CODEX_LAZY_START_KEY, likewise; `unwritable`: unset, and `features` has a shape setup cannot add a key to. `unknown`: unset, and the installed Codex does not know the key; `stale`: setup's `false` in the config of such a Codex. */
+  lazyStart: { state: 'ours' | 'user' | 'absent' | 'unwritable' | 'unknown' | 'stale'; value?: unknown };
 }
+
+/** True when a setup run has nothing to write or take out for CODEX_LAZY_START_KEY. */
+export const lazyStartSettled = (l: CodexInspection['lazyStart']): boolean => l.state !== 'absent' && l.state !== 'stale';
 
 export function codexSetupPaths(name: string): { configPath: string; hooksPath: string; receiptPath: string } {
   const configPath = codexConfigPath();
@@ -193,25 +211,38 @@ function ownedElsewhere(receiptPath: string, key: 'startup_grace' | 'lazy_start'
 
 function inspectLazyStart(paths: { configPath: string; receiptPath: string }, prior: CodexSetupReceipt | null): CodexInspection['lazyStart'] {
   const value = readCodexTomlTable(paths.configPath, ['features', CODEX_LAZY_START_KEY]);
-  if (value === undefined) return { state: setCodexFeatureOff(paths.configPath, CODEX_LAZY_START_KEY, '', { dryRun: true }) === 'written' ? 'absent' : 'unwritable' };
-  return { state: value === false && (prior?.lazy_start === 'written' || ownedElsewhere(paths.receiptPath, 'lazy_start')) ? 'ours' : 'user', value };
+  if (value === undefined) {
+    if (!codexKnowsLazyStart()) return { state: 'unknown' };
+    return { state: setCodexFeatureOff(paths.configPath, CODEX_LAZY_START_KEY, '', { dryRun: true }) === 'written' ? 'absent' : 'unwritable' };
+  }
+  if (value !== false || !(prior?.lazy_start === 'written' || ownedElsewhere(paths.receiptPath, 'lazy_start'))) return { state: 'user', value };
+  return { state: codexKnowsLazyStart() || removeCodexFeatureOff(paths.configPath, CODEX_LAZY_START_KEY, { dryRun: true }) !== 'removed' ? 'ours' : 'stale', value };
 }
 
 /**
  * post-upgrade: an install from before Codex 0.180 gets CODEX_LAZY_START_KEY too, or its sessions lose gbrain's
- * context without a word. True when it was written. Entries, hooks and trust stay as they are.
+ * context without a word. A Codex that does not know the key loses setup's line instead. Entries, hooks and trust stay as they are.
  */
-export async function startCodexServerWithSession(receiptPath: string): Promise<boolean> {
+export async function startCodexServerWithSession(receiptPath: string): Promise<'written' | 'removed' | 'unchanged'> {
   const lock = await acquireBootstrapLock(dirname(receiptPath));
   try {
     const receipt = readCodexSetupReceipt(receiptPath).setup;
-    if (receipt?.status !== 'installed' || inspectLazyStart({ configPath: receipt.config_path, receiptPath }, receipt).state !== 'absent') return false;
-    if (readCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name]) === undefined && !receipt.mcp_plugin) return false;
+    if (receipt?.status !== 'installed') return 'unchanged';
+    const { state } = inspectLazyStart({ configPath: receipt.config_path, receiptPath }, receipt);
+    if (state !== 'absent' && state !== 'stale') return 'unchanged';
     const originals = readOriginals([receipt.config_path]);
+    if (state === 'stale') {
+      removeCodexFeatureOff(receipt.config_path, CODEX_LAZY_START_KEY);
+      const { lazy_start: _gone, ...rest } = receipt;
+      writeReceipt(receiptPath, { ...rest, updated_at: new Date().toISOString() });
+      keepBackups(originals);
+      return 'removed';
+    }
+    if (readCodexTomlTable(receipt.config_path, ['mcp_servers', receipt.name]) === undefined && !receipt.mcp_plugin) return 'unchanged';
     writeReceipt(receiptPath, { ...receipt, lazy_start: 'written', updated_at: new Date().toISOString() });
     setCodexFeatureOff(receipt.config_path, CODEX_LAZY_START_KEY, lazyStartComment(receipt.name));
     keepBackups(originals);
-    return true;
+    return 'written';
   } finally {
     lock.release();
   }
@@ -493,7 +524,7 @@ export async function applyCodexSetup(
     const consentSame = prior?.consent !== undefined && consentValues(prior.consent) === consentValues(consent);
     const originSame = prior?.surface_origin === plan.surfaceOrigin;
     const brainSame = (prior?.brain_id ?? null) === (opts.pluginOwner ? null : plan.brainId ?? null);
-    if (prior?.status === 'installed' && consentSame && originSame && brainSame && mcpDone && found.hooksCurrent && found.trustCurrent && found.grace.state !== 'absent' && found.lazyStart.state !== 'absent' && !opts.brainCreated) {
+    if (prior?.status === 'installed' && consentSame && originSame && brainSame && mcpDone && found.hooksCurrent && found.trustCurrent && found.grace.state !== 'absent' && lazyStartSettled(found.lazyStart) && !opts.brainCreated) {
       steps.push({ step: 'receipt', action: 'keep', detail: `${paths.receiptPath} already records this install` });
       steps.push({ step: 'mcp', action: opts.pluginOwner ? 'skip' : 'keep', detail: opts.pluginOwner ? `the '${opts.pluginOwner}' plugin serves '${plan.name}'` : `[mcp_servers.${plan.name}] in ${paths.configPath} is current` });
       steps.push({ step: 'hooks', action: 'keep', detail: plan.events.length ? `${plan.events.join(', ')} in ${paths.hooksPath} are current` : 'no hooks wanted' });
@@ -514,7 +545,7 @@ export async function applyCodexSetup(
       hooks: { owned: prior?.hooks.owned ?? {}, pending: want, edited: found.edited },
       trust: { owned: prior?.trust.owned ?? {}, pending: prior?.trust.pending ?? {}, edited: prior?.trust.edited ?? {} },
       ...(found.grace.state === 'user' ? {} : { startup_grace: 'written' as const }),
-      ...(found.lazyStart.state === 'ours' || found.lazyStart.state === 'absent' ? { lazy_start: 'written' as const } : {}),
+      ...(['ours', 'absent', 'stale'].includes(found.lazyStart.state) ? { lazy_start: 'written' as const } : {}),
       consent: { ...consent, recorded_at: now },
       brain_created_by_setup: (prior?.brain_created_by_setup ?? false) || opts.brainCreated,
       native_harness_verified: false,
@@ -562,6 +593,9 @@ export async function applyCodexSetup(
     }
     if (found.lazyStart.state === 'absent' && setCodexFeatureOff(paths.configPath, CODEX_LAZY_START_KEY, lazyStartComment(plan.name)) === 'written') {
       steps.push({ step: 'mcp', action: 'write', detail: `${CODEX_LAZY_START_KEY} = false under [features] in ${paths.configPath}: Codex starts '${plan.name}' with the session, so its hooks can answer the first prompt` });
+    } else if (found.lazyStart.state === 'stale' && removeCodexFeatureOff(paths.configPath, CODEX_LAZY_START_KEY) === 'removed') {
+      delete receipt.lazy_start;
+      steps.push({ step: 'mcp', action: 'remove', detail: `${CODEX_LAZY_START_KEY} from [features] in ${paths.configPath}: the installed Codex does not know it` });
     } else if (found.lazyStart.state === 'unwritable' || found.lazyStart.value === true) {
       steps.push({ step: 'mcp', action: 'preserve', detail: `${paths.configPath} ${found.lazyStart.value === true ? `sets ${CODEX_LAZY_START_KEY} = true; kept` : `writes its features in a shape setup does not edit; ${CODEX_LAZY_START_KEY} is not set`}, so Codex 0.180 and newer start '${plan.name}' only at its first tool call and its hooks add no context until then (set it to false under features to change that)` });
     }

@@ -3,15 +3,20 @@
  * hooks ask that server, so a Codex session wired by `gbrain setup codex` got no context from them.
  * `mcp_lazy_stdio_startup = false` under `[features]` starts it with the session again.
  *
+ * Codex before 0.169 does not know the key: it warns at every start and refuses to start with `--strict-config`, so
+ * setup and post-upgrade ask the installed Codex for its version first (GBRA-2350).
+ *
  * 1. Protects: setup adds the key and records it, keeps every other feature and any value the user set, `--remove`
  *    restores the file, and post-upgrade adds the key to an install from before it.
+ *    A Codex that does not know the key never gets it, and loses setup's own line when it has one.
  * 2. Fails when: the key is missing after setup or post-upgrade, a user's value or feature changes, or setup's own line stays behind.
+ *    Or the key reaches a Codex older than 0.169.
  * 3. Real seams: the CLI against a temp HOME; the TOML helpers and post-upgrade's refresh against real files.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { removeCodexFeatureOff, setCodexFeatureOff } from '../src/core/bootstrap/codex-toml.ts';
@@ -22,7 +27,7 @@ const KEY = 'mcp_lazy_stdio_startup';
 const roots: string[] = [];
 afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
-function box(config?: string) {
+function box(config?: string, codex = 'codex-cli 0.180.0') {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-setup-lazy-'));
   roots.push(root);
   const home = join(root, 'home'), bin = join(root, 'gbrain'), path = join(home, '.codex', 'config.toml');
@@ -30,14 +35,19 @@ function box(config?: string) {
   if (config !== undefined) writeFileSync(path, config);
   writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${CLI}' "$@"\n`);
   chmodSync(bin, 0o755);
+  const tools = join(root, 'tools');
+  mkdirSync(tools);
+  const installCodex = (says: string) => { writeFileSync(join(tools, 'codex'), says ? `#!/bin/sh\necho '${says}'\n` : '#!/bin/sh\nexit 1\n'); chmodSync(join(tools, 'codex'), 0o755); };
+  installCodex(codex);
+  const PATH = `${tools}${delimiter}${process.env.PATH ?? ''}`;
   const receiptPath = (name: string) => join(home, '.codex', `.gbrain-connection-codex-${name}.json`);
   return {
-    home, path, receiptPath,
+    home, path, receiptPath, installCodex, PATH,
     text: () => readFileSync(path, 'utf8'),
     toml: (): any => Bun.TOML.parse(readFileSync(path, 'utf8')),
     receipt: (name = 'gbrain'): any => JSON.parse(readFileSync(receiptPath(name), 'utf8')),
     setup: async (...args: string[]): Promise<any> => {
-      const r = await runCli(['setup', 'codex', ...args, '--json', '--gbrain-bin', bin], { env: { CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SURFACE: undefined, GBRAIN_HOOKS: undefined, GBRAIN_SETUP_ABORT_AFTER: undefined, HOME: home, GBRAIN_HOME: home } });
+      const r = await runCli(['setup', 'codex', ...args, '--json', '--gbrain-bin', bin], { env: { PATH, CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SURFACE: undefined, GBRAIN_HOOKS: undefined, GBRAIN_SETUP_ABORT_AFTER: undefined, HOME: home, GBRAIN_HOME: home } });
       expect(r.exitCode, r.stderr).toBe(0);
       return JSON.parse(r.stdout);
     },
@@ -87,7 +97,7 @@ describe('gbrain setup codex: Codex starts gbrain with the session', () => {
     writeFileSync(b.receiptPath('gbrain'), JSON.stringify(old));
     const rest = b.toml();
     const lines: string[] = [];
-    const refresh = () => withEnv({ HOME: b.home, GBRAIN_HOME: b.home, CODEX_HOME: join(b.home, '.codex'), CLAUDE_CONFIG_DIR: undefined }, () => refreshHookLaunchers((l) => { lines.push(l); }));
+    const refresh = () => withEnv({ PATH: b.PATH, HOME: b.home, GBRAIN_HOME: b.home, CODEX_HOME: join(b.home, '.codex'), CLAUDE_CONFIG_DIR: undefined }, () => refreshHookLaunchers((l) => { lines.push(l); }));
     await refresh();
     expect(b.toml()).toEqual({ ...rest, features: { [KEY]: false } });
     expect(b.receipt()).toEqual({ ...old, lazy_start: 'written', updated_at: expect.any(String) });
@@ -99,6 +109,58 @@ describe('gbrain setup codex: Codex starts gbrain with the session', () => {
     await b.setup('--remove', '--name', 'gbrain-2');
     expect(b.toml().features).toBeUndefined();
   }, 300_000);
+});
+
+describe('a Codex that does not know the key', () => {
+  const FEATURES = '[features]\ngoals = true\n';
+  const postUpgrade = async (b: ReturnType<typeof box>) => {
+    const lines: string[] = [];
+    await withEnv({ PATH: b.PATH, HOME: b.home, GBRAIN_HOME: b.home, CODEX_HOME: join(b.home, '.codex'), CLAUDE_CONFIG_DIR: undefined }, () => refreshHookLaunchers((l) => { lines.push(l); }));
+    return lines.filter((l) => l.includes(KEY));
+  };
+
+  test('0.165.0: neither setup nor post-upgrade writes it, a re-run is quiet, and a newer Codex gets it', async () => {
+    const b = box(FEATURES, 'codex-cli 0.165.0');
+    expect(JSON.stringify((await b.setup('--dry-run')).steps)).not.toContain(KEY);
+    expect(JSON.stringify((await b.setup()).steps)).not.toContain(KEY);
+    expect(b.text()).not.toContain(KEY);
+    expect(b.receipt().lazy_start).toBeUndefined();
+    expect((await b.setup()).steps.map((s: any) => s.action)).toEqual(['keep', 'keep', 'keep', 'keep']);
+    expect(await postUpgrade(b)).toEqual([]);
+    expect(b.text()).not.toContain(KEY);
+    b.installCodex('codex-cli 0.169.0');
+    expect(await postUpgrade(b)).toHaveLength(1);
+    expect(b.toml().features).toEqual({ goals: true, [KEY]: false });
+    expect(b.receipt().lazy_start).toBe('written');
+  }, 300_000);
+
+  test('setup\'s own line comes out again, by setup or by post-upgrade; a value the user set stays', async () => {
+    const b = box(FEATURES);
+    for (const again of ['setup', 'post-upgrade']) {
+      b.installCodex('codex-cli 0.180.0');
+      await b.setup();
+      expect(b.toml().features).toEqual({ goals: true, [KEY]: false });
+      b.installCodex('codex-cli 0.168.0');
+      if (again === 'setup') {
+        expect((await b.setup('--dry-run')).steps).toContainEqual(step('write', `${KEY} taken out`));
+        expect((await b.setup()).steps).toContainEqual(step('remove', KEY));
+      } else expect(await postUpgrade(b)).toHaveLength(1);
+      expect(b.text()).toContain(FEATURES);
+      expect(b.text()).not.toContain(KEY);
+      expect(b.receipt().lazy_start).toBeUndefined();
+      expect(await postUpgrade(b)).toEqual([]);
+    }
+    const own = box(`[features]\n${KEY} = false\n`, 'codex-cli 0.165.0');
+    await own.setup();
+    expect(await postUpgrade(own)).toEqual([]);
+    expect(own.toml().features).toEqual({ [KEY]: false });
+  }, 600_000);
+
+  test('a Codex that gives no version counts as current', async () => {
+    const b = box(undefined, '');
+    await b.setup();
+    expect(b.toml().features).toEqual({ [KEY]: false });
+  }, 240_000);
 });
 
 describe('[features] key helpers', () => {
