@@ -82,6 +82,28 @@ describe('a repaired brain keeps its rows (#14037)', () => {
     } finally { await repaired.disconnect(); }
   }, TIMEOUT);
 
+  test('rows whose save ended in the lost log are counted by table, and the copy that has them is named', async () => {
+    const { dir, engine } = await newBrain();
+    await engine.db.exec(LEDGER);
+    await engine.db.exec('CHECKPOINT');
+    const control = readFileSync(join(dir, 'global', 'pg_control')), status = readFileSync(join(dir, 'pg_xact', '0000'));
+    await engine.db.exec(`UPDATE ledger SET v = 'changed' WHERE id <= 5`);
+    await engine.db.exec(`INSERT INTO ledger SELECT g, 'new' FROM generate_series(2001, 2030) g`);
+    await engine.db.exec('CHECKPOINT');
+    const crashed = newDir();
+    copyOpenDir(dir, crashed);
+    await engine.disconnect();
+    writeFileSync(join(crashed, 'global', 'pg_control'), control);
+    writeFileSync(join(crashed, 'pg_xact', '0000'), status);
+    tearLog(crashed);
+
+    const repaired = await openRepaired(crashed);
+    try { expect(await values(repaired)).toEqual({ saved: 2000 }); }
+    finally { await repaired.disconnect(); }
+    expect(said).toContain('ledger (30 new, 5 changed)');
+    expect(said).toContain(`${crashed}.wal-repair-backup-`);
+  }, TIMEOUT);
+
   test('with pages newer than the last checkpoint, new writes survive a CHECKPOINT and a kill', async () => {
     const { dir, engine } = await newBrain();
     await engine.db.exec(LEDGER);

@@ -10,6 +10,6 @@ important: data-loss
 
 ### Changed
 - A repair first copies the whole brain folder beside it. Without room for the copy it changes nothing and says so. To undo a repair, move that copy back.
-- It then reads every row once and names any it can't read. If it's interrupted, the next command goes on from there. This takes a few minutes on a large brain.
+- It then reads every row once and names any it can't read. It also says how many rows of each table were saved so shortly before the crash that nobody can tell whether the save was finished: those stay in the copy. If it's interrupted, the next command goes on from there. This takes a few minutes on a large brain.
 
 Contributed by @DaCal90. Fixes #14037.

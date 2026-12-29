@@ -10,9 +10,10 @@
  * there: after a kill or after `gbrain pglite-repair`, which works on the files alone, the next open goes on where it stopped.
  * No row is changed or removed. The vector indexes are left to `gbrain reindex --vectors`: they take far longer, and a stale one costs recall only.
  */
-import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { REBUILD_MARKER } from './pglite-repair.ts';
+import { LOST_FROM, REBUILD_MARKER } from './pglite-repair.ts';
+import { LOST_TRANSACTIONS } from './pglite-resetwal.ts';
 
 interface Database { query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>; exec(sql: string): Promise<unknown> }
 
@@ -62,6 +63,29 @@ async function unreadableRows(db: Database, table: string): Promise<string[]> {
   return found;
 }
 
+/**
+ * Counts the new rows and the changed ones in a table's files whose transaction ended in the lost log. They don't count: whether
+ * it was finished is not known, and a row it replaced is there as it was. Without this an import that was cut off looks like an empty brain.
+ */
+function unconfirmedRows(path: string, firstLost: number): { added: number; changed: number } {
+  const count = { added: 0, changed: 0 }, blocks = Buffer.alloc(128 * 8192);
+  for (let segment = 0; existsSync(segment ? `${path}.${segment}` : path); segment++) {
+    const file = openSync(segment ? `${path}.${segment}` : path, 'r');
+    try {
+      for (let read; (read = readSync(file, blocks, 0, blocks.length, null)) > 0;) for (let block = 0; block + 8192 <= read; block += 8192) {
+        for (let line = 24; line < Math.min(blocks.readUInt16LE(block + 12), 8192); line += 4) {
+          const pointer = blocks.readUInt32LE(block + line), row = block + (pointer & 0x7fff);
+          if ((pointer >>> 15 & 3) !== 1 || row + 24 > block + 8192) continue; // not a row in use
+          const flags = blocks.readUInt16LE(row + 20); // 0x300: the row itself says how its transaction ended. 0x2000: it replaced another one
+          if (flags & 0x300 || (blocks.readUInt32LE(row) - firstLost >>> 0) >= LOST_TRANSACTIONS) continue;
+          if (flags & 0x2000) count.changed++; else count.added++;
+        }
+      }
+    } finally { closeSync(file); }
+  }
+  return count;
+}
+
 const reason = (error: unknown): string => {
   const { message, detail } = error as { message?: string; detail?: string };
   return `${message ?? String(error)}${detail ? ` ${detail}` : ''}`.replace(/[\n\t]+/g, ' ');
@@ -96,16 +120,22 @@ export async function finishWalRepair(dataDir: string, db: Database): Promise<vo
     const top = table_name && column_name ? `(SELECT max(${column_name})::bigint AS id FROM ${table_name})` : `(SELECT last_value + ${LOST_VALUES} AS id FROM ${name})`;
     await step(`id counter ${name}`, async () => { await db.query(`SELECT setval($1::regclass, top.id) FROM ${top} top, ${name} s WHERE top.id > s.last_value OR (top.id = s.last_value AND NOT s.is_called)`, [name]); });
   }
-  const { rows: tables } = await db.query<{ name: string }>(`SELECT c.oid::regclass::text AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  const lost = [...done].find(([name]) => name.startsWith(LOST_FROM)), unconfirmed: string[] = [];
+  const { rows: tables } = await db.query<{ name: string; path: string }>(`SELECT c.oid::regclass::text AS name, pg_relation_filepath(c.oid) AS path FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_temp%' ORDER BY c.oid`);
   for (const { name } of tables) await step(`table ${name}`, async () => {
     const found = await unreadableRows(db, name);
     if (found.length) return `can't be read: ${found.slice(0, 50).join('; ')}${found.length > 50 ? `; and ${found.length - 50} more` : ''}`;
   });
+  if (lost) for (const { name, path } of tables) {
+    const { added, changed } = unconfirmedRows(join(dataDir, path), Number(lost[0].slice(LOST_FROM.length)));
+    if (added || changed) unconfirmed.push(`${name} (${[added && `${added} new`, changed && `${changed} changed`].filter(Boolean).join(', ')})`);
+  }
   await db.exec('RESET enable_indexscan; RESET enable_indexonlyscan; RESET enable_bitmapscan');
-  const problems = [...done].filter(([, problem]) => problem).map(([name, problem]) => `${name}: ${problem}`);
+  const problems = [...done].filter(([name, problem]) => problem && !name.startsWith(LOST_FROM)).map(([name, problem]) => `${name}: ${problem}`);
   console.warn(problems.length
     ? `[pglite] WAL repair: these could not be read or put right, and stay as they are. The copy of the old folder has them too:\n  ${problems.join('\n  ')}`
     : '[pglite] WAL repair: every row in the brain can be read.');
+  if (unconfirmed.length) console.warn(`[pglite] WAL repair: not in the brain: rows written just before the crash. The log that says whether their save was finished is gone, so they don't count, and a changed row is there as it was before: ${unconfirmed.join(', ')}. Notes that are files come back with \`gbrain import <folder>\` or \`gbrain sync\`. These rows are in the copy of the old folder: ${lost![1]}. Rows that were still in memory at the crash never reached the disk and can't be counted.`);
   rmSync(marker, { force: true });
 }

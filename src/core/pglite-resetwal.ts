@@ -30,7 +30,7 @@
  * startup still fails and the next repair attempt re-runs this (idempotent).
  * A torn pair can never claim success.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -201,6 +201,8 @@ const XACTS_PER_FILE = BigInt(SLRU_FILE_BYTES * 4);
 const SKIPPED_XACT_FILES = 8n;
 /** Four bytes for each multixact number: where its members start. */
 const MULTIS_PER_FILE = SLRU_FILE_BYTES / 4;
+/** At least a million numbers. An import of 5,200 notes used 68,000 of them between two checkpoints. */
+const SKIPPED_MULTI_FILES = 17;
 const MEMBERS_PER_PAGE = 1636;
 const MEMBERS_PER_FILE = MEMBERS_PER_PAGE * 32;
 /** MultiXactStatusNoKeyUpdate. */
@@ -221,6 +223,10 @@ async function fillSlruFile(dir: string, number: number): Promise<void> {
     await file.close();
   }
 }
+
+/** The transaction numbers whose outcome a reset loses: from the first one after the last checkpoint. */
+export const LOST_TRANSACTIONS = Number((SKIPPED_XACT_FILES - 1n) * XACTS_PER_FILE);
+export const firstLostTransaction = (rootDir: string): number => readFileSync(join(rootDir, 'global', 'pg_control')).readUInt32LE(OFF.checkPointCopyNextXid);
 
 /**
  * Transactions after the last checkpoint are lost with the log, but rows on disk can carry their numbers (#14037). If a new
@@ -254,12 +260,18 @@ async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitt
   const next = Math.max(control.readUInt32LE(OFF.checkPointCopyNextMulti), 1); // number 0 and member 0 do not exist
   const nextMember = Math.max(control.readUInt32LE(OFF.checkPointCopyNextMultiOffset), 1);
   const file = Math.floor(next / MULTIS_PER_FILE);
-  const newNext = (file + 2) * MULTIS_PER_FILE;
+  const newNext = (file + SKIPPED_MULTI_FILES) * MULTIS_PER_FILE;
   const offsets = join(rootDir, 'pg_multixact', 'offsets');
   const members = join(rootDir, 'pg_multixact', 'members');
   for (const dir of [offsets, members]) await mkdir(dir, { recursive: true });
-  for (const number of [file, file + 1]) await fillSlruFile(offsets, number);
-  const entries = Buffer.concat([await readFile(join(offsets, slruName(file))), await readFile(join(offsets, slruName(file + 1)))]);
+  if (newNext > 0xffffffff) throw new WalResetUnsupportedError('multixact numbers are about to wrap around');
+  const offsetFiles: Buffer[] = [];
+  for (let number = file; number < file + SKIPPED_MULTI_FILES; number++) {
+    await fillSlruFile(offsets, number);
+    offsetFiles.push(await readFile(join(offsets, slruName(number))));
+  }
+  const entries = Buffer.concat(offsetFiles);
+  const count = SKIPPED_MULTI_FILES * MULTIS_PER_FILE;
 
   const files = new Map<number, Buffer | null>();
   const onDisk = async (member: number): Promise<{ status: number; xid: number } | null> => {
@@ -272,7 +284,7 @@ async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitt
   /** Null when the members of entry `i` can't be told from its neighbours'. */
   const membersOf = async (i: number): Promise<Array<{ status: number; xid: number }> | null> => {
     const first = entries.readUInt32LE(i * 4);
-    const end = i + 1 < 2 * MULTIS_PER_FILE ? entries.readUInt32LE((i + 1) * 4) : 0;
+    const end = i + 1 < count ? entries.readUInt32LE((i + 1) * 4) : 0;
     if (first === 0 || (end !== 0 && end <= first)) return null;
     const found: Array<{ status: number; xid: number }> = [];
     for (let member = first; member !== end; member++) {
@@ -289,14 +301,14 @@ async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitt
   const start = next - file * MULTIS_PER_FILE;
   const written: Array<{ status: number; xid: number }> = [];
   const starts: number[] = [];
-  for (let i = start; i < 2 * MULTIS_PER_FILE; i++) {
+  for (let i = start; i < count; i++) {
     starts.push(nextMember + written.length);
     written.push(...await membersOf(i) ?? [{ status: MEMBER_UPDATED, xid: neverCommitted }]);
   }
   const firstMemberFile = Math.floor(nextMember / MEMBERS_PER_FILE);
   const lastMemberFile = Math.floor((nextMember + written.length) / MEMBERS_PER_FILE);
   const newNextMember = (lastMemberFile + 1) * MEMBERS_PER_FILE;
-  if (newNext > 0xffffffff || newNextMember > 0xffffffff) throw new WalResetUnsupportedError('multixact numbers are about to wrap around');
+  if (newNextMember > 0xffffffff) throw new WalResetUnsupportedError('multixact numbers are about to wrap around');
   for (let number = firstMemberFile; number <= lastMemberFile; number++) {
     const bytes = Buffer.alloc(SLRU_FILE_BYTES);
     if (number === firstMemberFile) await onDisk(nextMember).then(() => files.get(number)?.copy(bytes));
@@ -308,8 +320,7 @@ async function skipLostMultixacts(rootDir: string, control: Buffer, neverCommitt
     await writeFileAtomicSynced(members, slruName(number), bytes);
   }
   for (const [n, member] of starts.entries()) entries.writeUInt32LE(member, (start + n) * 4);
-  await writeFileAtomicSynced(offsets, slruName(file), entries.subarray(0, SLRU_FILE_BYTES));
-  await writeFileAtomicSynced(offsets, slruName(file + 1), entries.subarray(SLRU_FILE_BYTES));
+  for (let n = 0; n < SKIPPED_MULTI_FILES; n++) await writeFileAtomicSynced(offsets, slruName(file + n), entries.subarray(n * SLRU_FILE_BYTES, (n + 1) * SLRU_FILE_BYTES));
   control.writeUInt32LE(newNext, OFF.checkPointCopyNextMulti);
   control.writeUInt32LE(newNextMember, OFF.checkPointCopyNextMultiOffset);
 }

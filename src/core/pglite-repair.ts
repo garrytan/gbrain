@@ -43,7 +43,7 @@ import {
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
+import { firstLostTransaction, resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
 // A recent reap on this data dir — by ANY process — means a holder that may
@@ -61,6 +61,8 @@ const DEFAULT_COOLDOWN_SECONDS = 3600;
 const SKIPPED_WAL_SEGMENTS = 65536n;
 /** In the data dir from the reset until its indexes are rebuilt: one finished step per line (pglite-repair-rebuild.ts). */
 export const REBUILD_MARKER = '.wal-repair-rebuild';
+/** Starts the marker's first line: the first transaction whose outcome is lost, and the copy of the old folder. */
+export const LOST_FROM = 'lost from ';
 /** In the data dir while a repair changes its files: the name of the complete copy beside it. */
 const RESETTING_MARKER = '.wal-repair-resetting';
 
@@ -643,7 +645,7 @@ export async function repairPgliteWal(path: string): Promise<WalRepairReceipt> {
   try {
     if (cutShort) await putBack(dataDir, backupPath);
     await writeFileAtomicSynced(dataDir, RESETTING_MARKER, Buffer.from(basename(backupPath)));
-    writeFileSync(join(dataDir, REBUILD_MARKER), '');
+    writeFileSync(join(dataDir, REBUILD_MARKER), `${LOST_FROM}${firstLostTransaction(dataDir)}\t${backupPath}\n`);
     const result = await resetWal(dataDir, { skipSegments: SKIPPED_WAL_SEGMENTS });
     removeResettingMarker(dataDir);
     receipt.resetSegment = result.resetSegment;
