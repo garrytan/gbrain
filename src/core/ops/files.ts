@@ -151,6 +151,7 @@ const file_upload: Operation = {
       pageSlug,
       targetPageId,
       filename,
+      hash,
       remote: strict,
     });
     if (ownership.kind === 'conflict') throw ownership.error;

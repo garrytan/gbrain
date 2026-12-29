@@ -249,10 +249,14 @@ for (const backend of testBackends()) {
     test('remote MCP get_page: body, content and windows of every chat page type are quoted; the note is not', async () => {
       for (const { slug } of QUOTED) {
         const stored = (await engine.getPage(slug))!.compiled_truth;
-        const page = remoteJson<{ compiled_truth: string; content: string; quoted?: string }>(
+        const page = remoteJson<{ content: string; quoted?: string }>(
           await dispatchToolCall(engine, 'get_page', { slug, include_content: true }, remote));
         expect(page.quoted).toBe('transcript');
-        expect(inside(page.compiled_truth, slug)).toBe(stored);
+        expect(page).not.toHaveProperty('compiled_truth');
+        const full = remoteJson<{ compiled_truth: string; content: string; quoted?: string }>(
+          await dispatchToolCall(engine, 'get_page', { slug, include_content: true }, { ...remote, resultRows: 'full' }));
+        expect(full.quoted).toBe('transcript');
+        expect(inside(full.compiled_truth, slug)).toBe(stored);
         // #8377: content is fenced whole, its frontmatter (title included) inside the quote.
         expect(inside(page.content, slug).startsWith('---\n')).toBe(true);
         expect(inside(page.content, slug)).toContain(stored);

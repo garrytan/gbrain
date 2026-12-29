@@ -7,6 +7,7 @@
  * - Admin lifecycle (inspect, attach, index, grant, revoke, disconnect, cache) stays
  *   strictly Brain-Host CLI (`gbrain library ...`).
  */
+import { onOffWord } from '../config-switches.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -283,8 +284,7 @@ export async function maybeSearchAttachedLibraries(
     return null;
   }
 
-  // A Rust brain holds no libraries, also when another process serves it and lists its SQL support here.
-  if (!explicitScope && (lacksRawSql(ctx.engine) || ctx.engine.kind === 'rust')) {
+  if (!explicitScope && lacksRawSql(ctx.engine)) {
     return null;
   }
   if (!explicitScope && !(await ctx.engine.getConfig(LIBRARIES_ATTACHED_KEY))) return null;
@@ -302,7 +302,7 @@ export async function maybeSearchAttachedLibraries(
     if (defaultSearchRaw === undefined && typeof ctx.engine.getConfig === 'function') {
       defaultSearchRaw = await ctx.engine.getConfig('libraries.default_search').catch((e) => { rethrowCapabilityRefusal(e); return null; }); // silent-read-ok: optional config knob falls back to default true
     }
-    if (defaultSearchRaw === false || defaultSearchRaw === 'false' || defaultSearchRaw === '0') {
+    if (onOffWord(defaultSearchRaw) === false) {
       return null;
     }
   }

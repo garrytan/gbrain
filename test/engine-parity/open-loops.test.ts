@@ -7,7 +7,7 @@
  *    readEntityOpenLoops' card read (open loops whose counterparty page is the card's source and slug, newest first,
  *    at most the limit; an email that equals the slug does not count); and closeOpenLoop's open-only, source-scoped
  *    close return the same observable result on every engine arm (PGLite
- *    always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *    always; Postgres with DATABASE_URL).
  *  - Regression: an engine that reopens a loop the owner closed on a re-render with no newer activity, reopens a
  *    muted loop for the same counterparty, overwrites the thread or detector, drops the counterparty source when a
  *    later write names no slug, reuses ids, or orders ties differently: `gbrain loops done` would silently revert, or
@@ -97,6 +97,25 @@ describe('engine parity: open loops', () => {
       results.push(await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', counterpartyEmail: null, threadId: null, lastActivityAt: T1, openedAt: null })));
       const afterReopen = await listAll(engine, ids);
       return { results: results.map(r => result(ids, r)), afterOpenUpdate, closed, afterGuard, afterReopen: afterReopen.map(r => r && { ...r, opened_at: r.dedup_key === 'thread:b' ? 'now' : r.opened_at }) };
+    },
+  );
+
+  parityTest(
+    'upsertOpenLoop keeps the owner_only element of a hidden loop, once, and adds none to another loop',
+    { methods: ['upsertOpenLoop', 'closeOpenLoop', 'listOpenLoops'] },
+    async (engine) => {
+      const ids = loopIds(await engine.upsertOpenLoop(loop({ evidence: [{ quote: 'one' }, { owner_only: true }] })));
+      await engine.upsertOpenLoop(loop({ summary: 'second', evidence: [{ quote: 'two', page_slug: 'p' }], lastActivityAt: T2 }));
+      await engine.upsertOpenLoop(loop({ summary: 'third', evidence: [{ quote: 'three' }], lastActivityAt: T2 }));
+      const open = await listAll(engine, ids);
+      await engine.closeOpenLoop('default', ids.at(1), 'done', 'manual');
+      await engine.upsertOpenLoop(loop({ summary: 'fourth', evidence: [], lastActivityAt: T3 }));
+      await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', evidence: [{ quote: 'one' }] }));
+      await engine.upsertOpenLoop(loop({ dedupKey: 'thread:b', evidence: [{ quote: 'two' }], lastActivityAt: T2 }));
+      const all = await listAll(engine, ids);
+      expect(open.map(row => row!.evidence)).toEqual([[{ quote: 'three' }, { owner_only: true }]]);
+      expect(all.map(row => row!.evidence)).toEqual([[{ owner_only: true }], [{ quote: 'two' }]]);
+      return { open, all };
     },
   );
 

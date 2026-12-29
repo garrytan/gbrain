@@ -24,7 +24,10 @@
  *     gitignored), when the page has no file, or when the file and the
  *     database differ outside the takes section. Appending there would write
  *     a takes-only or stale file that the next sync imports over the page.
- *   - no brain repo (resolveTakesRepoDir null) → TAKE_MIRROR_UNAVAILABLE
+ *   - an answer made from something that not every reader of the anchor page
+ *     sees is not appended (TAKE_SKIPPED_PRIVATE_INPUT): `--save` keeps such an
+ *     answer on a private page, but a take has no visibility of its own.
+ *   - no brain repo and no folder of the source → TAKE_MIRROR_UNAVAILABLE
  *     warning, nothing written (md is canonical; a DB-only take would be
  *     clobbered by the next reconcile).
  *
@@ -33,14 +36,17 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { stripGapsSection, type ThinkResult } from './index.ts';
+import { answerReadsHidden, stripGapsSection, type ThinkResult } from './index.ts';
 import { resolveOwnerHolder } from '../owner-holder.ts';
 import { resolveTakesRepoDir, addTakeToPage, TakesWriteError } from '../takes-write.ts';
-import { declareDerivation, deriveTrust, derivedMaintenanceTransaction } from '../trust/taint.ts';
+import { declareDerivation, deriveTrust, derivedMaintenanceTransaction, type TaintRef } from '../trust/taint.ts';
 import { maintenancePreflight, submitMaintenanceIntent, THINK_TAKE_INTENT } from '../persistence/prepared-maintenance.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
+import { hasReaders } from '../access/principals.ts';
+import { isPrivacyPrivatePage, readHonorAliases } from '../search/private-visibility.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { derivedFileTarget } from '../cycle/derived-write-through.ts';
+import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { fileDatabaseDriftToken, mirroredBody, readStoredBody } from '../facts/file-body-guard.ts';
 import { stripTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { existsSync, readFileSync } from 'node:fs';
@@ -101,7 +107,7 @@ export function claimFromAnswer(answer: string): string | null {
  */
 export async function persistTakeFromSynthesis(
   engine: BrainEngine,
-  result: Pick<ThinkResult, 'answer' | 'synthesisOk' | 'taint_refs'>,
+  result: Pick<ThinkResult, 'answer' | 'synthesisOk' | 'taint_refs' | 'room_extra' | 'quotes_hidden'>,
   opts: { anchor: string; sourceId?: string; lockTimeoutMs?: number },
 ): Promise<PersistTakeResult> {
   const warnings: string[] = [];
@@ -125,6 +131,10 @@ export async function persistTakeFromSynthesis(
   // #5575 I2: the take restates the synthesis, so it carries the tier of everything in the synthesis prompt.
   const derivation = await deriveTrust(engine, result.taint_refs ?? [], { channel: 'derive:think' });
   const sourceId = opts.sourceId ?? 'default';
+  if (await takeOpensHiddenInput(engine, result, opts.anchor, sourceId, holder)) {
+    warnings.push(`TAKE_SKIPPED_PRIVATE_INPUT: the answer was made from something that not every reader of ${opts.anchor} can see, and a take has no private setting. The answer is kept here; save it with --save (private), use a private page as the anchor, or add the sentence yourself with gbrain takes add.`);
+    return { take_row: null, warnings };
+  }
 
   // GST-3612: a managed brain appends the row through the coordinator (a receipted, revision-bound request the owner
   // publishes to the page's file and database together); a request still publishing throws write_pending with its receipt.
@@ -145,7 +155,8 @@ export async function persistTakeFromSynthesis(
     return { take_row: null, warnings };
   }
 
-  const brainDir = await resolveTakesRepoDir(engine);
+  // #13503: a source with its own folder keeps its takes there, with or without a brain-wide `sync.repo_path`.
+  const brainDir = await resolveTakesRepoDir(engine) ?? (await engine.readSourceLocalPath(sourceId))?.trim();
   if (!brainDir) {
     // md is canonical for takes — with no repo there is nothing durable to
     // write (a DB-only row would be deleted by the next fence reconcile).
@@ -154,13 +165,15 @@ export async function persistTakeFromSynthesis(
   }
 
   try {
-    await assertTakeFileCanonical(engine, opts.anchor, opts.sourceId ?? 'default');
+    const readOnly = await readOnlyCheckout(engine, sourceId);
+    if (readOnly) throw new TakesWriteError('mirror_unavailable', `source ${sourceId} is a read-only checkout (${readOnly}), so the take was not written.`);
+    await assertTakeFileCanonical(engine, opts.anchor, sourceId);
     const { rowNum, mirror } = await addTakeToPage(
       {
         engine,
         slug: opts.anchor,
         brainDir,
-        sourceId: opts.sourceId,
+        sourceId,
         trust: derivation.trust,
         ...(opts.lockTimeoutMs !== undefined ? { lockTimeoutMs: opts.lockTimeoutMs } : {}),
       },
@@ -172,7 +185,7 @@ export async function persistTakeFromSynthesis(
       try {
         await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: undefined, rows: (await tx.executeRaw<{ id: number }>(
           'SELECT k.id FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND p.slug=$2 AND k.row_num=$3',
-          [opts.sourceId ?? 'default', opts.anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId: opts.sourceId ?? 'default' })) }));
+          [sourceId, opts.anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId })) }));
       } catch (e) {
         warnings.push(`TAKE_LINEAGE_WARNING: the take was written at its derived trust tier but its input edges were not recorded: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -186,6 +199,22 @@ export async function persistTakeFromSynthesis(
     warnings.push(`TAKE_WRITE_FAILED: ${detail}`);
     return { take_row: null, warnings };
   }
+}
+
+/**
+ * True when the answer was made from something that the anchor page's other readers don't get. A private anchor is read by
+ * its owner alone. The anchor's own text and takes, and takes the same holder has on open pages, have the new take's readers.
+ */
+async function takeOpensHiddenInput(engine: BrainEngine, result: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, anchor: string, sourceId: string, holder: string): Promise<boolean> {
+  const page = (await engine.readPageSnapshot(anchor, { sourceId }))?.page;
+  await readHonorAliases(engine);
+  if (!page || (isPrivacyPrivatePage(page) && !hasReaders(page.frontmatter))) return false;
+  const refs = result.taint_refs ?? [];
+  const own = new Map((await engine.executeRaw<{ id: number; page_id: number }>('SELECT id, page_id FROM takes WHERE holder=$1 AND id=ANY($2::bigint[])',
+    [holder, refs.flatMap(ref => ref.table === 'takes' && 'id' in ref ? [Number(ref.id)] : [])])).map(take => [Number(take.id), Number(take.page_id)]));
+  const isAnchor = (ref: TaintRef | { table: 'calibration' }) => ref.table === 'pages' && ('slug' in ref ? !ref.hidden && ref.slug === anchor && ref.sourceId === sourceId : 'id' in ref && Number(ref.id) === Number(page.id));
+  const inputs = refs.map((ref): TaintRef => ref.table === 'takes' && 'id' in ref && own.has(Number(ref.id)) ? { table: 'pages', id: own.get(Number(ref.id))! } : ref);
+  return answerReadsHidden(engine, { ...result, taint_refs: inputs.filter(ref => !isAnchor(ref)), room_extra: result.room_extra?.filter(ref => !isAnchor(ref)) }, sourceId);
 }
 
 /** A page body with its takes section (fence and the heading addTakeToPage adds) removed and whitespace collapsed. */

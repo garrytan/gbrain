@@ -63,7 +63,7 @@ from its last line; never raise the cap.
 | [Core Utilities (1/2)](key-files/core-utilities-1.md) | `archive-crawler-config.ts` through `remediation-checkpoint.ts`; [`cycle.ts`](key-files/core-cycle-primitive.md) |
 | [Core Utilities (2/2)](key-files/core-utilities-2.md) | `src/core/repair/` through `src/core/utils.ts` |
 | [Engines (1/2)](key-files/engines-1.md) | `connection-manager.ts` to `pglite-repair.ts` |
-| [Engines (2/2)](key-files/engines-2.md) | `pglite-resetwal.ts` to `worker-pool.ts`; [seed](key-files/shadow-seed.md) |
+| [Engines (2/2)](key-files/engines-2.md) | `pglite-resetwal.ts` to `worker-pool.ts` |
 | [Entrypoints And Docs](key-files/entrypoints-and-docs.md) | `.agents/gbrain-launcher` through `templates/` |
 | [Evaluation](key-files/evaluation.md) | `evals/brainbench/` through `src/eval/shared/judge-runner.ts` |
 | [Files And Sync (1/2)](key-files/files-and-sync-1.md) | `src/core/audit-week-file.ts` through `src/core/sync-embed-backfill.ts` |

@@ -22,7 +22,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await beliefBrain(async b => {
         await b.put('companies/acme-example', beliefPage({ frontmatter: priv, facts: ['Acme is secretly hiring'] }));
         expect(await remote(b, 'companies/acme-example')).toEqual([]);
-        await b.put('companies/acme-example', beliefPage({ facts: ['Acme is secretly hiring', 'Acme ships in May'] }));
+        await b.put('companies/acme-example', beliefPage({ frontmatter: { visibility: 'world' }, facts: ['Acme is secretly hiring', 'Acme ships in May'] }));
         const shown = await remote(b, 'companies/acme-example');
         const all = await local(b, 'companies/acme-example');
         expect(all.length).toBeGreaterThan(shown.length);
@@ -93,7 +93,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         const linkEvents = (await local(b, 'companies/acme-example')).filter(e => e.id > mark && e.subject_kind === 'link');
         expect(linkEvents.map(e => e.event_type)).toEqual(['link.asserted']);
         expect((await remote(b, 'companies/acme-example')).filter(e => e.subject_kind === 'link')).toEqual([]);
-        await b.put('people/alice-example', beliefPage({ type: 'person', title: 'Alice Example' }));
+        await b.put('people/alice-example', beliefPage({ type: 'person', title: 'Alice Example', frontmatter: { visibility: 'world' } }));
         expect((await remote(b, 'companies/acme-example')).filter(e => e.subject_kind === 'link').map(e => e.event_type)).toEqual(['link.asserted']);
         // Forced probe: a reader that checks only the stream page would have shown the link while Alice was private.
         expect(linkEvents[0]!.visibility).toBe('world');

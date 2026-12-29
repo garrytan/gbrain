@@ -47,6 +47,14 @@ export const AUDIT_ROW_SOURCES = [
   LEGACY_TERMINAL_AUDIT_SOURCE,
 ] as const;
 
+/**
+ * The audit-row filter over a bare facts table, as constants. A bound array hides its values from a cached generic plan,
+ * which then expects one fact and leaves the time index (#13172).
+ */
+export function notAuditRowSql(): string {
+  return `source NOT IN (${AUDIT_ROW_SOURCES.map(s => `'${s}'`).join(', ')})`;
+}
+
 /** The fixed claim text of each outcome row (`terminalAuditFact`, `nonExtractableAuditFact`). */
 export const OUTCOME_MARKER_FACTS = ['EXTRACTION_COMPLETE', 'EXTRACTION_NOT_APPLICABLE'] as const;
 
@@ -90,4 +98,23 @@ export function stampExtractorVersion(context: string | null | undefined): strin
 export function outcomeExtractorVersion(context: string | null | undefined): number | null {
   const match = context ? EXTRACTOR_VERSION_RE.exec(context) : null;
   return match ? Number(match[1]) : null;
+}
+
+/** Every provenance tag the facts backstop writes (capture-sources.ts). */
+export const FACTS_BACKSTOP_SOURCES = [
+  'sync:import',
+  'mcp:put_page',
+  'mcp:extract_facts',
+  'file_upload',
+  'code_import',
+  'hook:compact',
+  'hook:writeback',
+  'sweep:corpus',
+] as const;
+
+const EXTRACTED: ReadonlySet<string> = new Set(FACTS_BACKSTOP_SOURCES);
+
+/** Whether gbrain's own extraction wrote the row: its text is a caller's or a page's, its dates and claim fields are gbrain's reading of it. */
+export function isExtractedSource(source: string | null | undefined): boolean {
+  return source != null && (EXTRACTED.has(source) || source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX));
 }

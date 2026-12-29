@@ -5,7 +5,7 @@
  * a nested fan-out call is booked once; the parallel lexical arms stay
  * parallel; the fields never reach MCP content blocks.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { operations, type OperationContext } from '../../src/core/operations.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
@@ -64,13 +64,21 @@ async function withEmbedTransport<T>(transport: (input: { values: string[] }) =>
   try { return await fn(); } finally { __setEmbedTransportForTests(stubTransport); }
 }
 
+/** When one delayed call started and finished. */
+interface Span { from: number; to: number }
+async function spanned<T>(spans: Span[], work: () => Promise<T>): Promise<T> {
+  const span = { from: performance.now(), to: Infinity };
+  spans.push(span);
+  try { return await work(); } finally { span.to = performance.now(); }
+}
+
 /** Delay both lexical engine reads on this engine instance; restore after. */
-async function withSlowLexicalArms<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+async function withSlowLexicalArms<T>(ms: number, fn: () => Promise<T>, spans: { keyword: Span[]; title: Span[] } = { keyword: [], title: [] }): Promise<T> {
   const keyword = engine.searchKeyword.bind(engine);
   const titles = engine.searchTitles.bind(engine);
   const delay = () => new Promise(resolve => setTimeout(resolve, ms));
-  engine.searchKeyword = (async (...args: Parameters<typeof keyword>) => { await delay(); return keyword(...args); }) as typeof engine.searchKeyword;
-  engine.searchTitles = (async (...args: Parameters<typeof titles>) => { await delay(); return titles(...args); }) as typeof engine.searchTitles;
+  engine.searchKeyword = ((...args: Parameters<typeof keyword>) => spanned(spans.keyword, async () => { await delay(); return keyword(...args); })) as typeof engine.searchKeyword;
+  engine.searchTitles = ((...args: Parameters<typeof titles>) => spanned(spans.title, async () => { await delay(); return titles(...args); })) as typeof engine.searchTitles;
   try { return await fn(); } finally { engine.searchKeyword = keyword; engine.searchTitles = titles; }
 }
 
@@ -165,15 +173,19 @@ describe('critical-path accounting', () => {
   test('the query embed runs alongside the lexical arms: one delay of wall time, not two', async () => {
     withEmbeddings();
     const DELAY = 300;
-    const slowEmbed = async (input: { values: string[] }) => {
+    const embed: Span[] = [];
+    const arms = { keyword: [] as Span[], title: [] as Span[] };
+    const slowEmbed = (input: { values: string[] }) => spanned(embed, async () => {
       await new Promise(resolve => setTimeout(resolve, DELAY));
       return { embeddings: input.values.map(stubVector) };
-    };
-    const t = expectTimings((await withEmbedTransport(slowEmbed, () => withSlowLexicalArms(DELAY, () => run('search', { query: 'widget pricing' })))).timings);
+    });
+    const t = expectTimings((await withEmbedTransport(slowEmbed, () => withSlowLexicalArms(DELAY, () => run('search', { query: 'widget pricing' }), arms))).timings);
     expect(t.stages_ms.lexical).toBeGreaterThanOrEqual(DELAY - 5);
     expect(t.overlapped_ms!.embed).toBeGreaterThanOrEqual(DELAY - 50);
     expect(t.stages_ms.embed! + t.overlapped_ms!.embed).toBeGreaterThanOrEqual(DELAY - 5);
-    expect(t.total_ms).toBeLessThan(2 * DELAY - 50);
+    // All three were in flight at once. A wall-time bound also counted whatever a busy machine added.
+    const first = [embed[0]!, arms.keyword[0]!, arms.title[0]!];
+    expect(Math.max(...first.map(s => s.from))).toBeLessThan(Math.min(...first.map(s => s.to)));
   });
 
   test('degraded stamps keep the sequential order when the vector side fails first', async () => {
@@ -197,14 +209,30 @@ describe('critical-path accounting', () => {
 
   test("an alias fan-out's keyword search is booked under alias_fanout, outside lexical and the arms", async () => {
     withEmbeddings();
+    // The clock moves only while the alias is searched, so whatever another stage holds was booked from that search.
     const DELAY = 150;
-    const { meta, timings } = await withSlowLexicalArms(DELAY, () => run('search', { query: 'Acme Example bundle renewal' }));
-    expect(meta.fanout?.aliases_searched?.map((n: { alias: string }) => n.alias)).toContain('ACMEX');
-    const t = expectTimings(timings);
-    expect(t.stages_ms.alias_fanout).toBeGreaterThanOrEqual(DELAY - 5);
-    expect(t.stages_ms.lexical).toBeGreaterThanOrEqual(DELAY - 5);
-    expect(t.stages_ms.lexical).toBeLessThan(2 * DELAY - 20);
-    expect(t.overlapped_ms!.keyword_arm).toBeLessThan(2 * DELAY - 20);
+    let clock = 0;
+    const now = spyOn(performance, 'now').mockImplementation(() => clock);
+    const keyword = engine.searchKeyword.bind(engine);
+    const slowed: string[] = [];
+    engine.searchKeyword = (async (...args: Parameters<typeof keyword>) => {
+      if (/acmex/i.test(args[0])) { slowed.push(args[0]); clock += DELAY; }
+      return keyword(...args);
+    }) as typeof engine.searchKeyword;
+    try {
+      const { meta, timings } = await run('search', { query: 'Acme Example bundle renewal' });
+      expect(meta.fanout?.aliases_searched?.map((n: { alias: string }) => n.alias)).toContain('ACMEX');
+      const t = expectTimings(timings);
+      expect(slowed.length).toBeGreaterThan(0);
+      expect(t.total_ms).toBe(slowed.length * DELAY);
+      expect(t.stages_ms.alias_fanout).toBe(slowed.length * DELAY);
+      expect(t.stages_ms.lexical).toBe(0);
+      expect(t.overlapped_ms!.keyword_arm).toBe(0);
+      expect(t.overlapped_ms!.title_arm).toBe(0);
+    } finally {
+      engine.searchKeyword = keyword;
+      now.mockRestore();
+    }
   });
 
   test('timings stay out of MCP content blocks, omit by default on lean MCP, and ride _meta.retrieval with include_meta: true', async () => {

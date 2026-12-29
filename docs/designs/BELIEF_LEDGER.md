@@ -868,7 +868,7 @@ is `run`; enabling the flag on a source is `ask_user`.
 |---|---|---|
 | Graduation, `gbrain migrate --to postgres` (the default PGLite→Postgres route) | Copies every classified table verbatim with primary keys and sequence positions, triggers bypassed (`graduation-copy.ts:13-27`, `:255-282`); an unclassified table aborts the copy (`graduation-inventory.ts:222-254`) | `carry('belief_events')`. Event keys contain no ids, and the local `id` and its sequence are preserved, so the copied ledger is byte-identical. W1's probe asserts equal `event_key` sets and an identical replay. |
 | Legacy copier, `migrate-engine` (to PGLite, or with graduation off) | Re-creates pages through `putPage` with new ids, copies no versions and no takes; already refuses any brain with rows in `persistence_requests`, `fact_withdrawals` or `persistence_worktrees` (`src/core/persistence/maintenance.ts:73-90`) | Add `belief_events` to that refusal list. A brain with a ledger always has journal rows, so in practice it is already refused; the explicit entry makes the refusal name the ledger. |
-| `gbrain backup create` / `restore` (PGLite) | Physical cluster tar under the writer lock; restore requires the same schema version and an absent target root, and quarantines execution in one transaction (`src/core/backup/snapshot.ts:129-200`, `:225-342`) | Restore appends one `coverage.restored` event naming the archive's time, and **replays newer purges** (below) in the same transaction. The ledger is in the cluster, so apart from those two a restore reproduces it byte for byte; W1's probe asserts it. |
+| `gbrain backup create` / `restore` (PGLite) | Physical cluster tar under the writer lock; restore requires an absent target root, upgrades its staged copy of an older archive to the current schema, and quarantines execution in one transaction (`src/core/backup/snapshot.ts:129-200`, `:225-342`) | Restore appends one `coverage.restored` event naming the archive's time, and **replays newer purges** (below) in the same transaction. The ledger is in the cluster, so apart from those two a restore reproduces it byte for byte; W1's probe asserts it. |
 | Postgres | Operator-managed backups (`docs/ENGINES.md:345`) | `docs/ENGINES.md` and the system-of-record DR section name the ledger as state a Markdown rebuild cannot recover, and tell the operator to run the purge replay after a restore. |
 | `gbrain export` | Markdown snapshot, explicitly not a database backup (`commands/export.ts:28-31`); applies current tombstones (`export-snapshot.ts:15-19`) | None; the docs say the ledger is not exported. An export made before a purge stays out of reach (section 6.5). |
 | Fresh import / `reinit-pglite` + sync | Rebuilds file-backed state only | Starts a new ledger with a new watermark. The DR recipe in `system-of-record.md` says to restore the database backup first if recorded history matters. |
@@ -913,7 +913,9 @@ id, recorded time), so reading them leaks nothing.
    line with no `committed` line may belong to a purge that rolled back, so
    it is not replayed automatically: restore reports it as `unverified`,
    with the same warning, and the doctor finding asks the user whether to
-   run that purge again. No other
+   run that purge again. Until then its fact is withdrawn in the restored
+   brain, so no read shows it. What a replayed fact's text is still in is a
+   separate answer (`text_elsewhere`), never part of the outcome. No other
    process can reach the restored database before the root is published, so
    the replay needs no page key locks; it bumps `purge_epoch` like any purge.
 3. When no newer purge events can be read, restore still succeeds but

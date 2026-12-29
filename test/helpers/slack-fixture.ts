@@ -4,6 +4,7 @@ import { json } from './connector-fixture.ts';
 export interface FakeSlackMessage {
   ts: string; user?: string; text: string; subtype?: string; edited?: { ts: string };
   bot_id?: string; bot_profile?: { name: string }; files?: Array<{ name: string }>;
+  attachments?: Array<Record<string, unknown>>;
   /** Replies (each with thread_ts set to this message's ts on the wire). */
   replies?: FakeSlackMessage[];
 }
@@ -22,7 +23,7 @@ export interface FakeSlack {
 
 const wire = (m: FakeSlackMessage) => ({ type: 'message', ts: m.ts, text: m.text,
   ...(m.user ? { user: m.user } : {}), ...(m.subtype ? { subtype: m.subtype } : {}), ...(m.edited ? { edited: m.edited } : {}),
-  ...(m.bot_id ? { bot_id: m.bot_id } : {}), ...(m.bot_profile ? { bot_profile: m.bot_profile } : {}), ...(m.files ? { files: m.files } : {}),
+  ...(m.bot_id ? { bot_id: m.bot_id } : {}), ...(m.bot_profile ? { bot_profile: m.bot_profile } : {}), ...(m.files ? { files: m.files } : {}), ...(m.attachments ? { attachments: m.attachments } : {}),
   ...(m.replies?.length ? { thread_ts: m.ts, reply_count: m.replies.length, latest_reply: m.replies.at(-1)!.ts } : {}) });
 
 export function slackFetch(fake: FakeSlack) {

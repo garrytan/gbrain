@@ -214,7 +214,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | 'superseded' | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -291,7 +291,7 @@ const _warnedKeys = new Set<string>();
  * identity. A `sourceSlug` that names no page adds no input.
  */
 async function factsDerivation(ctx: FactsBackstopCtx, input: PipelineInput) {
-  const inputs = (await readTaintInputs(ctx.engine, [...new Set([input.pageSlug, ctx.sourceSlug].filter((s): s is string => !!s))]
+  const inputs = (await readTaintInputs(ctx.engine, [...new Set([input.pageSlug, ctx.sourceSlug, normalizeOriginSourceSlug(ctx.sourceSlug)].filter((s): s is string => !!s))]
     .map(slug => ({ table: 'pages' as const, sourceId: ctx.sourceId, slug }))))
     .filter(i => typeof i.id === 'number' || i.id === `${ctx.sourceId}:${input.pageSlug}`);
   const lowered = intentContentOrigin(ctx.requestIntent);
@@ -499,6 +499,8 @@ export async function runFactsBackstop(
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
+          // #13122: a sync read this text from the stored page. Whoever stored another since decides whether that one is read.
+          if (ctx.durable && liveCompiledTruth !== null && computeExtractableContentHash(liveCompiledTruth) !== computeExtractableContentHash(parsedPage.compiled_truth)) return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'superseded' };
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
           offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
           const marked = await markFactsPending(ctx.engine, {
@@ -603,6 +605,7 @@ export async function runFactsBackstop(
       remote: ctx.remote === true,
       sessionId: ctx.sessionId ?? null,
       policyHash: queuePolicyHash,
+      storedText: ctx.durable ? queuedExtractableHash : null,
     });
     if (pendingRes.skipReason) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: pendingRes.skipReason };
@@ -619,6 +622,8 @@ export async function runFactsBackstop(
     // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
     const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
+        // It can wait behind other work: the switch, and who may read the page, are read again when it starts.
+        if (!await isFactsExtractionEnabled(ctx.engine)) return;
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
           slug: parsedPage.slug,
@@ -631,7 +636,8 @@ export async function runFactsBackstop(
           matchesSnapshot: (snap) => queuedExtractableHash === null
             ? isSegmentedPage(snap.page)
             : (!isSegmentedPage(snap.page) && computeExtractableContentHash(snap.page.compiled_truth) === queuedExtractableHash),
-          execute: (hooks) => runPipeline(parsedPage, { ...ctx, ...hooks }, signal),
+          execute: async (hooks, live) => runPipeline(live ? { ...parsedPage, frontmatter: live.frontmatter ?? {} } : parsedPage, { ...ctx, ...hooks,
+            ...(live && await tightenToStoredPage(ctx.engine, ctx.sourceId, 'world', live) === 'private' ? { visibility: 'private' as const } : {}) }, signal),
         });
       } catch (err) {
         const { writeFactsAbsorbFailure } = await import('./absorb-log.ts');
@@ -948,7 +954,7 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
   const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
   if (await isBoundFactWithdrawn(engine, sourceId, f.visibility, f.fact, f.entity_slug, opts.originalSubject)) return { verdict: 'withdrawn' };
   const exact = await decideSingleFact(engine, sourceId, { entity_slug: f.entity_slug, fact: f.fact, kind: f.kind as never, visibility: f.visibility as never, attributed_to: f.attributed_to ?? null }, null,
-    undefined, undefined, opts.excludePrivate ? { excludePrivate: true } : {});
+    undefined, undefined, { dropOnly: true, ...(opts.excludePrivate ? { excludePrivate: true } : {}) });
   if (exact?.candidate?.id != null) return { verdict: 'duplicate', id: exact.candidate.id };
   if (opts.originalSubject && opts.originalSubject !== f.entity_slug) {
     const { findUnrestrictedOriginalDuplicate } = await import('./visibility.ts');
@@ -969,6 +975,7 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
     f.fact,
     { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
   );
+  const vetoMode = await readDedupVetoMode(engine);
   let top: { row: typeof candidates[number]; score: number } | null = null;
   for (const c of candidates) {
     if (!c.embedding) continue;
@@ -976,7 +983,7 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
     if (!top || s > top.score) top = { row: c, score: s };
   }
   if (!top) return { verdict: 'new' };
-  if (cosineVerdict(opts.source as never, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(engine, f.embedding_model, f.embedding.length)).threshold) === 'duplicate') {
+  if (cosineVerdict(opts.source as never, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only', veto: { mode: vetoMode } }) === 'duplicate') {
     return { verdict: 'duplicate', id: top.row.id };
   }
   return wouldDedupSamePage({ source: opts.source as never, sessionId: opts.sessionId ?? undefined, visibility: f.visibility as never }, top.row, top.score, f.fact)
@@ -1133,16 +1140,19 @@ function resolveNotabilityAdmission(filter: FactsBackstopCtx['notabilityFilter']
   return undefined;
 }
 
+/** The page exists and only its text was left alone, so a fact saved in the database only keeps naming it. */
+const keepsPageName = ({ databaseOnlyReason }: { databaseOnlyReason?: string }) => databaseOnlyReason === 'file_database_drift' || databaseOnlyReason === 'connector_page';
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
   abortSignal?: AbortSignal,
 ): Promise<PipelineResult> {
   const { extractFactsFromTurnWithOutcome, FactsExtractionError } = await import('./extract.ts');
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const { resolveEntityForSave } = await import('../entities/name-key.ts');
   const { cosineSimilarity } = await import('./classify.ts');
   const { writeFactsToFence, lookupSourceLocalPath } = await import('./fence-write.ts');
-  const { isBoundFactWithdrawn } = await import('./withdrawal.ts');
+  const { isSettledClaim } = await import('./settled-claims.ts');
 
   if (abortSignal?.aborted) {
     return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] };
@@ -1175,6 +1185,7 @@ async function runPipelineBodyInner(
     model: ctx.model, ...(ctx.speaker ? { userSpeaker: ctx.speaker.principal } : {}),
     notabilityAdmission, observationDate: input.observationDate ?? observationDateFrom(ctx.validFrom ?? ctx.turnAt ?? null),
     ...(managed ? { embedding: managed.embedding ?? null } : {}),
+    origin: { sourceId: ctx.sourceId, slugs: [input.pageSlug, normalizeOriginSourceSlug(ctx.sourceSlug)] },
   });
   let dispatchSignaled = false;
   const outcome = (managed || ctx.onBeforeLlmDispatch) ? await withAIInvocationGuard(async call => {
@@ -1213,7 +1224,7 @@ async function runPipelineBodyInner(
   }
 
   // [ENG-8] + #5888 + GST-6589: resolve visibility, bind restricted-origin facts, and dedup capture lanes before either writer.
-  const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
+  const { binding, facts, dropped, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntityForSave);
   const visibility = binding.visibility;
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) {
@@ -1224,6 +1235,7 @@ async function runPipelineBodyInner(
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
+  const originPages = input.pageSlug ? derivation.inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []) : [];
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
@@ -1238,9 +1250,10 @@ async function runPipelineBodyInner(
     resolvedSlug: string | null;
     // #4108: resolution provenance threaded to the fence writer's stub guard.
     resolutionSource: ResolutionSource | null;
+    visibility: 'private' | 'world';
   };
   const survived: SurvivedFact[] = [];
-
+  const visibilityOn = (await import('./visibility.ts')).visibilityByPage(ctx.engine, ctx.sourceId, visibility);
   for (const f of facts) {
     if (abortSignal?.aborted) break;
 
@@ -1252,15 +1265,17 @@ async function runPipelineBodyInner(
       : null);
     const resolvedSlug = resolved?.source === 'fallback_slugify' ? null : resolved?.slug ?? null;
     const resolutionSource = resolved?.source ?? null;
+    const factVisibility = await visibilityOn(resolvedSlug);
 
     // B-10: a claim withdrawn for this entity (or its pre-binding target), at any visibility, is never re-written.
     const originalSubject = binding.originalSubjects.get(f) ?? null;
-    if (await isBoundFactWithdrawn(ctx.engine, ctx.sourceId, null, f.fact, resolvedSlug, originalSubject)) { countWithdrawnSkip(counts); continue; }
+    // #13259: nor is one from this page that the user replaced.
+    if (await isSettledClaim(ctx.engine, ctx.sourceId, { ...f, visibility, entity_slug: resolvedSlug, valid_from: factEventTime(f, ctx) }, originalSubject, originPages)) { countWithdrawnSkip(counts); continue; }
 
     // Dedup against DB candidates (correct per Codex Q7: fence rows
     // have no embeddings; FS lock + sync invariant means DB == fence
     // at write time). cosineVerdict: the model's calibrated threshold for explicit lanes; capture lanes never drop by cosine (#5888).
-    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility, attributed_to: f.attributed_to ?? null }, null);
+    const exact = await decideSingleFact(ctx.engine, ctx.sourceId, { entity_slug: resolvedSlug, fact: f.fact, kind: f.kind ?? 'fact', visibility: factVisibility, attributed_to: f.attributed_to ?? null }, null, undefined, undefined, { dropOnly: true, dedupVetoMode });
     let matchedExistingId: number | null = exact?.candidate?.id ?? null;
     if (matchedExistingId === null && resolvedSlug && f.embedding && !f.entity_inferred) {
       const candidates = await ctx.engine.findCandidateDuplicates(
@@ -1270,12 +1285,12 @@ async function runPipelineBodyInner(
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
       const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
-      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility, dedupVetoMode }, cosineSimilarity);
+      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility: factVisibility, dedupVetoMode }, cosineSimilarity);
       if (match.vetoed) dedupVetoedCount++;
       if (match.matchedId !== null) matchedExistingId = match.matchedId;
       else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }
     }
-    if (matchedExistingId === null) matchedExistingId = await findBackstopOriginalDuplicate(ctx.engine, ctx.sourceId, f, resolvedSlug, originalSubject, visibility, ctx.source, originalDedup, () => { dedupVetoedCount++; });
+    if (matchedExistingId === null) matchedExistingId = await findBackstopOriginalDuplicate(ctx.engine, ctx.sourceId, f, resolvedSlug, originalSubject, factVisibility, ctx.source, originalDedup, () => { dedupVetoedCount++; });
 
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
@@ -1283,7 +1298,7 @@ async function runPipelineBodyInner(
       continue;
     }
 
-    survived.push({ f, resolvedSlug, resolutionSource });
+    survived.push({ f, resolvedSlug, resolutionSource, visibility: factVisibility });
   }
 
   const shadow = { ...(wouldDedupSamePageCount ? { would_dedup_same_page: wouldDedupSamePageCount } : {}), ...(dedupVetoedCount ? { dedup_vetoed: dedupVetoedCount } : {}) };
@@ -1339,7 +1354,7 @@ async function runPipelineBodyInner(
     for (const s of unparented) legacyBucket.push(s);
   }
 
-  for (const { f, resolvedSlug, resolutionSource } of legacyBucket) {
+  for (const { f, resolvedSlug, resolutionSource, visibility } of legacyBucket) {
     const newFact: NewFact = {
       fact: f.fact,
       kind: f.kind,
@@ -1372,7 +1387,7 @@ async function runPipelineBodyInner(
   for (const [slug, group] of byEntity) {
     if (abortSignal?.aborted) break;
 
-    const inputFacts = group.map(({ f, resolutionSource }) => ({
+    const inputFacts = group.map(({ f, resolutionSource, visibility }) => ({
       fact: f.fact,
       originalSubject: binding.originalSubjects.get(f),
       kind: f.kind,
@@ -1432,7 +1447,7 @@ async function runPipelineBodyInner(
       // file is created. This also keeps blocked slugs out of
       // fencedSlugs, so fallback-minted slugs never reach the
       // entity_slugs checkpoint/link manifests downstream.
-      for (const { f } of kept) {
+      for (const { f, visibility } of kept) {
         const newFact: NewFact = {
           fact: f.fact,
           kind: f.kind,
@@ -1461,11 +1476,11 @@ async function runPipelineBodyInner(
         'facts:fence-write-unexpected-fallback',
         `[facts] writeFactsToFence returned legacyFallback for slug=${slug} despite localPath being set — routing to DB-only inserts.`,
       );
-      for (const { f } of kept) {
+      for (const { f, visibility } of kept) {
         const newFact: NewFact = {
           fact: f.fact,
           kind: f.kind,
-          entity_slug: f.entity_inferred && result.databaseOnlyReason !== 'file_database_drift' ? null : slug,
+          entity_slug: f.entity_inferred && !keepsPageName(result) ? null : slug,
           visibility,
           notability: f.notability,
           source: f.source,
@@ -1475,7 +1490,7 @@ async function runPipelineBodyInner(
           embedding_model: f.embedding_model ?? null, attributed_to: f.attributed_to ?? null,
           // #4206: caller event-time fallback + provenance context.
           valid_from: factEventTime(f, ctx),
-          context: withSpeakerNote(ctx.speaker, result.databaseOnlyReason === 'file_database_drift' ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
+          context: withSpeakerNote(ctx.speaker, keepsPageName(result) ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
         };
         await insertDerivedFact(newFact, binding.originalSubjects.get(f)); // DB-only fallback when the fence lane declined the write (write_through opt-out race / localPath echo)
       }

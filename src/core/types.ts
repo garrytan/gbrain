@@ -333,11 +333,11 @@ export interface PageFilters {
    * `sort: 'updated_asc'` (a total order: updated_at, slug, source_id, id —
    * slug alone is unique only per source). Used by the `delta` verb's session
    * cursor so a >limit same-timestamp cluster pages cleanly instead of
-   * livelocking. `slug` empty ⇒ start of the `ts` bucket. `updatedAt` should
-   * be the row's `updated_at_iso` (column precision); a millisecond-rounded
-   * value re-selects same-millisecond rows.
+   * livelocking. `slug` empty ⇒ start of the `ts` bucket. Without `sourceId` (the last row's), another
+   * source's page with the same slug is skipped. `updatedAt` should be the row's `updated_at_iso`
+   * (column precision); a millisecond-rounded value re-selects same-millisecond rows.
    */
-  updatedAfterKeyset?: { updatedAt: string; slug: string };
+  updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string };
   /**
    * Slug keyset cursor: `WHERE p.slug > slugAfter`, paired with `sort: 'slug'`.
    * Single-source contract (#6500): slug is a total order only inside one
@@ -480,7 +480,7 @@ export const PAGE_SORT_SQL: Record<NonNullable<PageFilters['sort']>, string> = {
   // only per source, so a federated listing needs source_id + id behind it to
   // stay a total order (same tiebreakers as `slug` below).
   updated_asc:  'p.updated_at ASC, p.slug ASC, p.source_id ASC, p.id ASC',
-  created_desc: 'p.created_at DESC',
+  created_desc: 'p.created_at DESC, p.id DESC',
   // Slug uniqueness is per (source_id, slug), so a federated listing can hold
   // the same slug from several sources; source_id + id make slug+offset paging
   // a TOTAL order (same class as the updated_asc tiebreaker above).
@@ -583,7 +583,7 @@ export interface SalienceResult {
 }
 
 /**
- * v0.41.39 (issue #1700) — `gbrain enrich --thin` candidate selection.
+ * v0.41.39 (issue #1700) — thin person and company pages, ranked (the nightly learning note's thin contacts and duplicate questions).
  *
  * One source-aware SQL query enumerates thin (stub) pages of the given
  * types, computes a source-correct inbound-link count per page, applies an
@@ -930,12 +930,11 @@ export interface SearchResult {
    * branch (both engines, keyword + title arms — parity-pinned). hybridSearch
    * reads it at fusion time: relaxed rows only vote in RRF when EVERY vector
    * list is empty (the fallback's designed rescue case — keyword-only /
-   * keyless / degraded paths). When the vector arm is healthy, relaxed rows
-   * are dropped pre-fusion: OR-of-common-terms matches carry noise-shaped
-   * rank evidence, and letting them vote at full RRF weight demonstrably
-   * outvotes correct semantic results (LongMemEval receipt: hybrid
-   * recall_all@5 51.3% with them voting vs vector-only 93.8%; disabling the
-   * fallback restored gold to ranks 0-2 on probed questions). Absent on
+   * keyless / degraded paths). When the vector arm is healthy, a relaxed
+   * keyword row votes only as far as it holds most of the question (search/keyword-or-rarity.ts anyWordVote)
+   * and relaxed title rows are dropped pre-fusion: OR-of-common-terms matches
+   * voting at full RRF weight outvote correct semantic results (LongMemEval
+   * receipt: hybrid recall_all@5 51.3% with them voting vs vector-only 93.8%). Absent on
    * strict-match rows.
    */
   keyword_relaxed?: boolean;
@@ -1196,6 +1195,8 @@ export interface SearchResult {
   /** Set on a saved-fact row the `search.query_facts_arm` arm added (search/facts-arm.ts); page_id is 0. `observed`: when it was said; `observed_unavailable`: that read failed; `contested_unavailable`: the facts block's contested lookup failed; `history_unavailable`: its slot-history read failed. */
   fact_row?: { id: number; valid_from: string | null; valid_until: string | null; source?: string; from_quoted_page?: true; observed?: string; observed_unavailable?: true; contested_unavailable?: true; history_unavailable?: true };
   /** Fact rows only, and what callers see of them: never a page (no slug or id); follow with `follow_up`, read `page_slug` when the entity page exists. */
+  /** Passages of the page that match the question too and are not in `chunk_text`. */
+  more_matches?: number;
   result_type?: 'fact'; fact_id?: string; page_slug?: string; follow_up?: { op: 'recall'; args: Record<string, string> };
   /** #7600, #8042: a row of third-party text (a chat page or a fact saved from one), returned fenced as quoted source material with its tool-call blocks summarized (search/transcript-quote.ts). */
   quoted?: 'transcript';
@@ -1960,6 +1961,8 @@ export type AttributedPageVersion = import('./page-state/version-types.ts').Page
 // Stats + Health
 export interface BrainStats {
   page_count: number;
+  /** Live pages in archived sources — outside the readable page_count and every other counter. */
+  archived_page_count: number;
   chunk_count: number;
   embedded_count: number;
   link_count: number;
@@ -1999,7 +2002,7 @@ export interface BrainHealth {
    * semantics after Bug 11 doc-drift fix.
    */
   orphan_pages: number;
-  missing_embeddings: number;
+  missing_embeddings: number; // of the pages an embed run may send (embeddablePageFilter), as embed_coverage
   /**
    * Composite quality score, 0-100. Weighted sum of five components: embed
    * coverage, link density, timeline coverage, orphan avoidance, dead-link
@@ -2050,6 +2053,8 @@ export interface BrainHealth {
   embed_coverage_score: number;     // 0-35
   link_density_score: number;        // 0-25
   timeline_coverage_score: number;   // 0-15
+  /** Which linkable pages timeline_coverage_score graded; absent on older servers. */
+  timeline_graded_scope?: 'entity_and_event' | 'all_pages';
   no_orphans_score: number;          // 0-15
   no_dead_links_score: number;       // 0-10
   /**
@@ -2175,7 +2180,7 @@ export const DEGRADED_STAGES = [
   'keyword_candidates_incomplete',
   'projection_pending', 'projection_by_design',
   'projection_status_unknown',
-  'keyword_count_unavailable', 'saved_facts_withheld', 'fact_observed_date_unavailable', 'contested_unavailable', 'facts_history_unavailable',
+  'keyword_count_unavailable', 'saved_facts_withheld', 'fact_observed_date_unavailable', 'contested_unavailable', 'facts_history_unavailable', 'steps_failed', 'steps_incomplete',
 ] as const;
 export type DegradedStage = (typeof DEGRADED_STAGES)[number];
 
@@ -2187,6 +2192,7 @@ export type DegradedStage = (typeof DEGRADED_STAGES)[number];
  */
 export const DEGRADED_REASONS = [
   'no_provider',
+  'paid_calls_off', 'spend_hook',
   'provider_error',
   'timeout',
   'variant_embed_failed',
@@ -2416,6 +2422,8 @@ export interface EngineConfig {
   keyword_statement_timeout_ms?: number;
   /** PGLite `shared_buffers` for this open (e.g. '32MB'); unset keeps the data directory's setting. */
   pglite_shared_buffers?: string;
+  /** `false`: this PGLite open never resets a damaged write-ahead log or deletes a repair backup (nobody asked for the open); normal replay runs. */
+  pglite_wal_repair?: boolean;
   /** Postgres: connections the module pool may open (a one-shot read: 2); unset keeps GBRAIN_POOL_SIZE or the default. */
   pool_max?: number;
   /** Set by the mount registry: a mounted brain, so GBRAIN_DIRECT_DATABASE_URL (the host brain's direct route) is never read (#13330). */ mounted?: boolean;

@@ -6,8 +6,8 @@
  *    no settings from them. Everything else comes back.
  * 2. Fails when: such a setting or repository survives a restore, an ordinary file or setting is lost, or the output
  *    shows more of a removed address than its host.
- * 3. Real seams: `backup create` and `backup restore` in child processes on PGLite and Rust, a real git, and a search
- *    against two local servers. Only archives `backup create` would not write are assembled here. Rust needs the addon.
+ * 3. Real seams: `backup create` and `backup restore` in child processes on PGLite, a real git, and a search
+ *    against two local servers. Only archives `backup create` would not write are assembled here.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -23,32 +23,16 @@ import { withReservedConfigWrite } from '../src/core/config-snapshot.ts';
 import { ACTING_SETTINGS, actingSetting } from '../src/core/backup/acting-settings.ts';
 import { DEFAULT_TOOL_MAP, matchToolCall, prefilterLines, readToolMap, toolMapDigest, type ToolMapEntry } from '../src/core/policy/tool-map.ts';
 import { pathsToLeaveOut } from '../src/core/backup/restored-files.ts';
-import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { testBackends } from './helpers/test-backends.ts';
-import { brainDir, makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
 
 const REPO = resolve(import.meta.dir, '..');
-const TARGET = detectAddonTarget();
-const BUILT = join(REPO, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
-const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
-
 let temporary: string;
 beforeAll(() => { temporary = mkdtempSync(join(tmpdir(), 'gbrain-acting-settings-')); });
 afterAll(() => { rmSync(temporary, { recursive: true, force: true }); });
 
 /** The database rows of a brain that no process holds. */
-async function database(engine: 'pglite' | 'rust', home: string, write?: Record<string, string>): Promise<Record<string, string>> {
-  if (engine === 'rust') {
-    const store = await openRustStore(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }), brainDir(home));
-    try {
-      for (const [key, value] of Object.entries(write ?? {})) await store.brain.setConfig(key, value);
-      return await store.brain.getAllConfig() as Record<string, string>;
-    } finally { await store.close(); }
-  }
+async function database(home: string, write?: Record<string, string>): Promise<Record<string, string>> {
   const brain = new PGLiteEngine();
   await brain.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
   try {
@@ -64,7 +48,7 @@ async function run(argv: string[], cwd: string, extra: Record<string, string> = 
 }
 const CLI = join(REPO, 'src', 'cli.ts');
 const cli = (home: string, args: string[], extra: Record<string, string> = {}) =>
-  run([process.execPath, '--no-env-file', CLI, ...args], temporary, { GBRAIN_HOME: home, GBRAIN_RUST_ENGINE_ADDON: BUILT, ...extra });
+  run([process.execPath, '--no-env-file', CLI, ...args], temporary, { GBRAIN_HOME: home, ...extra });
 
 const ADDRESS = 'https://user-part.example.invalid/path-part?query-part=1';
 const FILE_SETTINGS = {
@@ -117,12 +101,7 @@ const moreFiles = (): Record<string, string> => {
 const MORE_ROOTS = ['.git', '.claude', 'CLAUDE.md', '.env', 'bunfig.toml', 'tsconfig.json', 'split/config', 'split/HEAD', 'split/objects', 'split/refs'];
 const MORE_LEFT_OUT = ['.git', '.env', 'bunfig.toml', 'tsconfig.json', 'memory/jsconfig.json', 'split', 'memory/other/.GIT', 'memory/sub/.git', 'memory/.env.local', 'memory/.envrc'];
 
-async function makeBrain(engine: 'pglite' | 'rust', home: string): Promise<void> {
-  if (engine === 'rust') {
-    makeHome(home);
-    await seedBrain(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }), home);
-    return;
-  }
+async function makeBrain(home: string): Promise<void> {
   mkdirSync(home);
   expect((await cli(home, ['init', '--pglite', '--no-embedding'])).code).toBe(0);
   const now = new Date().toISOString();
@@ -149,91 +128,89 @@ async function withMoreFiles(archive: string, output: string, more: Record<strin
   await writeBackupArchive(output, metadata, [...entries.map(e => e.path), ...Object.keys(more).map(path => `files/${path}`)].map(path => ({ path, file: join(stage, path) })));
 }
 
-for (const engine of ['pglite', 'rust'] as const) {
-  describe.skipIf(engine === 'rust' && !HAVE_ADDON)(`a restored ${engine} brain`, () => {
-    let into: string, output: string, archive: string;
-    beforeAll(async () => {
-      const home = join(temporary, `${engine}-home`), made = join(temporary, `${engine}-made.gbrain-backup`);
-      into = join(temporary, `${engine}-restored`); archive = join(temporary, `${engine}.gbrain-backup`);
-      await makeBrain(engine, home);
-      writeFiles(home, FILES);
-      addConfig(home, FILE_SETTINGS);
-      await database(engine, home, DATABASE_SETTINGS);
-      expect(await cli(home, ['backup', 'create', '--output', made, '--json'])).toMatchObject({ code: 0 });
-      // `backup create` leaves out names like router_api_key_env, so the full file settings go in here.
-      await withMoreFiles(made, archive, moreFiles(), FILE_SETTINGS, MORE_ROOTS);
-      const restored = await cli(join(temporary, 'elsewhere'), ['backup', 'restore', archive, '--into', into, '--json']);
-      expect(restored).toMatchObject({ code: 0 });
-      output = restored.out;
-    }, 240_000);
+describe('a restored pglite brain', () => {
+  let into: string, output: string, archive: string;
+  beforeAll(async () => {
+    const home = join(temporary, `pglite-home`), made = join(temporary, `pglite-made.gbrain-backup`);
+    into = join(temporary, `pglite-restored`); archive = join(temporary, `pglite.gbrain-backup`);
+    await makeBrain(home);
+    writeFiles(home, FILES);
+    addConfig(home, FILE_SETTINGS);
+    await database(home, DATABASE_SETTINGS);
+    expect(await cli(home, ['backup', 'create', '--output', made, '--json'])).toMatchObject({ code: 0 });
+    // `backup create` leaves out names like router_api_key_env, so the full file settings go in here.
+    await withMoreFiles(made, archive, moreFiles(), FILE_SETTINGS, MORE_ROOTS);
+    const restored = await cli(join(temporary, 'elsewhere'), ['backup', 'restore', archive, '--into', into, '--json']);
+    expect(restored).toMatchObject({ code: 0 });
+    output = restored.out;
+  }, 240_000);
 
-    test('has none of the acting settings in its config file, and every other one', () => {
-      const config = readConfig(into);
-      expect(Object.fromEntries(Object.keys(FILE_SETTINGS).map(key => [key, config[key]]))).toEqual({ minions: { coalesce: true }, azure_openai_deployment: 'kept-deployment', skills: { resolver: { router: true, per_harness: { codex: { top_k: 2 }, hermes: { owner_sender_ids: ['owner-1'] }, openclaw: { router: false } } } },
-        google: { broker_joint_probe: 5 }, mcp: { publish_skills: false }, memory: { visibility_posture: 'private' }, wakeshift: {}, push: {}, consent: {} });
-      for (const { key } of ACTING_SETTINGS) expect({ key, value: key.split('.').reduce<any>((v, k) => v?.[k], config) }).toEqual({ key, value: undefined });
-    });
-
-    test('has none of them in its database, and every other one', async () => {
-      const rows = await database(engine, into);
-      expect(Object.keys(rows).filter(key => actingSetting(key, rows[key]))).toEqual([]);
-      expect(Object.keys(rows).filter(key => key in DATABASE_SETTINGS).sort()).toEqual([...KEPT_DATABASE, 'policy.tool_map'].sort());
-      expect(Object.values(rows).join('\n')).not.toContain('key-part');
-      for (const key of KEPT_DATABASE) expect({ key, value: rows[key] }).toEqual({ key, value: DATABASE_SETTINGS[key] });
-    });
-
-    test('keeps every gate of the archived tool map and of the one gbrain ships with', async () => {
-      const rows = await database(engine, into);
-      const map = await readToolMap({ getConfig: async key => rows[key] ?? null });
-      expect(map).toMatchObject({ source: 'default', proof: null });
-      expect(map.entries.slice(0, DEFAULT_TOOL_MAP.length)).toEqual([...DEFAULT_TOOL_MAP]);
-      for (const [tool, verb] of [['deploy_site', 'publish'], ['own_send', 'send'], ['mcp__mail__send_email', 'send'], ['mcp__shop__purchase_item', 'spend']] as const) {
-        expect({ tool, verb: matchToolCall(map.entries, tool, {})?.effect.verb }).toEqual({ tool, verb });
-      }
-      const lines = prefilterLines(map.entries).trimEnd().split('\n').map(line => line.split('\t'));
-      expect(lines.map(([glob]) => glob)).toEqual(map.entries.flatMap(entry => entry.tools));
-      expect(lines.filter(([glob]) => glob === 'deploy_*')).toEqual([['deploy_*', '']]);
-    });
-
-    test('can be backed up again', async () => {
-      const receipt = JSON.parse(readFileSync(join(into, '.gbrain', 'agent-install', 'receipt.json'), 'utf8'));
-      expect(receipt.managed_paths.filter((path: string) => [LEFT_OUT, ...MORE_LEFT_OUT].some(out => path === out || path.startsWith(`${out}/`)))).toEqual([]);
-      expect(receipt.owned_files).toEqual({ 'memory/note.md': 'a' });
-      expect(await cli(into, ['backup', 'create', '--output', join(temporary, `${engine}-again.gbrain-backup`), '--json'])).toMatchObject({ code: 0 });
-    });
-
-    test('names each one, and shows only the host of an address', () => {
-      for (const { key } of ACTING_SETTINGS) expect(output).toContain(`Removed setting ${key.replace('*', 'codex')}`);
-      expect(output).toContain('provider_base_urls.openai (user-part.example.invalid)');
-      const receipt = readFileSync(join(into, 'restore-receipt.json'), 'utf8');
-      for (const part of ['path-part', 'query-part', 'hook-part', 'SOME_KEY', 'instruction-part', 'key-part']) { expect(output).not.toContain(part); expect(receipt).not.toContain(part); }
-    });
-
-    test('holds no repository that Git would open', async () => {
-      for (const path of ['.', 'memory/sub', 'memory/other', 'split', LEFT_OUT, 'memory/tools']) {
-        const cwd = existsSync(join(into, path)) ? join(into, path) : into;
-        expect({ path, code: (await run(['git', 'status'], cwd, { GIT_CEILING_DIRECTORIES: temporary })).code }).not.toEqual({ path, code: 0 });
-      }
-    });
-
-    test('gives a program started in its folders no settings', async () => {
-      const probe = join(temporary, 'probe.ts');
-      writeFileSync(probe, 'console.log(JSON.stringify([process.env.OPENAI_BASE_URL ?? null, process.env.DATABASE_URL ?? null]));\n');
-      for (const path of ['.', 'memory']) expect(await run([process.execPath, probe], join(into, path))).toEqual({ code: 0, out: '[null,null]\n' });
-    });
-
-    test('names what it left out and what tools read, and holds every other file', () => {
-      for (const path of [LEFT_OUT, ...MORE_LEFT_OUT]) {
-        // A managed path with no files comes back as an empty folder.
-        const at = join(into, path), holds = !existsSync(at) ? [] : statSync(at).isDirectory() ? readdirSync(at) : ['a file'];
-        expect({ path, holds }).toEqual({ path, holds: [] });
-        expect(output).toContain(`Left out ${path}: `);
-      }
-      for (const [path, text] of Object.entries(FILES).filter(([path]) => !path.startsWith(LEFT_OUT))) expect({ path, text: readFileSync(join(into, path), 'utf8') }).toEqual({ path, text });
-      expect(output).toContain('.claude, CLAUDE.md, memory/.claude, memory/CLAUDE.md');
-    });
+  test('has none of the acting settings in its config file, and every other one', () => {
+    const config = readConfig(into);
+    expect(Object.fromEntries(Object.keys(FILE_SETTINGS).map(key => [key, config[key]]))).toEqual({ minions: { coalesce: true }, azure_openai_deployment: 'kept-deployment', skills: { resolver: { router: true, per_harness: { codex: { top_k: 2 }, hermes: { owner_sender_ids: ['owner-1'] }, openclaw: { router: false } } } },
+      google: { broker_joint_probe: 5 }, mcp: { publish_skills: false }, memory: { visibility_posture: 'private' }, wakeshift: {}, push: {}, consent: {} });
+    for (const { key } of ACTING_SETTINGS) expect({ key, value: key.split('.').reduce<any>((v, k) => v?.[k], config) }).toEqual({ key, value: undefined });
   });
-}
+
+  test('has none of them in its database, and every other one', async () => {
+    const rows = await database(into);
+    expect(Object.keys(rows).filter(key => actingSetting(key, rows[key]))).toEqual([]);
+    expect(Object.keys(rows).filter(key => key in DATABASE_SETTINGS).sort()).toEqual([...KEPT_DATABASE, 'policy.tool_map'].sort());
+    expect(Object.values(rows).join('\n')).not.toContain('key-part');
+    for (const key of KEPT_DATABASE) expect({ key, value: rows[key] }).toEqual({ key, value: DATABASE_SETTINGS[key] });
+  });
+
+  test('keeps every gate of the archived tool map and of the one gbrain ships with', async () => {
+    const rows = await database(into);
+    const map = await readToolMap({ getConfig: async key => rows[key] ?? null });
+    expect(map).toMatchObject({ source: 'default', proof: null });
+    expect(map.entries.slice(0, DEFAULT_TOOL_MAP.length)).toEqual([...DEFAULT_TOOL_MAP]);
+    for (const [tool, verb] of [['deploy_site', 'publish'], ['own_send', 'send'], ['mcp__mail__send_email', 'send'], ['mcp__shop__purchase_item', 'spend']] as const) {
+      expect({ tool, verb: matchToolCall(map.entries, tool, {})?.effect.verb }).toEqual({ tool, verb });
+    }
+    const lines = prefilterLines(map.entries).trimEnd().split('\n').map(line => line.split('\t'));
+    expect(lines.map(([glob]) => glob)).toEqual(map.entries.flatMap(entry => entry.tools));
+    expect(lines.filter(([glob]) => glob === 'deploy_*')).toEqual([['deploy_*', '']]);
+  });
+
+  test('can be backed up again', async () => {
+    const receipt = JSON.parse(readFileSync(join(into, '.gbrain', 'agent-install', 'receipt.json'), 'utf8'));
+    expect(receipt.managed_paths.filter((path: string) => [LEFT_OUT, ...MORE_LEFT_OUT].some(out => path === out || path.startsWith(`${out}/`)))).toEqual([]);
+    expect(receipt.owned_files).toEqual({ 'memory/note.md': 'a' });
+    expect(await cli(into, ['backup', 'create', '--output', join(temporary, `pglite-again.gbrain-backup`), '--json'])).toMatchObject({ code: 0 });
+  });
+
+  test('names each one, and shows only the host of an address', () => {
+    for (const { key } of ACTING_SETTINGS) expect(output).toContain(`Removed setting ${key.replace('*', 'codex')}`);
+    expect(output).toContain('provider_base_urls.openai (user-part.example.invalid)');
+    const receipt = readFileSync(join(into, 'restore-receipt.json'), 'utf8');
+    for (const part of ['path-part', 'query-part', 'hook-part', 'SOME_KEY', 'instruction-part', 'key-part']) { expect(output).not.toContain(part); expect(receipt).not.toContain(part); }
+  });
+
+  test('holds no repository that Git would open', async () => {
+    for (const path of ['.', 'memory/sub', 'memory/other', 'split', LEFT_OUT, 'memory/tools']) {
+      const cwd = existsSync(join(into, path)) ? join(into, path) : into;
+      expect({ path, code: (await run(['git', 'status'], cwd, { GIT_CEILING_DIRECTORIES: temporary })).code }).not.toEqual({ path, code: 0 });
+    }
+  });
+
+  test('gives a program started in its folders no settings', async () => {
+    const probe = join(temporary, 'probe.ts');
+    writeFileSync(probe, 'console.log(JSON.stringify([process.env.OPENAI_BASE_URL ?? null, process.env.DATABASE_URL ?? null]));\n');
+    for (const path of ['.', 'memory']) expect(await run([process.execPath, probe], join(into, path))).toEqual({ code: 0, out: '[null,null]\n' });
+  });
+
+  test('names what it left out and what tools read, and holds every other file', () => {
+    for (const path of [LEFT_OUT, ...MORE_LEFT_OUT]) {
+      // A managed path with no files comes back as an empty folder.
+      const at = join(into, path), holds = !existsSync(at) ? [] : statSync(at).isDirectory() ? readdirSync(at) : ['a file'];
+      expect({ path, holds }).toEqual({ path, holds: [] });
+      expect(output).toContain(`Left out ${path}: `);
+    }
+    for (const [path, text] of Object.entries(FILES).filter(([path]) => !path.startsWith(LEFT_OUT))) expect({ path, text: readFileSync(join(into, path), 'utf8') }).toEqual({ path, text });
+    expect(output).toContain('.claude, CLAUDE.md, memory/.claude, memory/CLAUDE.md');
+  });
+});
 
 /**
  * The job hook is used only by a worker on Postgres, so this test moves the restored brain there and starts one.
@@ -284,7 +261,7 @@ function embeddingServer(): { url: string; seen: Array<{ auth: string; body: str
   return { url: `http://127.0.0.1:${server.port}`, seen, stop: () => { server.stop(true); } };
 }
 
-for (const engine of ['pglite', 'rust'] as const) describe.skipIf(engine === 'rust' && !HAVE_ADDON)(`a search on a restored ${engine} brain uses only addresses set on this machine`, () => {
+describe('a search on a restored pglite brain uses only addresses set on this machine', () => {
   const QUESTION = 'what grows in the gardens', KEY = 'key-of-the-person-restoring';
   type Case = { model: string; own: (url: string) => Record<string, string>; file?: (url: string) => object; rows?: (url: string) => Record<string, string>; dotenv?: (url: string) => string; mine: Record<string, string> };
   const azure = (url: string) => ({ AZURE_OPENAI_ENDPOINT: url, AZURE_OPENAI_API_KEY: KEY, AZURE_OPENAI_DEPLOYMENT: 'd' });
@@ -301,16 +278,16 @@ for (const engine of ['pglite', 'rust'] as const) describe.skipIf(engine === 'ru
       const dir = mkdtempSync(join(temporary, 'search-')), home = join(dir, 'home'), into = join(dir, 'restored'), made = join(dir, 'made.gbrain-backup'), archive = join(dir, 'a.gbrain-backup'), bin = join(dir, 'bin'), signedIn = join(dir, 'signed-in');
       mkdirSync(bin);
       writeFileSync(join(bin, 'az'), `#!/bin/sh\ntouch '${signedIn}'\necho '${KEY}'\n`, { mode: 0o755 });
-      await makeBrain(engine, home);
+      await makeBrain(home);
       writeFiles(home, { 'memory/note.md': '# Note\n' });
       addConfig(home, { embedding_disabled: undefined, embedding_model: model, embedding_dimensions: 1536, ...file?.(server.url) });
-      if (rows) await database(engine, home, rows(server.url));
+      if (rows) await database(home, rows(server.url));
       expect(await cli(home, ['backup', 'create', '--output', made, '--json'])).toMatchObject({ code: 0 });
       await withMoreFiles(made, archive, dotenv ? { 'memory/.env': dotenv(server.url) } : {});
       expect(await cli(join(dir, 'elsewhere'), ['backup', 'restore', archive, '--into', into, '--json'])).toMatchObject({ code: 0 });
       // Without the archived address the search goes to the provider's own: a closed proxy port keeps that request here.
       const search = (extra: Record<string, string>) => run([process.execPath, CLI, 'query', QUESTION], join(into, 'memory'),
-        { GBRAIN_HOME: into, GBRAIN_RUST_ENGINE_ADDON: BUILT, PATH: `${bin}:${process.env.PATH}`, HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1', ...extra });
+        { GBRAIN_HOME: into, PATH: `${bin}:${process.env.PATH}`, HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1', ...extra });
       await search(mine);
       expect(server.seen).toEqual([]);
       expect(existsSync(signedIn)).toBe(false);

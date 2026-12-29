@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine } from './model.ts';
@@ -16,8 +16,7 @@ export { assertPhysicalRoot, isPhysicalRootMetadata, readPhysicalRootReservation
 export interface PhysicalRootClaim { hostId: string; worktreeId?: string; coordinationPath?: string; }
 /**
  * The database facts a root claim checks: the brain id, a worktree's owner and state, and its host binding. The
- * default reads them with SQL on `tx`; the unmanaged claim passes its claim store (engine-sql/worktree-claim.ts), so a
- * Rust brain answers them from its binding records.
+ * default reads them with SQL on `tx`.
  */
 export interface PhysicalRootFacts {
   brainId(): Promise<string | null>;
@@ -47,6 +46,15 @@ async function brainIdentity(facts: Pick<PhysicalRootFacts, 'brainId'>): Promise
   return brainId;
 }
 /**
+ * Whether the ownership stamp in `root` is left over from a worktree this brain has let go for good
+ * (`gbrain sources writer release`): a folder copied from a lost computer, connected again. A retired worktree id never comes back.
+ */
+export async function hasRetiredRootStamp(tx: SqlEngine, root: string, facts: Pick<PhysicalRootFacts, 'brainId' | 'worktree'> = sqlPhysicalRootFacts(tx)): Promise<boolean> {
+  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return false;
+  const stamp = readPhysicalRootStamp(root);
+  return stamp !== null && stamp.brainId === await facts.brainId() && (await facts.worktree(stamp.worktreeId))?.state === 'retired';
+}
+/**
  * Caller holds the brain/topology transaction guard. The private shared-path
  * reservation is a veto, never database ownership authority. It is deliberately
  * retained after a transaction rollback or process death.
@@ -54,6 +62,7 @@ async function brainIdentity(facts: Pick<PhysicalRootFacts, 'brainId'>): Promise
 export async function reservePhysicalRoot(tx: SqlEngine, path: string, opts: PhysicalRootClaim,
   facts: PhysicalRootFacts = sqlPhysicalRootFacts(tx)): Promise<PhysicalRootReservation> {
   const root = canonicalFilesystemPath(path), brainId = await brainIdentity(facts);
+  if (await hasRetiredRootStamp(tx, root, facts)) unlinkSync(join(root, PHYSICAL_ROOT_MARKER));
   await repairWedgedReservation(facts, root, opts.hostId);
   const previous = readPhysicalRootReservation(root);
   const worktreeId = opts.worktreeId ?? previous?.worktreeId ?? randomUUID();

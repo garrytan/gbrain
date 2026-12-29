@@ -313,6 +313,38 @@ export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy,
   }
 }
 
+/**
+ * Gives an enrollment whose policy file is on another host (a restored or moved brain) a policy file on this one, and
+ * fences its inputs at the end of the files this host has. The recorded history stays. The row is saved first: a stop
+ * before the file lands leaves the file missing, and the next run starts over.
+ */
+export async function rebindLocalPolicy(engine: BrainEngine, policy: EpisodePolicy, epoch: string): Promise<void> {
+  await requireOwner(engine);
+  const p = parsePolicy(policy);
+  const { portableSlice } = await import('./portable.ts');
+  const cursors: Record<string, EpisodeRead['cursor']> = {};
+  for (const input of p.inputs) {
+    const fence = await portableSlice({
+      scope: scopeOf(p), input, cursor: { fence: true }, live: true, dictionary: p.dictionary,
+      maxEvents: 100, maxBytes: 1048576, since: '', until: '', deadline: Date.now() + 2000,
+    });
+    cursors[input.id] = fence.cursor;
+  }
+  await episodeWriter(engine, async store => {
+    const e = await store.enrollment(p.source_id, 'write');
+    if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.state.personal_default !== true) throw failure('episodes_generation_changed');
+    e.state.inputs = Object.fromEntries(p.inputs.map(input => [input.id, {
+      ...(e.state.inputs[input.id] ?? { stamp: 0, gaps: {} }), cursor: cursors[input.id]!, attempts: 0, due: 0,
+    }]));
+    e.state.next = 0;
+    await store.save(e, { policyHash: digest(JSON.stringify(p)) });
+  });
+  await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
+  const tmpPath = `${policyPath(epoch)}.tmp.${randomUUID()}`;
+  await writeFile(tmpPath, JSON.stringify({ ...p, cursorKey: randomBytes(32).toString('hex') }), { flag: 'wx', mode: 0o600 });
+  await rename(tmpPath, policyPath(epoch));
+}
+
 export async function reconcilePersonalDefaultPolicyRetention(
   engine: BrainEngine,
   scope: Selection,

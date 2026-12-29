@@ -70,7 +70,7 @@ export interface SessionStartPackResult {
  */
 export async function requestSessionStartPack(
   cfg: IpcPathConfig | null,
-  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; retryOnce?: boolean; clientTimeoutMs?: number },
+  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; ownSession?: import('./own-session.ts').OwnSessionClaim; ownSessionUnsure?: true; retryOnce?: boolean; clientTimeoutMs?: number },
 ): Promise<SessionStartPackResult> {
   let retried = false;
   for (;;) {
@@ -87,6 +87,8 @@ export async function requestSessionStartPack(
         trigger: opts.trigger,
         ...(opts.sections ? { sections: opts.sections } : {}),
         ...(opts.harness ? { harness: opts.harness } : {}),
+        ...(opts.ownSession ? { ownSession: opts.ownSession } : {}),
+        ...(opts.ownSessionUnsure ? { ownSessionUnsure: true as const } : {}),
       }, { timeoutMs: Math.min(opts.clientTimeoutMs ?? CONTEXT_PACK_CLIENT_TIMEOUT_MS, remaining) })
       : IPC_UNAVAILABLE;
     if (res !== IPC_UNAVAILABLE) {
@@ -160,6 +162,15 @@ export function firstSessionPackOutcome(res: SessionStartPackResult): { outcome?
   }
   if (pack.block?.firstSession) return {};
   return pack.degradedReason === 'server_budget' ? { outcome: 'deadline', reason: 'server_budget' } : { outcome: 'unsupported', reason: 'no_sections' };
+}
+
+/** True when this brain has been served but gave no pack: the serve was too slow, starting, failed, or is not running. False when it was never served, and for an older serve. */
+export function sessionStartPackUnanswered(res: SessionStartPackResult): boolean {
+  if (res.noServe || res.stale) return false;
+  const pack = res.pack;
+  if (!pack) return true;
+  if (!pack.ok) return pack.error !== 'unsupported_kind' && pack.error !== 'unsupported_protocol';
+  return pack.degradedReason === 'server_budget' && !pack.block?.facts;
 }
 
 /** Receipt refusals that are the record's decision (nothing was due); any other refusal means the receipt did not land. */

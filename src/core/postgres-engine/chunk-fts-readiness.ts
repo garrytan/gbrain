@@ -246,6 +246,8 @@ interface CatalogProbeRow {
   legacy_fts_index_valid: boolean;
   has_source_chunks: boolean;
   source_rls_blocks_projection?: boolean;
+  /** Planner estimate of the rows in chunk_fts; negative before the first ANALYZE. */
+  chunk_estimate?: number | null;
 }
 
 interface CachedProbe {
@@ -327,7 +329,8 @@ export const CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL = `
           AND NOT p.polpermissive
           AND p.polcmd::text IN ('*', 'r')
      )
-   )) AS cf_source_rls_blocks_projection`;
+   )) AS cf_source_rls_blocks_projection,
+  (SELECT c.reltuples::float8 FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass('chunk_fts')) AS cf_chunk_estimate`;
 
 /** Record the startup catalog probe result onto `pool` (0 extra round trips and 0 table locks on cold CLI reads). */
 export function seedChunkFtsReadinessFromPool(
@@ -349,6 +352,7 @@ export function seedChunkFtsReadinessFromPool(
     legacy_fts_index_valid: row.cf_legacy_fts_index_valid === true,
     has_source_chunks: row.cf_has_source_chunks === true,
     source_rls_blocks_projection: row.cf_source_rls_blocks_projection === true,
+    chunk_estimate: Number(row.cf_chunk_estimate ?? 0),
   };
   (pool as PoolWithStartupSeed)[POOL_STARTUP_SEED_SYM] = {
     at: Date.now(),
@@ -520,7 +524,8 @@ const CHUNK_FTS_CATALOG_TAIL_SQL = `-- chunk-visibility-ok: existence probe on c
           AND NOT p.polpermissive
           AND p.polcmd::text IN ('*', 'r')
      )
-   )) AS source_rls_blocks_projection`;
+   )) AS source_rls_blocks_projection,
+  (SELECT c.reltuples::float8 FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass('chunk_fts')) AS chunk_estimate`;
 
 // engine-sql-ok: Postgres-only catalog and privilege probe for chunk_fts routing; zero bound params
 const CHUNK_FTS_CATALOG_PROBE_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only, no chunk rows returned
@@ -592,6 +597,7 @@ function evaluateRouting(
     candidateCap,
     reason: 'ready',
     legacyFtsIndexValid: catalog.legacy_fts_index_valid === true,
+    chunkEstimate: Number(catalog.chunk_estimate ?? 0),
   };
 }
 

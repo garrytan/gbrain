@@ -41,6 +41,7 @@ import { createHash, randomUUID } from 'crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { assertManagedFilesystemWrite } from './persistence/filesystem-guard.ts';
 import { flushDirectory } from './fs-durable.ts';
+import { assertNotLossyRewrite } from './lossy-rewrite.ts';
 import { StorageAlreadyExistsError } from './storage.ts';
 
 export interface AtomicWriteOpts {
@@ -126,6 +127,7 @@ export function validateAtomicStagingPath(filePath: string, stagingPath: string)
 
 export function atomicWriteFileSync(filePath: string, content: string | Uint8Array, opts?: AtomicWriteOpts): void {
   assertManagedFilesystemWrite(filePath);
+  assertNotLossyRewrite(filePath, content);
   if (opts?.stagingPath) validateAtomicStagingPath(filePath, opts.stagingPath);
   const tmpPath = opts?.stagingPath ?? atomicStagingPath(filePath);
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : Buffer.from(content);
@@ -220,6 +222,7 @@ export function copyStagedExclusiveFallback(
   }
 
   let copied = false;
+  let written = 0;
   try {
     if (opts.mode !== null && process.platform !== 'win32') {
       try {
@@ -238,9 +241,11 @@ export function copyStagedExclusiveFallback(
       while ((bytesRead = readSync(srcFd, chunk, 0, chunk.length, null)) > 0) {
         let off = 0;
         while (off < bytesRead) {
+          if (fstatSync(dstFd).size !== written) throw new Error(`atomic-copy: another program just wrote ${destPath}`);
           const n = writeSync(dstFd, chunk, off, bytesRead - off);
           if (n <= 0) throw new Error(`atomic-copy: short write at offset ${off}/${bytesRead}`);
           off += n;
+          written += n;
         }
       }
       fsyncSync(dstFd);
@@ -249,13 +254,50 @@ export function copyStagedExclusiveFallback(
       closeSync(srcFd);
     }
   } finally {
-    closeSync(dstFd);
-    if (!copied) {
-      try {
-        unlinkSync(destPath);
-      } catch { // silent-read-ok: best-effort cleanup of a newly exclusively created file after mid-copy write failure
-      }
+    try {
+      if (!copied) removeOwnFile(destPath, dstFd, stagedPath, written);
+    } finally {
+      closeSync(dstFd);
     }
+  }
+}
+
+/** Deletes the file that is open as `fd` while it holds just the first `written` bytes of `stagedPath`, but nothing another program wrote. */
+function removeOwnFile(path: string, fd: number, stagedPath: string, written: number): void {
+  const own = fstatSync(fd, { bigint: true });
+  const isOwn = (at: string): boolean => {
+    const now = lstatSync(at, { bigint: true });
+    return now.dev === own.dev && now.ino === own.ino && now.size === BigInt(written) && startsWithFile(stagedPath, at, written);
+  };
+  const movedTo = atomicStagingPath(path);
+  try {
+    if (!isOwn(path)) return;
+    renameSync(path, movedTo);
+  } catch { // silent-read-ok: best-effort cleanup of a newly exclusively created file after mid-copy write failure
+    return;
+  }
+  if (!isOwn(movedTo)) throw new Error(`atomic-copy: another program just wrote ${path}. That file is now ${movedTo}`);
+  unlinkSync(movedTo);
+}
+
+function startsWithFile(wholePath: string, startPath: string, length: number): boolean {
+  const whole = openSync(wholePath, 'r');
+  try {
+    const start = openSync(startPath, 'r');
+    try {
+      const a = Buffer.allocUnsafe(64 * 1024), b = Buffer.allocUnsafe(64 * 1024);
+      for (let at = 0; at < length;) {
+        const want = Math.min(a.length, length - at);
+        const got = readSync(start, a, 0, want, at);
+        if (got <= 0 || readSync(whole, b, 0, got, at) !== got || !a.subarray(0, got).equals(b.subarray(0, got))) return false;
+        at += got;
+      }
+      return true;
+    } finally {
+      closeSync(start);
+    }
+  } finally {
+    closeSync(whole);
   }
 }
 
@@ -346,5 +388,56 @@ export function atomicCopyFileSync(srcPath: string, destPath: string, opts?: { e
     } catch { // silent-read-ok: best-effort staging cleanup; the primary copy error is rethrown below
     }
     throw err;
+  }
+}
+
+/**
+ * Puts `next` in the place of a file that holds exactly `was`. `atomicWriteFileSync` replaces whatever stands at the path
+ * when it renames; here the file is moved aside before it is compared, and it or the new one goes to the path only while
+ * nothing else is there. So a save that lands at any moment stays the file. What was moved aside is never deleted, because
+ * an editor that had it open can still write to it: unless it went back, it moves to `keepAs` (or stays beside the file,
+ * where it cannot) and is returned as `previous`. `edited`: it did not hold `was`. A filesystem without hard links cannot
+ * place a file that way, so there the call throws and changes nothing.
+ */
+export function replaceUnchangedFileSync(filePath: string, was: Uint8Array, next: Uint8Array, keepAs: string): { replaced: boolean; edited: boolean; previous: string | null } {
+  assertManagedFilesystemWrite(filePath);
+  const staged = atomicStagingPath(filePath), aside = atomicStagingPath(filePath), probe = atomicStagingPath(filePath);
+  try { linkSync(filePath, probe); } catch (err) {
+    if (!isHardlinkUnsupportedCode((err as NodeJS.ErrnoException).code)) throw err;
+    throw new Error('its disk has no hard links, which gbrain needs to replace a file without risking an edit saved at the same moment', { cause: err });
+  }
+  unlinkSync(probe);
+  const place = (from: string): boolean => {
+    try { linkSync(from, filePath); return true; }
+    catch (err) { if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false; throw err; }
+  };
+  const keep = (): string => {
+    try {
+      mkdirSync(dirname(keepAs), { recursive: true });
+      renameSync(aside, keepAs);
+      return keepAs;
+    } catch { return aside; } // silent-read-ok: another filesystem or no permission; the file stays beside the new one and is named there
+  };
+  atomicWriteFileSync(staged, next, { mode: statSync(filePath).mode & 0o7777 });
+  try {
+    renameSync(filePath, aside);
+    try {
+      const edited = lstatSync(aside).isSymbolicLink() || !readFileSync(aside).equals(was);
+      if (!edited && place(staged)) return { replaced: true, edited, previous: keep() };
+      if (edited && place(aside)) {
+        unlinkSync(aside);
+        return { replaced: false, edited, previous: null };
+      }
+      return { replaced: false, edited, previous: keep() };
+    } catch (err) {
+      let back = false;
+      try { back = place(aside); } catch { /* silent-read-ok: the first error is reported, with where the file is */ }
+      if (!back) throw new Error(`${(err as Error).message}; the file as it was is in ${keep()}`, { cause: err });
+      unlinkSync(aside);
+      throw err;
+    }
+  } finally {
+    unlinkSync(staged);
+    flushDirectory(dirname(filePath), { bestEffort: true });
   }
 }

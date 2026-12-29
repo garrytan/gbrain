@@ -5,7 +5,7 @@
  *  - Contract: code-edge storage and traversal, eval candidate/failure
  *    capture, and the salience / enrich-candidate / anomaly reads return the
  *    same observable result on every engine arm (PGLite always; Postgres
- *    with DATABASE_URL; a Rust arm later through test/engine-parity/harness.ts).
+ *    with DATABASE_URL).
  *  - Regression: an engine that drops the resolved/unresolved split of code
  *    edges, mis-scopes callers by source, loses eval fields, mis-orders
  *    salience, or counts inbound links across sources — code-callers,

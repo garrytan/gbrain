@@ -329,10 +329,10 @@ async function serveBrain(
   // v0.26+: --http dispatches to the full OAuth 2.1 server (serve-http.ts)
   // with admin dashboard, scope enforcement, SSE feed, and the requireBearerAuth
   // middleware. Master's simpler startHttpTransport from v0.22.7 is superseded
-  // — the OAuth provider in serve-http.ts handles bearer auth via
-  // verifyAccessToken with legacy access_tokens fallback (so v0.22.7 callers
+  // — the OAuth provider in serve-http.ts handles bearer auth via verifyAccessToken with legacy access_tokens fallback (so v0.22.7 callers
   // that used `gbrain auth create` keep working unchanged).
   const isHttp = args.includes('--http');
+  (await import('../core/pglite-event-loop.ts')).shareEventLoop(engine);
   // Wakeshift (docs/guides/wakeshift.md): the 5 s wake drainer for stdio and HTTP alike; a no-op tick while reporting back is off.
   const wakeDrain = (await import('../core/wakeshift/drain.ts')).startWakeDrain(engine);
   // #7082: a keyword statement that timed out is re-run in the background so its skip ends once the cache is warm.
@@ -383,6 +383,7 @@ async function serveBrain(
     throw new Error('--access read-only applies to stdio serve only; for HTTP narrow each token with ' +
       'gbrain auth rescope-token <name> --operations <op,...> (see docs/mcp/ADMIN.md#read-only-stdio-serve)');
   }
+  if (args.some(a => a.split('=')[0] === '--save-to')) throw new Error('--save-to works on a rust-next brain only; on this one GBRAIN_SOURCE names the source that a stdio serve reads and saves to');
   // GST-363: --stdio-member binds this one stdio server (the harness entry that starts it) to one member.
   const stdioMember = parseStdioMemberFlag(args);
   if (stdioMember !== undefined && isHttp) {

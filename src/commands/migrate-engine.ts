@@ -8,11 +8,13 @@ import { assertLegacyEngineMigration, assertMigrationSeesEveryRow, assertUnmanag
  *   gbrain migrate --to <engine> --force  (overwrite non-empty target)
  */
 
+import { copyMigrationKeptPages } from './migrate-kept-pages.ts';
 import { opError } from '../core/ops/contract.ts';
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
-import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
+import { forgetOpenedDatastore, recordOpenedDatastore } from '../core/opened-datastores.ts';
+import { loadConfig, loadConfigFileForSave, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
 import { clearLegacyMigrationReceipt, stampLegacyMigrationReceiptAfterClose } from '../core/pglite-leftovers-check.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
@@ -26,7 +28,7 @@ import { registerCleanup } from '../core/process-cleanup.ts';
 // LEAF module, deliberately NOT './autopilot.ts': the flag-registry generator
 // follows a command's dynamic imports and would fold autopilot's entire flag
 // surface into `migrate`'s accepted-flag allowlist.
-import { autopilotPausedMarkerPath, autopilotLockPath, markerHolderAlive, MIGRATE_PAUSE_MARKER_PREFIX } from '../core/autopilot-paths.ts';
+import { autopilotPausedMarkerPath, autopilotLockPath, markerHolderAlive, MIGRATE_PAUSE_MARKER_PREFIX, RESTORE_HOLD_PREFIX } from '../core/autopilot-paths.ts';
 export { MIGRATE_PAUSE_MARKER_PREFIX };
 import { listLiveLocks } from '../core/db-lock.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
@@ -34,8 +36,11 @@ import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
+import { readClosedSources } from '../core/belief/closed-sources.ts';
+import { copyPurgedFactIds, skipPurgedFactIds } from '../core/facts/purge-places.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { clearTargetKeepingCopy } from './migrate-force.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
@@ -199,6 +204,8 @@ export async function copyMigrationSources(source: BrainEngine, target: BrainEng
       row.newest_content_at, row.created_at,
     ]);
   }
+  // The copies after this one leave out timeline entries linked to a purged fact, so the target has to know those ids first.
+  await withReservedConfigWrite(() => copyPurgedFactIds(source, target));
   return sources.length;
 }
 
@@ -371,6 +378,7 @@ export async function copyMigrationFacts(
   // post-migration insertFact would collide with a copied row's id.
   await target.executeRaw(
     `SELECT setval(pg_get_serial_sequence('facts', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM facts), false)`);
+  await skipPurgedFactIds(target);
 
   return result;
 }
@@ -829,6 +837,7 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
   // would race a concurrent migrate/pauser between check and write. The pid
   // in the body is the ownership handle for orphan adoption below.
   let claimed = false;
+  let restoreHold = false;
   const ownBody = markerBody();
   try {
     writeFileSync(marker, ownBody, { flag: 'wx' });
@@ -844,6 +853,9 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
       // those apart; the pid can.
       try {
         const body = readFileSync(marker, 'utf8');
+        // The pause of a finished backup restore: no process lifts it during the copy, so run under it and leave it.
+        // Only out of a PGLite brain (graduation passes no engine): its folder lock, held for the whole move, keeps a second one out.
+        restoreHold = engine?.kind !== 'postgres' && body.startsWith(RESTORE_HOLD_PREFIX);
         if (body.startsWith(MIGRATE_PAUSE_MARKER_PREFIX) && markerHolderAlive(body) === 'dead') {
           // Take OWNERSHIP atomically. Two migrates racing the same orphan
           // both read the dead pid; a plain rewrite would let BOTH claim it
@@ -871,7 +883,7 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
           }
         }
       } catch { /* lost an adoption race, or unreadable: treat as foreign */ }
-      if (!claimed) {
+      if (!claimed && !restoreHold) {
         // Live migrate, operator hold, or unreadable: NOT ours. Abort rather
         // than run unowned — see the null contract above.
         return null;
@@ -890,7 +902,7 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
   // drain below must not orphan the marker. (The daemon also self-clears a
   // migrate-prefixed marker whose recorded pid is dead, so even a SIGKILL
   // here heals within one daemon poll.)
-  const release = markerRelease(marker, ownBody);
+  const release = restoreHold ? () => {} : markerRelease(marker, ownBody);
   const deregister = registerCleanup('migrate-autopilot-resume', async () => release());
   const resume = () => { release(); deregister(); };
 
@@ -998,11 +1010,14 @@ function reportLoopRowFailures(tables: Record<string, MigrateSimpleTableResult>,
 
 export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]): Promise<void> {
   const opts = parseArgs(args);
-  const sourceKind = sqlEngineKind(sourceEngine.kind, 'gbrain migrate'); // SQL on both sides: a Rust source refuses before any read.
+  const sourceKind = sqlEngineKind(sourceEngine.kind, 'gbrain migrate'); // SQL on both sides: an engine without SQL refuses before any read.
   await assertWindowsGraduationPlatform(sourceEngine, opts);
   const migration = { from: sourceKind, to: opts.targetEngine };
   await assertMigrationSeesEveryRow(sourceEngine, { side: 'source', ...migration });
   await assertUnmanagedCanonicalWriter(sourceEngine, 'engine migration', { migration: { side: 'source', ...migration } });
+  // The target would not know that a restore closed a source.
+  const closed = await readClosedSources(sourceEngine);
+  if (closed.length) throw opError('confirmation_required', `Source ${closed.join(', ')} is closed after a restore, so this brain cannot move to another engine yet. Nothing was changed.`, 'Ask the owner to run gbrain beliefs open at a terminal on this machine, then migrate again.');
   await assertLegacyEngineMigration(sourceEngine, { side: 'source', ...migration });
   const config = loadConfig();
   if (!config) {
@@ -1034,7 +1049,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       return;
     }
   } else {
-    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite');
+    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite'); forgetOpenedDatastore(targetConfig.database_path);
   }
   const targetId = migrationTargetId(targetConfig);
 
@@ -1075,19 +1090,17 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const resumingMatchingManifest = manifest !== null;
 
     const targetStats = await targetEngine.getStats();
+    const targetPageCount = targetStats.page_count + (targetStats.archived_page_count ?? 0);
     if (opts.force) {
       console.log('--force: wiping target brain...');
       clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
-      await targetEngine.transaction(async tx => {
-        await tx.executeRaw('DELETE FROM pages');
-        await clearForcedTarget(tx);
-      });
+      await clearTargetKeepingCopy(targetEngine, targetConfig);
       manifest = null;
     } else if (conflict && conflict !== 'other') {
       nonEmptyMessage = conflict.why;
-    } else if (targetStats.page_count > 0 && !resumingMatchingManifest) {
-      nonEmptyMessage = `Target brain is not empty (${targetStats.page_count} pages).`;
-    } else if (targetStats.page_count > 0 && resumingMatchingManifest) {
+    } else if (targetPageCount > 0 && !resumingMatchingManifest) {
+      nonEmptyMessage = `Target brain is not empty (${targetPageCount} pages).`;
+    } else if (targetPageCount > 0 && resumingMatchingManifest) {
       console.log(`Resuming previous migration: ${manifest!.completed_slugs.length} page(s) already copied.`);
     } else if (!resumingMatchingManifest) {
       const nonEmptyTable = await occupiedTargetTable(targetEngine);
@@ -1099,7 +1112,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   }
   if (nonEmptyMessage) {
     console.error(nonEmptyMessage);
-    console.error('Run with --force to overwrite, or migrate to an empty brain.');
+    console.error('Run with --force to replace it (gbrain keeps and names a copy first), or migrate to an empty brain.');
     try { await targetEngine.disconnect(); } finally { resumeAutopilot(); }
     setCliExitVerdict(1);
     return;
@@ -1163,7 +1176,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let loopSuppressionsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let takesResult: MigrateTakesResult | null = null;
   let filesResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
-  let loopRowsFailed = 0, filesRowsFailed = 0, projectionsFailed = 0, configSwitched = false, copyFinished = false;
+  let loopRowsFailed = 0, filesRowsFailed = 0, keptCopied = 0, projectionsFailed = 0, configSwitched = false, copyFinished = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
     await markCopyRun(targetEngine, run);
@@ -1240,6 +1253,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     filesResult = await copyMigrationFiles(sourceEngine, targetEngine, () => progress.tick(1), true);
     progress.finish();
     filesRowsFailed = reportFileRowFailures(filesResult, opts);
+    keptCopied = await copyMigrationKeptPages(sourceEngine, targetEngine);
     if (factsResult.failed.length > 0) {
       console.error(`\n${factsResult.failed.length} fact row(s) FAILED to copy:`);
       for (const f of factsResult.failed.slice(0, 10)) {
@@ -1295,15 +1309,16 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     }
     // #13003: takes go last, so a run that fails anywhere before leaves none on the target for the next one to replace.
     if (restLanded && projectionsFailed === 0) {
-      const existingFile = (await import('../core/config.ts')).loadConfigFileOnly() ?? ({} as GBrainConfig);
-      const newConfig: GBrainConfig = {
-        ...existingFile,
+      // Read again at the switch, so a setting another command saves while the takes copy is kept. A config nobody can read stops the run here, before them.
+      const before = loadConfigFileForSave();
+      const switchedConfig = (): GBrainConfig => ({
+        ...(loadConfigFileForSave() ?? before),
         engine: opts.targetEngine,
         ...(opts.targetEngine === 'postgres'
           ? { database_url: targetConfig.database_url, database_path: undefined }
           : { database_path: targetConfig.database_path, database_url: undefined }),
-      };
-      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, () => { saveConfig(newConfig); configSwitched = true; }, progress);
+      });
+      takesResult = await copyTakesAndSwitch(sourceEngine, targetEngine, { run, purge_count: manifest.purge_count }, () => { saveConfig(switchedConfig()); configSwitched = true; if (targetConfig.database_path) recordOpenedDatastore(targetConfig.database_path); }, progress);
     }
     if (configSwitched) {
       // An exported connection-string env var overrides the file config for
@@ -1354,6 +1369,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   loopsRow('open loops', openLoopsResult);
   loopsRow('loop suppressions', loopSuppressionsResult);
   summaryRow('files', formatFilesSummaryDetail(filesResult));
+  if (keptCopied) summaryRow('deleted-page copies', String(keptCopied));
   summaryRow('config rows', configResult.skipped.length > 0
     ? `${configResult.copied} (skipped engine-local: ${configResult.skipped.join(', ')})`
     : String(configResult.copied));
@@ -1387,7 +1403,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     try {
       let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
       const sourceFilesCount = filesResult.table_missing ? undefined : await countMigrationFiles(sourceEngine);
-      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount, sourceFilesCount);
+      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count + (sourceStats.archived_page_count ?? 0), sourceTimelineCount, sourceFilesCount);
     } catch (e) {
       console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -1430,11 +1446,12 @@ async function countCopiedTimeline(engine: BrainEngine): Promise<number | undefi
 export async function verifyTarget(engine: BrainEngine, expectedPages: number, expectedTimelineEntries?: number, expectedFiles?: number): Promise<boolean> {
   let parityOk = true;
   const stats = await engine.getStats();
-  if (stats.page_count === expectedPages) {
-    console.log(`  ok  pages: ${stats.page_count} (matches source)`);
+  const pageCount = stats.page_count + (stats.archived_page_count ?? 0);
+  if (pageCount === expectedPages) {
+    console.log(`  ok  pages: ${pageCount} (matches source)`);
   } else {
     parityOk = false;
-    console.warn(`  WARN pages: ${stats.page_count} (source had ${expectedPages})`);
+    console.warn(`  WARN pages: ${pageCount} (source had ${expectedPages})`);
   }
 
   // #4485: row-level parity for the timeline table — scoped to live pages on BOTH sides.

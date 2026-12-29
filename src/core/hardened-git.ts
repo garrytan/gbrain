@@ -189,15 +189,16 @@ const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTOR
  */
 const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['rev-parse', new Set(['--show-toplevel', '--absolute-git-dir', '--git-common-dir', '--verify', '--quiet', '--show-object-format'])],
-  ['ls-files', new Set(['-s', '--stage', '--eol', '-z', '--cached', '--others', '--exclude-standard'])],
+  ['ls-files', new Set(['-s', '--stage', '-v', '--eol', '-z', '--cached', '--others', '--exclude-standard'])],
   ['ls-tree', new Set(['-r', '-l', '-z', '--full-tree'])],
   ['cat-file', new Set(['--batch', '--batch-check'])],
   ['hash-object', new Set(['--no-filters', '--stdin-paths'])],
   ['check-attr', new Set(['-z', '--stdin'])],
   ['check-ignore', new Set(['-z', '--stdin'])],
-  ['diff-index', new Set(['--cached', '--quiet'])],
+  ['diff-index', new Set(['--cached', '--quiet', '-z', '-M'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
-  ['rev-list', new Set(['-1', '--stdin'])],
+  ['rev-list', new Set(['-1', '--stdin', '--not'])],
+  ['for-each-ref', new Set(['--format'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
@@ -215,7 +216,8 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
  * Refuses (throws) any Git invocation that could run a repository-configured
  * clean/process filter or textconv: only the allow-listed plumbing with its
  * exact options before `--`/`--end-of-options`, `hash-object` only under
- * `--no-filters`, `diff-index` only `--cached` and `diff-tree` only as
+ * `--no-filters`, `diff-index` only `--cached` (tree against index, so no worktree
+ * file is read or converted; `-M` scores the raw blobs) and `diff-tree` only as
  * `-r -z --no-renames` (a raw listing: no patch, textconv or rename scoring).
  */
 export function assertHardenedGitArgs(args: readonly string[]): void {
@@ -231,11 +233,12 @@ export function assertHardenedGitArgs(args: readonly string[]): void {
 
 /**
  * Runs `git -C <root> <args>` synchronously under the hardening above, within `timeoutMs` and `maxBytes` of stdout. With
- * `stderr`, a nonzero exit carries Git's message, so a caller can tell one failure from another.
+ * `stderr`, a nonzero exit carries Git's message, so a caller can tell one failure from another. `matchCase` compares file
+ * names by case whatever the repository's `core.ignoreCase` says.
  */
-export function hardenedGitSync(root: string, args: string[], limits: { timeoutMs: number; maxBytes: number; stderr?: boolean }): HardenedGitResult {
+export function hardenedGitSync(root: string, args: string[], limits: { timeoutMs: number; maxBytes: number; stderr?: boolean; matchCase?: boolean }): HardenedGitResult {
   assertHardenedGitArgs(args);
-  const run = spawnSync('git', [...HARDENED_GIT_ARGS, '-C', root, ...args],
+  const run = spawnSync('git', [...HARDENED_GIT_ARGS, ...(limits.matchCase ? ['-c', 'core.ignoreCase=false'] : []), '-C', root, ...args],
     { env: hardenedGitEnvironment(), stdio: ['ignore', 'pipe', limits.stderr ? 'pipe' : 'ignore'], timeout: limits.timeoutMs, maxBuffer: limits.maxBytes, killSignal: 'SIGKILL' });
   const code = (run.error as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ETIMEDOUT') return { ok: false, reason: 'timeout' };

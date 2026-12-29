@@ -278,15 +278,15 @@ describe('gateVolunteeredPointers — direct unit (the pure gate step)', () => {
     expect(pages).toEqual([]);
   });
 
-  test('title-surname arm clears the 0.70 gate unboosted and renders a surname rationale (R2-7)', () => {
+  test('title-surname arm with surname push on clears the 0.70 gate unboosted and renders a surname rationale (R2-7)', () => {
     const block: PointerBlock = {
       pointers: [
         { display: 'Galewright', slug: 'people/ronan-galewright', source_id: 'default', synopsis: 'z', arm: 'title-surname', confidence: 0.72 },
       ],
       text: 'B',
     };
-    // Empty candidate map: no salience boost — the arm's base 0.72 alone must
-    // survive the 0.70 volunteer floor (the reason it isn't 0.65).
+    // Empty candidate map: no salience boost — the 0.72 the resolver stamps
+    // while surnamePushEnabled() must alone survive the 0.70 volunteer floor.
     const pages = gateVolunteeredPointers(block, new Map(), { windowSize: 1 });
     expect(pages).toHaveLength(1);
     expect(pages[0].confidence).toBeCloseTo(0.72);

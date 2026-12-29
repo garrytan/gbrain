@@ -124,8 +124,8 @@ export async function readGraduationRow(engine: BrainEngine, opts: { forUpdate?:
  * work, so it reads the row directly and treats only an undefined table (42P01, a brain before the migration) as "no
  * row" instead of probing for the table first. Outside a transaction only: a failed statement would abort one.
  *
- * An engine without raw SQL (the Rust engine, decision D18) has no custody table, so it reads as "no row", the same
- * answer as a brain before the migration. PGLite and Postgres report `raw_sql`, so they always read the table.
+ * An engine without raw SQL has no custody table, so it reads as "no row", the same answer as a brain before the
+ * migration. PGLite and Postgres report `raw_sql`, so they always read the table.
  */
 export async function readGraduationConnectRow(engine: BrainEngine): Promise<Pick<GraduationRow, 'role' | 'run_id' | 'state' | 'source_data_dir'> | null> {
   if (lacksRawSql(engine)) return null;

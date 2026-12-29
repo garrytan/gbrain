@@ -24,7 +24,7 @@
  * turn hook, so `visibility: private` pages never become candidates.
  *
  * Score = recency-decay(vs anchor) × longest-prefix boost from
- * DEFAULT_SOURCE_BOOSTS, plus a fixed pin bonus for tag-pinned pages.
+ * FOLDER_STANDING, plus a fixed pin bonus for tag-pinned pages.
  * Order: (score desc, slug asc) — a total order.
  *
  * Bodies via a second direct `engine.getPage(slug, {sourceId})` read —
@@ -46,14 +46,14 @@
 import { loadRelationshipNotes, relationshipNoteKey } from '../link-relationship-notes.ts';
 import { createHash } from 'crypto';
 import { estimateTokens, packToBudget } from '../search/token-budget.ts';
-import { DEFAULT_SOURCE_BOOSTS } from '../search/source-boost.ts';
+import { FOLDER_STANDING } from '../search/source-boost.ts';
 import type { GetPageOpts, Page, PageFilters } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { overlaidBoundedPrefix, pageLeadSource } from '../page-window/bounded-lead.ts';
 import { safeSynopsis } from './retrieval-reflex.ts';
 import type { SensitivityScanConfig } from './sensitivity-scan.ts';
-import { scanSensitive } from './sensitivity-scan.ts';
+import { scanLogins, scanSensitive } from './sensitivity-scan.ts';
 
 // ── Constants (all deterministic knobs) ─────────────────────────────────────
 
@@ -169,7 +169,7 @@ export interface CompileViewResult {
 
 /** Boost prefixes sorted longest-first once — longest-prefix-match wins. */
 const BOOST_PREFIXES: ReadonlyArray<[string, number]> = Object.entries(
-  DEFAULT_SOURCE_BOOSTS,
+  FOLDER_STANDING,
 ).sort((a, b) => b[0].length - a[0].length);
 
 function prefixBoost(slug: string): number {
@@ -368,10 +368,7 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
     }))
     .sort((a, b) => (b.score - a.score) || (a.c.page.slug < b.c.page.slug ? -1 : a.c.page.slug > b.c.page.slug ? 1 : 0));
 
-  // Bodies + sanitized visible excerpts first (D1: enforce excludePrivate: true
-  // on the second read so flip-to-private aborts and Rust fails closed on
-  // withdrawal_overlay, and pass ONLY the already-cleaned visible excerpt into
-  // loadRelationshipNotes). A missing page (raced deletion or flip-to-private)
+  // Bodies + sanitized visible excerpts first. A missing page (raced deletion or flip-to-private)
   // is a read error; a scan hit drops the entry and records the finding.
   const prepared: Array<{ page: Page; excerpt: string }> = [];
   for (const { c } of scored) {
@@ -421,7 +418,7 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
   const scanDrops: CompileViewScanDrop[] = [];
   for (const { page, excerpt } of prepared) {
     const entry = renderEntry(page, excerpt, notes.get(relationshipNoteKey(input.sourceId, page.slug)));
-    const findings = scanSensitive(entry.rendered, input.scanConfig);
+    const findings = [...scanSensitive(entry.rendered, input.scanConfig), ...scanLogins(entry.rendered, input.scanConfig)];
     if (findings.length > 0) {
       scanDrops.push({
         slug: page.slug,

@@ -44,12 +44,13 @@
  */
 
 import { withAdmissionOrigin } from './persistence/admission-origin.ts';
+import { currentSpendRun, withSpendRun } from './spend-hook/setting.ts';
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, statSync, realpathSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { randomUUID } from 'node:crypto';
 import { gbrainPath, loadConfig } from './config.ts';
 import type { BrainEngine } from './engine.ts'; import { isReadOnlyEngine } from './read-only-state.ts';
-import { createProgress, type ProgressReporter } from './progress.ts';
+import { createProgress, type ProgressReporter } from './progress.ts'; import { cycleSyncProgress } from './cycle/sync-progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { tryAcquireDbLock, reapDeadHolderLocks, inspectLock, LockStolenError, type DbLockHandle } from './db-lock.ts';
 import { timeContainedPhase } from './cycle/phase-containment.ts';
@@ -74,7 +75,7 @@ export type CyclePhase =
   | 'content_repair' // #6377: the rest of the content-repair lane (slug conflicts and later kinds), right after fence_repair
   | 'unindexed_files' // #6865: committed files with no page and no hold, scheduled for a re-screen on the next sync
   | 'resolve_symbol_edges'
-  | 'patterns' | 'recompute_emotional_weight' | 'consolidate'
+  | 'patterns' | 'recompute_emotional_weight'
   // v0.36.1.0 Hindsight calibration wave:
   //  - propose_takes: LLM scans markdown prose, proposes gradeable claims
   //    to a review queue. User accepts/rejects via `gbrain takes propose`.
@@ -119,11 +120,6 @@ export type CyclePhase =
   // brain-wide BudgetTracker and passes it through opts.budgetTracker
   // so the core's auto-wrap doesn't REPLACE it.
   | 'conversation_facts_backfill'
-  // v0.41.39 (#1700) — opt-in (default OFF) trickle that develops a few thin
-  // (stub) pages per source per tick via brain-internal grounded synthesis.
-  // Same brain-wide BudgetTracker + walltime-cap shape as
-  // conversation_facts_backfill; the phase wrapper does its own per-source loop.
-  | 'enrich_thin'
   // v0.41.20.0 — SkillOpt-paper-grounded self-evolving skills. Default OFF;
   // walks skills with stale skillopt-benchmark.jsonl AND last_run_at >7d.
   // Per-skill cost cap $0.50; brain-wide cap $2.00. Bundled-skill safety
@@ -170,16 +166,7 @@ export const ALL_PHASES: CyclePhase[] = [
   // v0.29 — runs AFTER extract + synthesize so it sees the union of
   // sync-touched + synthesize-written pages with fresh tag + take state.
   'recompute_emotional_weight',
-  // v0.31: cluster unconsolidated facts per (source_id, entity_slug);
-  // Sonnet-synthesize one take per cluster; INSERT into takes(kind='fact');
-  // mark facts consolidated_at + consolidated_into. Never DELETE — facts
-  // stay as audit trail. Placed AFTER patterns (graph-fresh) and BEFORE
-  // embed (so the new takes get embedded same-cycle).
-  'consolidate',
   // v0.36.1.0 Hindsight calibration wave. Ordering rationale:
-  //   - propose_takes AFTER consolidate so the proposal LLM sees the
-  //     freshly-consolidated takes when deciding what's NOT yet captured
-  //     (F2 fence-dedup).
   //   - grade_takes AFTER propose so newly-accepted proposals from the
   //     queue are eligible for grading on the next cycle (manual accept
   //     can land between cycle runs; auto-accept is intentionally NOT a
@@ -208,13 +195,9 @@ export const ALL_PHASES: CyclePhase[] = [
   // block placement, which runs between the calibration trio and embed),
   // and BEFORE embed so newly-inserted facts get embedded same-cycle.
   'conversation_facts_backfill',
-  // v0.41.39 (#1700) — develop thin stub pages. After
-  // conversation_facts_backfill, BEFORE embed so enriched bodies get
-  // chunked + embedded in the same cycle.
-  'enrich_thin',
   // v0.41.20.0 SkillOpt — self-evolving skills phase. Dispatch order
   // places it AFTER the main graph-mutating cluster (extract, patterns,
-  // consolidate, calibration, conversation-facts) so any skill that
+  // calibration, conversation-facts) so any skill that
   // depends on cross-session themes gets optimized against the freshest
   // state — strictly fresher than "right after patterns" since downstream
   // phases also mutate state the optimizer reads. Default OFF; opt-in via
@@ -339,8 +322,7 @@ export const LAST_GLOBAL_AT_KEY = 'autopilot.last_global_at';
  * coordinate via the cycle lock. Only orphans is truly read-only
  * and skips the lock. patterns mutates DB (writes pattern pages) so
  * it acquires the lock; synthesize too. v0.26.5 adds purge (DELETE-cascade
- * across pages and sources). v0.31 adds consolidate (writes takes rows
- * + facts UPDATEs).
+ * across pages and sources).
  */
 const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'lint',
@@ -358,7 +340,6 @@ const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'patterns',
   // v0.29 — writes pages.emotional_weight column.
   'recompute_emotional_weight',
-  'consolidate',
   // v0.36.1.0 — propose_takes / grade_takes / calibration_profile all
   // mutate DB state (take_proposals, take_grade_cache, calibration_profiles)
   // so they coordinate via the cycle lock.
@@ -382,9 +363,6 @@ const NEEDS_LOCK_PHASES: ReadonlySet<CyclePhase> = new Set([
   'synthesize_concepts',
   // v0.41.11.0 — inserts facts + writes terminal audit rows; needs lock.
   'conversation_facts_backfill',
-  // v0.41.39 (#1700) — writes pages via put_page (per-page advisory-locked
-  // internally too); coordinate via the cycle lock like the other writers.
-  'enrich_thin',
   // v0.41.20.0 SkillOpt — writes SKILL.md + skillopt/ artifacts; needs lock.
   // Per-skill lock (D14) is acquired inside runSkillOpt; this NEEDS_LOCK
   // entry covers the cycle-level coordination.
@@ -485,29 +463,11 @@ export interface CycleReport {
     purged_sources_count: number;
     /** v0.26.5: number of page rows hard-deleted by the purge phase. */
     purged_pages_count: number;
-    /** v0.31: number of facts promoted to takes by the consolidate phase. */
+    /** Always 0: the consolidate phase and the stray-page merge are gone; the keys stay for readers of this report. */
     facts_consolidated: number;
-    /** v0.31: number of new takes created by the consolidate phase. */
     consolidate_takes_written: number;
-    /**
-     * v0.35.5: number of phantom unprefixed entity pages (e.g. `alice.md`)
-     * redirected to their canonical prefixed slugs (`people/alice-example`)
-     * by the phantom-redirect pre-pass inside `extract_facts`. Capped per
-     * cycle by `GBRAIN_PHANTOM_REDIRECT_LIMIT` (default 50).
-     */
     phantoms_redirected: number;
-    /**
-     * v0.35.5: number of phantom pages skipped because their canonical
-     * resolved to multiple candidates. Operator must triage manually via
-     * the `~/.gbrain/audit/phantoms-YYYY-Www.jsonl` audit log.
-     */
     phantoms_ambiguous: number;
-    /**
-     * v0.35.5: number of phantom pages skipped because the disk fence and
-     * DB body disagreed on the parsed fact row set, OR because the redirect
-     * commit phase failed mid-way and surfaces as drift on retry. Audit log
-     * records the specific reason.
-     */
     phantoms_skipped_drift: number;
   };
   /** #6696 (A4): `write_capacity_low` / `write_capacity_backpressure` when a cumulative write cap needs attention (every cycle, unthrottled). */
@@ -517,12 +477,6 @@ export interface CycleReport {
 export interface CycleOpts {
   /** If true, no writes to filesystem or DB. All phases honor this. */
   dryRun?: boolean;
-  /**
-   * #6023: caller trust for the consolidate dry-run preview. Only the local
-   * CLI (`remote: false`) sees private fact text in `details.clusters`;
-   * minion handlers and anything else leave it unset (fail-closed).
-   */
-  remote?: boolean;
   /** Defaults to ALL_PHASES. Pass a subset for --phase lint etc. */
   phases?: CyclePhase[];
   /**
@@ -569,6 +523,8 @@ export interface CycleOpts {
    * loop bug (codex finding #3).
    */
   synthBypassDreamGuard?: boolean;
+  /** #13355: the one concept page synthesize_concepts refreshes, over somebody's edit of it. */
+  replaceEditedConcept?: string;
   /**
    * Force the orphans phase to scan brain-wide even when `brainDir` resolves to
    * a source. Used by autopilot global maintenance, whose phase set is
@@ -626,7 +582,7 @@ export interface CycleOpts {
    * Never reads or writes config — the phase still evaluates its config
    * gate every call; this only overrides the boolean OUTCOME for that one
    * call. Applies to: patterns, synthesize, conversation_facts_backfill,
-   * enrich_thin, skillopt, lint, consolidate (the phases that gate on a `.enabled` config
+   * skillopt, lint (the phases that gate on a `.enabled` config
    * key read inside the phase's own module). Does NOT apply to
    * extract_atoms / synthesize_concepts — those are pack-gated via
    * `packDeclaresPhase`, a different mechanism with its own existing
@@ -1099,6 +1055,7 @@ function checkAborted(signal?: AbortSignal): void {
 // wrapper's result-mapping (counter → status enum + summary) without
 // going through runCycle's full setup cost.
 export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: BrainEngine | null, signal?: AbortSignal, sourceId?: string, opts: { once?: boolean } = {}): Promise<PhaseResult> {
+  const changed: string[] = [];
   try {
     const [{ runLintCore }, { cycleLintFixEnabled, cycleLintExcludes, cycleLintPhaseEnabled }] = await Promise.all([import('../commands/lint.ts'), import('./cycle/lint-fix-setting.ts')]);
     // #6369: `cycle.lint.enabled=false` skips the phase before any scan; `dream --phase lint --once` bypasses it.
@@ -1107,11 +1064,10 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
     }
     // issue #1678: pass the cycle's live engine so lint's content-sanity
     // DB-plane lift REUSES it instead of creating + disconnecting a
-    // competing module-style engine that nulls the shared db singleton
-    // mid-cycle (which broke every phase after lint with a misleading
-    // "connect() has not been called").
+    // competing module-style engine that nulls the shared db singleton (which
+    // broke every later phase with "connect() has not been called").
     const [lintFix, exclude] = await Promise.all([cycleLintFixEnabled(engine), cycleLintExcludes(engine)]); // `cycle.lint_fix=false`: report-only; #6134 `cycle.lint_exclude`
-    const result = await runLintCore({ target: brainDir, fix: lintFix, dryRun, engine: engine ?? undefined, signal, sourceId, exclude }); // #5180: sourceId scopes the managed-brain coordinator write path
+    const result = await runLintCore({ target: brainDir, fix: lintFix, dryRun, engine: engine ?? undefined, signal, sourceId, exclude, unattended: true, onPageChanged: page => changed.push(page) }); // #5180: sourceId scopes the managed-brain coordinator write path
     const issues = result.total_issues ?? 0;
     const fixed = result.total_fixed ?? 0;
     const remaining = Math.max(0, issues - fixed);
@@ -1126,8 +1082,8 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
       duration_ms: 0, // set by caller
       summary: dryRun
         ? `${issues} issue(s) found (dry-run, no writes)`
-        : lintFix ? `${fixed} fix(es) applied, ${remaining} remaining` : `${issues} issue(s) found (report-only: cycle.lint_fix=false)`,
-      details: { issues, fixed, pages_scanned: result.pages_scanned, dryRun, lint_fix: lintFix, excluded: exclude, write_path: result.write_path, fix_pending: result.fix_pending, ...(result.pending_issues?.length ? { pending: result.pending_issues } : {}) },
+        : lintFix ? result.read_only ? `${issues} issue(s) found (report-only: gbrain never writes this ${result.read_only} checkout; fix them upstream)` : `${fixed} fix(es) applied, ${remaining} remaining${result.first_lines_left_total ? `; ${result.first_lines_left_total} note(s) open like an assistant's reply and were left as written, remove that line yourself if it is one` : ''}` : `${issues} issue(s) found (report-only: cycle.lint_fix=false)`,
+      details: { issues, fixed, pages_scanned: result.pages_scanned, dryRun, lint_fix: lintFix, excluded: exclude, write_path: result.write_path, ...(result.read_only ? { read_only: result.read_only } : {}), fix_pending: result.fix_pending, ...(result.pending_issues?.length ? { pending: result.pending_issues } : {}), ...(changed.length ? { changed } : {}), ...(result.first_lines_left_total ? { first_lines_left: result.first_lines_left } : {}) },
     };
   } catch (e) {
     return {
@@ -1135,7 +1091,7 @@ export async function runPhaseLint(brainDir: string, dryRun: boolean, engine?: B
       status: 'fail',
       duration_ms: 0,
       summary: 'lint phase failed',
-      details: {},
+      details: changed.length ? { changed } : {},
       error: makeErrorFromException(e),
     };
   }
@@ -1309,8 +1265,8 @@ async function runPhaseSync(
   dryRun: boolean,
   pull: boolean,
   willRunExtractPhase: boolean,
-  signal?: AbortSignal,
-  explicitSourceId?: string,
+  signal: AbortSignal | undefined,
+  explicitSourceId: string | undefined, progress: ProgressReporter,
 ): Promise<SyncPhaseResult> {
   try {
     const { performSync } = await import('../commands/sync.ts');
@@ -1321,8 +1277,9 @@ async function runPhaseSync(
     // GST-3337: config.syncEnabled=false keeps every unattended sync (dream, the autopilot cycle) off the source; only an explicit gbrain sync --source runs it.
     if (sourceId && isSyncDisabledConfig((await engine.getSource(sourceId))?.config)) return { phase: 'sync', status: 'skipped', duration_ms: 0, details: { reason: 'sync_disabled', source_id: sourceId },
       summary: `automatic sync is off for source ${sourceId} (config.syncEnabled=false); only an explicit gbrain sync --source ${sourceId} syncs it` };
-    // #7630: with no matching source, a relative default local_path would leave this sync on the global anchors; refuse like sync does.
-    if (!sourceId) await (await import('./sync-applicability.ts')).assertSyncAnchorAbsolute(engine, { sourceId: 'default' });
+    // No active source matches the folder: this sync names no source, so it leaves out what registered checkouts hold (with #7630's anchor check).
+    const unscoped = sourceId !== undefined ? {} : await (await import('./cycle/unscoped-sync.ts')).planUnscopedSync(engine, brainDir);
+    if (unscoped.held) return unscoped.held;
     // #5255: managed sync refuses `git pull`; a cycle syncs local HEAD and reports it (explicit sync keeps refusing).
     const managedPullSkipped = pull && await isManagedBrain(engine);
     const result = await performSync(engine, {
@@ -1335,14 +1292,15 @@ async function runPhaseSync(
                                            // If extract isn't scheduled (e.g. `gbrain dream --phase sync`),
                                            // sync's inline extract still runs to preserve prior behavior.
       drainHolder: { kind: 'cycle', id: null }, // #6712 PR 1: a busy drain lease skips like a busy sync lock
-      ...(signal ? { signal } : {}),
+      ...(unscoped.exclude ? { exclude: unscoped.exclude } : {}),
+      onProgress: cycleSyncProgress(progress), ...(signal ? { signal } : {}),
     });
     const syncedCount = result.added + result.modified;
     // #3068/#12104/#13100: pull_failed, behind_other_host and unreadable_paths partials do not self-heal on retry;
     // surface them as 'warn' (timeout-class partials keep 'ok' and converge on retry).
     const pullFailedPartial = result.status === 'partial' && result.reason === 'pull_failed';
     const behindOtherHostPartial = result.status === 'partial' && result.reason === 'behind_other_host';
-    const unreadablePartial = result.status === 'partial' && result.reason === 'unreadable_paths';
+    const unclearPartial = result.status === 'partial' && result.reason === 'rename_unclear', unreadablePartial = result.status === 'partial' && result.reason === 'unreadable_paths';
     const behindOtherHostPullFailed = behindOtherHostPartial && result.pullFailed === true; const pullBlock = (pullFailedPartial || behindOtherHostPullFailed) && sourceId ? await urlClonePullBlock(engine, sourceId) : null;
     // Untracked-gap fix: uncommitted working-tree drift (files invisible to
     // commit-driven sync) surfaces as 'warn', not a clean 'ok +0' — a nightly
@@ -1358,14 +1316,14 @@ async function runPhaseSync(
     const upstreamNote = warning ? `; upstream not refreshed (${warning.code}): ${warning.fix} (${warning.docs})` : '';
     return {
       phase: 'sync',
-      status: result.status === 'blocked_by_failures' || pullFailedPartial || behindOtherHostPartial || unreadablePartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
+      status: result.status === 'blocked_by_failures' || pullFailedPartial || behindOtherHostPartial || unreadablePartial || unclearPartial || uncommittedTotal > 0 || warning ? 'warn' : 'ok',
       duration_ms: 0,
       summary: dryRun
         ? `${syncedCount} page(s) would sync, ${result.deleted} would delete`
         : pullBlock ? urlClonePullBlockSummary(pullBlock) : pullFailedPartial
           ? `git pull failed, nothing imported — source may be behind its remote (sync anchor unchanged)`
           : behindOtherHostPartial ? `another host synced this source ahead of this checkout — pull that host's commits and re-run sync (sync anchor unchanged)`
-          : unreadablePartial ? (result.extract_error ? `unreadable path(s) prevented link/timeline extraction — saved links preserved (sync anchor unchanged)` : `unreadable path(s) could not be checked — kept live pages (sync anchor unchanged)`)
+          : unclearPartial ? `the last synced commit is gone and some pages match no single file — kept them; put the right file back at each page's old path (sync anchor unchanged)` : unreadablePartial ? (result.extract_error ? `unreadable path(s) prevented link/timeline extraction — saved links preserved (sync anchor unchanged)` : `unreadable path(s) could not be checked — kept live pages (sync anchor unchanged)`)
             : `+${result.added} added, ~${result.modified} modified, -${result.deleted} deleted${uncommittedNote}${upstreamNote}`,
       details: {
         source_id: sourceId ?? 'default', upstream_refresh: upstreamRefresh, ...(warning ? { warning } : {}),
@@ -1379,7 +1337,7 @@ async function runPhaseSync(
         ...(result.reason ? { syncReason: result.reason } : {}),
         ...(result.uncommitted ? { uncommitted: result.uncommitted } : {}),
         ...(pullBlock ? { pull_blocked: { code: pullBlock.code, paths: pullBlock.paths, fix: pullBlock.fix } } : {}),
-        dryRun,
+        ...(unscoped.exclude ? { left_out: unscoped.exclude } : {}), dryRun,
       },
       pagesAffected: result.pagesAffected,
     };
@@ -1537,7 +1495,6 @@ async function runPhaseExtract(
 
 async function runPhaseExtractFacts(
   engine: BrainEngine,
-  brainDir: string | null,
   sourceId: string,
   dryRun: boolean,
   changedSlugs?: string[],
@@ -1551,21 +1508,10 @@ async function runPhaseExtractFacts(
       drain: {},
       dryRun,
       sourceId,
-      brainDir: brainDir ?? undefined,
       signal,
       ...(deferEmbedding ? { deferEmbedding } : {}),
     });
 
-    // v0.35.5: phantom-redirect counters bubble up alongside the existing
-    // fact-reconcile counts. We summarize the phantom counters in the
-    // human-readable summary line when any non-zero phantom work happened
-    // so the daily cycle report makes the cleanup visible.
-    const phantomSummary = (result.phantomsRedirected
-      || result.phantomsAmbiguous
-      || result.phantomsSkippedDrift
-      || result.phantomsHeldLegacyRows)
-      ? `, ${result.phantomsRedirected} phantom(s) redirected (${result.phantomsAmbiguous} ambiguous, ${result.phantomsSkippedDrift} drift-skipped${result.phantomsHeldLegacyRows ? `, ${result.phantomsHeldLegacyRows} held for unfenced fact rows` : ''})`
-      : '';
     // #1928: a reconcile that deletes far more facts than it reinserts is the
     // signature of the conversation-facts wipe (factsDeleted 1829, inserted 0
     // read as a no-op "ok" before this guard). Surface net deletion above a
@@ -1594,7 +1540,7 @@ async function runPhaseExtractFacts(
       phase: 'extract_facts',
       status: result.warnings.length > 0 ? 'warn' : 'ok',
       duration_ms: 0,
-      summary: `${result.factsInserted} fact(s) reconciled across ${result.pagesScanned} page(s)${phantomSummary}` + guardSummary +
+      summary: `${result.factsInserted} fact(s) reconciled across ${result.pagesScanned} page(s)` + guardSummary +
         (result.warnings.length > 0 ? ` (${result.warnings.length} warning(s))` : ''),
       details: {
         pagesScanned: result.pagesScanned,
@@ -1606,16 +1552,6 @@ async function runPhaseExtractFacts(
         legacyPages: result.legacyPages,
         pagesFailed: result.pagesFailed,
         warnings: result.guardTriggered ? result.warnings : result.warnings.slice(0, 5),
-        // v0.35.5: phantom counters surfaced so extractTotals() can lift
-        // them to CycleReport.totals and the daily report makes the
-        // cleanup visible.
-        phantoms_scanned: result.phantomsScanned,
-        phantoms_redirected: result.phantomsRedirected,
-        phantoms_ambiguous: result.phantomsAmbiguous,
-        phantoms_skipped_drift: result.phantomsSkippedDrift,
-        phantoms_held_legacy_rows: result.phantomsHeldLegacyRows,
-        phantoms_lock_busy: result.phantomsLockBusy,
-        phantoms_more_pending: result.phantomsMorePending,
         ...(decideConflict ? { decide_conflict: decideConflict } : {}),
       },
     };
@@ -1700,7 +1636,7 @@ async function runPhaseResolveSymbolEdges(
 
 async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: AbortSignal): Promise<PhaseResult> {
   try {
-    if (!dryRun && (loadConfig()?.embedding_disabled === true || await engine.getConfig('embedding_disabled') === 'true')) {
+    if (!dryRun && (loadConfig()?.embedding_disabled === true || await (await import('./config-switches.ts')).readSwitch(engine, 'embedding_disabled', false))) {
       return { phase: 'embed', status: 'skipped', duration_ms: 0, summary: 'embeddings disabled; no provider call made', details: { reason: 'embedding_disabled' } };
     }
     const [{ runEmbedCore }, restamp] = await Promise.all([import('../commands/embed.ts'), dryRun ? null : import('./embedding-restamp.ts').then(m => m.restampCycleSignatures(engine, signal))]);
@@ -1746,18 +1682,13 @@ async function runPhaseEmbed(engine: BrainEngine, dryRun: boolean, signal?: Abor
 }
 
 /**
- * v0.26.5 — purge phase. Hard-deletes:
- *  - source rows where `archived = true AND archive_expires_at <= now()`
- *    (paired with the cascade FK to `pages`, this also drops the source's pages)
- *  - page rows where `deleted_at` is older than `purge.retention_hours` (default 72h), except
- *    managed sync tombstones with no live twin (#7130), which wait for `gbrain pages purge-deleted`
+ * The purge phase. Hard-deletes page rows whose `deleted_at` is older than `purge.retention_hours` (default 72h), except
+ * managed sync tombstones with no live twin (#7130), which wait for `gbrain pages purge-deleted`, and keeps a copy of each
+ * for the owner first (persistence/kept-pages.ts). The phase's result goes to other callers too, so it never mentions the
+ * copies. An archived source stays stored until somebody purges it (`gbrain sources purge`).
  *
  * Cascade on `pages` covers `content_chunks`, `page_links`, `chunk_relations`.
  * `dryRun` short-circuits — no DELETEs are issued.
- *
- * Mirrors the operator escape hatches: `gbrain sources purge` (no id) and
- * `gbrain pages purge-deleted` both call the same library functions, so
- * scripted purges and the autopilot phase converge on a single behavior.
  */
 /**
  * v0.28 P1: sweep $GBRAIN_HOME/clones/.tmp/ for entries older than the
@@ -1805,11 +1736,7 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
         details: { dry_run: true, purged_sources_count: 0, purged_pages_count: 0, purged_orphan_clones_count: 0 },
       };
     }
-    const [{ purgeExpiredSources }, { purgeDeletedPagesForCycle, purgePhaseNote, purgePhaseStatus }, { readPurgeRetentionHours }, { readHeldConcepts }, { isAvailable }] = await Promise.all([import('./destructive-guard.ts'), import('./persistence/purge-deleted.ts'), import('./sync-reconcile.ts'), import('./persistence/concept-rebuild.ts'), import('./ai/gateway.ts')]);
-    // gbrain#4115: {purged, blocked} — a RESTRICT-FK-held source (revoked
-    // oauth_client, v64) is reported and skipped instead of aborting the sweep.
-    const purgeResult = await purgeExpiredSources(engine);
-    const purgedSources = purgeResult.purged;
+    const [{ purgeDeletedPagesForCycle, purgePhaseNote, purgePhaseStatus }, { readPurgeRetentionHours }, { readHeldConcepts }, { isAvailable }] = await Promise.all([import('./persistence/purge-deleted.ts'), import('./sync-reconcile.ts'), import('./persistence/concept-rebuild.ts'), import('./ai/gateway.ts')]);
     const retentionHours = await readPurgeRetentionHours(engine); // #7130: purge.retention_hours (default 72, never less)
     // #5405: coordinated on managed brains; #7130: `automatic` keeps managed sync tombstones with no live twin.
     const purgedPages = await purgeDeletedPagesForCycle(engine, retentionHours);
@@ -1823,18 +1750,14 @@ async function runPhasePurge(engine: BrainEngine, dryRun: boolean): Promise<Phas
       status: purgePhaseStatus(purgedPages), error: purgedPages.error, // #6741: a writer in recovery or a parked page warns
       duration_ms: 0,
       summary:
-        `purged ${purgedSources.length} source(s)` +
-        (purgeResult.blocked.length > 0 ? ` (${purgeResult.blocked.length} blocked, see details)` : '') +
-        `, ${purgedPages.count} page(s)${purgePhaseNote(purgedPages)}, ` +
+        `purged ${purgedPages.count} page(s)${purgePhaseNote(purgedPages)}, ` +
         `and ${purgedClones.count} orphan clone temp dir(s)` +
         (rebuild.held.length ? `; ${rebuild.held.length} concept(s) hidden by an input purge kept for the next concept synthesis${rebuild.kept.length ? ` (${rebuild.kept.length} of them stay hidden, reasons in details)` : ''}` : ''),
       details: {
-        purged_sources_count: purgedSources.length,
-        purged_sources_blocked: purgeResult.blocked,
+        purged_sources_count: 0,
         purged_pages_count: purgedPages.count, purged_pages_blocked: purgedPages.blocked, purged_pages_deferred: purgedPages.deferred, purged_pages_capacity_deferred: purgedPages.capacity_deferred, ...purgedPages.deferral?.detailFields('purged_pages_write_deferred'),
         purged_orphan_clones_count: purgedClones.count,
         purged_orphan_clone_names: purgedClones.names,
-        purged_sources: purgedSources,
         purged_page_slugs: purgedPages.slugs,
         ...(rebuild.held.length ? { purged_pages_kept_for_rebuild: rebuild.held, kept_hidden: rebuild.kept } : {}),
         ...(purgedMcpLog > 0 ? { purged_mcp_request_log_count: purgedMcpLog } : {}),
@@ -1922,7 +1845,8 @@ export async function runCycle(
   opts: CycleOpts,
 ): Promise<CycleReport> {
   // #6696 (A5): every cycle phase is background work, even under an operator's command.
-  const report = await withAdmissionOrigin('background', () => runCycleUnscoped(engine, opts));
+  const report = await withAdmissionOrigin('background', () => currentSpendRun() ? runCycleUnscoped(engine, opts)
+    : withSpendRun({ id: `cycle:${randomUUID()}`, job: 'cycle', source: opts.sourceId ?? null, engine }, () => runCycleUnscoped(engine, opts)));
   if (!engine || report.status === 'skipped' || opts.dryRun) return report;
   const notices = await (await import('./persistence/capacity-snapshot.ts')).capacityNotices(engine, { throttle: false, muted: (await import('./notice-ledger.ts')).mutedNoticeCodes() }).catch(() => []);
   return notices.length ? { ...report, notices } : report;
@@ -2198,9 +2122,9 @@ async function runCycleUnscoped(
       };
   let lockStolenAbort = false;
   // Raced variant for the long phases (synthesize / extract_atoms / patterns
-  // / synthesize_concepts / recompute_emotional_weight / consolidate): even
+  // / synthesize_concepts / recompute_emotional_weight): even
   // where their opts now carry the signal (#4077 synthesize/patterns,
-  // consolidate, #4797 recompute), a steal must be able to
+  // #4797 recompute), a steal must be able to
   // stop the WAIT while the phase unwinds cooperatively; extract_atoms and
   // synthesize_concepts still can't carry one (W6). Steal-free cycles behave
   // byte-identically to timePhase.
@@ -2311,7 +2235,7 @@ async function runCycleUnscoped(
         // sync checkpoints its progress, holds its own per-source lock (the
         // successor's sync phase skips with lock-busy), and its stall
         // watchdog bounds the dangling import. The cycle signal stops the import between files (GBRA-438).
-        const { result, duration_ms } = await racedTimePhase(() => runPhaseSync(engine, brainDir, dryRun, pull, phases.includes('extract'), cycleSignal, cycleSourceId), 'sync');
+        const { result, duration_ms } = await racedTimePhase(() => runPhaseSync(engine, brainDir, dryRun, pull, phases.includes('extract'), cycleSignal, cycleSourceId, progress), 'sync');
         result.duration_ms = duration_ms;
         // Capture changed slugs for incremental extract.
         syncPagesAffected = (result as SyncPhaseResult).pagesAffected;
@@ -2426,12 +2350,8 @@ async function runCycleUnscoped(
         });
       } else {
         progress.start('cycle.extract_facts');
-        // v0.35.5 (codex #10): thread sourceId so multi-source brains route
-        // the phantom-redirect pass to the right source, and brainDir so
-        // the redirect handler can read/write disk fences. brainDir is the
-        // already-resolved cycle scope; sourceId defaults to 'default' when
-        // the sources table doesn't recognize this brainDir (pre-multi-
-        // source installs).
+        // sourceId defaults to 'default' when the sources table doesn't
+        // recognize this brainDir (pre-multi-source installs).
         const xfSourceId = cycleSourceId ?? 'default';
         // #1928: extract_facts is DESTRUCTIVE (wipe-and-reinsert per page). It
         // must NOT inherit the "sync failed ⇒ undefined ⇒ full walk" fallback
@@ -2448,7 +2368,7 @@ async function runCycleUnscoped(
         const syncRanButFailed = syncAttempted && syncPagesAffected === undefined;
         const xfSlugs = syncRanButFailed ? [] : (sourceWindow?.slugs ?? syncPagesAffected);
         const { result, duration_ms } = await timePhase(() =>
-          runPhaseExtractFacts(engine, brainDir, xfSourceId, dryRun, xfSlugs, cycleSignal, opts.deferFactEmbedding), 'extract_facts');
+          runPhaseExtractFacts(engine, xfSourceId, dryRun, xfSlugs, cycleSignal, opts.deferFactEmbedding), 'extract_facts');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();
@@ -2632,7 +2552,7 @@ async function runCycleUnscoped(
           // v0.41.19.0 (T3): closure refreshes cycle lock + fires outer hook.
           yieldDuringPhase: buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen),
           // v0.41.19.0 (T4): pass same reporter (not a child).
-          progress, signal: scSignal?.signal,
+          progress, signal: scSignal?.signal, replaceEdited: opts.replaceEditedConcept,
         }), 'synthesize_concepts').finally(() => scSignal?.dispose());
         result.duration_ms = duration_ms;
         phaseResults.push(result);
@@ -2662,7 +2582,7 @@ async function runCycleUnscoped(
         // cycle, do incremental over their union. If neither phase ran (e.g.,
         // user passed `--phase recompute_emotional_weight`), do full walk.
         const incremental = unionSlugSets(syncPagesAffected, synthesizeWrittenSlugs, sourceWindow?.slugs);
-        // #4797: raced + signal + lock-refresh + progress, like consolidate —
+        // #4797: raced + signal + lock-refresh + progress —
         // the full-brain write is sliced inside the phase; these hooks fire
         // between slices so a long first run stays observable and abortable.
         const { result, duration_ms } = await racedTimePhase(() =>
@@ -2681,43 +2601,8 @@ async function runCycleUnscoped(
       await safeYield(opts.yieldBetweenPhases);
     }
 
-    // ── Phase 8 (v0.31): consolidate facts → takes ──────────────
-    // Cluster unconsolidated facts per entity, Sonnet-synthesize one take
-    // per cluster, INSERT into takes(kind='fact'), mark facts as
-    // consolidated_into. Never DELETE — facts are the audit trail.
-    if (phases.includes('consolidate')) {
-      checkAborted(cycleSignal);
-      if (!engine) {
-        phaseResults.push({
-          phase: 'consolidate',
-          status: 'skipped',
-          duration_ms: 0,
-          summary: 'no database connected',
-          details: { reason: 'no_database' },
-        });
-      } else {
-        progress.start('cycle.consolidate');
-        const { runPhaseConsolidate } = await import('./cycle/phases/consolidate.ts');
-        const { result, duration_ms } = await racedTimePhase(() => runPhaseConsolidate(engine, {
-          dryRun, once: opts.onceForPhase === 'consolidate',
-          remote: opts.remote,
-          sourceId: cycleSourceId,
-          // W0 (Tier-1 #1): wrap the caller hook so this phase ALSO refreshes
-          // the cycle lock (pre-fix these sites passed the raw — in production
-          // always-undefined — hook, so long phases never refreshed).
-          yieldDuringPhase: buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen),
-          signal: cycleSignal,
-        }), 'consolidate');
-        result.duration_ms = duration_ms;
-        phaseResults.push(result);
-        progress.finish();
-      }
-      await safeYield(opts.yieldBetweenPhases);
-    }
-
     // ── v0.36.1.0 calibration phases (propose_takes → grade_takes →
-    //    calibration_profile). These run AFTER consolidate so the proposal
-    //    LLM sees newly-promoted facts, AFTER any take resolutions made
+    //    calibration_profile). These run AFTER any take resolutions made
     //    earlier in the cycle, and BEFORE embed so the calibration
     //    narrative is available for downstream surfaces.
     //
@@ -2751,7 +2636,7 @@ async function runCycleUnscoped(
           // matches both).
           // #4102: `once` bypasses the cycle.propose_takes.enabled off switch
           // for `gbrain dream --phase propose_takes --once` (same semantics as
-          // conversation_facts_backfill / enrich_thin above).
+          // conversation_facts_backfill above).
           const { result, duration_ms } = await timePhase(() => runPhaseProposeTakes(calibrationCtx, { dryRun, repoPath: brainDir ?? undefined, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'propose_takes' }) as Promise<PhaseResult>, 'propose_takes');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
@@ -2763,7 +2648,7 @@ async function runCycleUnscoped(
           checkAborted(cycleSignal);
           progress.start('cycle.grade_takes');
           const { runPhaseGradeTakes } = await import('./cycle/grade-takes.ts');
-          const { result, duration_ms } = await timePhase(() => runPhaseGradeTakes(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null }) as Promise<PhaseResult>, 'grade_takes');
+          const { result, duration_ms } = await timePhase(() => runPhaseGradeTakes(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'grade_takes' }) as Promise<PhaseResult>, 'grade_takes');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
           progress.finish();
@@ -2774,7 +2659,7 @@ async function runCycleUnscoped(
           checkAborted(cycleSignal);
           progress.start('cycle.calibration_profile');
           const { runPhaseCalibrationProfile } = await import('./cycle/calibration-profile.ts');
-          const { result, duration_ms } = await timePhase(() => runPhaseCalibrationProfile(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null }) as Promise<PhaseResult>, 'calibration_profile');
+          const { result, duration_ms } = await timePhase(() => runPhaseCalibrationProfile(calibrationCtx, { dryRun, deadlineAtMs: opts.deadlineAtMs ?? null, once: opts.onceForPhase === 'calibration_profile' }) as Promise<PhaseResult>, 'calibration_profile');
           result.duration_ms = duration_ms;
           phaseResults.push(result);
           progress.finish();
@@ -2903,38 +2788,6 @@ async function runCycleUnscoped(
             signal: cycleSignal,
             once: opts.onceForPhase === 'conversation_facts_backfill',
           }), 'conversation_facts_backfill',
-        );
-        result.duration_ms = duration_ms;
-        phaseResults.push(result);
-        progress.finish();
-      }
-      await safeYield(opts.yieldBetweenPhases);
-    }
-
-    // ── v0.41.39 (#1700): enrich_thin ───────────────────────────
-    // Opt-in (default OFF). Develops a few thin (stub) pages per source per
-    // tick via brain-internal grounded synthesis. Per-source + brain-wide
-    // cost AND walltime caps; budget tracker created in the phase wrapper and
-    // passed into the core (NOT nested-wrapped — would REPLACE not stack).
-    if (phases.includes('enrich_thin')) {
-      checkAborted(cycleSignal);
-      if (!engine) {
-        phaseResults.push({
-          phase: 'enrich_thin',
-          status: 'skipped',
-          duration_ms: 0,
-          summary: 'no database connected',
-          details: { reason: 'no_database' },
-        });
-      } else {
-        progress.start('cycle.enrich_thin');
-        const { runPhaseEnrichThin } = await import('./cycle/enrich-thin.ts');
-        const { result, duration_ms } = await timePhase(() =>
-          runPhaseEnrichThin(engine, {
-            dryRun,
-            signal: cycleSignal,
-            once: opts.onceForPhase === 'enrich_thin',
-          }), 'enrich_thin',
         );
         result.duration_ms = duration_ms;
         phaseResults.push(result);
@@ -3307,16 +3160,6 @@ function extractTotals(phases: PhaseResult[]): CycleReport['totals'] {
     } else if (p.phase === 'purge' && p.details) {
       t.purged_sources_count = Number(p.details.purged_sources_count ?? 0);
       t.purged_pages_count = Number(p.details.purged_pages_count ?? 0);
-    } else if (p.phase === 'consolidate' && p.details) {
-      t.facts_consolidated = Number(p.details.facts_consolidated ?? 0);
-      t.consolidate_takes_written = Number(p.details.takes_written ?? 0);
-    } else if (p.phase === 'extract_facts' && p.details) {
-      // v0.35.5: phantom-redirect counters live inside the extract_facts
-      // phase's details block (the pre-pass runs before the main reconcile
-      // loop and stamps its counts in the same phase result).
-      t.phantoms_redirected = Number(p.details.phantoms_redirected ?? 0);
-      t.phantoms_ambiguous = Number(p.details.phantoms_ambiguous ?? 0);
-      t.phantoms_skipped_drift = Number(p.details.phantoms_skipped_drift ?? 0);
     }
   }
   return t;

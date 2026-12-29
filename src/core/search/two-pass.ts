@@ -27,7 +27,7 @@ import { chunkVisibleFilter } from './safe-chunks.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { readEdgeResolution } from '../chunkers/symbol-resolver.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
+import { rethrowCapabilityMissing } from '../engine-capability-errors.ts';
 
 const MAX_WALK_DEPTH = 2;
 const NEIGHBOR_CAP_PER_HOP = 50;

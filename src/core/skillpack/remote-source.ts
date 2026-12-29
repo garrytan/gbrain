@@ -23,8 +23,8 @@
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
 import { execFileSync } from '../spawn.ts';
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'fs';
-import { isAbsolute, join, resolve } from 'path';
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'fs';
+import { isAbsolute, join, relative, resolve, sep } from 'path';
 
 import { gbrainPath } from '../config.ts';
 import { GIT_SSRF_FLAGS, RemoteUrlError, cloneRepo, parseRemoteUrl } from '../git-remote.ts';
@@ -57,7 +57,8 @@ export type RemoteSourceErrorCode =
   | 'spec_kebab_invalid_shape'
   | 'spec_url_invalid'
   | 'clone_failed'
-  | 'rev_parse_failed';
+  | 'rev_parse_failed'
+  | 'link_leaves_pack';
 
 export class RemoteSourceError extends Error {
   constructor(
@@ -177,6 +178,28 @@ function gitCachePath(root: string, parsedUrl: URL, sha: string): string {
   const host = parsedUrl.hostname;
   const ownerRepo = parsedUrl.pathname.replace(/^\/+/, '').replace(/\.git$/, '');
   return join(root, 'git', host, ownerRepo, sha);
+}
+
+/** A pack from Git holds only its own files: a link to anything outside it (or to nothing) refuses the pack before any of it is read. Tarballs hold no links at all. */
+function refuseLinksOut(source: ResolvedSource): ResolvedSource {
+  const root = realpathSync(source.path), gitDir = `${root}${sep}.git`;
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a name readdir gave inside the pack
+      if (entry.isDirectory()) { if (path !== gitDir) walk(path); continue; }
+      if (!entry.isSymbolicLink()) continue;
+      let real: string | null = null;
+      try { real = realpathSync(path); } catch { /* a link to nothing */ }
+      if (real === root || real?.startsWith(root + sep)) continue;
+      throw new RemoteSourceError(
+        `the pack's link ${relative(root, path)} points outside the pack or to nothing, so nothing was installed. Ask its author to put the file itself into the pack.`,
+        'link_leaves_pack',
+        { spec: source.source },
+      );
+    }
+  };
+  walk(root);
+  return source;
 }
 
 /** Resolve a git URL into a ResolvedSource. */
@@ -407,7 +430,7 @@ export function resolveSource(spec: string, opts: ResolveSourceOptions = {}): Re
   const classified = classifySpec(spec);
   switch (classified.kind) {
     case 'git-url':
-      return resolveGitSource(classified.normalized, opts);
+      return refuseLinksOut(resolveGitSource(classified.normalized, opts));
     case 'tarball':
       return resolveTarballSource(classified.normalized, opts);
     case 'local':

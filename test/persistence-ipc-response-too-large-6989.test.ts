@@ -16,7 +16,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { PERSISTENCE_IPC_MAX_BYTES, requestPersistenceOperation, startPersistenceIpcServer, type PersistenceIpcBinding,
+import { PERSISTENCE_IPC_MAX_BYTES, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, requestPersistenceOperation, startPersistenceIpcServer, type PersistenceIpcBinding,
   type PersistenceIpcRequest } from '../src/core/persistence/ipc.ts';
 
 const BRAIN = '10000000-0000-4000-8000-000000000001';
@@ -63,6 +63,15 @@ describe('D-24 persistence IPC response_too_large keeps the write identity (#698
     expect({ code: wire.code, request_id: wire.request_id, receipt: (wire.write_request as { request_id?: string } | undefined)?.request_id })
       .toEqual({ code: 'response_too_large', request_id: ID, receipt: ID });
   });
+
+  for (const wrapper of [PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY]) {
+    test(`a mutation answered in the ${wrapper} envelope keeps its receipt too (#12387)`, async () => {
+      const path = socketPath();
+      await bind(path, async () => ({ [wrapper]: { result: oversized, meta: {} } }));
+      const error = await rejection(requestPersistenceOperation(path, request('put_page', { request_id: ID, slug: 'notes/acme-example', content: 'x' })));
+      expect((error as OperationError).toJSON()).toMatchObject({ code: 'response_too_large', request_id: ID, write_request: { request_id: ID, state: 'committed' } });
+    });
+  }
 
   test('a mutation result with no receipt still carries the request_id', async () => {
     const path = socketPath();

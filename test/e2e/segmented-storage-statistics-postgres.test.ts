@@ -16,12 +16,15 @@ import { v248 } from '../../src/core/schema-migrations/v248-segmented-page-stora
 
 const d = hasDatabase() ? describe : describe.skip;
 const GENERATION_COLUMNS = ['pages.body_generation', 'content_chunks.body_generation'];
+const TABLES = ['pages', 'content_chunks'];
 
 d('v248 search statistics on Postgres', () => {
   beforeAll(async () => {
     await setupDB();
     await importFixtures();
     const engine = getEngine();
+    // An autovacuum ANALYZE between the DELETE below and the test would sample the columns again.
+    for (const table of TABLES) await engine.executeRaw(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
     await engine.executeRaw('ANALYZE pages');
     await engine.executeRaw('ANALYZE content_chunks');
     // An upgraded brain: the pre-v248 columns are sampled, the columns v248 adds are not. The fixture stands in for a
@@ -32,7 +35,10 @@ d('v248 search statistics on Postgres', () => {
           OR (a.attrelid = 'content_chunks'::regclass AND a.attname = 'body_generation'))`);
     await engine.executeRaw("UPDATE pg_class SET reltuples = 5000 WHERE oid IN ('pages'::regclass, 'content_chunks'::regclass)");
   }, 60_000);
-  afterAll(async () => { await teardownDB(); });
+  afterAll(async () => {
+    for (const table of TABLES) await getEngine().executeRaw(`ALTER TABLE ${table} RESET (autovacuum_enabled)`);
+    await teardownDB();
+  });
 
   test('the generation columns are search statistics, and v248 collects them', async () => {
     const engine = getEngine();

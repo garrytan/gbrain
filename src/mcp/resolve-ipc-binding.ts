@@ -24,10 +24,13 @@ import type { BrainEngine } from '../core/engine.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
+import { withoutEventLoopTurns } from '../core/pglite-event-loop.ts';
 import {
+  CONTEXT_PACK_CLIENT_TIMEOUT_MS,
   CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS,
+  TURN_CONTEXT_CLIENT_TIMEOUT_MS,
   TURN_CONTEXT_SERVER_BUDGET_MS,
   isRemotePostgresConfig,
   isRemotePostgresUrl,
@@ -38,12 +41,13 @@ import {
   type IpcServerOpts,
   type TurnContextRequest,
 } from '../core/context/resolve-ipc.ts';
-import { resolveEntitiesToPointers, logDeliveredReflexPointers } from '../core/context/retrieval-reflex.ts';
+import { resolveEntitiesToPointers, logDeliveredReflexPointers, resolveKnownPages } from '../core/context/retrieval-reflex.ts';
 import { lexicalArmsEnabled } from '../core/context/reflex.ts';
 import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
 import { recordLiveTurnContextEpisodeFireAndForget } from '../core/episodes/live-hooks.ts';
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
+import { withHookSession } from '../core/context/own-session.ts';
 import { classifyOpenClawSessionKeyClass } from '../core/context/session-scope.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
@@ -145,7 +149,9 @@ import { logBriefDeliveryFireAndForget, logTurnContextDeliveryFireAndForget } fr
 import { persistenceSocketPathForConfig, startPersistenceIpcServer, type PersistenceIpcProvider, type PersistenceIpcBinding } from '../core/persistence/ipc.ts';
 import { residentPersistenceConfig } from '../core/persistence/local-client.ts';
 import { findIpcPathTooLong, ipcPathTooLongMessage } from '../core/context/ipc-path-too-long.ts';
-import { rustOwnerServesPersistence } from '../core/rust-engine/owner-ipc/client.ts';
+
+/** The resolve hook's client timeout (resolve-ipc.ts CLIENT_TIMEOUT_MS). */
+const RESOLVE_CLIENT_TIMEOUT_MS = 250;
 
 export interface ResolveIpcBinding {
   /** The bound listener for this serve's own resolve socket, or null while it is not bound (best-effort). */
@@ -170,7 +176,6 @@ function isRemotePostgresEngine(
       // so a mounted remote engine never outlasts a local-host hook's client timeout.
       return cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
     case 'pglite':
-    case 'rust':
       return false;
     default: {
       const unreachable: never = engine.kind;
@@ -208,9 +213,9 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number): Promise<TurnContextResult> {
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number, lane?: import('../core/onboard/first-session.ts').FirstSessionLane): Promise<TurnContextResult> {
   const reqStartedAt = startedAtMs ?? Date.now();
-  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
+  return withEngineScope(engine, () => withHookSession(engine, req.ownSession, lane, (own, _unsure, worldTools) => assembleScopedTurn(engine, sourceId, req, clock, own, turnBudgetMs, reqStartedAt, worldTools)));
 }
 
 function structuredSessionKeyFromId(sessionId: string | undefined): string | null {
@@ -222,7 +227,7 @@ function structuredSessionKeyFromId(sessionId: string | undefined): string | nul
   return null;
 }
 
-async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, own: boolean, turnBudgetMs?: number, reqStartedAt: number = Date.now(), worldTools = false): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
     ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
@@ -233,6 +238,8 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     window: req.window ?? [],
     priorContextText: req.priorContextText,
     sessionId: req.sessionId,
+    ownSession: own,
+    toolsReadWorldOnly: worldTools,
     ownerSession: { remote: false, ...(structuredKey ? { sessionKey: structuredKey } : {}) },
     maxBytes: briefOn ? Math.max(1024, (req.maxBytes ?? TURN_CONTEXT_DEFAULT_MAX_BYTES) - BRIEF_MAX_BYTES - 2) : req.maxBytes,
     // Per-request config read: `gbrain serve` is long-running, and the
@@ -373,10 +380,7 @@ export async function bindResolveIpcForServe(
       if (problem) process.stderr.write(`[resolve-ipc] ${ipcPathTooLongMessage(problem)}\n`);
       return problem !== null;
     };
-    // A Rust brain's serve owner publishes the same socket in its store directory (rust-engine/owner-ipc/), but only
-    // once its engine reports persistence_journal: the provider runs SQL, which the Rust engine does not have yet.
-    const rustOwner = (owner?.engine as string | undefined) === 'rust' && rustOwnerServesPersistence(engine.capabilities);
-    if (persistenceProvider && (owner?.engine === 'pglite' || rustOwner)) {
+    if (persistenceProvider && owner?.engine === 'pglite') {
       const persistenceSocket = persistenceSocketPathForConfig(owner);
       if (persistenceSocket && !tooLong(persistenceSocket)) {
         try { persistence = await startPersistenceIpcServer(persistenceSocket, persistenceProvider); }
@@ -454,9 +458,9 @@ export async function bindResolveIpcForServe(
       // reaches this handler is the bound one or absent — and the handler
       // resolves against the server's OWN registered source regardless.
       resolve: (req) =>
-        withRequestConfigSnapshot(engine, () =>
+        withoutEventLoopTurns(engine, RESOLVE_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, () =>
           withEngineScope(engine, () =>
-            resolveEntitiesToPointers(
+            Array.isArray(req.slugs) ? resolveKnownPages(engine, defaultSource, req.slugs.filter((s) => typeof s === 'string')) : resolveEntitiesToPointers(
               engine,
               defaultSource,
               req.candidates ?? [],
@@ -476,17 +480,17 @@ export async function bindResolveIpcForServe(
               },
             ),
           ),
-        ),
+        )),
       // IPC v2 [ENG-3]: per-turn context assembly for the hook command.
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
       turn_context: (req) => {
         const reqStartedAt = Date.now();
-        return withRequestConfigSnapshot(engine, async () => {
+        return withoutEventLoopTurns(engine, TURN_CONTEXT_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, async () => {
           const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
           const pressurePromise = readPressureGate(engine, rememberCallable);
-          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt);
+          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt, opts.firstSessionLane);
           if (context.bounded_memory?.outcome === 'opaque_unknown') {
             // silent-read-ok: discard in-flight pressure probe after opaque_unknown short-circuit
             pressurePromise.catch(() => undefined);
@@ -494,7 +498,7 @@ export async function bindResolveIpcForServe(
           }
           const pressure = await pressurePromise;
           return { ...context, pressure };
-        });
+        }));
       },
       // v0.45.7 ambient recall: boundary context pack. Extracted to
       // context-pack-handler.ts (directly testable against a real engine);
@@ -506,7 +510,7 @@ export async function bindResolveIpcForServe(
           ...(opts.stdioMember ? { stdioMember: opts.stdioMember } : {}),
           deadlineMs: contextPackBudgetMs,
         });
-        return (req, progress) => withRequestConfigSnapshot(engine, () => inner(req, progress));
+        return (req, progress) => withoutEventLoopTurns(engine, CONTEXT_PACK_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, () => inner(req, progress)));
       })(),
       ...syncHandlers,
       ...sweepHandlers,

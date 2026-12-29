@@ -34,6 +34,7 @@ import { opError } from '../core/ops/contract.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
+import { crontabLines, crontabText, readUserCrontab } from '../core/user-crontab.ts';
 
 export const SCHEDULE_INTERVAL_HOURS = 6;
 /** What the job runs: one unattended upkeep run, recorded with runner `schedule`. */
@@ -227,17 +228,21 @@ function writeFile(path: string, content: string, mode: number, what: string): v
 
 const describe = (r: { status: number | null; stdout: string; stderr: string }) => (r.stderr || r.stdout).trim() || `exit ${r.status}`;
 
-async function readCrontab(run: CommandRunner): Promise<{ lines: string[] } | { error: string }> {
-  const r = await run(['crontab', '-l'], { timeoutMs: 15_000 });
-  if (r.status === 0) return { lines: r.stdout ? r.stdout.replace(/\n$/, '').split('\n') : [] };
-  if (r.status === 1 && /no crontab|no such file/i.test(`${r.stderr}${r.stdout}`)) return { lines: [] };
-  return { error: `crontab -l failed (${describe(r)}), so the crontab was left unchanged` };
+/** The real runner decodes what it reads, so the table itself is read as bytes; an injected one stands for the program. */
+async function crontabNow(run: CommandRunner): Promise<string> {
+  return run === defaultCommandRunner ? readUserCrontab() : crontabText(await run(['crontab', '-l'], { timeoutMs: 15_000 }));
 }
 
-async function writeCrontab(env: ScheduleEnv, lines: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
+async function readCrontab(run: CommandRunner): Promise<{ text: string; lines: string[] } | { error: string }> {
+  try { const text = await crontabNow(run); return { text, lines: crontabLines(text) }; } catch (e) { return { error: (e as Error).message }; }
+}
+
+async function writeCrontab(env: ScheduleEnv, before: string, lines: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
   const tmp = join(env.dir, 'crontab.tmp');
   writeFile(tmp, lines.length ? lines.join('\n') + '\n' : '', 0o600, 'the crontab staging file');
-  try { return await env.run(['crontab', tmp], { timeoutMs: 15_000 }); } finally { try { unlinkSync(tmp); } catch { /* best-effort */ } }
+  try {
+    if (await crontabNow(env.run) !== before) return { status: 1, stdout: '', stderr: 'it changed while gbrain was editing it, so it was left unchanged; run this again' };
+    return await env.run(['crontab', tmp], { timeoutMs: 15_000 }); } finally { try { unlinkSync(tmp); } catch { /* best-effort */ } }
 }
 
 export interface ScheduleResult { written: string[]; notes: string[]; error?: string }
@@ -272,7 +277,7 @@ export async function installSchedule(target: 'macos' | 'linux-systemd' | 'linux
     return out;
   }
   const kept = current.lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker));
-  const write = await writeCrontab(env, [...kept, scheduleCronLine({ wrapperPath: paths.wrapper, logPath: paths.log, marker: env.names.cronMarker })]);
+  const write = await writeCrontab(env, current.text, [...kept, scheduleCronLine({ wrapperPath: paths.wrapper, logPath: paths.log, marker: env.names.cronMarker })]);
   if (write.status !== 0) out.error = `crontab failed: ${describe(write)}`;
   else out.written.push('crontab: one gbrain-maintain line');
   return out;
@@ -293,11 +298,11 @@ export async function uninstallSchedule(target: ScheduleTarget, env: ScheduleEnv
     await env.run(['systemctl', '--user', 'daemon-reload'], { timeoutMs: 15_000 });
   } else if (target === 'linux-cron') {
     const current = await readCrontab(env.run);
-    const lines = 'error' in current ? [] : current.lines;
+    const { text, lines } = 'error' in current ? { text: '', lines: [] } : current;
     if ('error' in current) out.error = current.error;
     const kept = lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker));
     if (kept.length !== lines.length) {
-      const write = await writeCrontab(env, kept);
+      const write = await writeCrontab(env, text, kept);
       if (write.status !== 0) out.error = `crontab failed: ${describe(write)}`;
       else out.written.push('crontab: the gbrain-maintain line');
     }

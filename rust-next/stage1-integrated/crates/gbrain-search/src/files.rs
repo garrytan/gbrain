@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
 
 /// One change to the disk, as a `Watch` sees it just before it happens.
 #[derive(Clone, Debug)]
@@ -43,10 +44,20 @@ impl Dir {
         Ok(Self { path: path.to_path_buf(), this: Arc::new(File::open(path)?), watch, written: Arc::default() })
     }
 
-    /// Takes the directory until this and what it returns are dropped. Fails at once if it's taken. There are two locks: nobody can delete the
-    /// one on the directory itself, and on a network drive only the one on a file reaches other machines.
+    /// Takes the directory until this and what it returns are dropped. Fails if it's taken, but not for what holds it a moment longer than it's open: a
+    /// program that this one has just started, such as Git. There are two locks: nobody can delete the one on the directory itself, and on a network drive
+    /// only the one on a file reaches other machines.
     pub fn lock(&self) -> io::Result<Handle> {
-        let lock = |file: &File| match file.try_lock() {
+        let soon = |file: &File| {
+            for _ in 1..20 {
+                match file.try_lock() {
+                    Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+                    done => return done,
+                }
+            }
+            file.try_lock()
+        };
+        let lock = |file: &File| match soon(file) {
             Err(TryLockError::WouldBlock) => Err(io::Error::new(ErrorKind::ResourceBusy, format!("{} is already open, here or in another process", self.path.display()))),
             Err(TryLockError::Error(e)) => Err(e),
             Ok(()) => Ok(()),
@@ -62,6 +73,10 @@ impl Dir {
         let mut dir = Self::open(&self.path.join(name), self.watch.clone())?;
         dir.written = self.written.clone();
         Ok(dir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Bytes handed to the disk since `open`.
@@ -97,6 +112,14 @@ impl Dir {
         Ok(Handle { dir: self.clone(), name: name.to_owned(), file })
     }
 
+    /// How long a file is, without creating it: 0 if there is none.
+    pub fn size(&self, name: &str) -> io::Result<u64> {
+        match self.path.join(name).symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+            found => Ok(found?.len()),
+        }
+    }
+
     pub fn names(&self) -> io::Result<Vec<String>> {
         std::fs::read_dir(&self.path)?.map(|e| Ok(e?.file_name().to_string_lossy().into_owned())).collect()
     }
@@ -107,21 +130,6 @@ impl Dir {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
-    }
-
-    /// Whether `name` is a directory itself, not a link to one.
-    pub fn is_dir(&self, name: &str) -> io::Result<bool> {
-        Ok(self.path.join(name).symlink_metadata()?.is_dir())
-    }
-
-    /// Removes a directory that holds only files, `last` after all others.
-    pub fn remove_dir(&self, name: &str, last: &str) -> io::Result<()> {
-        let inner = Self::open(&self.path.join(name), self.watch.clone())?;
-        inner.names()?.iter().filter(|n| *n != last).try_for_each(|n| inner.remove(n))?;
-        inner.sync()?;
-        inner.remove(last)?;
-        inner.sync()?;
-        std::fs::remove_dir(self.path.join(name))
     }
 
     pub fn sync(&self) -> io::Result<()> {
@@ -136,9 +144,14 @@ impl Dir {
         let file = self.file(&tmp)?;
         file.write_at(data, 0)?;
         file.sync()?;
-        self.step(&tmp, &Step::Rename { to: &self.path.join(name) })?;
-        std::fs::rename(self.path.join(&tmp), self.path.join(name))?;
+        self.rename(&tmp, name)?;
         self.sync()
+    }
+
+    /// `to` goes away if it's there. Not on disk until the next `sync`.
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.step(from, &Step::Rename { to: &self.path.join(to) })?;
+        std::fs::rename(self.path.join(from), self.path.join(to))
     }
 }
 

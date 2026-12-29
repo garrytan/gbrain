@@ -79,6 +79,54 @@ describe('test:stress runner', () => {
     expect(r.manifest.not_stressed.map((n: { file: string }) => n.file)).toEqual(['test/platform.test.ts']);
   });
 
+  describe('a sampled file in which nothing runs', () => {
+    const off = "import { test } from 'bun:test';\ntest.skipIf(process.env.GBRAIN_TEST_FIXTURE_SWITCH !== '1')('smoke', () => {});\n";
+    const runs = "import { test } from 'bun:test';\ntest('runs', () => {});\n";
+    const work = (file: string, spares?: string[]) => ['--work', JSON.stringify([{ file, first: 1, count: 2, spares }])];
+    const statuses = (r: ReturnType<typeof stress>) => r.manifest.files.map((f: { file: string; status: string; iterations: unknown[] }) => [f.file, f.status, f.iterations.length]);
+
+    test('is reported as "nothing ran" and the next importer is stressed in its place', () => {
+      const root = tree({ 'test/off.test.ts': off, 'test/off2.test.ts': off, 'test/runs.test.ts': runs, 'test/unused.test.ts': runs });
+      const r = stress(root, ...work('test/off.test.ts', ['test/off2.test.ts', 'test/runs.test.ts', 'test/unused.test.ts']));
+      expect(r.code, r.out).toBe(0);
+      expect(statuses(r)).toEqual([['test/off.test.ts', 'not-stressed', 1], ['test/off2.test.ts', 'not-stressed', 1], ['test/runs.test.ts', 'pass', 2]]);
+      expect(r.manifest.files[0].reason).toBe('nothing ran: every test is switched off here (GBRAIN_TEST_FIXTURE_SWITCH not set); stressed test/runs.test.ts in its place');
+      expect(r.manifest.files[0].replaced).toBe(true);
+      expect(r.out).toContain('1 passed, 0 failed, 2 not stressed');
+    });
+
+    test('fails when nothing runs in any replacement', () => {
+      const root = tree({ 'test/off.test.ts': off, 'test/off2.test.ts': off });
+      const r = stress(root, ...work('test/off.test.ts', ['test/off2.test.ts']));
+      expect(r.code, r.out).toBe(1);
+      expect(r.manifest.failures).toMatchObject([{ file: 'test/off2.test.ts', message: 'zero tests executed in test/off.test.ts, test/off2.test.ts' }]);
+    });
+
+    test('fails without replacements: a changed test file has to run', () => {
+      const root = tree({ 'test/off.test.ts': off });
+      const r = stress(root, ...work('test/off.test.ts'));
+      expect(r.code, r.out).toBe(1);
+      expect(r.manifest.failures).toMatchObject([{ file: 'test/off.test.ts', message: 'zero tests executed' }]);
+    });
+
+    test('fails when no switch explains it, replacements or not', () => {
+      const root = tree({ 'test/empty.test.ts': "import { test } from 'bun:test';\ntest.skip('never', () => {});\n", 'test/none.test.ts': off.replace(/^test.*$/m, 'void process.env.GBRAIN_TEST_FIXTURE_SWITCH; void test;'), 'test/runs.test.ts': runs });
+      for (const file of ['test/empty.test.ts', 'test/none.test.ts']) {
+        const r = stress(root, ...work(file, ['test/runs.test.ts']));
+        expect(r.code, r.out).toBe(1);
+        expect(statuses(r).map((s: unknown[]) => s.slice(0, 2))).toEqual([[file, 'fail']]);
+      }
+    });
+
+    test('a replacement that fails fails the run, and two files never get the same replacement', () => {
+      const root = tree({ 'test/off.test.ts': off, 'test/off2.test.ts': off, 'test/runs.test.ts': runs, 'test/red.test.ts': "import { test } from 'bun:test';\ntest('red', () => { throw new Error('boom'); });\n" });
+      const spares = ['test/runs.test.ts', 'test/red.test.ts'];
+      const r = stress(root, '--work', JSON.stringify(['test/off.test.ts', 'test/off2.test.ts'].map(file => ({ file, first: 1, count: 1, spares }))));
+      expect(r.code, r.out).toBe(1);
+      expect(statuses(r)).toEqual([['test/off.test.ts', 'not-stressed', 1], ['test/runs.test.ts', 'pass', 1], ['test/off2.test.ts', 'not-stressed', 1], ['test/red.test.ts', 'fail', 1]]);
+    });
+  });
+
   test('a file that skips without a prerequisite its owning heavy-tests job installs is not stressed', () => {
     const root = tree({
       'test/door.serial.test.ts': "import { describe, test } from 'bun:test';\nconst BIN = Bun.which('some-agent-cli-not-installed');\ndescribe.skipIf(!BIN)('door', () => { test('install', () => {}); });\n",
@@ -136,10 +184,6 @@ describe('test:stress runner', () => {
 
   test('test/e2e/openclaw-skill-resolver-real.test.ts is owned by the e2e.yml job that sets GBRAIN_TEST_REQUIRE_OPENCLAW', () => {
     expect(skipReason('test/e2e/openclaw-skill-resolver-real.test.ts')).toContain('.github/workflows/e2e.yml supplies the prerequisite, runs it through run-with-receipt.sh with GBRAIN_TEST_REQUIRE_OPENCLAW set, and fails that lane on zero executed tests');
-  });
-
-  test('test/shadow-drill-addon.test.ts is owned by the rust-engine.yml job that sets GBRAIN_TEST_REQUIRE_RUST_ADDON (it skips without the built addon)', () => {
-    expect(skipReason('test/shadow-drill-addon.test.ts')).toContain('.github/workflows/rust-engine.yml supplies the prerequisite, runs it through run-with-receipt.sh with GBRAIN_TEST_REQUIRE_RUST_ADDON set, and fails that lane on zero executed tests');
   });
 
   test('a job that names the file only in a comment does not claim it: still a zero-executed failure', () => {

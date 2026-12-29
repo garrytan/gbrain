@@ -13,6 +13,8 @@ writes_pages: false
 when_to_use: "Use when the user asks: \"make pdf from brain\", \"brain pdf\", \"convert brain page to pdf\", \"publish this page as pdf\", \"export brain page\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # brain-pdf — Render a Brain Page to Publication-Quality PDF
 
 > **Convention:** see [conventions/quality.md](../conventions/quality.md) for

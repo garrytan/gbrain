@@ -34,6 +34,7 @@ import { loadConfigFileOnly } from '../config.ts';
 import { binaryOnPath, detectExecutionEnvironment, type ExecutionEnvironment } from '../execution-env.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { githubOwnerRepoString, isProxyBlocked403 } from '../repo-visibility.ts';
+import { stripUrlSecrets } from '../url-redact.ts';
 
 import { CODEX_PROJECT_CONFIG, adoptedConnectionState } from './adopted-connections.ts';
 import { BOOTSTRAP_TEMPLATES } from './assets.ts';
@@ -160,7 +161,7 @@ export function probeOriginVisibility(origin: string): OriginVisibility {
     if (isProxyBlocked403(stderr)) {
       return {
         verdict: 'unknown',
-        detail: 'GitHub REST blocked by this sandbox\'s egress proxy (repo not attached to the session) — push-time verification falls back to git protocol',
+        detail: 'GitHub REST blocked by this sandbox\'s egress proxy (repo not attached to the session) — `gbrain sources push` asks over git protocol instead',
       };
     }
     return { verdict: 'unknown', detail: `gh api failed (${(err?.message ?? 'unknown').slice(0, 120)})` };
@@ -485,10 +486,9 @@ export interface StatusReport {
    * runbook's cloud section keys off it. */
   execution_environment: ExecutionEnvironment;
   runbookSkew?: RunbookSkew;
-  /** Template-door privacy gate: set only for an UNINITIALIZED template clone
-   * whose origin exists and is not verifiably private. 'public' is a hard
-   * stop (the dispatcher exits non-zero — identity files must never land in a
-   * public repo); 'unknown' (no gh / offline) is a loud warning, not a fail. */
+  /** Set only for an UNINITIALIZED template clone
+   * whose origin exists and is not known to be private. Both verdicts are a
+   * warning; neither stops anything. */
   privacy_gate?: { verdict: 'public' | 'unknown'; origin: string; detail: string };
   support: StatusSupport;
 }
@@ -543,18 +543,16 @@ export async function statusReport(ws: string, opts: StatusReportOpts = {}): Pro
   const stamp = readRunbookStamp(ws);
   const runbookSkew = stamp !== null && stamp !== VERSION ? { runbookStamp: stamp, binaryVersion: VERSION } : undefined;
 
-  // Template-door privacy gate: a template clone ("Use this template" flow)
-  // with a PUBLIC origin must hard-stop BEFORE any identity file lands —
-  // status is the resume entrypoint, so the gate lives here. Initialized
-  // workspaces get the same protection from verify's repo_privacy check and
-  // the push-time deny path.
+  // A template clone ("Use this template" flow) whose origin is, or might be,
+  // public: status says so before the identity files are written. It stops
+  // nothing; the owner decides who can read their repository.
   let privacyGate: StatusReport['privacy_gate'];
   if (ctx.manifest.state === 'template') {
     const origin = gitOriginUrl(ws);
     if (origin) {
       const probe = probeOriginVisibility(origin);
       if (probe.verdict !== 'private') {
-        privacyGate = { verdict: probe.verdict, origin, detail: probe.detail };
+        privacyGate = { verdict: probe.verdict, origin: stripUrlSecrets(origin), detail: probe.detail };
       }
     }
   }

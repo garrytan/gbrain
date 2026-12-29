@@ -24,6 +24,7 @@ import { gitChildEnv } from './git-env.ts';
 import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
+import { adoptSameContent, blockedFiles, blockedNextStep, blockedReason, FAST_FORWARD, sparseRefusal, type BlockedFiles } from './git/fast-forward.ts';
 
 export type RemoteUrlErrorCode =
   | 'invalid_url'
@@ -113,6 +114,8 @@ export class GitOperationError extends Error {
     public op: 'clone' | 'pull' | 'fetch' | 'remote_get_url',
     message: string,
     public cause?: unknown,
+    /** The local files that kept a fetched pull from moving the checkout. */
+    public blocked?: BlockedFiles,
   ) {
     super(message);
     this.name = 'GitOperationError';
@@ -225,12 +228,23 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
     return fail((e as Error).message, opts.signal?.aborted ? Object.assign(new Error('pull stopped'), { code: 'ABORT_ERR' }) : e);
   }
   try {
-    const merge = await execFileBounded('git', ['-C', repoPath, '-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', 'merge', '--ff-only', '--quiet', '@{upstream}'], {
+    const move = () => execFileBounded('git', ['-C', repoPath, '-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', '@{upstream}'], {
       timeout: opts.timeoutMs ?? 300_000,
       env: gitChildEnv({ ...GIT_ENV }),
       signal: opts.signal,
     });
-    if (merge.error) fail(merge.stderr.trim() || merge.error.message, merge.error);
+    const kept = sparseRefusal(repoPath, '@{upstream}');
+    let merge = kept ? { error: new Error('git pull refused'), stdout: '', stderr: kept } : await move();
+    const undo = merge.error && !kept && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
+    if (undo) {
+      merge = await move();
+      if (merge.error) undo();
+    }
+    if (merge.error) {
+      const blocked = blockedFiles(repoPath, merge.stderr, '@{upstream}');
+      if (!blocked) fail(merge.stderr.trim() || merge.error.message, merge.error);
+      else throw new GitOperationError('pull', `git pull did not move ${repoPath}: ${blockedReason(blocked)}. ${blockedNextStep(blocked)}`, merge.error, blocked);
+    }
   } finally {
     await lock.release();
   }
@@ -317,9 +331,9 @@ export type RepoState =
 
 /**
  * Classify the on-disk state of a clone. Used by performSync to decide
- * whether to run pull (healthy), re-clone (missing/no-git/not-a-dir),
- * refuse with corruption error (corrupted), or refuse with rebase-clone
- * hint (url-drift).
+ * whether to run pull (healthy), re-clone (missing/no-git/not-a-dir), or
+ * refuse and keep the clone (corrupted, url-drift; `keptCloneHint` in
+ * sources-ops.ts names the repair).
  */
 export function validateRepoState(
   repoPath: string,
@@ -333,7 +347,16 @@ export function validateRepoState(
     return 'not-a-dir';
   }
   if (!stat.isDirectory()) return 'not-a-dir';
-  if (!existsSync(join(repoPath, '.git'))) return 'no-git';
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the second segment is the fixed name '.git'; this only stats it.
+    lstatSync(join(repoPath, '.git'));
+  } catch (e: any) {
+    // Only a `.git` that isn't there is `no-git`: one behind an offline link or no permission still belongs to a clone.
+    return e?.code === 'ENOENT' ? 'no-git' : 'corrupted';
+  }
+
+  // With an unreadable `.git`, Git would answer for a repository around the clone.
+  if (expectedRemoteUrl !== undefined && !isRepoTopLevel(repoPath)) return 'corrupted';
 
   let remoteUrl: string;
   try {
@@ -365,10 +388,57 @@ export function validateRepoState(
     return 'corrupted';
   }
 
-  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl) {
+  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl
+    && !(recordedOriginUrl(repoPath) === expectedRemoteUrl && isRewriteOfSameRepo(remoteUrl, expectedRemoteUrl))) {
     return 'url-drift';
   }
   return 'healthy';
+}
+
+/** `origin` as the clone records it: `git remote get-url` answers with the user's `url.<base>.insteadOf` rules applied (#13585). */
+export function recordedOriginUrl(repoPath: string): string | null {
+  try {
+    return execFileSync('git', ['-C', repoPath, 'config', '--get-all', 'remote.origin.url'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+      env: gitChildEnv({ ...GIT_ENV }),
+    }).toString().split('\n')[0]!.trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Whether Git reads `path` itself as a repository's top level. With an unreadable `.git` it answers for a repository above. */
+export function isRepoTopLevel(path: string): boolean {
+  try {
+    return !execFileSync('git', ['-C', path, 'rev-parse', '--show-prefix'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 10_000,
+      env: gitChildEnv({ ...GIT_ENV }),
+    }).toString().trim().endsWith('/'); // below the top level the prefix is `<folder>/`
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the address an `insteadOf` rule produced still names the repository of `original`: the same path on the same host,
+ * over https with or without an account, or over SSH, where the host may also be `ssh.<host>` or an alias of the user's SSH
+ * config (`github-work`, `github.com-work`). A rule that leads to another repository, another host or plain http doesn't count.
+ */
+function isRewriteOfSameRepo(rewritten: string, original: string): boolean {
+  const repoPath = (path: string) => path.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+  const { host, hostname, pathname } = new URL(original);
+  const sameSshHost = (name: string) => [hostname, `ssh.${hostname}`].includes(name.toLowerCase()) || !/[.:]/.test(name.startsWith(`${hostname}-`) ? name.slice(hostname.length) : name);
+  const scp = rewritten.includes('://') ? null : /^(?:[^@/:\s]+@)?([^@/:\s]+):(.+)$/.exec(rewritten);
+  if (scp) return sameSshHost(scp[1]!) && repoPath(scp[2]!) === repoPath(pathname);
+  try {
+    const url = new URL(rewritten);
+    const sameHost = url.protocol === 'https:' ? url.host === host : url.protocol === 'ssh:' && sameSshHost(url.hostname);
+    return sameHost && repoPath(url.pathname) === repoPath(pathname);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -540,6 +610,7 @@ export type PullOutcome =
   | { status: 'advanced'; from: string; to: string }
   | { status: 'skipped_dirty' }
   | { status: 'skipped_busy' }
+  | { status: 'blocked'; blocked: BlockedFiles; detail: string }
   | { status: 'conflict_aborted'; detail: string };
 
 /** How `divergenceSafePull` reconciles local commits with origin (#5429): `sources.config.pull_strategy`, default `rebase`. */
@@ -562,6 +633,8 @@ export function pullStrategyOf(config: Record<string, unknown> | null | undefine
  *
  *  - Any local edit → `skipped_dirty` (the unattended rule: never move files
  *    under a writer mid-edit), checked before and again under the lock.
+ *  - The incoming commits hold a file where this machine has its own ignored
+ *    one → `blocked`, with the file named; nothing changed.
  *  - Another writer holds the lock → `skipped_busy`; the next run catches up.
  *  - Both sides changed a file → `conflict_aborted`; nothing changed.
  *
@@ -578,6 +651,9 @@ export function divergenceSafePull(
   try {
     const r = pullShared(repoPath, { requireClean: true, remoteBranch: branch, fetchTimeoutMs: opts.timeoutMs ?? 300_000 });
     if (r.status === 'advanced') return { status: 'advanced', from: r.from!, to: r.to! };
+    if (r.status === 'lagging' && r.blocked_files?.local_only.length) {
+      return { status: 'blocked', blocked: r.blocked_files, detail: `pull on ${branch} did not move ${repoPath}: ${r.reason}. ${blockedNextStep(r.blocked_files)}` };
+    }
     if (r.status === 'skipped_dirty' || r.status === 'lagging') return { status: 'skipped_dirty' };
     return { status: 'up_to_date' };
   } catch (e) {

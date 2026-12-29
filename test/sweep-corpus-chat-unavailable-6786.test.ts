@@ -17,8 +17,8 @@
  * Imports only modules that predate #6786, so it runs against the old tree.
  * Hermetic in-memory PGLite + chat-transport stub (sweep.test.ts harness).
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -295,7 +295,7 @@ describe('#6786: retention GC keeps a chat_unavailable file until it is extracte
     expect(existsSync(file)).toBe(false);
   });
 
-  test('sweep then GC: an unservable sweep and a partial sweep both leave the aged file at the un-ingested ceiling', async () => {
+  test('sweep then GC: an unservable sweep and a partial sweep both leave the aged file', async () => {
     const file = join(dir, 'aged-sweep-first.txt');
     writeFileSync(file, corpus(3));
     age(file, 40);
@@ -322,14 +322,47 @@ describe('#6786: retention GC keeps a chat_unavailable file until it is extracte
     expect(existsSync(file)).toBe(false);
   });
 
-  test('past the un-ingested ceiling a chat_unavailable file nothing has read is still deleted (the bound stands), and one with progress stays (#13438)', async () => {
+  test('a file whose completion record is damaged is not deleted on its word (#13603)', async () => {
+    for (const progress of [false, true]) {
+      const file = join(dir, 'aged-damaged-record.txt');
+      writeFileSync(file, corpus(1));
+      age(file, 40);
+      await legacyUnavailable(file, { progress });
+      for (const damaged of ['', '{"ingested_at":"20', 'null', ...(progress ? ['{}'] : [])]) {
+        writeFileSync(file + CORPUS_INGESTED_SUFFIX, damaged);
+        gcCorpusTurnFiles(dir, RETENTION);
+        expect({ progress, damaged, kept: existsSync(file) }).toEqual({ progress, damaged, kept: true });
+      }
+    }
+  });
+
+  test('a session resumed while the cleanup looks at its old file keeps the new text (#13603)', () => {
+    const file = join(dir, 'resumed.txt');
+    writeFileSync(file, 'the old text');
+    age(file, 40);
+    writeFileSync(file + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), facts_inserted: 1 }) + '\n');
+    const parse = JSON.parse;
+    let reads = 0;
+    const resumed = spyOn(JSON, 'parse').mockImplementation((text: string) => {
+      if (++reads === 2) { // the last record the cleanup reads
+        writeFileSync(`${file}.new`, 'the old text and more');
+        renameSync(`${file}.new`, file);
+      }
+      return parse(text);
+    });
+    try { gcCorpusTurnFiles(dir, RETENTION); } finally { resumed.mockRestore(); }
+    expect(reads).toBe(2);
+    expect(readFileSync(file, 'utf8')).toBe('the old text and more');
+  });
+
+  test('a chat_unavailable file stays however old it is, with progress (#13438) and without (#13603)', async () => {
     for (const progress of [false, true]) {
       const file = join(dir, 'aged-past-ceiling.txt');
       writeFileSync(file, corpus(1));
       age(file, 91);
       await legacyUnavailable(file, { progress });
       gcCorpusTurnFiles(dir, RETENTION);
-      expect(existsSync(file)).toBe(progress);
+      expect(existsSync(file)).toBe(true);
     }
     expect(existsSync(corpusSpoolDir(dir))).toBe(false);
   });

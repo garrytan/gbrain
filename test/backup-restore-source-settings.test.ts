@@ -5,7 +5,7 @@
  *    member and its page to the owner, its extract_atoms opt-out holds, and its connector stays off.
  * 2. Fails when: another member reads a page of such a source, or one derived from it, after a restore.
  * 3. Real seams: the CLI in child processes, a real archive, tokens verified by the serve --http verifier and dispatched
- *    with remote: true. The Postgres arm runs the restore's own database step. The Rust arm needs the addon.
+ *    with remote: true. The Postgres arm runs the restore's own database step.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -24,13 +24,8 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
 import { sourceAtomPolicySkip } from '../src/core/cycle/source-atom-policy.ts';
 import { settingsKeptOnRestore } from '../src/core/backup/restored-sources.ts';
-import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
-import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { brainDir, CONNECTOR, makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
 
 const REPO = resolve(import.meta.dir, '..');
 const OWNER = 'owner-example', MEMBER = 'bob-example';
@@ -171,33 +166,3 @@ for (const kind of testBackends()) {
     }, 240_000);
   });
 }
-
-const TARGET = detectAddonTarget();
-const BUILT = join(REPO, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
-const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
-
-test.skipIf(!HAVE_ADDON)('a Rust brain: the restore keeps the same settings on a detached source, connector off', async () => {
-  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
-  const root = join(temporary, 'rust-home'), into = join(temporary, 'rust-restored');
-  makeHome(root);
-  await seedBrain(addon, root, async b => {
-    for (const [id, { config, path }] of Object.entries(GUARDED)) await b.upsertSource({ id, name: id, local_path: path ?? null, config });
-    // An integer JavaScript numbers cannot hold: the restore record must keep it as it is.
-    await b.upsertSource({ id: 'ext', name: 'ext', local_path: '/somewhere/else', config: { ...CONNECTOR, cursor: 9007199254740993n } });
-  });
-  await createBackup({ output: `${root}.gbrain-backup`, root, addon });
-  await restoreBackup({ archive: `${root}.gbrain-backup`, into, addon });
-  const store = await openRustStore(addon, brainDir(into));
-  try {
-    const state = await sourceState(store.brain as unknown as BrainEngine);
-    expectDetached(state);
-    for (const [id, { config }] of Object.entries(GUARDED)) expect({ id, ...settingsKeptOnRestore(state[id]!.config) }).toEqual({ id, ...settingsKeptOnRestore(config) });
-    expect(settingsKeptOnRestore(state.ext!.config)).toEqual({});
-    const { inventory_key } = JSON.parse(readFileSync(join(into, '.gbrain', 'restore-detached.json'), 'utf8'));
-    const record = (await store.brain.getConfig(inventory_key))!;
-    expect(record).toContain('"cursor":9007199254740993');
-    expect(JSON.parse(record)).toMatchObject({ settings_kept: true, sources: expect.arrayContaining([expect.objectContaining({ id: 'ext' })]) });
-  } finally { await store.close(); }
-  expect(JSON.parse(readFileSync(join(into, 'restore-receipt.json'), 'utf8')).state).toBe('ready');
-}, 120_000);

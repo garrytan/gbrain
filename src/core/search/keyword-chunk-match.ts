@@ -38,6 +38,11 @@ export const KEYWORD_RANK_CANDIDATES = 50_000;
  * bound keeps the memory this can use per statement small.
  */
 export const KEYWORD_STATEMENT_SETTINGS = { work_mem: '32MB' } as const;
+/**
+ * The same for a statement nobody waits for as long as for the keyword step: the count beside it and the re-run after
+ * a timeout. Read-ahead for those would fill the disk queue in which the reads of a search then wait.
+ */
+export const KEYWORD_BACKGROUND_SETTINGS = { ...KEYWORD_STATEMENT_SETTINGS, effective_io_concurrency: '0' } as const;
 
 /**
  * The display columns of the keyword statement's ranked chunks, joined by key
@@ -71,6 +76,25 @@ export const KEYWORD_RANKED_ROWS_CTE = `ranked_rows AS (
         CROSS JOIN LATERAL (SELECT pg.slug, pg.title, pg.type, pg.source_id, pg.effective_date, pg.effective_date_source, pg.frontmatter
           FROM pages pg WHERE pg.id = rc.page_id LIMIT 1) p
       )`;
+
+/**
+ * Which words of an any-word retry each returned row's passage holds, as `words_held`, and its page's title, as `title_words`.
+ * `rankParam` is the retry's full OR text (`a OR b OR c`), whatever narrower text it matched with. Read only for the
+ * rows that leave the statement, so its cost follows the answer's size, never the number of matches
+ * (search/keyword-or-rarity.ts turns it into the order and the vote). A strict run has no such words and skips it.
+ */
+export function wordsHeldSql(ftsLang: string, rankParam: string | null, rows: string): { cte: string; column: string } {
+  if (!rankParam) return { cte: '', column: '' };
+  return {
+    cte: `,
+       asked_words AS MATERIALIZED (
+        SELECT u.word, websearch_to_tsquery('${ftsLang}', u.word) AS q FROM unnest(string_to_array(${rankParam}, ' OR ')) AS u(word)
+      )`,
+    // chunk-visibility-ok: reads by id the words of rows the statement already returns under its visibility clause
+    column: `, ARRAY(SELECT a.word FROM content_chunks hc JOIN asked_words a ON numnode(a.q) > 0 AND hc.search_vector @@ a.q WHERE hc.id = ${rows}.chunk_id) AS words_held,
+        ARRAY(SELECT a.word FROM (SELECT to_tsvector('${ftsLang}', COALESCE(${rows}.title, '')) AS words LIMIT 1) t JOIN asked_words a ON numnode(a.q) > 0 AND t.words @@ a.q) AS title_words`,
+  };
+}
 
 export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean | undefined): { from: string; match: string; modality: string } {
   const tsq = `websearch_to_tsquery('${ftsLang}', $1)`;

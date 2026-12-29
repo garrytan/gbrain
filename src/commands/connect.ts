@@ -44,7 +44,7 @@ import type { ConnectProbeResult } from '../core/connect-probe.ts';
 import { probeBrainIdentity, DEFAULT_PROBE_TIMEOUT_MS } from '../core/connect-probe.ts';
 import { opencodeGlobalConfigPath } from '../core/bootstrap/host-specs.ts';
 import { acquireBootstrapLock } from '../core/bootstrap/lock.ts';
-import { brainFirstTarget, describeBrainFirstOutcome, installerBrainFirst, isBrainFirstHarness, priorBrainFirst } from '../core/setup/brain-first.ts';
+import { brainFirstTarget, describeBrainFirstOutcome, installerBrainFirst, instructionFileRefusal, isBrainFirstHarness, priorBrainFirst } from '../core/setup/brain-first.ts';
 import { describeTurnHookOutcome } from '../core/setup/turn-hook.ts';
 import { installerTurnHook, TURN_HOOK_NATIVE_INSPECT, turnHookFix } from '../core/setup/turn-hook-check.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
@@ -55,6 +55,9 @@ import {
   reconcileOpencodeSiblingGlobal,
   writeOpencodeMcpEntry,
 } from '../core/bootstrap/opencode-json.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
+import { getCliOptions } from '../core/cli-options.ts';
 import { promptLine } from '../core/cli-util.ts';
 import { consentGateOrExit } from '../core/consent-cli.ts';
 import {
@@ -454,9 +457,11 @@ export interface ConnectDeps {
     opts?: { allowReplaceOtherSource?: boolean },
   ): { configPath: string; replacedPrior: boolean } | Promise<{ configPath: string; replacedPrior: boolean }>;
   /** After a successful registration: the brain-first block in the agent's own instruction file. Returns the line to print. */
+  /** #13615: why the agent's instruction file cannot be written or stripped (it is not UTF-8 text), asked before anything is registered. */
+  unreadableInstructions?(agent: AgentId, optOut: boolean): string | null;
   writeInstructions(agent: AgentId, name: string, optOut: boolean, skillLoading?: SkillLoading, gbrainBin?: string): string | null;
   /** After the block: the per-turn hook that puts the rule next to every turn (src/core/setup/turn-hook.ts). `ok: false` fails the install loudly. */
-  writeTurnHook(agent: AgentId): { lines: string[]; ok: boolean };
+  writeTurnHook(agent: AgentId, optOut?: boolean): { lines: string[]; ok: boolean };
 }
 
 async function defaultPromptYesNo(question: string): Promise<boolean> {
@@ -481,9 +486,11 @@ function defaultRunBinary(binary: string, argv: string[]): { code: number; stdou
   }
 }
 
-/** Mint an OAuth client by shelling to the host's `gbrain auth register-client`. */
+/** Mint an OAuth client by shelling to `gbrain auth register-client`, on the brain this command selects. */
 function defaultRegisterOAuthClient(name: string, scopes: string): RegisterResult {
+  const brain = resolveBrainId(getCliOptions().brain);
   const r = defaultRunBinary('gbrain', [
+    ...(brain === HOST_BRAIN_ID ? [] : ['--brain', brain]),
     'auth', 'register-client', name,
     '--grant-types', 'client_credentials',
     '--scopes', scopes,
@@ -516,6 +523,10 @@ const defaultDeps: ConnectDeps = {
   probe: (url, token, timeoutMs) => probeBrainIdentity(url, token, { timeoutMs }),
   env: (name) => process.env[name],
   registerOAuthClient: defaultRegisterOAuthClient,
+  unreadableInstructions: (agent, optOut) => {
+    const target = isBrainFirstHarness(agent) ? brainFirstTarget(agent) : null;
+    return !target || 'error' in target ? null : instructionFileRefusal(target, { instructions: optOut ? false : undefined })?.message ?? null;
+  },
   writeInstructions: (agent, name, optOut, skillLoading, gbrainBin) => {
     if (!isBrainFirstHarness(agent)) return null;
     const target = brainFirstTarget(agent);
@@ -525,12 +536,12 @@ const defaultDeps: ConnectDeps = {
     const skills = installerSkillsBlock({ target, launcher: gbrainBin ?? indexLauncher() ?? 'gbrain', writer, brainFirstDeclined: o.decision.value === 'declined', skillLoading, audience: 'downstream' });
     const lines = [`${describeBrainFirstOutcome(o, false).trim()}${o.decision.value === 'accepted' ? ' (opt out with --no-instructions)' : ''}`];
     if (skillsOutcomeShown(skills)) lines.push(describeSkillsBlockOutcome(skills, false).trim());
-    if (skillsOutcomeFailed(skills)) setCliExitVerdict(1);
+    if (skillsOutcomeFailed(skills) || o.reason) setCliExitVerdict(1);
     return lines.join('\n');
   },
-  writeTurnHook: (agent) => {
+  writeTurnHook: (agent, optOut) => {
     const target = isBrainFirstHarness(agent) ? brainFirstTarget(agent) : null;
-    const accepted = !!target && !('error' in target) && priorBrainFirst(agent, target.path)?.status === 'installed' && process.env.GBRAIN_AGENT_INSTRUCTIONS !== '0';
+    const accepted = !optOut && !!target && !('error' in target) && priorBrainFirst(agent, target.path)?.status === 'installed' && process.env.GBRAIN_AGENT_INSTRUCTIONS !== '0';
     const rerun = ['gbrain', 'setup', agent, '--instructions-only'];
     const { outcome, verdict } = installerTurnHook({ harness: agent, accepted, gbrainBin: resolveGbrainBin(), gbrainHome: process.env.GBRAIN_HOME?.trim() || undefined, rerun: rerun.join(' ') });
     const lines = [describeTurnHookOutcome(outcome).trim()];
@@ -797,6 +808,8 @@ export async function runConnect(args: string[], deps: ConnectDeps = defaultDeps
   if (!spec.installable) {
     fail(`--install supports claude-code, codex, and opencode. ${spec.label} is set up through its own UI — drop --install to print the setup steps.`);
   }
+  const unreadable = deps.unreadableInstructions?.(f.agent, f.noInstructions);
+  if (unreadable) fail(`${unreadable} Nothing was changed.`);
 
   if (f.agent === 'opencode') {
     // Direct-writer lane: no opencode binary required (the JSONC write IS the
@@ -819,7 +832,7 @@ export async function runConnect(args: string[], deps: ConnectDeps = defaultDeps
     );
     const ocInstructions = deps.writeInstructions(f.agent, f.name, f.noInstructions, f.skillLoading, f.gbrainBin);
     if (ocInstructions) console.error(ocInstructions);
-    for (const line of deps.writeTurnHook(f.agent).lines) console.error(line);
+    for (const line of deps.writeTurnHook(f.agent, f.noInstructions).lines) console.error(line);
     if (deps.env(ENV_VAR) !== realToken) {
       console.error(`opencode resolves {env:${ENV_VAR}} at read time. Add this to your shell profile so sessions can reach the brain:`);
       console.error(`  export ${ENV_VAR}=<your-token>`);
@@ -870,7 +883,7 @@ export async function runConnect(args: string[], deps: ConnectDeps = defaultDeps
   console.error(`Added MCP server '${f.name}' -> ${url}.`);
   const instructions = deps.writeInstructions(f.agent, f.name, f.noInstructions, f.skillLoading, f.gbrainBin);
   if (instructions) console.error(instructions);
-  const turnHook = deps.writeTurnHook(f.agent);
+  const turnHook = deps.writeTurnHook(f.agent, f.noInstructions);
   for (const line of turnHook.lines) console.error(line);
 
   // Codex reads the token from the env var at runtime, not from its config.

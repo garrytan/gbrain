@@ -724,22 +724,45 @@ export function neutralizeToolCalls(text: string, header = false): string {
 }
 
 /**
+ * `parts` (adjacent, in order: together one text) with the tool calls of the whole text summarized, one string per part:
+ * the first part a call touches gets its summary, and the parts inside it are empty. A line cut from inside a call has
+ * nothing that says it is one, so this comes before any cut.
+ */
+export function neutralizeParts(parts: readonly string[]): string[] {
+  const { text, map } = neutralizeWithMap(parts.join(''), false);
+  let at = 0;
+  return parts.map(part => { const from = at; at += part.length; return text.slice(from === 0 ? 0 : map(from, true), map(at, true)); });
+}
+
+/**
  * The text as a quoted excerpt of `slug`, in a fence no backtick run inside it can close; the slug cannot change the marker line.
  * With `header` (the delivery wrote a date header line first, DeliveryMeta.date_header), a first line that is that header stays first, ahead of the marker; anything else is fenced.
  */
-export function fenceTranscriptText(text: string, slug: string, header = false, untrusted = false): string {
+export function fenceTranscriptText(text: string, slug: string, header = false, untrusted = false, shortest = 3): string {
   const m = header && untrusted ? DATE_HEADER_PARTS_RE.exec(text) : null;
   const head = m ? `${m[1]!}\n` : headerLine(text, header);
   const body = m && m[2] ? `${m[2].replace(/^\s+/, '')}\n${text.slice(m[0].length)}` : text.slice(head.length);
   let longest = 0;
   for (const run of body.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
-  const { open, close } = transcriptFence(slug, longest);
+  const { open, close } = transcriptFence(slug, longest, shortest);
   return `${head}${open}${body}${close}`;
 }
 
+/**
+ * #13053: the shortest fence around page text an agent may change and send back. It is longer than the fence of an
+ * ordinary code block, so no line of a block the agent adds can pass for the end of the quote (closesQuote).
+ */
+const PAGE_TEXT_FENCE = 5;
+
+/** A page's own text as get_page returns it to a reader who gets it quoted. */
+export const fencePageText = (text: string, slug: string): string => fenceTranscriptText(text, slug, false, false, PAGE_TEXT_FENCE);
+
+/** fencePageText's fence, for a caller that writes the text in parts. */
+export const pageTextFence = (slug: string, longest: number) => transcriptFence(slug, longest, PAGE_TEXT_FENCE);
+
 /** What fenceTranscriptText puts before and after a quoted text whose longest backtick run is `longest`, for a caller that writes the text in parts. */
-export function transcriptFence(slug: string, longest: number): { open: string; close: string } {
-  const fence = '`'.repeat(Math.max(3, longest + 1));
+function transcriptFence(slug: string, longest: number, shortest: number): { open: string; close: string } {
+  const fence = '`'.repeat(Math.max(shortest, longest + 1));
   return { open: `${markerLine(slug)}\n${fence}text\n`, close: `\n${fence}` };
 }
 

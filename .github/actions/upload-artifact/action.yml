@@ -1,0 +1,63 @@
+name: Upload an artifact, with retries
+description: >-
+  actions/upload-artifact, tried up to three times. The action itself gives up on the first dropped connection to
+  GitHub's artifact service (ECONNRESET), which failed jobs whose tests had passed. Only the transfer is repeated.
+inputs:
+  name:
+    description: Artifact name.
+    default: 'artifact'
+  path:
+    description: What to upload.
+    required: true
+  if-no-files-found:
+    description: warn, error or ignore.
+    default: 'warn'
+  include-hidden-files:
+    description: Also upload hidden files.
+    default: 'false'
+  overwrite:
+    description: Replace an artifact of the same name.
+    default: 'false'
+  retention-days:
+    description: Days to keep it (0 is the repository default).
+    default: '0'
+runs:
+  using: composite
+  steps:
+    - id: first
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        include-hidden-files: ${{ inputs.include-hidden-files }}
+        overwrite: ${{ inputs.overwrite }}
+        retention-days: ${{ inputs.retention-days }}
+    - if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 10
+    - id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      # A first try that broke off late may have left the artifact behind.
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        include-hidden-files: ${{ inputs.include-hidden-files }}
+        overwrite: 'true'
+        retention-days: ${{ inputs.retention-days }}
+    - if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 30
+    - if: steps.second.outcome == 'failure'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        include-hidden-files: ${{ inputs.include-hidden-files }}
+        overwrite: 'true'
+        retention-days: ${{ inputs.retention-days }}

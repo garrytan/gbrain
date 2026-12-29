@@ -7,6 +7,8 @@ import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { FILE_NAME_MAX_BYTES, RESERVED_DEVICE_NAME, truncateUtf8 } from './portable-slug.ts';
 
 export const EXPORT_MARKER = '.gbrain-export-status';
+/** The marker's text once every file is published (native/locks/export-publication.h), without its final newline. */
+export const EXPORT_COMPLETE_STATUS = 'GBRAIN EXPORT INCOMPLETE\nCOMPLETE';
 export const EXPORT_PAYLOAD_LIMIT = 32 * 1024 * 1024;
 export const EXPORT_STAGE_LIMIT = 8 * 1024 * 1024 * 1024;
 export const EXPORT_SNAPSHOT_MS = 10 * 60 * 1000;
@@ -34,9 +36,14 @@ function unsafeExportPart(part: string): boolean {
     || RESERVED_DEVICE_NAME.test(part) || Buffer.byteLength(part) > FILE_NAME_MAX_BYTES;
 }
 
-export function exportPathKey(path: string): string {
+/** Whether the publisher may write `path`: every part is a file name every platform accepts. */
+export function isPortableExportPath(path: string): boolean {
   const parts = path.split('/');
-  if (Buffer.byteLength(path) > 4096 || parts.length > 256 || parts.some(unsafeExportPart)) {
+  return Buffer.byteLength(path) <= 4096 && parts.length <= 256 && !parts.some(unsafeExportPart);
+}
+
+export function exportPathKey(path: string): string {
+  if (!isPortableExportPath(path)) {
     throw new Error('Unsafe export path. Correct the stored slug before exporting.');
   }
   return path.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');

@@ -168,6 +168,30 @@ export function newerValuesFirst<T extends OrderedFact>(question: string, ranked
   return out;
 }
 
+/** How close a newer fact's relevance must be to the older one's to count as answering the question as well. */
+const AS_RELEVANT = 0.85;
+
+/**
+ * Newest first among facts of one entity that answer the question equally well: the newer one holds every word of the
+ * question the older one holds and is about as relevant. It judges no replacement and marks nothing: two decisions
+ * that both read as current ("dates are in local time", then "dates are in UTC") only come in the order they were saved.
+ */
+export function newestOfEqualMatchesFirst<T extends OrderedFact>(question: string, ranked: readonly T[], match: (f: T) => { score: number; held: ReadonlySet<string> } | undefined): T[] {
+  if (hasHistoryCue(question)) return [...ranked];
+  const out: T[] = [];
+  for (const f of ranked) {
+    const mine = match(f);
+    const at = !mine ? -1 : out.findIndex(older => {
+      const its = match(older);
+      return its !== undefined && its.held.size > 0 && sameSubject(f, older) && time(f) > time(older) && mine.score >= its.score * AS_RELEVANT
+        && [...its.held].every(w => mine.held.has(w)) && compareTrust(storedTrustTier(f.trust_tier), storedTrustTier(older.trust_tier)) >= 0
+        && (f.attributed_to !== 'assistant' || older.attributed_to === 'assistant') && !aboutEarlierYear(f, older);
+    });
+    if (at < 0) out.push(f); else out.splice(at, 0, f);
+  }
+  return out;
+}
+
 /** Facts read per call when looking for newer answers. */
 const MAX_NEWER_FACTS = 100;
 

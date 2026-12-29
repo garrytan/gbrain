@@ -1,5 +1,5 @@
 /**
- * Engine capability set (docs/designs/RUST_ENGINE.md "Capability gating", plan PR 5).
+ * Engine capability set.
  * PGLite and Postgres report everything they have today, so no existing caller
  * can be refused; an unlisted operation needs raw_sql.
  */

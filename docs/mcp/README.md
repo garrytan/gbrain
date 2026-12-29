@@ -111,6 +111,8 @@ provenance marker that is present: `injection_suspected`, `injection_p`,
 `message_id`, `thread_id`, `source_subject`, `modality` when not `text`,
 `stale` when true, `provenance: "generated"` on a machine-written page,
 and `delivered: {"truncated": true}` when evidence delivery cut the text.
+`more_matches` counts the page's other passages that match about as well as
+the ones shown ([Matching passages](../evidence-delivery.md#matching-passages)).
 
 A row of third-party text carries `quoted: "transcript"`, and its
 `chunk_text` is a quoted excerpt: a line naming the page as source
@@ -224,11 +226,34 @@ claim and never grants access.
 Say to your agent: *"Search my brain for the acme-example renewal terms and
 show me every ranking field for the top result."*
 
-### Inline payload budget for `recall`
+### How big an answer gets
 
-Remote MCP `recall` responses whose JSON body exceeds 23,000 UTF-8 bytes are automatically compacted to stay inline inside agent tool-result caps (such as Claude Code's inline threshold) instead of spilling large 50-result payloads to disk. Top-ranked hits keep richer excerpts (top 5 up to 1,200 characters, lower ranks up to 500 characters) with quote fences, redaction markers, and UTF-16 surrogate pairs preserved, and both `facts` and `results` share the byte budget so neither arm starves the other.
+An MCP client does not show a tool result of any size. Claude Code shows up to 50,000 characters of one and then only a file path and the first 2 KB. Codex cuts the middle out past 48,000 bytes, and past 12,000 bytes with older or unknown models. So a remote `search`, `query` or `recall` answer is made to fit:
 
-When trimmed or compacted, the response adds `truncated: true`, `total_available`, and `inline_budget` (with kept/dropped counts and a `continuation` guide naming `get_page("slug", source_id=...)` where callable, plus `around_chunk_id` on `full`). When rows are dropped, feedback handles (`answer_id`/`feedback`) are suppressed so ratings never update unseen pages, and `delivered`/`delivery` diagnostics are reconciled to the returned rows. Compacted replies reserve per-row `room_access` headroom before room marking so room counts, notices, and audit entries match the emitted rows without shortening room-scoped reads. Responses already within 23,000 bytes pass through untouched. Pass an explicit `budget_tokens` (or `limit`, `max_chars`, or `return_unit` where exposed) — or set `gbrain config set mcp.result_rows full` — to bypass inline compaction; local CLI and thin CLI (`X-Gbrain-Client`) calls are never compacted.
+- It holds at most 24,000 bytes, every text block included, and at most 45,000 when the call names a size (`limit`, `token_budget`, `budget_tokens`, `max_chars`, `snippet_chars`, `return_unit` or `fields`).
+- Rows leave in rank order, and each `search` and `query` row is whole. Only a first row that is larger than the whole answer is cut, with the `get_page` call that reads the page.
+- A row holds the passages of its page that match the question ([Matching passages](../evidence-delivery.md#matching-passages)). `more_matches` counts the others, and a line gives the `get_page` call that reads that page whole.
+- A `recall` that names no size holds 8 pages, or more when they are short (up to 9,700 bytes of rows); the next-part line gives the call for the rest.
+- The first chat among the rows comes whole when it is short. A unit the brain sets can make a row larger than its share of the answer: it then holds the text around the match, is marked `truncated`, and a line gives the `get_page` call that reads the whole page of the first such row.
+- What did not fit is named, with the call that returns it as it stands:
+
+```
+[gbrain search] Rows 1-7 of 20, best first. The other 13 did not fit in one answer, from notes/a, notes/b and 9 more pages. Next part: search {"query":"…","cursor":"rows:7"}
+```
+
+The next part runs the same call and leaves out the rows you have, so parts join without a gap or a repeat while the brain doesn't change in between.
+
+`gbrain config set mcp.answer_bytes <n>` sets the size of an answer whose call names none, from 10,000 bytes: 11000 suits a Codex on a model it doesn't know. `0` never cuts an answer. gbrain's own CLI, thin client included, and hosts with `gbrain config set mcp.result_rows full` always read whole answers.
+
+#### What `recall` shortens
+
+Most default answers are short enough already. A default `recall` answer over the size also shortens passages: the first three stay whole while each is under a fifth of the answer, the fourth and fifth keep 1,200 characters and the rest 500, taken around the matching text. Quote fences, redaction markers and UTF-16 surrogate pairs are preserved, and `facts` and `results` share the bytes so neither starves the other. A call that names a size gets whole rows, and only their number is cut.
+
+The body then adds `truncated: true`, `total_available`, and `inline_budget` (kept and dropped counts and a `continuation` guide naming `get_page("slug", source_id=...)` where callable, plus `around_chunk_id` on `full`). When rows are dropped, feedback handles (`answer_id`/`feedback`) are suppressed so ratings never update unseen pages, and `delivered`/`delivery` diagnostics are reconciled to the returned rows. Such replies reserve per-row `room_access` headroom before room marking, so room counts, notices, and audit entries match the emitted rows. Responses within the size pass through untouched.
+
+#### `get_page`
+
+With `include_content: true` an agent gets the page text once, in `content`; `compiled_truth` and `timeline`, which `content` already holds, are left out. gbrain's own CLI and `mcp.result_rows: full` hosts get all three.
 
 ### Fact rows in `query`
 

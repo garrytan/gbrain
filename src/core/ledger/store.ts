@@ -11,6 +11,7 @@
  * with the reservation's action_id settles it, and a hold that outlives HOLD_TTL_MS counts toward
  * nothing and is listed in the digest as unconfirmed.
  */
+import { readSwitch } from '../config-switches.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { withReservedConfigWrite } from '../config-snapshot.ts';
@@ -82,8 +83,8 @@ function labelledFor(reader: LedgerReader, frontmatter: unknown): boolean {
  * Which of `pages` (action pages of the ledger's source) the reader reads. A member reads what the page layer shows it
  * (folder page_readers rules and private grants on the source included, GBRA-108 ruling a) and the actions labelled
  * readable_by it that the member-access part (readers and folder rules) admits. Run inside the caller's access record.
- * An engine that cannot run that read (engine_capability_missing, the Rust engine) falls back to the narrower rule: the
- * actions whose readable_by names the member, never more.
+ * An engine that cannot run that read falls back to the narrower rule: the actions whose readable_by names the member,
+ * never more.
  */
 async function readableSlugs(engine: BrainEngine, reader: LedgerReader, pages: readonly { slug: string; frontmatter: unknown }[]): Promise<Set<string>> {
   if (reader.kind === 'brain') return new Set(pages.map(p => p.slug));
@@ -140,12 +141,11 @@ async function readStored(engine: BrainEngine, slug: string): Promise<{ record: 
 export interface ScanResult { rows: StoredAction[]; partial: boolean; scanned: number }
 
 /**
- * The caller's readable actions with action.at in [since, until), plus, with `liveHoldsAt`, every hold still live then.
- * Only readable rows count toward `max`, so other people's actions never make a caller's read partial. An action id
- * starts with its creation time and action.at is never earlier (a settled hold moves it to the settlement, within
- * HOLD_TTL_MS), so the walk starts at since - HOLD_TTL_MS and stops at until, by slug. LEDGER_RAW_SCAN_MAX bounds
- * the pages it looks at. It reads bodies too (an action page's body is its summary, at most 200 characters), because
- * the Rust engine serves listPages without omitBodies and the ledger must read the same on every engine.
+ * The caller's readable actions with action.at in [since, until), plus, with `liveHoldsAt`, every hold still live
+ * then. Only readable rows count toward `max`, so other people's actions never make a caller's read partial. An action
+ * id starts with its creation time and action.at is never earlier (a settled hold moves it to the settlement, within
+ * HOLD_TTL_MS), so the walk starts at since - HOLD_TTL_MS and stops at until, by slug. LEDGER_RAW_SCAN_MAX bounds the
+ * pages it looks at.
  */
 export async function scanActions(engine: BrainEngine, reader: LedgerReader, since: Date, until: Date, max = LEDGER_SCAN_MAX, liveHoldsAt?: Date): Promise<ScanResult> {
   const walked = await scanBySlug(engine, reader, since, until, max, liveHoldsAt);
@@ -309,7 +309,7 @@ export const LEDGER_OWNER_ONLY_KEY = 'ledger.owner_only';
 async function entryReaders(engine: BrainEngine, actor: string, ownerOnly?: boolean): Promise<string[] | undefined> {
   const ownerMember = await engine.getConfig(OWNER_MEMBER_KEY);
   if (actor.startsWith('member:')) return [...new Set([actor.slice('member:'.length), ...(ownerMember ? [ownerMember] : [])])];
-  if (ownerOnly !== true && !['true', 'on'].includes((await engine.getConfig(LEDGER_OWNER_ONLY_KEY))?.trim().toLowerCase() ?? '')) return undefined;
+  if (ownerOnly !== true && !await readSwitch(engine, LEDGER_OWNER_ONLY_KEY, false)) return undefined;
   if (!ownerMember) {
     throw opError('ledger_owner_member_missing', 'An owner-only entry needs the brain\'s owner member to label it for, and none is named, so nothing was recorded.',
       'Record it without owner_only, or ask the brain owner to name their member on the brain host (gbrain access owner set <member>).',
@@ -617,8 +617,9 @@ export async function policyReserve(ctx: OperationContext, input: ReserveInput, 
       if (created !== undefined && created !== hash) throw replayConflict(requestId, replay!);
       const answer = await checkPolicy(ctx.engine, { verb: input.verb, amount: input.amount, merchant: input.merchant, to: input.to }, callerScopes(remote),
         { usage: usageLookup(ctx.engine, reader, now, replay!) });
-      const decision = stored.record.approval.by === 'policy' ? 'allow' : 'ask';
-      const original = { ...answer, decision, rule_id: stored.record.approval.rule ?? null, policy_revision: stored.record.approval.policy_revision ?? null,
+      const { by, rule, policy_revision } = stored.record.approval;
+      const decision = by === 'policy' ? 'allow' : !rule && !policy_revision && answer.decision === 'none' ? 'none' : 'ask';
+      const original = { ...answer, decision, rule_id: rule ?? null, policy_revision: policy_revision ?? null,
         requires_approval: answer.requires_approval || decision === 'ask', reason: `the answer this request_id got when it first held the amount (${stored.record.action.at})` } as PolicyCheckAnswer;
       const hold = stored.record.hold;
       return { ...original, reservation: hold ? { action_id: replay!, amount: `${hold.amount} ${hold.currency}`, expires_at: hold.expires_at, ...(hold.dispatched_at ? { dispatched_at: hold.dispatched_at } : {}) } : null, replayed: true };

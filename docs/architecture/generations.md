@@ -90,10 +90,9 @@ reconcile still treats rows its fence lacks as drift. Rows an earlier release re
 restored by `gbrain repair unwithdrawn-facts`; on an unmanaged brain it lists them as `excluded:unmanaged_reconcile`,
 since the next reconcile would retire a restored row again.
 
-The dream consolidate phase records each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
-`adapters/fact-rows.ts`): a strict chain records each member's `valid_until`, `consolidated_at` and
-`consolidated_into` before it closes them (unmanaged and managed), a same-instant tie (#6023) is held `tie` with nothing
-written, and `--mode restore` reopens a chain, which the phase then leaves open.
+The dream consolidate phase, now gone, recorded each cluster (`consolidation`, key `entity:<slug>:cluster:<ids>`,
+`adapters/fact-rows.ts`): a strict chain has each member's `valid_until`, `consolidated_at` and
+`consolidated_into` from before the close, and `--mode restore` reopens it. Rows held as `tie` (#6023) wrote nothing and are not reported.
 
 Model-extracted facts publish through `publishExtractedFacts` (`adapters/extracted-facts.ts`, kind `extracted_facts`,
 key `page:<slug>:<writer>`), the path the conversation lane and the facts backstop move onto: a `whole_body` result
@@ -112,7 +111,8 @@ ineligible: `not_chronicle_shaped`, `dream_generated` or `too_short`, rechecked 
 adapter's `proofHolds`) or `originGone` (the chronicle phase retires the events of a deleted depth page). Ownership
 stays content-addressed: an event is the extractor's while its content hash is on the chronicle ledger, its identity is
 the one the live generation recorded, or it is exactly what this publication proposed; an operator-edited or
-operator-deleted event is never an item, so nothing overwrites, retires or revives it.
+operator-deleted event is never an item, so nothing overwrites, retires or revives it. A rename moves the page's
+`depth:` generations to the new slug and drops a held result; the event pages keep the slug they were written with (#13022).
 `gbrain repair generations --kind chronicle-event --mode restore` brings retired events and their rows back.
 
 ### Synthesis
@@ -224,7 +224,7 @@ managed atoms).
 ## Repair
 
 `gbrain repair generations --kind <kind>` is explicit-only and preview-bound (docs/guides/repair.md#generations):
-`--mode restore` (the default) republishes the item set the selected live generation replaced, `--mode release-held`
+`--mode restore` (the default) republishes the item set the selected live generation replaced, naming what comes back and what ends (`--since`, the command doctor prints, lists only keys that lost an item and no key a restore answered; for the fence kinds it adds the lost rows to the current fence and ends none, `fence-lost.ts`), `--mode release-held`
 publishes a held result once and leaves edited atoms and synthesis pages as they are (a managed source releases both `atom` `source_slug:` and `chronicle_event` `depth:` keys), and `--mode cleanup` lists
 pending members and orphan candidates, read-only (for `synthesis` it also lists unmatched predecessors, which its
 `--apply` retires; see [Synthesis](#synthesis); with `--held` it previews and drops verified orphaned holds for physically purged pages across fence and page-origin kinds). A managed source restores retired atoms with `gbrain repair

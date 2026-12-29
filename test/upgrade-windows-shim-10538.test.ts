@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
-import { bunShimDir, moveAsideOrphanedShim, removeStaleShims } from '../src/commands/upgrade-windows-shim.ts';
+import { bunShimDir, moveAsideOrphanedShim, relinkCloneLauncher, removeStaleShims } from '../src/commands/upgrade-windows-shim.ts';
 import { reinstallHintLines } from '../src/commands/upgrade.ts';
 import { VERSION } from '../src/version.ts';
 
@@ -36,6 +36,50 @@ describe('#10538 Bun bin directory', () => {
     expect(bunShimDir({ BUN_INSTALL_BIN: '/x/bin' }, () => '/from-bunfig/bin\n')).toBe('/from-bunfig/bin');
     expect(bunShimDir({ BUN_INSTALL_BIN: '/x/bin' }, () => { throw new Error('bun not found'); })).toBe('/x/bin');
     expect(bunShimDir({ BUN_INSTALL_BIN: '/x/bin' }, () => '  ')).toBe('/x/bin');
+  });
+});
+
+describe('the launcher of a linked clone', () => {
+  const FLAGS = ['--config=C:/Windows/NUL', '--tsconfig-override=C:/Windows/NUL'];
+  /** `gbrain.bunx` as Bun writes it: the script, a quote, NUL, then the start line, all UTF-16. */
+  function linked(line: string, script = 'install/node_modules/gbrain/src/cli.ts') {
+    const root = tempDir('relink'), clone = join(root, 'clone'), bin = join(root, 'bin');
+    for (const dir of [bin, join(clone, 'src'), join(root, 'install', 'node_modules')]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(clone, 'src', 'cli.ts'), '');
+    symlinkSync(clone, join(root, 'install', 'node_modules', 'gbrain'), 'junction');
+    writeFileSync(join(bin, 'gbrain.bunx'), Buffer.from(`${script}"\0${line} `, 'utf16le'));
+    let links = 0;
+    return { clone, bin, relink: (repo = clone) => ({ renewed: relinkCloneLauncher(repo, bin, FLAGS, () => { links++; }), links }) };
+  }
+
+  test('one that starts gbrain with older flags is linked again, once', () => {
+    expect(linked('bun --no-env-file --config= --conditions=gbrain').relink()).toEqual({ renewed: true, links: 1 });
+    expect(linked(`bun --no-env-file ${FLAGS[0]}`).relink()).toEqual({ renewed: true, links: 1 });
+  });
+
+  test('one that is up to date, starts another install or is not there stays as it is', () => {
+    const none = { renewed: false, links: 0 };
+    expect(linked(`bun --no-env-file ${FLAGS.join(' ')} --conditions=gbrain`).relink()).toEqual(none);
+    const other = linked('bun --config=', 'elsewhere/src/cli.ts');
+    expect(other.relink()).toEqual(none);
+    mkdirSync(join(other.bin, '..', 'elsewhere', 'src'), { recursive: true });
+    writeFileSync(join(other.bin, '..', 'elsewhere', 'src', 'cli.ts'), '');
+    expect(other.relink()).toEqual(none);
+    rmSync(join(other.bin, 'gbrain.bunx'));
+    expect(other.relink()).toEqual(none);
+  });
+
+  test('when bun link fails, the command to run is named and the upgrade goes on', () => {
+    const { clone, bin } = linked('bun --config=');
+    const said: string[] = [];
+    const error = console.error;
+    console.error = (line: string) => { said.push(line); };
+    try {
+      expect(relinkCloneLauncher(clone, bin, FLAGS, () => { throw new Error('no bun'); })).toBe(true);
+    } finally {
+      console.error = error;
+    }
+    expect(said.join('\n')).toContain(`Run bun link in ${clone}.`);
   });
 });
 

@@ -56,6 +56,22 @@ sometimes lists no gbrain tools. Codex 0.147 to 0.150 have no such setting and
 ignore the key, except that `codex exec --strict-config` refuses to load a
 config that has it; upgrade Codex to 0.151 or newer to get the longer wait.
 
+Codex 0.180 and newer start a local MCP server only when a session first calls
+one of its tools. gbrain's hooks ask that server for the context they add, so
+until then a session got none. Setup therefore also sets
+`mcp_lazy_stdio_startup = false` under `[features]`, and Codex starts every
+local MCP server in that config with the session, as older versions do. An
+existing install gets the line from `gbrain post-upgrade` or by running
+`gbrain setup codex` again. Set it to `true` to undo that: setup keeps a value
+you set, and `--remove` deletes only its own `false`. If your `features` are
+written as an inline table or dotted keys, setup leaves them alone and says so.
+Codex before 0.169 doesn't know the setting: it warns at every start, and
+`--strict-config` stops it. It starts every server with the session anyway, so
+setup doesn't write the line there, and `gbrain setup codex` or
+`gbrain post-upgrade` takes out one that setup wrote. After you update such a
+Codex to 0.180 or newer, run `gbrain setup codex` once to get the line.
+With the plugin or `codex mcp add` alone, add the line yourself.
+
 ## Install as a Codex plugin (recommended)
 
 gbrain ships as a native Codex plugin — MCP server + a curated brain-first
@@ -136,9 +152,14 @@ double-registration. A plugin being ENABLED is a config signal, not a health
 signal — if its server isn't working, fix the binary, or remove the plugin.
 
 **Upgrading** has two halves: `codex plugin marketplace upgrade` refreshes
-the plugin snapshot (skills + manifests); the `gbrain-upgrade` skill or a
-`bun install -g github:garrytan/gbrain#stable` re-run refreshes the
-binary the launcher resolves.
+the plugin snapshot (skills + manifests), and `gbrain upgrade` the binary the
+launcher resolves. The old plugin works with a newer binary, so upgrade the
+binary first. If the version doesn't change, see
+[An old version that stays put](../guides/upgrades-auto-update.md#old-version-stays).
+A marketplace added at a release tag (`@v<x>`) stays on that tag: remove the
+plugin and the marketplace, then add them again as above. Codex gives
+`marketplace upgrade` 30 seconds for its download, which a slow connection can
+miss; adding it again has no such limit.
 
 ## Connect without the plugin
 
@@ -258,6 +279,8 @@ This writes the default source's core block into a managed block in
 `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`), which Codex loads in
 every session. Rerun it after core changes (`gbrain doctor` names a stale copy);
 `gbrain compile-context --target codex-global --remove-core` takes it out.
+If your Codex folder lies in a git repository, ignore this `AGENTS.md` there first:
+gbrain doesn't write core memory into a file git could share.
 
 ## Verify
 
@@ -326,6 +349,6 @@ codex mcp remove gbrain
   the pull path: at the start of a topical thread and after a compaction, call
   `context_pack(entities, budget_tokens)` to warm the standing entities; on a
   periodic wake call `delta(session_id, budget_tokens)` for "what changed since
-  my last wake" (deduped per session). Both are zero-LLM, sub-second, world-only
-  by default, and on every surface, `--surface verbs` included. See
+  my last wake" (deduped per session). Both are zero-LLM, sub-second, with
+  private notes for the brain owner only, and on every surface, `--surface verbs` included. See
   [ambient recall](../guides/ambient-recall.md) for the placement frontier.

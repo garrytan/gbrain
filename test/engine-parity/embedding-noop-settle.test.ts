@@ -1,6 +1,5 @@
 /** Contract: a queued embedding effect whose page already carries current vectors is found by the no-op probe, matched only under the right signature and model, and settled exactly once. */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { basisEmbedding, parityArms, type ParityBackend } from './harness.ts';
@@ -13,14 +12,8 @@ const requestId = 'a2000000-0000-4000-8000-000000000011';
 /** One request with an admitted write group; returns its journal id and the source incarnation. */
 async function admit(engine: BrainEngine, backend: ParityBackend): Promise<{ request: string; incarnation: string }> {
   let incarnation: string;
-  if (backend === 'rust') {
-    const { brain } = (engine as unknown as RustEngine).openStore('insertWriteRequestGroup');
-    incarnation = (await brain.readSourceState('default')).incarnation;
-    await brain.lockPersistenceCounters(['fixture-noop-settle']);
-  } else {
-    incarnation = (await engine.readSourceMembership('default'))!.incarnation;
-    await engine.lockPersistenceCounters(['fixture-noop-settle']);
-  }
+  incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  await engine.lockPersistenceCounters(['fixture-noop-settle']);
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: requestId, operation: 'put', sourceId: 'default',
     sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'fixture' },
     admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['fixture-noop-settle'], items: [{
@@ -43,8 +36,7 @@ parityTest('the no-op embedding settle finds a queued effect whose page already 
   const { request, incarnation } = await admit(engine, backend);
   const publication = { requestId: request, revision: page.knowledge_revision!, sourceId: 'default', sourceIncarnation: incarnation, worktreeId: null,
     effects: [{ kind: 'embedding', data: { page_id: page.id } }] };
-  if (backend === 'rust') await (engine as unknown as RustEngine).openStore('probeNoopEmbeddingSettle').brain.insertPublicationEffects(publication);
-  else await engine.insertPublicationEffects(publication);
+  await engine.insertPublicationEffects(publication);
   const due = await engine.probeNoopEmbeddingSettle('0');
   const candidates = async (spec: { signature?: string; expectedModel?: string | null } = {}) => {
     const { newest, rows } = await engine.lockNoopEmbeddingWindow({ from: '0', limit: 50 });

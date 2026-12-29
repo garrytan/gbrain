@@ -49,30 +49,8 @@ export function managedModeFromRows<T extends { enabled: unknown }>(rows: Readon
   if (rows.length !== 1 || !row || typeof row.enabled !== 'boolean') throw unknownManagedModeRefusal(rows, context);
   return row as T & { enabled: boolean };
 }
-/** True for a Rust brain, which has no SQL dialect (its persistence rows come from typed members). */
-function isRustBrain(engine: RawSqlEngine): boolean {
-  return (engine as { kind?: unknown }).kind === 'rust';
-}
-/**
- * A Rust brain's singleton from the brain row of its writer admin state: its own brain id, its stored mode and epoch,
- * protocol floor 1 and skill bundles off. With no brain id the row is missing, so the strict readers refuse as they do
- * on a SQL brain.
- */
-async function rustPersistenceBrainRows(engine: RawSqlEngine): Promise<PersistenceBrainRow[]> {
-  const state = JSON.parse(await (engine as unknown as Pick<BrainEngine, 'readWriterAdminState'>).readWriterAdminState()) as {
-    brain: { id: string; enabled: boolean; mode_epoch: number | string; skill_bundles_enabled: boolean; writer_protocol_floor: number } | null;
-  };
-  const brain = state.brain;
-  return brain ? [{ brain_id: brain.id, enabled: brain.enabled, mode_epoch: String(brain.mode_epoch),
-    skill_bundles_enabled: brain.skill_bundles_enabled, writer_protocol_floor: brain.writer_protocol_floor }] : [];
-}
 /** Whether the brain is managed: `true` or `false` from a well-formed singleton, `storage_error` otherwise; a query error propagates. */
 export async function readManagedMode(engine: RawSqlEngine, opts: ManagedModeReadOptions = {}): Promise<boolean> {
-  // A Rust brain has no SQL dialect: it answers through the typed member. Its store runs one writer at a time, so
-  // the row lock a SQL engine takes here has nothing to wait for. SQL engines keep the statement below.
-  if (isRustBrain(engine)) {
-    return managedModeFromRows(await (engine as unknown as Pick<BrainEngine, 'readManagedModeRows'>).readManagedModeRows(), opts.refusal).enabled;
-  }
   const sql = opts.lock ? `${MANAGED_MODE_SQL} FOR ${opts.lock.toUpperCase()}` : MANAGED_MODE_SQL;
   const rows = await engine.executeRaw<{ enabled: unknown }>(sql, undefined, opts.signal ? { signal: opts.signal } : undefined);
   return managedModeFromRows(rows, opts.refusal).enabled;
@@ -92,8 +70,6 @@ export async function inspectPersistenceBrain(engine: SqlEngine): Promise<{ row:
 }
 /** The singleton with its identity and epoch, under the same contract as `readManagedMode`. */
 export async function readPersistenceBrain(engine: RawSqlEngine, opts: ManagedModeReadOptions = {}): Promise<PersistenceBrainRow> {
-  // As in readManagedMode: the Rust store runs one writer at a time, so the lock has nothing to wait for.
-  if (isRustBrain(engine)) return managedModeFromRows(await rustPersistenceBrainRows(engine), opts.refusal);
   const sql = opts.lock ? `${PERSISTENCE_BRAIN_SQL} FOR ${opts.lock.toUpperCase()}` : PERSISTENCE_BRAIN_SQL;
   const rows = await engine.executeRaw<Omit<PersistenceBrainRow, 'enabled'> & { enabled: unknown }>(sql, undefined, opts.signal ? { signal: opts.signal } : undefined);
   return managedModeFromRows(rows, opts.refusal);

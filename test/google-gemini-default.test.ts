@@ -38,7 +38,7 @@ describe('Gemini defaults after gemini-2.5-flash retires (#9776)', () => {
   });
 
   test('gemini-3.5-flash-lite is priced at Google\'s rates; the retired id still prices old rows', () => {
-    expect(canonicalLookup('google:gemini-3.5-flash-lite')).toEqual({ input: 0.3, output: 2.5 });
+    expect(canonicalLookup('google:gemini-3.5-flash-lite')).toEqual({ input: 0.3, output: 2.5, cache_read: 0.03 });
     expect(CANONICAL_PRICING['google:gemini-2.5-flash']).toEqual({ input: 0.3, output: 2.5 });
   });
 });

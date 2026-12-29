@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'crypto';
 import type { Page, PageInput, PageType, Chunk, SearchResult, StalePageRow } from './types.ts';
+import { WORD_VOTE } from './search/word-vote.ts';
 import type { Take, TakeKind, TakeHit } from './engine.ts';
 import type { StaleTakeRow } from './takes-row-types.ts';
 // Leaf modules (no imports) — safe here without a cycle. Single source of
@@ -490,9 +491,25 @@ export function warnOncePerProcess(key: string, message: string): void {
   console.warn(message);
 }
 
+const WARN_AGAIN_AFTER_MS = 60_000;
+const _warnedLast = new Map<string, { at: number; held: number }>();
+
+/**
+ * A failure line for a log that has to show failures over time: `key` prints at most once a minute, and the next line
+ * says how many it held back. A warm CLI socket request keeps its own once-set (setWarnOnceScope).
+ */
+export function warnOncePerMinute(key: string, message: string, now: number = Date.now()): void {
+  if (warnOnceScope?.()) return warnOncePerProcess(key, message);
+  const last = _warnedLast.get(key);
+  if (last && now - last.at < WARN_AGAIN_AFTER_MS) { last.held += 1; return; }
+  _warnedLast.set(key, { at: now, held: 0 });
+  console.warn(last?.held ? `${message} (and ${last.held} more since the last line)` : message);
+}
+
 /** @internal test seam */
 export function _resetWarnOnceForTests(): void {
   _warnedKeys.clear();
+  _warnedLast.clear();
 }
 
 let _tryParseEmbeddingWarned = false;
@@ -602,6 +619,8 @@ export function rowToSearchResult(row: Record<string, unknown>): SearchResult {
   if (typeof row.source_id === 'string') {
     result.source_id = row.source_id;
   }
+  const wordVote = (row as { [WORD_VOTE]?: number })[WORD_VOTE];
+  if (wordVote !== undefined) Object.assign(result, { [WORD_VOTE]: wordVote });
   applyEffectiveDate(result, row);
   if (typeof row.message_id === 'string' && row.message_id.trim().length > 0) {
     result.message_id = row.message_id;

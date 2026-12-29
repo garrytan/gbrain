@@ -22,6 +22,27 @@ export function connectorDirKey(kind: ConnectorKind): string {
     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
   }
 }
+/**
+ * The frontmatter a connector of this kind stamps on each page it writes for an item: a page that has every key of one
+ * set is the connector's. A page in the connector's folder without them is the user's own.
+ */
+export function connectorItemKeys(kind: ConnectorKind): ReadonlyArray<readonly string[]> {
+  switch (kind) {
+    case 'google': return [['thread_id'], ['event_id'], ['google_contact_id']];
+    case 'github': return [['kind', 'repo', 'number'], ['kind', 'repo', 'default_branch']];
+    case 'meetings': return [['meeting_id']];
+    case 'slack': return [['slack_channel_id']];
+    case 'imessage': return [['imessage_chat']];
+    case 'apple-contacts': return [['apple_contact_id']];
+    case 'published-works': return [['work_key']];
+    default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
+  }
+}
+/** Whether page `page` of source `source` (table aliases) is one a connector writes, as SQL. */
+export function connectorPageSql(page: string, source: string): string {
+  return `(CASE ${source}.config->>'kind' ${CONNECTOR_SOURCE_KINDS.map(kind => `WHEN '${kind}' THEN ${
+    connectorItemKeys(kind).map(keys => keys.map(key => `${page}.frontmatter->>'${key}' IS NOT NULL`).join(' AND ')).join(' OR ')}`).join(' ')} ELSE false END)`;
+}
 /** Exhaustive check: kinds whose unmanaged cursor lives in op_checkpoints (db-cursor.ts), never in a state file. */
 export function connectorUsesDbCursor(kind: ConnectorKind): boolean {
   switch (kind) {

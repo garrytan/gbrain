@@ -2,6 +2,7 @@
  * `facts-absorb` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
 import { withAIAttribution } from '../../ai/invocation-guard.ts';
+import { isSpendHookStop, SPEND_HOOK_RETRY_MS } from '../../spend-hook/setting.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { loadConfig, loadConfigWithEngine } from '../../config.ts';
@@ -110,8 +111,8 @@ async function deferBeforeExtraction(engine: BrainEngine, job: MinionJobContext,
 /** GST-6991: waits while a refresh holds the checkout; its answer would be refused at admission, after it was paid for. */
 async function deferWhileCheckoutRefreshes(engine: BrainEngine, job: MinionJobContext, slug: string, sourceId: string): Promise<void> {
   if (job.signal?.aborted) return;
-  const { factsWriteRefreshRefusal } = await import('../../persistence/facts-maintenance.ts');
-  const refusal = await factsWriteRefreshRefusal(engine, sourceId);
+  const { checkoutRefreshRefusal } = await import('../../persistence/refresh-hold.ts');
+  const refusal = await checkoutRefreshRefusal(engine, sourceId, 'extraction');
   if (refusal) await deferBeforeExtraction(engine, job, slug, sourceId, refusal);
 }
 
@@ -125,12 +126,18 @@ async function handleFactsAbsorbRefusal(
 ): Promise<never> {
   if (isBenignDeferralError(err) || job.signal?.aborted) throw err;
   const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
-  const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
+  const { factSaveAgainAt, isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
   // GST-6991: a run that only re-admits facts an earlier one paid for meets the refresh at admission, with no call to lose.
   const refreshing = !llmDispatched && err instanceof OperationError && err.writeRequest === undefined
     && (err.code === 'worktree_refreshing' || err.code === 'refresh_recovery_required');
   if (refreshing || isPreExtractionWriterBusy(err)) return deferBeforeExtraction(engine, job, slug, sourceId, err);
   await writeFactsAbsorbFailure(engine, slug, err, sourceId);
+  // #14013: no other job makes this save again, so this one waits for its time instead of using up its attempts before it.
+  const again = factSaveAgainAt(err);
+  if (again !== null) {
+    throw new JobDeferredError('save_failed', `${(err as Error).message} The facts are kept; saving them is tried again after ${new Date(again).toISOString()}, with no model call.`,
+      Math.max(0, again - Date.now()), { cause: err });
+  }
   const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
     target_slug?: string;
     target_request_id?: string;
@@ -193,6 +200,12 @@ async function recordFactsAbsorbCatchCoverage(
       pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
       errorCode: deferred.reason || 'deferred', retryDelayMs: deferred.retryInMs,
       ...(llmDispatched ? { preserveDispatchedAt: true } : {}),
+    }).catch(() => undefined);
+  } else if (findErrorInChain(err, e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED')) {
+    // gbrain#13441: a spending limit, or the user's spending hook, says nothing about the page, so it uses up none of its attempts.
+    await recordCoverageSafe({
+      pageId, attemptId, readRevision, policyHash, outcome: 'deferred',
+      errorCode: isSpendHookStop(err) ? 'spend_hook' : 'budget_exhausted_defer', retryDelayMs: llmDispatched ? SPEND_HOOK_RETRY_MS : 5_000,
     }).catch(() => undefined);
   } else if (findErrorInChain(err, e => e instanceof JobRefusedError || e instanceof UnrecoverableError)) {
     const isWriteRefused = findErrorInChain(
@@ -578,8 +591,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
   };
   return job => withAIAttribution({ effect: 'facts-absorb', job_id: job.id, job_name: job.name,
     ...(typeof job.data.persistence_request_id === 'string' ? { request_id: job.data.persistence_request_id } : {}) },
-    // A job a remote write queued (effect-facts.ts) runs as a remote caller, so a Rust engine client of another process
-    // sends none of its writes to the owner. `remote_write` only ever narrows; a job without it runs as it always did.
+    // `remote_write` only ever narrows; a job without it runs as it always did.
     () => withShutdownGrace(job, opts.shutdownGraceMs ?? FACTS_SHUTDOWN_GRACE_MS,
       live => job.data.remote_write === true ? withRemoteCaller(true, () => handle(live)) : handle(live)));
 }

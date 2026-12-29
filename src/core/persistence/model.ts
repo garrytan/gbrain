@@ -1,11 +1,14 @@
 import type { BrainEngine } from '../engine.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
+import type { TrustTier } from '../trust/tier.ts';
 
 export type Principal = { kind: 'oauth_client' | 'legacy_token' | 'local_cli' | 'local_stdio' | 'application'; id: string };
 /** `deferred` (PR B, docs/designs/REFRESH_WRITE_BARRIER.md): admitted during a worktree refresh, unclaimable until it is released. */
 export type RequestState = 'queued' | 'deferred' | 'running' | 'recovering' | 'committed' | 'conflict' | 'failed' | 'cancelled';
 export interface WriteAuthority {
+  /** The writer's paid model calls were off when the write was accepted (paid-calls-off.ts): its publication queues none. */
+  paidCallsOff?: true;
   /** The caller's self-declared agent label (X-Gbrain-Agent-Label). Unverified text: nothing authorizes on it. */
   agentLabel?: string;
   version: 1;
@@ -13,6 +16,8 @@ export interface WriteAuthority {
   remote: boolean;
   /** Original page-visibility ceiling; current policy can only narrow it. */
   excludePrivate?: boolean;
+  /** The connection's read floor (`--min-trust`, `trust.read_policy`) when it sent an edit_page, whose answer shows page text (page-edit.ts editsBelowReadFloor). */
+  readFloor?: TrustTier;
   /**
    * GBRA-231: the audience a shared agent asserted for the write (normalized member:<id>, group:<g>, guest). Preparation
    * and publication re-resolve it against the principal's live may_act_for and members, never the principal's own member.
@@ -25,9 +30,15 @@ export interface WriteAuthority {
   actingFor?: string[] | { system: string; external_id: string; member: string };
   /**
    * GST-363: the member a local_stdio writer's serve was started with (`gbrain serve --stdio-member`). Preparation and
-   * publication re-resolve it live (a disabled member reads as nobody); absent, they read config mcp.stdio_member.
+   * publication re-resolve it live (a member that is not enabled is refused); absent, they read config mcp.stdio_member.
    */
   stdioMember?: string;
+  /**
+   * The member a local add_link or remove_link sent under GBRAIN_ENFORCED_MEMBER was checked for, null for a local one
+   * sent without it. Both operations follow a renamed page's old name, so preparation and publication check again that
+   * the member reads both ends. A local one queued by an older version has neither, and follows no old name.
+   */
+  enforcedMember?: string | null;
   /** GST-359 D: the attested operation this write serves when it differs from the stored one (memory_write as remember). */
   attestedOp?: string;
   /** GST-1113: the scope source an attested memory_write named instead of the principal's own; publication re-checks attest_sources. */
@@ -50,7 +61,7 @@ export interface WriteAuthority {
   ownerWidened?: boolean;
   /** GST-3058: true when ownerWidened held and the caller had no takesHoldersAllowList restriction at admission. */
   ownerTakesKept?: boolean;
-  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';
+  databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'connector_page' | 'entity_page_missing' | 'foreign_checkout';
   autoLinkTrusted?: boolean;
   restrictedNamespace?: boolean;
   sourceId: string;
@@ -65,6 +76,8 @@ export interface WriteAuthority {
   takesHolders?: string[] | null;
   /** Actual holders touched by a published take mutation; retained after intent compaction. */
   takeHoldersUsed?: string[];
+  /** Ids of the added facts a page save put back (kept-facts.ts); no receipt of any version serves the authority. */
+  factsKept?: number[];
 }
 /** GST-2492: the slug a write is authorized as: a held remember's entity in place of the holding page, else the page itself. */
 export function authorizedSlug(authority: Pick<WriteAuthority, 'heldFor'>, slug: string): string {
@@ -215,8 +228,6 @@ export const DEFAULT_JOURNAL_LIMITS: Readonly<JournalLimits> = Object.freeze({
   brainRecoveryBytes: 1024 ** 3, worktreeRecoveryBytes: 256 * 1024 ** 2,
 });
 /**
- * The engine view persistence statements run over: its executeRaw, plus the two typed access reads a write's caller
- * record needs (access/caller.ts memberIdentityFor and folderAccessFor), which a Rust brain serves without raw SQL.
  */
 export type SqlEngine = Pick<BrainEngine, 'executeRaw' | 'readLiveMember' | 'readFolderAccess'>;
 /** A bare statement runner, for the helpers that only run their own SQL and are handed executeRaw-only views. */

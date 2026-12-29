@@ -145,6 +145,14 @@ describe('dropped manifest entries', () => {
     expect(r.out).toContain('has no docs/contracts/public-surface.json yet');
   });
 
+  test('a config-key record ending in * covers the keys under it, and no other', () => {
+    const base = { [MANIFEST]: manifest({ 'config-key': ['dream.triage.max_ms', 'dream.triage.threshold', 'dream.timezone'] }), 'deprecations.d/dream_triage_1234.md': record('config-key', 'dream.triage.*', '2026-11-10') };
+    expect(run(repo(base, { [MANIFEST]: manifest({ 'config-key': ['dream.timezone'] }) })).code).toBe(0);
+    const other = run(repo(base, { [MANIFEST]: manifest({ 'config-key': [] }) }));
+    expect(other.code).toBe(1);
+    expect(other.out).toContain('config-key `dream.timezone` is removed or changed with no deprecations.d/<id>.md naming it');
+  });
+
   test('a matured cli-command or mcp-tool record also covers the flags or parameters the removal drops', () => {
     const gone = { [MANIFEST]: manifest({ 'cli-command': [], 'cli-flag': [], 'mcp-tool': [], 'mcp-param': [] }) };
     const r = run(repo({
@@ -201,6 +209,26 @@ describe('removals the promise does not cover', () => {
     const r = run(root);
     expect(r.code).toBe(1);
     expect(r.out).toContain('it is on stable, so exception: revert does not cover it');
+  });
+
+  test('exception: owner-approved is accepted on the two approved ids and refused on any other', () => {
+    const text = row('kind: breaking\nexception: owner-approved');
+    for (const id of ['rust_engine_retired_gbra1976', 'rust_engine_code_removed_gbra1976']) {
+      const approved = run(repo({}, { [`behavior-changes.d/${id}.md`]: text }));
+      expect(approved.out).not.toContain('FAIL');
+      expect(approved.code).toBe(0);
+    }
+    for (const id of ['drop_search_1234', 'rust_engine_retired_gbra1977']) {
+      const other = run(repo({}, { [`behavior-changes.d/${id}.md`]: text }));
+      expect(other.code).toBe(1);
+      expect(other.out).toContain(`behavior-changes.d/${id}.md: exception: owner-approved covers only rust_engine_retired_gbra1976, rust_engine_code_removed_gbra1976;`);
+    }
+  });
+
+  test('exception: owner-approved lets no manifest entry go', () => {
+    const r = run(repo({}, { [MANIFEST]: manifest({ 'mcp-tool': [] }), 'behavior-changes.d/rust_engine_retired_gbra1976.md': row('kind: breaking\nexception: owner-approved') }));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('mcp-tool `search` is removed or changed with no deprecations.d/<id>.md naming it');
   });
 
   test('a revert row names the pull request it reverts', () => {

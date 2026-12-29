@@ -223,7 +223,15 @@
       },
       {
         "category": "ops",
+        "name": "custody"
+      },
+      {
+        "category": "ops",
         "name": "mount_path_boundary"
+      },
+      {
+        "category": "ops",
+        "name": "spend_hook"
       },
       {
         "category": "ops",
@@ -272,10 +280,6 @@
       {
         "category": "brain",
         "name": "pglite_scratch_probe"
-      },
-      {
-        "category": "ops",
-        "name": "rust_engine_addon"
       },
       {
         "category": "ops",
@@ -524,6 +528,10 @@
       {
         "category": "ops",
         "name": "owner_only_marks_triggers"
+      },
+      {
+        "category": "ops",
+        "name": "shadow_leftovers"
       },
       {
         "category": "ops",
@@ -1132,6 +1140,10 @@
       {
         "category": "brain",
         "name": "auto_chronicle_default_on"
+      },
+      {
+        "category": "brain",
+        "name": "config_switch_words"
       },
       {
         "category": "brain",

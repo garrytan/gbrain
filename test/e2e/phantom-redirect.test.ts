@@ -19,7 +19,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { hasDatabase, setupLegacyEmbeddingDB, teardownDB, getEngine } from './helpers.ts';
 import { withEnv } from '../helpers/with-env.ts';
-import { runExtractFacts } from '../../src/core/cycle/extract-facts.ts';
+import { runExtractFacts } from '../helpers/extract-facts-with-redirect.ts';
 // v0.40: per-source lock id replaces the legacy bare SYNC_LOCK_ID constant.
 // Tests below hand-craft the lock row via SQL to simulate contention.
 

@@ -277,11 +277,19 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
       UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
       UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
     naming AS MATERIALIZED (${namingSql('named')}),
-    depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : ''}
+    depth_targets AS MATERIALIZED (SELECT DISTINCT source_id, slug FROM naming WHERE declares),
+    depth_named AS MATERIALIZED (SELECT t.source_id, t.slug FROM depth_targets t
+      UNION SELECT a.source_id, a.alias_slug FROM depth_targets t JOIN slug_aliases a ON a.source_id = t.source_id AND a.canonical_slug = t.slug AND a.notes = 'rename'
+      UNION SELECT m.source_id, m.old_slug FROM depth_targets t JOIN slug_rename_history m ON m.source_id = t.source_id AND m.new_slug = t.slug),
+    depth_naming AS MATERIALIZED (${namingSql('depth_named', true)}),` : ''}
     refs AS MATERIALIZED (SELECT p.id, p.source_id, p.slug, p.deleted_at, r.kind, r.ref FROM ${remove ? `(SELECT id FROM naming UNION SELECT id FROM depth_naming) k
       JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.deleted_at, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) p ON true` : 'pages p'}
       CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, p.frontmatter->>'source_slug' AS ref
         UNION ALL SELECT 'depth', p.frontmatter->'event'->>'depth'
+        UNION ALL SELECT 'depth', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
+          AND renamed.alias_slug = p.frontmatter->'event'->>'depth' AND renamed.notes = 'rename'
+        UNION ALL SELECT 'depth', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
+          AND moved.old_slug = p.frontmatter->'event'->>'depth'
         UNION ALL SELECT 'declared', regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
           CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from'
             WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)${remove ? `

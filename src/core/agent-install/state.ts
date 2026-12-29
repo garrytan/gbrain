@@ -143,7 +143,7 @@ export function checkedManagedPaths(root: string | null, input: unknown): string
   return paths;
 }
 
-/** `databaseName` is the data directory under `.gbrain` the receipt must name: `brain.pglite` unless a Rust backup reads it. */
+/** `databaseName` is the data directory under `.gbrain` the receipt must name. */
 export function readInstallReceipt(root: string, databaseName = 'brain.pglite'): AgentInstallReceipt | null {
   const path = installReceiptPath(root);
   assertNoSymlinks(path);
@@ -194,8 +194,8 @@ export function writeInstallReceipt(receipt: AgentInstallReceipt): void {
 
 export type ConfigState = { kind: 'absent' } | { kind: 'invalid' } | { kind: 'present'; config: GBrainConfig };
 export function readFileConfigState(path: string): ConfigState {
-  if (!existsSync(path)) return { kind: 'absent' };
   try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return { kind: 'absent' };
     const value = JSON.parse(readFileSync(path, 'utf8'));
     if (!value || typeof value !== 'object' || Array.isArray(value)) return { kind: 'invalid' };
     return { kind: 'present', config: value };

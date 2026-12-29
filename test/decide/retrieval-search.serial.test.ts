@@ -295,8 +295,8 @@ describe('S4 answerable (query op)', () => {
     expect(meta?.answerability?.verdict).toBe('pass');
   });
 
-  test('a private candidate is withheld: verdict incomplete, never abstain', async () => {
-    await setConfig(S4_ON);
+  test('decide.egress.private deny withholds a private candidate: verdict incomplete, never abstain', async () => {
+    await setConfig({ ...S4_ON, 'decide.egress.private': 'deny' });
     transport({ answerable: 0.1 });
     const { meta } = await search('alpha keyword', { decide: { answerability: true }, excludePrivate: false });
     expect(bodies).toHaveLength(0);

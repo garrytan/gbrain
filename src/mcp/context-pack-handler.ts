@@ -7,9 +7,10 @@
  * The RUNTIME owns the intelligence — entity resolution (request entities +
  * window extraction + the session row's banked set), the since-cursor, and
  * cursor advancement — the hook just fires the event and injects stdout.
- * World-only ALWAYS (the push path never widens; include_private is a
- * pull-verb affordance). Fail-open: session-state trouble degrades to a
- * stateless pack, never an error.
+ * The brain owner's own Claude Code and Codex sessions get the owner's private
+ * notes (own-session.ts); every other request, OpenClaw's included, is
+ * world-only, because other people can read along there. Fail-open:
+ * session-state trouble degrades to a stateless pack, never an error.
  */
 
 import { readPressureGate } from '../core/context/pressure.ts';
@@ -23,8 +24,7 @@ import { assembleContextPack } from '../core/context/turn-context.ts';
 import { extractCandidatesFromWindow } from '../core/context/entity-salience.ts';
 import {
   getCheckpointManifest,
-  getSessionContextState,
-  getSessionContextStateWithManifest,
+  getSessionContextStateWithManifest, sessionStateUnread,
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
@@ -38,10 +38,12 @@ import { attachBrief, briefEnabled, resetBriefLedger, sessionStartBrief, SESSION
 import { proactiveEligibility } from '../core/eligibility/registry.ts';
 import { fitSessionStartSections, type SessionStartSection } from '../core/context/session-start-sections.ts';
 import type { FirstSessionLane } from '../core/onboard/first-session.ts';
+import { ownSessionNote, privateNotesEnabled, withHookSession } from '../core/context/own-session.ts';
+import { OWN_SESSION_CUE } from '../core/context/turn-context-envelope.ts';
 
 /** The at_risk session-start section for the local (owner's) hook, or null when it is off or nothing needs the user. */
-async function atRiskSessionSection(engine: BrainEngine, sourceId: string): Promise<SessionStartSection | null> {
-  const rendered = await (await import('../core/household/at-risk.ts')).atRiskOwnerSection(engine, sourceId);
+async function atRiskSessionSection(engine: BrainEngine, sourceId: string, own: boolean): Promise<SessionStartSection | null> {
+  const rendered = await (await import('../core/household/at-risk.ts')).atRiskOwnerSection(engine, sourceId, { ownSession: own });
   return rendered ? { name: 'at_risk', text: rendered.text, fallback: rendered.fallback } : null;
 }
 
@@ -66,9 +68,9 @@ async function serveCorpusDir(engine: BrainEngine): Promise<string> {
 }
 
 /** The session's core block for the push path; null on any failure (fail-open, never blocks a pack). */
-async function coreForSession(engine: BrainEngine, sourceId: string): Promise<TurnContextResult['core'] | null> {
+async function coreForSession(engine: BrainEngine, sourceId: string, own = false): Promise<TurnContextResult['core'] | null> {
   try {
-    const block = await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true });
+    const block = await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true, ...(own ? { forCaller: true, remote: true } : {}) });
     return { text: block.text, revision: block.revision, chars_used: block.chars_used, chars_limit: block.chars_limit, truncated: block.truncated, pages: block.pages.map((p) => ({ source_id: p.source_id, slug: p.slug, chars: p.chars })) };
   } catch {
     return null;
@@ -98,9 +100,10 @@ export function makeContextPackIpcHandler(
   defaultSource: string,
   opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number; stdioMember?: string } = {},
 ): ContextPackHandler {
-  const scoped = (fn: ContextPackHandler): ContextPackHandler =>
-    (req, progress) => withEngineScope(engine, () => fn(req, progress));
-  return scoped(async (req, progress) => {
+  const assembles = (req: Parameters<ContextPackHandler>[0]) => !req.librarySlugsOnly && !req.coreOnly && !req.manifestOnly && !req.bankOnly;
+  const scoped = (fn: (own: boolean, unsure: boolean, worldTools: boolean, ...args: Parameters<ContextPackHandler>) => ReturnType<ContextPackHandler>): ContextPackHandler =>
+    (req, progress) => withEngineScope(engine, async () => withHookSession(engine, assembles(req) && req.ownSession, opts.firstSessionLane, async (own, unsure, worldTools) => fn(own, unsure, worldTools, req, progress)));
+  return scoped(async (own, unsure, worldTools, req, progress) => {
     const startedAt = Date.now();
     const sessionId =
       typeof req.sessionId === 'string' && req.sessionId.trim() ? req.sessionId : null;
@@ -189,12 +192,13 @@ export function makeContextPackIpcHandler(
     }
     if (req.bankOnly === true) {
       const bankState = sessionId
-        ? await getSessionContextState(engine, sessionSource, null, sessionId)
+        ? await getSessionContextStateWithManifest(engine, sessionSource, null, sessionId)
         : null;
-      const bankEntities = Array.from(new Set([...fromReq, ...fromWindow, ...(bankState?.standing_entities ?? [])]));
+      const bankEntities = Array.from(new Set([...fromReq, ...fromWindow, ...(bankState?.state?.standing_entities ?? [])]));
       // PreCompact banking: persist the standing set for the post-compaction
       // SessionStart; no assembly, empty block.
-      if (sessionId && bankEntities.length) {
+      // A failed read must not replace what is banked with the little this request named.
+      if (sessionId && bankEntities.length && !sessionStateUnread(bankState)) {
         await upsertSessionContextState(engine, sessionSource, null, sessionId, {
           standingEntities: bankEntities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
         });
@@ -265,6 +269,7 @@ export function makeContextPackIpcHandler(
     ]);
     const state = sessionRead?.state ?? null;
     const banked = state?.standing_entities ?? [];
+    const entitiesUnread = sessionStateUnread(sessionRead);
     const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
@@ -272,15 +277,17 @@ export function makeContextPackIpcHandler(
 
     const result = await assembleContextPack(engine, {
       sourceId: sessionSource,
-      entities,
+      // Only the names this pack looks up, each once: the rest of the bank is mostly words of the conversation, and the pack would count them as not loaded (#13257).
+      entities: [...new Map(entities.map((name) => [name.trim().toLowerCase(), name])).values()].slice(0, PUSH_PACK_MAX_ENTITIES),
       sessionId: sessionId ?? undefined,
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
+      ...(entitiesUnread ? { entitiesUnread } : {}),
       deadlineAt,
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
       ...(typeof req.project === 'string' && req.project.trim() ? { project: req.project.trim() } : {}),
-      // includePrivate NEVER set on the push path (D2=A).
+      ownSession: own,
       // Cathedral 5: banked checkpoint links ride the assembled pack so the
       // post-compaction SessionStart renders them (fail-open []; links that
       // missed this pack surface on the next boundary — at-least-once).
@@ -290,6 +297,8 @@ export function makeContextPackIpcHandler(
       if (progress && !progress.timedOut) progress.assembled = result;
       return result;
     }
+    if (isSessionStart && (unsure || (req.ownSessionUnsure === true && await privateNotesEnabled(engine)))) result.ownSessionNote = ownSessionNote(req.harness, unsure && opts.firstSessionLane === 'owner');
+    if (worldTools && result.text) result.text += `\n\n${OWN_SESSION_CUE.replaceAll('below', 'above')}`;
     if (first) {
       result.sections = firstSections;
       result.firstSession = first.state;
@@ -304,7 +313,7 @@ export function makeContextPackIpcHandler(
     // Run independent post-pack session-state persistence and session-start section reads in parallel
     // so remote Postgres pays 1 wave instead of 5 serial waves without starving assembleContextPack.
     const corePromise = isSessionStart
-      ? coreForSession(engine, sessionSource).then((core) => {
+      ? coreForSession(engine, sessionSource, own).then((core) => {
           if (core && !progress?.timedOut) result.core = core;
           return core;
         })
@@ -318,7 +327,8 @@ export function makeContextPackIpcHandler(
     // an interleaved delta advance is never rewound.
     const upsertPromise = sessionId
       ? upsertSessionContextState(engine, sessionSource, null, sessionId, {
-          standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
+          // A failed read must not replace what is banked with the little this request named.
+          ...(entitiesUnread ? {} : { standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2) }),
           ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),
         })
       : Promise.resolve(null);
@@ -327,11 +337,11 @@ export function makeContextPackIpcHandler(
       ? learnedLineFromEngine(engine, sessionSource)
       : Promise.resolve(null);
     // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). Only the owner's lane gets it
-    // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); the push path is world-only
-    // (no private pages), reads only the session's source and the proactive trust floor, and every counted item is read
+    // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); private records come only
+    // with the owner's own session; it reads only the session's source and the proactive trust floor, and every counted item is read
     // again before it is shown.
     const atRiskPromise = wantsSections && req.sections!.includes('at_risk') && opts.firstSessionLane === 'owner'
-      ? atRiskSessionSection(engine, sessionSource).catch(() => null)
+      ? atRiskSessionSection(engine, sessionSource, own).catch(() => null)
       : Promise.resolve(null);
     // C2: confirmed standing rules, only while the owner switched them on (rules.session_start, off until the eval passes).
     const rulesPromise = wantsSections && req.sections!.includes('standing_rules')

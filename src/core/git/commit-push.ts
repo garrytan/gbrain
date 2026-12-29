@@ -32,6 +32,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
+import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
 import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
@@ -40,6 +41,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
+import { copiesOnRemote, filesBetween, uncertainFiles } from './remote-copies.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -88,6 +90,10 @@ export interface CommitPushResult {
   confirmed?: 'push' | 'remote';
   checkout: CheckoutState;
   lagging_reason?: string;
+  /** The files that keep the checkout from advancing. */
+  blocked_files?: BlockedFiles;
+  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  behind?: Behind;
   /** Opt-in quarantine (git config gbrain.quarantine): the local versions of conflicting files, parked under a ref; the remote's version was published. */
   quarantined?: QuarantineEntry;
   /** The checkout has no Git remote: the paths were committed locally (or were already committed) and nothing was pushed. */
@@ -112,6 +118,10 @@ export interface PullResult {
   merged?: boolean;
   /** Why the checkout could not advance (dirty must-change file, HEAD moved). */
   reason?: string;
+  /** The files that keep the checkout from advancing. */
+  blocked_files?: BlockedFiles;
+  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  behind?: Behind;
 }
 
 export interface CommitPushOptions {
@@ -905,8 +915,10 @@ function mergeTrees(root: string, ours: string, theirs: string, base?: string): 
 const treeOf = (root: string, commit: string) => gitOk(root, ['rev-parse', `${commit}^{tree}`], 'rev-parse tree');
 
 interface Integration extends MergeTree {
-  /** Local commits left out because an upstream commit already carries the same patch (`git patch-id`). */
+  /** Local commits left out because the remote holds a copy of them (`copiesOnRemote`). */
   skipped: string[];
+  /** Files changed by those commits or by one that may be a copy: an older version of them on the remote can be a revert. */
+  copied?: Set<string>;
 }
 
 const MAX_REPLAY = 500;
@@ -915,10 +927,11 @@ const MAX_REPLAY = 500;
  * The tree a publish of `local` over `remote` should carry. A 3-way merge of the two tips
  * counts a local commit whose patch already reached the remote (cherry-picked or rebased there) as a new
  * change again: a remote that edited those lines since conflicts forever, and a remote that reverted it gets
- * the change back silently. So when any local commit is patch-equivalent to an upstream one, the local
- * commits are replayed in memory onto the remote tip instead, oldest first, leaving out the equivalent ones
+ * the change back silently. So when the remote holds a copy of any local commit (`copiesOnRemote`), the local
+ * commits are replayed in memory onto the remote tip instead, oldest first, leaving out the copied ones
  * and the clean merges (their content is their parents'). A merge that carries its own resolution, a root
- * commit, or more than MAX_REPLAY commits fall back to the tip merge.
+ * commit, or more than MAX_REPLAY commits fall back to the tip merge. Where it isn't clear whether a commit is a
+ * copy, both ways are tried, and the files they disagree on are conflicts.
  */
 function integrate(root: string, local: string, remote: string): Integration {
   const commits = git(root, ['rev-list', '--reverse', '--topo-order', '--cherry-mark', '--right-only', '--parents', `${remote}...${local}`])
@@ -927,26 +940,38 @@ function integrate(root: string, local: string, remote: string): Integration {
       return { sha: head.slice(1), equivalent: head.startsWith('='), parents };
     });
   const tipMerge = (): Integration => ({ ...mergeTrees(root, local, remote), skipped: [] });
-  if (!commits.some(c => c.equivalent) || commits.length > MAX_REPLAY) return tipMerge();
-  let acc = remote;
-  const conflicts = new Set<string>();
-  const structural = new Set<string>();
-  const skipped: string[] = [];
-  for (const c of commits) {
-    if (c.equivalent) { skipped.push(c.sha); continue; }
-    if (c.parents.length !== 1) {
-      if (c.parents.length !== 2) return tipMerge();
-      const own = mergeTrees(root, c.parents[0], c.parents[1]);
-      if (own.conflicts.length || own.tree !== treeOf(root, c.sha)) return tipMerge();
-      continue;
+  if (commits.length > MAX_REPLAY) return tipMerge();
+  const found = copiesOnRemote(root, local, remote, commits.filter(c => c.equivalent && c.parents.length < 2).map(c => c.sha), (onto, commit, parent) => {
+    const made = mergeTrees(root, onto, commit, parent);
+    return made.conflicts.length ? null : made.tree;
+  });
+  const without = (copies: Set<string>): Integration => {
+    if (!copies.size) return tipMerge();
+    let acc = remote;
+    const conflicts = new Set<string>();
+    const structural = new Set<string>();
+    const skipped: string[] = [];
+    for (const c of commits) {
+      if (copies.has(c.sha)) { skipped.push(c.sha); continue; }
+      if (c.parents.length !== 1) {
+        if (c.parents.length !== 2) return tipMerge();
+        const own = mergeTrees(root, c.parents[0], c.parents[1]);
+        if (own.conflicts.length || own.tree !== treeOf(root, c.sha)) return tipMerge();
+        continue;
+      }
+      const step = mergeTrees(root, acc, c.sha, c.parents[0]);
+      for (const p of [...step.conflicts, ...uncertainFiles(root, c.sha, c.parents[0], acc, step.tree!)]) conflicts.add(p);
+      for (const p of step.structural) structural.add(p);
+      acc = gitOk(root, ['commit-tree', '--no-gpg-sign', step.tree!, '-p', acc, '-m', 'gbrain: replay'], 'commit-tree');
+      recordCommit(root, { sha: acc, writer: 'replay', ref: null });
     }
-    const step = mergeTrees(root, acc, c.sha, c.parents[0]);
-    for (const p of step.conflicts) conflicts.add(p);
-    for (const p of step.structural) structural.add(p);
-    acc = gitOk(root, ['commit-tree', '--no-gpg-sign', step.tree!, '-p', acc, '-m', 'gbrain: replay'], 'commit-tree');
-    recordCommit(root, { sha: acc, writer: 'replay', ref: null });
-  }
-  return { tree: treeOf(root, acc), conflicts: [...conflicts], structural: [...structural], skipped };
+    return { tree: treeOf(root, acc), conflicts: [...conflicts], structural: [...structural], skipped };
+  };
+  const merged = without(found.copies);
+  if (!found.unclear.size) return { ...merged, copied: found.paths };
+  const other = without(new Set([...found.copies, ...found.unclear]));
+  const conflicts = new Set([...merged.conflicts, ...other.conflicts, ...filesBetween(root, merged.tree!, other.tree!).map(file => file.path)]);
+  return { ...merged, conflicts: [...conflicts], structural: [...new Set([...merged.structural, ...other.structural])], copied: found.paths };
 }
 
 interface TreeEntry { mode: string; type: string; sha: string }
@@ -979,15 +1004,15 @@ const MAX_SUPERSEDED_HISTORY = 200;
  * Content conflicts where the remote's blob is one this checkout held at the same path and then replaced with
  * another blob (a stale clone or writer brought an old copy back): the remote's version is history this side
  * already moved past, so these resolve to ours. Reads the last MAX_SUPERSEDED_HISTORY commits of `ours` that touch
- * the path. A blob ours never held there, a remote deletion, a structural conflict and a path the caller resolves
- * explicitly stay conflicts.
+ * the path. A blob ours never held there, a remote deletion, a structural conflict, a file the remote reverted
+ * a commit in or that a copied commit changed, and a path the caller resolves explicitly stay conflicts.
  */
-function supersededPaths(root: string, ours: string, theirs: string, merged: MergeTree, explicit?: Map<string, Resolution>): string[] {
+function supersededPaths(root: string, ours: string, theirs: string, merged: Integration, explicit?: Map<string, Resolution>): string[] {
   const base = git(root, ['merge-base', ours, theirs]).stdout.trim();
   return merged.conflicts.filter(path => {
-    if (explicit?.has(path) || merged.structural.includes(path) || path.includes('\n') || !blobConflict(root, base, ours, theirs, path)) return false;
+    if (explicit?.has(path) || merged.copied?.has(path) || merged.structural.includes(path) || path.includes('\n') || !blobConflict(root, base, ours, theirs, path)) return false;
     const remote = treeEntry(root, theirs, path);
-    if (!remote) return false;
+    if (!remote || git(root, ['log', '-1', '--full-history', '--grep=^This reverts commit ', '--format=%H', `${ours}..${theirs}`, '--', ...literalPathspecs([path])]).stdout.trim()) return false;
     const commits = git(root, ['log', '--format=%H', '-n', String(MAX_SUPERSEDED_HISTORY), ours, '--', ...literalPathspecs([path])]).stdout.split('\n').filter(Boolean);
     const blobs = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: commits.map(c => `${c}:${path}\n`).join('') })
       .stdout.split('\n').slice(0, commits.length).map(line => (line.endsWith(' blob') ? line.split(' ')[0] : null));
@@ -1278,8 +1303,10 @@ function assertNoSecretsInRange(ctx: Ctx, target: string, clean?: Set<string>): 
   for (const commit of listed) clean?.add(commit);
 }
 
+interface Moved { checkout: CheckoutState; reason?: string; blocked_files?: BlockedFiles; behind?: Behind }
+
 /** Advance the shared checkout (caller holds the commit lock) with a real compare-and-swap: fast-forward only, hooks off, never autostash. */
-function advanceLocked(root: string, target: string, expectedHead: string): { checkout: CheckoutState; reason?: string } {
+function advanceLocked(root: string, target: string, expectedHead: string): Moved {
   const head = git(root, ['rev-parse', 'HEAD']).stdout.trim();
   if (head === target || isAncestor(root, target, head)) return { checkout: 'unchanged' };
   if (head !== expectedHead) {
@@ -1288,15 +1315,15 @@ function advanceLocked(root: string, target: string, expectedHead: string): { ch
       : `HEAD moved to ${head.slice(0, 12)} during the push (a writer that did not take the commit lock)` };
   }
   if (!isAncestor(root, head, target)) return { checkout: 'lagging', reason: `HEAD ${head.slice(0, 12)} is not part of the published history (it was rewritten locally)` };
-  const r = withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', 'merge', '--ff-only', '--quiet', target], 'checkout advance');
+  const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
   if (r.code === 0) return { checkout: 'advanced' };
-  const dirty = [...r.stderr.matchAll(/^\t(.+)$/gm)].map(m => m[1]);
-  if (dirty.length) return { checkout: 'lagging', reason: `local edits in ${dirty.join(', ')} block the fast-forward` };
+  const blocked = blockedFiles(root, r.stderr, target);
+  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, behind: behindTarget(root, target) };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
 
-function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): { checkout: CheckoutState; reason?: string } {
+function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, lockWaitMs); } catch (e) {
     if ((e as { code?: string }).code !== 'commit_lock_busy') throw e;
@@ -1559,7 +1586,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const result: CommitPushResult = {
     outcome: moved.checkout === 'lagging' ? 'pushed_checkout_lagging' : committed || opts.pushOnly ? 'pushed' : 'nothing_to_commit',
     sha: published.sha, committed, branch: ctx.branch, remote: ctx.remote, paths: rel,
-    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}),
+    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}), ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}),
     ...(published.quarantined ? { quarantined: published.quarantined } : {}),
     ...(published.superseded ? { superseded_remote_paths: published.superseded } : {}),
     ...(redaction ? { redaction: { values: redaction.values, rebuilt: redaction.rebuilt, old_head: redaction.old_head, new_head: redaction.new_head, push_target: redaction.push_target, backup_ref: redaction.backup_ref,
@@ -1602,7 +1629,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
       merged = true;
     }
     const moved = advanceLocked(root, target, head);
-    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason };
+    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}) };
     return { status: 'advanced', from: head, to: target, merged };
   } finally {
     lock.release();

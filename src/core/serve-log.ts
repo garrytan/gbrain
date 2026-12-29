@@ -9,6 +9,11 @@
  * <path> → <path>.1, truncate <path> to zero, keep writing. Every write goes
  * at the file's current end, so a truncated file never grows a hole.
  *
+ * The log never stops serve (#13540): a line the disk refuses is lost, and a
+ * failed rotation is noted once in the log, which keeps growing until the next
+ * try, another max-bytes later. The copy is made beside the log before the older
+ * ones move up, so a copy that fails costs none of them.
+ *
  * Dedupe: a line seen again inside the window (a leading timestamp ignored)
  * is counted instead of written; when the window ends, or the process exits,
  * one "[gbrain serve-log] repeated N more time(s) in the last Ws: <line>" line
@@ -19,7 +24,7 @@
  * GBRAIN_SERVE_LOG_MAX_FILES (rotated copies kept, default 5),
  * GBRAIN_SERVE_LOG_DEDUPE_SECONDS (default 600; 0 turns dedupe off).
  */
-import { copyFileSync, existsSync, fstatSync, ftruncateSync, readlinkSync, renameSync, statSync, writeSync } from 'node:fs';
+import { copyFileSync, existsSync, fstatSync, ftruncateSync, readlinkSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { formatWithOptions } from 'node:util';
 import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 import { serveErrPath, serveLogPath } from './serve-service.ts';
@@ -94,6 +99,8 @@ export class LineDeduper {
 export class ServeLogFile {
   private readonly dedupe: LineDeduper;
   private atLineStart = true;
+  /** After a failed rotation: the size at which the next one is tried. */
+  private retryAt = 0;
 
   constructor(private readonly fd: number, private readonly path: string | null, private readonly policy: ServeLogPolicy, now: () => number = Date.now) {
     this.dedupe = new LineDeduper(policy.dedupeWindowMs, now);
@@ -125,26 +132,41 @@ export class ServeLogFile {
 
   private emit(chunk: string): void {
     if (chunk === '') return;
-    const bytes = Buffer.from(chunk, 'utf8');
-    if (this.path === null || this.policy.maxBytes <= 0) {
-      writeSync(this.fd, bytes);
-      return;
-    }
-    let size = fstatSync(this.fd).size;
-    if (size > 0 && size + bytes.length > this.policy.maxBytes && this.rotate()) size = 0;
-    writeSync(this.fd, bytes, 0, bytes.length, size);
+    try {
+      const bytes = Buffer.from(chunk, 'utf8');
+      if (this.path === null || this.policy.maxBytes <= 0) {
+        writeSync(this.fd, bytes);
+        return;
+      }
+      let size = fstatSync(this.fd).size;
+      if (size > 0 && size + bytes.length > Math.max(this.policy.maxBytes, this.retryAt)) size = this.rotate(size);
+      writeSync(this.fd, bytes, 0, bytes.length, size);
+    } catch { /* a full or failing disk loses the line, never the server */ }
   }
 
-  private rotate(): boolean {
+  /** Returns where the next write goes: 0 after a rotation, else the end of the same file. */
+  private rotate(size: number): number {
     const path = this.path!;
-    const current = fstatSync(this.fd);
-    if (!existsSync(path) || statSync(path).ino !== current.ino) return false;
-    for (let i = this.policy.maxFiles - 1; i >= 1; i--) {
-      if (existsSync(`${path}.${i}`)) renameSync(`${path}.${i}`, `${path}.${i + 1}`);
+    const copy = `${path}.rotating`;
+    try {
+      const current = fstatSync(this.fd);
+      if (!existsSync(path) || statSync(path).ino !== current.ino) return size;
+      copyFileSync(path, copy);
+      for (let i = this.policy.maxFiles - 1; i >= 1; i--) {
+        if (existsSync(`${path}.${i}`)) renameSync(`${path}.${i}`, `${path}.${i + 1}`);
+      }
+      renameSync(copy, `${path}.1`);
+      ftruncateSync(this.fd, 0);
+      this.retryAt = 0;
+      return 0;
+    } catch (error) {
+      try { rmSync(copy, { force: true }); } catch { /* nothing more to clean up */ }
+      const noted = this.retryAt > 0;
+      this.retryAt = size + this.policy.maxBytes;
+      if (noted) return size;
+      const note = Buffer.from(`${this.atLineStart ? '' : '\n'}[gbrain serve-log] could not rotate ${path} (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}); still writing to it\n`, 'utf8');
+      return size + writeSync(this.fd, note, 0, note.length, size);
     }
-    copyFileSync(path, `${path}.1`);
-    ftruncateSync(this.fd, 0);
-    return true;
   }
 }
 

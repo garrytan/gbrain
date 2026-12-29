@@ -27,6 +27,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { claimOriginTier } from '../facts/claim-origin.ts';
 import { dropFactFenceRowsByNumber } from '../facts/purge-overlay.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { compareTrust, isTrustTier, minTrust, TRUST_TIERS, type TrustTier } from '../trust/tier.ts';
@@ -39,6 +40,7 @@ import { sanitizeRemoteBody } from '../remote-body.ts';
 import { MANAGED_LINK_SOURCES, maskLinksFence } from '../links-fence.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { holdAppliesToPageSql } from '../write-gate-binding.ts';
+import { endedWithoutInputSql } from '../facts/private-fact-pages.ts';
 
 /** The origin slot of a fence trust marker: the chunk holds facts-fence rows, not page prose. */
 export const FENCE_TRUST_ORIGIN = 'facts-fence';
@@ -52,6 +54,12 @@ export interface FenceChunkOverlay {
   unconfirmed?: ReadonlySet<number>;
   /** GST-2891: world cells held from the current caller (`hideHeld`), all of them in `omit` too. */
   held?: ReadonlySet<number>;
+}
+
+/** Two overlays with the same key split every body the same way. */
+export function fenceOverlayKey(overlay: FenceChunkOverlay | null | undefined): string {
+  const sorted = (rows: Iterable<number> | undefined) => [...rows ?? []].sort((a, b) => a - b);
+  return JSON.stringify([sorted(overlay?.omit), [...overlay?.demote ?? []].sort(([a], [b]) => a - b), sorted(overlay?.unconfirmed)]);
 }
 
 export function fenceOverlayIsEmpty(overlay: FenceChunkOverlay | null | undefined): boolean {
@@ -123,6 +131,11 @@ export function splitFenceOverlay(text: string, overlay: FenceChunkOverlay | nul
   return { main, lowTier: renderFenceLowTier(fenceLowTierRows(text, overlay)) };
 }
 
+/** The same page without the rows below its tier: `splitFenceOverlay` then renders only the page's own text and rows. */
+export function ownRowsOverlay(overlay: FenceChunkOverlay | undefined): FenceChunkOverlay | undefined {
+  return overlay?.demote.size ? { ...overlay, omit: new Set([...overlay.omit, ...overlay.demote.keys()]), demote: new Map() } : overlay;
+}
+
 /** A visible world fence row of a body whose tier is below the page tier, with that tier, in body order. */
 export interface FenceLowTierRow { tier: TrustTier; unconfirmed: boolean; row: ParsedFact }
 
@@ -179,6 +192,24 @@ export function withPendingFenceRows<T>(rows: PendingFenceRows, fn: () => Promis
 }
 
 /**
+ * `fn` prepares the text of a page a restore brings back: a fence row that has no fact row gets one in this publication, at
+ * a restore's tier for new facts, so it is not the page's own.
+ */
+export async function withRestoredFenceRows<T>(engine: Pick<BrainEngine, 'readFenceOverlayRows'>, page: { sourceId: string; slug: string; compiled_truth: string; timeline?: string | null }, fn: () => Promise<T>): Promise<T> {
+  const rows = [...worldFenceRows(page.compiled_truth), ...worldFenceRows(page.timeline)];
+  if (!rows.length) return fn();
+  const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: null })), { hideHeld: false });
+  const rowNums = found.filter(row => !isTrustTier(row.row_tier)).map(row => Number(row.row_num));
+  return rowNums.length ? withPendingFenceRows({ sourceId: page.sourceId, slug: page.slug, rowNums, tier: fenceAppendPendingTier() }, fn) : fn();
+}
+
+/** `fn` with the pending rows declared here, wherever it is called later (a publication applied outside the preparation's context). */
+export function bindPendingFenceRows<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const pending = pendingRows.getStore();
+  return (...args) => pending ? pendingRows.run(pending, () => fn(...args)) : fn(...args);
+}
+
+/**
  * The tier a fence append's new rows are labeled with while chunks are
  * prepared. Fence appends (remember, extract_facts entity facts) are
  * agent-classified (trust/backfill.ts); a lower declared tier lowers it.
@@ -216,7 +247,7 @@ export function fenceRowHoldTexts(row: Pick<ParsedFact, 'claim' | 'context'>): H
  * GST-2891: SQL true when the world fence cell (`rowNum`, `claim`) of page (`sourceId`, `slug`) is held from the current
  * caller: the live facts row at that row number is narrower than world, or the claim is a live narrower fact of the page
  * that no live world fact of the page states (the restatement rule without the tier, so it also holds a restatement whose
- * own row is not stored yet), and the caller's fact reads do not admit that narrower fact (memberFactAdmitSql, or GST-2900
+ * own row is not stored yet; one ended after its source page went still counts, endedWithoutInputSql), and the caller's fact reads do not admit that narrower fact (memberFactAdmitSql, or GST-2900
  * a private-facts grant, grantedPrivateFactSql, when the grant also reads every private copy a visibility proposal names
  * for that fact, so a restatement of a copy kept on a page the grant cannot read stays held). For a
  * caller that reads private facts (worldOnlyFacts false) nothing is held: callers skip the check. `partial` (an SQL
@@ -235,7 +266,8 @@ export function heldNarrowerByRowSql(sourceId: string, slug: string, rowNum: str
 }
 
 export function heldNarrowerByClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
-  return `EXISTS (SELECT 1 FROM facts hc WHERE ${heldNarrowerSql('hc', sourceId, slug)} AND ${heldStatesSql('hc', claim, partial)})`;
+  return `EXISTS (SELECT 1 FROM facts hc WHERE hc.source_id = ${sourceId} AND hc.source_markdown_slug = ${slug} AND (hc.expired_at IS NULL OR ${endedWithoutInputSql('hc', heldStatesSql('hc', claim, partial))})
+    AND ${heldNarrowerAdmitExclusionSql('hc')} AND ${heldStatesSql('hc', claim, partial)})`;
 }
 
 export function heldWorldEligibleClaimSql(sourceId: string, slug: string, claim: string, partial = 'false'): string {
@@ -275,7 +307,7 @@ export interface LoadFenceOverlayOpts {
 /**
  * The overlay for one page's body, one query. No query runs (and the overlay
  * is empty) when the body has no world fence rows. A row with no facts row
- * and no pending declaration is treated as the page's own tier (the import
+ * and no pending declaration is labeled as its cell's note says (facts/claim-origin.ts), else treated as the page's own tier (the import
  * that publishes it inserts it at the writer's tier, which is the page's).
  */
 export async function loadFenceChunkOverlay(
@@ -291,6 +323,8 @@ export async function loadFenceChunkOverlay(
   const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, incoming, { hideHeld: opts.hideHeld === true });
   const pending = pendingRows.getStore();
   const pendingHere = pending && pending.sourceId === page.sourceId && pending.slug === page.slug ? new Set(pending.rowNums) : null;
+  // A row its page's import has yet to insert is labeled as its cell says (facts/claim-origin.ts).
+  const noted = new Map(rows.flatMap(row => row.origin ? [[row.rowNum, claimOriginTier(row.origin)] as const] : []));
   const omit = new Set<number>();
   const demote = new Map<number, TrustTier>();
   const unconfirmed = new Set<number>();
@@ -299,10 +333,10 @@ export async function loadFenceChunkOverlay(
     const rowNum = Number(row.row_num);
     if (row.narrower === true) held.add(rowNum);
     if (row.narrower === true || row.purged === true || row.held === true) { omit.add(rowNum); continue; }
-    if (!isTrustTier(row.page_tier)) continue;
     const isPending = pendingHere?.has(rowNum) === true;
-    const rowTier = isPending ? pending!.tier : isTrustTier(row.row_tier) ? row.row_tier : null;
-    if (!rowTier || compareTrust(rowTier, row.page_tier) >= 0) continue;
+    // A page being imported for the first time has no tier yet: only what a cell says itself labels its row.
+    const rowTier = isPending && isTrustTier(row.page_tier) ? pending!.tier : isTrustTier(row.row_tier) ? row.row_tier : noted.get(rowNum) ?? null;
+    if (!rowTier || isTrustTier(row.page_tier) && compareTrust(rowTier, row.page_tier) >= 0) continue;
     demote.set(rowNum, rowTier);
     if (isPending ? pending!.unconfirmed === true : row.row_flagged === true) unconfirmed.add(rowNum);
   }

@@ -1172,6 +1172,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'engineSql': OOS.helper,
   'directEngineSql': OOS.helper,
   'engineSqlOn': OOS.helper,
+  'autocommit': OOS.helper,
   'autocommitSql': OOS.helper,
   'rlsScopeBindingEnabled': OOS.helper,
   'withScopedReadTransaction': OOS.helper,
@@ -1182,6 +1183,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'connectedDatabaseUrl': OOS.lifecycle,
   'disconnect': OOS.lifecycle,
   'disconnectInternal': OOS.helper,
+  'open': OOS.helper,
   'initSchema': OOS.lifecycle,
   'holdSchemaMigrationLock': OOS.lifecycle,
   'ownerOnlyMarkTriggers': OOS.ownerOnly,
@@ -1216,6 +1218,7 @@ export const DOMAIN_OF: Record<string, string> = {
   '_searchKeywordCJK': OOS.helper,
   'runVectorAttempt': OOS.helper,
   'vectorIterativeScanSupported': OOS.helper,
+  'vectorSearchEstimates': OOS.helper,
   'keywordStatementTimeoutSetting': OOS.helper,
 
   // pages

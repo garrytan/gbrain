@@ -22,12 +22,16 @@
  * - `fenced_page_missing`: a fact row of a page that was deleted; restore or purge that page.
  * - `ontology_observation`: an ontology observation (`dimension` set), which belongs to its entity's ontology and has no
  *   row on any page's Facts table; the census counts it, so it is listed, never moved.
+ * - `connector_page`: a fact about a page the source's connector writes, which takes no fact rows; stays, listed.
+ * - `private_origin`: a fact taken from a private page, which no file in Git may hold (keptOutOfGitSql); stays, listed.
  */
 import type { BrainEngine } from '../engine.ts';
 import { holdingSlugSql, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { adoptableClaim, pageHasFile, planPageFence, type UnfencedFactRow } from './unfenced-facts.ts';
+import { connectorPages } from './connector-pages.ts';
+import { keptOutOfGitSql } from './private-fact-pages.ts';
 import { ambiguousHeldReason, heldFactTarget, holdingHome, holdingPageFor } from './held-fact-move.ts';
 
 export const FACTS_HOME_DOCS = 'docs/guides/repair.md#facts-home';
@@ -36,7 +40,8 @@ export const factsHomePreviewCommand = (sourceId: string) => `gbrain repair fact
 
 export const FACTS_HOME_GROUPS = ['entity_page_exists', 'entity_page_missing', 'no_entity', 'cannot_render', 'folder_restricted',
   'entity_page_deleted', 'held_fact_unmovable', 'held_over_30_days', 'fenced_page_missing', 'ontology_observation'] as const;
-export type FactsHomeGroup = typeof FACTS_HOME_GROUPS[number];
+export type FactsHomeGroup = typeof FACTS_HOME_GROUPS[number] | 'connector_page' | 'private_origin';
+type FactsHomeCounts = Record<typeof FACTS_HOME_GROUPS[number], number> & { connector_page?: number; private_origin?: number };
 
 export interface FactsHomeRow {
   id: number;
@@ -56,13 +61,13 @@ export interface FactsHomeScan {
   source_id: string;
   strict: boolean;
   rows: FactsHomeRow[];
-  counts: Record<FactsHomeGroup, number>;
+  counts: FactsHomeCounts;
   /** entity_page_missing and no_entity rows, as the repair writes them to their holding page (`home`). */
   homeable: Array<UnfencedFactRow & { home: string }>;
 }
 
 const ROW_COLUMNS = `f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
-  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to`;
+  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.trust_tier, f.write_origin`;
 const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL)';
 
 /** Whether the source's pages are canonical in Git (`canonical: git`). */
@@ -71,19 +76,23 @@ export async function isStrictSource(engine: BrainEngine, sourceId: string): Pro
 }
 
 export async function scanFactsHome(engine: BrainEngine, sourceId: string): Promise<FactsHomeScan> {
-  const counts = Object.fromEntries(FACTS_HOME_GROUPS.map(group => [group, 0])) as Record<FactsHomeGroup, number>;
+  const counts = Object.fromEntries(FACTS_HOME_GROUPS.map(group => [group, 0])) as FactsHomeCounts;
   const out: FactsHomeScan = { source_id: sourceId, strict: await isStrictSource(engine, sourceId), rows: [], counts, homeable: [] };
-  const add = (row: FactsHomeRow) => { out.rows.push(row); counts[row.group]++; };
+  const add = (row: FactsHomeRow) => { out.rows.push(row); counts[row.group] = (counts[row.group] ?? 0) + 1; };
   const unfenced = await engine.scanUnfencedFactRows(sourceId);
+  const connector = await connectorPages(engine, sourceId, [...new Set(unfenced.flatMap(row => row.entity_slug !== null && row.page_exists ? [row.entity_slug] : []))]);
+  const privateOrigin = unfenced.length ? new Set((await engine.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) AND ${keptOutOfGitSql('f')}`,
+    [sourceId, unfenced.map(row => Number(row.id))])).map(row => Number(row.id))) : new Set<number>();
   for (const row of unfenced) {
     const base = { id: Number(row.id), entity_slug: row.entity_slug };
     if (row.dimension != null) { add({ ...base, group: 'ontology_observation', reason: row.dimension }); continue; }
-    if (row.entity_slug !== null && row.page_exists) { add({ ...base, group: 'entity_page_exists' }); continue; }
+    if (privateOrigin.has(base.id)) { add({ ...base, group: 'private_origin' }); continue; }
+    if (row.entity_slug !== null && row.page_exists) { add({ ...base, group: connector.has(row.entity_slug) ? 'connector_page' : 'entity_page_exists' }); continue; }
     if (row.entity_slug !== null && row.page_deleted) { add({ ...base, group: 'entity_page_deleted' }); continue; }
     const entity = row.entity_slug === UNATTRIBUTED_MEMORY_SLUG ? null : row.entity_slug;
     // The holding page every fact writer uses (held-fact-move.ts holdingHome); with write-through off, the one it would use.
     const home = await holdingHome(engine, sourceId, entity) ?? await holdingPageFor(engine, sourceId, entity);
-    if ('refused' in home) { add({ ...base, group: 'folder_restricted', reason: home.refused }); continue; }
+    if ('refused' in home) { add({ ...base, group: 'folder_restricted', reason: home.refused, ...('page' in home ? { home: home.page } : {}) }); continue; }
     const oracle = adoptableClaim(row);
     if ('rejected' in oracle) { add({ ...base, group: 'cannot_render', reason: oracle.rejected }); continue; }
     add({ ...base, group: entity === null ? 'no_entity' : 'entity_page_missing', home: home.slug });
@@ -104,7 +113,10 @@ export async function scanFactsHome(engine: BrainEngine, sourceId: string): Prom
     if (!row.old) continue;
     add({ id: Number(row.id), entity_slug: row.entity_slug, group: 'held_over_30_days', nearest: await nearestPage(engine, sourceId, row.entity_slug!), held_since: row.held_since });
   }
+  const connectorTargets = await connectorPages(engine, sourceId, [...waiting.keys()]);
   for (const [slug, group] of waiting) {
+    // The upkeep moves a held fact about a page a connector writes into the database, whatever the page's table can take.
+    if (connectorTargets.has(slug)) { for (const row of group) add({ id: Number(row.id), entity_slug: slug, group: 'entity_page_exists' }); continue; }
     for (const [id, reason] of await heldUnmovable(engine, sourceId, slug, group)) add({ id, entity_slug: slug, group: reason ? 'held_fact_unmovable' : 'entity_page_exists', ...(reason ? { reason } : {}) });
   }
   const orphaned = await engine.executeRaw<{ id: number; slug: string }>(`SELECT f.id, f.source_markdown_slug AS slug FROM facts f WHERE f.source_id=$1 AND f.row_num IS NOT NULL
