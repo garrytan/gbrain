@@ -45,9 +45,10 @@ export function stripCodeBlocks(content: string, opts: { onHtmlComment?: (start:
   let htmlLineEnd = -1;
   // A paragraph ends at a blank line, or where a line starts a block that interrupts it in CommonMark: a heading,
   // a code fence, a quote, a bullet or `1.` list item, or an HTML comment block. Inside a quote, a `>` line goes on
-  // with the paragraph instead, and the blocks above end it after its quote markers. Setext headings and thematic breaks are not checked.
+  // with the paragraph instead, and the blocks above end it after its quote markers (read once, as an atomic
+  // group, so a line of many `> ` stays linear). Setext headings and thematic breaks are not checked.
   const blankLine = /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|>|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
-  const quotedBlankLine = /(?:\r\n|\r(?!\n)|\n)(?: {0,3}>[ \t]?)*(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
+  const quotedBlankLine = /(?:\r\n|\r(?!\n)|\n)(?=((?: {0,3}>[ \t]?)*))\1(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/g;
   const lineBreak = /[\r\n]/g;
   // Whether the line holding a `<!--` starts with a quote marker, cached per line: only its first 4 characters
   // decide, however long the line is.

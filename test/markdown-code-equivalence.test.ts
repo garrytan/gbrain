@@ -48,7 +48,7 @@ function referenceStripCodeBlocks(content: string, opts: { onHtmlComment?: (star
       const close = content.indexOf('-->', i + 4);
       const quoted = /^ {0,3}>/.test(content.slice(lineStart, Math.min(i, lineStart + 4)));
       const paragraphEnd = (quoted
-        ? /(?:\r\n|\r(?!\n)|\n)(?: {0,3}>[ \t]?)*(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/
+        ? /(?:\r\n|\r(?!\n)|\n)(?=((?: {0,3}>[ \t]?)*))\1(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/
         : /(?:\r\n|\r(?!\n)|\n)(?:[ \t]*(?:\r\n|\r|\n|$)| {0,3}(?:```|~~~|#{1,6}(?:[ \t]|\r|\n|$)|>|[-*+][ \t]+[^ \t\r\n]|1[.)][ \t]+[^ \t\r\n]|<!--))/)
         .exec(content.slice(i));
       let end: number;
@@ -157,9 +157,11 @@ describe('stripCodeBlocks matches the per-character reference', () => {
       '`unclosed inline\n```unclosed triple',
       '    ```\nindented four is not a fence\n```',
       '😀 `𝔸` 中文 ~~~\n~~~ 😀\n𝔸\n~~~',
-      // A line prefix of 63, 64 and 65 characters before a comment, and quoted paragraphs that end inside the quote.
+      // Long quoted lines, a line prefix of 63 to 65 characters before a comment on the first and a later line, and
+      // quoted paragraphs that end inside the quote.
       ...[61, 62, 63].map(n => 'a\n> ' + 'x'.repeat(n) + '<!-- y\n> z -->'),
       ...[63, 64, 65].map(n => ' '.repeat(n) + '<!-- y\n\nz -->'),
+      'a\n' + ' '.repeat(64) + '<!-- y\n\nz -->',
       '> a <!-- y\n>\n> b -->', '> a <!-- y\n> # H -->', '> a <!-- y\n> - b -->',
       '> ' + 'x'.repeat(70) + ' <!-- y\n> b -->',
     ];
@@ -169,6 +171,14 @@ describe('stripCodeBlocks matches the per-character reference', () => {
         expect(actual).toEqual(expected);
       }
     }
+  });
+
+  test('a line of many quote markers after a quoted comment is read in linear time', () => {
+    // With a backtracking pattern for the markers, 26 of them took seconds.
+    const content = '> a <!-- y\n' + '> '.repeat(200) + 'x -->\n';
+    const started = performance.now();
+    stripCodeBlocks(content, { onHtmlComment: () => {}, commonMarkComments: true });
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   test('large mixed documents are identical', () => {
