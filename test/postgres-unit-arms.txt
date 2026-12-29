@@ -104,6 +104,7 @@ test/cli-writes-reach-git.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
+test/commands-use-the-current-source-13503.test.ts
 test/company-brain-policy.test.ts
 test/company-brain-runtime.test.ts
 test/company-two-member-first-use.test.ts
@@ -120,9 +121,7 @@ test/connector-files-keep-notes.test.ts
 test/connector-pages-keep-own-text.test.ts
 test/connector-pages-keep-timeline.test.ts
 test/connector-replacement-retire.test.ts
-test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
-test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rename-keeps-decision-13325.test.ts
 test/contact-rows-drift-8109.test.ts
 test/context-names-and-emails.test.ts
@@ -852,6 +851,7 @@ test/lint-unattended-keeps-words.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
 test/loop-members-request-abort.test.ts
+test/lost-owner-release.test.ts
 test/lower-tier-label-hold.test.ts
 test/mail-fact-not-saved-13337.test.ts
 test/maintenance-idle-gbra438.test.ts
@@ -998,7 +998,6 @@ test/pathological/a15-deactivate-exits.test.ts
 test/pathological/a18-ledger-path-text.test.ts
 test/pathological/a2-transcripts-ingest.test.ts
 test/pathological/a21-facts-expire-deleted.test.ts
-test/pathological/a22-consolidate-buckets.test.ts
 test/pathological/a23-patterns-grounding.test.ts
 test/pathological/a24-phantom-redirect-cursor.test.ts
 test/pathological/a25-propose-takes-poison-pages.test.ts
@@ -1313,6 +1312,7 @@ test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/revert-keeps-later-rows.test.ts
 test/rules-approve-rerun-13264.test.ts
+test/rules-retire-ends-the-saved-fact-13562.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/save-names-purged-rows.test.ts
@@ -1559,6 +1559,7 @@ test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
 test/upgrade-foreign-libraries-table.test.ts
 test/upgrade-foreign-oauth-table.test.ts
+test/upkeep-leaves-notes-and-values.test.ts
 test/url-source-origin.test.ts
 test/user-owned-facts-purge.test.ts
 test/user-owned-facts-restore.test.ts

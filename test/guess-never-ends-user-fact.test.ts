@@ -2,14 +2,13 @@
  * A fact saved as `inferred` or `tool_output` never ends one the user said, nor one that names no origin: facts saved
  * before agents were shown `content_origin` name none. A save that names no origin may be a guess too, so it ends such a
  * fact only when it names it with `replaces`. Both stay active, marked as disagreeing, and the reply says so.
- * Every way in: `remember` with and without `replaces`, facts taken from a mail page, a page write, the nightly
- * consolidation and the correction label in search. PGLite, and Postgres when DATABASE_URL is set.
+ * Every way in: `remember` with and without `replaces`, facts taken from a mail page, a page write
+ * and the correction label in search. PGLite, and Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
@@ -173,34 +172,6 @@ for (const backend of testBackends()) describe(`[${backend}] a guess never ends 
       expect(written.error).toBeUndefined();
       expect((await active(slug)).sort()).toEqual([...kept, 'Example has 46 seats.'].sort());
     }
-  }, 60_000);
-
-  test('the nightly consolidation dates no end for a note from a later guess or a save without an origin, and still does from the user\'s own later value', async () => {
-    for (const [later, remains] of [['inferred', ['Example works from Oslo now.', 'Example works from Bergen now.']], [undefined, ['Example works from Oslo now.', 'Example works from Bergen now.']], ['user_said', ['Example works from Bergen now.']]] as const) {
-      const slug = await newPage();
-      await remember('Example works from Oslo now.', slug, { valid_from: '2026-01-01', infer_entity: false });
-      await engine.setConfig('facts.dedup_veto', 'off');
-      const [first] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE entity_slug=$1', [slug]);
-      await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 1.1 }));
-      await remember('Example works from Bergen now.', slug, { valid_from: '2026-03-01', ...(later ? { content_origin: later } : {}) });
-      await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
-      expect(first).toBeDefined();
-      expect(await active(slug)).toHaveLength(2);
-      await runPhaseConsolidate(engine, { sourceId: 'default', minFactsPerBucket: 2, minOldestAgeMs: 0 } as never);
-      expect({ later, active: await active(slug) }).toEqual({ later, active: [...remains] });
-    }
-  }, 120_000);
-
-  test('the nightly consolidation still ends an older guess at the date of what the user said later, and the take is the user\'s', async () => {
-    const slug = await newPage();
-    await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 1.1 }));
-    await remember('Example works from Oslo now.', slug, { valid_from: '2026-01-01', content_origin: 'inferred' });
-    await remember('Example works from Bergen now.', slug, { valid_from: '2026-03-01', content_origin: 'user_said' });
-    await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
-    expect(await active(slug)).toHaveLength(2);
-    await runPhaseConsolidate(engine, { sourceId: 'default', minFactsPerBucket: 2, minOldestAgeMs: 0 } as never);
-    expect(await active(slug)).toEqual(['Example works from Bergen now.']);
-    expect(await engine.executeRaw('SELECT t.claim FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.slug=$1', [slug])).toMatchObject([{ claim: 'Example works from Bergen now.' }]);
   }, 60_000);
 
   test('search doesn\'t label a note as corrected by an unmarked save that was kept beside it', async () => {

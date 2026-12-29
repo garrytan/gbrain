@@ -103,6 +103,9 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
   return floor ? rows.filter(row => admitsTrust(row.trust_tier as TrustTier, floor)) : rows;
 }
 
+/** The most the column of row numbers holds. A longer number, such as a barcode in another table, is no fact's. */
+const MAX_ROW_NUMBER = 2_147_483_647;
+
 /**
  * A text's lines that read as facts-fence table rows (`| 3 | claim |…`, inside a fence or not: a chunk can start
  * mid-table), with row number and claim. A chunk boundary can also cut a row line: the first line (after a leading fence
@@ -121,7 +124,7 @@ function fenceRowLines(text: string, hasDateHeader = false): Array<{ line: numbe
     const cells = /^\s*\|\s*\d+\s*\|/.test(line) ? parseRowCells(line) : null;
     const claim = cells?.[1];
     const cut = i === first && /\|\s*world\s*\|/.test(line) ? (line.trim().startsWith('|') ? parseRowCells(line)?.[0] : /^\s*\d+\s*\|/.test(line) ? parseRowCells('| ' + line)?.[1] : null) : null;
-    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]), claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1 });
+    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]) <= MAX_ROW_NUMBER ? Number(cells[0]) : -1, claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1 });
     else if (cut) out.push({ line: i, rowNum: -1, claim: cut.replace(/^~~|~~$/g, ''), partial: true });
     else if (i === first && !line.trim().startsWith('|') && /[^\\]\|/.test(line)) {
       const fragment = decodeFenceCell(line.split(/(?<!\\)\|/)[0]!.trim()).replace(/^~~|~~$/g, '');
@@ -180,7 +183,7 @@ function fenceRowNumbers(text: string | null | undefined): number[] {
     if (line.includes('gbrain:facts:begin')) { inside = true; continue; }
     if (line.includes('gbrain:facts:end')) { inside = false; continue; }
     const m = inside ? /^\|\s*(\d+)\s*\|/.exec(line) : null;
-    if (m) out.push(Number(m[1]));
+    if (m && Number(m[1]) <= MAX_ROW_NUMBER) out.push(Number(m[1]));
   }
   return out;
 }

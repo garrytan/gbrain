@@ -28,6 +28,7 @@ export const WRITER_HELP = `Usage:
   gbrain sources writer claim <source> --path <directory> [administration options] [--dry-run] [--json]
   gbrain sources writer activate --confirm-quiesced [--cleanup-dead-local-locks] [--shared-skills] [administration options] [--dry-run] [--json]
   gbrain sources writer deactivate [--admin-intent writer_deactivate --expected-state <admin_state>] [--dry-run] [--json]
+  gbrain sources writer release --lost-owner <host-id> [--admin-intent writer_release --expected-state <admin_state>] [--dry-run] [--json]
   gbrain sources writer transfer prepare <source> [--self-transfer [--confirm-relocated-root]] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer accept <source> --path <worktree-root> --expected-epoch <n> --manifest <sha256> [--self-transfer [--confirm-relocated-root]] [administration options] [--dry-run] [--json]
   gbrain sources writer transfer cancel <source> --expected-epoch <n> [administration options] [--dry-run] [--json]
@@ -52,7 +53,7 @@ git-durability records whether this owner commits (and pushes) page writes throu
 its Git effect; --enable runs a read-only push probe first and re-queues the Git
 effects skipped while it was off, --pat-file wires a repo-scoped push credential
 (same keys as sources harden) and retries this worktree's parked pushes.
-Non-dry-run changes require --admin-intent <writer_claim|writer_activate|writer_deactivate|writer_transfer_prepare|writer_transfer_accept|writer_transfer_cancel|writer_git_durability>
+Non-dry-run changes require --admin-intent <writer_claim|writer_activate|writer_deactivate|writer_transfer_prepare|writer_transfer_accept|writer_transfer_cancel|writer_git_durability|writer_release>
 matching the action and --expected-state <admin_state from reviewed status>.
 These checks also apply to interactive terminals; --yes is not a substitute.
 Explicit noninteractive administration is supported. Stale state is rejected.
@@ -71,7 +72,11 @@ canonical root; it never relocates a checkout. Inspect status again after prepar
 Activation may explicitly remove exact dead local legacy holders with
 --cleanup-dead-local-locks; expiry alone is never evidence of death.
 --shared-skills activates recoverable skill bundles and blocks older writers.
-No command takes over an owner based on a stale heartbeat.
+No command takes over an owner based on a stale heartbeat. release --lost-owner <host-id>
+is you saying that the computer that held the folders is gone for good (a lost laptop, a
+database restored on a new computer): it lets go of those folders, and saves work again from
+any computer. Saves that waited for it are finished from the database; imports of its files
+end. --dry-run lists all of it. Connect a folder again with claim.
 deactivate converts the whole brain back to classic mode (it takes no <source>):
 --dry-run prints every blocker with its exit and what would change, and changes
 nothing. It refuses while the writer admin lock is set or any request, effect,
@@ -174,7 +179,7 @@ export function parsePersistenceAdminArgs(group: Group, args: string[]): {
     '--source-ids': 'source_ids', '--scopes': 'scopes', '--allowed-operations': 'allowed_operations',
     '--slug-prefixes': 'slug_prefixes', '--limit': 'limit', '--before': 'before',
     '--admin-intent': 'admin_intent', '--expected-state': 'expected_state', '--request-id': 'request_id', '--pat-file': 'pat_file', '--parked-code': 'parked_code',
-    '--state': 'state', '--group-by': 'group_by', '--since': 'since', '--code': 'code', '--origin': 'origin', '--category': 'category', '--expect': 'expect', '--operation': 'operation',
+    '--state': 'state', '--group-by': 'group_by', '--since': 'since', '--code': 'code', '--origin': 'origin', '--category': 'category', '--expect': 'expect', '--operation': 'operation', '--lost-owner': 'lost_owner',
   };
   const arrays = new Set(['source_ids', 'scopes', 'allowed_operations', 'slug_prefixes']);
   const seen = new Set<string>();
@@ -212,6 +217,7 @@ export function parsePersistenceAdminArgs(group: Group, args: string[]): {
     else if (verb === 'claim') operation = 'writer_claim';
     else if (verb === 'activate') operation = 'writer_activate';
     else if (verb === 'deactivate') operation = 'writer_deactivate';
+    else if (verb === 'release') operation = 'writer_release';
     else if (verb === 'lock') operation = 'writer_lock';
     else if (verb === 'unlock') operation = 'writer_unlock';
     else if (verb === 'transfer') {
@@ -219,7 +225,7 @@ export function parsePersistenceAdminArgs(group: Group, args: string[]): {
       if (phase !== 'prepare' && phase !== 'accept' && phase !== 'cancel') throw invalid(group, 'Transfer requires prepare or accept (or cancel, which ends a prepared transfer).',
         'Run gbrain sources writer transfer prepare on the current owner host first, then gbrain sources writer transfer accept on the successor with the epoch and manifest prepare printed; gbrain sources writer transfer cancel <source> --expected-epoch <n> on the owner host ends a transfer nobody will accept.');
       operation = phase === 'prepare' ? 'writer_transfer_prepare' : phase === 'accept' ? 'writer_transfer_accept' : 'writer_transfer_cancel';
-    } else throw invalid(group, 'Writer administration requires status, failures, movement, retry-effects, settle-effects, git-durability, claim, activate, deactivate, transfer, lock, or unlock.',
+    } else throw invalid(group, 'Writer administration requires status, failures, movement, retry-effects, settle-effects, git-durability, claim, activate, deactivate, release, transfer, lock, or unlock.',
       `Name the action after gbrain sources writer${verb ? ` instead of ${verb}` : ''}; start with gbrain sources writer status --json, which changes nothing.`);
     const source = positional.shift();
     if (source !== undefined) {
