@@ -670,7 +670,69 @@ function probeInstalledBinaryVersion(
   }
 }
 
-async function verifyStagedAsset(params: {
+/**
+ * The release's SHA256SUMS, once its ML-DSA-65 signature is verified offline against the pinned keyring. `manifest` is null
+ * while neither the keyring nor the release asks for one. `currentVersion` is the gbrain that asks, if it may be newer than the release.
+ */
+export async function readSignedManifest(
+  release: { tag: string; assets: readonly ReleaseAsset[] },
+  keyring: ReleaseMlDsa65KeyringConfig,
+  fetchTextAsset: (url: string, maxBytes: number) => Promise<Buffer>,
+  currentVersion?: string,
+): Promise<{ ok: true; manifest: ReadonlyMap<string, string> | null } | { ok: false; reason: BinarySelfUpdateReason; error: string }> {
+  const targetVersion = release.tag.replace(/^v/, '');
+  const hasConfiguredTrust = keyring.keys.length > 0 || keyring.enforcedFromVersion !== null;
+  const sigAsset = release.assets.find((a) => a.name === SHA256SUMS_SIG_ASSET_NAME);
+  const sumsAsset = release.assets.find((a) => a.name === SHA256SUMS_ASSET_NAME);
+  // Once a running binary enforces ML-DSA-65, an unauthenticated channel rollback
+  // cannot downgrade it across the floor to an unsigned pre-enforcement build.
+  const callerEnforcesPq =
+    hasConfiguredTrust &&
+    currentVersion !== undefined &&
+    isSignatureRequiredForVersion(currentVersion, keyring);
+  const sigRequired = isSignatureRequiredForVersion(targetVersion, keyring) || callerEnforcesPq;
+  if (!hasConfiguredTrust || (!sigRequired && sigAsset === undefined)) return { ok: true, manifest: null };
+  if (!sigAsset || !sumsAsset) {
+    const crossingFloor = callerEnforcesPq && !isSignatureRequiredForVersion(targetVersion, keyring);
+    return {
+      ok: false,
+      reason: 'pq_signature_missing',
+      error: crossingFloor
+        ? `Refusing unsigned downgrade to ${release.tag} across the ML-DSA-65 enforcement floor`
+        : `Release ${release.tag} is missing ${!sigAsset ? SHA256SUMS_SIG_ASSET_NAME : SHA256SUMS_ASSET_NAME}`,
+    };
+  }
+  let rawSha256Sums: Buffer;
+  let rawSignature: Buffer;
+  try {
+    [rawSha256Sums, rawSignature] = await Promise.all([
+      fetchTextAsset(sumsAsset.url, MAX_SHA256SUMS_BYTES),
+      fetchTextAsset(sigAsset.url, MAX_SIG_BYTES),
+    ]);
+  } catch (e) {
+    return {
+      ok: false,
+      reason: 'pq_signature_unavailable',
+      error: errMsg(e),
+    };
+  }
+  const pqResult = verifyReleaseManifestSignature({
+    expectedTag: release.tag,
+    rawSha256Sums,
+    rawSignature,
+    keyring,
+  });
+  if (!pqResult.ok) {
+    return {
+      ok: false,
+      reason: pqResult.reason,
+      error: pqResult.error,
+    };
+  }
+  return { ok: true, manifest: pqResult.manifest };
+}
+
+export async function verifyStagedAsset(params: {
   filePath: string;
   assetName: string;
   computeDigest: (path: string) => string;
@@ -833,64 +895,9 @@ export async function runBinarySelfUpdate(
 
   // Up-front offline ML-DSA-65 verification of SHA256SUMS + SHA256SUMS.mldsa65.sig
   // BEFORE downloading any executable bytes.
-  const hasConfiguredTrust = keyring.keys.length > 0 || keyring.enforcedFromVersion !== null;
-  const sigAsset = release.assets.find((a) => a.name === SHA256SUMS_SIG_ASSET_NAME);
-  const sumsAsset = release.assets.find((a) => a.name === SHA256SUMS_ASSET_NAME);
-  // Once a running binary enforces ML-DSA-65, an unauthenticated channel rollback
-  // cannot downgrade it across the floor to an unsigned pre-enforcement build.
-  const callerEnforcesPq =
-    hasConfiguredTrust &&
-    deps.currentVersion !== undefined &&
-    isSignatureRequiredForVersion(deps.currentVersion, keyring);
-  const sigRequired = isSignatureRequiredForVersion(targetVersion, keyring) || callerEnforcesPq;
-  let verifiedManifest: ReadonlyMap<string, string> | null = null;
-
-  if (hasConfiguredTrust && (sigRequired || sigAsset !== undefined)) {
-    if (!sigAsset || !sumsAsset) {
-      const crossingFloor = callerEnforcesPq && !isSignatureRequiredForVersion(targetVersion, keyring);
-      return {
-        ok: false,
-        reason: 'pq_signature_missing',
-        error: crossingFloor
-          ? `Refusing unsigned downgrade to ${rawTag} across the ML-DSA-65 enforcement floor`
-          : `Release ${rawTag} is missing ${!sigAsset ? SHA256SUMS_SIG_ASSET_NAME : SHA256SUMS_ASSET_NAME}`,
-        asset: assetName,
-        targetVersion,
-      };
-    }
-    let rawSha256Sums: Buffer;
-    let rawSignature: Buffer;
-    try {
-      [rawSha256Sums, rawSignature] = await Promise.all([
-        fetchTextAsset(sumsAsset.url, MAX_SHA256SUMS_BYTES),
-        fetchTextAsset(sigAsset.url, MAX_SIG_BYTES),
-      ]);
-    } catch (e) {
-      return {
-        ok: false,
-        reason: 'pq_signature_unavailable',
-        error: errMsg(e),
-        asset: assetName,
-        targetVersion,
-      };
-    }
-    const pqResult = verifyReleaseManifestSignature({
-      expectedTag: rawTag,
-      rawSha256Sums,
-      rawSignature,
-      keyring,
-    });
-    if (!pqResult.ok) {
-      return {
-        ok: false,
-        reason: pqResult.reason,
-        error: pqResult.error,
-        asset: assetName,
-        targetVersion,
-      };
-    }
-    verifiedManifest = pqResult.manifest;
-  }
+  const signed = await readSignedManifest({ tag: rawTag, assets: release.assets }, keyring, fetchTextAsset, deps.currentVersion);
+  if (!signed.ok) return { ok: false, reason: signed.reason, error: signed.error, asset: assetName, targetVersion };
+  const verifiedManifest = signed.manifest;
 
   // Stage inside a private 0700 sibling directory marked as updater-owned so
   // every rename is same-filesystem (atomic), predictable temp filenames cannot
