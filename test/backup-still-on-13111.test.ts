@@ -152,6 +152,7 @@ describe('#13111 backup that stays on', () => {
     const steps = await run([{ id: 'top-13111', local_path: work }, { id: 'notes-13111', local_path: join(work, 'notes') }]);
     expect(hardeningState(work)).toMatchObject({ hook: false, managedCredential: true });
     expect(steps.find(s => s.step === 'credential')?.detail).toContain('notes-13111');
+    runGit(work, 'config', '--local', '--unset-all', 'gbrain.sourceRoot');
     await run([{ id: 'top-13111', local_path: work }]);
     expect(hardeningState(work).managedCredential).toBe(false);
   }), T);
