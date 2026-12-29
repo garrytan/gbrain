@@ -563,3 +563,4 @@ test/stop-approved-run.serial.test.ts	global-state	global-state: spawns a real g
 test/keep-ignored-files.serial.test.ts	global-state	global-state: replaces console.error and the process-wide CLI exit verdict around a real gbrain upgrade of a clone; restored in finally
 test/hook-long-sessions.serial.test.ts	R1	R1: the hooks read GBRAIN_HOME, GBRAIN_SOURCE and the database variables from process.env, and the chat transport override is process-wide
 test/typed-cost-cap-13605.serial.test.ts	R2	R2: mock.module(../src/core/skillopt/orchestrator.ts) replaces modules for every file in the process
+test/migrate-after-backup-restore.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (init, backup, migrate) that each open one on-disk PGLite brain, and moves it into its own Postgres database

@@ -44,6 +44,10 @@ brain sees a one-time upgrade notice saying it is on and how to turn it off. Nei
   gbrain embed --held               # after you agree
   ```
 
+- A session run in the folder of a source that is out of default search (`--no-federated`, `gbrain sources unfederate`,
+  or an archived source) is left out while the archive is in default search. Claude Code deletes its own copy after 30
+  days; to keep such sessions, use an archive source that is out of default search too:
+  `gbrain config set transcripts.archive.source <id>`.
 - The archive pass itself extracts no facts and runs no Dream synthesis. When you run `gbrain extract-conversation-facts` later, archived OpenClaw scheduled-job (cron) pages are skipped by default unless opted in via `facts.extract_cron_jobs` or `--include-cron` (or when `facts.agent_noise_scrubber` is `off` or `shadow`).
 
 ## The maintenance pass
