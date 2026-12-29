@@ -295,8 +295,8 @@ export function redactConfigValue(key: string, value: string): string {
   // Both scheme spellings — the old local regex only matched postgresql://,
   // so a postgres:// DSN's password echoed in the clear. redactPgUrl is the
   // canonical single home (drops the whole userinfo, both schemes).
-  if (/postgres(ql)?:\/\//.test(value)) return redactPgUrl(value);
   if (isSensitiveConfigKey(key)) return '***';
+  if (/postgres(ql)?:\/\//i.test(value)) return redactPgUrl(value);
   // #8920: userinfo (user:pass@) in a URL of any other scheme; an `@` after the host (a path, query or fragment) is not userinfo.
   return value.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi, '$1***@');
 }
@@ -344,9 +344,10 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
     process.exit(1);
   }
+  (await import('./config/host-connection-keys.ts')).refuseHostConnectionKeyForMount(key);
   const { configPath, isThinClient, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  const cfg = (readConfigFileStrict(configPath) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
+  const cfg = (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
     console.error('[config] this machine is a thin client (remote MCP) — a local database_url would conflict with the remote setup.');
     console.error('[config] To convert it to a local brain deliberately: gbrain init --url <conn> --force');
@@ -509,7 +510,7 @@ async function setFileWriteWait(cfg: GBrainConfig, value: string, saveConfig: (c
 async function loadConfigStrictForWrite() {
   const { configPath, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  return { cfg: (readConfigFileStrict(configPath) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
+  return { cfg: (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
 }
 
 async function setFilePlaneKey(key: string, value: string, tail: string[]): Promise<void> {

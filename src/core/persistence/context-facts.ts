@@ -28,19 +28,20 @@ const hadTwice = (name: string) => record(`e.old_slug = ${name} AND e.new_slug =
 const arrived = (name: string) => `e.new_slug = ${name} AND e.old_slug <> ${name}`;
 /** The page now at `now` is the only one known to have had `name`, which leads to `led`, when fact `f` was written. */
 const only = (name: string, now: string, led: string) => `${older(now)} AND NOT ${hadTwice(name)} AND NOT ${record(`e.old_slug = ${name} AND e.new_slug <> ${led}`)}`;
-const fromName = () => `f.source_id = r.source_id AND ${readFromPageAloneSql('f', 'r.old_slug')} AND r.old_slug <> r.new_slug`;
+/** The facts under the earlier name of rename `r`, joined as `n`. `OFFSET 0` keeps it one index read for each name: Postgres takes a name for half a percent of all facts and would read every one instead. */
+const underOldName = () => `CROSS JOIN LATERAL (SELECT f.id FROM facts f WHERE f.source_id = r.source_id AND ${readFromPageAloneSql('f', 'r.old_slug')} AND r.old_slug <> r.new_slug OFFSET 0) n`;
 
 // Built when asked for: two modules this one takes SQL from can still be loading when it loads.
 const claimSql = () => `${carry('r.old_slug', 'COALESCE($3::text, r.new_slug)')}
-  FROM (SELECT DISTINCT source_id, old_slug, new_slug FROM ${RENAMES} d) r WHERE r.source_id = $1 AND r.new_slug = ANY($2::text[]) AND ${fromName()}
+  FROM (SELECT DISTINCT source_id, old_slug, new_slug FROM ${RENAMES} d) r ${underOldName()} WHERE r.source_id = $1 AND r.new_slug = ANY($2::text[]) AND f.id = n.id
     AND ${only('r.old_slug', 'COALESCE($3::text, r.new_slug)', 'r.new_slug')} AND NOT ${record(arrived('r.old_slug'))} AND NOT ${older('r.old_slug')}
   RETURNING f.id, r.old_slug, r.new_slug`;
 
 const CLOSE = "UPDATE facts f SET visibility = 'private'";
 const mayClose = () => `(NOT ${privatePagesFilterFragment('p')} OR ${LIMITED_SQL}) AND f.source_id = p.source_id AND f.visibility <> 'private'`;
 /** The facts under names that page `p`, now or until now at `named`, had before, unless the records show another page there when they were written. */
-const leftInDoubt = (named: string) => `${CLOSE} FROM pages p, (SELECT source_id, old_slug, new_slug, min(at) AS at FROM ${RENAMES} d GROUP BY source_id, old_slug, new_slug) r
-  WHERE ${mayClose()} AND r.source_id = p.source_id AND r.new_slug = ${named} AND ${fromName()} AND NOT ${heldByAnother('r.old_slug', 'r.new_slug', 'r.at')}`;
+const leftInDoubt = (named: string) => `${CLOSE} FROM pages p, (SELECT source_id, old_slug, new_slug, min(at) AS at FROM ${RENAMES} d GROUP BY source_id, old_slug, new_slug) r ${underOldName()}
+  WHERE ${mayClose()} AND r.source_id = p.source_id AND r.new_slug = ${named} AND f.id = n.id AND NOT ${heldByAnother('r.old_slug', 'r.new_slug', 'r.at')}`;
 
 type FactTx = Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>;
 const carryFacts = async <T>(tx: FactTx, sql: string, params: unknown[]): Promise<T[]> => {

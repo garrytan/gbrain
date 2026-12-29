@@ -249,6 +249,15 @@ const HOLD_PAGE_JOIN = `FROM op_checkpoints h
       LEFT JOIN pages p ON p.id=(h.completed_keys->0->>'page_id')::int`;
 
 /**
+ * A `file_drift` hold keeps its page, with text the search read like any other, so it touches an answer when that page is
+ * returned, or when the query says the whole name of it. Counting it for a result of the same type, or one query word in
+ * its name, put the notice on every answer of a brain with thousands of them. The other holds, and a held file whose page is gone, may hide text no search could read.
+ */
+const KEEPS_ITS_PAGE_SQL = `(h.completed_keys->0->>'code'='file_drift' AND p.id IS NOT NULL AND p.deleted_at IS NULL)`;
+/** Is every word of the held page's name (the last part of its slug) a word of the query? $5 holds one pattern per query word. */
+const NAMED_IN_QUERY_SQL = `NOT EXISTS (SELECT 1 FROM regexp_split_to_table(regexp_replace(lower(p.slug), '^.*/', ''), '[^[:alnum:]]+') word WHERE word <> '' AND NOT word ~ ANY($5::text[]))`;
+
+/**
  * Stamps `stale` on hits whose page's newer file is held and returns the
  * per-source coverage of the read scope with (#7165) how many held files could
  * affect this query (retrieval-coverage.ts; every one for an empty result). One
@@ -280,8 +289,8 @@ export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number
       UNION ALL
       SELECT NULL, NULL, (SELECT count(*)::int FROM (SELECT 1 ${HOLD_PAGE_JOIN}
         WHERE h.op=$1 AND s.archived IS NOT TRUE AND s.id=ANY($3::text[])${cutoffClause}
-          AND ((h.completed_keys->0->>'page_id')=ANY($2::text[]) OR p.type=ANY($4::text[])
-            OR lower(concat_ws(' ', h.completed_keys->0->>'path', h.completed_keys->0->>'slug', p.title)) ~ ANY($5::text[]))
+          AND ((h.completed_keys->0->>'page_id')=ANY($2::text[]) OR (NOT ${KEEPS_ITS_PAGE_SQL} AND p.type=ANY($4::text[]))
+            OR (lower(concat_ws(' ', h.completed_keys->0->>'path', h.completed_keys->0->>'slug', p.title)) ~ ANY($5::text[]) AND (NOT ${KEEPS_ITS_PAGE_SQL} OR ${NAMED_IN_QUERY_SQL})))
         LIMIT ${COVERAGE_COUNT_CAP}) x)`, params);
   } catch (err) {
     if (scope.beforeDate) rethrowCapabilityRefusal(err);
