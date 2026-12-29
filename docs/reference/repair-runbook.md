@@ -3025,8 +3025,9 @@ conversations in the preview.
   earlier run saved, open to other agents again if the run made it private and
   nothing else keeps it so. To take back several runs that read the same
   conversations, give one `--since` that covers them all.
-- **What stays gone:** an older fact whose sentence was forgotten or corrected
-  since the run started, by anyone and about anyone in that source. The preview
+- **What stays gone:** an older fact whose sentence was forgotten, corrected or
+  struck out in a facts table since the run started, by anyone and about anyone
+  in that source. The preview
   counts these as `not_given_back` and lists each with the reason. An older fact
   that says the same in other words does come back.
 - **What stays, counted by reason:** a fact you confirmed or edited, one a newer
