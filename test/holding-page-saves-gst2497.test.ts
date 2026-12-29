@@ -59,7 +59,7 @@ async function repairUnwithdrawn(engine: BrainEngine, opts: { expect?: string; i
   return (await repairRunner(engine, { apply: opts.expect !== undefined, noEmbed: true, logger: quiet })).run('unwithdrawn-facts', scope,
     { explicit: true, sourceFlag: 'default', ...opts }) as Promise<Listed>;
 }
-const previewHashOf = (result: RepairResult) => result.apply_command.match(/--expect ([0-9a-f]+)/)![1]!;
+const previewHashOf = (result: RepairResult) => result.apply_command!.match(/--expect ([0-9a-f]+)/)![1]!;
 
 /**
  * The #8819 shape on a holding page: a numbered row no fence of the page ever held, retired by a facts-fence generation

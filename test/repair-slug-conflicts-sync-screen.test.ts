@@ -75,7 +75,7 @@ async function managed(files: Record<string, string>, subdir?: string) {
 }
 
 const details = (result: RepairResult) => result.details as unknown as SlugConflictsPreviewDetails;
-const hashOf = (result: RepairResult) => result.apply_command.split('--expect ')[1]!.split(' ')[0]!;
+const hashOf = (result: RepairResult) => result.apply_command!.split('--expect ')[1]!.split(' ')[0]!;
 const classes = (result: RepairResult) => result.listing!.map(entry => [entry.item.split(':').slice(1).join(':'), entry.class]);
 
 function each(run: () => Promise<void>) {
