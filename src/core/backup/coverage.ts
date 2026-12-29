@@ -105,7 +105,7 @@ async function coveringFullBackup(engine: BrainEngine, nowMs: number): Promise<F
 
 /** Content with no Git repository that a recent full archive holds: the archive is the fix doctor names for it. */
 function fullBackupAsset(id: string, full: FullBackupRecord): BackupAssetVerdict {
-  return { kind: 'db_content', id, state: 'info', fix_argv: null,
+  return { kind: 'db_content', id, state: 'info',
     detail: `no git repo; the full backup of ${full.created_at.slice(0, 10)} (${basename(full.archive)}) holds its pages and facts. Keep a copy on another disk` };
 }
 
