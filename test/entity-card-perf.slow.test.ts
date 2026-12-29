@@ -129,6 +129,9 @@ const DELTA_CHANGED_FACTS = 100;
 // regression signal.)
 const RATIO_CEILING = 100;
 const RECALL_RATIO_CEILING = 2.0;
+// A hang limit, not a speed gate (the gates are the ratios): on a host that keeps stealing CPU,
+// sample() times every call up to 5 times, which took a ~100 s test past 300 s.
+const STEAL_TIMEOUT_MS = 900_000;
 const HUB_SLUG = 'companies/hub-company';
 const QUIET_SLUG = 'companies/quiet-company';
 const HUB_LINKS = 10_000;
@@ -768,7 +771,7 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
     // gstack-timing-ok: loose wall-clock backstop catches async/lock stalls invisible to threadCpuUsage
     expect(wallP99Ratio).toBeLessThanOrEqual(p99Ceiling);
     expect(pairedRatio).toBeLessThanOrEqual(PACK_RATIO_CEILING);
-  }, 300_000);
+  }, STEAL_TIMEOUT_MS);
 });
 
 describe('delta p99 latency gate (v0.45.7 ambient recall)', () => {
@@ -912,5 +915,5 @@ describe('entity names with records (50 names, 150 target pages)', () => {
       await engine.unsetConfig('entity.record_types');
       await engine.unsetConfig('entity.names_references');
     }
-  }, 300_000);
+  }, STEAL_TIMEOUT_MS);
 });

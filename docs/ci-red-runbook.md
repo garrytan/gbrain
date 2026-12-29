@@ -30,7 +30,8 @@ response: a repair PR whose body says `Fixes #<issue>`.
   above the high-water mark (`evaluated`: run number, then attempt) in the newest
   issue's JSON block. A dropped or superseded watch therefore loses nothing; a
   run that completes after a newer one was evaluated is ignored; a successful
-  re-run is a newer attempt; a run cancelled by a newer push changes nothing.
+  re-run is a newer attempt; a run a newer push replaced while it waited (shown
+  as cancelled, with no jobs) is "not run" and changes nothing.
   The first watch for a workflow with no master-red issue yet opens only an
   incident that is still red.
 - **Cancelled jobs are not run:** a job cancelled with its run (a newer push,

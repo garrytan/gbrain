@@ -14,7 +14,8 @@
  *
  * Bases:
  * - `stated`: an absolute deadline in the claim's own words ("by the end of
- *   2024", "by Q3 2024", "by March 2025", "before 2025", "by 2026");
+ *   2024", "by Q3 2024", "by March 2025", "before 2025", "by 2026", "by
+ *   2026-03-15", and "before 2026-03-15" for the day before);
  * - `stated_relative`: "within N months|years", counted from since_date, so it
  *   is only as certain as since_date;
  * - `owner`: set by the owner (`gbrain takes horizon set`); a scan never
@@ -29,7 +30,8 @@ const BASES: ReadonlySet<string> = new Set(['stated', 'stated_relative', 'owner'
 export interface StatedHorizon { date: string; basis: 'stated' | 'stated_relative'; phrase: string }
 export interface TakeHorizon { take_id: number; horizon_date: string; basis: HorizonBasis; set_at: string; current: boolean }
 export interface HorizonProposal { take_id: number; claim: string; horizon_date: string; basis: 'stated' | 'stated_relative'; phrase: string; replaces: string | null }
-export interface HorizonScan { proposed: HorizonProposal[]; written: number; kept_owner: number; unparsed: number }
+/** `retracted`: stored stated horizons whose unchanged claim states no single deadline, so an older reading of it was wrong. */
+export interface HorizonScan { proposed: HorizonProposal[]; retracted: Array<{ take_id: number; claim: string; horizon_date: string }>; written: number; cleared: number; kept_owner: number; unparsed: number }
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -55,11 +57,15 @@ function addMonths(since: string, n: number): string {
 }
 
 const PATTERNS: Array<{ re: RegExp; date: (m: RegExpExecArray, since: string | null) => string | null; basis: 'stated' | 'stated_relative' }> = [
+  { re: /\bby (\d{4}-\d{2}-\d{2})(?![\d-])/gi, date: m => validDay(m[1]!) ? m[1]! : null, basis: 'stated' },
+  { re: /\bbefore (\d{4}-\d{2}-\d{2})(?![\d-])/gi, date: m => validDay(m[1]!) ? iso(new Date(Date.parse(`${m[1]}T00:00:00Z`) - 86_400_000)) : null, basis: 'stated' },
+  // A year that runs on ("by 2027/03/15", "by 2027-28", "before 2027-Q2") is no deadline at the end of that year.
+  { re: new RegExp(`\\b(?:by|before) (?:(?:the )?end of )?(?:(?:q[1-4]|${MONTHS.join('|')}) )?${YEAR}(?:[-/\u2013]\\d|[ -]q[1-4]\\b)`, 'gi'), date: () => null, basis: 'stated' },
   { re: new RegExp(`\\bby (?:the )?end of q([1-4]) ${YEAR}\\b`, 'gi'), date: m => endOfMonth(Number(m[2]), Number(m[1]) * 3 - 1), basis: 'stated' },
   { re: new RegExp(`\\bby (?:the )?end of ${YEAR}\\b`, 'gi'), date: m => `${m[1]}-12-31`, basis: 'stated' },
   { re: new RegExp(`\\bby q([1-4]) ${YEAR}\\b`, 'gi'), date: m => endOfMonth(Number(m[2]), Number(m[1]) * 3 - 1), basis: 'stated' },
   { re: new RegExp(`\\bby (${MONTHS.join('|')}) ${YEAR}\\b`, 'gi'), date: m => endOfMonth(Number(m[2]), MONTHS.indexOf(m[1]!.toLowerCase())), basis: 'stated' },
-  { re: new RegExp(`\\bbefore ${YEAR}\\b`, 'gi'), date: m => `${Number(m[1]) - 1}-12-31`, basis: 'stated' },
+  { re: new RegExp(`\\bbefore ${YEAR}\\b(?![,.]\\d)`, 'gi'), date: m => `${Number(m[1]) - 1}-12-31`, basis: 'stated' },
   { re: new RegExp(`\\bby ${YEAR}\\b(?![,.]?\\d)`, 'gi'), date: m => `${m[1]}-12-31`, basis: 'stated' },
   { re: /\bwithin (\d{1,3}) (months?|years?)\b/gi, date: (m, since) => since && validDay(since) ? addMonths(since, Number(m[1]) * (m[2]!.toLowerCase().startsWith('year') ? 12 : 1)) : null, basis: 'stated_relative' },
 ];
@@ -121,8 +127,9 @@ export async function readTakeHorizons(engine: BrainEngine, takeIds?: readonly n
 
 /**
  * Propose the stated horizon of every take on a live page whose claim states
- * one and that has no current horizon with the same date; with `apply`, write
- * them. Owner-set horizons are kept as they are.
+ * one and that has no current horizon with the same date, and the removal of a
+ * stated horizon its unchanged claim does not state; with `apply`, write both.
+ * Owner-set horizons are kept as they are.
  */
 export async function scanStatedHorizons(engine: BrainEngine, opts: { apply: boolean; sourceId?: string }): Promise<HorizonScan> {
   const rows = await engine.executeRaw<{ id: number | string; claim: string; since_date: string | null; basis: HorizonBasis | null; claim_sha256: string | null; horizon_date: string | null }>(
@@ -131,12 +138,16 @@ export async function scanStatedHorizons(engine: BrainEngine, opts: { apply: boo
       WHERE p.deleted_at IS NULL AND ($1::text IS NULL OR p.source_id = $1)
       ORDER BY t.id`,
     [opts.sourceId ?? null]);
-  const scan: HorizonScan = { proposed: [], written: 0, kept_owner: 0, unparsed: 0 };
+  const scan: HorizonScan = { proposed: [], retracted: [], written: 0, cleared: 0, kept_owner: 0, unparsed: 0 };
   for (const r of rows) {
     if (r.basis === 'owner') { scan.kept_owner++; continue; }
     const stated = parseStatedHorizon(r.claim, r.since_date);
-    if (!stated) { scan.unparsed++; continue; }
     const current = r.claim_sha256 === claimSha(r.claim);
+    if (!stated) {
+      scan.unparsed++;
+      if (current && r.basis === 'stated' && r.horizon_date) scan.retracted.push({ take_id: Number(r.id), claim: r.claim, horizon_date: r.horizon_date });
+      continue;
+    }
     if (current && r.horizon_date === stated.date && r.basis === stated.basis) continue;
     scan.proposed.push({ take_id: Number(r.id), claim: r.claim, horizon_date: stated.date, basis: stated.basis, phrase: stated.phrase, replaces: r.horizon_date });
   }
@@ -145,6 +156,7 @@ export async function scanStatedHorizons(engine: BrainEngine, opts: { apply: boo
       await setTakeHorizon(engine, p.take_id, p.horizon_date, p.basis);
       scan.written++;
     }
+    for (const r of scan.retracted) if (await clearTakeHorizon(engine, r.take_id)) scan.cleared++;
   }
   return scan;
 }
