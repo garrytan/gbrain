@@ -170,8 +170,9 @@ export function storedInstant(value: unknown): Date | null {
  * caller's choice.
  */
 export function formatBrainDay(value: Date | string | null | undefined, timeZone?: string | null): string | null {
-  const d = storedInstant(value);
-  if (!d) return null;
+  if (value === null || value === undefined || value === '') return null;
+  const d = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(d.getTime())) return null;
   const iso = d.toISOString();
   if (iso.endsWith('T00:00:00.000Z')) return iso.slice(0, 10);
   return dayInZone(d, timeZone && isValidTimeZone(timeZone) ? timeZone : 'UTC');

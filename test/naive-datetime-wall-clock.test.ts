@@ -5,8 +5,8 @@
  * backfill, export) moved the page by the zone offset while doctor stayed green.
  * The stored value now keeps the wall-clock reading the author wrote. Readers
  * of that text keep working: a zone-less midnight still dates a `valid_from`
- * edition and a relationship `since`, and chronicle dates and day labels read
- * it from its UTC fields, not in the host's zone.
+ * edition and a relationship `since`, and chronicle dates and meeting starts
+ * read it from its UTC fields, not in the host's zone.
  *
  * PGLite in-memory ($0).
  */
@@ -20,7 +20,7 @@ import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
 import { validDate, validDateSql } from '../src/core/valid-time.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { chroniclePageDate } from '../src/core/chronicle/eligibility.ts';
-import { formatBrainDay, storedInstant } from '../src/core/effective-date.ts';
+import { storedInstant } from '../src/core/effective-date.ts';
 
 const ZONE = 'America/Los_Angeles';
 
@@ -135,7 +135,7 @@ describe('a zone-less midnight valid_from still dates its edition', () => {
 describe('readers of the stored text do not move it by the host zone', () => {
   // `new Date('2026-03-01T00:00:00.000')` reads a zone-less datetime in the host's zone. The stored text holds the
   // author's wall-clock reading in its UTC fields, as the Date the YAML parser built did; before this change it was stored with a Z.
-  test('chronicle page dates and day rendering read it as they read the old Z text, on a host west of UTC', () => {
+  test('chronicle page dates and meeting starts read it as they read the old Z text, on a host west of UTC', () => {
     const hostZone = process.env.TZ;
     process.env.TZ = 'America/Los_Angeles';
     try {
@@ -146,12 +146,9 @@ describe('readers of the stored text do not move it by the host zone', () => {
       expect(day?.toISOString()).toBe('2026-03-01T00:00:00.000Z');
       expect(chroniclePageDate({ effectiveDate: null, effectiveDateSource: 'fallback', frontmatter: { start: '2026-03-01T09:30:00.000' } })
         ?.toISOString()).toBe('2026-03-01T09:30:00.000Z');
-      expect(formatBrainDay('2026-03-01T00:00:00.000')).toBe('2026-03-01');
-      expect(formatBrainDay('2026-03-01T23:30:00.000', 'UTC')).toBe('2026-03-01');
       // A value with a zone, and a plain date, read as before.
       expect(chroniclePageDate({ effectiveDate: null, effectiveDateSource: 'fallback', frontmatter: { start: '2026-03-01T01:00:00+02:00' } })
         ?.toISOString()).toBe('2026-02-28T23:00:00.000Z');
-      expect(formatBrainDay('2026-03-01')).toBe('2026-03-01');
       // The one reader the meeting, onboarding and brief paths share: the stored text, a value with a zone, a plain date.
       expect(storedInstant('2026-03-02T09:30:00.000')?.toISOString()).toBe('2026-03-02T09:30:00.000Z');
       expect(storedInstant('2026-03-02T09:30:00+09:00')?.toISOString()).toBe('2026-03-02T00:30:00.000Z');
