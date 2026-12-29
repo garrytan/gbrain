@@ -27,6 +27,8 @@ import {
   type RuleAudienceScope,
   type RuleScopeDescriptor,
 } from './rule-resolution-pure.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { endManagedRuleFact } from './managed-rule-fact.ts';
 import { recordFactWithdrawal } from './withdrawal.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 
@@ -1007,6 +1009,7 @@ async function withdrawSingleScopedRowUnlocked(
   allActiveAnyKind: readonly FactRow[],
   batchIds: ReadonlySet<number>,
 ): Promise<boolean> {
+  if (await managedPersistenceEnabled(engine)) return endManagedRuleFact(engine, sourceId, row);
   const rowFp = claimFingerprintKey(row.fact);
   const hasOtherActiveSameClaim = allActiveAnyKind.some(
     (other) =>

@@ -13,6 +13,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
+import { unlessNamed } from '../cli/current-source.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
 
@@ -126,7 +127,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
         ...(values.action_class ? { action_class: values.action_class } : {}),
         ...(parsedLimit !== undefined ? { limit: parsedLimit } : {}),
       };
-      const result = await handleToolCall(engine, 'correct_explain', explainParams) as Record<string, unknown>;
+      const result = await handleToolCall(engine, 'correct_explain', explainParams, await unlessNamed(engine, values.source_id)) as Record<string, unknown>;
       process.stdout.write((json ? JSON.stringify(result, null, 2) : humanExplain(result)) + '\n');
       return;
     }
@@ -146,7 +147,10 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
       params = { rule, ...rest, ...(question ? { checks: [{ question, expect: list(expect), reject: list(reject) }] } : {}) };
     }
     invokeStartedAt = Date.now();
-    const result = await handleToolCall(engine, isScoped ? 'save_scoped_correction' : 'correct', params) as Record<string, unknown>;
+    // A receipt carries its own source, so status and resume never need the current one.
+    const operation = isScoped ? 'save_scoped_correction' : 'correct';
+    const source = params.receipt_id ? undefined : await unlessNamed(engine, values.source_id, { name: operation, mutating: true });
+    const result = await handleToolCall(engine, operation, params, source) as Record<string, unknown>;
     process.stdout.write((json ? JSON.stringify(result, null, 2) : human(result)) + '\n');
     const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
     if (!enforced) {

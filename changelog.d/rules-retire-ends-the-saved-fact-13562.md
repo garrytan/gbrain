@@ -1,0 +1,12 @@
+**`gbrain rules retire` ends the fact saved with the rule, instead of stopping with an error halfway.**
+
+### Fixed
+- On a brain with managed writes, `gbrain rules retire` retired the rule page and then ended with `internal_error`. The fact saved with the rule stayed active, so the retired rule could go on denying sends. The command now ends that fact as well, in the page's file and in the database. If another note says the same thing, that note's fact stays.
+- If this happened to you, run the same `gbrain rules retire` command once more.
+- If the fact can't be ended, the message says that the rule is retired and the fact is still active.
+- While enforcement is on, a saved send rule still applies until you let it go with `gbrain policy release`. The command now says so.
+- When a connector couldn't take back a fact because the write failed, it got the same stored error on every later run. It now tries again.
+
+Fixes #13562
+
+<!-- behavior-change: rules_retire_ends_saved_fact_13562 -->
