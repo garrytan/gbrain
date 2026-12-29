@@ -1380,7 +1380,6 @@ var DOCTOR_DERIVED_MEMBERS, ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIAL
     ) bulk WHERE (SELECT count(*) FROM retired) > 64`, ATOM_RETIREMENTS_SQL, ATOM_RETIREMENTS_COVERED_SQL;
 var init_doctor_derived = __esm(() => {
   DOCTOR_DERIVED_MEMBERS = [
-    "readIgnoredPrivacyLabelCounts",
     "countSafeIndexPending",
     "countCredentialProjectionPending",
     "countPagesByTypeAndOwner",
