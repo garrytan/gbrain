@@ -3,7 +3,7 @@
  * Peeled out of src/commands/sync.ts (containment sprint C13-C14) as a pure
  * move — see that file for the command surface that drives this gate.
  */
-import { readFileSync, statSync } from 'fs';
+import { readFileSync, realpathSync, statSync } from 'fs';
 import { join } from 'path';
 import { ASK_ABOVE_KEY, askAboveFor, askAboveUsd, askToSpend, type AskToSpendOpts } from './ask-above.ts';
 import type { BrainEngine } from './engine.ts';
@@ -39,7 +39,7 @@ import {
   embedBackfillManualDrainCommand,
   type EmbedBackfillWorkerSurface,
 } from './minions/embed-backfill-admission.ts';
-import { git, hasOriginRemote, isDetachedHead, unique } from './sync-git.ts';
+import { discoverGitRoot, git, gitRelativePath, hasOriginRemote, isDetachedHead, unique } from './sync-git.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 
 /**
@@ -135,7 +135,8 @@ function committedSizes(localPath: string, commit: string): Map<string, number> 
  */
 function estimateDeltaTokens(localPath: string, relPaths: string[], commit: string | null): number {
   if (!relPaths.length) return 0;
-  const folder = git(localPath, ['rev-parse', '--show-prefix']);
+  const inRepo = gitRelativePath(realpathSync(discoverGitRoot(localPath)), realpathSync(localPath));
+  const folder = inRepo ? `${inRepo}/` : '';
   const committed = commit === null ? new Map<string, number>() : committedSizes(localPath, commit);
   let tokens = 0;
   for (const rel of relPaths) {
