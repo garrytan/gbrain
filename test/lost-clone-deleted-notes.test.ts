@@ -409,15 +409,16 @@ exec '${realGit}' "$@"
     expect(untracked()).toBe('');
   }, 90_000);
 
-  test('upstream took a note out of its last commit and the user reset the clone to that: the note goes', async () => {
+  test('upstream took a note out of its last commit and the user reset the clone to that: the note stays in the brain and no file is written', async () => {
     await cloneByHand();
     await sync();
     git(seed, 'rm', '-q', 'gone.md'); git(seed, 'commit', '-q', '--amend', '-m', 'rewritten');
     git(seed, 'push', '-q', '--force', bare, 'main');
     git(clone, 'fetch', '-q'); git(clone, 'reset', '-q', '--hard', 'origin/main');
     const said = await sync({ full: true });
-    expect(await slugs()).toEqual(['keep', 'more', 'old']);
+    expect(await slugs()).toEqual(['gone', 'keep', 'more', 'old']);
     expect(untracked()).toBe('');
+    expect(said).toContain('Kept 1 page(s)');
     expect(said).not.toContain('Commit + push');
   }, 90_000);
 
