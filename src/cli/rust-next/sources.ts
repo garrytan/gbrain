@@ -74,7 +74,7 @@ function validId(id: string): void {
 const git = (at: string, ...args: string[]) => execFileSync('git', ['-C', at, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitChildEnv({}), maxBuffer: 1 << 28 });
 const gitOr = <T>(other: T, at: string, ...args: string[]) => { try { return git(at, ...args); } catch { return other; } };
 /** Pages that were changed or made and not committed, so nobody reads them yet. */
-const uncommitted = (at: string) => (gitOr('', at, 'status', '--porcelain=v1', '-z', '-uall', '--no-renames', '--', '.')).split('\0').filter(f => /\.mdx?$/i.test(f)).length;
+const uncommitted = (at: string) => (gitOr('', at, 'status', '--porcelain', '-z', '-uall', '--no-renames', '--', '.')).split('\0').filter(f => /\.mdx?$/i.test(f)).length;
 const say = (text: string) => process.stdout.write(`${text}\n`);
 const note = (text: string) => process.stderr.write(`${text}\n`);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
