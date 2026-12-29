@@ -15,11 +15,12 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { createConnectorFixture, settleConnectorWrites } from './helpers/connector-fixture.ts';
 import { CONNECTOR_SETUPS, stopContactsStub, type ConnectorSetup } from './helpers/connector-sources.ts';
+import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const HEADING = '## Notes added to this page';
 const NOTE = 'She prefers mornings.\n\n- Ask about the harbor trip\n- Door code 4512';
-const { engines, env, home, setup, teardown } = createConnectorFixture();
+const { engines, env, home, setup, teardown } = createConnectorFixture(testBackends());
 beforeAll(setup, 180_000);
 afterAll(async () => { stopContactsStub(); await teardown(); });
 
