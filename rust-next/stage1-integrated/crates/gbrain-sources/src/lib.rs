@@ -621,6 +621,7 @@ impl Inner {
         }
         let mut it = Saving {
             answer,
+            restores,
             ..Saving::new(source, save)
         };
         let apart = self.mark(s, &mut it, &old)?;

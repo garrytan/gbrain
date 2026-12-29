@@ -71,8 +71,10 @@ pub(crate) const COPIED_TO: &str = "copied_to";
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
 pub(crate) const FORMAT: u64 = 12;
-/// Since this one a brain only got more: 11 is when a page was made and changed, and 12 what changed in a copy. It's opened, and what it hasn't is empty.
+/// Since this one a brain only got more: 12 is what changed in a copy. It's opened, and what it hasn't is empty.
 const OLDEST: u64 = 10;
+/// It has more on each page than this program knows, and would lose it here.
+const OTHER: u64 = 11;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -1067,9 +1069,9 @@ impl Store {
                 "brain_newer: a newer version of GBrain wrote this brain (format {format}, and this one reads {FORMAT}). Nothing was changed. Open it with that version or a later one"
             ));
         }
-        if format < OLDEST {
+        if format < OLDEST || format == OTHER {
             return refuse(format!(
-                "other_format: this brain's file has format {format}, and this version reads {OLDEST} to {FORMAT}"
+                "other_format: this brain's file has format {format}, and this version reads {OLDEST} and {FORMAT}. Nothing was changed. Open it with the version that wrote it"
             ));
         }
         let identity = tx.open_table(IDENTITY)?;
@@ -1354,15 +1356,19 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         };
-        for older in OLDEST..FORMAT {
+        for older in (OLDEST..FORMAT).filter(|f| *f != OTHER) {
             with(older, &d);
             let s = Store::open(&d, 16 << 20).unwrap();
             let tx = s.db.begin_read().unwrap();
             let counters = tx.open_table(COUNTERS).unwrap();
             assert_eq!(counters.get("format").unwrap().unwrap().value(), FORMAT);
         }
-        for (other, why) in [(FORMAT + 1, "brain_newer"), (OLDEST - 1, "other_format")] {
-            let d = d.join(why);
+        for (other, why) in [
+            (FORMAT + 1, "brain_newer"),
+            (OLDEST - 1, "other_format"),
+            (OTHER, "other_format"),
+        ] {
+            let d = d.join(other.to_string());
             with(other, &d);
             let said = Store::open(&d, 16 << 20).err().unwrap().to_string();
             assert!(said.contains(why), "{said}");

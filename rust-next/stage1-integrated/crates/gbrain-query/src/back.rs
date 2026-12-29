@@ -4,8 +4,8 @@ use crate::brain::Brain;
 use crate::copy::{MOVED_BACK, bad, copy_of, keep, tell};
 use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
-use gbrain_records::rows::{Fact, Page, Version};
-use gbrain_records::store::{Error, Result};
+use gbrain_records::rows::{Body, Fact, Page, Version};
+use gbrain_records::store::{Called, Error, Reader, Result, Tables};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -73,13 +73,22 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
                     text(files.file(&page.source, &page.path)?.bytes, &page)?
                 };
                 let versions = now.unchecked().children::<Version>(number)?;
+                let is_open = |v: &Version| {
+                    let whole = (v.truth.clone(), v.timeline.clone());
+                    !v.is_private() && v.open.as_ref().is_none_or(|o| *o == whole)
+                };
+                let open: Vec<u64> = (versions.iter()).filter(|v| is_open(&v.1)).map(|v| v.0).collect();
                 let new: Vec<_> = versions.into_iter().filter(|v| !is_copied(&v.1.kept)).collect();
                 bytes += file.as_ref().map_or(0, String::len) + new.iter().map(|v| v.1.truth.len() + v.1.timeline.len()).sum::<usize>();
+                let current = is_current(now.unchecked(), number, &page)?;
+                // The file of that name is another page's by now.
+                let said = if current { None } else { now.unchecked().get::<Body>(number, 0)? };
+                bytes += said.as_ref().map_or(0, |b| b.truth.len() + b.timeline.len());
                 let mut facts = Vec::new();
                 for id in now.unchecked().facts_of(number)? {
                     facts.extend(now.unchecked().get::<Fact>(id, 0)?.filter(|f| f.page == number).map(|f| (id, f)));
                 }
-                json!({ "number": number, "page": page, "private": page.is_private(), "file": file, "versions": new, "facts": facts })
+                json!({ "number": number, "page": page, "current": current, "private": page.is_private(), "file": file.filter(|_| current), "said": said.map(|b| (b.truth, b.timeline)), "versions": new, "open_versions": open, "facts": facts })
             }
         });
     }
@@ -88,10 +97,73 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     )
 }
 
+/// Whether its name means this page: the live one, or else the one that had it last.
+fn is_current<T: Tables>(r: &Reader<T>, number: u64, page: &Page) -> Result<bool> {
+    if page.deleted_at.is_none() {
+        return Ok(true);
+    }
+    for (other, how) in r.called(&page.source, &page.slug)? {
+        if how == Called::Now {
+            return Ok(false);
+        }
+        if how == Called::Deleted
+            && let Some(p) = r.get::<Page>(other, 0)?
+            && (p.updated_lsn, other) > (page.updated_lsn, number)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+/// What each name means, after this number, whether it changed or not: the page's number, source, name, and whether it's deleted and private.
+fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
+    let now = brain.records.store().snapshot()?;
+    let r = now.unchecked();
+    let (mut all, mut last, mut seen) = (Vec::new(), after, 0);
+    r.scan((after + 1, 0), None, |number, _, p: Page| {
+        (last, seen) = (number, seen + 1);
+        if is_current(r, number, &p)? {
+            let is_deleted = p.deleted_at.is_some();
+            all.push(json!([
+                number,
+                p.source,
+                p.slug,
+                is_deleted,
+                p.is_private()
+            ]));
+        }
+        Ok(seen < most)
+    })?;
+    Ok(json!({ "pages": all, "next": (seen >= most).then_some(last) }))
+}
+/// Every private fact after this number.
+fn private_facts(brain: &Brain, after: u64, most: usize) -> Result<Value> {
+    let now = brain.records.store().snapshot()?;
+    let (mut all, mut last, mut seen) = (Vec::new(), after, 0);
+    now.unchecked()
+        .scan((after + 1, 0), None, |number, _, f: Fact| {
+            (last, seen) = (number, seen + 1);
+            if f.is_private() {
+                all.push(number);
+            }
+            Ok(seen < most)
+        })?;
+    Ok(json!({ "private_facts": all, "next": (seen >= most).then_some(last) }))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Wish {
     Changed {
+        after: u64,
+        most: usize,
+    },
+    /// What the other brain is held against at the end, whatever was brought back before.
+    Pages {
+        after: u64,
+        most: usize,
+    },
+    PrivateFacts {
         after: u64,
         most: usize,
     },
@@ -119,6 +191,8 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     for line in lines.lines() {
         match serde_json::from_str::<Wish>(&line?).or_else(|e| bad("a line can't be read", e))? {
             Wish::Changed { after, most } => tell(out, &changed(&brain, after, most)?)?,
+            Wish::Pages { after, most } => tell(out, &pages(&brain, after, most)?)?,
+            Wish::PrivateFacts { after, most } => tell(out, &private_facts(&brain, after, most)?)?,
             Wish::Done {} => {
                 keep(dir, MOVED_BACK, b"{}")?;
                 return tell(out, &json!({ "moved_back": true }));

@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { rustNextConfig } from '../cli/rust-next/client.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
-import { bringBack, type Change, type Changes, type Difference } from '../core/brain-copy/bring-back.ts';
+import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { atOneMoment, readAccess, survey, type Access } from '../core/brain-copy/read-postgres.ts';
@@ -36,7 +36,7 @@ const HELP = [
   '',
   'back brings what was saved on the Rust engine into the old brain: new, changed, moved, deleted and purged pages, private marks and facts. Then it compares, and gbrain uses the old brain again.',
   '--keep-beside goes on if a page says something else afterwards, and writes the text it has on the Rust engine to a file.',
-  '--discard opens the old brain without what was saved on the Rust engine. Its folder stays.',
+  '--discard opens the old brain without what was saved on the Rust engine. Its folder stays. If back was begun before, some of that is in the old brain already.',
   '',
   'If either is stopped, run it again. The program gbrain-engine is needed: set GBRAIN_RUST_NEXT_BIN, or rust_next_bin in config.json, to its absolute path.',
   'Exit codes: 0 done, 1 not done, and the brain you had is the one in use, 2 usage error.',
@@ -91,11 +91,12 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
     out(json ? JSON.stringify({ ok: true, about: ABOUT, moved_to: dir }) : `The brain was moved to ${dir} already. ${ABOUT}`);
     return 0;
   }
+  // It reads ~/.gbrain/.env, which can name the brain too.
+  const config = loadConfig()!;
   const env = effectiveEnvDatabaseUrl();
   if (env && env !== file.database_url) {
-    throw opError('config_error', 'The address of this brain comes from GBRAIN_DATABASE_URL or DATABASE_URL, and a moved brain is named in config.json.', 'Write it to database_url in config.json, or unset the variable if it isn\'t the brain you mean. Then run the command again. Nothing was changed.');
+    throw opError('config_error', 'The address of this brain comes from GBRAIN_DATABASE_URL or DATABASE_URL, in this shell or in ~/.gbrain/.env, and a moved brain is named in config.json.', 'Write it to database_url in config.json, or unset the variable if it isn\'t the brain you mean. Then run the command again. Nothing was changed.');
   }
-  const config = loadConfig()!;
   if (config.engine !== 'postgres' && config.engine !== 'pglite') throw opError('config_error', `Only a Postgres or PGLite brain can be moved, and this one is on ${config.engine}.`, 'Run it where config.json names such a brain.');
   const next: Moved = { ...file, engine: 'rust-next' as GBrainConfig['engine'], database_path: dir, moved_from: { engine: config.engine, database_url: file.database_url, database_path: config.database_path } };
   delete next.database_url;
@@ -202,7 +203,10 @@ async function back(file: Moved, { json, keepBeside, discard }: Options, deps: E
     const dir = closed?.to ?? file.database_path!;
     if (discard) {
       await openAgain(engine);
-      return done({ discarded: dir }, [`This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`]);
+      const isMixed = closed?.state === 'returning';
+      return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}) }, [isMixed
+        ? `This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which. All of it is still in ${dir}.`
+        : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`]);
     }
     session = await talk(rustNextConfig({ ...file, database_path: dir }).bin, dir);
     if (session.first.moved_back !== true) {
@@ -228,21 +232,23 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   if (Number(await engine.getConfig('version')) < LATEST_VERSION) await engine.initSchema();
   const of = closed.of as Record<string, unknown>;
   const kinds = [...Object.keys(LEFT_OUT), ...Object.keys(LEFT_OUT_COLUMNS)];
-  const [seen, access] = await engine.transaction(tx => withEngineScope(tx, async () => {
+  const look = () => engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
     const all = await survey(tx, columnOf, kinds);
     return [all, await readAccess(tx, all)] as const;
   }), { readOnly: true });
-  const changes: Changes = async function* () {
+  const [seen] = await look();
+  async function* all<T>(wish: string, key: string): AsyncGenerator<T> {
     for (let after: unknown = 0; after !== null;) {
-      const some = await session.ask({ changed: { after, most: PAGES_AT_ONCE } });
-      yield* some.changed as Change[];
+      const some = await session.ask({ [wish]: { after, most: PAGES_AT_ONCE } });
+      yield* some[key] as T[];
       after = some.next ?? null;
     }
-  };
+  }
+  const there: There = { changes: () => all('changed', 'changed'), pages: () => all('pages', 'pages'), privateFacts: () => all('private_facts', 'private_facts') };
   say('Bringing back what was saved on the Rust engine.');
-  const notes = await bringAccess(engine, session.first.access as Access, access);
-  const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, changes, say);
+  const notes = await bringAccess(engine, session.first.access as Access, async () => (await look())[1]);
+  const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, there, say);
   const differences = [...notes, ...found];
   const stops = differences.filter(d => d.what === 'lost' || (d.what === 'text' && !keepBeside));
   const lines = (some: Difference[]) => some.map(d => `  ${d.name}: ${d.how}`);

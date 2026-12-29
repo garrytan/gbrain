@@ -1740,6 +1740,70 @@ fn a_copy_names_all_that_is_no_longer_as_it_was_copied() {
 }
 
 #[test]
+fn a_page_of_a_copy_that_was_deleted_and_restored_has_all_that_came_with_it() {
+    let dir = folder("restored");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with("s"));
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let ask = |name: &str, more: Value| {
+        let mut ask =
+            json!({ "slug": MOVED, "source_id": "s", "request_id": more.to_string() + name });
+        let given = more.as_object().unwrap().clone();
+        ask.as_object_mut().unwrap().extend(given);
+        let key = serde_json::from_value(json!({})).unwrap();
+        let said = b.command(Caller::local(), key, name, &ask).unwrap();
+        assert!(!said["answer"].is_null(), "{name}: {said}");
+        said["answer"].clone()
+    };
+    let without_versions = |mut v: Value| {
+        v.as_object_mut().unwrap().remove("versions");
+        v
+    };
+    let (was, seen) = (all_of_it(&b, "s"), bobs(&b, "s"));
+    let was = without_versions(was);
+    for n in 0..2 {
+        ask(
+            "delete_page",
+            json!({ "force": true, "reason": n.to_string() }),
+        );
+        ask("restore_page", json!({ "reason": n.to_string() }));
+        assert_eq!(without_versions(all_of_it(&b, "s")), was);
+        assert_eq!(bobs(&b, "s"), seen);
+    }
+    assert_eq!(changed(&b, 9).into_keys().collect::<Vec<_>>(), [3]);
+    // What is saved under its name after it was deleted is another page.
+    ask("delete_page", json!({ "force": true, "reason": "2" }));
+    ask("put_page", json!({ "content": "Another Zoe.\n" }));
+    let now = changed(&b, 9);
+    assert_eq!(now.keys().collect::<Vec<_>>(), [&3, &16]);
+    assert_eq!(
+        (&now[&3]["current"], &now[&16]["current"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(all_of_it(&b, "s")["facts"], json!([]));
+    drop(b);
+    let wishes = [
+        json!({ "pages": { "after": 0, "most": 2 } }),
+        json!({ "pages": { "after": 8, "most": 9 } }),
+        json!({ "private_facts": { "after": 0, "most": 9 } }),
+    ];
+    let (said, why, ok) = run("back", &dir.0, &wishes);
+    assert!(ok, "{why}");
+    assert_eq!(
+        said[1],
+        json!({ "pages": [[8, "s", COMPANY, false, false]], "next": 8 })
+    );
+    let others = json!([
+        [9, "s", "notes/other", false, false],
+        [10, "t", "notes/other", false, false],
+        [11, "ours", "notes/other", false, false],
+        [16, "s", MOVED, false, false]
+    ]);
+    assert_eq!(said[2], json!({ "pages": others, "next": null }));
+    assert_eq!(said[3], json!({ "private_facts": [13], "next": null }));
+}
+
+#[test]
 fn a_brain_that_is_no_copy_cannot_say_what_to_bring_back() {
     let dir = folder("no-copy");
     drop(gbrain_records::store::Store::open(&dir.0, 1 << 20).unwrap());
@@ -1762,9 +1826,10 @@ fn a_copy_that_went_back_holds_still_and_opens_for_nobody_afterwards() {
     let (said, why, ok) = run("back", &dir.0, std::slice::from_ref(&ask));
     assert!(ok, "{why}");
     assert_eq!(
-        said[0],
-        json!({ "of": begin()["begin"]["from"], "moved_back": false })
+        (&said[0]["of"], &said[0]["moved_back"]),
+        (&begin()["begin"]["from"], &json!(false))
     );
+    assert_eq!(said[0]["access"]["owner"], "alice");
     assert_eq!((said.len(), &said[1]["changed"]), (2, &json!([])));
 
     // While the brain is open elsewhere, it says so and changes nothing.

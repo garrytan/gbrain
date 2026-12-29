@@ -161,6 +161,12 @@ async function expectTheWork(home: string): Promise<void> {
   expect(await sql(home, "SELECT holder, active FROM takes WHERE claim IN ('The bridge will fall quietly', 'Alice will go') ORDER BY holder")).toEqual([{ holder: 'bob', active: true }, { holder: 'people/bob', active: true }]);
   expect(Number((await sql(home, "SELECT count(*) AS n FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.slug = 'companies/acme-example'"))[0]!.n)).toBeGreaterThan(0);
   expect((await sql(home, 'SELECT count(*) AS n FROM page_purges')).length).toBe(1);
+  // What no text says stays with a page that was changed.
+  const [alice, acme] = [page('people/alice-example').id, page('companies/acme-example').id];
+  expect((await sql(home, 'SELECT summary FROM timeline_entries WHERE page_id = $1 ORDER BY date', [alice])).map(e => e.summary)).toEqual(['Met Alice.', 'Whispered about the lighthouse.', 'Went sailing.']);
+  expect((await sql(home, 'SELECT tag FROM tags WHERE page_id = $1 ORDER BY tag', [alice])).map(x => x.tag)).toContain('friend');
+  expect(await sql(home, "SELECT link_type FROM links WHERE from_page_id = $1 AND link_source = 'manual'", [acme])).toEqual([{ link_type: 'employs' }]);
+  expect([(await sql(home, 'SELECT 1 FROM raw_data WHERE page_id = $1', [alice])).length, (await sql(home, "SELECT 1 FROM slug_aliases WHERE canonical_slug = 'people/alice-example'")).length]).toEqual([1, 1]);
 }
 
 /** An agent with `gbrain serve`. Its caller is remote. */
@@ -311,6 +317,115 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(existsSync(folder(other))).toBe(true);
     expect(await sql(other, "SELECT slug FROM pages WHERE slug = 'notes/new'")).toEqual([]);
     expect((await gbrain(other, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);
+
+    // A way back that had begun has changed the old brain, and nobody is told otherwise.
+    expect((await gbrain(other, ['engine', 'move', '--to', join(other, 'r2')])).code).toBe(0);
+    const { put } = rust(other);
+    await put('notes/nul', '# Nul\n\nThis can\'t go back.\n');
+    await put('notes/new', '# New\n\nThis can.\n');
+    expect((await back(other)).code).toBe(1);
+    expect((await back(other, ['--discard'])).out).toContain('has some of what was saved');
+    expect(await sql(other, "SELECT slug FROM pages WHERE slug = 'notes/new'")).toHaveLength(1);
+  }, 300_000);
+
+  test('a brain whose address is only in ~/.gbrain/.env isn\'t moved', async () => {
+    const home = join(root, `h${++homes}`);
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    const file = join(home, '.gbrain', 'config.json');
+    writeFileSync(file, JSON.stringify({ engine: 'postgres', rust_next_bin: PROGRAM }));
+    writeFileSync(join(home, '.gbrain', '.env'), 'GBRAIN_DATABASE_URL=postgresql://nobody:nothing@localhost:1/none\n');
+    const config = readFileSync(file, 'utf8');
+    const { code, err } = await move(home);
+    expect([code, err]).toEqual([1, expect.stringContaining('~/.gbrain/.env')]);
+    expect(readFileSync(file, 'utf8')).toBe(config);
+  }, 60_000);
+
+  test('what was deleted, restored, replaced or moved on the Rust engine comes back whole, and nothing private is open for a moment', async () => {
+    const home = await brain();
+    const facts = (...rows: string[]) => `## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n${rows.map((r, i) => `| ${i + 1} | ${r} |`).join('\n')}\n<!--- gbrain:facts:end -->\n`;
+    await inOld(home, async e => {
+      const page = (source: string, slug: string, truth: string, fields = {}, isDeleted = false) => e.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, trust_tier, chunker_version, deleted_at)
+        VALUES ($1, $2, 'note', $2, $3, '', $4::text::jsonb, 'agent_written', 4, CASE WHEN $5::boolean THEN now() END)`, [source, slug, truth, JSON.stringify(fields), isDeleted]);
+      await page('default', 'notes/draft', 'The old draft.', {}, true);
+      for (const i of [1, 2, 3, 4]) {
+        await page('default', `notes/origin${i}`, `The origin ${i}.`, { visibility: 'private' });
+        await page('default', `notes/from${i}`, `Made from the origin ${i}.`, { derived_from: `notes/origin${i}` });
+      }
+      for (const source of ['default', 'work', 'desk']) await page(source, 'notes/swap', `It began in ${source}.`);
+      await page('default', 'notes/onto', 'It goes to the desk.');
+      await page('default', 'notes/emptied', 'All of this goes.');
+      await page('desk', 'notes/onto', 'A deleted one lies there.', {}, true);
+      await page('default', 'memory/unattributed', facts('Works at Acme | fact | 0.9 | world | medium |  |  | chat |  | people/dana-example'));
+      await e.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence, row_num) VALUES ('default', 'people/dana-example', 'Works at Acme', 'fact', 'world', 'chat', 'memory/unattributed', 0.9, 1)");
+      // Whoever reads the old brain meanwhile sees what is committed.
+      await e.executeRaw('CREATE SCHEMA spy');
+      await e.executeRaw('CREATE TABLE spy.seen (what text)');
+      await e.executeRaw(`CREATE FUNCTION spy.look() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF TG_TABLE_NAME = 'pages' THEN INSERT INTO spy.seen SELECT source_id || '/' || slug FROM public.pages WHERE id = (to_jsonb(NEW)->>'id')::int AND deleted_at IS NULL AND (source_id, slug) IN (('default', 'notes/plan'), ('work', 'notes/origin1')) AND frontmatter->>'visibility' IS DISTINCT FROM 'private';
+        ELSE INSERT INTO spy.seen SELECT fact FROM public.facts WHERE id = (to_jsonb(NEW)->>'id')::bigint AND fact LIKE '%to leave quietly' AND visibility = 'world' AND expired_at IS NULL; END IF;
+        RETURN NULL; END $$`);
+      for (const table of ['pages', 'facts']) await e.executeRaw(`CREATE CONSTRAINT TRIGGER spy AFTER INSERT OR UPDATE ON ${table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION spy.look()`);
+    });
+    const over = await move(home);
+    expect(over.code, over.err).toBe(0);
+    const { on, put, edit, remove } = rust(home);
+    const goTo = async (slug: string, from: string, to: string) => {
+      const seen = JSON.parse((await gbrain(home, ['pages', 'move', slug, '--from', from, '--to', to, '--json'])).out) as Row;
+      const { code, err } = await gbrain(home, ['pages', 'move', slug, '--from', from, '--to', to, '--apply', '--expect', seen.hash ?? seen.expect]);
+      expect(code, err).toBe(0);
+    };
+    await edit('people/alice-example', t => t.replace('Alice works at Acme.', 'Alice works at Acme, still.'));
+    await remove('people/alice-example');
+    await on('restore_page', { slug: 'people/alice-example', source_id: 'default' });
+    await edit('people/alice-example', t => `${t}\nShe came back.\n`);
+    await edit('people/held', t => t.replace('Zed works at Acme.', 'Zed works at Acme, too.'));
+    await put('notes/draft', '# Draft\n\nThe new draft.\n');
+    await remove('notes/draft');
+    await goTo('notes/origin1', 'default', 'work');
+    await remove('notes/origin2', { purge: true, force: true });
+    await edit('notes/origin3', t => t.replace(/visibility: .*/, 'visibility: world'));
+    await remove('notes/origin4');
+    await put('notes/again', '# Again\n\nA draft that was open once.\n');
+    await edit('notes/again', makePrivate);
+    await edit('notes/again', t => t.replace('open once', 'closed'));
+    await edit('notes/again', t => t.replace(/visibility: .*/, 'visibility: world'));
+    await remove('notes/again');
+    await put('notes/again', '# Agenda\n\nFor everybody.\n');
+    await goTo('notes/swap', 'desk', 'bench');
+    await goTo('notes/swap', 'work', 'desk');
+    await goTo('notes/swap', 'default', 'work');
+    await goTo('notes/swap', 'bench', 'default');
+    await goTo('notes/onto', 'default', 'desk');
+    await goTo('notes/plan', 'hers', 'default');
+    await edit('notes/emptied', t => t.replace('All of this goes.', ''));
+    await edit('memory/unattributed', t => t.replace('people/dana-example', 'people/erin-example'));
+    await on('remember', { source_id: 'default', fact: 'Somebody lives in Austin', provenance: 'chat' });
+
+    const { code, err } = await back(home);
+    expect(code, err).toBe(0);
+    expect(await sql(home, 'SELECT DISTINCT what FROM spy.seen')).toEqual([]);
+    const pages = await sql(home, "SELECT source_id, slug, compiled_truth || timeline AS text, frontmatter->>'visibility' AS visibility, deleted_at IS NOT NULL AS deleted FROM pages");
+    const page = (slug: string, source = 'default') => pages.find(p => p.slug === slug && p.source_id === source)!;
+    expect(page('people/alice-example')).toMatchObject({ deleted: false, text: expect.stringContaining('She came back.') });
+    expect(await sql(home, "SELECT fact, visibility FROM facts WHERE fact LIKE '%to leave quietly' AND expired_at IS NULL AND entity_slug IN ('people/alice-example', 'people/held') ORDER BY fact")).toEqual(['Alice', 'Zed'].map(who => ({ fact: `${who} wants to leave quietly`, visibility: 'private' })));
+    expect(await sql(home, "SELECT active FROM takes WHERE claim = 'Alice will go' AND holder = 'bob'")).toEqual([{ active: true }]);
+    expect(page('notes/emptied').text.trim()).toBe('');
+    expect(page('notes/draft')).toMatchObject({ deleted: true, text: expect.stringContaining('The new draft.') });
+    for (const i of [1, 2, 3, 4]) expect(page(`notes/from${i}`), String(i)).toMatchObject({ deleted: false, visibility: 'private' });
+    expect([page('notes/origin1', 'work').visibility, page('notes/origin2'), page('notes/origin3').visibility, page('notes/origin4').deleted]).toEqual(['private', undefined, 'private', true] as never);
+    expect(['default', 'work', 'desk'].map(source => page('notes/swap', source).text)).toEqual(['desk', 'default', 'work'].map(was => expect.stringContaining(`It began in ${was}.`)));
+    expect([page('notes/onto'), page('notes/onto', 'desk')]).toEqual([undefined, expect.objectContaining({ deleted: false, text: expect.stringContaining('It goes to the desk.') })] as never);
+    expect([page('notes/plan', 'hers'), page('notes/plan').visibility]).toEqual([undefined, 'private'] as never);
+    expect(await sql(home, "SELECT entity_slug, fact FROM facts WHERE source_markdown_slug = 'memory/unattributed' AND expired_at IS NULL ORDER BY fact")).toEqual([{ entity_slug: null, fact: 'Somebody lives in Austin' }, { entity_slug: 'people/dana-example', fact: 'Works at Acme' }]);
+    // Postgres opens no page and gives no row another subject by a mere save, so both are named.
+    expect(page('memory/unattributed').text).toContain('people/erin-example');
+    expect(err).toContain('default/memory/unattributed: its fact "Works at Acme" is about people/erin-example there and people/dana-example here');
+    expect(err).toContain('default/notes/origin3: it is open there and private here');
+    const texts = await sql(home, "SELECT v.compiled_truth AS text, v.frontmatter->>'visibility' AS visibility FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.slug = 'notes/again'");
+    expect(page('notes/again')).toMatchObject({ visibility: null, text: expect.stringContaining('For everybody.') });
+    for (const text of ['open once', 'closed']) expect(texts.filter(v => v.text.includes(text)).length, text).toBeGreaterThan(0);
+    expect(texts.filter(v => /open once|closed/.test(v.text) && v.visibility !== 'private')).toEqual([]);
+    expect(await sql(home, "SELECT id FROM sources WHERE id = 'moved-back-aside'")).toEqual([]);
   }, 300_000);
 
   test('a gbrain that was running all along saves nothing in the old brain, and says why', async () => {
@@ -353,7 +468,9 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await put('notes/newer', '# Newer\n\nSaved after the first try.\n');
     const done = await back(home, ['--keep-beside']);
     expect(done.code, done.err).toBe(0);
-    expect(readFileSync(join(home, '.gbrain', 'moved-back', 'default', 'notes', 'nul.md'), 'utf8')).toContain('Windows can\'t have');
+    const [nul, older] = ['nul.md', 'nul.before-1.md'].map(name => readFileSync(join(home, '.gbrain', 'moved-back', 'default', 'notes', name), 'utf8'));
+    expect(nul).toContain('No folder of it either.');
+    expect([older!.includes('Windows can\'t have'), older!.includes('No folder')]).toEqual([true, false]);
     expect((await sql(home, "SELECT slug FROM pages WHERE slug LIKE 'notes/new%' OR slug = 'notes/nul' ORDER BY 1")).map(p => p.slug)).toEqual(['notes/newer']);
   }, 300_000);
 
@@ -368,16 +485,16 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
       const p = Bun.spawn([PROGRAM, 'load', folder(home), '--changes', join(home, 'changes.jsonl'), '--vectors', join(home, 'vectors.jsonl')], { stdout: 'ignore', stderr: 'inherit' });
       expect(await p.exited).toBe(0);
     };
-    await change({ PutSource: { id: 'work', owner_only: true } }, { PutSource: { id: 'desk', owner_only: true, readers: ['bob'], all_private: true } }, { PutSource: { id: 'added' } }, { PutSource: { id: 'diary', owner_only: true } }, { PutMember: { id: 'bob', email: 'bob@example.com', disabled: true } }, { PutMember: { id: 'zoe' } });
+    await change({ PutSource: { id: 'work', owner_only: true } }, { PutSource: { id: 'desk', owner_only: true, readers: ['bob'], all_private: true } }, { PutSource: { id: 'added' } }, { PutSource: { id: 'diary', owner_only: true } }, { PutSource: { id: 'theirs', readers: ['bob'] } }, { PutSource: { id: 'shelf', readers: ['owner'] } }, { PutMember: { id: 'bob', email: 'bob@example.com', disabled: true } }, { PutMember: { id: 'zoe' } });
     await edit('notes/outside', t => `${t}\nMore of it.\n`);
     await put('notes/plain', '# Plain\n\nMine.\n');
     await put('notes/clip', '---\ntrust_tier: external_untrusted\n---\n# Clip\n\nFrom a site.\n');
     const { code, err } = await back(home);
     expect(code, err).toBe(0);
-    for (const name of ['work', 'desk', 'added', 'diary', 'bob', 'zoe']) expect(err).toMatch(new RegExp(`^  ${name}: `, 'm'));
+    for (const name of ['work', 'desk', 'added', 'diary', 'theirs', 'shelf', 'bob', 'zoe']) expect(err).toMatch(new RegExp(`^  ${name}: `, 'm'));
     const sources = new Map((await sql(home, "SELECT id, config, ARRAY(SELECT member_id FROM access_member_sources m WHERE m.source_id = s.id) AS readers FROM sources s")).map(x => [x.id, x]));
-    expect(sources.get('work')).toMatchObject({ config: { federated: false }, readers: [] });
-    expect(sources.get('desk')).toMatchObject({ config: { owner_only: true } });
+    // Bob's name is still at some of them, and `owner_only` counts for him too.
+    for (const id of ['work', 'desk', 'theirs', 'shelf']) expect(sources.get(id), id).toMatchObject({ config: { owner_only: true } });
     expect(sources.get('added')).toMatchObject({ config: { federated: true }, readers: [] });
     expect(sources.get('diary')).toMatchObject({ config: { federated: false } });
     expect(await sql(home, "SELECT id FROM access_members WHERE disabled_at IS NOT NULL OR id = 'zoe' ORDER BY id")).toEqual([{ id: 'bob' }, { id: 'charlie-example' }]);

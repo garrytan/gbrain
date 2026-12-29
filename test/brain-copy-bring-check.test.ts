@@ -1,0 +1,76 @@
+/**
+ * The last look of `gbrain engine back`, which knows nothing of the steps before it.
+ *
+ * 1. Protects: a step that forgot a page, a private mark or an older text can't end with "everything is back".
+ * 2. Fails when: something is missing here, is here and gone there, or is private there and open here, and this neither closes nor names it.
+ * 3. Real database: PGLite. test/rust-next-move-engine.test.ts has the whole way back, on Postgres too.
+ */
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import type { Change, Difference, There } from '../src/core/brain-copy/bring-back.ts';
+import { holdAgainst } from '../src/core/brain-copy/bring-check.ts';
+import { atOneMoment, openFacts, pagesNamed, versionsOf, type Survey } from '../src/core/brain-copy/read-postgres.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { withEngineScope } from '../src/core/engine-scope.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { readHonorAliases } from '../src/core/search/private-visibility.ts';
+import { fillBrain } from './helpers/brain-with-everything.ts';
+
+let engine: BrainEngine, ids: Record<string, number>;
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite' } as never);
+  await engine.initSchema();
+  ids = await fillBrain(engine);
+}, 120_000);
+afterAll(() => engine.disconnect());
+
+const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); await readHonorAliases(tx); return what(tx); }), { readOnly: true });
+type Named = [number, string, string, boolean, boolean];
+const PAGES = 100_000;
+
+/** The brain there is as this one, but for what a test changes. */
+async function hold(change: (pages: Named[], facts: number[]) => Named[], changes: Change[] = [], refused: string[] = []): Promise<Difference[]> {
+  const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted: boolean }>('SELECT id, source_id, slug, deleted_at IS NOT NULL AS deleted FROM pages ORDER BY id');
+  const here = await reading(tx => pagesNamed(tx, rows.map(p => ({ source: p.source_id, slug: p.slug }))));
+  const facts: number[] = [];
+  const pages = change(here.map(p => [p.id, p.source, p.slug, p.deleted || p.hidden, !p.open]), facts);
+  const each = <T>(all: T[]) => async function* () { yield* all; };
+  const there: There = { changes: each(changes), pages: each(pages), privateFacts: each(facts) };
+  const out: Difference[] = [];
+  await holdAgainst(engine, reading, { factsAfter: PAGES } as Survey, { facts: 1000 }, there, new Set(refused), out);
+  return out;
+}
+const lost = (name: string, how: string) => ({ name, how, what: 'lost' as const });
+
+test('two brains that are the same differ in nothing', async () => {
+  expect(await hold(pages => pages)).toEqual([]);
+});
+
+test('a page that is in only one of them is named', async () => {
+  const found = await hold(pages => [...pages.filter(p => p[2] !== 'notes/exact').map((p): Named => (p[2] === 'notes/remade' ? p : p[2] === 'notes/linked' ? [p[0], p[1], p[2], true, p[4]] : p[2] === 'notes/deleted' ? [p[0], p[1], p[2], false, p[4]] : p)),
+    [999, 'default', 'notes/forgotten', false, false], [998, 'default', 'notes/nul', false, false]], [], ['default/notes/nul']);
+  expect(found).toEqual([lost('default/notes/deleted', 'it is deleted here'), lost('default/notes/linked', 'it is deleted there'), lost('default/notes/forgotten', 'it is missing'), lost('default/notes/exact', 'it isn\'t there any more')]);
+});
+
+test('what is private there is closed here, and named if that fails', async () => {
+  const [open] = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM facts WHERE fact = 'Alice works at Widget'");
+  const found = await hold((pages, facts) => {
+    facts.push(PAGES + Number(open!.id));
+    return pages.map((p): Named => (['companies/acme-example', 'notes/long'].includes(p[2]) ? [p[0], p[1], p[2], p[3], true] : p));
+  });
+  // A page that is stored in pieces can't be marked.
+  expect(found).toEqual([lost('default/notes/long', 'it is private there and open here')]);
+  expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'companies/acme-example' }]))).toMatchObject([{ open: false }]);
+  expect(await reading(tx => openFacts(tx, [Number(open!.id)]))).toEqual([]);
+});
+
+test('an older text that isn\'t here is named, and one that was private there is closed', async () => {
+  const alice = ids['people/alice-example']!;
+  const before = await reading(tx => versionsOf(tx, alice));
+  const wasOpen = before.filter(v => v.open).map(v => v.id);
+  expect(wasOpen.length).toBeGreaterThan(1);
+  const change = (versions: Change['versions'], open_versions: number[]): Change => ({ number: alice, current: true, page: { source: 'default', slug: 'people/alice-example' }, file: '# Alice\n\nShe is new.\n', versions, open_versions });
+  expect(await hold(pages => pages, [change([[7001, { truth: 'Nobody brought this.', timeline: '' }]], [7001, ...wasOpen])])).toEqual([lost('default/people/alice-example', 'something that it said before is missing')]);
+  expect(await hold(pages => pages, [change([], wasOpen.slice(0, 1))])).toEqual([]);
+  expect((await reading(tx => versionsOf(tx, alice))).filter(v => v.open).map(v => v.id)).toEqual(wasOpen.slice(0, 1));
+});

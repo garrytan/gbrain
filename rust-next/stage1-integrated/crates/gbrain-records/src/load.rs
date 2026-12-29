@@ -8,7 +8,7 @@ use crate::rows::{
     Body, Chunk, Fact, FollowedTo, Link, Loading, Page, Row, Saving, Settings, Take, TimelineEntry,
     Version,
 };
-use crate::store::{COPIED_TO, Reader, Result, STORE, Snapshot, Store, Tables, Writer, refuse};
+use crate::store::{COPIED_TO, Called, Reader, Result, STORE, Snapshot, Store, Tables, Writer, refuse};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -599,6 +599,24 @@ impl<T: Tables> Reader<T> {
             ("facts", all::<Fact, T>(self)?),
             ("settings", all::<Settings, T>(self)?),
         ]))
+    }
+    /// The last page of this name, if it's deleted and came with the copy, or 0. What its file doesn't say is only on that one.
+    pub(crate) fn copied_and_deleted(&self, source: &str, slug: &str) -> Result<u64> {
+        let mut last = (0, 0);
+        let mut was_copied = false;
+        for (page, how) in self.called(source, slug)? {
+            let Some(row) = self
+                .get::<Page>(page, 0)?
+                .filter(|_| how == Called::Deleted)
+            else {
+                continue;
+            };
+            if (row.updated_lsn, page) > last {
+                last = (row.updated_lsn, page);
+                was_copied = is_copied(&row.kept) && !row.words_purged;
+            }
+        }
+        Ok(if was_copied { last.1 } else { 0 })
     }
 }
 

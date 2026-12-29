@@ -25,7 +25,7 @@ The old brain is still there, as it was. It takes no saves, so nobody goes on wr
 It doesn't move yet:
 
 - a brain with a source that has its files in a folder of their own, such as a Git checkout that `gbrain sync` reads (`sources.local_path`);
-- a brain whose address is only in `GBRAIN_DATABASE_URL` or `DATABASE_URL`: write it into `config.json` first.
+- a brain whose address is only in `GBRAIN_DATABASE_URL` or `DATABASE_URL`, in your shell or in `~/.gbrain/.env`: write it into `config.json` first.
 
 ## Back
 
@@ -39,14 +39,16 @@ that were made since. A purged page is purged there too. Then it compares, opens
 It goes back only if everything arrived. Otherwise it names what differs, the Rust engine stays in use, and nothing you saved is lost:
 
 - **A page says something else, or the old brain doesn't take it.** Postgres refuses a few names, such as `notes/nul`, and drops fields that only its own checks may set, such as `embed_skip`. `gbrain engine back --keep-beside` goes back all the same, and writes the
-  text those pages have on the Rust engine to `~/.gbrain/moved-back/<source>/<page>.md`. Private pages are among them, and only you can read these files.
+  text those pages have on the Rust engine to `~/.gbrain/moved-back/<source>/<page>.md`, with what they said before beside it. Private pages are among them, and only you can read these files.
 - **Something is missing, or something private would be open.** That always stops it.
 
 `gbrain engine back --discard` opens the old brain without what was saved since. The folder of the Rust engine stays. Use it if that folder is lost.
+If `gbrain engine back` had begun before, the old brain has part of what was saved by then, and purged pages are gone from it. The command says so.
 
 Some things are different afterwards:
 
-- **Who reads a source or a page.** What was narrowed on the Rust engine is narrowed in the old brain. What was opened to more people, and members who were added, are only named: add them yourself. A source that was added is there, without a folder.
+- **Who reads a source.** If others read a source on the Rust engine than in the old brain, only you read it in the old brain afterwards, and a member whose reading was changed is disabled there. Both are named, and gbrain doesn't guess which of the two you meant.
+  Members who were added are only named: add them yourself. A source that was added is there, without a folder.
 - **Embeddings.** Changed pages have new passages. `gbrain embed --stale` makes and pays for their embeddings. Until then words find them.
 - **Links and timeline entries of a changed page** are read again from its text, as with any save.
 

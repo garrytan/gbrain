@@ -276,6 +276,9 @@ pub struct Saving {
     /// Git has it already, and somebody put back what was there before. It only waits for somebody to settle it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undone: bool,
+    /// Its files were deleted and are back as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restores: bool,
     /// For whoever asks with this save's number again.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub answer: Value,

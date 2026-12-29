@@ -316,10 +316,30 @@ export async function readPages(tx: Reader, seen: Survey, ids: number[]): Promis
 }
 
 /** The facts on this page, and whether everybody who may read it gets them. */
-export async function factsOn(tx: Reader, page: { source: string; slug: string }): Promise<Array<{ text: string; open: boolean; private: boolean; ended: boolean }>> {
+export async function factsOn(tx: Reader, page: { source: string; slug: string }): Promise<Array<{ text: string; subject: string; open: boolean; private: boolean; ended: boolean }>> {
   noteSchemaVersion(tx, LATEST_VERSION);
-  return (await tx.executeRaw<Raw>(`SELECT f.fact, ${openFact(await resolveReadEligibility({ engine: tx }))} AS open, f.visibility, f.expired_at IS NOT NULL AS ended FROM facts f WHERE (f.source_id, f.source_markdown_slug) = ($1, $2)`, [page.source, page.slug]))
-    .map(f => ({ text: s(f.fact), open: f.open === true, private: f.visibility !== 'world', ended: f.ended === true }));
+  return (await tx.executeRaw<Raw>(`SELECT f.fact, f.entity_slug, ${openFact(await resolveReadEligibility({ engine: tx }))} AS open, f.visibility, f.expired_at IS NOT NULL AS ended FROM facts f WHERE (f.source_id, f.source_markdown_slug) = ($1, $2)`, [page.source, page.slug]))
+    .map(f => ({ text: s(f.fact), subject: s(f.entity_slug), open: f.open === true, private: f.visibility !== 'world', ended: f.ended === true }));
+}
+
+/** The pages of these names, and whether everybody who may read its source reads each. `hidden` is one that nobody gets, the owner included. */
+export interface Named { id: number; source: string; slug: string; deleted: boolean; hidden: boolean; open: boolean }
+export async function pagesNamed(tx: Reader, names: ReadonlyArray<{ source: string; slug: string }>): Promise<Named[]> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT p.id, p.source_id, p.slug, p.deleted_at IS NOT NULL AS deleted, NOT ${pageShown(await resolveReadEligibility({ engine: tx }))} AS hidden, ${openPage('p')} AS open
+    FROM unnest($1::text[], $2::text[]) AS n(source_id, slug) JOIN pages p ON (p.source_id, p.slug) = (n.source_id, n.slug)`, [names.map(x => x.source), names.map(x => x.slug)]))
+    .map(p => ({ id: n(p.id), source: s(p.source_id), slug: s(p.slug), deleted: p.deleted === true, hidden: p.hidden === true, open: p.open === true }));
+}
+/** Those of these facts that everybody who may read their source gets. */
+export async function openFacts(tx: Reader, ids: number[]): Promise<number[]> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT f.id::text AS id FROM facts f WHERE f.id = ANY($1::bigint[]) AND ${openFact(await resolveReadEligibility({ engine: tx }))}`, [ids])).map(f => n(f.id));
+}
+/** What the page said before, each with a hash of its text, and whether whoever may read the page gets it. */
+export async function versionsOf(tx: Reader, page: number): Promise<Array<{ id: number; at: string; text: string; open: boolean }>> {
+  noteSchemaVersion(tx, LATEST_VERSION);
+  return (await tx.executeRaw<Raw>(`SELECT v.id, ${time('v.snapshot_at')} AS at, md5(COALESCE(v.compiled_truth, '') || E'\\n' || COALESCE(v.timeline, '')) AS text, ${openVersion()} AS open FROM page_versions v WHERE v.page_id = $1 ORDER BY v.id`, [page]))
+    .map(v => ({ id: n(v.id), at: s(v.at), text: s(v.text), open: v.open === true }));
 }
 
 async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
