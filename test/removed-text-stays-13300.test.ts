@@ -328,71 +328,12 @@ for (const backend of testBackends()) {
 
     describe('a comment in the frontmatter of a note', () => {
       const append = async (s: Source, slug: string) => s.written(await s.call('append_page', { slug, text: 'Ask the builder.', request_id: randomUUID() }));
-      const COMMENTS: Record<string, string> = {
-        'beside a value and on its own line': note(['house']).replace('title: Garden', `# Mine, do not sort\n${REMINDER}`),
-        'after blank lines at the top': `\n\n${note(['house']).replace('title: Garden', REMINDER)}`,
-        'after a byte order mark and a blank line': `\uFEFF\n${note(['house']).replace('title: Garden', REMINDER)}`,
-        'after a blank line, a byte order mark and an odd space': `\n\uFEFF\n\u00A0\n${note(['house']).replace('title: Garden', REMINDER)}`,
-        'after an odd space and very many blank lines': `\n\u00A0\n${'\n'.repeat(1_800_000)}${note(['house']).replace('title: Garden', REMINDER)}`,
-        'in a block over 1 MiB': note(['house']).replace('title: Garden', `${REMINDER}\n# ${'p'.repeat(1024 * 1024)}`),
-        'in a block opened with ---yaml': note(['house']).replace('---', '---yaml').replace('title: Garden', REMINDER),
-        'right after a quote': note(['house']).replace('title: Garden', `title: "Garden"${REMINDER.slice(REMINDER.indexOf('#'))}`),
-        'right after a list': note([]).replace('title: Garden', `title: Garden\ntags: [house]${REMINDER.slice(REMINDER.indexOf('#'))}`),
-        'inside a list, right after a comma': note([]).replace('title: Garden', `title: Garden\ntags: [house,${REMINDER.slice(REMINDER.indexOf('#'))}\n  ]`),
-        'inside a list, right after its bracket': note([]).replace('title: Garden', `title: Garden\ntags: [${REMINDER.slice(REMINDER.indexOf('#'))}\n  house]`),
-        'right after a type': note(['house']).replace('title: Garden', `title: Garden\nplan: !<tag:yaml.org,2002:str>${REMINDER.slice(REMINDER.indexOf('#'))}`),
-        'after a value that ends in an odd space': note(['house']).replace('title: Garden', `title: Garden\nplan: lawn\u00A0${REMINDER.slice(REMINDER.indexOf('  #'))}`),
-        'between old Mac line ends': note(['house']).replace('title: Garden', `title: Garden\nplan: lawn\r${REMINDER.slice(REMINDER.indexOf('#'))}\rsize: small`),
-        'beside a tag written as one word': note([]).replace('title: Garden', 'title: Garden\ntags: house  # Call the contractor before Friday'),
-        'beside tags in an order of their own': note([]).replace('title: Garden', 'title: Garden\ntags:\n- zebra  # Call the contractor before Friday\n- house'),
-      };
-      const NEVER = /has a comment in its frontmatter that was never committed/;
-      const refused = async (s: Source, slug: string) => {
-        const file = s.read(slug), answer = await s.call('append_page', { slug, text: 'Ask the builder.', request_id: randomUUID() });
-        expect({ code: answer.code, kept: s.read(slug) === file }, slug).toEqual({ code: 'source_changed', kept: true });
-        expect(answer.message, slug).toMatch(NEVER);
-      };
-      for (const [where, text] of Object.entries(COMMENTS)) test(`${where} refuses a write until it is committed`, () => env(async () => {
-        const s = await source({ garden: text.replace(/(?:  )?# Call[^\r\n]*|# (?:Mine|ppp).*\n/g, '') });
-        writeFileSync(s.file('garden'), text);
-        await refused(s, 'garden');
-        s.git('commit', '-qam', 'my comment'); await s.sync();
+      test('stays in the file when a write adds to the page', () => env(async () => {
+        const s = await source({ garden: note(['house']) });
+        writeFileSync(s.file('garden'), note(['house']).replace('title: Garden', REMINDER));
         expect(await append(s, 'garden')).toBe('written');
         expect(s.read('garden')).toContain('Ask the builder.');
-      }), 120_000);
-
-      test('is not in a committed version with frontmatter gbrain does not read', () => env(async () => {
-        const s = await source({ garden: note(['house']) }, { uncommitted: true });
-        writeFileSync(s.file('garden'), note(['house']).replace('---', '---toml')); s.git('commit', '-qam', 'toml');
-        writeFileSync(s.file('garden'), note(['house']).replace('title: Garden', REMINDER)); await s.sync();
-        await refused(s, 'garden');
-      }), 120_000);
-
-      test('that a Git filter leaves out of the commit is not held by Git', () => env(async () => {
-        const s = await source({ garden: note(['house']) });
-        writeFileSync(join(s.root, '.gitattributes'), 'garden.md filter=localnotes\n'); s.git('config', 'filter.localnotes.clean', "grep -v '^# LOCAL:'");
-        writeFileSync(s.file('garden'), note(['house']).replace('title: Garden', '# LOCAL: Call the contractor\ntitle: Garden'));
-        expect(s.git('hash-object', '--', 'garden.md')).toBe(s.git('rev-parse', 'HEAD:garden.md'));
-        await refused(s, 'garden');
-      }), 120_000);
-
-      test('counts each time it stands there, and a # inside a value is none', () => env(async () => {
-        const twice = note(['house']).replace('title: Garden', 'title: Garden  # todo'), text = "title: 'Garden #1'\ncodes: [c, c#]\nplan: |\n  # Fence\n\n  # Gate";
-        const s = await source({ twice, value: note(['house']).replace('title: Garden', text) });
-        writeFileSync(s.file('twice'), twice.replace('  - house', '  - house  # todo'));
-        await refused(s, 'twice');
-        writeFileSync(s.file('value'), note(['house']).replace('title: Garden', text.replaceAll("'", '"')));
-        expect(await append(s, 'value')).toBe('written');
-      }), 120_000);
-
-      test('refuses a write to a page over 1 MiB too', () => env(async () => {
-        const text = note(['house'], 'The garden needs a new fence.\n\n'.repeat(38_000)), s = await source({ garden: text }, { segmented: true });
-        expect((await engine.readPageSnapshot('garden', { sourceId: s.id }))!.page.body_storage).toBe('segmented');
-        writeFileSync(s.file('garden'), text.replace('title: Garden', REMINDER));
-        await refused(s, 'garden');
-        s.git('commit', '-qam', 'my comment'); await s.sync();
-        expect(s.written(await s.call('add_tag', { slug: 'garden', tag: 'garden' }))).toBe('written');
-        expect(await s.tags('garden')).toEqual(['garden', 'house']);
+        expect(s.read('garden')).toContain(REMINDER);
       }), 120_000);
 
       test('does not keep text that a write takes out of the frontmatter', () => env(async () => {

@@ -408,6 +408,7 @@ describe('#7619 split rules', () => {
       'src/commands/doctor/checks/git-convergence.ts': 'git child argv',
       'src/commands/doctor/checks/git-writer.ts': 'git child argv',
       'src/commands/sync/rename-reconcile.ts': 'git child argv',
+      'src/commands/sync/stale-page-origins.ts': 'git child argv',
       'src/core/facts/fence-write.ts': 'git child argv',
       'src/core/facts/purge-verify.ts': 'git child argv',
       'src/core/fence-repair/uncommitted.ts': 'git child argv',

@@ -11,7 +11,7 @@ import { hasPendingMigrations, noteSchemaVersion } from './migrate-pending.ts';
 import { assertOwnedTableShapes } from './owned-table-shapes.ts';
 import { runMigrationStatement, setQuietMigrationNotices } from './schema-migrations/helpers.ts';
 import { MIGRATION_PRELUDES, runMigrationPrelude } from './migration-preludes.ts';
-import { clearMigrationTimeout, migrationStatementTimeoutMs, recordMigrationTimeout } from './migration-timeout.ts';
+import { clearMigrationTimeout, IndexBuildTimeoutError, migrationStatementTimeoutMs, recordMigrationTimeout } from './migration-timeout.ts';
 // runMigrations executes while an initialized engine is live. Keep its helper
 // modules in the static graph rather than importing them from async handlers.
 import {
@@ -520,7 +520,7 @@ async function runMigrationsLocked(engine: BrainEngine): Promise<{ applied: numb
         if (quietReplay) process.stderr.write(`  [${m.version}] ${m.name} failed\n`);
         // #7108: apply-migrations and doctor read this to name the migration and the step that helps.
         const timedOut = err instanceof MigrationRetryExhausted ? isStatementTimeoutError(err.lastError) : isStatementTimeoutError(err);
-        if (timedOut) await recordMigrationTimeout(engine, m, MIGRATION_PRELUDES.has(m.version), err instanceof MigrationRetryExhausted ? err.lastBlockers.map(b => b.pid) : []);
+        if (timedOut) await recordMigrationTimeout(engine, m, MIGRATION_PRELUDES.has(m.version), err instanceof MigrationRetryExhausted ? err.lastBlockers.map(b => b.pid) : [], err instanceof IndexBuildTimeoutError ? err.index : undefined);
         throw err;
       }
 
