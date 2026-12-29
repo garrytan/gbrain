@@ -698,11 +698,13 @@ src/core/persistence/segmented-apply.ts	stageSegmentedImport	field	INLINE	input.
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	call:serializePageToMarkdown	SEGW	assertInlineBody first
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	field	SEGW	assertInlineBody after the identity check (tag and timeline writes refuse)
 src/core/persistence/sync-delete-tombstones.ts	syncDeleteKeepWithTwin	sql	INLINE	segmented versions compare content_hash or fail closed to keep the tombstone from purge; compiled_truth and timeline are compared only when both rows are inline without content_hash
+src/core/persistence/sync-prepare.ts	importedFile	call:serializePageToMarkdown	SEGW	lane 1d file: moved here from prepareSyncMutation
 src/core/persistence/sync-prepare.ts	prepareManagedSyncCode	field	INLINE	code pages are never segmented
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	call:serializePageToMarkdown	SEGW	lane 1d file
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	field	SEGW	lane 1d file: preserveProtectedTakes over fenceBody (an unread body is fence-free)
 src/core/persistence/sync-undone-rename.ts	undoesRename	sql	INLINE	segmented versions compare content_hash directly (insertSegmentedVersion stores content_hash); compiled_truth and timeline fallback runs only when both rows are inline without content_hash
 src/core/persistence/takes-prepare.ts	prepare	call:serializePageToMarkdown	SEGW	
+src/core/persistence/unimported-file.ts	pageCameFromBytes	field	INLINE	asked only with the text of an inline page: the caller passes null for a segmented one, which answers false first
 src/core/persistence/valid-time-advisory.ts	bodyKey	field	INLINE	text compare for inline pages only; a segmented page compares content_hash, which also covers frontmatter, so its date-only edit reads as a body change
 src/core/persistence/valid-time-advisory.ts	withValidTimeAdvisory	sql	INLINE	reads the written page's body columns, NULL for a segmented page (bodyKey then compares content_hash)
 src/core/persistence/writer-guard-schema.ts	MANAGED_WRITER_GUARD_FUNCTION_SQL	sql	STREAM	managed-writer guard tuple (lane 1a adds body_generation)
@@ -850,6 +852,7 @@ src/core/search/safe-chunks.ts	bodyWriteChunkVersion	sql	SEGW	spliced into inlin
 src/core/search/safe-chunks.ts	protectedBodyFilter	sql	META	segmented page: body_flags.has_protected decides, missing flag counts as protected (fail closed)
 src/core/search/safe-chunks.ts	protectedTakesFilter	sql	META	segmented page: body_flags.has_protected decides, missing flag counts as protected (fail closed)
 src/core/secret-store/marker-sql.ts	pageHoldsSql	sql	INLINE	presence check on inline columns in SQL; a segmented body is not read here, and restore reads its segments through readSegmentedBody
+src/core/secret-store/restore-files.ts	asPageMarks	field	INLINE	reads the markers of a snapshot whose segmented body materializedSnapshot already made a string
 src/core/secret-store/restore.ts	previewRestore	sql	INLINE	presence check on inline columns in SQL; a segmented page counts as a hit and the apply reads it whole
 src/core/shared-skills/migration-export.ts	exportInventory	call:serializeMarkdown	INLINE	
 src/core/shared-skills/migration-export.ts	exportInventory	field	INLINE	
@@ -882,6 +885,8 @@ src/core/trust/held-removals.ts	heldRow	sql	SEGW	inline body only; acceptHeldRem
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	field	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
 src/core/trust/hidden-inputs.ts	quotesHiddenRows	sql	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
 src/core/trust/label-lowerings.ts	listLabelLowerings	sql	INLINE	read-only listing compares inline bodies in SQL (no body leaves the database); a segmented page or version (compiled_truth NULL) is classed unreadable
+src/core/trust/page-handlers.ts	claimOriginMarkdown	call:serializePageToMarkdown	SEGW	reads the page through materializedPage; the import or maintenance publish stores it by body policy
+src/core/trust/page-handlers.ts	claimOriginMarkdown	field	SEGW	reads the page through materializedPage
 src/core/trust/page-handlers.ts	markdownWithoutMarker	call:serializeMarkdown	SEGW	
 src/core/trust/page-handlers.ts	markdownWithoutMarker	field	SEGW	
 src/core/trust/page-handlers.ts	plannedProvenanceRestore	call:serializeMarkdown	SEGW	refuses a segmented page (assertInlineBody); gbrain repair provenance lists segmented pages needs_review

@@ -1181,7 +1181,7 @@ async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: Pass
   const writes = adopt.map((entry): RecordWrite => {
     const prior = records.get(entry.pageId!);
     const { sourcePath } = passEntryPaths(level, entry.path);
-    const base: Omit<SyncImportProvenance, 'recorded_at' | 'validated'> = prior ? (({ recorded_at: _r, validated: _v, ...rest }) => rest)(prior)
+    const base: Omit<SyncImportProvenance, 'recorded_at' | 'validated'> = prior ? (({ recorded_at: _r, validated: _v, file_tags, ...rest }) => file_tags && prior.blob_oid === entry.state.level ? { ...rest, file_tags } : rest)(prior)
       : { source_id: level.sourceId, incarnation: level.incarnation, page_id: entry.pageId!, origin: sourcePath, raw_sha256: entry.state.levelSha256 ?? '', gbrain_version: VERSION, working: level.mode === 'working' };
     const written = entry.state.attested?.hash != null && entry.state.levelSha256 === entry.state.attested.hash ? entry.state.attested.hash : null;
     return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, ...(written !== null ? { raw_sha256: written, disk_sha256: written } : {}), blob_oid: entry.state.level!,

@@ -1168,14 +1168,14 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). It is a hand edit, and nothing else
 about GBrain changes: PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
 > **Not fully separate.** Pages a caller can't read are never shown or counted, but how long a search takes can depend on them. Keep what other people
 > must not even suspect in a brain of its own.
 
-Build the program from a checkout of this repository, then name it in the config:
+`gbrain engine install rust-next` fetches the program of your release, for Mac and Linux, on Intel and ARM. Any command that needs it does the same. To use one that you built from a checkout of this repository, name it in the config:
 
 ```bash
 cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
@@ -1195,6 +1195,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. If it isn't ready after 50 seconds, the command
   says `rust_engine_starting` and the engine goes on. `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. A brain of a million pages opens in 10 to 30 seconds, and takes about 20 minutes when its database has to be made again from Git. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
+- **Where the program comes from.** It isn't in the gbrain download. Without `rust_next_bin` (or `GBRAIN_RUST_NEXT_BIN`) gbrain uses `~/.gbrain/engines/<release>/gbrain-engine`, and fetches it if it isn't there: about 3 MB, from its own
+  release on GitHub. Before anything of it is unpacked or started, GBrain checks the file against GitHub's record of what our release workflow built, as `gbrain upgrade` does for gbrain itself. Offline, a program that is there is enough.
+  After an upgrade, `gbrain post-upgrade` or the first command fetches the new one, and an engine of the earlier release that still runs is stopped and replaced. If the new one can't be fetched, that one goes on. The program of the release before stays, older ones are deleted. A program that you named is never replaced.
+- **What it says of itself.** `gbrain doctor` and `gbrain engine status` name the engine, its folder and its program. `gbrain init` leaves such a brain as it is, and `gbrain post-upgrade` has no database to migrate.
 - **From Postgres.** `gbrain engine copy --to <folder>` fills a new folder from a Postgres brain and compares both, row by row ([guide](../guides/copy-to-rust-engine.md)).
   Each page that can have one gets a file: `files/<source>` is a repository without a remote, and what is private stays out of its commits, as below. The files are written and committed after the last row is saved, in one step that starts
   again if it was cut short, and nothing opens the folder before that. Each row that came with a page remembers what the page's file said of it, so a later change to the file leaves it alone unless it changes just that line.
@@ -1230,9 +1234,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **Links.** `resolve_slugs` finds a page by a part of its name. `get_backlinks` says what links to it: now, on a day (`as_of`), or ever, with the dates (`status: "all"`). `traverse_graph` follows links step by step. `list_pages` gives the pages that changed last, or all of them by name or time.
   `entity` is the card of somebody or something: how its page begins, what is open, its relationships with their dates, its newest facts and the pages that link to it. It takes a name, an alias or a slug, or up to 50 of them. `entity_timeline` tells what happened to it, the oldest first, and `get_recent_salience` (`gbrain salience`) which pages changed lately.
   A link counts only if the caller may read the pages at both ends and the one that says it, and no count, type or notice tells of others. `whoami` says who the caller is to the brain, what he can read and where his saves go; `facts_source` is where `remember` puts facts, if that is another source.
-- **HTTP.** `gbrain serve --http` answers on 127.0.0.1. `http_tokens` in `config.json` lists each token's SHA-256 and its one member:
-  `[{"sha256": "…", "member": "alice", "name": "Alice's laptop", "source": "team", "read_only": false}]`. The last three are optional: a name for Git, the source it saves to, and whether it only
-  reads. It is read again for each request.
+- **HTTP, with a key for each agent.** `gbrain serve --http` answers on 127.0.0.1. `gbrain auth create <name>` makes a key and shows it once. With `--member <id>` it reads and saves as that member; without, it reads and saves only what isn't private, as plain
+  `gbrain serve` over stdio does. `--source <id>` is where it saves if a call names no source, and with `--scopes read` it can't save. The key's name is in Git with everything it saves. `gbrain auth list` shows them, and after `gbrain auth revoke <name>` the next request
+  with it gets 401. Each stands by its SHA-256 in a file of its own, `http-keys/<name>.json` beside `config.json`. A key written by hand can stand in `config.json` instead: `"http_tokens": [{"sha256": "…", "member": "alice", "name": "alice-laptop", "source": "team", "read_only": false}]`, with `"member": null` for nobody's. Both are read again for each request.
+  `/health` answers without a key and says nothing about the brain. Signing in with OAuth, the admin page and keys that read only some sources aren't there.
 - **Who gets nothing.** An unknown or disabled member, also in a session that is already open: the error is `access_member_disabled`, and the question goes to no embedding model. A token that isn't listed gets 401. A request that names
   other people or a room (`on_behalf_of`, `room`, `guest`) is refused.
 - **What changes meanwhile.** If a page the caller could read is made private, taken away or purged while a question is answered, or anything the answer rests on is

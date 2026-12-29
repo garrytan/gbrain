@@ -54,6 +54,7 @@ import {
 } from './fence-shared.ts';
 import { findLineOutsideFencedCode, indexOfOutsideCode, locateOutsideCode, protectedRegions, repeatsOutsideCode, scanMarkdownCode, unclosedCodeFenceStart } from './fence-scan.ts';
 import { isOpPageSlug } from './page-slug-grammar.ts';
+import { joinClaimOrigin, splitClaimOrigin, type ClaimOrigin } from './facts/claim-origin.ts';
 
 /**
  * The page a fact saved without an entity is a row of (GBRA-190 G4, D3). On a strict source it also holds a fact whose
@@ -141,6 +142,8 @@ export interface ParsedFact {
   validUntil?: string;
   source?: string;
   context?: string;
+  /** Who made the claim, from the note that ends the `context` cell (facts/claim-origin.ts); `context` is the text before it. */
+  origin?: ClaimOrigin;
   active: boolean;        // false when claim was wrapped in `~~ ~~`
   /**
    * v0.32.2 strikethrough semantics. Both are mutually exclusive with `active=true`.
@@ -510,7 +513,7 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
     }
 
     const { text: claimText, struck } = stripStrikethrough(claimRaw);
-    const context = parseStringCell(contextRaw);
+    const { context, origin } = splitClaimOrigin(parseStringCell(contextRaw));
     const supersededBy = struck ? parseSupersededByFromContext(context) : undefined;
     const forgotten    = struck && parseForgottenFromContext(context);
 
@@ -525,6 +528,7 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
       validUntil: parseStringCell(validUntilRaw),
       source:     parseStringCell(sourceRaw),
       context,
+      ...(origin ? { origin } : {}),
       active: !struck,
       supersededBy,
       forgotten,
@@ -667,7 +671,7 @@ export function renderFactsTable(facts: ParsedFact[], opts: { plainNumbers?: boo
   const rows = facts.map(f => {
     const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
     const confidenceCell = !opts.plainNumbers && f.writtenConfidence && parsePlainNumberCell(f.writtenConfidence) === f.confidence ? escapeFenceCell(f.writtenConfidence) : formatConfidence(f.confidence);
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${confidenceCell} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? '')} | ${escapeFenceCell(f.validUntil ?? '')} | ${escapeFenceCell(f.source ?? '')} | ${escapeFenceCell(f.context ?? '')} |`;
+    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${confidenceCell} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? '')} | ${escapeFenceCell(f.validUntil ?? '')} | ${escapeFenceCell(f.source ?? '')} | ${escapeFenceCell(joinClaimOrigin(f.context, f.origin))} |`;
     if (!wide) return base;
     const valueCell = f.claimValue === undefined ? '' : !opts.plainNumbers && f.writtenClaimValue && parseNumericCell(f.writtenClaimValue) === f.claimValue ? f.writtenClaimValue : String(f.claimValue);
     const typed = `${base} ${escapeFenceCell(f.claimMetric ?? '')} | ${escapeFenceCell(valueCell)} | ${escapeFenceCell(f.claimUnit ?? '')} | ${escapeFenceCell(f.claimPeriod ?? '')} |`;
@@ -940,6 +944,7 @@ function factRow(newRow: NewFactRow, rowNum: number): ParsedFact {
     validUntil: newRow.validUntil,
     source: newRow.source,
     context: newRow.context,
+    ...(newRow.origin ? { origin: newRow.origin } : {}),
     active: newRow.active ?? true,
     // v0.35.4 — typed-claim pass-through. When undefined the renderer
     // stays at the 10-cell shape so unrelated edits don't widen the
