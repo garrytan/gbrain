@@ -404,6 +404,14 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
         return undefined;
       });
 
+      // 6b. Removing a source rewrites grants; the plugin never removes one.
+      build.onResolve({ filter: /^\.\/service\.ts$/ }, (args) => {
+        if (norm(args.importer).endsWith('src/core/grants/removed-source.ts')) {
+          return { path: 'unused-dynamic-stub', namespace: virtualNamespace };
+        }
+        return undefined;
+      });
+
       // 7. Real read-only segmented body materializer for Direct Postgres core-memory reads.
       build.onResolve({ filter: /(?:persistence\/segmented-apply|page-body\/ingest)\.ts$/ }, (args) => {
         if (norm(args.importer).endsWith('src/core/core-memory.ts')) {
