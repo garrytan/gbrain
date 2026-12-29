@@ -168,7 +168,7 @@ async function seedMembersAndTokens(engine: BrainEngine, sourceId: string): Prom
   return tokens;
 }
 
-async function remoteReadRaw(engine: BrainEngine, sourceId: string, token: string, op: string, params: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+async function remoteReadRaw(engine: BrainEngine, sourceId: string, token: string, op: string, params: Record<string, unknown>): Promise<{ text: string; result: string; isError: boolean }> {
   __resetPrivateVisibilityCacheForTests();
   const provider = new GBrainOAuthProvider({
     sql: sqlQueryForEngine(engine),
@@ -184,7 +184,7 @@ async function remoteReadRaw(engine: BrainEngine, sourceId: string, token: strin
     takesHoldersAllowList: auth.takesHoldersAllowList ?? ['world'],
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
   });
-  return { text: out.content.map(c => c.text).join('\n'), isError: out.isError === true };
+  return { text: out.content.map(c => c.text).join('\n'), result: out.content[0]?.text ?? '', isError: out.isError === true };
 }
 
 async function remoteRead(engine: BrainEngine, sourceId: string, token: string, op: string, params: Record<string, unknown>): Promise<string> {
@@ -651,11 +651,20 @@ for (const kind of testBackends()) {
       }, 120_000);
     }
 
-    for (const scenario of ['purged', 'late purge', 'late withdrawal'] as const) {
+    test('original subject: managed purged claim is left out and the rest of the group is saved', async () => {
+      await withOrigin(engine, 'managed', [NOVEL, FORGOTTEN], async s => {
+        await s.purge();
+        expect(await s.extract()).toMatchObject({ inserted: 1, duplicate: 0, withdrawn_skipped: 1 });
+        expect(await s.active()).toEqual([NOVEL]);
+        expect(await s.page()).toContain(NOVEL);
+        expect(await s.page()).not.toContain(FORGOTTEN);
+      });
+    }, 120_000);
+
+    for (const scenario of ['late purge', 'late withdrawal'] as const) {
       test(`original subject: managed ${scenario} refuses the entire group`, async () => {
         await withOrigin(engine, 'managed', [NOVEL, FORGOTTEN], async s => {
-          if (scenario === 'purged') await s.purge();
-          else installFaultHook(async (point, detail) => {
+          installFaultHook(async (point, detail) => {
             if (point !== 'consumer:prepared' || detail.operation !== 'extract_facts' || detail.sourceId !== s.sourceId) return;
             await (scenario === 'late purge' ? s.purge() : s.withdraw());
           });
@@ -1029,7 +1038,7 @@ for (const kind of testBackends()) {
               request_id: randomUUID(),
             });
             expect(aliceRes.isError, aliceRes.text).toBe(false);
-            const aliceJson = JSON.parse(aliceRes.text) as { inserted: number; duplicate: number; fact_ids: number[] };
+            const aliceJson = JSON.parse(aliceRes.result) as { inserted: number; duplicate: number; fact_ids: number[] };
             expect(aliceJson.inserted).toBe(1);
             expect(aliceJson.duplicate).toBe(0);
             expect(aliceJson.fact_ids).toHaveLength(1);
@@ -1047,7 +1056,7 @@ for (const kind of testBackends()) {
               request_id: randomUUID(),
             });
             expect(ownerOpenRes.isError, ownerOpenRes.text).toBe(false);
-            const ownerOpenJson = JSON.parse(ownerOpenRes.text) as { inserted: number; duplicate: number; fact_ids: number[] };
+            const ownerOpenJson = JSON.parse(ownerOpenRes.result) as { inserted: number; duplicate: number; fact_ids: number[] };
             expect(ownerOpenJson).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: [openPrivateFact.id] });
 
             //    - Must NOT dedup against visibility: private page NORMAL_PRIVATE while excludePrivate=true.
@@ -1058,7 +1067,7 @@ for (const kind of testBackends()) {
               request_id: randomUUID(),
             });
             expect(ownerPrivRes.isError, ownerPrivRes.text).toBe(false);
-            const ownerPrivJson = JSON.parse(ownerPrivRes.text) as { inserted: number; duplicate: number; fact_ids: number[] };
+            const ownerPrivJson = JSON.parse(ownerPrivRes.result) as { inserted: number; duplicate: number; fact_ids: number[] };
             expect(ownerPrivJson.inserted).toBe(1);
             expect(ownerPrivJson.duplicate).toBe(0);
             expect(ownerPrivJson.fact_ids[0]).not.toBe(privatePageFact.id);
@@ -1071,7 +1080,7 @@ for (const kind of testBackends()) {
 
     test('original subject dedup: drop-only cosine match never mutates or supersedes target even when supersede is true', async () => {
       const BASE_CLAIM = 'Target Example operates harbor crane unit alpha.';
-      const NEAR_CLAIM = 'Target Example operates harbor crane unit alpha steadily.';
+      const NEAR_CLAIM = 'Target Example operates harbor crane unit alpha.\u00a0'; // the same text (#13216)
       const emb = new Float32Array(vectorFor(BASE_CLAIM));
       const model = 'openai:text-embedding-3-small';
       const priorModel = await engine.getConfig('embedding_model');
@@ -1131,7 +1140,9 @@ for (const kind of testBackends()) {
         await coordinated(engine, s.sourceId, tx => tx.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId }));
         await engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,actor,reason)
           VALUES($1,'private',$2,gbrain_fact_fingerprint($3),'fixture','precedence') ON CONFLICT DO NOTHING`, [s.sourceId, TARGET, CLAIM]);
-        await expect(s.extract()).rejects.toMatchObject({ code: 'purged_content' });
+        expect(await s.extract()).toMatchObject({ inserted: 0, duplicate: 0, withdrawn_skipped: 1 });
+        expect(await s.active()).toEqual([CLAIM]);
+        expect(await s.page()).toBe(s.before);
       });
 
       // 2. Managed race A: concurrent insert on TARGET between prepare and locked validate(tx) -> revision_conflict (no duplicate row).

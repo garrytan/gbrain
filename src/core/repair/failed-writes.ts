@@ -55,15 +55,16 @@ import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { prepareFileTarget } from '../persistence/page-prepare.ts';
 import { PENDING_IMPORT, SYNC_HELD } from '../persistence/pending-import.ts';
 import { FACTS_ENTITY_MOVED_MESSAGES, isEntityMovedRefusal } from '../persistence/verb-errors.ts';
-import { MAX_FILE_REFUSAL_RETRIES } from '../persistence/facts-maintenance.ts';
+import { isFailedFactSave, MAX_FAILED_SAVE_RETRIES, MAX_FILE_REFUSAL_RETRIES } from '../persistence/facts-maintenance.ts';
 import { factsAbsorbWriteKey, factsRetryDeadCommand } from '../facts/dead-absorb-retry.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
+import { resolveEntityForSave } from '../entities/name-key.ts';
 import { CALLER_REPLAYABLE_OPERATIONS, dispositionOf, DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, PAGE_REMOVAL_OPERATIONS, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import { isStatementTimeout } from '../persistence/bounded-reads.ts';
 import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts';
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
+import { SENT_TEXT_INTENT_KEY, type SentText } from '../persistence/secret-placeholders.ts';
 import { StatementDeadlineError, withStatementDeadline } from '../statement-deadline.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
 
@@ -133,15 +134,17 @@ async function factsRecovery(engine: BrainEngine, write: FailedWrite, extraction
   if (!job || write.state !== 'conflict') return extractAgain;
   const [page] = await engine.executeRaw<{ id: string }>('SELECT id::text FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [write.source_id, write.slug]);
   if (!page && write.page_id !== null) return `not recoverable: entity page ${write.slug} was deleted after these facts were admitted`;
-  if ((page?.id ?? null) !== write.page_id) return `${extractAgain}; entity page ${write.slug} was replaced after these facts were admitted, so a job retry replays the refusal`;
+  if (write.page_id !== null && page!.id !== write.page_id) return `${extractAgain}; entity page ${write.slug} was replaced after these facts were admitted, so a job retry replays the refusal`;
   const key = factsAbsorbWriteKey(job);
   const [run] = await engine.executeRaw<{ status: string; data: Record<string, unknown> }>("SELECT status, data FROM minion_jobs WHERE name='facts-absorb' AND idempotency_key=$1 ORDER BY id DESC LIMIT 1", [key]);
   if (run && run.status !== 'dead' && run.status !== 'completed' && run.status !== 'cancelled') return `pending: its facts-absorb job (${key}) is ${run.status}; preview again once it ends`;
   const open = (extractions.get(extractionKey(write.source_id, write.intent.inputDigest)) ?? []).filter(row => row.state !== 'committed');
-  if (!open.every(isEntityMovedRefusal) && !open.every(row => row.error_code === 'source_changed')) {
+  const saves = open.filter(isFailedFactSave);
+  if (!open.every(row => isEntityMovedRefusal(row) || isFailedFactSave(row)) && !open.every(row => row.error_code === 'source_changed')) {
     return `${extractAgain}; its extraction also holds refusals one job retry does not re-admit together`;
   }
-  if (new Set(open.filter(row => row.slug === write.slug).map(row => row.batch_key)).size > MAX_FILE_REFUSAL_RETRIES) {
+  const batches = (rows: ExtractionRequest[]) => new Set(rows.filter(row => row.slug === write.slug).map(row => row.batch_key)).size;
+  if (batches(saves) ? batches(saves) > MAX_FAILED_SAVE_RETRIES : batches(open) > MAX_FILE_REFUSAL_RETRIES) {
     return `${extractAgain}; its follow-up batches were refused as well, so a job retry replays the refusal`;
   }
   if (run?.status !== 'dead') return `${extractAgain}; its facts-absorb job ${run ? `is ${run.status}` : 'is gone'}, so gbrain facts retry-dead has no dead job to reset`;
@@ -570,7 +573,7 @@ async function replayParams(ctx: OperationContext, write: ApprovedWrite, request
   if (write.operation === 'remember') {
     const target = String(write.intent.entity_slug);
     for (const key of REMEMBER_PREPARED_KEYS) delete params[key];
-    if ((await resolveEntitySlugWithSource(ctx.engine, write.source_id, target))?.slug !== target) {
+    if ((await resolveEntityForSave(ctx.engine, write.source_id, target))?.slug !== target) {
       return { refused: { applied: false, outcome: 'changed_since_preview', reason: `the fact's subject ${target} no longer resolves to itself` } };
     }
     params.entity = target;
@@ -615,9 +618,9 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
   const { params } = prepared;
   try {
     // #5969 (D3): the Timeline section the first admission read from the caller's content, before normalization.
-    const { timeline_section: timelineSection, ...replayed } = params;
+    const { timeline_section: timelineSection, [SENT_TEXT_INTENT_KEY]: sentText, ...replayed } = params;
     if (live.operation === 'remember') await submitRememberMutation(lane, params);
-    else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}) });
+    else await submitPageMutation(lane, { operation: live.operation, params: replayed, ...(isTimelineSection(timelineSection) ? { timelineSection } : {}), ...(sentText || stored?.authority.remote ? { sentText: (sentText ?? {}) as SentText } : {}) });
   } catch (error) {
     if (error instanceof OperationError && error.code === 'source_changed') {
       return { applied: false, outcome: 'file_database_drift', reason: driftDetail(failed.source_id, failed.slug) };

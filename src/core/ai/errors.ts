@@ -1,4 +1,5 @@
 import { splitProviderModelId } from '../model-id.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 /**
  * AI service error hierarchy. Three classes mapping to caller decisions:
  *
@@ -274,7 +275,8 @@ export function providerItemRefusal(err: unknown): 'content_rejected' | 'request
 }
 
 /** Whole-run LLM failure classes — see classifyGlobalLlmError. */
-export type GlobalLlmErrorClass = 'auth' | 'billing' | 'rate_limit' | 'model_not_found';
+/** `spend_hook`: the user's own spending hook said stop (../spend-hook/hook.ts), which ends the phase's paid work without any item having failed. */
+export type GlobalLlmErrorClass = 'auth' | 'billing' | 'rate_limit' | 'model_not_found' | 'spend_hook';
 
 /**
  * Consecutive rate_limit-classified failures a cycle phase tolerates before
@@ -437,6 +439,7 @@ function statusToClass(status: number): GlobalLlmErrorClass | null {
  * condition, not a transient rate limit.
  */
 export function classifyGlobalLlmError(err: unknown): GlobalLlmErrorClass | null {
+  if (isSpendHookStop(err)) return 'spend_hook';
   const messages: string[] = [];
   let status: number | undefined;
   let cur: unknown = err;
@@ -494,6 +497,7 @@ export type GlobalLlmHaltDecision =
   | 'halt-billing'
   | 'halt-rate_limit'
   | 'halt-model_not_found'
+  | 'halt-spend_hook'
   | 'continue';
 
 /** Map a halt decision back to its GlobalLlmErrorClass ('continue' → null). */
@@ -533,6 +537,10 @@ export function createGlobalLlmHaltTracker(): GlobalLlmHaltTracker {
     observe(err, opts) {
       const cls = classifyGlobalLlmError(err);
       lastCls = cls;
+      if (cls === 'spend_hook') {
+        lastNote = 'the spending hook said stop';
+        return 'halt-spend_hook';
+      }
       if (cls === 'auth' || cls === 'billing' || cls === 'model_not_found') {
         lastNote = `${cls} error is a whole-run condition`;
         return `halt-${cls}`;

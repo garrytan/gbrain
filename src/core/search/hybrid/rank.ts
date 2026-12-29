@@ -7,7 +7,7 @@ import type { ModalityMode } from '../query-intent.ts';
 import { type AdaptiveReturnDecision, adaptiveReturnFromConfig, applyAdaptiveReturn, resolveAdaptiveReturn } from '../return-policy.ts';
 import { type AutocutDecision, applyAutocut } from '../autocut.ts';
 import { type ExactLookupOpts, applyExactLookupHits } from '../exact-lookup.ts';
-import { type FusionListEntry, type VectorArm, composeFusionLists } from '../fusion-lists.ts';
+import { type FusionListEntry, type VectorArm, composeFusionLists, interleaveFusion } from '../fusion-lists.ts';
 import { ensureSubqueryCoveragePool, subqueryMaxRrfFusion, type SubqueryLexicalArm } from '../subquery-rrf.ts';
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { KeywordArmConfidenceDecision } from '../arm-confidence.ts';
@@ -25,6 +25,8 @@ import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { applyGeneratedDemotion, readGeneratedPages } from '../provenance-demotion.ts';
 import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, type RerankerOpts, applyReranker } from '../rerank.ts';
+import { resolveEffectiveRerankerOpts } from '../reranker-depth.ts';
+export { resolveEffectiveRerankerOpts };
 import { getRerankerModel, requireConfig, type RerankMeta } from '../../ai/gateway.ts';
 import { rerankerReadiness } from '../../ai/reranker-readiness.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
@@ -32,7 +34,7 @@ import { rerankEgressDenied } from '../decide-retrieval.ts';
 import type { SearchResult } from '../../types.ts';
 import type { ChunkWindowOpts, ChunkWindowPage, ChunkWindowRequest } from '../chunk-windows.ts';
 import { dedupConversationChunks } from '../dedup.ts';
-import { RARE_LEX_MAX_CANDIDATES, RARE_LEX_STRICT_THRESHOLD, selectRareLexRerankCandidates } from '../keyword-or-rarity.ts';
+import { anyWordVote, RARE_LEX_MAX_CANDIDATES, RARE_LEX_STRICT_THRESHOLD, selectRareLexRerankCandidates } from '../keyword-or-rarity.ts';
 import { type AliasHopLookup, aliasHopCanonicals, applyAliasHopLookup } from '../alias-hop.ts';
 import { type IdentityLookups, type RerankGateMeta, prepareRerankGate, readIdentityLookups } from './rerank-gate.ts';
 import { effectiveRrfK } from '../intent-weights.ts';
@@ -42,6 +44,7 @@ import { filterExcludedRows } from '../query-operators.ts';
 import { trackSearchArm } from '../outcome-telemetry.ts';
 import { isRelationalQuery } from '../relational-plan.ts';
 import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
+import { explicitCrossModal } from './arms.ts';
 import { requiresSafeChunks } from '../safe-chunks.ts';
 import { stampEvidence } from '../evidence.ts';
 import { applyTemporalDateBoost, resolveTemporalList } from '../temporal-date-boost.ts';
@@ -50,6 +53,7 @@ import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-time
 import { hasCJK } from '../../cjk.ts';
 import { isDatetimeInputError } from '../../utils.ts';
 import { RERANK_POOL_TAIL_CAP_RATIO } from '../supersession-chain.ts';
+import { paidModelBlocked } from '../../paid-calls-off.ts';
 
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
@@ -79,20 +83,21 @@ export async function fuseArms(
   // (textRrfK / imageRrfK) only when BOTH an image arm and a text arm are
   // present; in 'text' and 'image' modes — and in 'both' mode whose image
   // branch fell open — every arm fuses at the standard vectorK.
-  const textRrfK = effectiveRrfK(baseRrfK, resolvedMode.cross_modal_both_text_weight);
-  const imageRrfK = effectiveRrfK(baseRrfK, resolvedMode.cross_modal_both_image_weight);
+  // An inferred image query keeps the text side's usual k; placePicturesBeside
+  // then sets the pictures beside the text rows.
+  const askedForBoth = explicitCrossModal(opts) === 'both';
+  const textRrfK = askedForBoth ? effectiveRrfK(baseRrfK, resolvedMode.cross_modal_both_text_weight) : vectorK;
+  const imageRrfK = askedForBoth ? effectiveRrfK(baseRrfK, resolvedMode.cross_modal_both_image_weight) : vectorK;
 
-  // 2026-09 fix wave (#3617 follow-up): OR-relaxed lexical rows only vote in
-  // RRF when EVERY vector list came back empty — the fallback's designed
-  // rescue case (keyword-only mode, keyless installs, embedding outages; the
-  // noEmbed and vector-failure paths above keep them unconditionally). When
-  // the vector arm is healthy, relaxed rows are dropped pre-fusion: they are
-  // OR-of-common-terms matches whose rank evidence is noise-shaped, and at
-  // full RRF weight they demonstrably outvote correct semantic results
-  // (LongMemEval fresh-pin receipt: hybrid recall_all@5 51.3% vs vector-only
-  // 93.8%; per-question probe shows gold at vector ranks 0-2 sinking to
-  // fused ranks 14-17 under relaxed-arm votes, and recovering exactly on
-  // kof-off). Strict-match keyword/title rows are unaffected.
+  // OR-relaxed lexical rows vote in full only when EVERY vector list came
+  // back empty: keyword-only mode, keyless installs, embedding outages (the
+  // noEmbed and vector-failure paths above keep them unconditionally). Beside
+  // a healthy vector arm at full weight, OR-of-common-terms matches outvote
+  // correct semantic results (LongMemEval, #3617 follow-up: hybrid
+  // recall_all@5 51.3% vs vector-only 93.8%). Dropping them all lost the page
+  // that held every word of the question but one, so a keyword row votes there
+  // with the share of the question it holds, once that is most of it
+  // (anyWordVote). Relaxed title rows are dropped; strict rows are unaffected.
   //
   // The gate judges TEXT vector arms only (red-team, 2026-09): in 'both'
   // mode the `image` arm must not veto the lexical rescue — a
@@ -109,9 +114,8 @@ export async function fuseArms(
   const relaxedKeywordCandidates = vectorArmNonEmpty
     ? keywordResults.filter((r) => r.keyword_relaxed === true)
     : [];
-  const keywordFusionList = vectorArmNonEmpty
-    ? keywordResults.filter((r) => !r.keyword_relaxed)
-    : keywordResults;
+  const votes = (r: SearchResult) => !vectorArmNonEmpty || anyWordVote(r) > 0;
+  const keywordFusionList = keywordResults.filter(votes);
   const titleFusionList = vectorArmNonEmpty
     ? titleResults.filter((r) => !r.keyword_relaxed)
     : titleResults;
@@ -123,7 +127,7 @@ export async function fuseArms(
   // of pinning transitional noise for the full TTL.
   const subqueryKeywordFusionArms = subqueryKeywordArms?.map((arm) => ({
     ...arm,
-    list: vectorArmNonEmpty ? arm.list.filter((r) => !r.keyword_relaxed) : arm.list,
+    list: arm.list.filter(votes),
   }));
   const variantRelaxedDropped = subqueryKeywordArms
     ? subqueryKeywordArms
@@ -227,11 +231,13 @@ export async function fuseArms(
   }
   if (rescore) fused = await rescore(fused, attribute);
 
-  const anySubqueryLexicalVoted = useMaxRrf && (subqueryKeywordFusionArms?.some((a) => a.list.length > 0) ?? false);
+  // Any-word rows are found text, not the confirmation the metadata boosts wait for.
+  const matchedWhole = (r: SearchResult) => !vectorArmNonEmpty || r.keyword_relaxed !== true;
+  const anySubqueryLexicalVoted = useMaxRrf && (subqueryKeywordFusionArms?.some((a) => a.list.some(matchedWhole)) ?? false);
   const metadataBoostGate = decideMetadataBoosts({
     gate: resolvedMode.metadata_boost_gate, modality: effectiveModality,
     lexicalVoted: anySubqueryLexicalVoted || lexicalArmsVoted({
-      keywordFusionList, titleFusionList, relationalList, includeRelational: effectiveModality !== 'image',
+      keywordFusionList: keywordFusionList.filter(matchedWhole), titleFusionList, relationalList, includeRelational: effectiveModality !== 'image',
     }),
   });
 
@@ -412,46 +418,12 @@ export function postCollapseStubPrior(req: HybridRequest, row: SearchResult): nu
   return req.resolvedMode.rank_priors ? postCollapseStubPriorForRow(row, req.query, rankPriorsCtx(req)) : 1;
 }
 
-const RERANKER_LIMIT_TRACK_CAP = 50;
 const CONVERSATION_SIBLING_MAX_PAGES = 20;
 const CONVERSATION_SIBLING_CHUNKS_PER_PAGE = 6;
 const CONVERSATION_SIBLING_MAX_DISPLACE = 8;
 
 function pageKeyOf(r: Pick<SearchResult, 'slug' | 'source_id'>): string {
   return `${r.source_id ?? 'default'}:${r.slug}`;
-}
-
-/**
- * Resolve effective reranker options for a hybrid request (GST-6233 B1):
- * when the caller did not pin an explicit `opts.reranker.topNIn`, expand
- * `topNIn` to track `req.limit` up to 50 so larger limit calls rerank their
- * full return window instead of hard-clipping at balanced's default 25.
- */
-export function resolveEffectiveRerankerOpts(
-  req: Pick<HybridRequest, 'opts' | 'resolvedMode' | 'limit'> & {
-    modeInput?: Pick<HybridRequest['modeInput'], 'overrides' | 'perCall'>;
-  },
-) {
-  const { opts, resolvedMode, modeInput } = req;
-  const baseRerankerOpts = opts?.reranker ?? {
-    enabled: resolvedMode.reranker_enabled,
-    topNIn: resolvedMode.reranker_top_n_in,
-    topNOut: resolvedMode.reranker_top_n_out,
-    model: resolvedMode.reranker_model,
-    timeoutMs: resolvedMode.reranker_timeout_ms,
-  };
-  const baseTopNIn = baseRerankerOpts.topNIn ?? resolvedMode.reranker_top_n_in;
-  const hasExplicitTopNIn =
-    opts?.reranker?.topNIn !== undefined ||
-    modeInput?.overrides?.reranker_top_n_in !== undefined ||
-    modeInput?.perCall?.reranker_top_n_in !== undefined;
-  const limitTrackedTopNIn = !hasExplicitTopNIn
-    ? Math.max(baseTopNIn, Math.min(Math.max(0, req.limit), RERANKER_LIMIT_TRACK_CAP))
-    : baseTopNIn;
-  const effectiveTopNIn = Math.max(limitTrackedTopNIn, resolvedMode.diverse_pool_depth);
-  return effectiveTopNIn !== baseRerankerOpts.topNIn
-    ? { ...baseRerankerOpts, topNIn: effectiveTopNIn }
-    : baseRerankerOpts;
 }
 
 /**
@@ -466,6 +438,7 @@ function canExecuteReranker(rerankerOpts: RerankerOpts, fallbackModel: string): 
   try {
     const gw = requireConfig();
     const model = rerankerOpts.model ?? getRerankerModel() ?? fallbackModel;
+    if (paidModelBlocked(model, 'rerank')) return false;
     return rerankerReadiness(model, gw.env ?? {}, { baseUrlOverrides: gw.base_urls ?? null }).ready;
   } catch { // silent-read-ok: unconfigured or unscoped gateway skips rerank with no_key inside applyReranker
     return false;
@@ -536,7 +509,6 @@ async function expandConversationSiblings(
   let pages: ChunkWindowPage[];
   try {
     pages = await req.engine.getChunkWindows(requests, chunkWindowOpts);
-  // capability-refusal-ok: fail-closed fallback keeps already-authorized primary chunks when Rust engine refuses excludePrivate on getChunkWindows
   } catch { // silent-read-ok: optional sibling expansion degrades fail-closed to 1 chunk/page
     return [];
   }
@@ -858,6 +830,24 @@ export function assembleRerankPool(
   };
 }
 
+/**
+ * An inferred image query: the pictures, in the image arm's order (a reranker
+ * reads text, which a picture has little of), take turns with the text rows.
+ * The best text row leads when it is the page itself or holds every word of
+ * the query; otherwise the best picture does.
+ */
+function placePicturesBeside(pool: SearchResult[], imageArm: readonly SearchResult[]): SearchResult[] {
+  const place = new Map([...imageArm].reverse().map((r, i) => [pageKeyOf(r), imageArm.length - i]));
+  const shownAsPicture = new Set(pool.filter(r => r.modality === 'image').map(pageKeyOf));
+  const pictures = pool
+    .filter(r => place.has(pageKeyOf(r)) && (r.modality === 'image' || !shownAsPicture.has(pageKeyOf(r))))
+    .sort((a, b) => place.get(pageKeyOf(a))! - place.get(pageKeyOf(b))!);
+  const text = pool.filter(r => r.modality !== 'image' || !place.has(pageKeyOf(r)));
+  const lead = text[0];
+  const textLeads = lead !== undefined && (lead.exact_lookup !== undefined || lead.alias_hit === true || (lead.keyword_hit === true && !lead.keyword_relaxed));
+  return interleaveFusion(textLeads ? [text, pictures] : [pictures, text], r => `${pageKeyOf(r)}:${r.chunk_id}`);
+}
+
 /** Cross-encoder rerank (fail-open), then the relational-row pin; the W3 rerank gate grades the same candidates. */
 export async function rerankAndPin(
   req: HybridRequest,
@@ -910,7 +900,7 @@ export async function rerankAndPin(
   // The identity tiers' reads run alongside pre-rerank reads and the reranker call; sizeReturnPool
   // applies them after it. W3 rerank gate (no-op under `off`): grades a
   // read-only view of `deduped` with the same reads. The reranker's input is unchanged.
-  const identityPending = readIdentityLookups(req, exactLookupOpts);
+  const identityPending = readIdentityLookups(req, exactLookupOpts).then(l => ({ ...l, exactHits: filterExcludedRows(l.exactHits, req.operators) }));
   const gatePending = prepareRerankGate(req, { deduped, rerankerOpts, egressDenied, lookups: identityPending, multimodal });
   // Both promises are awaited only after the reranker call. A capability refusal that lands while it runs would
   // otherwise be an unhandled rejection (the process exits); the no-op catches keep it for the awaits below.
@@ -1030,9 +1020,11 @@ export async function rerankAndPin(
 /** Alias hop + exact-lookup tier, evidence stamp, adaptive return, autocut and the relational evidence slot. */
 export async function sizeReturnPool(
   req: HybridRequest,
-  { rerankPinned, deduped, relationalList, effectiveModality, identityLookups }: {
+  { rerankPinned, deduped, relationalList, effectiveModality, imageArm, identityLookups }: {
     rerankPinned: SearchResult[]; deduped: SearchResult[];
     relationalList: SearchResult[]; effectiveModality: ModalityMode;
+    /** The image arm's rows, when it ran. */
+    imageArm?: readonly SearchResult[];
     /** Lookups rerankAndPin read alongside the reranker: applied here, never re-read. */
     identityLookups: IdentityLookups;
   },
@@ -1057,7 +1049,8 @@ export async function sizeReturnPool(
   // carry evidence regardless of where the cap lands.
   stampEvidence(aliasHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
   // System One S3 evidence gate (no-op when the slot is off): prunes, never reorders.
-  const gated = await applyEvidenceGate(req.decide, query, aliasHopped);
+  const evidenced = await applyEvidenceGate(req.decide, query, aliasHopped);
+  const gated = imageArm && !explicitCrossModal(opts) ? placePicturesBeside(evidenced, imageArm) : evidenced;
 
   // v0.42 — intent-aware adaptive return-sizing (opt-in, default off). Trim
   // the ranked candidate set to an intent-driven cap BEFORE the limit slice,

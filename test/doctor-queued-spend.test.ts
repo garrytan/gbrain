@@ -35,7 +35,7 @@ const run = () => withEnv({ GBRAIN_HOME: home }, () => legacyJobAuthorityEntry.r
 describe('queued spend in doctor', () => {
   test('counts queued paid jobs by basis; unpaid jobs are not counted', async () => {
     await queue.add('subagent', { prompt: 'x' }, { idempotency_key: 'book-mirror:a-book:ch-1' }, { allowProtectedSubmit: true });
-    await queue.add('enrich', { sourceId: 'default' }, {}, { spendAuthorization: spend() });
+    await queue.add('subagent', { prompt: 'z' }, {}, { allowProtectedSubmit: true, spendAuthorization: spend() });
     await queue.add('subagent', { prompt: 'y' }, {}, { allowProtectedSubmit: true });
     await queue.add('fixture', {});
     const [check] = await run();

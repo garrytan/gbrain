@@ -1,12 +1,9 @@
 /**
  * loops-store — SQL accessors for the open_loops + loop_suppressions tables.
  *
- * Three accessors (`upsertOpenLoop`, `listOpenLoops`, `closeOpenLoop`) call the
- * engine's typed open-loop members (SQL once in engine-sql/open-loops.ts for
- * PGLite and Postgres, native in the Rust store; the fourth member,
- * `readEntityOpenLoops`, serves the entity card). The rest (dedup and thread
- * lookups, staleness, suppressions) is shared SQL over engine.executeRaw with
- * IDENTICAL text on both engines (a Rust brain does not serve raw SQL).
+ * Three accessors (`upsertOpenLoop`, `listOpenLoops`, `closeOpenLoop`) call the engine's typed
+ * open-loop members. The rest (dedup and thread lookups, staleness, suppressions) is shared SQL
+ * over engine.executeRaw with IDENTICAL text on both engines.
  *
  * JSONB discipline: evidence binds through `$N::text::jsonb` (the sanctioned
  * positional pattern) — never a bare `::jsonb` cast over JSON.stringify.
@@ -32,7 +29,7 @@ export interface LoopEvidence {
   message_id?: string;
   page_slug?: string;
   quote?: string;
-  /** Its own last element, set by `setLoopOwnerOnly`: remote readers don't get the loop. A new extraction writes the evidence anew. */
+  /** Its own last element, set by `setLoopOwnerOnly`: remote readers don't get the loop. A new extraction writes the evidence anew and keeps this element. */
   owner_only?: true;
 }
 

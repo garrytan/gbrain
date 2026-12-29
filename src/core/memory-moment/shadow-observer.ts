@@ -23,6 +23,7 @@ import {
   writeCorrectionShadowTelemetry,
   type HookHeartbeatEntry,
 } from '../context/hook-heartbeat.ts';
+import { personalBrainEligibility } from '../facts/brain-eligibility.ts';
 import {
   resolveOwnerDirectRules,
   type ActiveScopedRuleItem,
@@ -113,8 +114,13 @@ export interface CorrectExplainResult {
   mode: CorrectionMode;
   source_id: string;
   personal_tenancy_ok: boolean;
+  /** False when a private correction could reach someone other than the owner; `ineligible_why` says what shows that. */
+  eligible: boolean;
+  ineligible_reason: string | null;
+  ineligible_why: string | null;
   diagnostic: string | null;
-  active_rule_count: number;
+  /** Null when the brain is not eligible: nothing was counted, which is not the same as none saved. */
+  active_rule_count: number | null;
   active_rules: Array<{
     fact_id: number;
     disposition: string;
@@ -130,6 +136,8 @@ export interface CorrectExplainResult {
   }>;
   shadow_telemetry: ShadowHeartbeatSummary;
 }
+
+const CADENCE_RE = /\b(?:daily|weekly|monthly)\b/g;
 
 export const SHADOW_STOPWORDS = new Set([
   'the', 'a', 'an', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'is', 'are', 'be', 'do', 'does',
@@ -167,6 +175,19 @@ export function extractSalientStems(text: string): Set<string> {
     if (st.length >= 3 && !SHADOW_STOPWORDS.has(st)) out.add(st);
   }
   return out;
+}
+
+/**
+ * Which prompts a correction is shown with. The page the owner named decides when he named one. Otherwise its own words
+ * do, two of them in one prompt; words that leave nothing to match (common ones, or another script) go with every prompt.
+ */
+export function whenShown(c: { claim: string; entity_slug: string | null; project_id?: string | null }): { kind: 'page' } | { kind: 'every' } | { kind: 'words'; words: string[] } {
+  if (c.entity_slug || c.project_id) return { kind: 'page' };
+  const byStem = new Map<string, string>();
+  for (const word of c.claim.toLowerCase().replace(/['\u2019]/g, '').split(/[^a-z0-9]+/)) for (const stem of extractSalientStems(word)) if (!byStem.has(stem)) byStem.set(stem, word);
+  const words = [...byStem.values()];
+  if (words.length > 0) words.push(...new Set(c.claim.toLowerCase().match(CADENCE_RE) ?? []));
+  return words.length < 2 ? { kind: 'every' } : { kind: 'words', words };
 }
 
 export function deriveShadowSessionContext(input: DeriveShadowSessionInput): ScopedSessionContext {
@@ -276,9 +297,25 @@ export function hasExplicitSendSignal(text: string): boolean {
   });
 }
 
+const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/**
+ * Whether the text names a part of the identifier written outside a-z. Scripts without spaces, and names long enough to
+ * take an ending, match inside a longer word; a short name in a spaced script needs a word of its own.
+ */
+function namesInOwnScript(text: string, identifier: string): boolean {
+  const parts = (s: string) => s.toLowerCase().normalize('NFC').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  const names = parts(identifier).filter((t) => /[^\x00-\x7f]/.test(t));
+  if (names.length === 0) return false;
+  const written = text.toLowerCase().normalize('NFC');
+  const words = new Set(parts(text));
+  return names.some((t) => words.has(t) || ((UNSPACED_SCRIPT_RE.test(t) || t.length >= 4) && written.includes(t)));
+}
+
 export function matchesScopedIdentifier(text: string, identifier: string): boolean {
   const clean = text.trim();
   if (!clean) return false;
+  if (namesInOwnScript(clean, identifier)) return true;
   const textTokens = new Set(
     clean
       .toLowerCase()
@@ -310,6 +347,12 @@ export function matchRuleRelevanceForShadow(prompt: string, item: ActiveScopedRu
     if (claimStems.has(st)) shared += 1;
   }
   if (shared >= 2) return true;
+  if (shared === 1) {
+    // How often something happens counts as the second word: "the weekly update" is that update, not any update.
+    const cadence = (text: string) => new Set(text.toLowerCase().match(CADENCE_RE) ?? []);
+    const claimed = cadence(item.claim);
+    if ([...cadence(promptClean)].some((w) => claimed.has(w))) return true;
+  }
 
   const scopeTokens: string[] = [];
   if (item.project_id) scopeTokens.push(...item.project_id.split(/[^a-z0-9]+/i));
@@ -579,9 +622,7 @@ export async function runCorrectExplain(
   });
 
   const tail = await readCorrectionShadowTail(limit);
-  const personalOk =
-    resolved.internal_diagnostic !== 'non_personal_brain_private_ceiling_blocked' &&
-    resolved.internal_diagnostic !== 'personal_tenancy_lookup_failed';
+  const eligibility = await personalBrainEligibility(ctx.engine);
   const activeRules = resolved.wire.outcome === 'items'
     ? resolved.wire.items.map((it) => ({
         fact_id: it.fact_id,
@@ -601,9 +642,12 @@ export async function runCorrectExplain(
   return {
     mode,
     source_id: sourceId,
-    personal_tenancy_ok: personalOk,
+    personal_tenancy_ok: eligibility.eligible,
+    eligible: eligibility.eligible,
+    ineligible_reason: eligibility.eligible ? null : eligibility.reason,
+    ineligible_why: eligibility.eligible ? null : eligibility.why,
     diagnostic: resolved.internal_diagnostic,
-    active_rule_count: resolved.active_rule_count,
+    active_rule_count: eligibility.eligible ? resolved.active_rule_count : null,
     active_rules: activeRules,
     shadow_telemetry: summarizeShadowHeartbeats(tail),
   };

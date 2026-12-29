@@ -9,11 +9,14 @@
  */
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
+import { CHECKOUT_BLOCKED_EXIT_CODE } from '../exit-codes.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS, ownRemoteTransportFlags } from '../git-transport.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { CHILD_ENV, resolveChildCliInvocation } from '../minions/job-isolation.ts';
+import { type BlockedFiles } from './fast-forward.ts';
+import { refusedBefore } from './user-hooks.ts';
 import { upstreamBeforeFetch, upstreamRewriteReason, type GitRead } from './upstream-history.ts';
 
 export type CheckoutReconcileStatus = 'in_sync' | 'published' | 'fast_forwarded' | 'lagging' | 'unpublished' | 'no_repo' | 'no_upstream';
@@ -24,6 +27,8 @@ export interface CheckoutReconcile {
   root: string; status: CheckoutReconcileStatus; ahead: number; behind: number;
   /** The upstream tip after the run (what the remote holds), when there is an upstream. */
   sha?: string; integrated?: number; reason?: string;
+  /** `lagging`: the files that keep the checkout from advancing. */
+  blocked_files?: BlockedFiles;
 }
 
 export function gitReader(root: string, timeoutMs = 120_000): GitRead {
@@ -76,10 +81,18 @@ export async function withReconcileLock<T>(root: string, waitMs: number, fn: () 
   try { return await fn(); } finally { await lock.release(); }
 }
 
+/** Throws the refusal the user's hook gave for this commit before (#295631). */
+export function assertNotRefused(root: string, head: string): void {
+  const refusal = refusedBefore(root, head);
+  if (refusal) throw refusal;
+}
+
 export interface ReconcileCheckoutOptions {
   fetchTimeoutMs?: number; dryRun?: boolean; waitMs?: number; childTimeoutMs?: number;
   /** False leaves local commits where they are and reports them unpublished (the user turned automatic publishing off); behind still fast-forwards. */
   publish?: boolean;
+  /** Nobody asked for this run (autopilot): commits the user's own Git hook refused stay held instead of being brought to it again. */
+  unattended?: boolean;
   /** Why local commits were left, when `publish` is false. */
   unpublishedReason?: string;
 }
@@ -99,7 +112,7 @@ export async function commitPushChild(root: string, args: string[], timeoutMs = 
     { timeout: timeoutMs, termGraceMs: 10_000, maxBuffer: 1024 * 1024, env: process.env, killTree: true });
   let doc: Record<string, unknown> | null = null;
   try { doc = JSON.parse(String(child.stdout).trim()); } catch { /* reported below */ }
-  if (!child.error && doc && typeof doc.code !== 'string') return doc;
+  if ((!child.error || child.error.code === CHECKOUT_BLOCKED_EXIT_CODE) && doc && typeof doc.code !== 'string') return doc;
   if (doc && typeof doc.code === 'string' && typeof doc.message === 'string') {
     throw opError(doc.code as Parameters<typeof opError>[0], doc.message, typeof doc.suggestion === 'string' ? doc.suggestion : '',
       { ...(typeof doc.detail === 'string' ? { detail: doc.detail } : {}), retryable: doc.retryable === true });
@@ -107,6 +120,8 @@ export async function commitPushChild(root: string, args: string[], timeoutMs = 
   throw opError('push_unconfirmed', `gbrain git commit-push ${args[0]} in ${root} did not report a result (${child.error ? `exit ${String(child.error.code ?? child.error.signal ?? 'unknown')}` : 'unreadable output'}: ${String(child.stderr).trim().slice(0, 300) || 'no detail'}); the remote may already hold the push.`,
     'Retry: a reconcile of a level checkout reports in_sync.', { retryable: true });
 }
+
+const blockedOf = (doc: Record<string, unknown>) => doc.blocked_files ? { blocked_files: doc.blocked_files as BlockedFiles } : {};
 
 const remoteMovedUnderPush = (error: unknown) => error instanceof OperationError && error.code === 'push_unconfirmed' && /after --expect-remote/.test(error.message);
 
@@ -126,10 +141,11 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
     const { ahead, behind, target, head, upstream } = level;
     if (!ahead && !behind) return { root, status: 'in_sync', ahead, behind, sha: target };
     if (ahead && opts.publish === false) return { root, status: 'unpublished', ahead, behind, sha: target, reason: opts.unpublishedReason ?? 'automatic publishing is off (sources.refresh_publish_diverged false)' };
+    if (ahead && opts.unattended) assertNotRefused(root, head);
     if (opts.dryRun) return { root, status: ahead ? 'published' : 'fast_forwarded', ahead, behind, sha: target, reason: 'dry run: nothing changed' };
     if (!ahead) {
       const pulled = await commitPushChild(root, ['--pull'], opts.childTimeoutMs);
-      if (pulled.status === 'lagging') return { root, status: 'lagging', ahead, behind, sha: target, ...(typeof pulled.reason === 'string' ? { reason: pulled.reason } : {}) };
+      if (pulled.status === 'lagging') return { root, status: 'lagging', ahead, behind, sha: target, ...(typeof pulled.reason === 'string' ? { reason: pulled.reason } : {}), ...blockedOf(pulled) };
       return { root, status: pulled.status === 'advanced' ? 'fast_forwarded' : 'in_sync', ahead, behind, sha: typeof pulled.to === 'string' ? pulled.to : target };
     }
     const rewrite = await upstreamRewriteReason(read, before, upstream, target, head);
@@ -138,7 +154,7 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
     try {
       const pushed = await commitPushChild(root, ['--push-only', '--scan-secrets', '--expect-remote', target], opts.childTimeoutMs);
       return { root, status: pushed.checkout === 'lagging' ? 'lagging' : 'published', ahead, behind, ...(typeof pushed.sha === 'string' ? { sha: pushed.sha } : {}),
-        integrated: Number(pushed.integrated) || 0, ...(typeof pushed.lagging_reason === 'string' ? { reason: pushed.lagging_reason } : {}) };
+        integrated: Number(pushed.integrated) || 0, ...(typeof pushed.lagging_reason === 'string' ? { reason: pushed.lagging_reason } : {}), ...blockedOf(pushed) };
     } catch (error) {
       if (attempt >= MOVED_REMOTE_ATTEMPTS || !remoteMovedUnderPush(error)) throw error;
     }

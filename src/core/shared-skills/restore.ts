@@ -35,22 +35,37 @@ export function validateSharedSkillRestoreMode(options: SharedSkillRestoreOption
   return mode;
 }
 
-export async function quarantineSharedSkillRestore(tx: BrainEngine, restoreId: string, options: SharedSkillRestoreOptions = {}): Promise<SharedSkillRestore | null> {
-  const mode = validateSharedSkillRestoreMode(options);
-  if (tx.kind !== 'pglite') throw new AgentInstallError('pglite_required', 'External PostgreSQL restores are not managed by local backup restore. Keep restored services offline, validate revocations with the owner, and reissue authority before serving.');
-  const [schema] = await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('shared_skill_state') IS NOT NULL AS present");
-  if (!schema?.present) {
-    if (mode === 'recovery') throw new AgentInstallError('restore_recovery_unsupported', 'Identity recovery requires a compatible operational backup with shared-skill authority metadata. Validate and migrate older backups offline before creating a current operational backup.');
-    return null;
-  }
-  const [brain] = await tx.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1 FOR UPDATE');
-  if (!brain) throw new AgentInstallError('invalid_backup', 'The archived shared brain has no persistence identity.');
-  const [recovery] = await tx.executeRaw<{ pending: boolean }>(`SELECT
+/**
+ * Whether the brain holds a file change that was interrupted and never finished. A restore refuses an archive of it, so
+ * `createPgliteBackup` asks the same question while the original is still there to finish it.
+ */
+export async function hasUnfinishedRecovery(db: Pick<BrainEngine, 'executeRaw'>): Promise<boolean> {
+  const [recovery] = await db.executeRaw<{ pending: boolean }>(`SELECT
     EXISTS(SELECT 1 FROM persistence_requests WHERE recovery IS NOT NULL OR recovery_bytes<>0 OR state='recovering' OR publication_started AND state IN ('queued','running'))
     OR EXISTS(SELECT 1 FROM persistence_effects WHERE recovery IS NOT NULL OR recovery_bytes<>0)
     OR EXISTS(SELECT 1 FROM persistence_topology_changes WHERE recovery IS NOT NULL OR recovery_bytes<>0 OR state='recovering')
     OR EXISTS(SELECT 1 FROM persistence_worktrees WHERE state='recovering') AS pending`);
-  if (recovery.pending) throw new AgentInstallError('restore_recovery_required', 'This shared brain backup contains unresolved file recovery. Preserve the archive and source installation; reconcile recovery with the current canonical owner and create a new backup before restoring.');
+  return recovery.pending;
+}
+
+/**
+ * Whether the database has shared-skill authority metadata; recovery refuses without it. A restore that upgrades an older
+ * archive asks before the upgrade, which would make up the identity the recovery has to keep.
+ */
+export async function holdsSharedSkillAuthority(tx: BrainEngine, mode: 'new_brain' | 'recovery'): Promise<boolean> {
+  const [schema] = await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('shared_skill_state') IS NOT NULL AS present");
+  const present = schema?.present === true;
+  if (mode === 'recovery' && !(present && (await tx.executeRaw('SELECT 1 FROM shared_skill_state, persistence_brain')).length)) throw new AgentInstallError('restore_recovery_unsupported', 'Identity recovery requires a compatible operational backup with shared-skill authority metadata. Validate and migrate older backups offline before creating a current operational backup.');
+  return present;
+}
+
+export async function quarantineSharedSkillRestore(tx: BrainEngine, restoreId: string, options: SharedSkillRestoreOptions = {}): Promise<SharedSkillRestore | null> {
+  const mode = validateSharedSkillRestoreMode(options);
+  if (tx.kind !== 'pglite') throw new AgentInstallError('pglite_required', 'External PostgreSQL restores are not managed by local backup restore. Keep restored services offline, validate revocations with the owner, and reissue authority before serving.');
+  if (!await holdsSharedSkillAuthority(tx, mode)) return null;
+  const [brain] = await tx.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1 FOR UPDATE');
+  if (!brain) throw new AgentInstallError('invalid_backup', 'The archived shared brain has no persistence identity.');
+  if (await hasUnfinishedRecovery(tx)) throw new AgentInstallError('restore_recovery_required', 'This shared brain backup contains unresolved file recovery. Preserve the archive and source installation; reconcile recovery with the current canonical owner and create a new backup before restoring. If the source installation is lost, the pages can still be read from the copy this restore unpacked: docs/guides/in-agent-setup.md#read-a-backup-that-a-restore-refuses.');
 
   const restored: SharedSkillRestore = { mode, previous_brain_id: brain.brain_id, brain_id: mode === 'recovery' ? brain.brain_id : randomUUID(),
     ...(mode === 'recovery' ? { recovery_attestation: { old_service_quiesced: true as const, compatible_backup_reviewed: true as const,

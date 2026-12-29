@@ -15,6 +15,7 @@
  * is re-exported below.
  */
 
+import { switchWord } from '../core/config-switches.ts';
 import { listenOrRefuse, type AdoptableServer } from './serve-http-listen.ts';
 import express from 'express';
 import type { Socket } from 'net';
@@ -28,6 +29,7 @@ import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/
 import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
+import { SavedAdminSessions, type AdminSessions } from './serve-http-admin-sessions.ts';
 import { mountOAuth, mountOAuthConsent, mountOwnerLoginLinks } from './serve-http-oauth.ts';
 import { buildRelayAdminContext, closeRelayResources, createRequireAdmin, guardOAuthVerifierFromAdminToken, mountAdminApi, mountAdminLogin, mountRelayAdmin, type RelayStore } from './serve-http-admin-api.ts';
 import { mountSpa } from './serve-http-spa.ts';
@@ -42,7 +44,7 @@ import {
 import { canonicalOAuthResource } from '../core/oauth-grants.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { bindResolveIpcForServe } from '../mcp/resolve-ipc-binding.ts';
-import { servePersistenceIpcProvider, residentPersistenceConfig } from '../core/persistence/provider.ts';
+import { createPersistenceIpcProvider, residentPersistenceConfig } from '../core/persistence/provider.ts';
 import { resolveMcpStdioSourceScope } from '../mcp/server.ts';
 import { type GBrainConfig } from '../core/config.ts';
 import { loadServeConfigs } from '../mcp/serve-config.ts';
@@ -494,7 +496,7 @@ export interface ServeHttpContext {
   resourceVerifier: OAuthTokenVerifier;
   bootstrapHash: string;
   /** Admin cookie sessions: sessionId -> expiresAt. */
-  adminSessions: Map<string, number>;
+  adminSessions: AdminSessions;
   adminCookie: (req: Request, maxAge: number) => CookieOptions;
   /** Magic-link nonces: nonce -> expiresAt. */
   magicLinkNonces: Map<string, number>;
@@ -545,7 +547,7 @@ async function logServeHttpStartup(engine: BrainEngine, options: ServeHttpOption
   let publishSkills = false;
   try {
     const dbVal = await engine.getConfig('mcp.publish_skills');
-    publishSkills = dbVal != null ? dbVal === 'true' : config?.mcp?.publish_skills === true;
+    publishSkills = dbVal != null ? switchWord('mcp.publish_skills', dbVal) === true : config?.mcp?.publish_skills === true;
   } catch {
     publishSkills = config?.mcp?.publish_skills === true;
   }
@@ -736,7 +738,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     forcePrint: options.printAdminToken === true,
     isTty: process.stderr.isTTY === true,
   });
-  const adminSessions = new Map<string, number>(); // sessionId → expiresAt
+  const adminSessions = new SavedAdminSessions({ port, ownerCredential: bootstrapFromEnv ? bootstrapHash : null, home: options.usageGbrainHome });
 
   // SSE clients for live activity feed
   const sseClients = new Set<express.Response>();
@@ -761,7 +763,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   // ---------------------------------------------------------------------------
   // Cookie parsing — required for /admin auth (express 5 has no built-in)
   // ---------------------------------------------------------------------------
-  app.use(cookieParser());
+  app.use(cookieParser(), adminSessions.readOwnCookie);
   // Installed before every admin login, nonce and API handler.
   app.use((req, res, next) => {
     if (req.path === '/admin' || req.path.startsWith('/admin/')) {
@@ -900,7 +902,7 @@ ${bootstrapFromEnv
     const ipcBinding = await bindResolveIpcForServe(
       engine,
       (await resolveMcpStdioSourceScope(engine)).sourceId,
-      await servePersistenceIpcProvider(engine, residentPersistenceConfig(config) ?? config),
+      await createPersistenceIpcProvider(engine, residentPersistenceConfig(config) ?? config),
     );
     if (ipcBinding.socketPath) {
       console.error(`  Resolve IPC: ${ipcBinding.socketPath}`);

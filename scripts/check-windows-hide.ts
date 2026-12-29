@@ -24,6 +24,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
+import { shownLine } from './lib/check-shown.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const ANCHOR = 'docs/ci-guards.md#windows-hidden-console-guard';
@@ -32,7 +33,7 @@ const MODULES = new Set(['child_process', 'node:child_process']);
 
 /** Files allowed an explicit `windowsHide: false`. Each entry names its reason; a stale entry fails. */
 const ALLOWLIST: Record<string, string> = {
-  'src/core/creds/redirect.ts': 'openBrowser launches the system browser through `cmd /c start`; the launch stays as visible as before',
+  'src/core/creds/redirect.ts': 'openBrowser hands a sign-in address to the system browser; the launch stays as visible as before',
 };
 
 /**
@@ -130,6 +131,7 @@ if (violations.length) {
   console.error('Why:  on Windows a console program launched from a detached gbrain process without windowsHide opens a visible console window that takes focus (#4992).');
   console.error(`See:  ${ANCHOR}`);
   console.error(`check-windows-hide: ${violations.length} violation(s)`);
+  console.error(shownLine('apply each Fix line above, then bun run check:windows-hide'));
   process.exit(1);
 }
 console.log(`check-windows-hide: ok (src/, seam ${SEAM}, ${Object.keys(ALLOWLIST).length} allowlisted opt-out, ${Object.keys(NOT_YET_MIGRATED).length} not yet migrated)`);

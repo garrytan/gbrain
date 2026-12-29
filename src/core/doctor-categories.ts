@@ -154,6 +154,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'auto_chronicle_default_on',
   'chronicle_config_invalid',
   'chronicle_duplicate_events',
+  // #13349: an on/off setting whose stored word does not do what it says.
+  'config_switch_words',
   'facts_drain',
   'fact_take_vectors',
   'code_chunk_metadata',
@@ -283,6 +285,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'dirty_age',
   'commits_outside_source_root',
   'quarantined_changes',
+  // #13111: a removed, unhardened or moved source whose repository still pushes (doctor/checks/backup-still-on.ts).
+  'backup_still_on',
   // PR B: commits in a source checkout that gbrain's commit ledger does not name, and page files left uncommitted (doctor/checks/foreign-writers.ts).
   'foreign_writers',
   'takes_count',
@@ -446,11 +450,16 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'google_api_access',
   'google_oauth',
   'home_dir_in_worktree',
+  // Encrypted credentials on this machine: local owner only, never recorded (doctor/checks/custody.ts).
+  'custody',
   'mount_path_boundary',
+  'spend_hook',
   // #13791: child safety alerts and requests the relay never got to the parent (doctor/checks/relay-parent-cards.ts).
   'relay_parent_cards',
   // GBRA-108: cron commands that run gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   'cron_gbrain_home',
+  // Names in a folder's .env that gbrain does not take (doctor/checks/folder-env-names.ts).
+  'folder_env_names',
   'index_audit',
   'npm_squat',
   'oauth_client_scope_health',
@@ -501,8 +510,6 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'pglite_data_dir',
   // #6573: a local IPC socket path over the platform's AF_UNIX budget (doctor/checks/local-ipc.ts).
   'ipc_socket_path',
-  // Rust engine shadow mode's addon loads (doctor/checks/rust-engine-addon.ts); not_applicable unless shadow mode is on.
-  'rust_engine_addon',
   // db-availability loop: engine-fit + repair-recurrence signals.
   'pglite_scale',
   'db_repair_recurrence',
@@ -555,6 +562,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'guard_ledger_checks',
   // GST-3032: the owner-only delete triggers that mark rows derived from a removed owner-only origin (v322).
   'owner_only_marks_triggers',
+  // What the retired Rust engine's shadow mode left in a Postgres brain or on this machine (doctor/checks/shadow-leftovers.ts).
+  'shadow_leftovers',
   // A Postgres brain whose server_encoding is not UTF8 (doctor/checks/database-encoding.ts).
   'database_encoding',
   'rls_event_trigger',

@@ -6,12 +6,9 @@
  * the readers composed from the `terminal-classify.ts` builders, written out, and test/doctor-terminal-sql.test.ts pins
  * each against that composition.
  *
- * The Rust engine answers (rust/docs/store/cli-reads-doctor-terminal.md):
  *  - served from its store: the aggregate and the batch, which read the request journal (`persistence_requests` rows and
  *    their extra columns); the classification columns the SQL computes are ported rule by rule, with the strings they
  *    test passed in from the TypeScript constants;
- *  - empty, no writer: the two open-pass blocker reads need `persistence_source_bindings` and the managed-sync pass
- *    row, which only `executeRaw` writes, so no such row exists on a Rust brain.
  */
 export interface TerminalReadOpts { timeoutMs?: number; signal?: AbortSignal }
 /** A read that takes the statement bound the terminal reader sets (Postgres applies it; the other engines run to the end). */

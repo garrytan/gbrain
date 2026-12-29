@@ -1,68 +1,69 @@
 /**
- * `gbrain engine install rust [--from <file>] [--json]`: download, check and install the Rust engine addon this gbrain
- * release names (src/core/rust-engine/addon-install.ts). Engine-free: it opens no brain and reads no database.
- * Exit 0 when the addon is installed (or already was), 1 on a typed refusal, 2 on a usage error.
+ * `gbrain engine install rust-next [--json]`: fetches the program of the opt-in Rust engine for this release, if it isn't here yet. The first
+ * command that needs it does the same. Opens and changes no brain.
+ * `gbrain engine install rust [--json]`: refuses with `rust_engine_retired`. Releases no longer carry the first Rust
+ * engine's addon, and the refusal names the last one that does. Opens no brain and uses no network.
+ * Exit 1 on a refusal or if it can't be fetched, 0 for `--help`, 2 on a usage error.
  */
-import type { RustAddonInstallDeps, RustAddonInstallResult } from '../core/rust-engine/addon-install.ts';
+import { loadConfigFileOnly } from '../core/config.ts';
 import { OperationError } from '../core/ops/contract.ts';
+import { configuredEngine, engineProgram, type FetchDeps } from '../core/rust-next/program.ts';
+import { VERSION } from '../version.ts';
+import { LAST_RUST_ENGINE_RELEASE, rustEngineRetiredHere } from '../core/retired-rust-engine.ts';
 
 const USAGE = [
-  'Usage: gbrain engine install rust [--from <file>] [--json]',
+  'Usage: gbrain engine install rust-next [--json]',
   '',
-  'Downloads the Rust engine addon this gbrain release names for this platform, checks its SHA-256 and its build',
-  'attestation from the gbrain release workflow, and installs it under the gbrain home, where the Rust engine and',
-  'shadow mode load it. An addon that is already installed and checks out is kept. Brains on PGLite or Postgres are',
-  'not changed. Releases carry linux-x64-glibc and darwin-arm64 addons.',
+  'Fetches the program of the opt-in Rust engine that goes with this release, about 3 MB, checks that it is the one we built, and keeps it in ~/.gbrain/engines.',
+  'No brain changes. A brain on that engine gets it by itself, after an upgrade too.',
   '',
-  '  --from <file>  install a copy of the release addon you already have (the manifest is still read online)',
-  '  --json         print one JSON document',
+  '`gbrain engine install rust` means the first Rust engine. That one is retired, and the command refuses.',
+  `gbrain v${LAST_RUST_ENGINE_RELEASE} is the last release that ships one. PGLite and Postgres brains need no addon.`,
 ].join('\n');
 
 export interface EngineInstallIo {
   out(line: string): void;
   err(line: string): void;
-  install?(opts: { from?: string }, deps?: Partial<RustAddonInstallDeps>): Promise<RustAddonInstallResult>;
 }
 
-export async function runEngineInstall(args: string[], io: EngineInstallIo = { out: console.log, err: console.error }): Promise<number> {
+/** Prints the `rust_engine_retired` refusal for a command that only the first Rust engine had. Exit 1. */
+export function refuseRetiredEngineCommand(command: string, args: string[], io: EngineInstallIo): 1 {
+  const err = rustEngineRetiredHere();
+  if (args.includes('--json')) {
+    io.out(JSON.stringify({ schema_version: 1, status: 'refused', code: err.code, reason: null, message: err.message, suggestion: err.suggestion ?? null }, null, 2));
+  } else {
+    io.err(`${command}: ${err.code}: ${err.message}`);
+    if (err.suggestion) io.err(err.suggestion);
+  }
+  return 1;
+}
+
+export async function runEngineInstall(args: string[], io: EngineInstallIo = { out: console.log, err: console.error }, deps: FetchDeps = {}): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) {
     io.out(USAGE);
     return 0;
   }
-  let json = false;
-  let from: string | undefined;
-  const rest: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === '--json') json = true;
-    else if (a === '--from') {
-      from = args[++i];
-      if (!from) { io.err('engine install: --from needs a file path.'); return 2; }
-    } else rest.push(a);
-  }
-  if (rest.length !== 1 || rest[0] !== 'rust') {
+  const which = args.find((a) => !a.startsWith('-'));
+  if (which === 'rust-next') return installRustNext(args.includes('--json'), io, deps);
+  if (which !== 'rust') {
     io.err(USAGE);
     return 2;
   }
-  const install = io.install ?? (await import('../core/rust-engine/addon-install.ts')).installRustAddon;
+  return refuseRetiredEngineCommand('engine install', args, io);
+}
+
+async function installRustNext(json: boolean, io: EngineInstallIo, deps: FetchDeps): Promise<number> {
   try {
-    const result = await install(from === undefined ? {} : { from });
-    if (json) io.out(JSON.stringify({ schema_version: 1, ...result }, null, 2));
-    else {
-      io.out(result.status === 'installed'
-        ? `Installed the Rust engine addon for gbrain v${result.version} (${result.target}) at ${result.path}.`
-        : `The Rust engine addon for gbrain v${result.version} (${result.target}) is already installed at ${result.path}.`);
-      io.out(`  sha256 ${result.sha256}, engine_build ${result.engine_build}. Check it with gbrain engine status --json.`);
-    }
+    const config = loadConfigFileOnly();
+    const program = await engineProgram(config, deps);
+    const chosen = configuredEngine(config) !== null;
+    if (json) io.out(JSON.stringify({ schema_version: 1, status: 'ok', program, chosen, release: chosen ? null : VERSION }, null, 2));
+    else io.out(chosen ? `You chose the program yourself, so none was fetched: ${program}` : `The Rust engine of gbrain ${VERSION} is here: ${program}`);
     return 0;
-  } catch (err) {
-    if (!(err instanceof OperationError)) throw err;
-    if (json) {
-      io.out(JSON.stringify({ schema_version: 1, status: 'refused', code: err.code, reason: err.reason ?? null, message: err.message, suggestion: err.suggestion ?? null }, null, 2));
-    } else {
-      io.err(`engine install: ${err.code} (${err.reason ?? 'unknown'}): ${err.message}`);
-      if (err.suggestion) io.err(err.suggestion);
-    }
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    if (json) io.out(JSON.stringify({ schema_version: 1, status: 'failed', code: e.code, message: e.message, suggestion: e.suggestion ?? null }, null, 2));
+    else { io.err(e.message); if (e.suggestion) io.err(e.suggestion); }
     return 1;
   }
 }

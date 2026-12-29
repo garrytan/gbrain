@@ -15,12 +15,13 @@
  *
  * PGLite always; Postgres through test/e2e/purge-shared-origin-tombstone-7311-postgres.test.ts. Synthetic content only.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runPages } from '../src/commands/pages.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
 import { runCycle } from '../src/core/cycle.ts';
@@ -145,11 +146,29 @@ for (const backend of testBackends()) {
       expect(error.message).toContain('shared with another live page');
       expect(error.message).not.toContain('Soft-delete it instead');
       expect(error.message).toContain('already soft-deleted');
-      expect(error.message).toContain('gbrain pages purge-deleted --older-than 72h --yes');
+      expect(error.message).toContain('gbrain pages purge-deleted --dry-run');
       expect(await pageRow(engine, TWIN)).toEqual(before.twin);
       expect(await pageRow(engine, SURVIVOR)).toEqual(before.survivor);
       expect(await count(engine, 'page_purges')).toBe(before.purges);
       expect(readFileSync(join(root, FILE), 'utf8')).toBe(BYTES);
+    }, { setup, databaseUrl }), 300_000);
+
+    test('[#14116] the purge that refusal names keeps the other deleted pages inside the chosen window', () => managedBrain(async ({ engine, ctx }) => {
+      const kept = 'notes/kept-example';
+      await engine.setConfig('purge.retention_hours', '720');
+      await sharedTombstone(engine, ctx);
+      await raw(engine, () => engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, deleted_at)
+        VALUES ('default', $1, 'note', 'Kept Example', 'A page its owner may still restore.', now() - interval '100 hours')`, [kept]));
+      const error = await refusal(async () => submitPageMutation(ctx, { operation: 'delete_page',
+        params: { slug: TWIN, purge: true, expected_revision: (await pageRow(engine, TWIN))!.revision, request_id: randomUUID() } }));
+      const named = [...error.message.matchAll(/gbrain pages (purge-deleted(?: --?[\w-]+(?: \d+[hd])?)*)/g)].map(match => match[1]!.split(' '));
+      expect(named).not.toEqual([]);
+      const log = spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        for (const args of named) for (const run of [args, [...args.filter(arg => arg !== '--dry-run'), '--yes']]) await runPages(engine, [...run, '--json']);
+      } finally { log.mockRestore(); }
+      expect(await pageRow(engine, kept)).toMatchObject({ slug: kept });
+      expect(await pageRow(engine, TWIN)).toMatchObject({ slug: TWIN });
     }, { setup, databaseUrl }), 300_000);
 
     test('[#6517 R8] a survivor that stops recording the file during preparation defers the purge; the next run removes the file the tombstone owns alone', () => managedBrain(async ({ engine, ctx, root }) => {

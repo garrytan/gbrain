@@ -46,9 +46,6 @@ cp -R "$REPO_ROOT/skills" "$BUILD_DIR/skills"
 mkdir -p "$BUILD_DIR/test/fixtures/conversation-formats"
 cp "$REPO_ROOT/test/fixtures/longmemeval-nightly.jsonl" "$BUILD_DIR/test/fixtures/"
 cp "$REPO_ROOT/test/fixtures/conversation-formats/all.jsonl" "$REPO_ROOT/test/fixtures/conversation-formats/adversarial.jsonl" "$BUILD_DIR/test/fixtures/conversation-formats/"
-# The fingerprint probe embeds the PGLite fixture it compares a primary with (src/shadow/fingerprints.ts).
-mkdir -p "$BUILD_DIR/rust/crates/gbrain-store/tests/fixtures"
-cp "$REPO_ROOT/rust/crates/gbrain-store/tests/fixtures/fact_fingerprints.json" "$BUILD_DIR/rust/crates/gbrain-store/tests/fixtures/"
 cp "$REPO_ROOT/package.json" "$BUILD_DIR/package.json"
 cp "$REPO_ROOT/LICENSE" "$BUILD_DIR/LICENSE"
 cp "$REPO_ROOT/scripts/pglite-embedded-smoketest.ts" "$BUILD_DIR/scripts/pglite-embedded-smoketest.ts"
@@ -56,7 +53,7 @@ ln -s "$REPO_ROOT/node_modules" "$BUILD_DIR/node_modules"
 
 # Compile a focused smoketest (imports PGLiteEngine, not the whole CLI) so the
 # failure mode is laser-focused on PGLite asset embedding, not unrelated wiring.
-if ! (cd "$BUILD_DIR" && bun build --compile --no-compile-autoload-bunfig --outfile "$OUT_BIN" scripts/pglite-embedded-smoketest.ts >"$BUILD_DIR/compile.log" 2>&1); then
+if ! (cd "$BUILD_DIR" && bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --outfile "$OUT_BIN" scripts/pglite-embedded-smoketest.ts >"$BUILD_DIR/compile.log" 2>&1); then
   # In some sandboxes `bun build --compile` is unavailable (no network for the
   # baseline download, seccomp, etc). Fail SOFT there — like the compiled-binary
   # e2e — so local dev without compile support isn't blocked. CI has compile.

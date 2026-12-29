@@ -375,6 +375,8 @@ for (const kind of testBackends()) {
     }, 120_000);
 
     test('extract_facts treats a restricted source_slug exactly like a missing one', async () => {
+      // Bob's first call of the session also carries the once-a-session notice that extract_facts goes away.
+      await call('bob', 'extract_facts', { turn_text: 'Bob likes tea.', visibility: 'world' });
       const hidden = await call('bob', 'extract_facts', { turn_text: 'Bob likes tea.', source_slug: ALICE_PAGE, visibility: 'world' });
       const missing = await call('bob', 'extract_facts', { turn_text: 'Bob likes tea.', source_slug: 'notes/never-written', visibility: 'world' });
       expect(hidden.text.replaceAll(ALICE_PAGE, '<slug>')).toEqual(missing.text.replaceAll('notes/never-written', '<slug>'));

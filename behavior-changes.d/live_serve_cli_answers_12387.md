@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+While a gbrain serve holds a PGLite brain, a CLI write that runs through it (gbrain put, remember, capture, append, takes, forget, call) now prints the notices it prints with no server running, on stderr or under `notices` with --json: a page saved but hidden from search, and steps that need the user's yes. gbrain call prints them on stderr only. Many commands at once wait for a turn instead of failing as `owner_unavailable` or an unknown submission; one that never gets a turn ends with `queue_capacity` and `not_admitted: true`, so nothing was written. Reads that call no provider (list, tags, links, backlinks, timeline, history, graph, find, whois, entity, search-exact, waiting, search --match keyword) run even when a provider key is set in only one of the two environments; search and query still refuse with `pglite_busy`, now with `retryable: false` and the name of the variable that differs instead of advice to stop the server.

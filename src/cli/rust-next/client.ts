@@ -1,0 +1,170 @@
+/**
+ * The opt-in Rust engine of a config with `"engine": "rust-next"`. It is a program of its own that serves one brain on a private Unix
+ * socket in the brain's folder. This is the client: it starts the program if none runs, and never decides who the caller is.
+ */
+import { existsSync, openSync, readFileSync, closeSync } from 'node:fs';
+import { createConnection, type Socket } from 'node:net';
+import { isAbsolute, join } from 'node:path';
+import type { GBrainConfig } from '../../core/config.ts';
+import { opError } from '../../core/ops/contract.ts';
+import { configuredEngine, engineProgram } from '../../core/rust-next/program.ts';
+import { parseSemver, semverGt } from '../../core/semver.ts';
+import { spawn } from '../../core/spawn.ts';
+import { VERSION } from '../../version.ts';
+
+/** Unix limits a socket's path: 104 bytes on macOS, 108 on Linux. */
+const SOCKET_PATH_MOST = 103;
+/** Less than the minute that many MCP clients wait, so an agent is told rather than left. The engine goes on starting without us. */
+export const START_MS = 50_000;
+/** What the program exits with when another one has the brain. */
+const BRAIN_IN_USE = 75;
+/** And when the disk is too full to open the brain. Its log is on that disk, so the reason may not be in there. */
+const DISK_FULL = 74;
+/** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
+const IN_USE_MS = 30_000;
+/** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
+const IDLE_SECONDS = 90;
+
+/** `bin` is the program that somebody chose. Without one it is the one of this release. */
+export interface RustNextConfig { dir: string; bin: string | null }
+
+export function rustNextConfig(config: GBrainConfig): RustNextConfig {
+  const dir = config.database_path;
+  if (!dir || !isAbsolute(dir)) throw opError('config_error', 'A rust-next brain needs an absolute database_path.', 'Set database_path in config.json to the brain\'s folder.');
+  if (Buffer.byteLength(join(dir, 'engine.sock')) > SOCKET_PATH_MOST) throw opError('config_error', `The brain's folder has too long a path for a socket (${SOCKET_PATH_MOST} bytes with /engine.sock).`, 'Move the brain to a folder with a shorter path.');
+  return { dir, bin: configuredEngine(config) };
+}
+
+/** After an upgrade the engine of the release before may still run, for a server that wasn't restarted. The newer one takes over. */
+async function isOlder(socket: Socket): Promise<boolean> {
+  const said = await exchange(socket, { op: 'version' }).catch(() => ({}));
+  const [its, ours] = [parseSemver(String((said as { engine?: { release?: unknown } }).engine?.release ?? '')), parseSemver(VERSION)];
+  return !!its && !!ours && semverGt(ours, its);
+}
+
+function connectOnce(dir: string): Promise<Socket | null> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ path: join(dir, 'engine.sock') });
+    socket.once('connect', () => { socket.removeAllListeners('error'); resolve(socket); });
+    socket.once('error', (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? resolve(null) : reject(e)));
+  });
+}
+
+/** What the program said last, if it is one of its own errors. */
+function lastError(log: string): { code?: string; message?: string } | null {
+  try {
+    const last = readFileSync(log, 'utf8').trimEnd().split('\n').at(-1) ?? '';
+    return (JSON.parse(last) as { error?: { code?: string; message?: string } }).error ?? null;
+  // silent-read-ok: a program that wrote no error of its own is named with the log's path instead.
+  } catch { return null; }
+}
+
+export const stillStarting = () => opError('rust_engine_starting', 'The rust-next engine is still getting this brain ready, or another gbrain-engine command is working on it. Nothing was read or saved.', 'Wait a minute, then ask the same again. Leave the brain\'s folder and the engine alone meanwhile.');
+
+async function connect(config: RustNextConfig, startMs = START_MS): Promise<Socket> {
+  const running = await connectOnce(config.dir);
+  if (running && (config.bin || !await isOlder(running))) return running;
+  if (!existsSync(config.dir)) throw opError('config_error', `There is no rust-next brain in ${config.dir}.`, 'Create one with `gbrain-engine create`.');
+  let bin: string;
+  try {
+    bin = config.bin ?? await engineProgram(null);
+  } catch (e) {
+    if (running) return running;
+    throw e;
+  }
+  if (running) await exchange(running, { op: 'stop' }).catch(() => undefined).finally(() => running.destroy());
+  const log = join(config.dir, 'engine.log');
+  let ended: number | null = null;
+  const start = () => {
+    ended = null;
+    const file = openSync(log, 'w', 0o600);
+    const child = spawn(bin, ['serve', config.dir, '--idle-seconds', String(IDLE_SECONDS)], { detached: true, stdio: ['ignore', 'ignore', file] });
+    closeSync(file);
+    child.unref();
+    child.once('exit', code => { ended = code ?? 1; });
+    child.once('error', () => { ended = 1; });
+  };
+  const began = Date.now();
+  start();
+  while (Date.now() - began < startMs) {
+    const socket = await connectOnce(config.dir);
+    if (socket) return socket;
+    if (ended !== null) {
+      // Only one engine can have the brain: another command may have started one just now, or the last one is still stopping. 0 is one
+      // that was told to stop. The log can't tell: they all write to it.
+      if ((ended !== BRAIN_IN_USE && ended !== 0) || Date.now() - began > Math.min(IN_USE_MS, startMs)) break;
+      await new Promise(r => setTimeout(r, 100));
+      start();
+    }
+    await new Promise(r => setTimeout(r, 10));
+  }
+  if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
+  if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
+  const said = lastError(log);
+  throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that ${bin} is a gbrain-engine program of this release.`);
+}
+
+function exchange(socket: Socket, request: object): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const parts: Buffer[] = [];
+    const ended = (e?: Error) => reject(e ?? new Error('the engine closed the connection'));
+    socket.on('data', (part: Buffer) => {
+      parts.push(part);
+      if (part.at(-1) !== 10) return;
+      socket.removeAllListeners();
+      socket.on('error', () => {});
+      try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch (e) { reject(e as Error); }
+    });
+    socket.once('error', ended);
+    socket.once('close', () => ended());
+    socket.write(`${JSON.stringify(request)}\n`);
+  });
+}
+
+/** Why a folder can't be followed, or its readers can't change, and what to do instead. */
+const FOLDER: Record<string, string> = {
+  source_exists: 'Choose another name. To push its commits or keep them here, stop the engine with `gbrain-engine stop <dir>` and set `push` in its sources.json to `usual` or `never`.',
+  repository_shared: 'Put the pages into a repository of their own, and add that one.', push_differs: 'Add it with --push if the other one is pushed, and without it if the other one isn\'t.',
+  same_source_twice: 'Choose another name.', overlapping_path: 'Name a folder that is outside of the others.',
+  older_copy: 'Use `git pull` there from the lost folder or its remote, then ask the same again. If the newer commits are nowhere, copy what you need with `gbrain get` first: with --older-copy the brain goes on from this folder, and the pages and changes it lacks go from the brain.',
+  limited_source: 'Nothing was changed.', no_sources: 'Make a brain with `gbrain-engine create <dir> --columns <...> --sources <file>`, or move your brain with `gbrain-engine copy`.',
+  git: 'Correct that in the folder, then ask the same again.',
+};
+
+function checked(reply: Record<string, unknown>): Record<string, unknown> {
+  const error = reply.error as { code: string; message: string } | undefined;
+  if (error?.code === 'no_such_column') throw opError('config_error', `The brain has no place for this model's embeddings: ${error.message}`, 'Set embedding_model and embedding_dimensions in config.json to the ones the brain was made with.');
+  if (error?.code === 'unknown_source') throw opError('unknown_source', error.message, 'Correct source_id, or GBRAIN_SOURCE or .gbrain-source if one of them names it. Without them every source you can read is asked.');
+  if (error?.code === 'source_not_found') throw opError('unknown_source', `${error.message}.`, '`gbrain sources list` shows the sources.', { reason: error.code });
+  if (error && FOLDER[error.code]) throw opError('invalid_params', `${error.message}.`, FOLDER[error.code]!, { reason: error.code });
+  if (error?.code === 'changed_meanwhile') throw opError('internal_error', error.message, 'Ask again.', { reason: error.code, retryable: true });
+  if (error) throw opError('internal_error', `The rust-next engine refused the request: ${error.message}`, 'Check that gbrain and gbrain-engine are of the same release.', { reason: error.code });
+  return reply;
+}
+
+/** One request on a connection of its own, asked again if the engine stopped before it answered. A save has an id, by which the engine knows it. */
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'sync' | 'status' | 'version' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+  for (let attempt = 0; ; attempt++) {
+    // After the first attempt nobody knows any more whether the engine did it.
+    const socket = await connect(config).catch(e => { throw attempt === 0 ? e : opError('internal_error', (e as Error).message, (e as { suggestion?: string }).suggestion ?? ''); });
+    try {
+      return checked(await exchange(socket, request));
+    } catch (e) {
+      if (attempt === 1 || (e as { contractVersion?: number }).contractVersion === 1) throw e;
+    } finally { socket.destroy(); }
+  }
+}
+
+/** A connection that keeps the engine running, for as long as a server needs it. */
+export async function hold(config: RustNextConfig, startMs?: number): Promise<() => void> {
+  const socket = await connect(config, startMs);
+  socket.on('error', () => {});
+  return () => socket.destroy();
+}
+
+/** Several requests on one connection, one after the other. The engine lets go of what it holds for it when it closes. */
+export interface Conversation { ask: (request: { op: 'left' | 'unembedded' | 'embedded' } & Record<string, unknown>) => Promise<Record<string, unknown>>; close: () => void }
+export async function converse(config: RustNextConfig): Promise<Conversation> {
+  const socket = await connect(config);
+  return { ask: async request => checked(await exchange(socket, request)), close: () => socket.destroy() };
+}

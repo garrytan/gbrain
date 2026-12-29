@@ -647,11 +647,15 @@ export function refuseOutOverPage(
   if (same) throw opError('invalid_params', `--out ${outPath} is the page itself, so the published copy would replace it; nothing was written.`, 'Pass a different --out path.');
 }
 
-export async function runPublish(args: string[]) {
-  const inputPath = args.find(a => !a.startsWith('--'));
+export async function runPublish(argv: string[]) {
+  const args = argv.flatMap(a => { const [, flag, value] = /^(--(?:password|title|out))=(.*)$/s.exec(a) ?? []; return flag ? [flag, value!] : [a]; });
   const outIdx = args.indexOf('--out');
   const titleIdx = args.indexOf('--title');
   const pwIdx = args.indexOf('--password');
+  const words = args.flatMap((a, i) => (a.startsWith('--') || (outIdx >= 0 && i === outIdx + 1) || (titleIdx >= 0 && i === titleIdx + 1) ? [] : [i]));
+  // `--password page.md` names the page and asks for a generated password: the word is a password only with a page beside it.
+  const ownPassword = pwIdx >= 0 && words.length > 1 && words.includes(pwIdx + 1) ? args[pwIdx + 1] : undefined;
+  const inputPath = args[words.find(i => ownPassword === undefined || i !== pwIdx + 1) ?? -1];
   const markdownOnly = args.includes('--markdown');
 
   if (!inputPath) {
@@ -663,7 +667,7 @@ export async function runPublish(args: string[]) {
     console.error('');
     console.error('  --password          Auto-generate a password');
     console.error('  --password "secret" Use a specific password');
-    console.error('  --title "Title"     Override the page title');
+    console.error('  --title "Title"     Override the page title (stays readable even with --password)');
     console.error('  --markdown          Write the stripped markdown instead of HTML, for another renderer (brain-pdf)');
     console.error('  --out path          Output file (default: <input-basename>.html, or <input-basename>.shared.md with --markdown)');
     process.exit(1);
@@ -688,17 +692,15 @@ export async function runPublish(args: string[]) {
     console.log(`Stripped markdown: ${outPath}`);
     return;
   }
-  const title = (titleIdx >= 0 ? args[titleIdx + 1] : null) || extractTitle(cleaned);
+  const explicitTitle = titleIdx >= 0 ? args[titleIdx + 1] : null;
+  const title = explicitTitle || (pwIdx >= 0 ? 'Document' : extractTitle(cleaned));
 
   // Handle password
   let encrypted: EncryptedContent | null = null;
   if (pwIdx >= 0) {
-    const nextArg = args[pwIdx + 1];
-    const password = (nextArg && !nextArg.startsWith('--')) ? nextArg : generatePassword();
+    const password = ownPassword || generatePassword();
     encrypted = encryptContent(cleaned, password);
-    if (!nextArg || nextArg.startsWith('--')) {
-      console.error(`Password: ${password}`);
-    }
+    if (!ownPassword) console.error(`Password: ${password}`);
   }
 
   const html = generateHtml({ title, markdown: cleaned, encrypted });

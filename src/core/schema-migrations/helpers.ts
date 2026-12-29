@@ -7,8 +7,11 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { analyzeDeferred, lockTableForAnalyze } from '../analyze-lock.ts';
-import { migrationStatementTimeoutMs } from '../migration-timeout.ts';
-import { withSchemaLockTimeout } from '../postgres-engine/schema-lock-timeout.ts';
+import { IndexBuildTimeoutError, migrationStatementTimeoutMs } from '../migration-timeout.ts';
+import { runOnIndexBuildConnection } from '../postgres-engine/index-build-connection.ts';
+import { resolveSchemaLockTimeoutMs, schemaLockBlockedError, withSchemaLockTimeout } from '../postgres-engine/schema-lock-timeout.ts';
+import { isLockTimeoutError } from '../retry-matcher.ts';
+import { hnswMaxDimsForType } from '../vector-index.ts';
 
 /**
  * When true, per-migration explanatory notices (e.g. the v123/v124 "here is
@@ -114,8 +117,8 @@ export function indexBuildingError(name: string): Error {
  * `CREATE INDEX IF NOT EXISTS`. Postgres leaves a valid index alone, reports
  * one another session is still building, drops an INVALID leftover of an
  * interrupted concurrent build, then runs `CREATE INDEX CONCURRENTLY IF NOT
- * EXISTS` (`CREATE UNIQUE INDEX CONCURRENTLY` for a unique one) on a dedicated connection under the session's startup timeouts, then
- * confirms the index is valid. Callers build one index at a time;
+ * EXISTS` (`CREATE UNIQUE INDEX CONCURRENTLY` for a unique one) on a dedicated connection without a statement
+ * limit, or on the pool under its limit when only a pooler that may share backends is configured, then confirms the index is valid. Callers build one index at a time;
  * a lock timeout leaves an INVALID index that the next call drops and rebuilds.
  * After a create or rebuild, `analyzeAfterIndexBuild` refreshes the table's
  * planner statistics (lhf wave 2 item 6).
@@ -145,13 +148,17 @@ export async function buildIndexOnline(
     if (opts.reportBuilding) return 'building';
     throw indexBuildingError(index.name);
   }
-  if (row) await dropInvalidConcurrentIndex(engine, version, index.name);
+  if (row && !await runOnIndexBuildConnection(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${index.name}`)) await dropInvalidConcurrentIndex(engine, version, index.name);
   opts.notice?.(`  building ${index.name} on ~${await tableRows(engine, index.table)} rows, then analyzing ${index.table}; `
     + 'this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command\n');
   // No session SET: a reservation can fall back to a transaction-pooled connection, where a SET or RESET
-  // reaches another client's backend. The build runs under the session's startup timeouts; one that times
-  // out leaves an INVALID index, which the next call drops and rebuilds.
-  await engine.withReservedConnection(conn => conn.executeRaw(index.sql.replace(/CREATE (UNIQUE )?INDEX/, 'CREATE $1INDEX CONCURRENTLY')), { selfContained: true });
+  // reaches another client's backend. `indexBuild` opens a connection that lifts the limit where that is safe
+  // (index-build-connection.ts). A build that still times out leaves an INVALID index, which the next call drops and rebuilds.
+  try {
+    await engine.withReservedConnection(conn => conn.executeRaw(index.sql.replace(/CREATE (UNIQUE )?INDEX/, 'CREATE $1INDEX CONCURRENTLY')), { selfContained: true, indexBuild: true });
+  } catch (error) {
+    throw /due to statement timeout/i.test(error instanceof Error ? error.message : '') ? new IndexBuildTimeoutError(index.name, error) : error;
+  }
   // IF NOT EXISTS also skips an INVALID index a concurrent caller's failed build left behind.
   const [built] = await engine.executeRaw<{ valid: boolean }>('SELECT indisvalid AS valid FROM pg_index WHERE indexrelid = to_regclass($1)', [index.name]);
   if (!built?.valid) {
@@ -220,4 +227,55 @@ export async function analyzeAfterIndexBuild(engine: BrainEngine, index: { name:
   }
   console.warn(`  [warn] ${index.name} is built and valid, but ANALYZE ${index.table} failed (${why}); the planner has no statistics for it yet. Run on the brain host: ${fix}`);
   return false;
+}
+
+const TAKES_EMBEDDING_INDEX = { name: 'idx_takes_embedding_hnsw', table: 'takes',
+  sql: `CREATE INDEX IF NOT EXISTS idx_takes_embedding_hnsw ON takes
+             USING hnsw (embedding vector_cosine_ops)
+             WHERE active AND embedding IS NOT NULL` };
+
+/**
+ * Gives `takes.embedding` the configured width (v142, re-applied by v144) and its index when that width can have one.
+ * Returns the new width when it replaced the column, null when the column already had it.
+ *
+ * #12857: the whole resize is one transaction, so a run stopped anywhere leaves the old column, its index and its
+ * vectors as they were. It also completes what the earlier statement-by-statement resize left behind: a brain with no
+ * column (stopped after the drop) and one with the new column but no index (stopped before the build), whose index is
+ * built online because its takes may already hold vectors.
+ */
+export async function resizeTakesEmbedding(engine: BrainEngine, version: number): Promise<number | null> {
+  const [config] = await engine.executeRaw<{ value: string }>(`SELECT value FROM config WHERE key = 'embedding_dimensions'`);
+  const configured = Number.parseInt(config?.value ?? '', 10);
+  const dims = Number.isInteger(configured) && configured > 0 && configured <= 16000 ? configured : 1536;
+  const indexed = dims <= hnswMaxDimsForType('vector');
+  const [column] = await engine.executeRaw<{ formatted: string | null }>(
+    `SELECT format_type(a.atttypid, a.atttypmod) AS formatted
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = 'takes' AND a.attname = 'embedding' AND NOT a.attisdropped`,
+  );
+  if (Number(column?.formatted?.match(/(?:^|\.)vector\((\d+)\)$/i)?.[1]) === dims) {
+    if (indexed) await buildIndexesOnlineOrStop(engine, version, [TAKES_EMBEDDING_INDEX]);
+    return null;
+  }
+  const lockTimeoutMs = Math.max(1, Math.round(resolveSchemaLockTimeoutMs()));
+  try {
+    await engine.transaction(async tx => {
+      await tx.executeRaw(`SET LOCAL statement_timeout = '${migrationStatementTimeoutMs()}'`);
+      await tx.executeRaw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
+      await tx.executeRaw('DROP INDEX IF EXISTS idx_takes_embedding_hnsw');
+      await tx.executeRaw('ALTER TABLE takes DROP COLUMN IF EXISTS embedding');
+      await tx.executeRaw(`ALTER TABLE takes ADD COLUMN embedding VECTOR(${dims})`);
+      if (indexed) await tx.executeRaw(TAKES_EMBEDDING_INDEX.sql);
+      // Vectors cannot be cast across widths; the next `gbrain takes embed` computes them again.
+      await tx.executeRaw('UPDATE takes SET embedded_at = NULL WHERE embedded_at IS NOT NULL');
+    });
+  } catch (error) {
+    if (isLockTimeoutError(error)) {
+      throw schemaLockBlockedError({ step: `migration v${version} (takes.embedding resize)`, timeoutMs: lockTimeoutMs, sessions: null, sampledDuringWait: false });
+    }
+    throw error;
+  }
+  return dims;
 }

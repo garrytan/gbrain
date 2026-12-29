@@ -168,7 +168,7 @@ describe('CI execution evidence', () => {
     const job = unit.jobs.test as Job;
     const pack = job.steps.find(step => step.run?.includes('scripts/test-shard-pack.sh'))!;
     expect(pack.env).toEqual({ GBRAIN_SHARD_PACK_DIR: '${{ runner.temp }}/shards' });
-    const uploads = job.steps.filter(step => step.uses?.startsWith('actions/upload-artifact@')).map(step => [step.with!.name, step.with!.path]);
+    const uploads = job.steps.filter(step => step.uses?.startsWith('./.github/actions/upload-artifact')).map(step => [step.with!.name, step.with!.path]);
     expect(uploads).toEqual(Array.from({ length: UNIT_SHARDS_PER_JOB }, (_, i) => `\${{ matrix.shards[${i}] }}`).flatMap(shard => [
       [`receipts-unit-${shard}`, `\${{ runner.temp }}/shards/${shard}/receipts`],
       [`coverage-shard-${shard}`, `\${{ runner.temp }}/shards/${shard}/coverage`],

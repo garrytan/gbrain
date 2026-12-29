@@ -9,12 +9,14 @@
  * paid preapproval (consent.preapprove.paid.max_usd_per_run) covers it. A pin
  * never installs a scheduler.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { hostOnlyError, invalidParam, readFix, rejectDryRun } from '../ops/op-fix.ts';
 import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, localFederatedScope, readHolders, sourceScopeOpts } from '../ops/context.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { readConsentPreapprovals } from '../consent-preapproval.ts';
+import { paidCallsOffHere } from '../paid-calls-off.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from '../cycle/budget-meter.ts';
 import { MAX_QUESTION_CHARS, normalizeQuestion, parseQuestionId, questionSlug, type QuestionScope } from './identity.ts';
@@ -129,7 +131,7 @@ async function meterFor(ctx: OperationContext): Promise<BudgetMeter> {
     const pre = readConsentPreapprovals().paid?.max_usd_per_run;
     if (pre !== undefined) budget = Math.min(budget, pre);
   }
-  const allowUnpriced = (await ctx.engine.getConfig('cycle.standing_questions.allow_unpriced')) === 'true' || await loadAllowUnpriced(ctx.engine);
+  const allowUnpriced = await readSwitch(ctx.engine, 'cycle.standing_questions.allow_unpriced', false) || await loadAllowUnpriced(ctx.engine);
   return new BudgetMeter({ budgetUsd: budget, allowUnpriced, pricingOverrides: await loadPricingOverrides(ctx.engine), phase: 'standing_questions' });
 }
 
@@ -171,7 +173,8 @@ export async function pinQuestion(ctx: OperationContext, p: Record<string, unkno
       typeof p.id === 'string' ? ['gbrain', 'questions', 'pin', '--id', p.id, '--publish'] : ['gbrain', 'questions', 'list'], 'Publishing a draft-only pin changes what context_pack serves, so only the owner decides it.');
   }
   const preapproved = readConsentPreapprovals().paid !== undefined;
-  const desired = local || preapproved ? { state: 'active' as const, inactiveReason: null } : { state: 'inactive' as const, inactiveReason: 'awaiting_consent' as const };
+  // A client whose paid model calls are off can't activate a pin: the next refresh would pay for its question.
+  const desired = local || (preapproved && !paidCallsOffHere()) ? { state: 'active' as const, inactiveReason: null } : { state: 'inactive' as const, inactiveReason: 'awaiting_consent' as const };
   let pin: PinRow;
   let created = false;
   if (p.id !== undefined) {

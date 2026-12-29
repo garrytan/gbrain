@@ -29,6 +29,7 @@ import {
 } from './proposals.ts';
 import { tierRaiseFix } from './confirm.ts';
 import { queueTierProjection } from './page-write.ts';
+import { settleClaimOrigins } from './page-handlers.ts';
 import { propagateTierLowering } from './propagation.ts';
 import { compareTrust, effectiveWriteTrust, storedTrustTier, type TrustTier, type WriteTrust } from './tier.ts';
 import { remoteEntityFloorSql } from '../access/member-facts.ts';
@@ -88,11 +89,12 @@ export async function restatedPrivateCopy(engine: BrainEngine, sourceId: string,
 /** The pending supersede_fact proposal for a contested write, inside its publication transaction. */
 export async function recordContestedFact(tx: BrainEngine, input: { sourceId: string; oldId: number; oldTier: TrustTier; newId: number; newTier: TrustTier; guard: string;
   /** GST-2511: the widening the writer asked for; the new row is stored at `from` and the owner's accept sets `to`. */ visibility?: { from: string; to: string };
-  /** GST-2875: the new row was written database-only (no page), so no fence can withdraw the widening. */ pageless?: boolean }): Promise<{ proposal_ref: string }> {
+  /** GST-2875: the new row was written database-only (no page), so no fence can withdraw the widening. */ pageless?: boolean;
+  /** A sync read the new words in the note's file, so the old ones are not written back into it (trust/deleted-lines.ts). */ rewordedInFile?: boolean }): Promise<{ proposal_ref: string }> {
   const { id } = await insertTrustProposal(tx, {
     action: 'supersede_fact', sourceId: input.sourceId, target: { table: 'facts', id: input.oldId }, related: { table: 'facts', id: input.newId },
     proposer: input.guard, before: { guard: input.guard, old: { id: input.oldId, tier: input.oldTier }, new: { id: input.newId, tier: input.newTier },
-      ...(input.visibility ? { visibility: input.visibility } : {}), ...(input.visibility && input.pageless ? { pageless: true } : {}) },
+      ...(input.visibility ? { visibility: input.visibility } : {}), ...(input.visibility && input.pageless ? { pageless: true } : {}), ...(input.rewordedInFile ? { reworded_in_file: true } : {}) },
   });
   return { proposal_ref: trustProposalRef(id) };
 }
@@ -193,7 +195,9 @@ const fromPair = (status: string) => (status === 'stale' ? 'superseded' : status
 function pairOf(row: TrustProposalRow): PairProposal | null {
   if ((row.action !== 'supersede_fact') || row.related_id === null) return null;
   const supersede = row.after_state.supersede as { before?: unknown; after?: unknown } | undefined;
+  const filed = (row.before_state.visibility as { from?: unknown } | undefined)?.from;
   return {
+    ...(typeof filed === 'string' ? { filed_visibility: filed } : {}),
     id: row.id, source_id: row.source_id, old_fact_id: row.target_id, new_fact_id: row.related_id, status: toPair(row.status) as PairProposal['status'],
     before_state: supersede?.before ? JSON.stringify(supersede.before) : null, after_state: supersede?.after ? JSON.stringify(supersede.after) : null,
   };
@@ -288,6 +292,7 @@ export async function resolveContestedFactOnConfirm(engine: BrainEngine, factId:
   if (!pending) return null;
   const store = pending.related_id === factId ? TRUST_PAIR_STORE : TRUST_REVERSE_PAIR_STORE;
   const result = await applyProposalAction(engine, pending.id, 'accept', ctx.config, store);
+  if (result.status === 'accepted') await settleClaimOrigins(engine, [factId], { confirmation: ctx.confirmation, by: ctx.decidedBy, config: ctx.config });
   return { ref: trustProposalRef(pending.id), status: result.status, ...(result.reason ? { reason: result.reason } : {}) };
 }
 
@@ -296,15 +301,24 @@ function fromPairResult(proposal: TrustProposalRow, decision: TrustDecision, res
   return decisionResult(proposal, decision, status as never, result.reason ? { reason: result.reason } : {});
 }
 
+/** The accept or its undo, then the new fact's row names who made its claim as it is trusted now (facts/claim-origin.ts). */
+async function decidePair(engine: BrainEngine, proposal: TrustProposalRow, action: 'accept' | 'undo', ctx: TrustDecisionContext): Promise<ProposalActionResult> {
+  const result = await applyProposalAction(engine, proposal.id, action, ctx.config, TRUST_PAIR_STORE);
+  if (proposal.related_id !== null && (result.status === 'accepted' || result.status === 'undone')) {
+    await settleClaimOrigins(engine, [proposal.related_id], { confirmation: ctx.confirmation, by: ctx.decidedBy, config: ctx.config });
+  }
+  return result;
+}
+
 /** The actions this module registers handlers for. */
 export const SUPERSEDE_HANDLER_ACTIONS: readonly TrustProposalAction[] = ['supersede_fact', 'supersede_take', 'forget', 'confirm'];
 
 registerTrustProposalHandler('supersede_fact', {
   async accept(engine, proposal, ctx: TrustDecisionContext) {
-    return fromPairResult(proposal, 'accept', await applyProposalAction(engine, proposal.id, 'accept', ctx.config, TRUST_PAIR_STORE));
+    return fromPairResult(proposal, 'accept', await decidePair(engine, proposal, 'accept', ctx));
   },
   async undo(engine, proposal, ctx: TrustDecisionContext) {
-    return fromPairResult(proposal, 'undo', await applyProposalAction(engine, proposal.id, 'undo', ctx.config, TRUST_PAIR_STORE));
+    return fromPairResult(proposal, 'undo', await decidePair(engine, proposal, 'undo', ctx));
   },
 });
 

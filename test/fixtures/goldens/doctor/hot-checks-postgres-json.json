@@ -247,6 +247,14 @@
                 "session_end": "extract",
                 "writeback": "retire"
               },
+              "corpus_backlog": {
+                "held": 0,
+                "oldest_pending_days": null,
+                "past_retention": 0,
+                "pending": 0,
+                "retention_days": 30,
+                "source_missing": 0
+              },
               "corpus_source_holds": {
                 "legacy_unstamped": 0,
                 "sessions": 0,
@@ -543,16 +551,6 @@
             "message": "No agent dead ends in the last 7 days (0 non-success event(s) logged).",
             "name": "agent_contract",
             "priority": "hygiene",
-            "status": "ok"
-          },
-          {
-            "category": "ops",
-            "elapsed_ms": "<volatile>",
-            "message": "Not applicable: Rust engine shadow mode is off for this brain.",
-            "name": "rust_engine_addon",
-            "priority": "hygiene",
-            "readiness_state": "not_applicable",
-            "severity": "info",
             "status": "ok"
           },
           {
@@ -1536,7 +1534,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 215/215 public tables",
+            "message": "RLS enabled on 217/217 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -1579,6 +1577,14 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
+            "message": "Nothing left of shadow mode here",
+            "name": "shadow_leftovers",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
             "message": "The database encoding is UTF8",
             "name": "database_encoding",
             "priority": "hygiene",
@@ -1595,7 +1601,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1604 column(s) verified against live schema",
+            "message": "1617 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -1603,7 +1609,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 215 table(s) the applied migrations create exist.",
+            "message": "All 217 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -1619,7 +1625,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -2145,6 +2151,11 @@
               ],
               "sources": [
                 {
+                  "by_code": {
+                    "frontmatter_slug_conflict": 2,
+                    "invalid_fence": 2,
+                    "invalid_frontmatter": 4
+                  },
                   "escalated": false,
                   "fences": 2,
                   "first": [
@@ -2219,7 +2230,7 @@
               },
               "why": "Previews the minimal line fix for each held file (or names the line to fix by hand) and prints the hash-bound apply command; it writes nothing."
             },
-            "message": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
+            "message": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), by cause invalid_frontmatter 4, frontmatter_slug_conflict 2, invalid_fence 2, first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
             "name": "git_held_files",
             "priority": "hygiene",
             "status": "warn"
@@ -2965,7 +2976,7 @@
             },
             "elapsed_ms": "<volatile>",
             "fix_unavailable_reason": "unstructured",
-            "message": "18 frontmatter issue(s). notes: 17 (YAML_PARSE=8, EMPTY_FRONTMATTER=1, MISSING_CLOSE=2, NESTED_QUOTES=1, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes",
+            "message": "18 frontmatter issue(s). notes: 17 (YAML_PARSE=8, EMPTY_FRONTMATTER=1, MISSING_CLOSE=2, NESTED_QUOTES=1, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes",
             "name": "frontmatter_integrity",
             "priority": "hygiene",
             "status": "warn"
@@ -3044,9 +3055,9 @@
                   "host"
                 ]
               },
-              "why": "Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
+              "why": "Previews the minimal line fix per file (a change to a line somebody wrote only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
             },
-            "message": "13 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 12 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, MISSING_CLOSE=2, NESTED_QUOTES=1, YAML_PARSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous for interpretations after the safe pass).",
+            "message": "13 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 12 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, MISSING_CLOSE=2, NESTED_QUOTES=1, YAML_PARSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous to approve changes to lines somebody wrote).",
             "name": "frontmatter_repairable",
             "priority": "hygiene",
             "status": "warn"
@@ -3169,7 +3180,6 @@
                 "chronicle",
                 "facts_drain",
                 "conversation_facts_backfill",
-                "enrich_thin",
                 "skillopt",
                 "embed"
               ],
@@ -4021,8 +4031,7 @@
                       "true"
                     ],
                     "consent": [
-                      "paid",
-                      "egress"
+                      "paid"
                     ],
                     "requires_exclusive": false,
                     "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -4086,8 +4095,7 @@
                   "true"
                 ],
                 "consent": [
-                  "paid",
-                  "egress"
+                  "paid"
                 ],
                 "requires_exclusive": false,
                 "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -4118,8 +4126,7 @@
               ],
               "command": "gbrain config set auto_chronicle true --brain host",
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "next": "ask_user",
               "requires_exclusive": false,
@@ -4142,6 +4149,14 @@
             "priority": "hygiene",
             "readiness_state": "ok",
             "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "elapsed_ms": "<volatile>",
+            "message": "Every on/off setting holds a word gbrain reads as on or off.",
+            "name": "config_switch_words",
+            "priority": "hygiene",
             "status": "ok"
           },
           {
@@ -5424,6 +5439,11 @@
                 "total": 0
               },
               "uncommitted_repairs": 0,
+              "unfiled_facts": {
+                "complete": true,
+                "sources": [],
+                "total": 0
+              },
               "unrenderable_legacy_facts": {
                 "complete": true,
                 "pages": [],
@@ -5684,7 +5704,7 @@
               "counts": {
                 "global": 20,
                 "mixed": 2,
-                "source": 12
+                "source": 10
               },
               "phase_scope_map": {
                 "backlinks": "source",
@@ -5692,13 +5712,11 @@
                 "calibration_profile": "global",
                 "chronicle": "global",
                 "claim_conflicts": "global",
-                "consolidate": "source",
                 "content_repair": "global",
                 "conversation_facts_backfill": "source",
                 "drift": "global",
                 "edge_contradictions": "global",
                 "embed": "global",
-                "enrich_thin": "source",
                 "extract": "source",
                 "extract_atoms": "source",
                 "extract_facts": "source",
@@ -5724,7 +5742,7 @@
               }
             },
             "elapsed_ms": "<volatile>",
-            "message": "Phase taxonomy: 12 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
+            "message": "Phase taxonomy: 10 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, propose_takes, conversation_facts_backfill, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
             "name": "cycle_phase_scope",
             "priority": "hygiene",
             "status": "ok"
@@ -5838,7 +5856,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.9.0+1c128f37 is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -5846,7 +5864,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 32)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
@@ -6013,7 +6031,7 @@
             "tier": "symptom"
           },
           {
-            "fix": "18 frontmatter issue(s). notes: 17 (YAML_PARSE=8, EMPTY_FRONTMATTER=1, MISSING_CLOSE=2, NESTED_QUOTES=1, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes",
+            "fix": "18 frontmatter issue(s). notes: 17 (YAML_PARSE=8, EMPTY_FRONTMATTER=1, MISSING_CLOSE=2, NESTED_QUOTES=1, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes",
             "name": "frontmatter_integrity",
             "priority": "hygiene",
             "status": "warn",
@@ -6045,9 +6063,9 @@
                   "host"
                 ]
               },
-              "why": "Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
+              "why": "Previews the minimal line fix per file (a change to a line somebody wrote only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
             },
-            "fix": "13 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 12 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, MISSING_CLOSE=2, NESTED_QUOTES=1, YAML_PARSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous for interpretations after the safe pass).",
+            "fix": "13 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 12 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, MISSING_CLOSE=2, NESTED_QUOTES=1, YAML_PARSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous to approve changes to lines somebody wrote).",
             "name": "frontmatter_repairable",
             "priority": "hygiene",
             "status": "warn",
@@ -6083,7 +6101,7 @@
               },
               "why": "Previews the minimal line fix for each held file (or names the line to fix by hand) and prints the hash-bound apply command; it writes nothing."
             },
-            "fix": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
+            "fix": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), by cause invalid_frontmatter 4, frontmatter_slug_conflict 2, invalid_fence 2, first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
             "name": "git_held_files",
             "priority": "hygiene",
             "status": "warn",
@@ -6438,6 +6456,14 @@
                 "session_end": "extract",
                 "writeback": "retire"
               },
+              "corpus_backlog": {
+                "held": 0,
+                "oldest_pending_days": null,
+                "past_retention": 0,
+                "pending": 0,
+                "retention_days": 30,
+                "source_missing": 0
+              },
               "corpus_source_holds": {
                 "legacy_unstamped": 0,
                 "sessions": 0,
@@ -6734,16 +6760,6 @@
             "message": "No agent dead ends in the last 7 days (0 non-success event(s) logged).",
             "name": "agent_contract",
             "priority": "hygiene",
-            "status": "ok"
-          },
-          {
-            "category": "ops",
-            "elapsed_ms": "<volatile>",
-            "message": "Not applicable: Rust engine shadow mode is off for this brain.",
-            "name": "rust_engine_addon",
-            "priority": "hygiene",
-            "readiness_state": "not_applicable",
-            "severity": "info",
             "status": "ok"
           },
           {
@@ -7727,7 +7743,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 215/215 public tables",
+            "message": "RLS enabled on 217/217 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -7770,6 +7786,14 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
+            "message": "Nothing left of shadow mode here",
+            "name": "shadow_leftovers",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
             "message": "The database encoding is UTF8",
             "name": "database_encoding",
             "priority": "hygiene",
@@ -7786,7 +7810,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1604 column(s) verified against live schema",
+            "message": "1617 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -7794,7 +7818,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 215 table(s) the applied migrations create exist.",
+            "message": "All 217 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -7810,7 +7834,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.9.0 (32 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -8336,6 +8360,11 @@
               ],
               "sources": [
                 {
+                  "by_code": {
+                    "frontmatter_slug_conflict": 2,
+                    "invalid_fence": 2,
+                    "invalid_frontmatter": 4
+                  },
                   "escalated": false,
                   "fences": 2,
                   "first": [
@@ -8410,7 +8439,7 @@
               },
               "why": "Previews the minimal line fix for each held file (or names the line to fix by hand) and prints the hash-bound apply command; it writes nothing."
             },
-            "message": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
+            "message": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), by cause invalid_frontmatter 4, frontmatter_slug_conflict 2, invalid_fence 2, first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
             "name": "git_held_files",
             "priority": "hygiene",
             "status": "warn"
@@ -9156,7 +9185,7 @@
             },
             "elapsed_ms": "<volatile>",
             "fix_unavailable_reason": "unstructured",
-            "message": "20 frontmatter issue(s). notes: 19 (YAML_PARSE=9, EMPTY_FRONTMATTER=1, NESTED_QUOTES=2, MISSING_CLOSE=2, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes",
+            "message": "20 frontmatter issue(s). notes: 19 (YAML_PARSE=9, EMPTY_FRONTMATTER=1, NESTED_QUOTES=2, MISSING_CLOSE=2, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes",
             "name": "frontmatter_integrity",
             "priority": "hygiene",
             "status": "warn"
@@ -9235,9 +9264,9 @@
                   "host"
                 ]
               },
-              "why": "Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
+              "why": "Previews the minimal line fix per file (a change to a line somebody wrote only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
             },
-            "message": "14 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 13 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, NESTED_QUOTES=2, YAML_PARSE=3, MISSING_CLOSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous for interpretations after the safe pass).",
+            "message": "14 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 13 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, NESTED_QUOTES=2, YAML_PARSE=3, MISSING_CLOSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous to approve changes to lines somebody wrote).",
             "name": "frontmatter_repairable",
             "priority": "hygiene",
             "status": "warn"
@@ -9360,7 +9389,6 @@
                 "chronicle",
                 "facts_drain",
                 "conversation_facts_backfill",
-                "enrich_thin",
                 "skillopt",
                 "embed"
               ],
@@ -10224,8 +10252,7 @@
                       "true"
                     ],
                     "consent": [
-                      "paid",
-                      "egress"
+                      "paid"
                     ],
                     "requires_exclusive": false,
                     "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -10289,8 +10316,7 @@
                   "true"
                 ],
                 "consent": [
-                  "paid",
-                  "egress"
+                  "paid"
                 ],
                 "requires_exclusive": false,
                 "user_message": "Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?",
@@ -10321,8 +10347,7 @@
               ],
               "command": "gbrain config set auto_chronicle true --brain host",
               "consent": [
-                "paid",
-                "egress"
+                "paid"
               ],
               "next": "ask_user",
               "requires_exclusive": false,
@@ -10345,6 +10370,14 @@
             "priority": "hygiene",
             "readiness_state": "ok",
             "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "elapsed_ms": "<volatile>",
+            "message": "Every on/off setting holds a word gbrain reads as on or off.",
+            "name": "config_switch_words",
+            "priority": "hygiene",
             "status": "ok"
           },
           {
@@ -11627,6 +11660,11 @@
                 "total": 0
               },
               "uncommitted_repairs": 0,
+              "unfiled_facts": {
+                "complete": true,
+                "sources": [],
+                "total": 0
+              },
               "unrenderable_legacy_facts": {
                 "complete": true,
                 "pages": [],
@@ -11887,7 +11925,7 @@
               "counts": {
                 "global": 20,
                 "mixed": 2,
-                "source": 12
+                "source": 10
               },
               "phase_scope_map": {
                 "backlinks": "source",
@@ -11895,13 +11933,11 @@
                 "calibration_profile": "global",
                 "chronicle": "global",
                 "claim_conflicts": "global",
-                "consolidate": "source",
                 "content_repair": "global",
                 "conversation_facts_backfill": "source",
                 "drift": "global",
                 "edge_contradictions": "global",
                 "embed": "global",
-                "enrich_thin": "source",
                 "extract": "source",
                 "extract_atoms": "source",
                 "extract_facts": "source",
@@ -11927,7 +11963,7 @@
               }
             },
             "elapsed_ms": "<volatile>",
-            "message": "Phase taxonomy: 12 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
+            "message": "Phase taxonomy: 10 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, propose_takes, conversation_facts_backfill, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
             "name": "cycle_phase_scope",
             "priority": "hygiene",
             "status": "ok"
@@ -12041,7 +12077,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.9.0+1c128f37 is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -12049,7 +12085,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 32)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
@@ -12216,7 +12252,7 @@
             "tier": "symptom"
           },
           {
-            "fix": "20 frontmatter issue(s). notes: 19 (YAML_PARSE=9, EMPTY_FRONTMATTER=1, NESTED_QUOTES=2, MISSING_CLOSE=2, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes",
+            "fix": "20 frontmatter issue(s). notes: 19 (YAML_PARSE=9, EMPTY_FRONTMATTER=1, NESTED_QUOTES=2, MISSING_CLOSE=2, NON_STRING_FIELD=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes",
             "name": "frontmatter_integrity",
             "priority": "hygiene",
             "status": "warn",
@@ -12248,9 +12284,9 @@
                   "host"
                 ]
               },
-              "why": "Previews the minimal line fix per file (safe quoting first; interpretations only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
+              "why": "Previews the minimal line fix per file (a change to a line somebody wrote only with --include-ambiguous) and prints the hash-bound apply command; it writes nothing."
             },
-            "fix": "14 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 13 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, NESTED_QUOTES=2, YAML_PARSE=3, MISSING_CLOSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous for interpretations after the safe pass).",
+            "fix": "14 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 13 (FRONTMATTER_COMMENT_VALUE=1, needs_interpretation=4, NESTED_QUOTES=2, YAML_PARSE=3, MISSING_CLOSE=2, NULL_BYTES=2, SLUG_MISMATCH=1); plain: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes; gbrain repair frontmatter --source plain (writes nothing; add --include-ambiguous to approve changes to lines somebody wrote).",
             "name": "frontmatter_repairable",
             "priority": "hygiene",
             "status": "warn",
@@ -12286,7 +12322,7 @@
               },
               "why": "Previews the minimal line fix for each held file (or names the line to fix by hand) and prints the hash-bound apply command; it writes nothing."
             },
-            "fix": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
+            "fix": "8 file(s) in Git sources are held and not imported; the rest of each sync continues. notes: 8 held (0 page(s) keep an older revision, 8 file(s) have no page), by cause invalid_frontmatter 4, frontmatter_slug_conflict 2, invalid_fence 2, first: fences/llm.md [invalid_fence/no_header], fences/manual.md [invalid_fence/takes_kind_unsupported], fm/dash-line.md [invalid_frontmatter/needs_interpretation], fm/duplicate-key.md [invalid_frontmatter/needs_interpretation], fm/indented-close.md [invalid_frontmatter/yaml_parse]. A page whose newer file is held is read-only for put_page until the file is repaired, so do not retry a refused write. Inspect with gbrain sources status notes; then notes: preview the frontmatter and other fixes with gbrain repair frontmatter --source notes (writes nothing until a hash-bound apply); nothing repairs the fence and slug-conflict holds by itself (no maintenance run is active), so preview the content repairs with gbrain repair content --source notes (read-only, no model call: it lists each held file with its planned repair or the exact edit, kind by kind, and prints the apply command with --expect <hash>[,<hash>]), then run the apply command it prints.",
             "name": "git_held_files",
             "priority": "hygiene",
             "status": "warn",

@@ -236,6 +236,11 @@ for (const kind of testBackends()) describe(`safe local checkout identity rebind
       expect(withFlag.status).toBe('synced');
       expect(readPhysicalRootReservation(f.root)!.initialInode).toBe(afterIno.toString());
       expect(readPhysicalRootStamp(f.root)!.inode).toBe(afterIno.toString());
+      // #7671: another copy of the checkout, whose reservation does not carry this confirmation, is refused.
+      const binding = (await engine.getWorktreeBinding(f.sourceId, f.hostId))!, { adoption, ...before } = readPhysicalRootReservation(f.root)!;
+      expect(adoption).toBe(binding.adoption!);
+      writeFileSync(physicalRootReservationPath(f.root), JSON.stringify(before), { mode: 0o600 });
+      await expect(acquireWorktree(binding)).rejects.toMatchObject({ detail: 'physical_root_directory_changed' });
     });
   }, 60_000);
 

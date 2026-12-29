@@ -44,10 +44,10 @@ import {
 } from '../src/core/engine-sql/phantom-residue.ts';
 import { isFactWithdrawn } from '../src/core/facts/withdrawal.ts';
 import { assertPurgeParams } from '../src/core/persistence/purge-params.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { runExtractFacts } from './helpers/extract-facts-with-redirect.ts';
 import { phantomHasResidue, tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
-import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
+import { __runPhantomRequestsForTests, maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import {
   purgeConsentRequest,
   purgeDeletedPagesCoordinated,
@@ -67,6 +67,9 @@ import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'gbrain-phantom-residue-'));
 const auditDir = join(root, 'audit');
@@ -3336,10 +3339,11 @@ for (const backend of backends) {
             const rlsRole = `gbrain_rls_probe_${randomUUID().slice(0, 8)}`;
             await peer.transaction(async tx => {
               await tx.executeRaw(`CREATE ROLE "${rlsRole}" NOSUPERUSER NOBYPASSRLS`);
-              await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO "${rlsRole}"`);
-              await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${rlsRole}"`);
+              // Both table locks come before the grants: autovacuum holding `pages` waits for a granted table's catalog row, and a lock after it deadlocks.
               await tx.executeRaw('ALTER TABLE raw_data ENABLE ROW LEVEL SECURITY');
               await tx.executeRaw(`CREATE POLICY "p_${rlsRole}" ON pages FOR SELECT TO "${rlsRole}" USING (true)`);
+              await tx.executeRaw(`GRANT USAGE ON SCHEMA public TO "${rlsRole}"`);
+              await tx.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO "${rlsRole}"`);
               await tx.executeRaw(`SET LOCAL ROLE "${rlsRole}"`);
               // Even though raw_data and slug_aliases have 0 policies for rlsRole (invisible rows), all 3 SQL guards MUST fail closed!
               expect(await phantomHasUnmovedRows(tx, koraStub2.page.id, sourceId, 'kora')).toBe(true);

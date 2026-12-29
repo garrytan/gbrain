@@ -1,6 +1,5 @@
 /** Contract: a claimed effect is picked by the claim read, then settles once under its token as advanced, retried, requeued or parked, and the mirror gate read lists only unsettled withdrawal mirrors. */
 import { expect } from 'bun:test';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms, type ParityBackend } from './harness.ts';
@@ -14,14 +13,8 @@ const otherToken = 'b1000000-0000-4000-8000-000000000012';
 /** One request with one withdrawal-mirror effect, queued and due; returns the request and effect ids. */
 async function seedEffect(engine: BrainEngine, backend: ParityBackend): Promise<{ request: string; effect: string }> {
   let incarnation: string;
-  if (backend === 'rust') {
-    const { brain } = (engine as unknown as RustEngine).openStore('insertWriteRequestGroup');
-    incarnation = (await brain.readSourceState('default')).incarnation;
-    await brain.lockPersistenceCounters(['fixture-effect-settle']);
-  } else {
-    incarnation = (await engine.readSourceMembership('default'))!.incarnation;
-    await engine.lockPersistenceCounters(['fixture-effect-settle']);
-  }
+  incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+  await engine.lockPersistenceCounters(['fixture-effect-settle']);
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: requestId, operation: 'put', sourceId: 'default',
     sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'fixture' },
     admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['fixture-effect-settle'], items: [{

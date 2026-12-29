@@ -22,6 +22,7 @@ import { classifyGitCheckout } from '../git-checkout.ts';
 import { belongsToGitCheckout } from './root-registry.ts';
 import { durableSsrfFlags, GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS } from '../git-remote.ts';
 import { gitChildEnv } from '../git-env.ts';
+import { backgroundPublish } from '../git/background-publish.ts';
 import { NON_FAST_FORWARD } from './effect-git.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -29,7 +30,7 @@ import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { existingHostIdFor } from './identity.ts';
-import { getWorktreeBinding, type GitDurabilitySetting, type WorktreeBinding } from './ownership.ts';
+import { getWorktreeBinding, probeWorktreeWriter, type GitDurabilitySetting, type WorktreeBinding } from './ownership.ts';
 import { requireWriterAdminIntent, assertWriterAdminState, writerAdminState } from './admin-intent.ts';
 import { gitDurabilityPolicy, planGitDurabilityCatchUp, requeueGitDurabilityCatchUp } from './git-durability-policy.ts';
 import { refusalEnvelope, retryParkedEffects } from './effect-retry.ts';
@@ -200,7 +201,7 @@ async function formerWorktreeHolds(engine: BrainEngine, sourceId: string, worktr
 
 export type ParkedPushRefusal = { source_id: string; request_id: string; code: string; message: string; suggestion?: string; fix?: Action };
 export type ParkedPushRetry = { status: 'ok' | 'partial'; requests: number; queued: number; unchanged: number; refused: ParkedPushRefusal[] };
-const REQUEST_REFUSALS = new Set(['permission_denied', 'source_changed', 'write_claim_lost', 'page_not_found']);
+const REQUEST_REFUSALS = new Set(['permission_denied', 'access_member_disabled', 'source_changed', 'write_claim_lost', 'page_not_found']);
 
 /**
  * #7110: the stored remote authority can no longer see the request's page (it became private), so the retry's
@@ -290,6 +291,20 @@ async function ownedBinding(engine: BrainEngine, sourceId: string): Promise<Work
   return binding as WorktreeBinding & { local_path: string };
 }
 
+/**
+ * #13794: once a setting that turns a checkout's commits off is recorded, waits for the Git work that began before it: a
+ * push reads the setting under the worktree lock and holds the lock until it ends. False: it was still running after
+ * `waitMs`, or its publish goes on in the background. A binding that cannot be locked cannot be pushed either.
+ */
+export async function gitWorkEnded(engine: BrainEngine, binding: WorktreeBinding, waitMs = 15_000): Promise<boolean> {
+  if (!binding.local_path) return true;
+  try {
+    if (!await probeWorktreeWriter(binding, engine, waitMs)) return false;
+  } catch (error) { if (!(error instanceof OperationError)) throw error; }
+  return backgroundPublish(binding.local_path).state !== 'running';
+}
+export const GIT_WORK_RUNNING = 'gbrain is still working in that checkout, so a push that began before this change can still go out; later ones will not.';
+
 /** The verb. `params` are the raw admin params; the caller has already checked the key set. */
 export async function runGitDurabilityAdministration(engine: BrainEngine, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const input = parseGitDurabilityParams(params);
@@ -328,7 +343,7 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
     }
   }
   const plan = target === 'enabled' ? await planGitDurabilityCatchUp(engine, binding) : [];
-  report.catch_up = { planned: plan.length, paths: plan.slice(0, 50).map(effect => effect.relative_path) };
+  report.catch_up = { planned: plan.length, sources: [...new Set(plan.map(effect => effect.source_id))].sort(), paths: plan.slice(0, 50).map(effect => effect.relative_path ?? effect.slug) };
   // #5808: a block `sources harden` rendered before activation tells agents to pull --rebase and run the push helper;
   // on this managed root it is replaced with the managed variant (a non-page file: the operator commits it).
   if (checkout) {
@@ -344,7 +359,7 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
   }
   if (input.dryRun) {
     const state = await writerAdminState(engine);
-    if (before === target && !token) return { ...report, queued_catch_up: 0, why: 'The setting is already as requested; nothing to apply.' };
+    if (before === target && !token && !plan.length) return { ...report, queued_catch_up: 0, why: 'The setting is already as requested; nothing to apply.' };
     return { ...report, queued_catch_up: 0, why: 'Review this preview, then run the apply command; it records the setting on this host\'s binding and re-queues the listed effects.',
       fix: { argv: ['gbrain', 'sources', 'writer', 'git-durability', input.sourceId, ...(input.enable ? ['--enable'] : input.disable ? ['--disable'] : []),
         ...(input.patFile ? ['--pat-file', input.patFile] : []), '--admin-intent', 'writer_git_durability', '--expected-state', state],
@@ -360,9 +375,10 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
       `Source ${input.sourceId}'s host binding was removed by another topology change, so nothing was recorded. Inspect writer status before trying again.`, { fix: statusFix(input.sourceId) });
     return target === 'enabled' ? await requeueGitDurabilityCatchUp(tx, binding, plan.map(effect => effect.id)) : [];
   });
+  const running = target === 'disabled' && !await gitWorkEnded(engine, binding);
   return { ...report, applied: true, queued_catch_up: queued.length, fix: statusFix(input.sourceId),
     why: target === 'enabled' ? `Page writes to ${input.sourceId} now commit (and push to ${checkout?.remote ?? 'no tracking remote: commits stay local'}) through the persistence owner's Git effect; ${queued.length} earlier skipped effect(s) were re-queued.`
-      : target === 'disabled' ? `Git effects for ${input.sourceId} now complete as skipped (durability_not_enabled) even where a legacy hook exists; database writes are unaffected. Re-enable with --enable; the skipped effects are caught up then.`
+      : target === 'disabled' ? `Git effects for ${input.sourceId} now complete as skipped (durability_not_enabled) even where a legacy hook exists; database writes are unaffected. Re-enable with --enable; the skipped effects are caught up then.${running ? ` ${GIT_WORK_RUNNING}` : ''}`
         : `The push credential was re-wired; ${report.parked_pushes ? (report.parked_pushes as ParkedPushRetry).queued : 0} parked push(es) got one more attempt${
           report.status === 'partial' ? `; ${(report.parked_pushes as ParkedPushRetry).refused.length} request(s) were refused on their own and are listed in parked_pushes.refused with their fix (exit 1)` : ''}.` };
 }

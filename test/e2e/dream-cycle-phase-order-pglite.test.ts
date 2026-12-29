@@ -141,7 +141,6 @@ const EXPECTED_PHASES: CyclePhase[] = [
   'patterns',
   'synthesize_concepts',         // v0.41 T9 — concept synthesis (pack-gated)
   'recompute_emotional_weight', // v0.29
-  'consolidate',                // v0.31
   'propose_takes',              // v0.36.1.0 — hindsight calibration wave
   'grade_takes',                // v0.36.1.0
   'calibration_profile',        // v0.36.1.0
@@ -153,7 +152,6 @@ const EXPECTED_PHASES: CyclePhase[] = [
   'chronicle',                   // #5876 — Life Chronicle events (default ON)
   'facts_drain',                 // GBRA-40 Lane D — automatic facts drain (PGLite)
   'conversation_facts_backfill', // v0.41.11.0 — opt-in conversation backfill
-  'enrich_thin',                 // v0.41.39 (#1700) — brain-internal stub enrichment (default OFF)
   'skillopt',                    // v0.42.0.0 — self-evolving skills (default OFF)
   'embed',
   'orphans',

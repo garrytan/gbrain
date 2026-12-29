@@ -14,6 +14,7 @@
  * 3. Real seams: `dispatchToolCall` across `verbs`/`starter`/`full` surfaces on
  *    an in-memory keyless PGLite brain plus `formatEntityResult` and pure helpers.
  */
+import { withConfig } from './helpers/long-page-fixture.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -350,10 +351,11 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
       allowedOps: allowedOpNames(operations, 'verbs'),
       metaHook: getBrainHotMemoryMeta,
     };
-    const recallLean = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'recall', { query: 'pricing' }, verbsOpts));
-    const recallFull = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'recall', { query: 'pricing', include_meta: true }, verbsOpts));
+    const ranked = { 'search.long_page_unit': 'section' };
+    const recallLean = await withConfig(engine, ranked, () => withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'recall', { query: 'pricing' }, verbsOpts)));
+    const recallFull = await withConfig(engine, ranked, () => withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'recall', { query: 'pricing', include_meta: true }, verbsOpts)));
     expect(recallLean.isError).toBeFalsy();
     expect(recallFull.isError).toBeFalsy();
     expect(recallLean._meta).toBeUndefined();

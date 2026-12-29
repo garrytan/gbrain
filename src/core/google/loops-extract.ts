@@ -24,11 +24,13 @@
  *     historical backfill is never extracted unless opted in
  */
 
+import { readSwitch } from '../config-switches.ts';
 import { rethrowIfAborted } from '../abort-check.ts';
 import type { BrainEngine } from '../engine.ts';
+import { PageMissingError } from '../engine-errors.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
 import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type OpenLoopUpsert } from '../loops/loops-store.ts';
-import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
+import { clipLongMessages, isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
@@ -38,6 +40,9 @@ import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
 import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
+import { withoutOwnText } from './own-text-section.ts';
+import { FACT_WITHDRAWN_MESSAGE } from '../facts/withdrawal.ts';
+import { refusedFence } from '../fence-repair/refusal.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { transientDatabaseFailure, transientInterruption } from '../persistence/transient-retry.ts';
@@ -176,8 +181,7 @@ export function loopExtractionEligibility(
 
 export async function isLoopsExtractionEnabled(engine: BrainEngine): Promise<boolean> {
   try {
-    const v = await engine.getConfig('loops.extraction_enabled');
-    return v !== 'false' && v !== '0' && v !== 'off';
+    return await readSwitch(engine, 'loops.extraction_enabled', true);
   } catch {
     return true;
   }
@@ -300,7 +304,14 @@ export interface LoopsExtractResult {
   commitments: number;
   decisions: number;
   loop_ids: number[];
+  /** Commitments saved as loops whose fact was refused (#13337); absent when every fact was saved. */
+  facts_not_saved?: UnsavedFact[];
+  /** Person links of saved loops that could not be written; absent when all were. */
+  links_failed?: number;
 }
+
+/** The page a fact was for (null when it names none), and why it isn't saved: a fence location or an error code, never the fact's text. `request_id`: the write was accepted and can still save it. */
+export interface UnsavedFact { page: string | null; why: string; request_id?: string }
 
 /**
  * A TRANSIENT outcome (provider unavailable, truncated or malformed model
@@ -352,6 +363,8 @@ interface ExistingThreadLoop {
   dedup_key: string;
   quote: string | null;
   last_activity_at: string | Date | null;
+  /** The commitment fact a read of this thread saved for it, unless another open loop uses it too. */
+  own_fact_id: number | null;
 }
 
 function toEpochMs(value: string | Date | null | undefined): number {
@@ -359,16 +372,22 @@ function toEpochMs(value: string | Date | null | undefined): number {
   return typeof value === 'string' ? Date.parse(value) : Number.NaN;
 }
 
-async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
+async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, slug: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
-    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at FROM open_loops
+    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at,
+        CASE WHEN EXISTS (SELECT 1 FROM facts f WHERE f.id = open_loops.fact_id AND f.source LIKE 'email thread "%' AND right(f.source, length($3::text) + 2) = '(' || $3 || ')')
+          AND NOT EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = open_loops.fact_id AND o.id <> open_loops.id AND o.status = 'open') THEN fact_id END AS own_fact_id FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
       ORDER BY (status = 'open') DESC, id${forUpdate ? ' FOR UPDATE' : ''}`,
-    [sourceId, threadId],
+    [sourceId, threadId, slug],
   );
-  return rows.map((row) => ({ ...row, id: Number(row.id) }));
+  return rows.map((row) => ({ ...row, id: Number(row.id), own_fact_id: row.own_fact_id === null ? null : Number(row.own_fact_id) }));
 }
+
+/** The loop an earlier read of the thread opened for this verbatim quote. */
+const loopOfQuote = (existing: readonly ExistingThreadLoop[], loopType: LoopType, quote: string): ExistingThreadLoop | undefined =>
+  (quoteKey(quote) ? existing.find((row) => row.loop_type === loopType && row.quote && quoteKey(row.quote) === quoteKey(quote)) : undefined);
 
 function resolveLoopDedupKey(
   existing: readonly ExistingThreadLoop[],
@@ -380,7 +399,7 @@ function resolveLoopDedupKey(
 ): string {
   const q = quoteKey(quote);
   if (!q) return `commit:${sha8(JSON.stringify({ t: threadId, d: direction, x: text.toLowerCase() }))}`;
-  return existing.find((row) => row.loop_type === loopType && row.quote && quoteKey(row.quote) === q)?.dedup_key
+  return loopOfQuote(existing, loopType, quote)?.dedup_key
     ?? `commit:${sha8(JSON.stringify({ t: threadId, d: direction, q }))}`;
 }
 
@@ -426,8 +445,10 @@ async function projectCommitmentFact(
     pageTitle: string;
     commitment: ExtractedCommitment;
     counterpartyRef: string | null;
+    updatesFactId: number | null;
     derivation: Awaited<ReturnType<typeof deriveTrust>>;
     gateCfg: Awaited<ReturnType<typeof derivedGateConfig>>;
+    notSaved: UnsavedFact[];
   },
 ): Promise<number | null> {
   try {
@@ -447,7 +468,7 @@ async function projectCommitmentFact(
       return null;
     }
     const { writeSingleFact } = await import('../facts/write-single.ts');
-    return (await writeSingleFact(engine, opts.sourceId, { ...fact, derivation: opts.derivation, gate, remote: false })).id;
+    return (await writeSingleFact(engine, opts.sourceId, { ...fact, derivation: opts.derivation, gate, extracted: { updates: opts.updatesFactId }, remote: false })).id;
   } catch (err) {
     const code = (err as { code?: unknown })?.code;
     if (transientDatabaseFailure(err) || transientInterruption(err) || (typeof code === 'string' && DOOR_TRANSIENT_CODES.has(code))) {
@@ -456,8 +477,22 @@ async function projectCommitmentFact(
     }
     console.warn(`[loops_extract] fact projection failed slug=${opts.slug} source=${opts.sourceId}` +
       ` (${typeof code === 'string' ? code : err instanceof Error ? err.name : 'error'}): ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    opts.notSaved.push(...await unsavedFact(engine, opts.sourceId, opts.counterpartyRef, err));
     return null;
   }
+}
+
+/** What the job reports for a fact that isn't saved; nothing for one the user forgot, which is meant to stay out. */
+async function unsavedFact(engine: BrainEngine, sourceId: string, ref: string | null, err: unknown): Promise<UnsavedFact[]> {
+  const { message, code, canonicalCode, name, writeRequest } = (err ?? {}) as { message?: string; code?: unknown; canonicalCode?: string; name?: string; writeRequest?: { request_id: string } };
+  if (message === FACT_WITHDRAWN_MESSAGE) return [];
+  const [{ resolveEntitySlugWithSource }, { factsRefusalAttribution }] = await Promise.all([import('../entities/resolve.ts'), import('../persistence/facts-maintenance.ts')]);
+  const target = factsRefusalAttribution(err)?.target_slug;
+  const resolved = ref && !target ? await resolveEntitySlugWithSource(engine, sourceId, ref).catch(() => null) : null; // silent-read-ok: the fact is reported as not saved either way; only the page name is missing
+  const page = target ?? (resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null);
+  const errorCode = canonicalCode ?? (typeof code === 'string' ? code : undefined);
+  if (errorCode === 'write_pending' && writeRequest) return [{ page, why: errorCode, request_id: writeRequest.request_id }];
+  return [{ page, why: refusedFence(page ?? '', { error_code: errorCode, error_message: message })[0]?.where ?? errorCode ?? name ?? 'error' }];
 }
 
 async function writePendingLoopLinks(
@@ -465,7 +500,8 @@ async function writePendingLoopLinks(
   sourceId: string,
   slug: string,
   links: readonly PendingLoopLink[],
-): Promise<void> {
+): Promise<number> {
+  let failed = 0;
   for (const link of links) {
     try {
       await engine.addLink( // gbrain-allow-direct-insert: loops-extract writes its own provenance-tagged edges (link_source google-loops); auto-link reconciliation never manages these
@@ -478,10 +514,14 @@ async function writePendingLoopLinks(
         undefined,
         { fromSourceId: sourceId, toSourceId: link.counterparty.sourceId },
       );
-    } catch {
-      /* edge is best-effort */
+    } catch (err) {
+      // Reported, never thrown: a retried job would pay the model again for a thread whose loops are already saved.
+      if (err instanceof PageMissingError) continue;
+      failed += 1;
+      console.warn(`[loops_extract] link not saved slug=${slug} source=${sourceId}: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
     }
   }
+  return failed;
 }
 
 async function commitThreadLoopRevision(
@@ -510,7 +550,7 @@ async function commitThreadLoopRevision(
       staleRevision = true;
       return;
     }
-    const liveLoops = await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId, true);
+    const liveLoops = await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId, opts.slug, true);
     const liveById = new Map(liveLoops.map((row) => [row.id, row]));
     const freshLoopIds = new Set<number>();
 
@@ -628,11 +668,11 @@ export async function runLoopsExtract(
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
   // Its facts and takes fences stay out (trust/hidden-inputs.ts): others can list the loops of a page they can read.
-  const fullBody = stripProtectedFencesForLlmExtraction(page.compiled_truth ?? '');
+  const fullBody = clipLongMessages(stripProtectedFencesForLlmExtraction(withoutOwnText(page.compiled_truth ?? '')));
   const bodyTruncated = fullBody.length > 12_000 || protectedRegions(page.compiled_truth ?? '', PROTECTED_PAIRS).truncatedAt !== -1;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;
-  const priorLoops = await loadThreadLlmLoops(engine, payload.sourceId, threadId);
+  const priorLoops = await loadThreadLlmLoops(engine, payload.sourceId, threadId, payload.slug);
   const rawContent = fullBody.slice(-12_000);
   let content = rawContent;
   for (const p of INJECTION_PATTERNS) content = content.replace(p.rx, p.replacement);
@@ -721,6 +761,7 @@ export async function runLoopsExtract(
   const gateCfg = await derivedGateConfig(engine);
   const pendingUpserts: PendingLoopUpsert[] = [];
   const pendingLinks: PendingLoopLink[] = [];
+  const notSaved: UnsavedFact[] = [];
 
   for (const c of extraction.commitments) {
     rethrowIfAborted(signal, 'loops_extract aborted');
@@ -735,8 +776,10 @@ export async function runLoopsExtract(
       pageTitle: page.title ?? '',
       commitment: c,
       counterpartyRef,
+      updatesFactId: loopOfQuote(priorLoops, loopType, c.quote)?.own_fact_id ?? null,
       derivation,
       gateCfg,
+      notSaved,
     });
 
     // Counterparty page: high-confidence resolutions only, own source first
@@ -822,12 +865,14 @@ export async function runLoopsExtract(
 
   // Projection 3 — typed edge thread-page → person-page (#5504).
   rethrowIfAborted(signal, 'loops_extract aborted');
-  await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
+  const linksFailed = await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
 
   return {
     status: 'extracted',
     commitments: extraction.commitments.length,
     decisions: extraction.decisions_pending.length,
     loop_ids: loopIds,
+    ...(notSaved.length ? { facts_not_saved: notSaved } : {}),
+    ...(linksFailed > 0 ? { links_failed: linksFailed } : {}),
   };
 }

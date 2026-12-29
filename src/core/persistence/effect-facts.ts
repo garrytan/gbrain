@@ -12,7 +12,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { isConnectorIntentKind } from './connector-identity.ts';
 import { connectorFactsSession } from '../facts/retire.ts';
-import { authorizeStoredRequest, authorizeWrite } from './authority.ts';
+import { authorizeStdioMember, authorizeStoredRequest, authorizeWrite } from './authority.ts';
 import { completeEffect } from './effect-journal.ts';
 import { guardEffectSource } from './effect-recovery.ts';
 import { derivedExtractionSkip } from './derived-extraction-gate.ts';
@@ -20,6 +20,7 @@ import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { probeDerivedCoverageSchemaSql, readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
 import { computeExtractableContentHash, isMissingDerivedCoverageSchemaError } from '../facts/durable-coverage.ts';
+import { writerPaidCallsOffNow } from '../paid-calls-off.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 import type { WriteRequest } from './model.ts';
 
@@ -32,6 +33,8 @@ export async function authorizeFactsBackstop(engine: BrainEngine, row: WriteRequ
   }
   await authorizeStoredRequest(engine, row, lock);
   await authorizeWrite(engine, row.authority, 'extract_facts', row.slug, lock);
+  // Extraction runs after the write it follows, so the member is checked here with or without the lock.
+  await authorizeStdioMember(engine, row.authority);
   // A grant may have become confined while the page itself remains in scope.
   if (row.principal_kind === 'oauth_client') {
     const [current] = await engine.executeRaw<{ bound_slug_prefixes: unknown }>('SELECT bound_slug_prefixes FROM oauth_clients WHERE client_id=$1', [row.principal_id]);
@@ -55,7 +58,7 @@ const STARTABLE_JOB_STATES: readonly MinionJobStatus[] = ['waiting', 'delayed', 
  * still start. Both carry the page id and revision, so the next revision ends
  * them as `superseded`.
  */
-async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+export async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
   const [row] = await engine.executeRaw<{ pending: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM persistence_effects
                      WHERE kind = 'facts-backstop' AND state IN ('queued', 'running') AND data->>'page_id' = $1)
@@ -159,9 +162,10 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       || snapshot.revision !== data.revision) return { skipped: 'superseded' } as const;
     try { await authorizeFactsBackstop(engine, row); }
     catch (error) {
-      if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
+      if (error instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(error.code)) return { skipped: error.code } as const;
       throw error;
     }
+    if (await writerPaidCallsOffNow(engine, async () => row)) return { skipped: 'paid_calls_off' } as const;
   } else if (typeof data.page_id === 'number' && Number(snapshot.page.id) !== data.page_id) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
@@ -178,7 +182,7 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (row && !skipped) {
       try { await authorizeFactsBackstop(tx, row, true); }
       catch (error) {
-        if (error instanceof OperationError && ['permission_denied', 'source_changed', 'page_not_found'].includes(error.code)) skipped = error.code;
+        if (error instanceof OperationError && ['permission_denied', 'access_member_disabled', 'source_changed', 'page_not_found'].includes(error.code)) skipped = error.code;
         else throw error;
       }
     }
@@ -187,6 +191,7 @@ export async function dispatchFactsBackstopEffect(engine: BrainEngine, effect: P
     if (!current || current.state !== 'running' || current.execution_token !== effect.execution_token) return;
     const snapshot = effect.data.slug ? await tx.readPageSnapshot(effect.data.slug, { sourceId: effect.source_id }) : null;
     if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) skipped ??= 'superseded';
+    if (!skipped && await writerPaidCallsOffNow(tx, async () => row)) skipped = 'paid_calls_off';
     if (!(await isFactsExtractionEnabled(tx))) skipped ??= 'extraction_disabled';
     if (skipped) {
       if (skipped === 'extraction_disabled' && effect.data.page_id != null && effect.revision) {

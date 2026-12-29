@@ -3,6 +3,7 @@
  * (before its transaction, onto the chunks it will embed) and the prepared
  * publish (inside its publication transaction, under the page guard).
  */
+import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { embeddingWriteTarget, embeddingInputContext } from './page-state/projections.ts';
 import { canReuseMarkdownVector, planEmbeddingReuse } from './embed-reuse.ts';
@@ -89,8 +90,9 @@ export async function reuseStoredChunkVectors(
 
 /**
  * Wave B: vector reuse for a segmented write, scoped to the live chunk rows of
- * the occurrences the write retires (never the whole page): one statement
- * reads those rows with their vectors, the same gate as
+ * the occurrences the write retires (never the whole page, except a page this
+ * write moves from inline storage to segments): one statement reads those rows
+ * whose text a new chunk has, with their vectors, the same gate as
  * `reuseStoredChunkVectors` admits each (recorded input hash for the write's
  * tier), and each admitted vector is copied, with its recorded input, onto the
  * new chunk with the same source and text (`chunk_source\0chunk_text`, FIFO for
@@ -99,11 +101,13 @@ export async function reuseStoredChunkVectors(
  * unchanged chunk inside a rewritten tail keeps its vector and only new text
  * reaches the provider. Returns how many chunks got one.
  */
-export async function reuseSegmentChunkVectors(exec: BrainEngine, { pageId, retiredOccurrences, chunks, title, corpusGeneration, tier, truthLead }: {
-  pageId: number; retiredOccurrences: readonly number[]; chunks: SegmentChunkInput[]; title: string; corpusGeneration: string | null; tier: 'title' | 'none';
+export async function reuseSegmentChunkVectors(exec: BrainEngine, { pageId, retiredOccurrences, inline, chunks, title, corpusGeneration, tier, truthLead }: {
+  pageId: number; retiredOccurrences: readonly number[];
+  /** The page is stored inline and this write moves it to segments, so every chunk row it has retires. */
+  inline?: boolean; chunks: SegmentChunkInput[]; title: string; corpusGeneration: string | null; tier: 'title' | 'none';
   /** The truth_lead the write stores (a synopsis window opens with it); omitted when the body is unchanged (the stored one). */
   truthLead?: string }): Promise<number> {
-  if (retiredOccurrences.length === 0 || chunks.length === 0) return 0;
+  if ((retiredOccurrences.length === 0 && !inline) || chunks.length === 0) return 0;
   const target = await embeddingWriteTarget(exec);
   const provenance = embeddingInputContext(target, title, corpusGeneration, []);
   const col = quoteIdentifier(target.column.name);
@@ -112,8 +116,9 @@ export async function reuseSegmentChunkVectors(exec: BrainEngine, { pageId, reti
     `SELECT c.chunk_text, c.chunk_source, c.${col} AS embedding, c.token_count, c.model, c.embedding_input_hash, p.contextual_retrieval_mode,
             p.slug, p.source_id, p.corpus_generation
        FROM content_chunks c JOIN pages p ON p.id = c.page_id
-      WHERE c.page_id = $1 AND c.occurrence_id = ANY($2::bigint[]) AND c.${col} IS NOT NULL AND ${chunkGenerationFilter('p', 'c')}
-      ORDER BY c.chunk_index`, [pageId, [...retiredOccurrences]]);
+      WHERE c.page_id = $1 AND ${inline ? 'c.occurrence_id IS NULL' : 'c.occurrence_id = ANY($3::bigint[])'} AND c.${col} IS NOT NULL AND ${chunkGenerationFilter('p', 'c')}
+        AND md5(c.chunk_text) = ANY($2::text[])
+      ORDER BY c.chunk_index`, [pageId, [...new Set(chunks.map(chunk => createHash('md5').update(chunk.chunk_text).digest('hex')))], ...(inline ? [] : [[...retiredOccurrences]])]);
   const mode = rows[0]?.contextual_retrieval_mode ?? null;
   if (rows.length === 0) return 0;
   // Wave B spec 8.6: on a page stored under per-chunk synopsis, a vector carries over only onto a new chunk whose

@@ -14,7 +14,7 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -90,6 +90,21 @@ for (const backend of testBackends()) describe(`[${backend}] #7130: an absent fi
     writeFileSync(join(root, 'notes/w.md'), note('notes/w', 'An untracked working-tree note.'));
     expect((await performManagedSync(engine, OPTS)).status).toBe('synced');
     rmSync(join(root, 'notes/w.md'));
+    await performManagedSync(engine, OPTS);
+    expect(await liveSlugs(engine)).toContain('notes/w');
+    expect((await holds(engine))['notes/w.md']).toMatchObject({ code: 'file_drift', meta: { reason: 'never_committed' } });
+  }, { databaseUrl, setup: setupNotes(['a']) }), 240_000);
+
+  test('working mode: a file removed right after the sync that imported it holds its page on the next sync (#8527)', () => managedBrain(async ({ engine, root }) => {
+    await engine.setConfig('sync.include_working_tree', 'true');
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    // Past the 2 s in which sync does not trust a file's times: only the new file is too fresh.
+    await Bun.sleep(2_100);
+    const path = join(root, 'notes/w.md'), later = Date.now() / 1000 + 3600;
+    writeFileSync(path, note('notes/w', 'An untracked working-tree note.'));
+    utimesSync(path, later, later);
+    expect((await performManagedSync(engine, OPTS)).status).toBe('synced');
+    rmSync(path);
     await performManagedSync(engine, OPTS);
     expect(await liveSlugs(engine)).toContain('notes/w');
     expect((await holds(engine))['notes/w.md']).toMatchObject({ code: 'file_drift', meta: { reason: 'never_committed' } });

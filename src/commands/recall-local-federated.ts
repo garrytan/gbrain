@@ -14,6 +14,7 @@ import {
 } from '../core/recall-cursor-state.ts';
 import { resolveEntitySlug, resolveEntitySlugWithSource } from '../core/entities/resolve.ts';
 import type { EntityCandidate } from '../core/facts/question-recall.ts';
+import { oldestSavedPage } from '../core/facts/saved-page.ts';
 import { localFederatedSourceIds, resolveSourceWithTier } from '../core/source-resolver.ts';
 import type { ParsedFlags, RecallRouting } from './recall.ts';
 
@@ -78,7 +79,7 @@ export function mergeNewestFacts(
 }
 
 export interface RecallLocalHelpers {
-  entityFactSlugs: (engine: BrainEngine, sourceId: string, slug: string) => Promise<string[]>;
+  entityFactSlugs: (engine: BrainEngine, sourceId: string, slug: string, named: string) => Promise<string[]>;
   entityTextFallbackApplies: (flags: ParsedFlags, matched: number) => boolean;
   noteEntityTextFallback: (entity: string, matched: number) => void;
   splitMayMatch: (engine: BrainEngine, sourceId: string, names: string[]) => Promise<boolean>;
@@ -96,6 +97,8 @@ export async function listRowsLocalFederated(
   sourceIds: string[],
   resolvedSince: Date | null,
   helpers: RecallLocalHelpers,
+  /** Skips rows of each session, window or unfiltered read; an entity or supersession read takes none. */
+  offset = 0,
 ): Promise<FactRow[]> {
   if (flags.supersessions) {
     const lists = await Promise.all(sourceIds.map(src => engine.listSupersessions(src, {
@@ -110,7 +113,7 @@ export async function listRowsLocalFederated(
   if (flags.entity) {
     const perSource = await Promise.all(sourceIds.map(async src => {
       const slug = (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!;
-      const slugs = await helpers.entityFactSlugs(engine, src, slug);
+      const slugs = await helpers.entityFactSlugs(engine, src, slug, flags.entity!);
       const lists = await Promise.all(slugs.map(entitySlug => resolvedSince
         ? engine.listFactsSince(src, resolvedSince, {
             eventTime: windowEventTime,
@@ -178,6 +181,7 @@ export async function listRowsLocalFederated(
           sessionId: flags.sessionId!,
           activeOnly: !flags.includeExpired,
           limit: flags.limit,
+          offset,
           grep: flags.grep ?? undefined,
           excludeAuditRows: true,
           eligibility: {},
@@ -185,6 +189,7 @@ export async function listRowsLocalFederated(
       : engine.listFactsBySession(src, flags.sessionId!, {
           activeOnly: !flags.includeExpired,
           limit: flags.limit,
+          offset,
           grep: flags.grep ?? undefined,
           excludeAuditRows: true,
           eligibility: {},
@@ -198,6 +203,7 @@ export async function listRowsLocalFederated(
       includeUndated: windowIncludeUndated,
       activeOnly: !flags.includeExpired,
       limit: flags.limit,
+      offset,
       grep: flags.grep ?? undefined,
       excludeAuditRows: true,
       eligibility: {},
@@ -210,6 +216,7 @@ export async function listRowsLocalFederated(
     includeUndated: true,
     activeOnly: !flags.includeExpired,
     limit: flags.limit,
+    offset,
     grep: flags.grep ?? undefined,
     excludeAuditRows: true,
     eligibility: {},
@@ -235,16 +242,12 @@ export async function fetchCursorPageFederated(
     sessionId: flags.sessionId || undefined,
     ...narrow,
   });
-  const keyOf = (r: FactRow) => [r.created_at_iso ?? new Date(r.created_at).toISOString(), r.id] as const;
-  const sortAsc = (rows: FactRow[]) => rows
-    .sort((a, b) => { const [ka, ia] = keyOf(a), [kb, ib] = keyOf(b); return ka < kb ? -1 : ka > kb ? 1 : ia - ib; })
-    .slice(0, limit);
   if (!flags.entity) {
-    return sortAsc((await Promise.all(sourceIds.map(src => page(src, {})))).flat()).reverse();
+    return oldestSavedPage((await Promise.all(sourceIds.map(src => page(src, {})))).flat(), limit);
   }
   const perSource = await Promise.all(sourceIds.map(async src => {
     const slug = (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!;
-    const slugs = await helpers.entityFactSlugs(engine, src, slug);
+    const slugs = await helpers.entityFactSlugs(engine, src, slug, flags.entity!);
     const rows = (await Promise.all(slugs.map(entitySlug => page(src, { entitySlug })))).flat();
     return { slug, rows };
   }));
@@ -256,12 +259,12 @@ export async function fetchCursorPageFederated(
       return [];
     }
   }
-  const entityRows = sortAsc(perSource.flatMap(p => p.rows));
-  if (!helpers.entityTextFallbackApplies(flags, entityRows.length)) return entityRows.reverse();
-  const textRows = sortAsc((await Promise.all(sourceIds.map(src => page(src, { grep: flags.entity!.toLowerCase() })))).flat());
-  if (textRows.length === 0) return entityRows.reverse();
-  helpers.noteEntityTextFallback(flags.entity, textRows.length);
-  return textRows.reverse();
+  const byEntity = oldestSavedPage(perSource.flatMap(p => p.rows), limit);
+  if (!helpers.entityTextFallbackApplies(flags, byEntity.length)) return byEntity;
+  const byText = oldestSavedPage((await Promise.all(sourceIds.map(src => page(src, { grep: flags.entity!.toLowerCase() })))).flat(), limit);
+  if (byText.length === 0) return byEntity;
+  helpers.noteEntityTextFallback(flags.entity, byText.length);
+  return byText;
 }
 
 export async function entitySplitLocalFederated(

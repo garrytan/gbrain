@@ -22,6 +22,7 @@ import { promptLineStderr } from '../core/cli-util.ts';
 import { isHumanTerminal, isInteractive } from '../core/interaction.ts';
 import { isConsentRefusal, renderConsentRefusal, requireConsent } from '../core/consent.ts';
 import type { Effect } from '../core/agent-output.ts';
+import { hostOnlyRefusal } from '../core/brain-resolver.ts';
 import { gbrainPath, isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/execution-env.ts';
 import { validateHarnessArguments } from '../core/harness/arguments.ts';
@@ -40,6 +41,7 @@ import {
 } from './mcp-expose-probe.ts';
 // The probes were peeled into `mcp-expose-probe.ts`; the default TCP probe keeps its import site here.
 export { defaultTcpProbe };
+import { exposeRepair, PUBLISH_FLAGS_UNKNOWN } from './mcp-expose-repair.ts';
 import {
   adminTokenPath as adminTokenPathFor, detectServiceTarget, ensureAdminToken, installServeService, launchdBootoutFailed, launchdPlistPath,
   readExposeReceipt, receiptPath as receiptPathFor, renderServeWrapper, resolveServeGbrainCommand, serveCommandArgv,
@@ -597,6 +599,12 @@ export async function runMcpExpose(args: string[], deps: McpExposeDeps = {}): Pr
     return 1;
   }
   if (opts.help) { d.out(MCP_EXPOSE_HELP); return 0; }
+  const refusal = opts.status || opts.remove ? null : hostOnlyRefusal('gbrain mcp expose');
+  if (refusal) {
+    if (opts.json) d.out(JSON.stringify({ status: 'error', reason: 'invalid_arguments', message: refusal, checks: [], next_actions: [], receipt: null }));
+    d.err(refusal);
+    return 1;
+  }
   const s = new Session(d, opts.json);
   try {
     if (opts.status) return await runStatus(d, s, opts);
@@ -612,6 +620,9 @@ export async function runMcpExpose(args: string[], deps: McpExposeDeps = {}): Pr
 // ---------------------------------------------------------------------------
 // Publish (the default path)
 // ---------------------------------------------------------------------------
+
+/** The serve settings for the receipt. A kept service still runs its own wrapper, so its receipt's settings stay. */
+const servedSettings = (from: { surface: Surface; advertise?: Surface | null; enable_dcr: boolean }) => ({ surface: from.surface, ...(from.advertise ? { advertise: from.advertise } : {}), enable_dcr: from.enable_dcr });
 
 async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise<number> {
   // 1. plan ------------------------------------------------------------------
@@ -640,7 +651,7 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
   const tailscaleReceipt = opts.noTailscale && existing?.tailscale.dns_name ? existing : null;
   const plan: string[] = [];
   plan.push(`Server    gbrain serve (HTTP) on 127.0.0.1:${opts.port} (surface ${opts.surface}${advertise ? `, listing ${advertise === 'verbs' ? 'the memory verbs and request_tools' : advertise}` : ''}${opts.enableDcr ? ', DCR on' : ''}); engine ${engine}`);
-  if (tailscaleReceipt) plan.push(`Tailscale ${opts.dryRun ? 'WOULD BE REFUSED' : 'REFUSED'} (--no-tailscale): this brain is already published on your tailnet at ${tailscaleReceipt.public_url} — run \`gbrain mcp expose --remove --yes\` first, or re-run without --no-tailscale`);
+  if (tailscaleReceipt) plan.push(`Tailscale ${opts.dryRun ? 'WOULD BE REFUSED' : 'REFUSED'} (--no-tailscale): this brain is already published on your tailnet at ${tailscaleReceipt.public_url} — run \`gbrain mcp expose --remove --yes\` first`);
   else if (opts.noTailscale) plan.push('Tailscale skipped (--no-tailscale): you publish the port yourself');
   else if (tailscaleBinary) plan.push(`Tailscale ${tailscaleBinary} — sign in if needed, then \`tailscale ${tailscaleServeArgv(opts.port, { funnel: opts.funnel }).join(' ')}\``);
   else if (opts.noInstall) plan.push(`Tailscale NOT installed and --no-install set — would stop with: ${installPlan.command}`);
@@ -681,8 +692,8 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
     return s.finish('error', 1, { receipt: existing, reason: 'no_brain_config', message: 'No brain is configured on this host (gbrain init first), so a service would only crash-loop; pass --no-service to publish a server you run yourself.' });
   }
   if (tailscaleReceipt) {
-    s.nextActions.push('gbrain mcp expose --remove --yes', rerunCommand({ ...opts, noTailscale: false }));
-    return s.finish('error', 1, { receipt: existing, reason: 'tailscale_receipt_present', message: `This brain is already published on your tailnet at ${tailscaleReceipt.public_url}; run \`gbrain mcp expose --remove --yes\` first, or re-run without --no-tailscale.` });
+    s.nextActions.push('gbrain mcp expose --remove --yes');
+    return s.finish('error', 1, { receipt: existing, reason: 'tailscale_receipt_present', message: `This brain is already published on your tailnet at ${tailscaleReceipt.public_url}; nothing was changed. To take it off the tailnet, run \`gbrain mcp expose --remove --yes\` first, then publish again with --no-tailscale and the other flags you used.` });
   }
   // Probe the local port NOW so a foreign listener is refused before anything
   // is published or installed (never after `tailscale serve --bg`). ANY
@@ -907,9 +918,7 @@ async function runPublish(d: Resolved, s: Session, opts: ExposeOptions): Promise
       mcp_url: `${publicUrl}/mcp`,
       admin_url: `${publicUrl}/admin`,
       mode,
-      surface: opts.surface,
-      ...(advertise ? { advertise } : {}),
-      enable_dcr: opts.enableDcr,
+      ...servedSettings(keptService && existing ? existing : { surface: opts.surface, advertise, enable_dcr: opts.enableDcr }),
       tailscale: { binary, dns_name: tsStatus?.dnsName ?? null, tailscale_version: tsStatus?.version ?? null },
       service: serviceReceipt,
       admin_token_file: tokenPath,
@@ -1137,8 +1146,10 @@ async function runStatus(d: Resolved, s: Session, opts: ExposeOptions): Promise<
   }
   s.say(`GBrain MCP server (${receipt.mode}) — ${receipt.mcp_url}`);
   for (const c of s.checks) s.say(`  ${c.status.padEnd(8)} ${c.name.padEnd(18)} ${c.detail}`);
-  if (!allOk) s.nextActions.push('gbrain mcp expose --yes');
-  if (!allOk) return s.finish('error', 1, { receipt, reason: 'status_unhealthy' });
+  const liveFunnel = serveRead?.view ? findProxiedHandler(serveRead.view, receipt.port)?.funnel ?? 'absent' : 'unknown';
+  const repair = exposeRepair(receipt, { defaultPort: DEFAULT_EXPOSE_PORT, wrapperPath: wrapperPathFor(d.serveDir), liveFunnel });
+  if (!allOk && repair.command) s.nextActions.push(repair.command);
+  if (!allOk) return s.finish('error', 1, { receipt, reason: 'status_unhealthy', message: repair.message });
   // Spec: --status exits 0 only when EVERYTHING verifies. A pending tailnet
   // certificate is reported as `pending` (not `error`) so callers can tell
   // "wait a minute" from "broken", but it is still a non-zero exit.
@@ -1206,12 +1217,14 @@ async function runStatusWithoutReceipt(d: Resolved, s: Session, opts: ExposeOpti
   const lo = await probeLeftovers(d, opts.port);
   const found: string[] = [];
   if (lo.wrapperExists || lo.serviceFound || lo.handler) s.check('receipt', 'warn', `no expose receipt, but leftovers of an interrupted publish are on this host (port ${opts.port})`);
+  else if (existsSync(receiptPathFor(d.serveDir))) s.check('receipt', 'warn', `the expose receipt can't be read, so this may be an earlier publish`);
   else s.check('receipt', 'skipped', 'no expose receipt');
   if (lo.serviceFound) { s.check('service', 'warn', `${serviceKindLabel(lo.target)} is installed${lo.serviceState ? ` (${lo.serviceState})` : ''} without a receipt`); found.push(`the ${serviceKindLabel(lo.target)} service`); }
   if (lo.handler) { s.check('tailscale.publish', 'warn', `a :443 handler proxies ${lo.handler.proxy}${lo.handler.funnel ? ' (funnel)' : ''} without a receipt`); found.push(`the :443 handler proxying ${lo.handler.proxy}`); }
   else if (lo.serveUnreadable) s.check('tailscale.publish', 'warn', `${describeServeReadFailure(d, lo.serveUnreadable).detail}; a handler for port ${opts.port} could not be checked`);
   if (lo.wrapperExists) { s.check('files', 'warn', `wrapper ${tildify(lo.wrapper, d.home)} exists without a receipt`); found.push(`the wrapper ${tildify(lo.wrapper, d.home)}`); }
   if (found.length === 0) {
+    if (existsSync(receiptPathFor(d.serveDir))) return s.finish('not_exposed', s.json ? 2 : 0, { reason: 'not_exposed', message: `not exposed, and the expose receipt ${tildify(receiptPathFor(d.serveDir), d.home)} can't be read. ${PUBLISH_FLAGS_UNKNOWN}` });
     s.say('not exposed — run: gbrain mcp expose');
     s.nextActions.push('gbrain mcp expose');
     return s.finish('not_exposed', s.json ? 2 : 0, { reason: 'not_exposed' });
@@ -1220,7 +1233,7 @@ async function runStatusWithoutReceipt(d: Resolved, s: Session, opts: ExposeOpti
   s.say(`not exposed, but an interrupted \`gbrain mcp expose\` left these behind (port ${opts.port}): ${found.join('; ')}`);
   s.say(`  Clean up: ${rerun}`);
   s.nextActions.push(rerun);
-  return s.finish('error', 1, { reason: 'leftovers_without_receipt', message: `leftovers without a receipt: ${found.join('; ')} — run ${rerun}` });
+  return s.finish('error', 1, { reason: 'leftovers_without_receipt', message: `leftovers without a receipt: ${found.join('; ')} — run ${rerun}. ${PUBLISH_FLAGS_UNKNOWN}` });
 }
 
 // ---------------------------------------------------------------------------

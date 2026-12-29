@@ -1,0 +1,4 @@
+---
+kind: default
+---
+A purge job that names no scope (gbrain jobs submit purge, or the submit_job tool) now only erases deleted pages past their restore window. It used to also delete every archived source whose 72 hours were over, although gbrain sources archived says those stay until someone deletes them. To delete archived sources in the job too, name them: gbrain jobs submit purge --params '{"scope":"all"}', or "sources" for only those. One source at a time still works with gbrain sources purge <id> --confirm-destructive. Two smaller changes in the same release: sources_remove asks a remote caller for confirm_destructive for every source, an empty one included, and an upload no longer replaces a stored file that the kept copy of a deleted page still needs; give the new file another name.

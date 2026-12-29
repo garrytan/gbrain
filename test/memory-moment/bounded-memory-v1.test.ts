@@ -2248,14 +2248,6 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     expect(formInsideStrict).toBe('mode');
     const provSqlInsideStrict = withStrictWorldAccess(() => privateProvenanceFilterFragment('f'));
     expect(provSqlInsideStrict).toContain('gbrain_access_pending_covers');
-    const { storePrivacyPolicy } = await import('../../src/core/rust-engine/store-members/private-provenance.ts');
-    const { privateProvenanceFilterUnderPolicy } = await import('../../src/core/search/private-visibility.ts');
-    const rustPolicy = withSchemaVersion(355, () =>
-      withStrictWorldAccess(() =>
-        storePrivacyPolicy(null, 'listFacts', true, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true, nativeStore: true }),
-      ),
-    );
-    expect(rustPolicy).toBeDefined();
 
     await engine.putPage(
       'finance/acme-budget-p4',

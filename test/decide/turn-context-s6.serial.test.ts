@@ -13,7 +13,7 @@
  * Serial: mutates GBRAIN_HOME and the process-global gateway.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -28,6 +28,7 @@ import { applyRecallNeeded, startRecallNeeded, RECALL_NEEDED_DEADLINE_MS, __setR
 import {
   ensureIpcSecret, requestTurnContext, resolveSocketPath, startResolveIpcServer, TURN_CONTEXT_SERVER_BUDGET_MS, type TurnContextResponse,
 } from '../../src/core/context/resolve-ipc.ts';
+import type { ReadEligibility } from '../../src/core/eligibility/policy.ts';
 import type { WindowTurn } from '../../src/core/context/entity-salience.ts';
 import { SLOT_SPECS } from '../../src/core/ai/decide/slots.ts';
 
@@ -37,7 +38,7 @@ let prevHome: string | undefined;
 
 /** Reflex resolves nothing (lowercase, indirect reference). */
 const INDIRECT = 'what did the kelp farming founder want before committing?';
-/** Reflex fires on the surname arm (not an identity hit). */
+/** Reflex fires on the surname arm (not an identity hit); surname push is off by default, so this file turns it on. */
 const SURNAME = 'Any update from Glimmerton on the round?';
 /** Reflex fires on the exact-title arm (identity hit). */
 const EXACT = 'Mateo Glimmerton emailed again';
@@ -93,6 +94,8 @@ beforeAll(async () => {
   prevHome = process.env.GBRAIN_HOME;
   home = mkdtempSync(join(tmpdir(), 'gbrain-decide-s6-'));
   process.env.GBRAIN_HOME = home;
+  mkdirSync(join(home, '.gbrain'));
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', retrieval_reflex_surname_push: true }));
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
@@ -156,6 +159,16 @@ describe('S6 on', () => {
   let restoreDeadlines = () => {};
   beforeEach(() => { restoreDeadlines = __setRecallDeadlinesForTests({ decisionMs: 5_000, serverBudgetMs: 5_150 }); });
   afterEach(() => restoreDeadlines());
+
+  test('a turn with a trust floor goes without the search and asks no model', async () => {
+    transport({ p: 0.9 });
+    await setConfig(S6_ON);
+    const asked = (eligibility: ReadEligibility) => assembleTurnContext(engine, { sourceId: 'default', window: [{ role: 'user', text: INDIRECT }], sessionId: 's6-test', eligibility });
+    expect((await asked({})).pointers.map((p) => p.arm)).toContain('recall');
+    bodies = [];
+    const floored = await asked({ floor: 'operator_curated' });
+    expect({ text: floored.text, pointers: floored.pointers, sent: bodies.length }).toEqual({ text: '', pointers: [], sent: 0 });
+  });
 
   test('fires one keyword-only search when the reflex was silent; world pages only; receipt fire', async () => {
     transport({ p: 0.9 });

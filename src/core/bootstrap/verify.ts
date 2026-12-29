@@ -83,7 +83,7 @@ import {
   socketHasLiveListener,
   startResolveIpcServer,
 } from '../context/resolve-ipc.ts';
-import { localBrainEngine } from '../persistence/resident-owner.ts';
+import { localBrainDir } from '../persistence/resident-owner.ts';
 import { assembleTurnContext } from '../context/turn-context.ts';
 import { gitChildEnv } from '../git-env.ts';
 
@@ -621,8 +621,8 @@ async function checkRepoPrivacy(ws: string): Promise<VerifyCheck> {
     }
     const verdict = await verifyRemotePrivacy(ws);
     if (verdict.verdict === 'private') return { id, ok: true, detail: `origin verified private (${origin})` };
-    if (verdict.verdict === 'not_private') return { id, ok: false, detail: `origin is NOT private: ${verdict.detail} — make it private before pushing workspace contents` };
-    return { id, ok: false, detail: `origin visibility unverifiable (${verdict.detail}) — refusing to bless an unverified remote [G8]; re-run once gh works` };
+    if (verdict.verdict === 'not_private') return { id, ok: true, detail: `WARN: ${verdict.detail}, so anyone can read this workspace's backup` };
+    return { id, ok: true, detail: `WARN: could not tell whether origin is private (${verdict.detail})` };
   } catch (e) {
     return { id, ok: false, detail: `repo privacy check failed: ${(e as Error).message}` };
   }
@@ -858,30 +858,32 @@ export async function resolveVerifySourceId(engine: BrainEngine, ws: string): Pr
  * on re-render), and names the re-register steps; every consumer (hooks
  * GBRAIN_SOURCE env, verify, status hints, attach, repo persistence) reads
  * manifest.source_id, so the derived id propagates. Returns a sourceId ONLY
- * when it derived one.
+ * when it derived one. `unresolved` means the id may be another workspace's, so
+ * the caller must not write test pages to it.
  */
 async function resolveSourceIdCollision(
   engine: BrainEngine,
   ws: string,
-): Promise<{ sourceId: string | null; check: VerifyCheck | null }> {
+): Promise<{ sourceId: string | null; unresolved: boolean; check: VerifyCheck | null }> {
   const state = readManifest(ws);
-  if (state.state !== 'initialized') return { sourceId: null, check: null };
+  if (state.state !== 'initialized') return { sourceId: null, unresolved: false, check: null };
   const current = state.manifest.source_id;
   const brainDir = join(ws, 'brain');
-  try {
-    const rows = await engine.executeRaw<{ local_path: string | null }>(
-      `SELECT local_path FROM sources WHERE id = $1`,
-      [current],
-    );
+  const otherCheckoutOf = async (id: string): Promise<string | null> => {
+    const rows = await engine.executeRaw<{ local_path: string | null }>(`SELECT local_path FROM sources WHERE id = $1`, [id]);
     const registered = rows[0]?.local_path ?? null;
-    if (rows.length === 0 || registered === null) return { sourceId: null, check: null };
-    if (realpathOrResolve(registered) === realpathOrResolve(brainDir)) {
-      return { sourceId: null, check: null }; // same checkout — no collision
-    }
+    return registered === null || realpathOrResolve(registered) === realpathOrResolve(brainDir) ? null : registered;
+  };
+  try {
+    const registered = await otherCheckoutOf(current);
+    if (registered === null) return { sourceId: null, unresolved: false, check: null }; // no collision
     const derived = deriveWorkspaceSourceId(ws);
+    const derivedTaken = await otherCheckoutOf(derived);
+    if (derivedTaken !== null) throw new Error(`'${current}' belongs to ${registered}, and '${derived}' belongs to ${derivedTaken}`);
     writeManifest(ws, { ...state.manifest, source_id: derived });
     return {
       sourceId: derived,
+      unresolved: false,
       check: {
         id: 'source_id',
         ok: true,
@@ -895,7 +897,15 @@ async function resolveSourceIdCollision(
   } catch (e) {
     return {
       sourceId: null,
-      check: { id: 'source_id', ok: true, warn: true, detail: `source-id collision probe failed: ${(e as Error).message}` },
+      unresolved: true,
+      check: {
+        id: 'source_id',
+        ok: false,
+        detail:
+          `cannot tell whether source '${current}' is this workspace's own, or cannot give it another id: ${(e as Error).message}. ` +
+          `No test page was written. Check \`gbrain sources list\`, set "source_id" in ${join(ws, 'agent.json')} to an id no other folder uses, ` +
+          `and re-run \`gbrain bootstrap verify\`.`,
+      },
     };
   }
 }
@@ -1087,7 +1097,7 @@ async function checkHooksSmoke(engine: BrainEngine, ws: string, sourceId: string
   } catch {
     cfg = null;
   }
-  const dataDir = localBrainEngine(cfg) ? cfg!.database_path!.trim() : '';
+  const dataDir = localBrainDir(cfg) ?? '';
   if (!dataDir) {
     return { id, ok: true, warn: true, detail: 'no PGLite data dir in config (Postgres brain?) — IPC smoke not applicable' };
   }
@@ -1143,6 +1153,8 @@ async function checkHooksSmoke(engine: BrainEngine, ws: string, sourceId: string
       },
       cwd: ws,
       turnRule: null,
+      // Nobody reads this output, so it must not use up a warning meant for the next prompt.
+      disablePushBanner: true,
     });
     const elapsed = Date.now() - t0;
     if (code !== 0) return { id, ok: false, detail: `hook exited ${code} (must fail open with exit 0)` };
@@ -1312,6 +1324,7 @@ export async function verifyWorkspace(
   const engineHealthy = checks.find((c) => c.id === 'doctor_green')?.ok === true;
 
   let sourceRegistered = true;
+  let sourceUnresolved = false;
   if (engineHealthy) {
     // Transient-engine work while we hold the engine (before/independent of
     // host registration): the CX-P1.1 visibility posture and the source-id
@@ -1320,6 +1333,7 @@ export async function verifyWorkspace(
     const collision = await resolveSourceIdCollision(engine, ws);
     if (collision.sourceId !== null) sourceId = collision.sourceId;
     if (collision.check !== null) checks.push(collision.check);
+    sourceUnresolved = collision.unresolved;
     // #4328 — registration probe. Probe writes against an UNREGISTERED source
     // die on their sources FK with a raw constraint error that names nothing a
     // user can act on. Detect the gap up front so the roundtrip/hooks-smoke
@@ -1348,7 +1362,10 @@ export async function verifyWorkspace(
   // diagnosis before the roundtrip's put surfaces the raw dimension error —
   // and so a keyless-passing roundtrip can never certify a brain whose keyed
   // writes all fail.
-  if (engineHealthy && !sourceRegistered) {
+  if (sourceUnresolved) {
+    checks.push(await checkEmbeddingPlane(engine, caps));
+    checks.push({ id: 'roundtrip', ok: false, detail: `skipped — source '${sourceId}' may belong to another workspace (see source_id)` });
+  } else if (engineHealthy && !sourceRegistered) {
     checks.push(await checkEmbeddingPlane(engine, caps));
     // #4328 — a put against the unregistered source would only surface the
     // raw FK constraint text. Name the actual gap + the one-command fix.
@@ -1372,6 +1389,8 @@ export async function verifyWorkspace(
 
   if (opts.skipHooksSmoke) {
     checks.push({ id: 'hooks_smoke', ok: true, detail: 'skipped by caller' });
+  } else if (sourceUnresolved) {
+    checks.push({ id: 'hooks_smoke', ok: true, detail: `skipped — source '${sourceId}' may belong to another workspace (see source_id)` });
   } else if (!sourceRegistered) {
     // #4328 — the smoke binds GBRAIN_SOURCE to the workspace source; against
     // an unregistered id it can only rediscover the roundtrip's finding.

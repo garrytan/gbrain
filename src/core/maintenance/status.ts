@@ -5,7 +5,10 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
+import { MAINTENANCE_EMBED_SWITCH, paidStepOff } from '../paid-step-switch.ts';
 import { isAvailable } from '../ai/gateway.ts';
+import { autopilotPaused } from '../autopilot-paths.ts';
+import { autopilotSelfStop } from '../autopilot-stops.ts';
 import {
   PAID_PHASES, UPKEEP_BACKOFF_FAILURES, autopilotOwnsUpkeep, readEmbedDailyCapUsd, readEmbedSpentToday, readUpkeepRecord, upkeepEnabled,
   type UpkeepFailure, type UpkeepRecord,
@@ -14,7 +17,7 @@ import {
 /** Past this age, an upkeep run (or a brain with none) reads as overdue. */
 export const UPKEEP_OVERDUE_MS = 48 * 60 * 60 * 1000;
 
-export type UpkeepState = 'ok' | 'never' | 'off' | 'autopilot' | 'overdue' | 'failing' | 'parked';
+export type UpkeepState = 'ok' | 'never' | 'off' | 'autopilot' | 'overdue' | 'failing' | 'parked' | 'autopilot_stopped';
 
 export interface UpkeepStatus {
   state: UpkeepState;
@@ -84,9 +87,9 @@ export function scheduleFix(): Action {
 
 export async function readUpkeepStatus(engine: BrainEngine, nowMs: number = Date.now()): Promise<UpkeepStatus> {
   const now = new Date(nowMs);
-  const [record, enabled, owner, pending, cap, spent] = await Promise.all([
+  const [record, enabled, owner, pending, cap, spent, embedOff] = await Promise.all([
     readUpkeepRecord(engine), upkeepEnabled(engine), autopilotOwnsUpkeep(engine, now), pendingPurgeCount(engine),
-    readEmbedDailyCapUsd(engine), readEmbedSpentToday(engine, now),
+    readEmbedDailyCapUsd(engine), readEmbedSpentToday(engine, now), paidStepOff(engine, MAINTENANCE_EMBED_SWITCH),
   ]);
   const keyed = isAvailable('embedding');
   const base = {
@@ -97,10 +100,17 @@ export async function readUpkeepStatus(engine: BrainEngine, nowMs: number = Date
   const purgeNote = pending
     ? ` Nothing deletes on its own: ${pending} deleted page(s) wait for you (preview: gbrain maintain --purge).`
     : ' Nothing deletes on its own.';
-  const spendNote = keyed ? ` Embedding catch-up: $${spent.toFixed(2)} of $${cap.toFixed(2)} today.` : '';
+  const spendNote = keyed && embedOff ? ` Embedding catch-up is off (${MAINTENANCE_EMBED_SWITCH}).` : keyed ? ` Embedding catch-up: $${spent.toFixed(2)} of $${cap.toFixed(2)} today.` : '';
+  const stopped = autopilotPaused() ? null : autopilotSelfStop();
+  if (stopped) {
+    return { ...base, state: 'autopilot_stopped', message: `${stopped} New and changed files are not picked up until it runs again. A newer gbrain version tries again by itself.`,
+      fix: { argv: ['gbrain', 'autopilot', 'resume'], consent: [], actor: 'agent', requires_exclusive: false,
+        why: 'Starts autopilot again on this version. If it freezes at the same step again, it is ended after an hour each time and turns itself off after three.',
+        verify: { argv: ['gbrain', 'doctor', '--only', 'unattended_maintenance', '--json'] } } };
+  }
   if (!enabled) return { ...base, state: 'off', message: 'Free upkeep is off (maintenance.auto is false); turn it back on with gbrain config set maintenance.auto true.' };
   if (owner) return { ...base, state: 'autopilot', message: `An autopilot keeps this brain maintained (last brain-wide pass ${ago(nowMs - Date.parse(owner))} ago), so free upkeep stays out of its way.${purgeNote}` };
-  const fix = upkeepFix(keyed && cap > 0);
+  const fix = upkeepFix(keyed && cap > 0 && !embedOff);
   const failing = record?.consecutive_failures.find((f) => f.count >= UPKEEP_BACKOFF_FAILURES) ?? null;
   if (failing) {
     return { ...base, failing, fix, state: 'failing',

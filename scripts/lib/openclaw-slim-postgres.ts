@@ -56,8 +56,11 @@ import {
   type PageSnapshotBatch,
 } from '../../src/core/page-snapshot-batch.ts';
 import { readPageSnapshot as readPageSnapshotSql } from '../../src/core/page-state/snapshot.ts';
+import { keepAddress } from '../../src/core/pg-address.ts';
 import { withPgTls } from '../../src/core/pg-tls.ts';
+import { runDeadlineRead } from '../../src/core/postgres-engine/bounded-statement.ts';
 import { rlsScopeBindingEnabled } from '../../src/core/postgres-engine/rls-scope-binding.ts';
+import { readDeadline } from '../../src/core/read-deadline.ts';
 import { readAliases } from '../../src/core/search/read-enrichment.ts';
 import type { BrainEngine, PageTrustLookup, RowTrustLookup, SourceRow } from '../../src/core/engine.ts';
 import type { PageSnapshotOptions } from '../../src/core/page-state/types.ts';
@@ -71,6 +74,8 @@ const MAX_CONNECT_TIMEOUT_S = Math.floor(0x7fffffff / 1000);
 const DEFAULT_STATEMENT_TIMEOUT = '5min';
 const DEFAULT_IDLE_TX_TIMEOUT = '5min';
 const DEFAULT_STUCK_GRACE_MS = 30_000;
+const COMMIT_SETTLE_MS = 2_000;
+const UNTRACKED_GAUGE = { acquire() {}, release() {}, checkedOut() {} };
 
 export function resolveSlimPoolSize(
   env: Record<string, string | undefined> = process.env,
@@ -89,6 +94,21 @@ export function resolveSlimRlsScopesValue(
   sourceId?: string,
 ): string {
   return sourceIds && sourceIds.length > 0 ? sourceIds.join(',') : (sourceId || '*');
+}
+
+/**
+ * Runs `run` on the pool, or, under `withReadDeadline` (the per-turn lookup, src/core/context/reflex.ts), on one
+ * reserved connection in a read-only transaction with JIT off whose `statement_timeout` is the time left. A lookup the
+ * turn has stopped waiting for then leaves the pool at its deadline, whether it was running or still waiting for a
+ * connection, so it can't hold back the core memory fetch that shares these connections.
+ */
+function runSlimRead<S, T>(sql: S, run: (conn: S) => Promise<T>): Promise<T> {
+  const deadlineAt = readDeadline();
+  if (deadlineAt === undefined) return run(sql);
+  return runDeadlineRead(
+    sql as unknown as ReturnType<typeof postgres>, deadlineAt,
+    (tx) => run(tx as unknown as S), UNTRACKED_GAUGE, COMMIT_SETTLE_MS, undefined, true,
+  );
 }
 
 type SlimScopedSqlHandle = {
@@ -111,20 +131,20 @@ export async function runWithSlimRlsScope<T>(
   sourceId: string | undefined,
   fn: (exec: <R = Row>(query: string, params?: unknown[]) => Promise<R[]>) => Promise<T>,
 ): Promise<T> {
-  if (!rlsScopeBindingEnabled()) {
-    return fn(async <R = Row>(query: string, params?: unknown[]): Promise<R[]> => {
-      const rows = await sql.unsafe(query, params ?? []);
+  const readOn = (conn: Pick<SlimScopedSqlHandle, 'unsafe'>) =>
+    fn(async <R = Row>(query: string, params?: unknown[]): Promise<R[]> => {
+      const rows = await conn.unsafe(query, params ?? []);
       return Array.from(rows) as R[];
     });
-  }
+  if (!rlsScopeBindingEnabled()) return runSlimRead<Pick<SlimScopedSqlHandle, 'unsafe'>, T>(sql, readOn);
   const scopesValue = resolveSlimRlsScopesValue(sourceIds, sourceId);
-  return sql.begin('read only', async (tx) => {
+  const readScoped = async (tx: Pick<SlimScopedSqlHandle, 'unsafe'>) => {
     await tx.unsafe("SELECT set_config('app.scopes', $1, true)", [scopesValue]);
-    return fn(async <R = Row>(query: string, params?: unknown[]): Promise<R[]> => {
-      const rows = await tx.unsafe(query, params ?? []);
-      return Array.from(rows) as R[];
-    });
-  });
+    return readOn(tx);
+  };
+  return readDeadline() === undefined
+    ? sql.begin('read only', readScoped)
+    : runSlimRead<Pick<SlimScopedSqlHandle, 'unsafe'>, T>(sql, readScoped);
 }
 
 export function resolveSlimPrepareFlag(
@@ -322,6 +342,7 @@ export class SlimPostgresContextEngine {
     const sql = postgres(url, opts as postgres.Options<Record<string, postgres.PostgresType>>);
     try {
       await sql.unsafe('SELECT 1');
+      keepAddress(url, sql);
     } catch (err) {
       await sql.end({ timeout: 1 }).catch(() => {});
       throw err;
@@ -381,11 +402,12 @@ export class SlimPostgresContextEngine {
   }
 
   async executeRaw<T = Record<string, unknown>>(sqlText: string, params?: unknown[]): Promise<T[]> {
-    const conn = this.requireSql();
-    const rows = params && params.length > 0
-      ? await conn.unsafe(sqlText, params as never[])
-      : await conn.unsafe(sqlText);
-    return Array.from(rows) as unknown as T[];
+    return runSlimRead(this.requireSql(), async (conn) => {
+      const rows = params && params.length > 0
+        ? await conn.unsafe(sqlText, params as never[])
+        : await conn.unsafe(sqlText);
+      return Array.from(rows) as unknown as T[];
+    });
   }
 
   async getConfig(key: string): Promise<string | null> {

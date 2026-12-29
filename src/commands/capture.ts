@@ -37,6 +37,8 @@ import { readStdinPayload } from '../core/stdin-read.ts';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { isThinClient } from '../core/config.ts';
+import { isRustNext } from '../core/rust-next/kind.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
@@ -61,6 +63,7 @@ import { parseMutationPrecondition } from '../core/persistence/preconditions.ts'
 import { isWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { captureOpNotice, withCommandNotices } from '../cli/op-notices.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
@@ -238,27 +241,31 @@ interface CaptureResult {
   captured_at: string;
   revision?: string;
   write_request?: WriteReceipt;
+  facts_kept?: { message: string; facts?: Array<{ fact: string; forget: { command?: string } }> };
+}
+
+function factsKeptLines({ facts_kept: kept }: CaptureResult): string[] {
+  return kept ? [`facts_kept: ${kept.message}`, ...(kept.facts ?? []).map(({ fact, forget }) => `  - ${fact}${forget.command ? ` (remove it: ${forget.command})` : ''}`)] : [];
 }
 
 function printReceipt(result: CaptureResult, quiet: boolean, json: boolean): void {
-  if (json) {
-    console.log(JSON.stringify(result, null, 2));
-    return;
-  }
-  if (quiet) {
-    console.log(result.slug);
-    return;
-  }
-  console.log('captured:');
-  console.log(`  slug:          ${result.slug}`);
-  console.log(`  status:        ${result.status ?? 'unknown'}`);
-  console.log(`  content_hash:  ${result.content_hash.slice(0, 16)}…`);
-  if (result.path) {
-    console.log(`  file:          ${result.path}`);
-  }
-  console.log(`  captured_at:   ${result.captured_at}`);
-  if (result.revision) console.log(`  revision:      ${result.revision}`);
-  if (result.write_request) console.log(`  request_id:    ${result.write_request.request_id}`);
+  console.log(receiptText(result, quiet, json));
+}
+
+function receiptText(result: CaptureResult, quiet: boolean, json: boolean): string {
+  if (json) return JSON.stringify(result, null, 2);
+  if (quiet) return result.slug;
+  return [
+    'captured:',
+    `  slug:          ${result.slug}`,
+    `  status:        ${result.status ?? 'unknown'}`,
+    `  content_hash:  ${result.content_hash.slice(0, 16)}…`,
+    ...(result.path ? [`  file:          ${result.path}`] : []),
+    `  captured_at:   ${result.captured_at}`,
+    ...(result.revision ? [`  revision:      ${result.revision}`] : []),
+    ...(result.write_request ? [`  request_id:    ${result.write_request.request_id}`] : []),
+    ...factsKeptLines(result).map(line => `  ${line}`),
+  ].join('\n');
 }
 
 /**
@@ -297,6 +304,8 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     console.log(HELP);
     return;
   }
+  // The command line takes --quiet for itself, wherever it stands.
+  if (getCliOptions().quiet) parsed.quiet = true;
   if (parsed.filePath) parsed.filePath = resolveCallerPath(parsed.filePath, process.env, process.cwd());
 
   // v0.39.3.0 CV7: thin-client installs cannot scope --source via put_page
@@ -305,6 +314,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   // a clear error pointing at the right fix; matches CV6 trust posture
   // (server owns the source scope, client cannot override per-call).
   const cfg = tryLoadConfig();
+  const usesRustNext = isRustNext(cfg) && resolveBrainId(getCliOptions().brain) === 'host';
   if (parsed.source && isThinClient(cfg)) {
     console.error(`gbrain capture: --source is not supported on thin-client installs.`);
     console.error(`Server-side OAuth client registration determines source scope.`);
@@ -337,7 +347,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     let convertedMarkdown: string | null = null;
     try {
       const prepared = await prepareLocalCaptureFile(parsed.filePath, async () => {
-        if (isThinClient(cfg)) return undefined;
+        if (isThinClient(cfg) || usesRustNext) return undefined;
         let localEngine = engine;
         if (!localEngine && options.getEngine) {
           try {
@@ -377,7 +387,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       rawBuffer = Buffer.from(convertedMarkdown, 'utf8');
     } else {
       // Wave B: a trusted local file over the page ceiling streams (src/cli/commands/append.ts streamLocalCapture).
-      if (!isThinClient(cfg) && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
+      if (!isThinClient(cfg) && !usesRustNext && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
         try {
           const streamed = await (await import('../cli/commands/append.ts')).streamLocalCapture(parsed.filePath, parsed, async () => engine ??= await options.getEngine!());
           if (streamed) {
@@ -422,11 +432,15 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
   if (binaryFormat !== null) {
     console.error(
       `gbrain capture: refusing to capture ${binaryFormat} content from ${inputLabel}\n` +
-      `  Detected by magic bytes. Storing it would write UTF-8 replacement characters as the\n` +
-      `  page body — for container formats the real text is compressed, so it would be lost\n` +
-      `  entirely while the command reported success.\n` +
-      `  Extract the text first, then capture that. For a PDF:\n` +
-      `    pdftotext ${inputLabel === 'stdin' ? 'input.pdf' : inputLabel} - | gbrain capture --stdin --slug <slug>`,
+      (binaryFormat === 'RTF'
+        ? `  RTF stores its text as codes, so the page could not be read or searched. Nothing was saved.\n` +
+          `  Save the document as .docx in the program that made it (on a Mac: textutil -convert docx FILE),\n` +
+          `  then run gbrain capture --file on the .docx.`
+        : `  Detected by magic bytes. Storing it would write UTF-8 replacement characters as the\n` +
+          `  page body — for container formats the real text is compressed, so it would be lost\n` +
+          `  entirely while the command reported success.\n` +
+          `  Extract the text first, then capture that. For a PDF:\n` +
+          `    pdftotext ${inputLabel === 'stdin' ? 'input.pdf' : inputLabel} - | gbrain capture --stdin --slug <slug>`),
     );
     process.exit(1);
   }
@@ -468,7 +482,17 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     const precondition = parseMutationPrecondition(parsed as unknown as Record<string, unknown>);
     requestId = precondition.request_id ?? randomUUID();
     const params = captureParams(parsed, rawBody, { ...precondition, request_id: requestId }, isThinClient(cfg));
+    if (usesRustNext) {
+      const { runRustNextOperation } = await import('../cli/rust-next/command.ts');
+      const { source_kind: _, source_uri: _uri, ingested_via: _via, local_file: _file, ...asked } = params;
+      await runRustNextOperation('capture', cfg!, { ...asked, json: parsed.json, ...(parsed.source ? { source: parsed.source } : {}) }, getCliOptions(), process.env.GBRAIN_ENFORCED_MEMBER !== undefined, (_name, answer) => {
+        const { slug, status, revision, ...more } = answer as { slug: string; status: string; revision: string };
+        return `${receiptText({ slug, status, content_hash: contentHash, source_kind: 'capture-cli', captured_at: capturedAt, revision, ...more }, parsed.quiet ?? false, parsed.json ?? false)}\n`;
+      });
+      return;
+    }
     let result: Record<string, unknown>;
+    let meta: Record<string, unknown> | undefined;
     // Wave B: a file larger than one request goes through an upload session (src/cli/commands/append.ts).
     const upload = parsed.filePath ? await import('../cli/commands/append.ts') : null;
     if (upload?.captureNeedsUpload(params, isThinClient(cfg))) {
@@ -479,9 +503,9 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     } else {
       const cli = getCliOptions();
       const delegated = await maybeDelegateLocalOperation('capture', params, cfg, {
-        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined,
+        brain: cli.brain, source: parsed.source ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: precondition.request_id === undefined,
       });
-      if (delegated.handled) result = delegated.result as Record<string, unknown>;
+      if (delegated.handled) { result = delegated.result as Record<string, unknown>; meta = delegated.meta; }
       else {
         if (!engine && options.getEngine) engine = await options.getEngine();
         if (!engine) throw opError('owner_unavailable', 'Capture requires a connected engine or a local persistence owner.',
@@ -498,7 +522,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
         const localSourceFromCheckout = resolved.tier === 'local_path';
         const ctx: OperationContext = {
           engine, config: cfg ?? { engine: 'pglite' }, sourceId: resolvedSourceId,
-          remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs,
+          remote: false, dryRun: false, writeWaitMs: currentCliWriteWait().waitMs, emitNotice: captureOpNotice,
           ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
           ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
           logger: {
@@ -520,7 +544,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     }
     const persistence = result.persistence as { file_written?: boolean } | undefined;
     const writeThrough = result.write_through as { written?: boolean; path?: string } | undefined;
-    printReceipt({
+    const { result: printed, stderr } = withCommandNotices('capture', {
       slug: result.slug as string,
       status: result.status as string | undefined,
       chunks: result.chunks as number | undefined,
@@ -531,7 +555,11 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       captured_at: receipt?.created_at ?? capturedAt,
       ...(receipt ? { write_request: receipt } : {}),
       ...(typeof result.revision === 'string' ? { revision: result.revision } : {}),
-    }, parsed.quiet ?? false, parsed.json ?? false);
+      ...(result.facts_kept ? { facts_kept: result.facts_kept as CaptureResult['facts_kept'] } : {}),
+    } satisfies CaptureResult, parsed.json ?? false, meta);
+    printReceipt(printed as CaptureResult, parsed.quiet ?? false, parsed.json ?? false);
+    if (parsed.quiet && !parsed.json) for (const line of factsKeptLines(printed as CaptureResult)) console.error(line);
+    if (stderr) process.stderr.write(stderr);
   } catch (error) {
     if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
     const hint = maybeRewriteSourceFkError(error, parsed.source ?? resolvedSourceId);

@@ -51,6 +51,7 @@
  * 0600 set before readiness is announced) — no network surface.
  */
 
+import type { OwnSessionClaim } from './own-session.ts';
 import net from 'node:net';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -169,6 +170,8 @@ export interface ResolveRequest {
    * `false` wins; otherwise the server applies its own file-config gate.
    */
   lexicalArms?: boolean;
+  /** Ask for these pages by exact slug instead of `candidates` (reflex.ts pagesStillShown). An older serve ignores it and finds nothing. */
+  slugs?: string[];
 }
 
 export interface TurnContextRequest {
@@ -197,6 +200,8 @@ export interface TurnContextRequest {
    * pre-feedback-loop status quo).
    */
   channel?: string;
+  /** Additive: the hook's claim that this is the brain owner's own session (own-session.ts); the serve decides. An older serve ignores it. */
+  ownSession?: OwnSessionClaim;
 }
 
 /**
@@ -208,8 +213,8 @@ export interface TurnContextRequest {
  *   - bankOnly: PreCompact banking — extract entities from `window`, merge
  *     them into the session row's standing set, return an empty block. The
  *     post-compaction SessionStart (source=compact) then serves a warm pack.
- * Same secret + source-binding posture as turn_context. World-only ALWAYS
- * (the push path never widens — include_private is a pull-verb affordance).
+ * Same secret + source-binding posture as turn_context. World-only unless the
+ * hook claims the brain owner's own session (`ownSession`) and the serve agrees.
  */
 export interface ContextPackRequest {
   kind: 'context_pack';
@@ -275,6 +280,10 @@ export interface ContextPackRequest {
   sections?: string[];
   /** Onboarding PR 2 (additive): the harness whose hook asks (claude-code, codex), for the import the section names. */
   harness?: string;
+  /** Additive: the hook's claim that this is the brain owner's own session (own-session.ts); the serve decides. An older serve ignores it. */
+  ownSession?: OwnSessionClaim;
+  /** Additive: the hook can't tell whose session this is, so a session start says that private notes were left out. */
+  ownSessionUnsure?: boolean;
   /**
    * Onboarding PR 2 (additive, bankOnly companion): the emission receipt for a section the hook's final payload
    * still held after trimming and wrote. An older serve ignores it.
@@ -415,7 +424,6 @@ function hash12(value: string): string {
 
 /** Minimal config slice the engine-uniform path resolvers key on (loadConfig's shape). */
 export interface IpcPathConfig {
-  /** `rust` keys like PGLite: one store directory, sockets inside it (rust-engine/owner-ipc/). */
   engine?: 'postgres' | 'pglite' | 'rust';
   database_path?: string;
   database_url?: string;
@@ -543,7 +551,7 @@ function validLocalIpcDataDir(cfg: IpcPathConfig): string | null {
 
 export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined, kind: 'resolve' | 'persistence' | 'read' = 'resolve', sourceId?: string): string | null {
   if (!cfg) return null;
-  if (cfg.engine === 'pglite' || cfg.engine === 'rust') {
+  if (cfg.engine === 'pglite') {
     const dir = validLocalIpcDataDir(cfg);
     return dir && kind !== 'read' ? localIpcSocketPath(join(dir, `.gbrain-${kind}.sock`)) : null;
   }
@@ -939,12 +947,13 @@ function roundTrip(
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
     const sock = new net.Socket();
     sock.setTimeout(ms);
+    sock.setEncoding('utf8');
     sock.once('connect', () => {
       if (settled) return;
       try { sock.write(requestLine + '\n'); } catch { finish(IPC_UNAVAILABLE); }
     });
     sock.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
+      buf += chunk;
       if (buf.length > MAX_MSG_BYTES) return finish(IPC_UNAVAILABLE);
       const nl = buf.indexOf('\n');
       if (nl < 0) return;

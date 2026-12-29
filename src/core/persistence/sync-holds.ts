@@ -122,11 +122,11 @@ export interface PreparationStallMeta {
   /** The `gbrain sync` arguments that resume the cursor with its stored options (after `sources retry-held`). */
   sync_argv: string[];
 }
-export type GitHoldReason = InvalidFrontmatterReason | 'rename_source_changed' | 'explicit_id_conflict' | FenceReason | OriginConflictReason | PageIdentityHoldReason
+export type GitHoldReason = InvalidFrontmatterReason | 'rename_source_changed' | 'page_name_taken' | 'explicit_id_conflict' | FenceReason | OriginConflictReason | PageIdentityHoldReason
   | 'symlink_in_repo' | 'symlink_outside_root' | 'symlink_dangling' | 'symlink_loop' | 'permission_denied' | 'not_regular_file' | 'skip_worktree' | 'deleted_locally'
   | 'not_utf8' | 'control_character' | 'never_committed' | 'ignored' | 'origin_unknown' | 'storage_invalid';
 /** GBRA-130: why a `page_identity_changed` hold's path has no page sync may write (A-17, B-3, B-4). */
-export type PageIdentityHoldReason = 'several_tombstones' | 'spelling' | 'identity_differs';
+export type PageIdentityHoldReason = 'several_tombstones' | 'spelling' | 'identity_differs' | 'tombstone_access_rule';
 /** #6712 PR 4b: the sides a `file_drift` Decision can be about, and the states of a deleted side (design v3.2 §4). */
 export const FILE_DRIFT_SIDES = ['both', 'unknown', 'deleted'] as const;
 export type FileDriftSide = typeof FILE_DRIFT_SIDES[number];
@@ -151,6 +151,8 @@ export interface GitHoldMeta {
   working?: boolean;
   /** The held file is a rename destination: the page it moves when the hold clears. */
   rename_from?: SyncRename;
+  /** #13015: the held file undoes a rename from this live page; keep that page live until this hold clears, without moving its id. */
+  undone_from?: SyncRename;
   /** #6194 `concurrent_write`: the database-only request that wrote the page during the import, and the revision it wrote. */
   competing_request_id?: string;
   competing_operation?: string;
@@ -745,7 +747,7 @@ export function holdRepairSteps(sourceId: string, route: HoldRepairRoute, auto?:
     + `then run ${unblock.join(' ')}, which re-screens every held file that is now committed, and the same sync`;
   const fileWins = route.mirror ? `the source is a read-only mirror, whose checkout is never written: gbrain repair file-drift --source ${sourceId} --held --side unknown --prefer file --whole-class previews every page whose file is newer for one approval and imports each into its page database-only`
     : `a page whose file was committed after it changed is the user's call with --prefer file (gbrain repair file-drift --source ${sourceId} --held --side unknown --prefer file --whole-class previews them all for one approval). ${FILE_DRIFT_APPLY_STEP}`;
-  const driftText = `the ${route.drift ?? 0} file-drift hold(s) are pages that differ from their file where sync could not prove which side moved (a database edit, or no import record), so it kept each page: preview them all with gbrain repair file-drift --source ${sourceId} --held (writes nothing; --cursor pages through the rest) and relay what it lists. `
+  const driftText = `the ${route.drift ?? 0} file-drift hold(s) are pages that differ from their file where sync could not prove which side moved (a database edit, or no import record), so it kept each page. No maintenance run repairs these by itself: preview them all with gbrain repair file-drift --source ${sourceId} --held (writes nothing; --cursor pages through the rest) and relay what it lists. `
     + `A page that equals an earlier committed version of its file needs no repair: gbrain sources retry-held ${sourceId} and the next sync import the file; ${fileWins}. A page that changed after its file, a file with uncommitted bytes (commit or restore it first) and a file that is gone stay held until the user decides. Then run gbrain sync --source ${sourceId} --no-pull`;
   if (route.readers && !route.others && !content && !route.concurrent && !route.stalled && !route.dirty && !route.drift) return readersHoldSteps(sourceId);
   if (route.stalled && !route.others && !content && !route.concurrent && !route.dirty && !route.drift) {
@@ -1047,6 +1049,9 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
         : record.meta.reason === 'spelling'
         ? `${record.path} and ${paths.length ? paths.join(', ') : 'another file'} differ only by letter case or separator, which another platform treats as one file, so sync held them rather than guess which is the page's; the rest of the source keeps syncing. `
           + `Keep one spelling, rename or remove the others and commit, then run gbrain sync --source ${source} --no-pull.`
+        : record.meta.reason === 'tombstone_access_rule'
+        ? `Deleted page ${JSON.stringify(slugs[0] ?? record.slug ?? '')} is protected by an exact page access rule or pending access coverage that cannot move onto a purge-style slug, so sync held ${record.path} and kept its renamed source page alive rather than weakening that access restriction; the rest of the source keeps syncing. `
+          + `Remove that deleted page's exact page access rule or pending access coverage, or rename ${record.path} to a different path and commit, then run gbrain sync --source ${source} --no-pull.`
         : `${record.path} maps to page ${JSON.stringify(slugs[0] ?? record.slug ?? '')}, whose file is gone, but its frontmatter id ${JSON.stringify(ids?.file ?? '')} differs from the page's id ${JSON.stringify(ids?.page ?? '')}, so it is a different document and sync held it rather than give it that page's facts, links and history; the rest of the source keeps syncing. `
           + `Give the file the page's id if it is the same document, or rename it so its slug differs, commit, then run gbrain sync --source ${source} --no-pull.`;
       return { argv: verify.argv, consent: [], actor: 'user', requires_exclusive: false, docs: gitHoldDocs(record.code, record.meta.reason), user_message,
@@ -1105,6 +1110,7 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
     case 'rename_identity_unreadable': case 'rename_reconcile_failed':
       return classicRenameHoldFix(record);
     case 'rename_held':
+      if (record.meta.reason === 'page_name_taken') return classicRenameHoldFix(record);
       return repair(true, `The page that ${record.path} renames changed after the rename was recorded, so it was not moved; the preview proposes re-binding the rename to the current page for approval.`);
     case 'frontmatter_slug_conflict':
       return contentHoldFix(record);
@@ -1274,6 +1280,8 @@ export interface SyncImportProvenance {
   parser?: SyncImportParser;
   /** #6712 PR 4b: the open `--full` episode this import was written under (design §6); a live pass's `matched` requires it while the episode is open. */
   full_episode?: string;
+  /** #13300: the tags of the file this import read, once those the note lost before are off the page (removed-tags.ts). Only on a checkout nothing on this host commits; absent on older records. */
+  file_tags?: string[];
 }
 
 /**

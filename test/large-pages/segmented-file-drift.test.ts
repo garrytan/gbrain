@@ -105,7 +105,15 @@ async function pageState(engine: BrainEngine, f: Fixture, slug: string) {
 const revisionOf = async (engine: BrainEngine, f: Fixture, slug: string) => (await engine.readPageSnapshot(slug, { sourceId: f.sourceId, includeDeleted: true }))!.revision;
 
 async function submit(engine: BrainEngine, f: Fixture, operation: 'delete_page' | 'restore_page', slug: string, extra: Record<string, unknown> = {}) {
-  return submitPageMutation(f.ctx, { operation, params: { slug, expected_revision: await revisionOf(engine, f, slug), request_id: randomUUID(), ...extra } }) as Promise<Record<string, any>>;
+  // A write its reply wait outlasts answers write_pending; ask again with the same request_id until it settles.
+  const params = { slug, expected_revision: await revisionOf(engine, f, slug), request_id: randomUUID(), ...extra };
+  for (;;) {
+    try { return await submitPageMutation(f.ctx, { operation, params }) as Record<string, any>; }
+    catch (error) {
+      if ((error as { code?: string }).code !== 'write_pending') throw error;
+      await Bun.sleep(500);
+    }
+  }
 }
 
 async function refusal(p: Promise<unknown>): Promise<{ code?: string; message: string }> {

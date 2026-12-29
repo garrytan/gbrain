@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { onOffWord } from '../../../core/config-switches.ts';
 import { lstatSync } from 'node:fs';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../../../core/embed-skip.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
@@ -76,8 +77,7 @@ function isPureOversizeWarnEvent(ev: ContentSanityAuditEvent): boolean {
 function needsPreparationConfigView(kind: BrainEngine['kind']): boolean {
   switch (kind) {
     case 'postgres': return true;
-    case 'pglite':
-    case 'rust': return false;
+    case 'pglite': return false;
     default: {
       const unreachable: never = kind;
       return unreachable;
@@ -108,11 +108,11 @@ async function resolveSettlementBytesWarn(engine: BrainEngine): Promise<{ bytesW
   const rows = keysToRead.length ? await engine.getConfigValues(keysToRead) : [];
   const disabled = rows.find(row => row.key === 'content_sanity.disabled')?.value;
   const warn = rows.find(row => row.key === 'content_sanity.bytes_warn')?.value;
-  if (disabled && disabled !== 'true' && disabled !== 'false') throw new Error('Invalid content_sanity.disabled');
+  if (disabled && onOffWord(disabled) === undefined) throw new Error('Invalid content_sanity.disabled');
   if (warn && (!/^[1-9]\d*$/.test(warn.trim()) || !Number.isFinite(Number(warn)))) throw new Error('Invalid content_sanity.bytes_warn');
   return {
     bytesWarn: localWarn ?? (warn ? Number(warn) : DEFAULT_BYTES_WARN),
-    disabled: localDisabled ?? (disabled === 'true'),
+    disabled: localDisabled ?? onOffWord(disabled) === true,
   };
 }
 
@@ -637,7 +637,7 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
         sourceMessages.push(`${src.source_id}: ${src.total} (${codes})`);
       }
       const repairHint = 'Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, '
-        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes';
+        + 'such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix shows the same fixes and writes them with --yes';
       const sourcesWithIssues = report.per_source.filter(src => src.total > 0).map(src => src.source_id);
       const missingHint = missing.length ? `Restore the missing directory, or point the source at its checkout with gbrain sources set-path <id> <path>. ` : '';
       const fixHint = missingHint + (report.partial

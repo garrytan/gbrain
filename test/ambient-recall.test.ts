@@ -174,27 +174,16 @@ describe('session-state cursor', () => {
     expect(await getSessionContextState(engine, 'default', null, 'old')).toBeNull();
   });
 
-  test('GC caps rows per (source, client) — oldest evicted past the cap', async () => {
-    // Seed 3 rows, age them so ordering is deterministic, cap to 2.
-    for (const s of ['c1', 'c2', 'c3']) {
-      await upsertSessionContextState(engine, 'default', 'capclient', s, { cursorSlug: s });
+  test('GC keeps the newest rows of each (source, client) and evicts the oldest past the cap', async () => {
+    for (const client of ['capclient', 'otherclient']) for (const s of ['c1', 'c2', 'c3']) {
+      if (client === 'otherclient' && s === 'c3') continue;
+      await upsertSessionContextState(engine, 'default', client, s, { cursorSlug: s });
+      await engine.executeRaw(`UPDATE session_context_state SET updated_at = now() - (4 - $1::int) * interval '1 hour' WHERE client_id = $2 AND session_id = $3`, [Number(s[1]), client, s]);
     }
-    await engine.executeRaw(`UPDATE session_context_state SET updated_at = '2026-08-01T00:00:00Z' WHERE session_id = 'c1'`);
-    await engine.executeRaw(`UPDATE session_context_state SET updated_at = '2026-08-02T00:00:00Z' WHERE session_id = 'c2'`);
-    await engine.executeRaw(`UPDATE session_context_state SET updated_at = '2026-08-03T00:00:00Z' WHERE session_id = 'c3'`);
-    // Directly exercise the windowed cap via a tiny inline DELETE mirror (the
-    // real gc uses MAX_ROWS_PER_CLIENT=1000; prove the ORDER here with cap 2).
-    await engine.executeRaw(
-      `DELETE FROM session_context_state s USING (
-         SELECT source_id, client_id, session_id,
-                row_number() OVER (PARTITION BY source_id, client_id ORDER BY updated_at DESC) AS rn
-         FROM session_context_state
-       ) ranked
-       WHERE s.source_id = ranked.source_id AND s.client_id = ranked.client_id
-         AND s.session_id = ranked.session_id AND ranked.rn > 2`,
-    );
-    expect(await getSessionContextState(engine, 'default', 'capclient', 'c1')).toBeNull(); // oldest evicted
-    expect(await getSessionContextState(engine, 'default', 'capclient', 'c3')).not.toBeNull(); // newest kept
+    await gcSessionContextState(engine, 7, 2);
+    const kept = async (client: string) => Promise.all(['c1', 'c2', 'c3'].map(async s => await getSessionContextState(engine, 'default', client, s) !== null));
+    expect(await kept('capclient')).toEqual([false, true, true]);
+    expect(await kept('otherclient')).toEqual([true, true, false]);
   });
 });
 
@@ -607,7 +596,7 @@ describe('hot-memory cache: cross-tier isolation (adversarial P1 regression)', (
   });
 });
 
-describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', () => {
+describe('visibility: private notes for a trusted local caller, never for a remote one', () => {
   beforeEach(async () => {
     // seed one world + one private fact about the same entity
     const local = ctxFor({ remote: false });
@@ -622,10 +611,11 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
     expect(facts).toContain('secret burn rate');
   });
 
-  test('local default (no include_private) is world-only', async () => {
-    const r = await call(contextPack, ctxFor({ remote: false }), { entities: 'acme-example' });
-    const facts = (r.facts as Array<{ fact: string }>).map((f) => f.fact).join(' | ');
-    expect(facts).not.toContain('secret burn rate');
+  test('local default includes private facts; include_private=false leaves them out', async () => {
+    const facts = async (params: Record<string, unknown>) =>
+      ((await call(contextPack, ctxFor({ remote: false }), { entities: 'acme-example', ...params })).facts as Array<{ fact: string }>).map((f) => f.fact).join(' | ');
+    expect(await facts({})).toContain('secret burn rate');
+    expect(await facts({ include_private: false })).not.toContain('secret burn rate');
   });
 
   test('remote caller NEVER widens even with include_private=true (fail-closed)', async () => {
@@ -637,9 +627,10 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
   // v0.45.7 gap closure: `delta` mirrors the same fail-closed ladder — the
   // facts arm routes through listFactsSince's visibility filter, not the
   // hot-memory tier, so it needs its own pins.
-  test('delta local default (no include_private) is world-only in facts[] AND text', async () => {
+  test('delta local default includes private facts; include_private=false leaves them out of facts[] AND text', async () => {
     const since = new Date(Date.now() - 5 * 60_000).toISOString();
-    const r = await call(del, ctxFor({ remote: false }), { since });
+    expect((await call(del, ctxFor({ remote: false }), { since })).text as string).toContain('secret burn rate');
+    const r = await call(del, ctxFor({ remote: false }), { since, include_private: false });
     const facts = (r.facts as Array<{ fact: string }>).map((f) => f.fact).join(' | ');
     expect(facts).toContain('raised a seed round');
     expect(facts).not.toContain('secret burn rate');
@@ -661,7 +652,7 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
     expect(r.text as string).not.toContain('secret burn rate');
   });
 
-  test('delta page arm widens private pages only for trusted local include_private', async () => {
+  test('delta page arm lists private pages only for a trusted local caller that does not decline', async () => {
     const since = new Date(Date.now() - 5 * 60_000).toISOString();
     await engine.putPage('notes/delta-world-page', {
       title: 'Delta World Page',
@@ -678,11 +669,8 @@ describe('visibility (eng 1A / D2=A): world-only default, fail-closed widen', ()
       timeline: '',
     });
 
-    const worldOnly = await call(del, ctxFor({ remote: false }), { since });
-    const widened = await call(del, ctxFor({ remote: false }), {
-      since,
-      include_private: true,
-    });
+    const worldOnly = await call(del, ctxFor({ remote: false }), { since, include_private: false });
+    const widened = await call(del, ctxFor({ remote: false }), { since });
     const remote = await call(del, ctxFor({ remote: true, clientId: 'c1' }), {
       since,
       include_private: true,
@@ -717,11 +705,11 @@ describe('budget packing + drop footer', () => {
     __resetHotMemoryCacheForTests();
   });
 
-  test('tiny budget reports dropped_count and never trims client-side', async () => {
+  test('tiny budget reports what it dropped', async () => {
     const r = await call(contextPack, ctxFor({ remote: false }), { entities: 'acme-example', budget_tokens: 5 });
     expect(r.budget_tokens).toBe(5);
     expect(typeof r.budget_used).toBe('number');
-    expect(r.dropped_count).toBeGreaterThanOrEqual(0);
+    expect(r.dropped_count).toBeGreaterThan(0);
   });
 
   test('no budget → no footer fields', async () => {

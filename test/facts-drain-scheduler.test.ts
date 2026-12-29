@@ -25,7 +25,7 @@ import { FACTS_DRAIN_MAX_GAP_MS, FACTS_DRAIN_TICK_MS, startFactsDrainScheduler }
 import { factsJobWillRun, signalFactsJobQueued } from '../src/core/facts/drain-signal.ts';
 import { capabilitiesForEngineKind, type SqlEngineKind } from '../src/core/engine-capabilities.ts';
 import type { FactsDrainRunResult } from '../src/core/facts/drain.ts';
-import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
+import { __resetFactsDrainNoticesForTests, runFactsDrain } from '../src/core/facts/drain.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 
@@ -109,6 +109,7 @@ describe('startFactsDrainScheduler', () => {
     expect(timers.registered).toEqual([]);
     expect(await s.tick()).toBeNull();
     expect(ran).toBe(false);
+    expect((await runFactsDrain({ kind: 'postgres' } as BrainEngine, { owner: 'serve' })).outcome).toBe('not_applicable');
   });
 
   test('#12057: GBRAIN_SWEEP=0 registers no timer and never runs on PGLite', async () => {
@@ -159,12 +160,15 @@ describe('stdio serve wiring', () => {
     expect(h.timers.registered).toEqual([]);
   });
 
-  test('factsDrain: false and non-PGLite engines install nothing', async () => {
-    const off = harness({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, false);
-    await runServe({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, [], off.opts);
-    _resetStdoutRedirectForTests();
-    expect(off.timers.registered).toEqual([]);
-    off.stdin.emit('end'); await off.exited;
+  test('factsDrain: false and a Postgres engine install nothing', async () => {
+    for (const [kind, drain] of [['pglite', false], ['postgres', { run: async () => fakeResult('serve') }]] as const) {
+      const engine = { kind, disconnect: async () => {} } as unknown as BrainEngine;
+      const h = harness(engine, drain);
+      await runServe(engine, [], h.opts);
+      _resetStdoutRedirectForTests();
+      expect({ kind, timers: h.timers.registered.filter(t => t.ms === FACTS_DRAIN_TICK_MS) }).toEqual({ kind, timers: [] });
+      h.stdin.emit('end'); await h.exited;
+    }
   });
 
   test('#12057: stdio serve honors GBRAIN_SWEEP=0 and installs no facts drain timer', async () => {

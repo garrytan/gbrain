@@ -258,7 +258,7 @@ export async function commitPolicyFile(root: string, relPath: string, edit: (cur
           return { outcome: 'committed_not_pushed', commit, path: relPath,
             note: `Committed locally; nothing was pushed. ${e.code}: ${e.message} Fix: ${e.suggestion}` };
         }
-        if (e instanceof OperationError && (e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable') && gitShow(root, 'HEAD', relPath) === next) {
+        if (e instanceof OperationError && (e.code === 'publish_secret_found' || e.code === 'publish_scan_unreadable' || e.code === 'git_hook_refused') && gitShow(root, 'HEAD', relPath) === next) {
           const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', env: gitChildEnv() }).stdout.trim();
           return { outcome: 'committed_not_pushed', commit: head || null, path: relPath,
             note: `Committed locally; nothing was pushed. ${e.code}: ${e.message} Fix: ${e.suggestion}` };
@@ -310,12 +310,17 @@ export async function writeApprovedFile(root: string, rules: FolderRule[], messa
 /**
  * GBRA-218: applies the committed folder rules before and after `run` moves pages, so a committed narrowing is installed by
  * the same managed pass that pulled it (sync, drain, sources refresh, git conversion), never left for a later plain sync.
+ * The committed forgotten facts (facts/withdrawal-files.ts) load at the same two points, from the checkout this host
+ * owns: `repoPath` can be the repository around the source.
  */
 export async function withCommittedPolicy<T>(engine: BrainEngine, sourceId: string, repoPath: string | undefined, run: () => Promise<T>): Promise<T> {
   const root = repoPath ?? await sourcePolicyRoot(engine, sourceId);
   await syncAccessPolicyAt(engine, sourceId, root, 'HEAD');
+  const { syncWithdrawalFiles } = await import('../facts/withdrawal-files.ts');
+  await syncWithdrawalFiles(engine, sourceId, null, { required: true, log: serr });
   const result = await run();
   await syncAccessPolicyAt(engine, sourceId, root, 'HEAD', serr);
+  await syncWithdrawalFiles(engine, sourceId, null, { write: true, log: serr });
   return result;
 }
 

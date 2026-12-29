@@ -9,6 +9,7 @@ import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { acceptWriterTransfer, cancelWriterTransfer, getWorktreeBinding, humanManifestProgress, prepareWriterTransfer, storedManifestScope, worktreeManifest, type StoredWorktreeManifest } from './ownership.ts';
 import { existingHostIdFor } from './identity.ts';
+import { lostOwnerHint } from './owner-refusal.ts';
 import { gitDurabilityWarnings } from './activation.ts';
 import { requireWriterAdminIntent } from './admin-intent.ts';
 import { bool, invalid, keys, path, source } from './administration.ts';
@@ -55,7 +56,7 @@ export async function runWriterTransferAdministration(engine: BrainEngine, opera
       const binding = await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine));
       if (!binding || binding.owner_host_id !== existingHostIdFor(engine) || !binding.local_path) {
         throw opError('permission_denied', 'Only the current owner can prepare a transfer.',
-          `This host is not source ${sourceId}'s current owner. Run the transfer prepare on the owner host that writer status names; a transfer is a deliberate topology change the operator reviews.`,
+          `This host is not source ${sourceId}'s current owner. Run the transfer prepare on the owner host that writer status names; a transfer is a deliberate topology change the operator reviews.${binding && binding.owner_host_id !== existingHostIdFor(engine) ? ` ${lostOwnerHint(binding.owner_host_id)}` : ''}`,
           { fix: readFix(`Shows which host owns source ${sourceId}, read-only.`, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] }) });
       }
       const { manifest } = await prepareWriterTransfer(engine, sourceId, existingHostIdFor(engine)!, undefined, { ...transfer, dryRun: true });

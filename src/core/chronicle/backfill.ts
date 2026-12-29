@@ -23,6 +23,7 @@ import type { BrainEngine } from '../engine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { forgetUnansweredCalls } from '../ai/paid-call.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
 import { noPricingFix, noPricingGuidance, noPricingMessage, noPricingSteps, pricingSetCommand } from '../budget/no-pricing.ts';
 import { opError } from '../ops/contract.ts';
@@ -32,6 +33,8 @@ import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND } from
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES, chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import { upsertChronicleRow } from './ledger.ts';
+import { dateRefusal, readDateFilter } from '../date-filter.ts';
+import { isDatetimeInputError } from '../utils.ts';
 
 export interface ChronicleBackfillOpts {
   /** Only pages updated on/after this date (YYYY-MM-DD). */
@@ -98,10 +101,28 @@ function quote(value: string): string {
   return /^[\w.:/@+=-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
+/** The date a filter names; what only the database reads (`yesterday`, `20260301`) is read there. */
+async function filterDate(engine: BrainEngine, flag: string, value: string | undefined, now: Date): Promise<string | undefined> {
+  if (value === undefined) return undefined;
+  if (!value.trim()) throw dateRefusal(flag, value);
+  const at = readDateFilter(value, now.getTime());
+  if (at !== null) return at;
+  let day = '';
+  try {
+    day = (await engine.executeRaw<{ day: string }>('SELECT $1::text::date::text AS day', [value]))[0].day;
+  } catch (e) { // capability-refusal-ok: only the error for an unreadable date stays here
+    if (!isDatetimeInputError(e)) throw e;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw dateRefusal(flag, value); // `infinity` is a date to Postgres, but no Date
+  return day;
+}
+
 export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleBackfillOpts): Promise<ChronicleBackfillResult> {
   const dryRun = opts.dryRun === true;
   const limit = opts.limit && opts.limit > 0 ? Math.floor(opts.limit) : DEFAULT_LIMIT;
   const now = opts.now ?? new Date();
+  const since = (await filterDate(engine, '--since', opts.since, now))?.replace(/T.*/, ''); // pages are matched by update day
+  const datedSince = await filterDate(engine, '--dated-since', opts.datedSince, now);
   const settings = await chronicleSettings(engine);
   const overrides = await loadPricingOverrides(engine);
   const maxUsd = opts.maxUsd ?? null;
@@ -115,10 +136,9 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const perPage = ceiling === null ? null : campaignPageWorstCaseUsd({ attemptCapUsd: settings.jobBudgetUsd, maxAttempts }, ceiling);
   const stamp: ChronicleCampaignStamp | null = maxUsd !== null && !dryRun && opts.yes
     ? { campaignId: randomUUID(), attemptCapUsd: settings.jobBudgetUsd, maxAttempts, maxUsd } : null;
-  const datedSince = opts.datedSince ? new Date(opts.datedSince) : null;
   const batch = {
     types: [...CHRONICLE_TYPES], slugPatterns: RESCUE_SLUG_PREFIXES.map((p) => `${p}%`), extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
-    sourceIds: opts.sourceIds, sourceId: opts.sourceId, since: opts.since,
+    sourceIds: opts.sourceIds, sourceId: opts.sourceId, since,
   };
 
   const result: ChronicleBackfillResult = {
@@ -147,7 +167,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       if (!eligible.ok) { skip(eligible.reason.startsWith('kind:') ? 'not_chronicle_shaped' : eligible.reason); continue; }
       if (datedSince) {
         const dated = chroniclePageDate({ effectiveDate: page.effective_date, effectiveDateSource: page.effective_date_source, frontmatter: page.frontmatter });
-        if (!dated || dated.getTime() < datedSince.getTime()) { skip('before_dated_since'); continue; }
+        if (!dated || dated.getTime() < Date.parse(datedSince)) { skip('before_dated_since'); continue; }
       }
       if (!page.content_hash) { skip('no_content_hash'); continue; }
       result.eligible++;
@@ -159,6 +179,8 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       if (!stamp && !dryRun && opts.yes) {
         await upsertChronicleRow(engine, { ...row, state: 'pending', reason: null, trigger: 'backfill', nextAttemptAt: null });
       }
+      // The user agreed to pay for this page, also when an earlier call about it has no known outcome.
+      if (!dryRun && opts.yes) await forgetUnansweredCalls(engine, 'chronicle', row.sourceId, row.pageId);
       result.queued++;
       worst += perPage ?? 0;
       const chars = Math.min((page.compiled_truth ?? '').length, 12_000) + JUDGE_OVERHEAD_CHARS;
@@ -178,8 +200,8 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const multiSource = explicitMultiSource || (!singleSource && hasNamedSources);
   const emitSourceFlag = Boolean(singleSource) && (singleSource !== 'default' || hasNamedSources);
   const selectionFlags = [
-    opts.since ? `--since ${quote(opts.since)}` : '',
-    opts.datedSince ? `--dated-since ${quote(opts.datedSince)}` : '',
+    since ? `--since ${since}` : '',
+    datedSince ? `--dated-since ${datedSince}` : '',
     opts.recent ? '--recent' : '',
     `--limit ${limit}`,
   ].filter(Boolean).join(' ');

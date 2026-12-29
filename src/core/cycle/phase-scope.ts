@@ -25,7 +25,6 @@ export const PHASE_SCOPE: Record<CyclePhase, PhaseScope> = {
   resolve_symbol_edges: 'global',
   patterns: 'mixed',
   recompute_emotional_weight: 'source',
-  consolidate: 'source',
   propose_takes: 'source',
   grade_takes: 'global',
   calibration_profile: 'global',
@@ -45,7 +44,6 @@ export const PHASE_SCOPE: Record<CyclePhase, PhaseScope> = {
   extract_atoms: 'source',
   synthesize_concepts: 'global',
   conversation_facts_backfill: 'source',
-  enrich_thin: 'source',
   skillopt: 'global',
 };
 

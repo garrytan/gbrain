@@ -53,6 +53,7 @@ import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { addFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
+import { claimOriginOf } from './claim-origin.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
@@ -70,7 +71,9 @@ import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { bestEffortStoredBodyMirror, fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 /** Resolved source binding for the entity page. */
 export interface FenceTarget {
@@ -134,8 +137,8 @@ export interface FenceWriteResult {
   ids: number[];
   /** True when the path fell through to DB-only: local_path unset, `sync.write_through` off, or a read-only checkout (`databaseOnlyReason`). */
   legacyFallback?: true;
-  /** Why a `legacyFallback` is expected: `mirror_read_only` (#7098) or `url_clone` (#6946, a clone gbrain owns and pulls), so the checkout is never written. */
-  databaseOnlyReason?: 'mirror_read_only' | 'url_clone' | 'file_database_drift';
+  /** Why a `legacyFallback` is expected: `mirror_read_only` (#7098) or `url_clone` (#6946, a clone gbrain owns and pulls), so the checkout is never written; `connector_page` for a page a connector writes. */
+  databaseOnlyReason?: 'mirror_read_only' | 'url_clone' | 'file_database_drift' | 'connector_page';
   /** A held file mirror's typed diagnostic and repair instructions; facts take the DB-only fallback. */
   warning?: string;
   /** True when fence parse-validate failed; rows were NOT inserted, .tmp quarantined. */
@@ -427,6 +430,7 @@ export async function writeFactsToFence(
   // path still records the facts.
   if (await isWriteThroughDisabled(engine)) return { inserted: 0, ids: [], legacyFallback: true };
   const readOnly = await readOnlyCheckout(engine, target.sourceId); if (readOnly) return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: readOnly };
+  if (await isConnectorPage(engine, target.sourceId, target.slug)) return { inserted: 0, ids: [], legacyFallback: true, databaseOnlyReason: 'connector_page' };
 
   // #4204: compute the SAME path writePageThrough computes for this
   // (source, slug) — the fence appends to the page's file, so the two writers
@@ -615,6 +619,7 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
+          origin: claimOriginOf(derivation?.trust.tier ?? 'unknown', derivation?.trust.origin?.content_origin),
         };
         body = addsBesideText(target) ? addFactRow(body, row, { slug: target.slug }) : upsertFactRow(body, row, { slug: target.slug }).body;
         assignedRowNums.push(row.rowNum);
@@ -630,6 +635,7 @@ export async function writeFactsToFence(
 
       // 3. Atomic write: .tmp first, then parse-validate, then rename.
       assertSourceFilesystemActive();
+      if (lossyRewriteRefusal(filePath, body)) return drift('before');
       writeFileSync(tmpPath, body, 'utf-8');
 
       // 4. Parse-before-rename: re-read the .tmp content and verify the

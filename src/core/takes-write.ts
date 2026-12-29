@@ -52,6 +52,7 @@ import {
   type TakeQuality,
 } from './takes-fence.ts';
 import { locateOutsideCode } from './fence-scan.ts';
+import { brainToday } from './effective-date.ts';
 import { withPageLock } from './page-lock.ts';
 import { resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { sanitizeRecordedSourcePath, recordedPathFromFileUri, scannerSlugRootMode } from './write-through.ts';
@@ -60,6 +61,7 @@ import { atomicWriteFileSync } from './atomic-write.ts';
 import { commitWriteThroughFile, isDurabilityHardened } from './brain-repo-durability.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import type { WriteTrust } from './trust/tier.ts';
+import { movePromotedTakes, unlistedPromotedTakes } from './engine-sql/promoted-takes.ts';
 
 export type TakesWriteErrorCode =
   | 'page_not_found'      // slug has no pages row (scoped)
@@ -469,6 +471,12 @@ export interface AddTakeInput {
   sinceDate?: string;
 }
 
+/** Before the page's `rows` are mirrored: a promoted take the section never listed makes room for the row with its number. */
+async function makeRoomForRows(tx: BrainEngine, target: Pick<TakesWriteTarget, 'slug' | 'sourceId'>, pageId: number, rows: readonly ParsedTake[]): Promise<void> {
+  const page = { id: pageId, slug: target.slug, source_id: target.sourceId ?? 'default' };
+  await movePromotedTakes(tx, pageId, await unlistedPromotedTakes(tx, page, rows), rows.map(row => row.rowNum));
+}
+
 /**
  * Carry take resolutions recorded only in the database into the page's takes
  * fence, so a republication of the page keeps them: the canonical projection
@@ -644,12 +652,16 @@ export async function addTakeToPage(
     writePageBody(path, nextBody, writeRoot, target.slug);
     let mirrorWarning: string | undefined;
     try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch([{
-        page_id: pageId, row_num: rowNum, claim: input.claim, kind: input.kind,
-        holder: input.holder, weight: input.weight ?? 0.5,
-        since_date: input.sinceDate, source: input.source,
-        active: true, superseded_by: null,
-      }]), target.trust);
+      const weight = input.weight ?? 0.5;
+      await maintenanceTransaction(target.engine, async tx => {
+        await makeRoomForRows(tx, target, pageId, [{ rowNum, claim: input.claim, kind: input.kind, holder: input.holder, weight, active: true }]);
+        await tx.addTakesBatch([{
+          page_id: pageId, row_num: rowNum, claim: input.claim, kind: input.kind,
+          holder: input.holder, weight,
+          since_date: input.sinceDate, source: input.source,
+          active: true, superseded_by: null,
+        }]);
+      }, target.trust);
     } catch (err) {
       // P1-4/F4: md is canonical + already written — a failed DB mirror is
       // healed by the next reconcile, so surface a warning instead of throwing
@@ -709,7 +721,10 @@ export async function appendTakesToPageMdFirst(
     const after = parseTakesFence(nextBody).takes.filter(t => appended.has(t.rowNum));
     let mirrorWarning: string | undefined;
     try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch(after.map(t => toBatchInput(pageId, t))));
+      await maintenanceTransaction(target.engine, async tx => {
+        await makeRoomForRows(tx, target, pageId, after);
+        await tx.addTakesBatch(after.map(t => toBatchInput(pageId, t)));
+      });
     } catch (err) {
       mirrorWarning = mirrorErrorMessage(err); // P1-4/F4: md written; DB mirror deferred to reconcile.
     }
@@ -763,7 +778,10 @@ export async function updateTakeOnPage(
     // base columns only, resolution columns preserved by the DO UPDATE list.
     let mirrorWarning: string | undefined;
     try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch([toBatchInput(pageId, updated)]));
+      await maintenanceTransaction(target.engine, async tx => {
+        await makeRoomForRows(tx, target, pageId, [updated]);
+        await tx.addTakesBatch([toBatchInput(pageId, updated)]);
+      });
     } catch (err) {
       mirrorWarning = mirrorErrorMessage(err); // P1-4/F4: md written; DB mirror deferred to reconcile.
     }
@@ -831,7 +849,10 @@ export async function supersedeTakeOnPage(
     if (newAfter) mirrorRows.push(toBatchInput(pageId, newAfter, null));
     let mirrorWarning: string | undefined;
     try {
-      await maintenanceTransaction(target.engine, tx => tx.addTakesBatch(mirrorRows));
+      await maintenanceTransaction(target.engine, async tx => {
+        await makeRoomForRows(tx, target, pageId, after.filter(t => t.rowNum === rowNum || t.rowNum === newRowNum));
+        await tx.addTakesBatch(mirrorRows);
+      });
     } catch (err) {
       mirrorWarning = mirrorErrorMessage(err); // P1-4/F4: md written; DB mirror deferred to reconcile.
     }
@@ -881,7 +902,7 @@ export async function resolveTakeOnPage(
       : input.quality === 'incorrect' ? false : undefined;
     const updated: ParsedTake = {
       ...targetRow,
-      resolvedAt: new Date().toISOString().slice(0, 10),
+      resolvedAt: await brainToday(target.engine),
       resolvedQuality: input.quality,
       resolvedOutcome: outcome,
       resolvedEvidence: input.evidence,
@@ -910,11 +931,15 @@ export async function resolveTakeOnPage(
     // md write and duplicate the row).
     let mirrorWarning: string | undefined;
     try {
-      await maintenanceTransaction(target.engine, tx => tx.resolveTake(pageId, rowNum, resolveArgs));
+      await maintenanceTransaction(target.engine, async tx => {
+        await makeRoomForRows(tx, target, pageId, [targetRow]);
+        await tx.resolveTake(pageId, rowNum, resolveArgs);
+      });
     } catch (err) {
       if (err instanceof Error && err.message.includes('TAKE_ROW_NOT_FOUND')) {
         try {
           await maintenanceTransaction(target.engine, async tx => {
+            await makeRoomForRows(tx, target, pageId, [targetRow]);
             await tx.addTakesBatch([toBatchInput(pageId, targetRow)]);
             await tx.resolveTake(pageId, rowNum, resolveArgs);
           });

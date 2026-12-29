@@ -14,8 +14,11 @@
 export interface ChatInputEstimateOpts {
   system?: string;
   messages?: Array<{ content?: unknown }>;
-  tools?: Array<{ name?: string; description?: string; inputSchema?: unknown }>;
+  /** The caller's array, or the AI SDK's name -> tool map, which the gateway passes for spending hooks and guards. */
+  tools?: EstimatedTool[] | Record<string, EstimatedTool>;
 }
+
+interface EstimatedTool { name?: string; description?: string; inputSchema?: unknown }
 
 export const CHAT_INPUT_CHARS_PER_TOKEN = 4;
 
@@ -43,8 +46,11 @@ export function estimateChatInputTokens(opts: ChatInputEstimateOpts): number {
       if (block?.type === 'tool-result') chars += jsonChars(block.output);
     }
   }
-  for (const tool of opts.tools ?? []) {
-    chars += jsonChars(tool.name) + jsonChars(tool.description) + jsonChars(tool.inputSchema);
+  const tools = Array.isArray(opts.tools) ? opts.tools : Object.entries(opts.tools ?? {}).map(([name, tool]) => ({ ...tool, name }));
+  for (const tool of tools) {
+    // The SDK's jsonSchema() wraps the schema; count the schema itself.
+    const schema = (tool.inputSchema as { jsonSchema?: unknown } | undefined)?.jsonSchema ?? tool.inputSchema;
+    chars += jsonChars(tool.name) + jsonChars(tool.description) + jsonChars(schema);
   }
   return Math.ceil(chars / CHAT_INPUT_CHARS_PER_TOKEN);
 }

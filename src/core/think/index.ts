@@ -43,8 +43,10 @@ import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
 import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
-import { quotesHiddenRows, readsHiddenInput } from '../trust/hidden-inputs.ts';
+import { namesHiddenLink, quotesHiddenRows, readsHiddenInput } from '../trust/hidden-inputs.ts';
+import { savedPageLabels } from '../trust/page-write.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
+import { paidCallsAreOff } from '../paid-calls-off.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
 import { maintenancePreflight, publishMaintenancePage } from '../persistence/prepared-maintenance.ts';
 import { serializeMarkdown } from '../markdown.ts';
@@ -254,7 +256,7 @@ export interface ThinkResult {
    * names, and a calibration profile (no page or fact id, so the answer is unknown). Never feeds trust derivation.
    */
   room_extra?: Array<{ table: 'pages'; sourceId: string; slug: string } | { table: 'calibration'; id: number }>;
-  /** A passage in the prompt held a facts or takes row that other readers don't see on its page (only a trusted local run gathers such text). The op layer strips it. */
+  /** The prompt held a facts or takes row that other readers don't see on its page, or a link that only hidden pages state (only a trusted local run gathers such text). The op layer strips it. */
   quotes_hidden?: boolean;
   /** Only set when --save was true and the caller persisted a synthesis page. */
   savedSlug?: string;
@@ -336,7 +338,7 @@ export function maxOutputTokensFor(modelStr: string): number {
   return DEFAULT_MAX_OUTPUT_TOKENS;
 }
 
-function inferIntent(question: string, anchor?: string): string {
+export function inferIntent(question: string, anchor?: string): string {
   if (anchor) return 'entity';
   const q = question.toLowerCase();
   if (/\b(when|history|over time|evolved|since|before|after)\b/.test(q)) return 'temporal';
@@ -579,7 +581,7 @@ async function persistCitations(
  * auto's unchanged chunks keep the usual excerpts.
  */
 /** #5461: source-qualify each citation from the gather (the highest-ranked gathered page with that slug; null outside the gather). */
-function stampCitationSources(citations: ParsedCitation[], pages: SearchResult[]): void {
+export function stampCitationSources(citations: ParsedCitation[], pages: SearchResult[]): void {
   const sourceOfSlug = new Map<string, string>();
   for (const pg of pages) if (!sourceOfSlug.has(pg.slug)) sourceOfSlug.set(pg.slug, pg.source_id ?? 'default');
   for (const c of citations) c.source_id = sourceOfSlug.get(c.page_slug) ?? null;
@@ -622,7 +624,7 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
  * QUESTION_EMBED_FAILED with the raw error on stderr only (D6).
  */
 async function embedThinkQuestion(engine: BrainEngine, opts: RunThinkOpts, warnings: string[]): Promise<Float32Array | undefined> {
-  if (!opts.embedQuestion) return undefined;
+  if (!opts.embedQuestion || (paidCallsAreOff() && !(await import('../ai/gateway.ts')).isAvailable('embedding'))) return undefined;
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
   if (await factEmbeddingDisabled(engine)) {
     warnings.push((await import('../interop-notices.ts')).QUESTION_EMBED_OPTED_OUT);
@@ -672,6 +674,85 @@ async function loadThinkCalibrationBlock(
     process.stderr.write(`[think] calibration fetch failed: ${err instanceof Error ? err.message : String(err)}\n`);
   }
   return undefined;
+}
+
+/** One question to the model and what its answer says. A failed call or an answer that isn't as asked comes back as a status. */
+export async function askThinkModel(client: ThinkLLMClient, ask: { model: string; system: string; user: string; modelExplicit?: boolean }, warnings: string[]): Promise<{
+  response: ThinkResponse; status: ThinkSynthesisStatus; usage: { input_tokens: number; output_tokens: number } | null; fallback?: { answered_by: string; reason?: string };
+}> {
+  let status: ThinkSynthesisStatus = 'ok';
+  let usage: { input_tokens: number; output_tokens: number } | null = null;
+  let fallback: { answered_by: string; reason?: string } | undefined;
+  // Initialized to the llm_error shape; every non-throwing branch overwrites it.
+  let response: ThinkResponse = { answer: '', citations: [], gaps: [] };
+  let created: Anthropic.Message | null = null;
+  try {
+    created = await client.create({
+      model: ask.model,
+      max_tokens: maxOutputTokensFor(normalizeModelId(ask.model)),
+      system: ask.system,
+      messages: [{ role: 'user', content: ask.user }],
+    });
+  } catch (e) {
+    // [ENG-10] provider/transport failures (429, timeout, 5xx, network)
+    // become a typed llm_error status instead of killing the whole call —
+    // gather already succeeded and the caller can still act on it. Three
+    // throw classes stay hard: the explicit-model config error (#1698 — the
+    // gateway adapter only lets AIConfigError escape on the explicit path),
+    // budget exhaustion (spend control must stop the enclosing loop), and
+    // aborts (cancellation is control flow, not an LLM failure).
+    const name = e instanceof Error ? e.name : '';
+    if ((ask.modelExplicit && e instanceof AIConfigError) || name === 'BudgetExhausted' || name === 'AbortError') {
+      throw e;
+    }
+    // D6 closed vocabulary: the wire carries the coarse class only; the raw
+    // provider/transport message goes to stderr for the operator.
+    warnings.push(`LLM_CALL_FAILED: ${classifyLlmCallFailure(e)}`);
+    process.stderr.write(`[think] LLM call failed (${classifyLlmCallFailure(e)}): ${e instanceof Error ? e.message : String(e)}\n`);
+    status = 'llm_error';
+    // response keeps its empty llm_error initialization.
+  }
+  if (created) {
+    fallback = (created as { fallback?: { answered_by: string; reason?: string } }).fallback;
+    usage = addMessageUsage(null, created);
+    const block = created.content.find(b => b.type === 'text');
+    const text = block && 'text' in block ? block.text : '';
+    const parsed = tryParseJSON(text);
+    if (!parsed || typeof parsed !== 'object') {
+      // #4375: a max_tokens stop means the envelope was CUT, not malformed —
+      // label it honestly so operators raise the budget instead of chasing
+      // model-output bugs. The adapter maps gateway 'length' to 'max_tokens'.
+      const stop = (created as { stop_reason?: string }).stop_reason;
+      if (stop === 'max_tokens') {
+        warnings.push('LLM_OUTPUT_TRUNCATED');
+        status = 'output_truncated';
+      } else {
+        warnings.push('LLM_OUTPUT_NOT_JSON');
+        // Refusals + the graceful sentinel land here too — coarse on purpose
+        // (no dedicated status; the raw text stays in `answer` for consumers).
+        status = 'not_json';
+      }
+      // #4509: a malformed JSON envelope (max-token truncation is the
+      // common cause) previously shipped VERBATIM as the user-facing
+      // answer. Salvage the answer/citations/gaps fields tolerantly; when
+      // the text is JSON-shaped but unsalvageable, emit no answer at all
+      // (the extractive fallback below carries the content) — never raw
+      // JSON to the user.
+      const salvaged = salvageThinkEnvelope(text);
+      if (salvaged) {
+        warnings.push('SALVAGED_ANSWER_FROM_MALFORMED_JSON');
+        response = salvaged;
+      } else if (looksLikeJsonEnvelope(text)) {
+        warnings.push('MALFORMED_JSON_ANSWER_SUPPRESSED');
+        response = { answer: '', citations: [], gaps: [] };
+      } else {
+        response = { answer: text, citations: [], gaps: [] };
+      }
+    } else {
+      response = toThinkResponse(parsed as Partial<ThinkResponse>);
+    }
+  }
+  return { response, status, usage, fallback };
 }
 
 /**
@@ -786,8 +867,8 @@ export async function runThink(
         const candidates = extractCandidateEntities(opts.question, retrievedSlugs);
         if (candidates.length > 0) {
           const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
-          const { formatTrajectoryBlock } = await import('../trajectory-format.ts');
-          const sourceIdScalar = opts.sourceId ?? 'default';
+          const { formatTrajectoryBlock, mergeTrajectoryPoints } = await import('../trajectory-format.ts');
+          const nameSources = opts.allowedSources?.length ? opts.allowedSources : [opts.sourceId ?? 'default'];
           const excludePrivate = opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote);
           // Per-candidate trajectory fetch. Concurrency cap = 3; each call
           // has its own 5s timeout via Promise.race. allSettled prevents
@@ -801,26 +882,32 @@ export async function runThink(
             const batch = candidateQueue.splice(0, 3);
             const settled = await Promise.allSettled(
               batch.map(async (cand) => {
-                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw, {
-                  ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
-                  excludePrivate,
-                });
-                if (!resolved) return null;
-                if (resolved.source === 'fallback_slugify') return null;
+                let resolved: Awaited<ReturnType<typeof resolveEntitySlugWithSource>> = null;
+                for (const source of nameSources) {
+                  resolved = await resolveEntitySlugWithSource(engine, source, cand.raw, {
+                    ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
+                    excludePrivate,
+                  });
+                  if (resolved && resolved.source !== 'fallback_slugify') break;
+                }
+                if (!resolved || resolved.source === 'fallback_slugify') return null;
                 if (seenSlugs.has(resolved.slug)) return null;
                 seenSlugs.add(resolved.slug);
                 // 5s per-candidate timeout (cleared on settle); a timeout
                 // is an empty trajectory, any other error rejects as before.
+                // One read per kind: 'all' also returns the entity's plain facts, which the block leaves out, and 100 newer
+                // ones fill the limit (#13377).
+                const read = (kind: 'metric' | 'event') => engine.findTrajectory({
+                  entitySlug: resolved.slug,
+                  ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
+                  ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
+                  ...(opts.remote !== undefined ? { remote: worldOnlyFacts(opts.remote) } : {}),
+                  excludePrivate,
+                  kind,
+                  limit: 100,
+                });
                 const points = await withTimeout(
-                  engine.findTrajectory({
-                    entitySlug: resolved.slug,
-                    ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
-                    ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
-                    ...(opts.remote !== undefined ? { remote: worldOnlyFacts(opts.remote) } : {}),
-                    excludePrivate,
-                    kind: 'all',
-                    limit: 100,
-                  }),
+                  Promise.all([read('metric'), read('event')]).then(reads => mergeTrajectoryPoints(...reads)),
                   5000,
                   'findTrajectory',
                 ).catch((err: unknown) => {
@@ -921,8 +1008,9 @@ export async function runThink(
       // is pure and cheap (no IO): same predicate tryBuildGatewayClient used.
       const probe = probeChatModel(normalizeModelId(modelUsed));
       const modelProblem = !probe.ok && probe.reason !== 'unavailable';
+      const paidOff = !modelProblem && paidCallsAreOff();
       warnings.push(
-        modelProblem ? `MODEL_NOT_USABLE:${(probe as { reason: string }).reason}` : 'NO_ANTHROPIC_API_KEY',
+        paidOff ? 'PAID_CALLS_OFF' : modelProblem ? `MODEL_NOT_USABLE:${(probe as { reason: string }).reason}` : 'NO_ANTHROPIC_API_KEY',
       );
       const detail = !probe.ok ? probe.detail : '';
       const fix = !probe.ok && probe.fix ? ` Fix: ${probe.fix}` : '';
@@ -935,11 +1023,13 @@ export async function runThink(
         question: opts.question,
         ...withGuestAnswer(gather.pages, { answer: modelProblem
           ? `(model "${modelUsed}" not usable — ${detail}${fix})`
+          : paidOff ? '(paid model calls are off for this connection; these are the pages found)'
           : '(no LLM available — set ANTHROPIC_API_KEY or pass `client`)' }),
         citations: [],
         gaps: [
           modelProblem
             ? `model "${modelUsed}" not usable (${(probe as { reason: string }).reason}); gather succeeded but synthesis skipped`
+            : paidOff ? 'paid model calls are off for this connection; gather succeeded but synthesis skipped'
             : 'no LLM available; gather succeeded but synthesis skipped',
         ],
         pagesGathered: gather.pages.length,
@@ -964,75 +1054,9 @@ export async function runThink(
         },
       };
     }
-    let created: Anthropic.Message | null = null;
-    try {
-      created = await client.create({
-        model: modelUsed,
-        max_tokens: maxOutputTokensFor(normalizeModelId(modelUsed)),
-        system: systemPrompt,
-        messages: [{ role: 'user', content: userMessage }],
-      });
-    } catch (e) {
-      // [ENG-10] provider/transport failures (429, timeout, 5xx, network)
-      // become a typed llm_error status instead of killing the whole call —
-      // gather already succeeded and the caller can still act on it. Three
-      // throw classes stay hard: the explicit-model config error (#1698 — the
-      // gateway adapter only lets AIConfigError escape on the explicit path),
-      // budget exhaustion (spend control must stop the enclosing loop), and
-      // aborts (cancellation is control flow, not an LLM failure).
-      const name = e instanceof Error ? e.name : '';
-      if ((opts.modelExplicit && e instanceof AIConfigError) || name === 'BudgetExhausted' || name === 'AbortError') {
-        throw e;
-      }
-      // D6 closed vocabulary: the wire carries the coarse class only; the raw
-      // provider/transport message goes to stderr for the operator.
-      warnings.push(`LLM_CALL_FAILED: ${classifyLlmCallFailure(e)}`);
-      process.stderr.write(`[think] LLM call failed (${classifyLlmCallFailure(e)}): ${e instanceof Error ? e.message : String(e)}\n`);
-      synthesisStatus = 'llm_error';
-      synthesisOk = false;
-      // response keeps its empty llm_error initialization.
-    }
-    if (created) {
-      fallback = (created as { fallback?: { answered_by: string; reason?: string } }).fallback;
-      usage = addMessageUsage(usage, created);
-      const block = created.content.find(b => b.type === 'text');
-      const text = block && 'text' in block ? block.text : '';
-      const parsed = tryParseJSON(text);
-      if (!parsed || typeof parsed !== 'object') {
-        // #4375: a max_tokens stop means the envelope was CUT, not malformed —
-        // label it honestly so operators raise the budget instead of chasing
-        // model-output bugs. The adapter maps gateway 'length' to 'max_tokens'.
-        const stop = (created as { stop_reason?: string }).stop_reason;
-        if (stop === 'max_tokens') {
-          warnings.push('LLM_OUTPUT_TRUNCATED');
-          synthesisStatus = 'output_truncated';
-        } else {
-          warnings.push('LLM_OUTPUT_NOT_JSON');
-          // Refusals + the graceful sentinel land here too — coarse on purpose
-          // (no dedicated status; the raw text stays in `answer` for consumers).
-          synthesisStatus = 'not_json';
-        }
-        synthesisOk = false;  // #1698: malformed output (and the non-JSON graceful sentinel)
-        // #4509: a malformed JSON envelope (max-token truncation is the
-        // common cause) previously shipped VERBATIM as the user-facing
-        // answer. Salvage the answer/citations/gaps fields tolerantly; when
-        // the text is JSON-shaped but unsalvageable, emit no answer at all
-        // (the extractive fallback below carries the content) — never raw
-        // JSON to the user.
-        const salvaged = salvageThinkEnvelope(text);
-        if (salvaged) {
-          warnings.push('SALVAGED_ANSWER_FROM_MALFORMED_JSON');
-          response = salvaged;
-        } else if (looksLikeJsonEnvelope(text)) {
-          warnings.push('MALFORMED_JSON_ANSWER_SUPPRESSED');
-          response = { answer: '', citations: [], gaps: [] };
-        } else {
-          response = { answer: text, citations: [], gaps: [] };
-        }
-      } else {
-        response = toThinkResponse(parsed as Partial<ThinkResponse>);
-      }
-    }
+    const said = await askThinkModel(client, { model: modelUsed, system: systemPrompt, user: userMessage, modelExplicit: opts.modelExplicit }, warnings);
+    ({ response, status: synthesisStatus, usage, fallback } = said);
+    synthesisOk = said.status === 'ok';
   }
 
   // Resolve citations: prefer structured, fall back to inline-marker regex scan.
@@ -1093,9 +1117,15 @@ export async function runThink(
     feedback_evidence: gather.pages.map(pg => ({ source_id: pg.source_id ?? 'default', slug: pg.slug, content_hash: pg.content_hash ?? null })),
     taint_refs: [...gather.pages.map(pg => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug: pg.slug })),
       ...gather.takes.map(t => ({ table: 'takes' as const, id: t.take_id })), ...trajectoryFactIds.map(id => ({ table: 'facts' as const, id }))],
-    quotes_hidden: opts.remote === false && await quotesHiddenRows(engine, gather.pages.flatMap(pg => pg.page_id ? [Number(pg.page_id)] : []), pagesBlock),
+    quotes_hidden: opts.remote === false && (await quotesHiddenRows(engine, gather.pages.flatMap(pg => pg.page_id ? [Number(pg.page_id)] : []), pagesBlock)
+      || await namesHiddenLink(engine, [
+        ...gather.pages.flatMap(({ source_id: source = 'default', relational }) => (relational?.edges ?? []).map(e => ({ sourceId: source, from: e.stored_from, toSourceId: source, to: e.stored_to, type: e.link_type }))),
+        ...(graphBlock ? gather.graphLinks ?? [] : []).filter(l => gather.graphSlugs.slice(0, 30).some(slug => slug === l.from || slug === l.to)),
+      ], opts.sourceId ?? 'default')),
     room_extra: [...(graphBlock ? (gather.graphRefs ?? gather.graphSlugs.map(slug => ({ slug, sourceId: opts.sourceId ?? 'default' })))
       .filter(r => gather.graphSlugs.slice(0, 30).includes(r.slug)).map(r => ({ table: 'pages' as const, sourceId: r.sourceId, slug: r.slug })) : []),
+      // The graph evidence of a page names the pages its links join.
+      ...gather.pages.flatMap(pg => (pg.relational?.edges ?? []).flatMap(e => [e.stored_from, e.stored_to]).map(slug => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug }))),
       ...(calibrationBlockOpts ? [{ table: 'calibration' as const, id: 0 }] : [])],
     ...(extractive ? { extractive } : {}),
     usage, ...(evidenceDelivery ? { evidence_delivery: evidenceDelivery } : {}),
@@ -1174,6 +1204,13 @@ function synthesisSlug(question: string, today: string): string {
   return `synthesis/${slugSafe}-${today}`;
 }
 
+/** True when the prompt of a `think` answer held text that other readers of `sourceId` don't get, so what is saved from it must not be open to them. */
+export async function answerReadsHidden(engine: BrainEngine, answer: Pick<ThinkResult, 'taint_refs' | 'room_extra' | 'quotes_hidden'>, sourceId: string): Promise<boolean> {
+  const extra = answer.room_extra ?? [];
+  return answer.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
+    || readsHiddenInput(engine, [...answer.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
+}
+
 /**
  * Persist a synthesis page + its evidence. Returns the saved slug.
  * Synthesis pages are written under `synthesis/<slugified-question>-<date>.md` as a single-item `think_synthesis`
@@ -1182,11 +1219,12 @@ function synthesisSlug(question: string, today: string): string {
  * GST-3612: a managed brain publishes the page through the maintenance coordinator (a receipted, revision-bound
  * `managed_maintenance_page` request at the synthesis's derived tier, database-only like the unmanaged page); a page that
  * changed meanwhile refuses `revision_conflict`, and a request still publishing throws `write_pending` with its receipt.
+ * An answer made from a hidden row, or `scope.private` (the caller asked for it), writes the page with `visibility: private` in the same write as its text.
  */
 export async function persistSynthesis(
   engine: BrainEngine,
   result: ThinkResult,
-  scope: { sourceId?: string; allowedSources?: string[] } = {},
+  scope: { sourceId?: string; allowedSources?: string[]; private?: boolean } = {},
 ): Promise<{ slug: string; evidenceInserted: number; warnings: string[] }> {
   // #1698: never persist an empty synthesis. Returned signal (NOT a throw, F3) so
   // the MCP `think` op can return the gather result + warning instead of a bare error
@@ -1211,12 +1249,10 @@ export async function persistSynthesis(
 
   const derivation = await deriveTrust(engine, result.taint_refs ?? [], { channel: 'derive:think' });
   const sourceId = scope.sourceId ?? 'default';
-  const extra = result.room_extra ?? [];
-  const hidden = result.quotes_hidden === true || extra.some(ref => ref.table === 'calibration')
-    || await readsHiddenInput(engine, [...result.taint_refs ?? [], ...extra.flatMap(ref => ref.table === 'pages' ? [ref] : [])], sourceId);
+  const hidden = await answerReadsHidden(engine, result, sourceId);
   const base = result.persist_base;
-  const expectedRevision = base && base.slug === slug && base.sourceId === sourceId ? base.revision
-    : (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))?.revision ?? null;
+  const prior = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  const expectedRevision = base && base.slug === slug && base.sourceId === sourceId ? base.revision : prior?.revision ?? null;
   const title = result.question.slice(0, 200);
   const frontmatter = {
     type: 'synthesis',
@@ -1225,7 +1261,7 @@ export async function persistSynthesis(
     date: today,
     pages_gathered: result.pagesGathered,
     takes_gathered: result.takesGathered,
-    ...(hidden ? { visibility: 'private' } : {}),
+    ...savedPageLabels(prior?.page, hidden || scope.private ? 'now' : undefined),
     ...(result.persist?.unverified_claims.length ? { unverified_claims: result.persist.unverified_claims.map(c => ({ ...c, sources: ['think evidence'], detected_at: today })) } : {}),
   };
   const maintenance = await maintenancePreflight(engine, sourceId);
@@ -1298,7 +1334,9 @@ async function readThinkTrajectoryEnabled(engine: BrainEngine): Promise<boolean>
  */
 async function groundThinkAnswer(engine: BrainEngine, answer: string, blocks: string[], warnings: string[]):
   Promise<Partial<Pick<ThinkResult, 'answer' | 'answer_raw' | 'quote_check' | 'unverified_quotes' | 'persist'>>> {
-  if (answer.trim().length === 0 || !await readThinkQuoteVerify(engine)) return {};
+  return answer.trim().length === 0 || !await readThinkQuoteVerify(engine) ? {} : groundAnswer(answer, blocks, warnings);
+}
+export async function groundAnswer(answer: string, blocks: string[], warnings: string[]): Promise<Partial<Pick<ThinkResult, 'answer' | 'answer_raw' | 'quote_check' | 'unverified_quotes' | 'persist'>>> {
   const { groundSource, groundAnswerQuotes, verifyBody } = await import('../cycle/synthesize-verify.ts');
   const sources = blocks.map((block, i) => ({ block, i })).filter(b => b.block.trim().length > 0)
     .map(b => groundSource(`think-evidence-${b.i}`, b.block, { tolerant: true }));
@@ -1327,7 +1365,7 @@ async function readThinkQuoteVerify(engine: BrainEngine): Promise<boolean> {
  * touchpoint not supported, etc.). Caller falls through to the graceful
  * "no LLM available" stub on null.
  */
-async function tryBuildGatewayClient(
+export async function tryBuildGatewayClient(
   modelUsed: string,
   opts: { explicitModel?: boolean; allowFallback?: boolean } = {},
 ): Promise<ThinkLLMClient | null> {

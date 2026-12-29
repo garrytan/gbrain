@@ -11,6 +11,7 @@
  */
 import { harnessHookIdentity, scanHarnessHookCarrier } from '../../core/bootstrap/hooks.ts';
 import type { HarnessReceipt } from '../../core/bootstrap/format.ts';
+import { recordFor } from '../../core/bootstrap/harness-apps.ts';
 import { claudeUserSettingsPath } from '../../core/bootstrap/host-specs.ts';
 import { resolveGbrainBin } from '../../core/gbrain-bin.ts';
 import type { Check } from '../doctor.ts';
@@ -23,7 +24,7 @@ export function harnessHookCarrierChecks(hr: HarnessReceipt, launcher: string | 
   const hookTargets = hr.targets.filter((t) => t.host === 'claude-code' && t.kind === 'hooks');
   for (const t of hookTargets) {
     const path = t.scope === 'user' ? (t.path ?? claudeUserSettingsPath()) : t.path!;
-    const scan = scanHarnessHookCarrier(path, harnessHookIdentity(hr, t, { launcher }));
+    const scan = scanHarnessHookCarrier(path, harnessHookIdentity(recordFor(hr, t.host), t, { launcher }));
     if (scan.state === 'unparseable') {
       checks.push({
         name: NAME, status: 'warn',

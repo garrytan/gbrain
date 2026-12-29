@@ -80,6 +80,7 @@ export function leaveOutActingFiles(files: string, paths: readonly string[], man
   const kept = [...new Set(paths.filter(path => existsSync(join(files, path))).map(path => upTo(path, name => READ_BY_TOOLS.has(name.toLowerCase()))).filter(path => path !== null))].sort();
   const notices = [
     ...left.map(({ path, why }) => `Left out ${path || 'every archived file'}: ${why}. It is still in the backup file.`),
+    ...(left.length ? ['To get a file or folder that was left out: gbrain backup extract <backup file> --file "<its path as printed here>" --output <new absolute path>.'] : []),
     ...(kept.length ? [`Restored files that agents, editors or shells read. Look at them before you open this folder in one: ${kept.slice(0, NAMED_MAX).join(', ')}${kept.length > NAMED_MAX ? ` and ${kept.length - NAMED_MAX} more` : ''}.`] : []),
   ];
   const leftOut = (path: string): boolean => left.some(({ path: out }) => out === '' || path === out || path.startsWith(`${out}/`));

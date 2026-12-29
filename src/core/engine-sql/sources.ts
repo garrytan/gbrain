@@ -13,7 +13,8 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { RawQuery } from './executor.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { renderFragment } from './fragment.ts';
-import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_PRESENT_SQL } from '../access/owner-only.ts';
+import { keepFactReadersWithoutPages } from '../facts/gone-page-readers.ts';
+import { dropSourceFromGrants } from '../grants/removed-source.ts';
 import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 
@@ -144,26 +145,7 @@ export async function listSourceLocalPaths(exec: LegacyUnscopedRead): Promise<st
   return rows.map(r => r.local_path);
 }
 
-/** The engine's own executeRaw (or a persistence view's), so access/owner-only.ts runs the same statement on either. */
-export interface OwnerOnlyRead {
-  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
-}
-
-/**
- * Does the brain hold an owner-only source, archived ones included, or (with `lineage` on, the v320 lineage function
- * the schema carries, see access/owner-only.ts `ownerOnlyLineageReadable`) a row derived from a removed one? No row counts as yes (fail closed).
- */
-export async function readOwnerOnlySourcesPresent(exec: OwnerOnlyRead, lineage: boolean = false): Promise<boolean> {
-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(lineage ? OWNER_ONLY_LINEAGE_PRESENT_SQL : ANY_OWNER_ONLY_SQL)} AS present`);
-  const [row] = await exec.executeRaw<{ present: boolean }>(text, params);
-  return row?.present !== false;
-}
-
-/** One source's raw `config` for the owner-only test, or null when the source is missing (`sourceIsOwnerOnly`). */
-export async function readOwnerOnlySourceConfig(exec: OwnerOnlyRead, sourceId: string): Promise<{ config: unknown } | null> {
-  const rows = await exec.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id = $1', [sourceId]);
-  return rows[0] ?? null;
-}
+export * from './owner-only-sources.ts';
 
 export async function listLocalPathSources(exec: RawQuery): Promise<LocalPathSourceRow[]> {
   return exec.executeRaw<LocalPathSourceRow>(`SELECT id, local_path, archived FROM sources WHERE local_path IS NOT NULL`);
@@ -317,7 +299,8 @@ export interface DefaultSourceSplit { defaultPages: number; nonDefaultPages: num
  * context_volunteer_events rows, and each eval candidate's captured slugs that no other source the candidate covers
  * still has a page for (retrieval_weights and mention_gazetteer_entries cascade from sources). #9146: also the
  * source's core_edit_notices and write_gate_holds with the holds' receipts (take_proposals, open_loops, page_aliases,
- * slug_aliases and slug_rename_history cascade from sources). Every removal runs
+ * slug_aliases and slug_rename_history cascade from sources). #12599: also its pinned_questions and their
+ * question_evidence, which the standing_questions phase kept paying to answer. Every removal runs
  * them in the statement that deletes the sources row (gated on that delete), so the source and those rows go
  * together, then again in a later statement: that statement reads past a feedback write or eval capture that held one
  * of the source's page rows while the delete waited for it (a later one finds no page).
@@ -330,6 +313,8 @@ export function removedSourceScrubCtes(sourceId: string, gate: SqlFragment): Sql
        scrub_retrieval_feedback AS (DELETE FROM retrieval_feedback WHERE source_id = ${sourceId} AND ${gate}),
        scrub_context_volunteer_events AS (DELETE FROM context_volunteer_events WHERE source_id = ${sourceId} AND ${gate}),
        scrub_core_edit_notices AS (DELETE FROM core_edit_notices WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_pinned_questions AS (DELETE FROM pinned_questions WHERE source_id = ${sourceId} AND ${gate}),
+       scrub_question_evidence AS (DELETE FROM question_evidence WHERE source_id = ${sourceId} AND ${gate}),
        scrub_write_gate_holds AS (DELETE FROM write_gate_holds WHERE source_id = ${sourceId} AND ${gate} RETURNING id::text AS id),
        scrub_write_gate_receipts AS (DELETE FROM write_gate_receipts r USING scrub_write_gate_holds h WHERE r.target_table = 'write_gate_holds' AND r.target_id = h.id),
        scrub_eval_candidates AS (UPDATE eval_candidates c
@@ -450,7 +435,12 @@ export interface SourceDeleteResult { deleted: boolean; stranded: number }
 
 export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { expiredArchiveOnly?: boolean } = {}): Promise<SourceDeleteResult> {
   const expired = opts.expiredArchiveOnly ? sqlFragment`AND ${trustedSql(EXPIRED_ARCHIVE_SQL)}` : sqlFragment``;
-  const { rows } = await exec.run<{ id: string | null; stranded: number }>(sqlFragment`
+  const kept = Symbol('source kept');
+  let stranded = 0;
+  // One transaction: the facts of a source that stays are left as they were.
+  const deleted = await exec.transaction(async tx => {
+    if ((await tx.run(sqlFragment`SELECT 1 FROM sources WHERE id = ${id} ${expired} FOR UPDATE`)).rows.length) await keepFactReadersWithoutPages(tx, { leaving: id });
+    const { rows } = await tx.run<{ id: string | null; stranded: number }>(sqlFragment`
     WITH rehomed AS (${trustedSql(rehomeNeedsRederiveSql('$1'))}),
        stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = ${id} AND NOT ${trustedSql(PAGES_CASCADE_SQL)}),
        gone AS (DELETE FROM sources WHERE id = ${id} ${expired} AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation),
@@ -461,9 +451,12 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
        ${removedSourceScrubCtes(id, sqlFragment`EXISTS (SELECT 1 FROM gone)`)}
      SELECT id, 0 AS stranded FROM gone
      UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = ${id} ${expired})`);
-  const stranded = rows.find(row => row.id === null);
-  if (stranded) return { deleted: false, stranded: Number(stranded.stranded) };
-  if (!rows.length) return { deleted: false, stranded: 0 };
+    stranded = Number(rows.find(row => row.id === null)?.stranded ?? 0);
+    if (stranded || !rows.length) throw kept;
+    await dropSourceFromGrants(tx, id);
+    return true;
+  }).catch(error => { if (error !== kept) throw error; return false; });
+  if (!deleted) return { deleted, stranded };
   // The source cascade's Postgres shadow capture can still retain old page bodies after the source row is gone.
   await scrubCapturedSource(exec, id);
   await exec.run(sqlFragment`WITH ${removedSourceScrubCtes(id, sqlFragment`NOT EXISTS (SELECT 1 FROM sources WHERE id = ${id})`)} SELECT 1`);

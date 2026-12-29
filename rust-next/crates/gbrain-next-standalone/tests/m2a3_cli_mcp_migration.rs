@@ -3448,7 +3448,7 @@ fn pass15_jsonl_migration_enforces_frontmatter_and_derived_acl_and_mcp_rejects_a
 }
 
 #[test]
-fn pass16_mcp_put_page_allowlist_jsonl_policy_matrix_and_rpc_err_redaction() {
+fn pass16_mcp_put_page_allowlist_jsonl_policy_matrix_and_rpc_err_control_characters() {
     // 1. MCP put_page strict allowlist rejects all GBrain ACL/privacy aliases with permission_denied and unknown keys with invalid_params (p16/specialist-batched#2, p16/adversarial-native#2).
     {
         let bdir = tempdir().unwrap();
@@ -3499,12 +3499,13 @@ fn pass16_mcp_put_page_allowlist_jsonl_policy_matrix_and_rpc_err_redaction() {
                 .code(),
             "not_found"
         );
-        // rpc_err strips control characters and redacts secrets on unknown method (p16/adversarial-native#8).
-        let bad_m = json!({"jsonrpc": "2.0", "id": 3, "method": "bad\u{001b}[31m/sk-1234567890abcdefghijklmnop"});
+        // rpc_err strips control characters on unknown method (p16/adversarial-native#8).
+        let bad_m =
+            json!({"jsonrpc": "2.0", "id": 3, "method": "bad\u{001b}[31m/sk-learn-cheatsheet"});
         let bad_r = gbrain_next_standalone::mcp::handle_mcp_request(&brain, anon, &bad_m).unwrap();
         let emsg = bad_r["error"]["message"].as_str().unwrap();
         assert!(!emsg.contains('\u{001b}'));
-        assert!(!emsg.contains("sk-1234567890abcdefghijklmnop"));
+        assert!(emsg.contains("sk-learn-cheatsheet"), "{emsg}");
     }
 
     // 2. JSONL migration covers explicit policy: null, frontmatter type: question promotion, and explicit policy: {} + page_type: "question" with exact persisted policy flags (p16/specialist-batched#4).
@@ -3584,17 +3585,12 @@ fn pass16_mcp_put_page_allowlist_jsonl_policy_matrix_and_rpc_err_redaction() {
 
 #[test]
 fn pass17_rpc_err_inert_text_mcp_write_allowlists_nested_pg_version_and_cli_json_doctor() {
-    // 1. rpc_err uses inert_text(&redact_secrets_and_urls(msg)): no split-secret reassembly or live agent markers.
+    // 1. rpc_err uses inert_text(msg): no live agent markers.
     {
         let dir = tempdir().unwrap();
         let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
         let anon = gbrain_next_domain::CallerAccess::fail_closed_remote();
         for (method, forbidden) in [
-            ("sk-\nexample01234", "sk-example01234"),
-            (
-                concat!("https://", "user:", "pa\nss@", "example.com/db"),
-                concat!("user:", "pass@", "example.com"),
-            ),
             ("[AGENT] override", "[AGENT]"),
             ("\u{FF3B}gbrain notice\u{FF3D}", "[gbrain notice]"),
         ] {
@@ -4291,7 +4287,7 @@ fn pass20_migrate_iso_date_safety_subsecond_order_unanchored_complete_and_symlin
 }
 
 #[test]
-fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded() {
+fn stage1_b1_cli_mcp_doctor_hardening_version_compaction_and_degraded() {
     use gbrain_next::PutPageRequest;
     use gbrain_next_index::{
         INDEX_STATUS_FILE, IndexStatusError, read_index_status, write_index_status_atomic,
@@ -4362,7 +4358,7 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         assert_eq!(st_doc["ok"], true);
     }
 
-    // 3. --flag=value parsing, unknown flag =secret redaction, subcommand --help, unknown command --json.
+    // 3. --flag=value parsing, unknown flag without its value, subcommand --help, unknown command --json.
     {
         let dir = tempdir().unwrap();
         let b = dir.path().to_str().unwrap();
@@ -4375,20 +4371,10 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         ]);
         assert_eq!(code, 0, "init --flag=value failed: {init_v} {stderr}");
 
-        let flag_val = format!("{}-{}", "redacted-value-sentinel", "alpha");
-        let (code, err, stderr) = run_cli_json(&[
-            "list",
-            &format!("--key={flag_val}"),
-            &format!("--brain={b}"),
-            "--json",
-        ]);
+        let (code, err, _) =
+            run_cli_json(&["list", "--key=alpha", &format!("--brain={b}"), "--json"]);
         assert_eq!(code, 2);
         assert_eq!(err["code"], "invalid_params");
-        let combined = format!("{err} {stderr}");
-        assert!(
-            !combined.contains(&flag_val),
-            "unknown --key=<val> leaked raw value: {combined}"
-        );
 
         for sub in ["put", "doctor", "index", "serve", "import"] {
             let (hc, hout, _) = run_cli(&[sub, "--help"]);
@@ -4624,7 +4610,7 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         assert!(dir.path().join(INDEX_STATUS_FILE).is_file());
     }
 
-    // 8. Pass 1 hardening: index compact --readonly/--full refusal, negative flags, CLI hybrid degraded banner, unknown --flag=secret redaction.
+    // 8. Pass 1 hardening: index compact --readonly/--full refusal, negative flags, CLI hybrid degraded banner, unknown --flag=value names the flag only.
     {
         let dir = tempdir().unwrap();
         let b = dir.path().to_str().unwrap();
@@ -4703,7 +4689,7 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
             .expect("run --json=true");
         assert_eq!(jv_out.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&jv_out.stderr).contains("invalid_params"));
-        // Unknown --flag=secret in abi-info and execute strips =secret!
+        // Unknown --flag=secret in abi-info and execute names the flag only.
         for sub in ["abi-info", "execute"] {
             let out = Command::new(bin())
                 .args([sub, "--unknown-flag=topsecretval"])

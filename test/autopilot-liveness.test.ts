@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   DEFAULT_AUTOPILOT_STALE_AFTER_SECONDS,
   probeLiveAutopilot,
 } from '../src/commands/autopilot-liveness.ts';
+import { autopilotLockPath, autopilotStopsPath } from '../src/core/autopilot-paths.ts';
+import { VERSION } from '../src/version.ts';
+import { emptyHome, withEnv } from './helpers/with-env.ts';
 import { databaseUrlFingerprint } from '../src/core/autopilot-heartbeat.ts';
 
 const dirs: string[] = [];
@@ -73,6 +76,22 @@ describe('probeLiveAutopilot', () => {
       stale_after_seconds: 900,
       phase: 'sleep',
       next_tick_at: new Date(nowMs + 570_000).toISOString(),
+    });
+  });
+
+  test('#14386: an autopilot that turned itself off after freezing keeps its process, but is not live, so a plain sync imports', async () => {
+    await withEnv({ GBRAIN_HOME: emptyHome() }, () => {
+      mkdirSync(dirname(autopilotLockPath()), { recursive: true });
+      writeFileSync(autopilotLockPath(), '42424\n');
+      const probe = () => probeLiveAutopilot({
+        currentPid: 99999,
+        lockProbeDeps: { isPidAlive: (pid) => pid === 42424, readProcessCommand: () => 'bun /usr/local/bin/gbrain autopilot --interval 300' },
+      });
+      const stops = (off?: string) => writeFileSync(autopilotStopsPath(), JSON.stringify({ version: VERSION, steps: ['a', 'a', 'a'], off }));
+      stops();
+      expect(probe()).toMatchObject({ live: true, pid: 42424 });
+      stops('autopilot turned itself off');
+      expect(probe()).toEqual({ live: false, reason: 'paused' });
     });
   });
 

@@ -69,12 +69,12 @@
       },
       "addTakesBatch#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -418,12 +418,12 @@
       },
       "deletePage#default": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -1600,9 +1600,9 @@
       },
       "getTimeline#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
@@ -1652,9 +1652,9 @@
       },
       "getTimelineForDate#excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
@@ -1665,9 +1665,9 @@
       },
       "getTimelineForDate#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOffOpensTransaction": false,
+        "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "tx"
@@ -4147,6 +4147,7 @@
         "approveAccessPolicyRevision": "none",
         "archiveSource": "none",
         "attachSourcePath": "none",
+        "autocommit": "none",
         "autocommitSql": "none",
         "batchLoadEmotionalInputs": "none",
         "batchRetry": "none",
@@ -4747,6 +4748,7 @@
         "oauthClientHoldsAuthorization": "none",
         "oauthClientLive": "none",
         "onCheckout": "none",
+        "open": "none",
         "openBodyStaging": "none",
         "openPageEmbeddingHold": "none",
         "openWakeWatch": "none",
@@ -5238,6 +5240,7 @@
         "upsertWriteGateReceipt": "none",
         "vacuumPurgedTables": "none",
         "vectorIterativeScanSupported": "none",
+        "vectorSearchEstimates": "none",
         "withReservedConnection": "none",
         "withScopedReadTransaction": "none",
         "wordLexemes": "none",

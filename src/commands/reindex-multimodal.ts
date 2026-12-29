@@ -25,6 +25,7 @@
  * balloon the diff. D10 is filed as a follow-up TODO.
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { tryAcquireDbLock } from '../core/db-lock.ts';
 import type { DbLockHandle } from '../core/db-lock.ts';
@@ -113,11 +114,11 @@ export async function runReindexMultimodal(
 
   const sql = sqlQueryForEngine(engine);
 
-  // Count pending chunks.
+  // Count pending chunks: no multimodal vector yet, on a live page without `embed_skip` (#13533).
   const pendingRows = await sql`
     SELECT COUNT(*)::text AS count
-    FROM content_chunks
-    WHERE embedding_multimodal IS NULL
+    FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+    WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
   `;
   const pendingBefore = parseInt(String(pendingRows[0]?.count ?? '0'), 10);
 
@@ -125,9 +126,9 @@ export async function runReindexMultimodal(
   // We estimate based on chunk_text length per row. Cheap two-stat probe.
   const statsRows = pendingBefore > 0
     ? await sql`
-      SELECT COALESCE(SUM(LENGTH(chunk_text)), 0)::text AS chars
-      FROM content_chunks
-      WHERE embedding_multimodal IS NULL
+      SELECT COALESCE(SUM(LENGTH(cc.chunk_text)), 0)::text AS chars
+      FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
     `
     : [{ chars: '0' }];
   const totalChars = parseInt(String(statsRows[0]?.chars ?? '0'), 10);
@@ -238,11 +239,11 @@ export async function runReindexMultimodal(
         ? Math.min(BATCH_SIZE, opts.limit - processed)
         : BATCH_SIZE;
       const rows = await sql`
-        SELECT id::text AS id, chunk_text
-        FROM content_chunks
-        WHERE embedding_multimodal IS NULL
-          AND id > ${lastId}
-        ORDER BY id
+        SELECT cc.id::text AS id, chunk_text
+        FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+        WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
+          AND cc.id > ${lastId}
+        ORDER BY cc.id
         LIMIT ${batchSize}
       `;
       if (rows.length === 0) break;
@@ -312,15 +313,14 @@ export async function runReindexMultimodal(
   // D23-#2 auto-flip prompt at completion.
   const pendingAfterRows = await sql`
     SELECT COUNT(*)::text AS count
-    FROM content_chunks
-    WHERE embedding_multimodal IS NULL
+    FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+    WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
   `;
   const pendingAfter = parseInt(String(pendingAfterRows[0]?.count ?? '0'), 10);
   let unifiedFlagPrompted = false;
 
   if (pendingAfter === 0 && reembedded > 0) {
-    const currentFlag = await engine.getConfig('search.unified_multimodal').catch(() => null);
-    if (currentFlag !== 'true' && currentFlag !== '1') {
+    if (!await readSwitch(engine, 'search.unified_multimodal', false).catch(() => false)) {
       if (process.stdout.isTTY) {
         process.stderr.write(
           `\n[reindex-multimodal] Coverage now 100%. ` +

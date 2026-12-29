@@ -32,6 +32,7 @@ import {
   type ParseValidationCode,
   type ParseValidationError,
   type ParseWarningCode,
+  validatorFrontmatterFence,
   yamlAliasesWithinLimit,
   yamlBlockError,
 } from './markdown.ts';
@@ -257,7 +258,7 @@ export function autoFixFrontmatter(
           working = fixed.join('\n');
           fixes.push({
             code: 'MISSING_CLOSE',
-            description: `Inserted closing --- before heading at line ${headingIdx + 1}`,
+            description: `Inserted closing --- before heading at line ${headingIdx + 1}; the lines below it become page text`,
           });
         }
       }
@@ -391,19 +392,22 @@ export function autoFixFrontmatter(
   //    gbrain derives slug from path; the field shouldn't be in frontmatter.
   if (opts?.filePath) {
     const expectedSlug = slugifyPath(opts.filePath);
-    // Use the (possibly partially-fixed) working content to detect whether
-    // the slug field is present and mismatched.
-    const re = /^slug:\s*(.+?)\s*$/m;
-    const m = working.match(re);
+    // Only the (possibly partially-fixed) frontmatter block is read: a `slug:` line in the body is page text (#13380).
+    // A `slug:` with no value on its own line, or one that runs on to the next, is not one line this fix may remove.
+    const lines = working.split('\n');
+    const { firstNonEmpty, closeLine } = validatorFrontmatterFence(lines);
+    const at = lines.findIndex((line, i) => i > firstNonEmpty && i < closeLine && /^slug:[ \t]*[^\s#>|]/.test(line) && !/^[ \t]+\S/.test(lines[i + 1]!));
+    const declared = at === -1 ? '' : lines[at]!.slice('slug:'.length).trim();
     // #3772: keep a normalization-equivalent slug (its slugified spelling IS
     // the path-derived slug) — export stamps these to preserve legacy page
     // identities, and stripping it here would re-key the page on next import.
-    const declaredSlug = m ? m[1].replace(/^["']|["']$/g, '') : '';
-    if (m && declaredSlug !== expectedSlug && slugifyPath(declaredSlug) !== expectedSlug) {
-      working = working.replace(re, '').replace(/\n{3,}/g, '\n\n');
+    const declaredSlug = declared.replace(/^["']|["']$/g, '');
+    if (at !== -1 && declaredSlug !== expectedSlug && slugifyPath(declaredSlug) !== expectedSlug) {
+      lines[at] = lines[at]!.endsWith('\r') ? '\r' : '';
+      working = lines.join('\n');
       fixes.push({
         code: 'SLUG_MISMATCH',
-        description: `Removed mismatched slug field (was "${m[1]}", expected "${expectedSlug}")`,
+        description: `Removed mismatched slug field (was "${printable(declared)}", expected "${expectedSlug}")`,
       });
     }
   }
@@ -512,6 +516,38 @@ export function repairRecoverableFrontmatter(
   }
 
   return { content: working, fixes };
+}
+
+/** Text for a terminal: control characters that could hide or move other text are escaped (tabs, newlines and a line's trailing CR stay). */
+export function printable(text: string): string {
+  return text.replace(/(?!\r$)[\x00-\x08\x0b-\x1f\x7f-\x9f]/gm, char => `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
+/** A `key:` line at the start of a row, quoted or not. */
+const KEY_LINE = /^\s*["']?[A-Za-z_][\w-]*["']?\s*:/;
+
+/** How many of the lines under a new closing fence a person may have written as header: through the last key line, and at least the first text. */
+function leavesHeader(below: string[]): number {
+  const text = below.findIndex(line => line.trim() !== '' && !line.trim().startsWith('#'));
+  const blank = text < 0 ? -1 : below.findIndex((line, i) => i > text && line.trim() === '');
+  return Math.max(blank < 0 ? below.length : blank, below.findLastIndex(line => KEY_LINE.test(line)) + 1);
+}
+
+/**
+ * Single-hunk unified diff of the changed line range. A new closing `---` moves the lines under it out of the header, which
+ * changes what they mean, so they are shown as changed too. Rows are `printable`.
+ */
+export function lineDiff(path: string, before: string, after: string): string {
+  const a = before.split('\n'), b = after.split('\n');
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const fences = (lines: string[]) => lines.filter(line => line.trim() === '---').length;
+  if (fences(b) > fences(a)) tail -= leavesHeader(a.slice(a.length - tail));
+  const removed = a.slice(head, a.length - tail).map(printable), added = b.slice(head, b.length - tail).map(printable);
+  return [`--- a/${path}`, `+++ b/${path}`, `@@ -${head + 1},${removed.length} +${head + 1},${added.length} @@`,
+    ...removed.map(line => `-${line}`), ...added.map(line => `+${line}`)].join('\n');
 }
 
 // ---------------------------------------------------------------------------

@@ -37,6 +37,8 @@ export interface GenerationAdapter<C = unknown> {
   modelProduced: boolean;
   /** The result is a ranked cut: every item carries a distinct `order`, and a tie (or a missing rank) holds the result (`tie`). */
   strictOrder?: boolean;
+  /** It only ever changes its items in place and never retires one, so what a period can bring back is what it overwrote. */
+  replacesOnly?: boolean;
   /** A canonical fence kind (generations/fence.ts): it publishes through `publishFenceGeneration` and restores by transplanting the fence. */
   fence?: 'facts' | 'takes';
   /**
@@ -75,6 +77,8 @@ export interface GenerationAdapter<C = unknown> {
   retireItems(tx: BrainEngine, key: GenerationKey, itemKeys: readonly string[], retiredBy: DerivedRetiredBy): Promise<void>;
   /** Writes a preimage back (reviving a retired item, or returning an overwritten one to its earlier state). */
   restoreItem(tx: BrainEngine, key: GenerationKey, itemKey: string, preimage: Record<string, unknown>): Promise<void>;
+  /** Of the items a restore would write back, those it must leave as they are, each with the reason. */
+  refuseRestore?(db: BrainEngine, key: GenerationKey, itemKeys: readonly string[]): Promise<ReadonlyMap<string, string>>;
   /** The identity hash of a preimage, so a restore can tell whether the item changed since. */
   preimageIdentity(preimage: Record<string, unknown>): string;
   /** Rechecks an `originIneligible` proof against the input as stored now (proofs.ts); an adapter without it never accepts one. */

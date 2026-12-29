@@ -11,10 +11,6 @@
  *   3. Explicitly preserves literals (`-5`, `-3.14`, `-20%`, `--flag`, `-#tag`,
  *      `-@handle`, lone `-`, `---`, `-(...)`, interior hyphens, quoted text,
  *      URLs, YAML `path: /usr`, `PYTHONPATH:`, `file:`).
- *   4. Compiles `compiledWebsearchQuery` from the AST: quotes leading-dash
- *      literals so PG/Rust `websearch_to_tsquery` never negates them, distributes
- *      exclusions across every `OR` branch, guards stopword-only branches against
- *      bare `!'term'` full-corpus matches, and keeps CJK tokens out of English FTS.
  *   5. O(N) non-regex `matchesNegativeFilter` with Unicode word boundaries for
  *      non-CJK terms, substring matching for CJK, and whitespace-folded phrases,
  *      strictly over authored text (never synthetic labels, slugs, or cross-field).

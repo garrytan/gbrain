@@ -46,12 +46,12 @@ import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../types.ts';
 import { effectiveLinkExtractorWatermark } from '../link-extraction-watermark.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
 import { loadOrphanPolicyOverrides, orphanExclusionSql } from '../orphan-policy.ts';
-import { loadTimelineGradedPredicate } from '../timeline-grading.ts';
+import { loadTimelineGrading } from '../timeline-grading.ts';
 import { quoteIdentifier } from '../search/embedding-column.ts';
 import { entityTypePredicateSql, type EntityTypeFilter, type EntityTypeResolution } from '../schema-pack/entity-types.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { EMBED_SKIP_FILTER_FRAGMENT } from '../embed-skip.ts';
+import { embeddablePageFilter } from '../page-size-policy.ts';
 import { compileRowNormalizer } from './normalize.ts';
 
 /** What getHealth needs from its engine besides the executor. */
@@ -101,10 +101,10 @@ export async function getHealth(
 ): Promise<BrainHealth> {
   const requested = opts?.sourceIds ?? (opts?.sourceId ? [opts.sourceId] : null);
   const scope = requested === null ? null : [...new Set(requested)];
-  const [column, orphanOverrides, isTimelineGraded, entityTypes] = await Promise.all([
+  const [column, orphanOverrides, timelineGrading, entityTypes] = await Promise.all([
     deps.embeddingColumn(),
     loadOrphanPolicyOverrides(deps),
-    loadTimelineGradedPredicate(deps),
+    loadTimelineGrading(deps),
     deps.entityTypes(scope),
   ]);
   const col = trustedSql(quoteIdentifier(column));
@@ -145,7 +145,7 @@ export async function getHealth(
         FROM chunk_pages c
         CROSS JOIN LATERAL (
           SELECT p.deleted_at IS NULL AS live,
-                 NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip') AS eligible
+                 ${trustedSql(embeddablePageFilter('p'))} AS eligible
             FROM pages p
            WHERE p.id = c.page_id ${inScope.p}
           OFFSET 0
@@ -227,7 +227,7 @@ export async function getHealth(
   for (const group of linkableGroups) {
     linkablePageCount += Number(group.linkable);
     orphanPages += Number(group.islanded);
-    if (!isTimelineGraded(group.type)) continue;
+    if (!timelineGrading.isGraded(group.type)) continue;
     timelineGradedCount += Number(group.linkable);
     linkableTimelinePages += Number(group.with_timeline);
   }
@@ -268,6 +268,7 @@ export async function getHealth(
     embed_coverage_score: embedCoverageScore,
     link_density_score: linkDensityScore,
     timeline_coverage_score: timelineCoverageScore,
+    timeline_graded_scope: timelineGrading.scope,
     no_orphans_score: noOrphansScore,
     no_dead_links_score: noDeadLinksScore,
   };
@@ -289,7 +290,7 @@ export async function countOnboardSignal(
     sqlFragment`SELECT COUNT(*) AS count FROM pages p WHERE ${entityTypePredicateSql('p', entityTypes)} AND p.deleted_at IS NULL${extra}`;
   const statement = signal === 'stale_chunks'
     ? sqlFragment`SELECT COUNT(*) AS count FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-           WHERE cc.embedding IS NULL AND p.deleted_at IS NULL AND ${trustedSql(EMBED_SKIP_FILTER_FRAGMENT)}`
+           WHERE cc.embedding IS NULL AND p.deleted_at IS NULL AND ${trustedSql(embeddablePageFilter('p'))}`
     : signal === 'entities' ? entity(sqlFragment``)
     : signal === 'linked_entities' ? entity(sqlFragment` AND EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id)`)
     : signal === 'timeline_entities' ? entity(sqlFragment` AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id)`)
