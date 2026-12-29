@@ -78,16 +78,31 @@ gbrain ships as a native Codex plugin — MCP server + a curated brain-first
 skill set in two commands:
 
 ```bash
-codex plugin marketplace add garrytan/gbrain@codex-plugin   # slim dist branch
+codex plugin marketplace add https://raw.githubusercontent.com/garrytan/gbrain/codex-plugin-git/gbrain.git
 codex plugin add gbrain@gbrain
 ```
 
-The `@codex-plugin` ref is the release-published plugin dist (force-advanced
-each release, like `latest-stable`). The bare `garrytan/gbrain` form also
-works but downloads the full development repo and tracks master tip — use it
-only for from-source installs. Refresh a snapshot with
-`codex plugin marketplace upgrade`; remove with `codex plugin remove
-gbrain@gbrain` + `codex plugin marketplace remove gbrain`.
+That address is a small git repository with nothing but the plugin, published
+with each release. Codex looks there at every start and installs the newest
+version by itself; `codex plugin marketplace upgrade` does it at once. Remove
+with `codex plugin remove gbrain@gbrain` + `codex plugin marketplace remove gbrain`.
+
+**Installed from `garrytan/gbrain@codex-plugin`?** That plugin never updates.
+Codex downloads a marketplace's whole repository, every branch included, and
+stops after 30 seconds; this one takes minutes. The Codex log then says
+`git clone marketplace source timed out after 30s`. `gbrain upgrade` changes
+the source in Codex's `config.toml` for you, and Codex gets the new plugin at
+its next start. Without it, or for a marketplace added in another way, such as
+`garrytan/gbrain` or a release tag, run:
+
+```bash
+codex plugin marketplace remove gbrain
+codex plugin marketplace add https://raw.githubusercontent.com/garrytan/gbrain/codex-plugin-git/gbrain.git
+codex plugin add gbrain@gbrain
+```
+
+The bare `garrytan/gbrain` form has the same limit and tracks master tip; to
+work from source, add a local checkout's folder instead.
 
 **Persona variants (Claude-lane only, for now).** The `gbrain-coding` /
 `gbrain-daily` curated variants ship in the Claude Code marketplace; the
@@ -156,10 +171,8 @@ the plugin snapshot (skills + manifests), and `gbrain upgrade` the binary the
 launcher resolves. The old plugin works with a newer binary, so upgrade the
 binary first. If the version doesn't change, see
 [An old version that stays put](../guides/upgrades-auto-update.md#old-version-stays).
-A marketplace added at a release tag (`@v<x>`) stays on that tag: remove the
-plugin and the marketplace, then add them again as above. Codex gives
-`marketplace upgrade` 30 seconds for its download, which a slow connection can
-miss; adding it again has no such limit.
+If the plugin's version doesn't change, see which source it was
+[installed from](#install-as-a-codex-plugin-recommended).
 
 ## Connect without the plugin
 
