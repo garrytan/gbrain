@@ -214,7 +214,7 @@ function putProvenance(row: WriteRequest, snapshot: PageSnapshot | null, parsed:
   if (!serverOwnsProvenance(row)) return undefined;
   const managedPut = row.operation === 'put_page' && !!row.worktree_id;
   keepStoredProvenance(parsed.frontmatter, snapshot?.page.frontmatter);
-  if (!managedPut || clearsGateMarker(row)) return undefined;
+  if (!managedPut) return undefined;
   const first = snapshot?.page;
   if (row.authority.remote && first && !(first.source_kind && first.ingested_via && first.ingested_at)) return undefined;
   const tags = [...new Set([...(snapshot?.tags ?? []), ...parsed.tags])].sort();
@@ -245,10 +245,6 @@ function putProvenance(row: WriteRequest, snapshot: PageSnapshot | null, parsed:
 function keepsIngestColumns(row: WriteRequest): boolean {
   return row.operation === 'edit_page' || (row.operation === 'put_page' && !!row.worktree_id)
     || (row.authority.remote && ['put_page', 'append_page', 'capture'].includes(row.operation));
-}
-/** `quarantine clear` and the upgrade's releases write a stored page again without a gate-owned marker: its origin, tier and first-write provenance stay. */
-function clearsGateMarker(row: WriteRequest): boolean {
-  return !row.authority.remote && row.operation === 'put_page' && row.intent?.kind === 'managed_quarantine_clear';
 }
 function serverOwnsProvenance(row: WriteRequest): boolean {
   return (row.operation === 'put_page' && !!row.worktree_id) || (row.authority.remote === true && CALLER_CONTENT_OPERATIONS.includes(row.operation));
@@ -1383,7 +1379,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     segmentedOwner: { kind: row.operation === 'edit_page' ? 'edit' : 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: observedRevision },
     ...(lean ? { existingSnapshot: snapshot } : {}),
     // #6259: only owner-tier intents keep gate-owned markers; an ordinary put_page, local or remote, has them stripped.
-    preserveGateMarkers: clearsGateMarker(row) || !row.authority.remote && row.operation !== 'capture' && p.kind === 'managed_maintenance_page',
+    preserveGateMarkers: !row.authority.remote && row.operation !== 'capture' && (p.kind === 'managed_maintenance_page' || p.kind === 'managed_quarantine_clear'),
     forceRechunk: row.operation === 'restore_page' || row.operation === 'revert_version',
     allowEmptyOverwrite: p.allow_empty === true || row.operation === 'restore_page' || row.operation === 'revert_version',
     source_kind: typeof p.source_kind === 'string' ? p.source_kind : null,
@@ -1487,8 +1483,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         && (snapshot.page.compiled_truth ?? '') === (ready.parsedPage.compiled_truth ?? '')
         && (snapshot.page.timeline ?? '') === (ready.parsedPage.timeline ?? '');
       priorAck = await captureBenignTranscriptAck(tx, row, snapshot, { ...callerPage, tags }, ready.result.gate, bodyUnchanged);
-      // ENG-1: a managed fence edit keeps the page's tier, and so does a restore or a cleared gate marker; CEO-12: an agent rewrite that lowers a page files a queue item.
-      const applied = await (keepsPageTier(row) || clearsGateMarker(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
+      // ENG-1: a managed fence edit keeps the page's tier, and so does a restore; CEO-12: an agent rewrite that lowers a page files a queue item.
+      const applied = await (keepsPageTier(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
       projectionPending = applied?.segmented?.complete === false || applied?.projectionPending === true;
       segmentedWrite = applied?.segmented !== undefined;
       lowered = prior ? await recordAgentPageLowering(tx, row, { tier: heldLabels && labelGuard?.tier ? maxTrust(prior, labelGuard.tier) : prior, revision: snapshot!.revision, pageTier: prior }, undefined, heldLabels) : null;

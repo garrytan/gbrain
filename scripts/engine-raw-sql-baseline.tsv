@@ -556,7 +556,6 @@ src/core/fence-repair/import-step.ts	execute_raw	2
 src/core/fence-repair/repair-io.ts	execute_raw	1
 src/core/fence-repair/uncommitted.ts	execute_raw	3
 src/core/forecast-journal.ts	execute_raw	3
-src/core/junk-quarantine-release.ts	execute_raw	1	lists the pages an older release hid for a built-in junk pattern, once per post-upgrade; the oversized-page backfill beside it reads its list the same way and both convert together
 src/core/foreign-database-guard.ts	execute_raw	1	#12629 foreign-database guard queries pg_class/pg_namespace/pg_depend via executeRaw before schema init
 src/core/function-search-path.ts	execute_raw	3
 src/core/generations/adapters/atoms.ts	execute_raw	3

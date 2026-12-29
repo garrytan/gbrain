@@ -125,12 +125,11 @@ async function reindexPage(engine: BrainEngine, page: Candidate, managed: boolea
   }
 }
 
-/** Write a stored page again with frontmatter `fm`, re-chunked and with no embedding, on the revision it was read at. */
-export async function rewritePage(engine: BrainEngine, page: Pick<Candidate, 'id' | 'slug' | 'source_id'>, snapshot: NonNullable<Awaited<ReturnType<typeof materializedSnapshot>>>, fm: Record<string, unknown>, managed: boolean): Promise<void> {
+async function rewritePage(engine: BrainEngine, page: Candidate, snapshot: NonNullable<Awaited<ReturnType<typeof materializedSnapshot>>>, fm: Record<string, unknown>, managed: boolean): Promise<void> {
   const markdown = serializeMarkdown(fm, snapshot.page.compiled_truth ?? '', snapshot.page.timeline ?? '', {
     type: (snapshot.page.type as PageType) ?? 'note', title: snapshot.page.title ?? '', tags: snapshot.tags,
   });
-  // GST-4056: only gate-written markers change, so the page keeps the verified author of the snapshot's text, and the
+  // GST-4056: only the oversized marker changes, so the page keeps the verified author of the snapshot's text, and the
   // rewrite lands only on that revision.
   const author = await verifiedContentAuthor(engine, page.id, snapshot.revision);
   if (!managed) {
