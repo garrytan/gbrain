@@ -50,6 +50,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { keptEmbedVectors } from './ai/embed-batch-plan.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
+import { STORAGE_PATH_HELD } from './engine-sql/files.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
@@ -1312,6 +1313,7 @@ export async function importCodeFile(
         apply: async tx => { if (reseal) await queuePageProjection(tx, sourceId ?? 'default', slug, 'safe_chunk_reseal'); } });
     }
     await engine.transaction(tx => assertImportBase(tx, slug, sourceId ?? 'default', existing));
+    await refreshSourcePath(engine, slug, sourceId, relativePath, existing, null);
     const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
     return { slug, status: 'skipped', chunks: 0, ...(resealed ? { resealed } : {}) };
   }
@@ -1577,12 +1579,17 @@ async function applyImportTransaction(tx: BrainEngine, spec: ImportTransactionSp
   if (spec.file) {
     // page_id resolution after putPage so the new row's id is available.
     const stored = await tx.getPage(spec.slug, txOpts);
-    await tx.upsertFile({
-      ...spec.file,
-      source_id: sourceId,
-      page_slug: spec.slug,
-      page_id: stored?.id ?? null,
-    });
+    try {
+      await tx.upsertFile({
+        ...spec.file,
+        source_id: sourceId,
+        page_slug: spec.slug,
+        page_id: stored?.id ?? null,
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== STORAGE_PATH_HELD) throw error;
+      process.stderr.write(`[import] ${spec.slug}: saved without a file record, because ${spec.file.storage_path} is the attachment of another page or source\n`);
+    }
   }
   if (spec.chunks !== undefined) {
     await tx.deleteChunks(spec.slug, txOpts);

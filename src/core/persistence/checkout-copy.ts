@@ -376,7 +376,7 @@ export async function confirmCopiedCheckout(engine: BrainEngine, sourceId: strin
   try {
     assertPhysicalRoot(path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path });
     if (!takenOverElsewhere(binding)) return null;
-  } catch (error) { if (!(error instanceof OperationError) || error.code !== 'recovery_required' || EXACT_DIRECTORY_REFUSALS.includes(error.detail ?? '')) return null; }
+  } catch (error) { if (!(error instanceof OperationError) || error.code !== 'recovery_required' || EXACT_DIRECTORY_REFUSALS.includes(error.detail ?? '') && !takenOverElsewhere(binding)) return null; }
   const lock = await acquireNativeLock(binding.coordination_path, { timeoutMs: 5_000 });
   if (!lock) return null;
   try {

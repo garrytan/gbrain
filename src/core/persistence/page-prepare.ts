@@ -32,6 +32,7 @@ import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, REVISION_BACKFILL_PENDING, type PageSnapshot } from '../page-state/types.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
+import { DETACHED_REASON } from './detached-pages.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
 import { heldFileMessage, PAGE_CHANGED_DURING_PREPARATION_MESSAGE, sourceCheckoutMissingRefusal } from './verb-errors.ts';
@@ -102,7 +103,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
-import { applyPageEdits, applyPageSectionEdit, editDiff, isUnpinnedSectionAdd, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, editDiff, editsBelowReadFloor, isUnpinnedSectionAdd, parseEditTarget, prepareSegmentedEditMutation, withoutPageText } from './page-edit.ts';
 import { holdsPlaceholder, keepStoredSecrets } from './secret-placeholders.ts';
 import type { SecretsRedacted } from './write-secrets.ts';
 import { assertToolCallsKept } from './read-quote-guard.ts';
@@ -602,8 +603,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
   // G7a: a page whose file its private transition removed (withheld_source_path) writes it again; the file is absent by design.
   // So does a strict page that was private from its first write (database_only_reason private, no file ever recorded): it
   // writes its file for the first time when it turns world.
-  const withheld = !snapshot?.page.source_path && (Boolean(snapshot?.page.withheld_source_path) || (!before && !!snapshot && !snapshot.page.source_uri
-    && isPrivacyClass((await engine.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [snapshot.page.id]))[0]?.reason)));
+  const databaseOnlyReason = !before && snapshot && !snapshot.page.source_path
+    ? (await engine.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [snapshot.page.id]))[0]?.reason : null;
+  const withheld = !snapshot?.page.source_path && (Boolean(snapshot?.page.withheld_source_path) || (!snapshot?.page.source_uri && isPrivacyClass(databaseOnlyReason)));
   if (!before && snapshot && !snapshot.page.deleted_at && !options.allowMissing && !withheld) {
     // A declared db_only page has no canonical file by design and publishes to
     // the database only. gbrain.yml is consulted only here, where the write
@@ -613,6 +615,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     // canonical file publishes to the database only; a recorded file that went
     // missing still refuses below.
     if (publishesDatabaseOnly(root, row.slug, snapshot)) return undefined;
+    // A page that was kept when its file went away (detached-pages.ts) lives in the database until a file comes back.
+    if (databaseOnlyReason === DETACHED_REASON) return undefined;
     if (options.deleting === true && content === null && !snapshot.page.source_path && !capturedPath) return undefined;
     // G2: on a strict source a removal Git already holds (a replay after the door commit landed) completes in the database;
     // G7a: one whose file HEAD still holds (only the worktree copy is gone) is committed through the door.
@@ -1106,6 +1110,9 @@ async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot,
   return stream.finish(meta);
 }
 
+/** What an add answers when its page is below the connection's read floor: that it was saved, in how many chunks, and what the write gate says; no line, date or type of the page. */
+const BLIND_ADD_FIELDS = ['status', 'slug', 'source_id', 'chunks', 'noop', 'gate'];
+
 /**
  * Providers and parsing run before the OS lock and before any publication transaction.
  * `coordinated`: the caller publishes this mutation itself through the coordinator, whose
@@ -1127,13 +1134,26 @@ export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequ
   }
   const prepared = prepareInlineOrSegmentedMutation(unbounded, row, _config, preparedIntent, signal, options,
     row.operation === 'delete_page' ? NOT_A_GUEST_WRITE : await prepareGuestWrite(unbounded, row, preparedIntent?.content ?? row.intent?.content));
-  if (row.operation !== 'edit_page' || !row.authority.remote || !isUnpinnedSectionAdd(row.intent)) return prepared;
-  // This add meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
-  // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
-  return prepared.catch(async error => {
-    await authorizeStoredRequest(unbounded, row);
-    await authorizeStdioMember(unbounded, row.authority);
-    throw error;
+  if (row.operation !== 'edit_page' || !row.authority.remote) return prepared;
+  // The page can fall below the connection's read floor while the edit waits, so this asks on the text that was read, and on the locked page.
+  const belowFloor = (engine: BrainEngine) => editsBelowReadFloor(engine, row.authority, row.page_id, row.intent);
+  return prepared.then(ready => {
+    const { validate, apply } = ready;
+    let withheld = false;
+    ready.validate = async tx => { await validate?.(tx); withheld = await belowFloor(tx); };
+    ready.apply = async (tx, preimage) => {
+      const outcome = await apply(tx, preimage);
+      return withheld ? { ...Object.fromEntries(BLIND_ADD_FIELDS.flatMap(key => key in outcome ? [[key, outcome[key]]] : [])), diff_withheld: true } : outcome;
+    };
+    return ready;
+  }, async error => {
+    // An add without a revision meets a page its caller may never have read, and a refusal names the page's headings: a caller that lost the
+    // page since submitting gets the authority refusal instead. Checked after the read, so it covers the text that was read.
+    if (isUnpinnedSectionAdd(row.intent)) {
+      await authorizeStoredRequest(unbounded, row);
+      await authorizeStdioMember(unbounded, row.authority);
+    }
+    throw await belowFloor(unbounded) ? withoutPageText(error, row.slug) : error;
   });
 }
 

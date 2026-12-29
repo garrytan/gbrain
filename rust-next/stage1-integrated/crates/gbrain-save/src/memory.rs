@@ -388,6 +388,19 @@ impl Ask<'_> {
         })
     }
 
+    /// What `correct` has to know of a fact to put the right one in its place: the same source, about the same, for the same readers.
+    pub fn where_a_fact_is(&self) -> Result<Value> {
+        let id = given(self.p.fact_id.as_ref().unwrap_or(&Value::Null))?;
+        let (fact, page) = self.fact(&id)?;
+        let about = self.host.store().snapshot()?;
+        let about = about.read_page(&self.who.caller, fact.about)?;
+        let is_private = page.is_private() || fact.visibility == "private";
+        Ok(json!({
+            "source_id": page.source, "about": about.map_or(fact.subject, |p| p.slug), "is_current": fact.expired_at.is_empty(),
+            "visibility": self.visibility(&page.source, is_private), "is_private": is_private,
+        }))
+    }
+
     /// A fact he may read, and the page it is written on.
     fn fact(&self, id: &str) -> Result<(rows::Fact, Shown)> {
         let now = self.host.store().snapshot()?;
