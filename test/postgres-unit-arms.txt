@@ -997,6 +997,7 @@ test/page-text-scan-limit.test.ts
 test/page-write-crlf-checkout-13834.test.ts
 test/paged-read-tie-order.test.ts
 test/pages-move-after.test.ts
+test/pages-move-readers.test.ts
 test/pages-move.test.ts
 test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
