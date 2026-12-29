@@ -40,7 +40,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'publication_refusals', 'segmented_tiling', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
   'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
-  'claimed_folder_sync', 'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
+  'claimed_folder_sync', 'connection', 'rust_saves', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
   // Child safety: an alert or request from a child's device never reached the parent.
@@ -50,6 +50,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
+  'rust_embeddings', 'rust_files', 'rust_upkeep',
   'abandoned_threads', 'access_audience_members', 'access_labelled_only_members', 'access_members_read_lineage',
   'access_owner_reads_restricted', 'access_page_readers_backfill', 'access_pages_read_by_nobody',
   'access_policy_invalid', 'access_policy_pending', 'access_policy_store_mismatch', 'access_policy_widening_held',
