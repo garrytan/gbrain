@@ -11,7 +11,7 @@
 import type { BrainEngine } from './engine.ts';
 import { loadConfig, loadConfigWithEngine } from './config.ts';
 import { isBulkConfigExcludedKey, loadConfigSnapshot } from './config-snapshot.ts';
-import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult } from './content-sanity.ts';
+import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult, type JunkDisposition } from './content-sanity.ts';
 import { carryStoredQuarantineOverride, dropClassifierMarkers, hasCurrentQuarantineOverride, QUARANTINE_OVERRIDE_KEY, withQuarantineOverride } from './quarantine-override.ts';
 import { logContentSanityAssessment } from './audit/content-sanity-audit.ts';
 import { buildEmbedSkipMarker, EMBED_SKIP_KEY } from './embed-skip.ts';
@@ -55,7 +55,8 @@ export interface ImportSanityConfig {
   cs: ContentSanityConfig;
   disabled: boolean;
   extraLiterals: ReturnType<typeof loadOperatorLiterals>;
-  junkDisposition: 'quarantine' | 'reject';
+  /** The operator's `content_sanity.junk_disposition`; undefined = the default (a built-in pattern flags, an operator literal quarantines). */
+  junkDisposition?: JunkDisposition;
   /** #5575 `write_gate.external_mode` / `write_gate.agent_mode` (DB plane, local-only); absent = defaults. */
   writeGate?: WriteGateConfig;
 }
@@ -69,6 +70,11 @@ export interface ImportSanityConfig {
  */
 export function loadImportSanityConfig(engine: BrainEngine): Promise<ImportSanityConfig> {
   return sliceMemo(engine, 'import-sanity', () => readImportSanityConfig(engine));
+}
+
+/** A known `junk_disposition` value, or undefined for an unset or unknown one. */
+export function junkDispositionOf(value: unknown): JunkDisposition | undefined {
+  return value === 'flag' || value === 'quarantine' || value === 'reject' ? value : undefined;
 }
 
 async function readImportSanityConfig(engine: BrainEngine): Promise<ImportSanityConfig> {
@@ -95,7 +101,7 @@ async function readImportSanityConfig(engine: BrainEngine): Promise<ImportSanity
   return {
     cs, disabled,
     extraLiterals: cs.junk_patterns_enabled !== false && !disabled ? loadOperatorLiterals() : [],
-    junkDisposition: cs.junk_disposition === 'reject' ? 'reject' : 'quarantine',
+    junkDisposition: junkDispositionOf(cs.junk_disposition),
     writeGate: parseWriteGateConfig({ external_mode: externalMode, agent_mode: agentMode }),
   };
 }
@@ -130,7 +136,7 @@ export interface ContentDispositionContext {
 export interface ContentDisposition {
   quarantined: boolean;
   flagged: boolean;
-  flagReason?: 'markup_heavy' | 'oversized' | 'instruction_like';
+  flagReason?: 'markup_heavy' | 'oversized' | 'junk_pattern' | 'instruction_like';
   /** The write-gate assessment, when the caller passed `writeGate`. */
   gate: WriteGateAssessment | null;
   /** Records the gate's flag/quarantine receipt for the written page inside the publication transaction. */
@@ -147,11 +153,12 @@ export interface ContentDisposition {
  * Content sanity:
  *   - kill-switch (`content_sanity.disabled` / `GBRAIN_NO_SANITY=1`): assess
  *     and audit as a bypass, loud stderr per offending ingest, write anyway.
- *   - hard-block (junk pattern or operator literal) under
- *     `junk_disposition: reject`: throw ContentSanityBlockError, the single
- *     throw point every wrapper (import errors, put_page envelope, sync
- *     failure record) already handles; otherwise quarantine (hidden, zero
- *     chunks, reviewable via `gbrain quarantine list`).
+ *   - junk pattern: `content_flag`, page stays searchable.
+ *   - operator literal: quarantine (hidden, zero chunks, reviewable via
+ *     `gbrain quarantine list`).
+ *   - `content_sanity.junk_disposition` overrides both: `flag`, `quarantine`,
+ *     or `reject` (throw ContentSanityBlockError, the single throw point every
+ *     wrapper (import errors, put_page envelope, sync failure record) handles).
  *   - soft-block (oversize without a junk hit): `embed_skip` plus a
  *     `content_flag`, so chunks stay empty and old chunks are purged.
  *   - markup-heavy: `content_flag`, page stays searchable.
@@ -171,9 +178,6 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
   let pageFlagReason: ContentDisposition['flagReason'];
   const sanityCfg = await loadImportSanityConfig(engine);
   const sanityDisabled = sanityCfg.disabled;
-  // Disposition for the high-confidence junk path: quarantine (hide) by
-  // default, or reject (throw → sync-failure) when the operator opts in.
-  const junkDisposition = sanityCfg.junkDisposition;
   const sanityResult = await carryStoredQuarantineOverride(engine, parsed, assessImportSanity(parsed, sanityCfg, ctx.bodyBytes, ctx.defaultBytesBlock), { slug, sourceId, stripped: ctx.stripped });
   if (!sanityDisabled && !sanityResult.shouldQuarantine && sanityResult.flag_reason !== 'oversized' && (parsed.frontmatter[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') {
     delete parsed.frontmatter[EMBED_SKIP_KEY];
@@ -194,8 +198,8 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
       );
     }
   } else if (sanityResult.shouldQuarantine) {
-    // High-confidence junk (Cloudflare/CAPTCHA pattern or operator
-    // literal). The detail names which fired.
+    // An operator literal, or a built-in pattern the operator chose to hide
+    // or refuse. The detail names which fired.
     const detail = [
       ...sanityResult.junk_pattern_matches,
       ...sanityResult.literal_substring_matches,
@@ -203,7 +207,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
     const reason = sanityResult.junk_pattern_matches.length > 0
       ? 'junk_pattern'
       : 'literal_substring';
-    if (junkDisposition === 'reject') {
+    if (sanityCfg.junkDisposition === 'reject') {
       // Operator opted into hard-block. Throw with PAGE_QUARANTINE so
       // classifyErrorCode bins it. Existing exception flow at every
       // wrapper site (import errors counter, put_page MCP envelope,
@@ -213,7 +217,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
       });
       throw new ContentSanityBlockError(sanityResult);
     }
-    // Default: quarantine (hide). Page lands with the marker, writes
+    // Quarantine (hide). Page lands with the marker, writes
     // zero chunks (chunking guard below widens to isQuarantined), is
     // excluded from search via QUARANTINE_FILTER_FRAGMENT, reviewable
     // via get_page / `gbrain quarantine list`.
@@ -228,7 +232,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
       `[gbrain] content-sanity quarantine: ${slug} — ${detail} (hidden from search, reviewable via 'gbrain quarantine list')\n`,
     );
   } else if (sanityResult.shouldFlag) {
-    // Fuzzy markup-heavy OR oversize. The page stays usable; the agent
+    // Junk pattern, fuzzy markup-heavy OR oversize. The page stays usable; the agent
     // gets warned (Garry's paradigm — "this is odd, you decide").
     const flagReason = sanityResult.flag_reason!; // non-null when shouldFlag
     const flagDetail = sanityResult.reason_messages.join('; ');
@@ -252,13 +256,13 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
         `[gbrain] content-sanity flag (oversized): ${slug} (${sanityResult.bytes} bytes) — page lands, embedding skipped, agent warned`,
       );
     } else {
-      // markup_heavy: page ingests NORMALLY (keeps chunks, embeds). The
+      // markup_heavy or junk_pattern: page ingests NORMALLY (keeps chunks, embeds). The
       // content_flag marker rides along for the agent warning.
       logContentSanityAssessment(slug, sourceId ?? 'default', sanityResult, {
         disposition: 'flag',
       });
       process.stderr.write(
-        `[gbrain] content-sanity flag (markup_heavy): ${slug} (ratio ${sanityResult.markup_ratio?.toFixed(2)}) — stays searchable, agent warned\n`,
+        `[gbrain] content-sanity flag (${flagReason}): ${slug} (${flagReason === 'junk_pattern' ? [...sanityResult.junk_pattern_matches, ...sanityResult.literal_substring_matches].join(', ') : `ratio ${sanityResult.markup_ratio?.toFixed(2)}`}) — stays searchable, agent warned\n`,
       );
     }
   } else if (sanityResult.reasons.includes('oversize_warn')) {
@@ -344,6 +348,7 @@ export function assessImportSanity(page: Pick<ParsedMarkdown, 'compiled_truth' |
     prose_check_enabled: cfg.cs.prose_check_enabled,
     page_kind: page.type,
     extra_literals: cfg.extraLiterals,
+    junk_disposition: cfg.junkDisposition,
     // #4702: the file plane is hand-edited JSON.
     disabled_patterns: Array.isArray(cfg.cs.disabled_patterns) ? cfg.cs.disabled_patterns : undefined,
   }), page);

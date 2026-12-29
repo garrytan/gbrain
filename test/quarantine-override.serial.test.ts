@@ -72,6 +72,8 @@ const managedPut = async (content: string) => {
 beforeAll(async () => {
   home = realpathSync.native(mkdtempSync(join(tmpdir(), 'gbrain-quarantine-6259-')));
   ({ engine, close } = await isolatedSharedSkillsEngine());
+  // These cases need hidden pages: the operator chose to hide junk (a junk pattern only flags by default).
+  await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
 }, 120_000);
 afterAll(async () => {
   await withEnv({ GBRAIN_HOME: home }, async () => { await disposePersistenceConsumer(engine); });
@@ -211,6 +213,7 @@ describe('untrusted writers and quarantine_override (#6259)', () => {
     const { engine: plain, close: closePlain } = await isolatedSharedSkillsEngine();
     const saved = engine;
     engine = plain;
+    await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
     try { await fn(); } finally { engine = saved; await closePlain(); }
   });
   const put = async (content: string, remote: boolean) => {

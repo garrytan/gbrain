@@ -42,7 +42,7 @@ export type ContentSanityEventType =
   | 'hard_block'   // legacy alias for the reject path (pre-v0.42)
   | 'quarantine'   // junk → hidden, page landed with quarantine marker
   | 'reject'       // junk → thrown (junk_disposition: reject)
-  | 'flag'         // fuzzy markup-heavy or oversize → content_flag, stays searchable
+  | 'flag'         // junk pattern or markup-heavy → content_flag, stays searchable
   | 'soft_block'   // oversize → embed_skip
   | 'warn';
 

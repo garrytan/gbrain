@@ -389,6 +389,7 @@ describe('assessContentSanity — reason ordering', () => {
       timeline: '',
       title: '',
       bytes_block: 500_000,
+      junk_disposition: 'quarantine',
     });
     expect(r.reasons).toContain('oversize_block');
     expect(r.reasons).toContain('junk_pattern');
@@ -557,10 +558,11 @@ describe('assessContentSanity — v0.42 interstitial patterns', () => {
     ['Checking your browser before accessing example.com', 'cloudflare_checking_browser'],
     ['cf-browser-verification token here', 'cf_browser_verification'],
     ['Please enable JavaScript and cookies to continue', 'enable_javascript_cookies'],
-  ])('body %j → quarantine signal (%s)', (body, pattern) => {
+  ])('body %j → flagged and searchable; hidden when the operator chose quarantine (%s)', (body, pattern) => {
     const r = assessContentSanity({ compiled_truth: body, timeline: '', title: 'x' });
     expect(r.junk_pattern_matches).toContain(pattern);
-    expect(r.shouldQuarantine).toBe(true);
+    expect(r).toMatchObject({ shouldQuarantine: false, shouldFlag: true, flag_reason: 'junk_pattern', shouldSkipEmbed: false });
+    expect(assessContentSanity({ compiled_truth: body, timeline: '', title: 'x', junk_disposition: 'quarantine' })).toMatchObject({ shouldQuarantine: true, shouldFlag: false });
   });
 });
 
@@ -608,7 +610,7 @@ describe('assessContentSanity — confidence split (Q1=A)', () => {
     const r = assessContentSanity({ compiled_truth: body, timeline: '', title: 'nav' });
     // No junk pattern / literal → quarantine must stay false even though markup tripped.
     expect(r.shouldQuarantine).toBe(false);
-    expect(r.shouldHardBlock).toBe(false); // alias parity
+    expect(r.shouldHardBlock).toBe(false);
   });
 
   test('A1/A2 FP guard: small page below bytes_warn never enters prose pass, never flags', () => {
@@ -646,13 +648,21 @@ describe('assessContentSanity — confidence split (Q1=A)', () => {
     expect(r.markup_ratio).toBeNull();
   });
 
-  test('junk + oversize → quarantine wins (no flag, no embed_skip)', () => {
-    const r = assessContentSanity({
+  test('an operator literal still hides by default, and `flag` keeps it searchable', () => {
+    const page = { compiled_truth: 'Sign in to continue reading.', timeline: '', title: 't', extra_literals: [{ name: 'auth_wall', substring: 'sign in to continue' }] };
+    expect(assessContentSanity(page)).toMatchObject({ shouldQuarantine: true, shouldFlag: false });
+    expect(assessContentSanity({ ...page, junk_disposition: 'flag' })).toMatchObject({ shouldQuarantine: false, shouldFlag: true, flag_reason: 'junk_pattern' });
+  });
+
+  test('junk + oversize → oversized flag by default; quarantine wins when the operator chose it (no flag, no embed_skip)', () => {
+    const input = {
       compiled_truth: 'Cloudflare Ray ID: x\n' + 'a'.repeat(600_000),
       timeline: '',
       title: 't',
       bytes_block: 500_000,
-    });
+    };
+    expect(assessContentSanity(input)).toMatchObject({ shouldQuarantine: false, shouldSkipEmbed: true, shouldFlag: true, flag_reason: 'oversized' });
+    const r = assessContentSanity({ ...input, junk_disposition: 'quarantine' });
     expect(r.shouldQuarantine).toBe(true);
     expect(r.shouldSkipEmbed).toBe(false);
     expect(r.shouldFlag).toBe(false);
@@ -691,7 +701,7 @@ describe('assessContentSanity — content_sanity.disabled_patterns', () => {
   // mail, chat or transcripts holds none of that, but does hold people
   // writing ABOUT the things the patterns name — and `access_denied` is a
   // line-anchored body match, so a page whose body has a line starting
-  // "Access Denied …" is hidden from search even when the page is a
+  // "Access Denied …" matches even when the page is a
   // discussion of that error rather than an instance of it. Before this
   // option the escapes were `junk_patterns_enabled: false` (all patterns)
   // or `content_sanity.disabled` (which also turns off the size gates).
@@ -704,13 +714,13 @@ describe('assessContentSanity — content_sanity.disabled_patterns', () => {
   test('the pattern trips by default', () => {
     const r = assessContentSanity(page);
     expect(r.junk_pattern_matches).toContain('access_denied');
-    expect(r.shouldQuarantine).toBe(true);
+    expect(r.flag_reason).toBe('junk_pattern');
   });
 
   test('naming it in disabled_patterns lets the page through', () => {
     const r = assessContentSanity({ ...page, disabled_patterns: ['access_denied'] });
     expect(r.junk_pattern_matches).not.toContain('access_denied');
-    expect(r.shouldQuarantine).toBe(false);
+    expect(r.shouldFlag).toBe(false);
   });
 
   test('disabling one pattern leaves the others live', () => {

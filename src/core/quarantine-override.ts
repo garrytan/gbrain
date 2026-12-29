@@ -65,7 +65,7 @@ export function dropClassifierMarkers(parsed: ParsedMarkdown): void {
 /**
  * The gate verdict for a write whose gate-owned markers were stripped (every
  * caller except an owner-tier path): when the classifier would hide or
- * markup-flag the page, the stored override is carried forward if it still
+ * flag the page, the stored override is carried forward if it still
  * binds this exact title, type and body, so an edit that leaves them
  * unchanged (a tag edit) does not re-hide a cleared page. The stored row is
  * read only on that path, so a clean write costs no extra statement (#6007
@@ -73,7 +73,7 @@ export function dropClassifierMarkers(parsed: ParsedMarkdown): void {
  */
 export async function carryStoredQuarantineOverride(engine: Pick<BrainEngine, 'executeRaw'>, parsed: ParsedMarkdown, result: ContentSanityResult,
   page: { slug: string; sourceId: string | undefined; stripped: boolean }): Promise<ContentSanityResult> {
-  if (!page.stripped || !(result.shouldQuarantine || result.flag_reason === 'markup_heavy')) return result;
+  if (!page.stripped || !(result.shouldQuarantine || result.flag_reason === 'markup_heavy' || result.flag_reason === 'junk_pattern')) return result;
   const [stored] = await engine.executeRaw<{ override: unknown }>(
     `SELECT frontmatter->'${QUARANTINE_OVERRIDE_KEY}' AS override FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`, [page.sourceId ?? 'default', page.slug]);
   const carried = overrideOf(stored?.override);
