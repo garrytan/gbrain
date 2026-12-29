@@ -62,6 +62,11 @@ gbrain facts relink --max-usd 5            # raise the model-tier cap (or: off)
 gbrain facts relink --json                 # machine-readable report (schema_version 1)
 ```
 
+Relink skips facts that are already in a page's Facts table, such as the ones
+held on `memory/unattributed`. For those, run `gbrain extraction-pending`: it
+lists each fact with the `gbrain remember` command that links it once you know
+what it is about.
+
 Relink finds a subject in three tiers, cheapest first: the page a fact was
 extracted from, a unique entity named in the text, and finally the configured
 fact-extraction model (`facts.extraction_model`) for whatever is left. The
@@ -75,8 +80,9 @@ the entity page's `## Facts` fence exactly as a fresh `remember` with that
 entity would write it (the canonical file too, when the source writes
 through). Its context cell records how it was linked (`entity relinked from
 mention`, `... from page`, `... by model (<model>)`). An exact duplicate of a
-fact the entity already has is retired: expired, kept in history, never
-deleted. Relink never creates pages and never supersedes a fact.
+fact the entity already has (the same text, dates and claim fields) is retired:
+expired, kept in history, never deleted. The same text with another month, date
+or number is another fact and is linked. Relink never creates pages and never supersedes a fact.
 
 ### Large brains: continue where you stopped
 

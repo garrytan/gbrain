@@ -559,6 +559,9 @@ test/facts-table-note.test.ts
 test/facts-takes-own-text-13031.test.ts
 test/facts-unknown-event-date-10288.test.ts
 test/facts/idf-veto-integration.test.ts
+test/facts/number-marks-13216.test.ts
+test/facts/real-change-ends-old-fact-13216.test.ts
+test/facts/same-claim-text-13216.test.ts
 test/federated-local-reads-12126.test.ts
 test/federation-exposure-private-9068.test.ts
 test/fence-absent-append-keeps-rows.test.ts
@@ -1261,6 +1264,7 @@ test/remember-pageless-entity-gst2446.test.ts
 test/remember-private-page-other-source.test.ts
 test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
+test/remember-saves-what-is-new.test.ts
 test/remember-segmented-entity-9213.test.ts
 test/remember-share-gst2243.test.ts
 test/remember-strict-held-gst2492.test.ts
