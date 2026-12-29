@@ -40,7 +40,7 @@ case "$GSKILLS_MODE" in
   nested) mkdir -p "$HOME/.claude/skills/pdf" && printf -- '---\\nname: pdf\\ndescription: Make a PDF from notes\\n---\\nDo it.\\n' > "$HOME/.claude/skills/pdf/SKILL.md"
     "$GBRAIN_BIN" setup claude-code --skill-loading resolve --json > "$HOME/nested.json" 2> "$HOME/nested.err"; echo $? > "$HOME/nested.code"
     answer installed null "GSkills added: 1 skill." null null ;;
-  *) mkdir -p "$HOME/.gskills"; answer installed null "GSkills added: 62 skills for you. Remove: gskills uninstall" '{"state":"on","text":"${SKILLS_NOTICE.replace('\n', '\\n')}","agent":"Agent: show it."}' null ;;
+  *) mkdir -p "$HOME/.gskills"; answer installed null "GSkills added: 62 skills for you. Remove: gskills uninstall" '{"state":"on","text":"${SKILLS_NOTICE.replaceAll('\n', '\\n')}","agent":"Agent: show it."}' null ;;
 esac
 `;
 
