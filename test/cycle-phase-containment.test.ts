@@ -68,7 +68,7 @@ test('abort, a lost lease and budget exhaustion are never contained', async () =
   await expect(timeContainedPhase(containment(), 'embed', async () => { throw abortError; })).rejects.toBe(abortError);
   await expect(timeContainedPhase(containment(), 'sync', async () => { throw new LockStolenError('cycle-lock'); }))
     .rejects.toBeInstanceOf(LockStolenError);
-  await expect(timeContainedPhase(containment(), 'consolidate', async () => {
+  await expect(timeContainedPhase(containment(), 'embed', async () => {
     throw new BudgetExhausted('cap reached', { reason: 'cost', spent: 1, cap: 1 });
   })).rejects.toBeInstanceOf(BudgetExhausted);
 });
