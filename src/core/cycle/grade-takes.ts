@@ -540,7 +540,7 @@ export async function defaultEvidenceRetriever(
 ): Promise<string> {
   try {
     // The question is the take: on a page its owner marked embed_skip it is looked up by its words, not sent to be embedded.
-    const [marked] = await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1 AND ${embedSkippedByOwnerSql('p')}`, [take.page_id]);
+    const [marked] = take.page_id ? await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1 AND ${embedSkippedByOwnerSql('p')}`, [take.page_id]) : [];
     const hits = await hybridSearch(engine, take.claim, withLiteralQueryOperators({
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       ...(marked ? { decide: { keywordOnly: true } } : {}),
