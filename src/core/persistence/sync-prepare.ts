@@ -77,7 +77,7 @@ import { clearSyncSlice, writeSyncSlice, type SyncSliceState } from './sync-slic
 import { CHECKPOINT_MOVED_MESSAGE, emptySyncScope, pinnedSlugModeMismatch, slugModeMismatchCause } from './sync-slug-mode.ts';
 import { readPagePurgeTombstones } from './page-purge.ts';
 import { recordSyncDeleteTombstone } from './sync-delete-tombstones.ts';
-import { sameReaders } from './moved-pages.ts';
+import { sameReaders } from './same-readers.ts';
 import { markMovedOn } from './moved-on.ts';
 import { carryPageRecords } from '../page-state/carry-records.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';

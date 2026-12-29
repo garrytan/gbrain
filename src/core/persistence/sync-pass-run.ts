@@ -77,7 +77,7 @@ import { SIZE_STATE_SAMPLE, type SyncSizeStates } from '../page-embedding-budget
 import { massReconcileAllowed } from '../sync-reconcile.ts';
 import { keepDbHeadroom } from '../repair/keep-db-policy.ts';
 import { removalPendingChanged } from './sync-removal-pending.ts';
-import { sameReaders } from './moved-pages.ts';
+import { sameReaders } from './same-readers.ts';
 import { rereadLimits, rereadOnly, rereadOrder } from './sync-pass-reread.ts';
 
 /** Rounds a pass runs before it stops `not_converged` (design §3.1). */

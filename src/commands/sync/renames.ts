@@ -13,7 +13,7 @@ import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { carryPageRecords } from '../../core/page-state/carry-records.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
-import { sameReaders } from '../../core/persistence/moved-pages.ts';
+import { sameReaders } from '../../core/persistence/same-readers.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
   refusedRemovedPathMessage,
