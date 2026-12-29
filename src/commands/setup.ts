@@ -91,6 +91,7 @@ import {
 import {
   applyCodexSetup,
   CODEX_LAZY_START_KEY,
+  lazyStartSettled,
   CODEX_STARTUP_GRACE_KEY,
   codexSetupPaths,
   desiredCodexMcpEntry,
@@ -989,11 +990,11 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const brainCreate = !cfg;
     const initArgv = [launcher, 'init', '--pglite', ...(consent.providers.value === 'accepted' ? [] : ['--no-embedding']), '--json'];
     if (flags.dryRun) {
-      const unchanged = found.prior?.status === 'installed' && found.hooksCurrent && found.trustCurrent && found.grace.state !== 'absent' && found.lazyStart.state !== 'absent' && (found.mcp.state === 'current' || !!pluginOwner) && !brainCreate;
+      const unchanged = found.prior?.status === 'installed' && found.hooksCurrent && found.trustCurrent && found.grace.state !== 'absent' && lazyStartSettled(found.lazyStart) && (found.mcp.state === 'current' || !!pluginOwner) && !brainCreate;
       const steps: CodexSetupStep[] = [
         { step: 'receipt', action: unchanged ? 'keep' : 'write', detail: found.receiptPath },
         ...(brainCreate ? [{ step: 'brain' as const, action: 'write' as const, detail: `would run: ${initArgv.join(' ')}` }] : []),
-        { step: 'mcp', action: pluginOwner ? 'skip' : found.mcp.state === 'current' && found.grace.state !== 'absent' && found.lazyStart.state !== 'absent' ? 'keep' : 'write', detail: `[mcp_servers.${flags.name}] in ${found.configPath}${plan.stdioMember ? ` (serve --stdio-member ${plan.stdioMember})` : ''}${found.grace.state === 'absent' ? `, and ${CODEX_STARTUP_GRACE_KEY} = 0 (Codex waits for gbrain to start)` : ''}${found.lazyStart.state === 'absent' ? `, and ${CODEX_LAZY_START_KEY} = false under [features] (Codex starts gbrain with the session)` : ''}` },
+        { step: 'mcp', action: pluginOwner ? 'skip' : found.mcp.state === 'current' && found.grace.state !== 'absent' && lazyStartSettled(found.lazyStart) ? 'keep' : 'write', detail: `[mcp_servers.${flags.name}] in ${found.configPath}${plan.stdioMember ? ` (serve --stdio-member ${plan.stdioMember})` : ''}${found.grace.state === 'absent' ? `, and ${CODEX_STARTUP_GRACE_KEY} = 0 (Codex waits for gbrain to start)` : ''}${found.lazyStart.state === 'absent' ? `, and ${CODEX_LAZY_START_KEY} = false under [features] (Codex starts gbrain with the session)` : found.lazyStart.state === 'stale' ? `, and ${CODEX_LAZY_START_KEY} taken out of [features] (the installed Codex does not know it)` : ''}` },
         { step: 'hooks', action: found.hooksCurrent ? 'keep' : 'write', detail: plan.events.length ? `${plan.events.join(', ')} in ${found.hooksPath}` : `no hooks (${found.hooksPath})` },
         { step: 'trust', action: found.trustCurrent ? 'keep' : 'write', detail: `trust entries for setup's groups in ${found.configPath}` },
         ...Object.keys(found.edited).map((event) => ({ step: 'hooks' as const, action: 'preserve' as const, detail: `${event} was edited after setup wrote it; kept` })),
