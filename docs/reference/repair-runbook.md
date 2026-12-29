@@ -3026,10 +3026,10 @@ command exists). It makes no model calls.
 - **The conversations count as unread again.** The next extraction reads them,
   and pays for them, again, and may save the same facts. Facts that stayed but
   that you did not confirm are replaced when their conversation is read again,
-  as in any new reading. A conversation that this extraction started and a later
-  one finished is read again whole. A very long one that is read in sections is
-  read again only where this extraction read it; with `--model`, only where a
-  fact was taken back.
+  as in any new reading. A finished conversation is read again whole. A very
+  long one that is read in sections, and one still being read, is read again
+  only where this extraction read it; a section where it found nothing can stay
+  read when a later extraction or `--model` is involved.
 - **Not restored:** a fact another part of gbrain did not save because the run
   had already saved the same one. The run's report page under `extracts/`
   stays.

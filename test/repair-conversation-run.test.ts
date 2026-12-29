@@ -335,44 +335,92 @@ for (const backend of testBackends()) for (const kind of ['unmanaged', 'managed'
 
     await approve(w, await repair(w, ['--since', since, '--until', until]));
     expect(await activeFacts(engine)).toEqual([]);
-    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 3, 4, 5, 6], [], [-1, 0, 1]]);
+    expect([await recorded(engine, PLAN), await recorded(engine, PRICE), await recorded(engine, OTHER)]).toEqual([[1, 3, 4, 5, 6], [0], [-1, 0, 1]]);
   }), 120_000);
 
   test('of a long conversation, exactly the text of the taken-back facts is paid for again', world(async w => {
     const { engine } = w;
     // A managed brain reads a conversation that grew whole again, so it has no sections to keep.
     if (w.root) return;
-    const slug = 'conversations/2025-01-01-long', facts = async () => (await engine.executeRaw<{ id: number; fact: string }>(
-      'SELECT id, fact FROM facts WHERE source_markdown_slug=$1 AND source=$2 AND expired_at IS NULL ORDER BY fact', [slug, RUN])).map(row => ({ id: Number(row.id), fact: row.fact }));
     await fixture(engine, async () => { for (const key of [PAGE_EMBED_CAP_KEY, PAGE_DERIVATION_CAP_KEY]) await engine.setConfig(key, 'off'); });
-    // Three runs: the long page, more turns of its last day, and new days after the run to take back.
-    let body = chatDays(0, 100, 1);
-    await put(w, slug, chatPage('Long', body));
-    expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.body_storage).toBe('segmented');
-    const first = (await read(engine, slug)).calls;
-    const kept = await facts();
-    body += `\n\n${turns(99, 50, 60, 1)}`;
-    await put(w, slug, chatPage('Long', body));
-    const since = await databaseInstant(engine);
-    await Bun.sleep(5);
-    const run = (await read(engine, slug)).calls;
-    const until = await databaseInstant(engine);
-    await Bun.sleep(5);
-    await put(w, slug, chatPage('Long', `${body}\n\n${chatDays(100, 3, 1)}`));
-    const later = (await read(engine, slug)).calls;
-    const before = await facts();
-    expect([first.length > 100, run.length > 0, run.length < 10, later.length > 0]).toEqual([true, true, true, true]);
+    // The long page, more turns of its last day, and either nothing or new days after the run to take back.
+    for (const grows of [false, true]) {
+      const slug = `conversations/2025-01-01-long-${grows}`, facts = async () => (await engine.executeRaw<{ id: number; fact: string }>(
+        'SELECT id, fact FROM facts WHERE source_markdown_slug=$1 AND source=$2 AND expired_at IS NULL ORDER BY fact', [slug, RUN])).map(row => ({ id: Number(row.id), fact: row.fact }));
+      let body = chatDays(0, 100, 1);
+      await put(w, slug, chatPage(`Long ${grows}`, body));
+      expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.body_storage).toBe('segmented');
+      const first = (await read(engine, slug)).calls;
+      const kept = await facts();
+      body += `\n\n${turns(99, 50, 60, 1)}`;
+      await put(w, slug, chatPage(`Long ${grows}`, body));
+      const since = await databaseInstant(engine);
+      await Bun.sleep(5);
+      const run = (await read(engine, slug)).calls;
+      const until = await databaseInstant(engine);
+      await Bun.sleep(5);
+      let later: string[] = [];
+      if (grows) {
+        await put(w, slug, chatPage(`Long ${grows}`, `${body}\n\n${chatDays(100, 3, 1)}`));
+        later = (await read(engine, slug)).calls;
+      }
+      const before = await facts();
+      expect([first.length > 100, run.length > 0, run.length < 10, later.length > 0]).toEqual([true, true, true, grows]);
 
-    await approve(w, await repair(w, ['--since', since, '--until', until]));
-    const again = (await read(engine, slug)).calls;
-    expect(again.filter(text => first.includes(text) || later.includes(text)).length).toBe(0);
-    expect(again.sort().map(text => text.slice(0, 160))).toEqual(run.sort().map(text => text.slice(0, 160)));
-    const after = await facts();
-    expect(after.map(f => f.fact)).toEqual(before.map(f => f.fact));
-    const ids = new Set(after.map(f => f.id));
-    expect(before.filter(f => !ids.has(f.id)).length).toBe(again.length);
-    expect(kept.filter(f => ids.has(f.id)).length).toBeGreaterThan(100);
+      await approve(w, await repair(w, ['--since', since, '--until', until]));
+      const again = (await read(engine, slug)).calls;
+      expect(again.filter(text => first.includes(text) || later.includes(text)).length).toBe(0);
+      expect(again.sort().map(text => text.slice(0, 160))).toEqual(run.sort().map(text => text.slice(0, 160)));
+      const after = await facts();
+      expect(after.map(f => f.fact)).toEqual(before.map(f => f.fact));
+      const ids = new Set(after.map(f => f.id));
+      expect(before.filter(f => !ids.has(f.id)).length).toBe(again.length);
+      expect(kept.filter(f => ids.has(f.id)).length).toBeGreaterThan(100);
+    }
   }), 300_000);
+
+  test('of a conversation several runs are still reading, only the sections of the run taken back are paid for again', world(async w => {
+    const { engine } = w;
+    const slug = 'conversations/2025-01-01-stopped';
+    const progress = async () => (await engine.executeRaw<{ output: { segment_count: number; staged?: boolean; completed: Array<{ ordinal: number }> } }>(
+      "SELECT output FROM page_segment_derivations WHERE pipeline='conversation_facts' AND occurrence_id=0 AND page_id=(SELECT id FROM pages WHERE slug=$1)", [slug])).map(row => row.output)[0]!;
+    const stopped = async () => {
+      const since = await databaseInstant(engine);
+      await Bun.sleep(5);
+      await expect(read(engine, slug, { abortAfter: 2 })).rejects.toThrow('aborted');
+      const until = await databaseInstant(engine);
+      await Bun.sleep(5);
+      return ['--since', since, '--until', until];
+    };
+    const take = async (window: string[]) => approve(w, await repair(w, window));
+    // A first reading: its facts are on the page while it goes on. Three stopped runs, and the one in the middle goes.
+    await put(w, slug, chatPage('Stopped', chatDays(0, 4, 2)));
+    const start = await databaseInstant(engine, { floor: true });
+    await stopped();
+    const middle = await stopped();
+    await stopped();
+    expect(await progress()).toMatchObject({ segment_count: 10, completed: [0, 1, 2, 3, 4, 5].map(ordinal => ({ ordinal })) });
+    await take(middle);
+    expect((await progress()).completed.map(section => section.ordinal)).toEqual([0, 1, 4, 5]);
+    expect((await read(engine, slug)).calls.length).toBe(6);
+    expect((await activeFacts(engine)).length).toBe(10);
+    const whole = ['--since', start, '--until', await databaseInstant(engine)];
+
+    // The page grew: its new reading is kept beside the old facts until it is whole.
+    await put(w, slug, chatPage('Stopped', `${chatDays(0, 4, 2)}\n\n${chatDays(4, 2, 2)}`));
+    await stopped();
+    const replaced = await stopped();
+    await stopped();
+    const { segment_count: sections, staged } = await progress();
+    expect([staged, (await progress()).completed.length]).toEqual([true, 6]);
+    await take(replaced);
+    expect((await progress()).completed.map(section => section.ordinal)).toEqual([0, 1, 4, 5]);
+    await take(whole);
+    expect(await activeFacts(engine)).toEqual([]);
+    expect((await progress()).completed.map(section => section.ordinal)).toEqual([0, 1, 4, 5]);
+    expect((await read(engine, slug)).calls.length).toBe(sections - 4);
+    expect((await activeFacts(engine)).length).toBe(sections);
+  }), 120_000);
 
   test('a conversation one run started and a later run finished is read again', world(async w => {
     const { engine } = w;

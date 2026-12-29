@@ -26,6 +26,7 @@
 import type { GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { stagedOccurrenceIdForOrdinal, WHOLE_PAGE_OCCURRENCE_ID } from '../facts/conversation-page-progress.ts';
 import { bumpConversationPublicationSeq } from '../facts/conversation-publication.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { normalizeClaimWhitespace, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence } from '../facts-fence.ts';
@@ -34,6 +35,7 @@ import { CONSOLIDATION_KIND } from '../generations/adapters/fact-rows.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+import type { SegmentDerivationInput } from '../page-body/derivations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { withTrustKeep } from '../persistence/context.ts';
@@ -286,7 +288,7 @@ export const conversationRunRepair: RepairHandler = {
     if (!run.since) throw opError('invalid_params', `gbrain repair ${COMMAND} needs --since: when the run to take back started.`,
       'The extraction prints the exact command when it ends. --since takes an instant (2026-12-30T08:00:00Z) or an age (6h, 2d).');
     const now = await databaseInstant(engine);
-    const window: RunWindow = { since: run.since, until: run.until && run.until < now ? run.until : now, model: run.model ?? null };
+    const window: RunWindow = { since: run.since, until: run.until && ms(run.until) < ms(now) ? run.until : now, model: run.model ?? null };
     return planTakeBack(engine, scope, window, selection, hashOf, opts?.remote === false);
   },
   async apply(ctx, entry, opts): Promise<RepairItemOutcome> {
@@ -579,22 +581,36 @@ async function takeBackPage(tx: BrainEngine, sourceId: string, id: string, windo
   counts.given_back += older.length;
   const [current] = await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, page.slug]);
   if (!current) return;
-  // Read again: the records only the run wrote, and in any other the windows of the facts just taken back. What else is recorded as read stays, but the progress of a page read whole (0 and below) goes as one.
-  const found = goes.length ? await tx.executeRaw<{ id: number | string; sha: string }>(`SELECT DISTINCT source_window->>'occurrence_id' AS id, source_window->>'window_text_sha' AS sha
-    FROM facts WHERE id=ANY($1::bigint[]) AND source_window IS NOT NULL`, [goes]) : [];
-  const windows = new Map<number, Set<string>>();
-  for (const row of found) windows.set(Number(row.id), (windows.get(Number(row.id)) ?? new Set()).add(row.sha));
-  const records = (await tx.executeRaw<{ id: number | string; own: boolean }>(`SELECT d.occurrence_id AS id, $4::text IS NULL AND ${readByRun('d', '$2', '$3')} AS own
-    FROM page_segment_derivations d WHERE d.page_id=$1 AND d.pipeline='conversation_facts'`, [current.id, window.since, window.until, window.model])).map(row => ({ id: Number(row.id), own: row.own }));
-  const whole = records.some(row => row.id <= 0 && (row.own || windows.has(row.id)));
-  const stay = records.filter(row => row.id > 0 ? !row.own : !whole).map(row => row.id);
-  if (stay.length < records.length) await tx.retireSegmentDerivations(Number(current.id), stay, { kind: 'conversation_facts' });
-  const shared = stay.filter(occurrence => occurrence > 0 && windows.has(occurrence));
-  if (shared.length) await tx.upsertSegmentDerivations((await tx.readSegmentDerivations(Number(current.id), { kind: 'conversation_facts', occurrenceIds: shared })).map(row => {
-    const output = (row.output ?? {}) as { windows?: Array<{ sha: string }> };
-    return { ...row, state: 'partial' as const, output: { ...output, windows: (output.windows ?? []).filter(w => !windows.get(row.occurrenceId)!.has(w.sha)) } };
-  }));
+  await readWindowsAgain(tx, Number(current.id), sourceId, page.slug, window, goes);
   await bumpConversationPublicationSeq(tx, sourceId, page.slug);
+}
+
+/**
+ * Makes the page's saved reading forget what the run read, window by window, and keeps every other window as paid for:
+ * a window goes when one of its facts was just taken back, and from a record only the run wrote, unless a fact that stays
+ * was found in it (an earlier run's window moves into the record of the section that grew). A replacement still being
+ * read holds its facts beside its progress (ids below 0), so there the run's own ids say what it read.
+ */
+async function readWindowsAgain(tx: BrainEngine, pageId: number, sourceId: string, slug: string, window: RunWindow, goes: number[]): Promise<void> {
+  const own = new Set(window.model ? [] : (await tx.executeRaw<{ id: number | string }>(`SELECT d.occurrence_id AS id FROM page_segment_derivations d
+    WHERE d.page_id=$1 AND d.pipeline='conversation_facts' AND ${readByRun('d', '$2', '$3')}`, [pageId, window.since, window.until])).map(row => Number(row.id)));
+  const found = await tx.executeRaw<{ at: string; gone: boolean }>(`SELECT DISTINCT (f.source_window->>'occurrence_id')||':'||(f.source_window->>'window_text_sha') AS at, f.id=ANY($3::bigint[]) AS gone
+    FROM facts f WHERE f.source_id=$1 AND ${onPage('f', '$2')} AND f.source=$4 AND f.source_window IS NOT NULL AND (f.expired_at IS NULL OR f.id=ANY($3::bigint[]))`, [sourceId, slug, goes, RUN_SOURCE]);
+  const gone = new Set(found.filter(row => row.gone).map(row => row.at)), stays = new Set(found.filter(row => !row.gone).map(row => row.at));
+  if (!own.size && !gone.size) return;
+  const rows = await tx.readSegmentDerivations(pageId, { kind: 'conversation_facts' });
+  const retired = new Set<number>(), trimmed: SegmentDerivationInput[] = [];
+  for (const row of rows) {
+    const id = row.occurrenceId, mine = own.has(id), list = id === WHOLE_PAGE_OCCURRENCE_ID ? 'completed' : 'windows';
+    if (id < WHOLE_PAGE_OCCURRENCE_ID) { if (mine) retired.add(id); continue; }
+    const output = (row.output ?? {}) as { staged?: boolean } & Partial<Record<typeof list, Array<{ ordinal: number; sha: string }>>>;
+    const read = output[list] ?? [];
+    const left = read.filter(w => output.staged ? !mine && !own.has(stagedOccurrenceIdForOrdinal(w.ordinal)) : !gone.has(`${id}:${w.sha}`) && (!mine || stays.has(`${id}:${w.sha}`)));
+    if (left.length < read.length && left.length) trimmed.push({ ...row, state: 'partial', output: { ...output, [list]: left } });
+    else if (left.length < read.length || (mine && !read.length)) retired.add(id);
+  }
+  if (retired.size) await tx.retireSegmentDerivations(pageId, rows.map(row => row.occurrenceId).filter(id => !retired.has(id)), { kind: 'conversation_facts' });
+  if (trimmed.length) await tx.upsertSegmentDerivations(trimmed);
 }
 
 /** Puts a fact's slot back from its marker, unless another row of the page took the slot's key meanwhile. */
