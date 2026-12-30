@@ -19,7 +19,7 @@ export function policyHookRemovalSteps(harness: PolicyHookHarness, home: string,
     if (other) return [{ step: 'policy', action: 'keep', detail: `gbrain's policy hooks in ${planned.path}: the '${other.name}' connection still uses this brain` }];
     const served = readServedFile(home);
     if ('snapshot' in served && served.snapshot.enforcement.mode === 'enforced') {
-      return [{ step: 'policy', action: 'keep', detail: `gbrain's policy hooks in ${planned.path}: this brain enforces your agent policy. To take them out, run gbrain policy enforce advisory in your own terminal, then gbrain setup ${harness} --remove` }];
+      return [{ step: 'policy', action: 'keep', detail: `gbrain's policy hooks in ${planned.path}: this brain enforces your agent policy. To take them out, run \`gbrain policy enforce advisory\` in your own terminal, then \`gbrain setup ${harness} --remove\` again` }];
     }
   }
   const done = opts.dryRun ? planned : removePolicyHook({ harness, paths });
