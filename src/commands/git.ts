@@ -660,7 +660,7 @@ export async function runGit(args: string[]): Promise<number> {
       } catch { /* best-effort */ }
     }
     if (failed.code === 'push_unconfirmed' || failed.code === 'integrate_conflict' || failed.code === 'commit_outside_source_root'
-      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused' || failed.code === 'git_hook_refused') {
+      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused' || failed.code === 'git_hook_refused' || failed.code === 'upstream_rewritten') {
       try {
         const bi = args.indexOf('--branch');
         const branch = bi !== -1 && args[bi + 1] ? args[bi + 1].replace(/^refs\/heads\//, '') : currentBranchOf(args);
@@ -669,7 +669,7 @@ export async function runGit(args: string[]): Promise<number> {
           const answered = d.helpers?.find(h => h.answered);
           appendPushLog('refused', branch, d.commit ?? '', `push_credential_refused: the host refused the credential git used (${d.kind === 'not_found' ? 'repository not found, HTTP 404' : 'HTTP 403'}${answered ? `, from ${answered.helper}${d.username ? ` for ${d.username}` : ''}` : ''})`);
         } else if (failed.code === 'git_hook_refused') appendPushLog('refused', branch, '', `git_hook_refused: ${String(failed.detail ?? '').replace(/\s+/g, ' ')}`);
-        else if (failed.code.startsWith('publish_')) appendPushLog('refused', branch, '', failed.code);
+        else if (failed.code.startsWith('publish_') || failed.code === 'upstream_rewritten') appendPushLog('refused', branch, '', failed.code);
         else appendPushLog(failed.code === 'integrate_conflict' ? 'conflict' : 'local-only', branch, failed.detail ?? '');
       } catch { /* best-effort */ }
     }

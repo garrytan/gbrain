@@ -65,11 +65,12 @@ export const JOURNAL_LIMITS_SQL=`SELECT key,value FROM config WHERE key LIKE 'pe
     UNION ALL SELECT NULL,CASE WHEN (SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass('pages_segmented_body_bytes_idx')) IS TRUE
       THEN (SELECT max(body_bytes) FROM pages WHERE body_storage='segmented')::text ELSE 'unindexed' END`;
 /**
- * Requests a writer admits at once when it lets them settle before admitting more: half the principal's outstanding-request
- * cap, at most 64, so other writers of the same principal keep room (repair windows; #9708 maintenance batches).
+ * Requests a writer admits at once when it lets them settle before admitting more (repair windows; #9708 maintenance
+ * batches): one publication group (PAGE_BATCH_GROUP_MAX), or half the principal's outstanding-request cap when that is less.
+ * Writes publish in the order they were admitted, so this is also how many of them somebody's save can find ahead of it.
  */
 export async function outstandingAdmissionWindow(engine:Pick<BrainEngine,'readJournalLimitRows'> & { kind?: string }):Promise<number> {
-  return Math.max(1,Math.min(64,Math.floor((await readJournalLimits(engine)).principalOutstanding/2)));
+  return Math.max(1,Math.min(8,Math.floor((await readJournalLimits(engine)).principalOutstanding/2)));
 }
 export async function readJournalLimits(engine:Pick<BrainEngine,'readJournalLimitRows'> & { kind?: string },overrides?:Partial<JournalLimits>):Promise<JournalLimits> {
   const rows=await engine.readJournalLimitRows();

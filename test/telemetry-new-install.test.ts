@@ -320,6 +320,11 @@ test('the one list of places that are asked', () => {
   for (const z of ['America/Los_Angeles', 'America/Argentina/Buenos_Aires', 'Asia/Tokyo', 'Australia/Sydney', 'Africa/Lagos', 'US/Pacific']) expect([z, asksLikeEurope(z)]).toEqual([z, false]);
 });
 
+test("the EU's regions overseas are asked, their neighbours are not", () => {
+  for (const z of ['America/Guadeloupe', 'America/Martinique', 'America/Cayenne', 'America/Marigot', 'Indian/Reunion', 'Indian/Mayotte']) expect([z, asksLikeEurope(z)]).toEqual([z, true]);
+  for (const z of ['America/Barbados', 'America/Paramaribo', 'Indian/Mauritius', 'Indian/Comoro']) expect([z, asksLikeEurope(z)]).toEqual([z, false]);
+});
+
 test("the account's own home is found whatever HOME says", async () => {
   const lookup = Bun.spawn({
     cmd: [process.execPath, '--no-env-file', '-e', `import { accountHome } from ${JSON.stringify(join(import.meta.dir, '../src/core/telemetry/new-install.ts'))}; process.stdout.write(String(accountHome()));`],

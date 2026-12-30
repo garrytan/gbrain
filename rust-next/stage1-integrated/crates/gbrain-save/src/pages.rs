@@ -1,6 +1,6 @@
 //! Reading, writing, deleting and restoring whole pages.
 
-use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, notice};
+use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice, tags_of_row};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
 use crate::kept::with_tables_of;
 use crate::page::{
@@ -76,21 +76,29 @@ impl Ask<'_> {
                 "Pass lines: { \"from\": 1, \"count\": 200 }.",
             );
         }
-        let name = self.name(name)?;
-        let Some(page) = self.find(&name)? else {
+        let Some((page, stored)) = self.find(name)? else {
+            let name = self.name(name)?;
             return if self.p.include_deleted {
                 self.get_deleted(&name)
             } else {
                 not_there(&name)
             };
         };
-        let (above, below) = parts(&page.seen);
+        let (above, below) = stored
+            .as_ref()
+            .map_or_else(|| parts(&page.seen), |b| (&*b.truth, &*b.timeline));
         let fields = &page.page.frontmatter;
         let mut out = json!({
             "slug": page.page.slug, "source_id": page.source, "type": page.page.kind, "title": page.page.title, "revision": revision(&page.seen),
             "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
             "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
         });
+        let mut notices = Vec::new();
+        if stored.is_some() {
+            out["tags"] = self.tags(&page)?.into();
+            out["persistence"] = json!({ "mode": "database", "file_written": false });
+            notices.push(notice("no_file", "This page came into this copy without a file, so it can be read here, but not changed."));
+        }
         // Whoever reads isn't kept from it by a disk that can't be read any further.
         let beside = match self.beside(&page) {
             Ok(0) => None,
@@ -98,9 +106,12 @@ impl Ask<'_> {
             Err(_) => Some("There may be facts, takes or timeline entries that are kept beside this page and aren't in its text. That can't be looked up now.".into()),
         };
         if let Some(said) = beside {
-            out["notices"] = vec![notice("kept_beside", &said)].into();
+            notices.push(notice("kept_beside", &said));
         }
-        if page.page.slug != name {
+        if !notices.is_empty() {
+            out["notices"] = notices.into();
+        }
+        if normal(name).ok().as_ref() != Some(&page.page.slug) && name.trim() != page.page.slug {
             out["resolved_slug"] = page.page.slug.clone().into();
         }
         // Lines are counted on into the timeline.
@@ -131,6 +142,11 @@ impl Ask<'_> {
         Ok(out)
     }
 
+    fn tags(&self, page: &Shown) -> Result<Vec<String>> {
+        let now = self.host.store().snapshot()?;
+        let row = now.unchecked().get::<Page>(page.number, 0)?;
+        Ok(tags_of_row(&page.page, &row.unwrap_or_default().kept))
+    }
     /// How many rows of a copied page its file doesn't say. Only its owner is told.
     fn beside(&self, page: &Shown) -> Result<usize> {
         if !self.owns(&self.access(), &page.source) {
@@ -163,7 +179,7 @@ impl Ask<'_> {
     fn around(&self, page: &Shown, chunk: u64) -> Result<(usize, usize)> {
         const AROUND: usize = 10;
         // A passage has the rows' own numbers.
-        let whole = if self.owns(&self.access(), &page.source) {
+        let whole = if page.path.is_empty() || self.owns(&self.access(), &page.source) {
             page.file.clone()
         } else {
             as_shown(&page.file, false)

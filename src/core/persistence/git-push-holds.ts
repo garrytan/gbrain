@@ -8,12 +8,13 @@
  * Read by doctor (`git_push_holds`) and `gbrain sync status`.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { Action } from '../agent-output.ts';
+import type { Action, Notice } from '../agent-output.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readIntegrateConflict, type IntegrateConflictState } from '../git/commit-push.ts';
+import { readUpstreamReplaced } from '../git/upstream-history.ts';
 
 /** The error codes of a Git effect whose commit is local but whose push did not land. */
-export const GIT_PUSH_CODES = ['git_push_unavailable', 'push_unconfirmed', 'integrate_conflict', 'publish_secret_found', 'publish_scan_unreadable', 'push_credential_refused', 'git_hook_refused'] as const;
+export const GIT_PUSH_CODES = ['git_push_unavailable', 'push_unconfirmed', 'integrate_conflict', 'publish_secret_found', 'publish_scan_unreadable', 'push_credential_refused', 'git_hook_refused', 'upstream_rewritten'] as const;
 
 export interface GitPushHold {
   source_id: string;
@@ -56,10 +57,32 @@ export async function readGitPushHolds(engine: BrainEngine, sourceIds?: string[]
   });
 }
 
+/**
+ * A write's answer says once per session that the source's Git backups wait because the remote's history was replaced.
+ * The local owner gets the checkout and the commands; a remote caller is told to ask the owner.
+ */
+export async function emitReplacedNotice(ctx: { engine: BrainEngine; remote?: boolean; emitNotice?: (notice: Notice) => void }, sourceId: string): Promise<void> {
+  if (!ctx.emitNotice) return;
+  const [waits] = await ctx.engine.executeRaw(`SELECT 1 FROM persistence_effects WHERE data ? 'parked' AND kind='git' AND state='failed' AND source_id=$1 AND NOT (data ? 'settled')
+    AND data->'parked' @> '[{"error_code":"upstream_rewritten"}]'::jsonb LIMIT 1`, [sourceId]);
+  if (!waits) return;
+  const hold = ctx.remote === false ? (await readGitPushHolds(ctx.engine, [sourceId])).find(held => held.codes.includes('upstream_rewritten')) : undefined;
+  ctx.emitNotice({ code: 'git_history_replaced', kind: 'degraded', dedupe_key: sourceId, escalation: { key: sourceId, level: 1 },
+    why: `The write is saved. The history of source ${sourceId}'s Git remote was replaced, so gbrain sends nothing there until the owner decides which history goes on.`,
+    fix: hold?.fix ?? { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, argv: ['gbrain', 'sync', 'status', '--source', sourceId],
+      why: 'Read-only, on the machine that hosts the brain: names the command for each way on.',
+      user_message: `The Git remote of source ${sourceId} has another history than before, so Git backups wait and nothing is lost. On the machine that hosts the brain, gbrain sync status --source ${sourceId} names the command for each way on.` } });
+}
+
 const statusVerify = (sourceId: string) => ({ argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
 
 function gitPushFix(hold: Omit<GitPushHold, 'fix'>): Action {
   const held = hold.retrying + hold.parked;
+  const replaced = hold.root && hold.codes.includes('upstream_rewritten') ? readUpstreamReplaced(hold.root) : null;
+  if (replaced) {
+    const fix = replaced.refusal.fix as Action;
+    return { ...fix, user_message: `${fix.user_message} ${held} Git backup(s) of page writes in source ${hold.source_id} wait for this (the database has every write). Afterwards run gbrain sources writer retry-effects ${hold.source_id} --parked-pushes.`, verify: statusVerify(hold.source_id) };
+  }
   if (hold.conflict && hold.root) return {
     ask_user: true, consent: [], actor: 'user', requires_exclusive: false,
     argv: ['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--scan-secrets', '--path', hold.root, '--expect-remote', hold.conflict.remote,
