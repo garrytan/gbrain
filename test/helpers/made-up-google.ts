@@ -23,6 +23,7 @@ export function madeUpGoogle(account: string) {
     const url = new URL(req.url);
     if (req.headers.get('authorization') !== 'Bearer made-up') return answer({ error: { code: 401, message: 'no' } }, 401);
     if (url.pathname.startsWith('/gmail/')) return gmail(req.url);
+    if (url.pathname.endsWith('/userinfo')) return answer({ email: account });
     if (url.pathname.endsWith('/people/me/connections')) return listed(people, 'connections', url);
     if (url.pathname.endsWith('/contactGroups')) return answer({ contactGroups: [] });
     const one = /\/v1\/(people\/[^/?]+)$/.exec(url.pathname)?.[1];

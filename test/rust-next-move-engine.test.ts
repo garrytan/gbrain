@@ -18,6 +18,7 @@ import './helpers/rust-next-copy-engine.ts';
 import './helpers/rust-next-over-and-back-engine.ts';
 import './helpers/rust-next-own-folder-engine.ts';
 import './helpers/rust-next-google-moved-engine.ts';
+import './helpers/rust-next-google-renamed-engine.ts';
 import './helpers/rust-next-own-checkout-engine.ts';
 import './helpers/rust-next-open-rounds-engine.ts';
 
