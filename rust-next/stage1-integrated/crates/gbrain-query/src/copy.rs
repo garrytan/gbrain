@@ -245,6 +245,8 @@ fn has_a_name(s: &Source) -> Result<()> {
 /// Answers the first line with the number it goes on after, or with `whole` if everything is in already. Until the last line is in, the brain
 /// doesn't open.
 pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    // The repositories come last, and nobody should wait hours to hear that they can't be made here.
+    gbrain_git::check_git(Path::new(".")).map_err(filed::git)?;
     let mut lines = lines.lines();
     let begin = first(&mut lines)?;
     match copy_of(dir)? {

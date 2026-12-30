@@ -9,7 +9,7 @@ command changes nothing in it: it reads in one read-only transaction.
 
 ## Do it
 
-1. The first command that needs the engine's program fetches it (`gbrain engine install rust-next` does only that). A release that has none says so. Then build it from a checkout of this repository, of the same release as your `gbrain`:
+1. The engine needs Git 2.40 or newer (`git --version`). Debian 12 and Ubuntu 22.04 come with an older one. The first command that needs the engine's program fetches it (`gbrain engine install rust-next` does only that). A release that has none says so. Then build it from a checkout of this repository, of the same release as your `gbrain`:
 
    ```bash
    cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
