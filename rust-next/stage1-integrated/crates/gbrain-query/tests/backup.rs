@@ -210,7 +210,7 @@ fn a_backup_and_the_repositories_make_the_same_brain_on_another_machine() {
     assert_eq!(seen(new), was);
     // What was saved is known as saved.
     let again = done(ask(new, "bob", "team", "remember", &json!({ "fact": "The ferry goes at nine.", "provenance": "chat", "share": true, "request_id": "fact" })));
-    assert_eq!(again["fact_id"].is_null(), fact["fact_id"].is_null());
+    assert_eq!(again["status"], "already_saved", "{again} {fact}");
     let facts = std::fs::read_to_string(new.join("team/memory/unattributed.md")).unwrap();
     assert_eq!(facts.matches("The ferry goes at nine.").count(), 1, "{facts}");
     put(new, "bob", "team", "crane", "The crane is new.\n");
@@ -575,11 +575,13 @@ fn a_backup_and_a_restore_can_be_cut_short_anywhere() {
         if d.0.join("again").exists() {
             whole += 1;
             let status = said(&d.0, &["status", "again"]);
-            assert_eq!(status["pages"], n, "{status}");
+            assert_eq!(status["status"]["pages_indexed"], n, "{status}");
             std::fs::remove_dir_all(d.0.join("again")).unwrap();
         }
     }
     said(&d.0, &["restore", "again", "--from", "kept"]);
+    let status = said(&d.0, &["status", "again"]);
+    assert_eq!(status["status"]["pages_indexed"], n, "{status}");
     // One can also end before its mark is there.
     std::fs::create_dir(d.0.join(".once.restoring")).unwrap();
     said(&d.0, &["restore", "once", "--from", "kept"]);
@@ -665,7 +667,8 @@ fn a_restored_repository_goes_on_with_its_remote() {
         pushed("crane");
         done(ask(&d.0, "olga", "team", "get_page", &json!({ "slug": "later", "source_id": "team" })));
         let status = said(&d.0, &["status", "brain"]);
-        assert!(status["sources"]["team"]["trouble"].is_null(), "{status}");
+        let team = &status["status"]["sources"]["team"];
+        assert!(team.is_object() && team["trouble"].is_null(), "{status}");
     }
 }
 
