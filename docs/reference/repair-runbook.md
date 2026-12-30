@@ -5515,7 +5515,8 @@ gbrain repair long-numbers [--source <id>] --apply --expect <hash>  # exactly th
 stored one and every place that holds such a number names the same one. The
 places are the same field of the page's file, the same field in an older commit
 of that file or an older kept version of the page, and the page's own name,
-address and text. Everything else stays as it is and is listed:
+address and text. Another field that is itself an ID doesn't count, and a place
+in a list counts only if the older list was the same. Everything else stays as it is and is listed:
 
 | Outcome | What it means |
 |---|---|
@@ -5523,7 +5524,7 @@ address and text. Everything else stays as it is and is listed:
 | `other_page` | Only another page of the same source holds a matching number. Look at those with `--class other-page`, which has its own preview and hash. |
 | `places_disagree` | Two places name two different numbers. |
 | `right_as_its_name` | The page's name has the same digits, so the stored number is probably right. |
-| `too_short` | Only the name or text matches, and the number is too short for that to prove anything. |
+| `too_short` | The page's file has the rounded number too, and the number is so short that a neighbor of it, such as the one before in a series, would look the same. |
 | `nothing_found` | No place holds the whole number. The service it came from, or an original export, may. |
 | `uncommitted_edits` | Someone changed the file and didn't commit it. Commit it and preview again. |
 | `file_says_otherwise` | The file holds a different number, or writes it in a way this repair won't edit. |

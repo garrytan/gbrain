@@ -181,6 +181,53 @@ for (const backend of testBackends()) {
       expect(readFileSync(join(checkout, 'posts/two.md'), 'utf8')).toBe(untouched);
     });
 
+    test('a right number beside another one that rounds to it stays, and only the same place of an older version counts', async () => {
+      const at = (yaml: string) => page(yaml), near = '1334567890123456801';
+      expect(rounded(near)).toBe(LUCKY);
+      await brain({
+        'posts/pair.md': at(`post_id: 1\npost: {id: 10000000000000000, parent_id: 10000000000000001}`),
+        'posts/list.md': at(`post_id: 1\nids: [${LUCKY}, ${near}]`),
+        'posts/sibling.md': at(`post_id: ${LUCKY}\nparent_id: ${near}`),
+        'posts/counter.md': at('post_id: 10000000000000000'),
+        'posts/shifted.md': at(`post_id: 1\nids: [${LUCKY}, 5]`),
+        'posts/same.md': at(`post_id: 1\nids: [5, ${rounded(ID)}]`),
+      }, { before: { 'posts/counter.md': at('post_id: 10000000000000001'), 'posts/shifted.md': at(`post_id: 1\nids: [${near}, 6]`), 'posts/same.md': at(`post_id: 1\nids: [5, ${ID}]`) } });
+      const preview = await repair();
+      expect(Object.fromEntries(list(preview).map(line => [`${line[1]} ${line[2]}`, line[5]]))).toMatchObject({ 'posts/pair post.id': 'nothing_found', 'posts/list ids.0': 'nothing_found',
+        'posts/sibling post_id': 'nothing_found', 'posts/counter post_id': 'too_short', 'posts/shifted ids.0': 'nothing_found', 'posts/same ids.1': 'put_back' });
+    });
+
+    test('taking back leaves a file that was right, and covers every run of a page', async () => {
+      const REPLY = '1534567890123456701';
+      await brain({ 'posts/mixed.md': page(`post_id: ${rounded(ID)}\nthread: ${THREAD}\nreply_to: ${rounded(REPLY)}`, `See ${ID}.`), 'posts/other.md': page(`post_id: 1\nurls: "x ${REPLY}"`) }, { config: '{"canonical": "git"}' });
+      const file = () => readFileSync(join(checkout, 'posts/mixed.md'), 'utf8'), before = file();
+      await apply();
+      expect(file()).toContain(`thread: ${THREAD}`);
+      await apply({ driftClass: 'other-page' });
+      expect(file()).toBe(page(`post_id: ${ID}\nthread: ${THREAD}\nreply_to: ${REPLY}`, `See ${ID}.`));
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 1, remaining: {} });
+      expect(file()).toBe(before);
+      expect(await rows()).toMatchObject({ 'posts/mixed': rounded(ID) });
+      expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({});
+    });
+
+    test('two pages of one file, from before a file could have only one, are written one after the other', async () => {
+      await brain({ 'posts/a.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/b.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`) }, { config: '{"canonical": "git"}' });
+      const [index] = await engine.executeRaw<{ def: string }>("SELECT pg_get_indexdef('pages_live_origin_key'::regclass) AS def");
+      await engine.executeRaw('DROP INDEX pages_live_origin_key');
+      try {
+        await engine.transaction(async tx => { await tx.executeRaw('SET LOCAL session_replication_role = replica'); await tx.executeRaw("UPDATE pages SET source_path = 'posts/a.md' WHERE source_id = $1", [source]); });
+        expect(await apply()).toMatchObject({ repaired: 1, remaining: { changed_since_preview: 1 } });
+        expect(await apply()).toMatchObject({ repaired: 1, remaining: {} });
+        expect(await rows()).toEqual({ 'posts/a': ID, 'posts/b': ID });
+        expect(readFileSync(join(checkout, 'posts/a.md'), 'utf8')).toBe(page(`post_id: ${ID}`, `See ${ID}.`));
+      } finally {
+        await managed(false);
+        await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [source]);
+        await engine.executeRaw(index!.def);
+      }
+    });
+
     test('a page without a file, its kept versions and another page', async () => {
       await managed(false);
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [source]);

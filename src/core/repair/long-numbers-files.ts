@@ -155,7 +155,10 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
     if (!blobs) throw opError('git_unavailable', `Git could not read the committed files of source ${files.source_id}.`, 'Run git status there, then run the same command again.');
     const staged = files.gitRoot && heads.size ? await stagedPaths(files.gitRoot) : new Set<string>();
     const commit: Array<{ path: string; planned: string }> = [];
+    const seen = new Set<string>();
     for (const { page, path, rel, bytes } of found) {
+      if (seen.has(path)) { left.set(page.id, 'changed_since_preview'); continue; }
+      seen.add(path);
       const head = heads.has(rel) ? blobs.get(heads.get(rel)!.oid)! : null, next = editNumbers(head ?? bytes, page.changes);
       if (staged.has(rel) && !(head && next?.equals(head)) || head && !head.equals(bytes) && !next?.equals(bytes)) { left.set(page.id, 'uncommitted_edits'); continue; }
       if (!next) { left.set(page.id, 'file_says_otherwise'); continue; }

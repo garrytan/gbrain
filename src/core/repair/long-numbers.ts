@@ -42,7 +42,9 @@ const BATCH = 1_000, ROWS = 200, READ = 1_000;
 const SHORT = 2 ** 56;
 const CLASSES = ['other-page', 'restore'];
 
-interface NumbersPage { id: number; source_id: string; slug: string; revision: string; file: boolean; changes: NumberChange[] }
+/** `file`: the number is rounded in the page's file too, so the file is written with the row. */
+type Change = NumberChange & { file: boolean };
+interface NumbersPage { id: number; source_id: string; slug: string; revision: string; changes: Change[] }
 export interface LongNumbersLine { at: string; brain_id: string; run: string; mode: 'put-back' | 'restore'; pages?: NumbersPage[]; done?: number[] }
 export interface LongNumbersFiles {
   ledger: { path: string; lines: unknown[]; record(line: LongNumbersLine): void };
@@ -72,9 +74,13 @@ const isId = (value: string | number) => /^-?\d{16,25}$/.test(String(value));
 const note = (found: Found, place: Place, digits: Iterable<string>) => {
   for (const one of digits) if (roundsTo(one, found.stored)) found.places.set(place, (found.places.get(place) ?? new Set()).add(one));
 };
-/** What an older or other copy of the frontmatter has in the same field; a list may have shifted, so anywhere under its key. */
+const rounded = (value: unknown) => JSON.stringify([...leaves(value)].map(leaf => [leaf.path, isId(leaf.value) ? String(Number(leaf.value)) : leaf.value]));
+/** What an older or other copy of the frontmatter has at the same place. A place in a list counts only where the lists are the same but for rounding. */
 function noteSameField(page: ScannedPage, place: Place, data: unknown): void {
-  for (const found of page.numbers) note(found, place, [...leaves(valueAt(data, found.path.slice(0, 1)))].filter(leaf => isId(leaf.value)).map(leaf => bare(leaf.value)));
+  for (const found of page.numbers) {
+    const said = valueAt(data, found.path), lists = found.path.map((_, n) => found.path.slice(0, n)).filter(path => Array.isArray(valueAt(page.frontmatter, path)));
+    if ((typeof said === 'string' || typeof said === 'number') && isId(said) && lists.every(path => rounded(valueAt(data, path)) === rounded(valueAt(page.frontmatter, path)))) note(found, place, [bare(said)]);
+  }
 }
 
 function scanned(row: Omit<ScannedPage, 'numbers' | 'file'>): ScannedPage | null {
@@ -88,10 +94,11 @@ function scanned(row: Omit<ScannedPage, 'numbers' | 'file'>): ScannedPage | null
     note(found, 'name', name);
     for (const { path, value } of all) {
       if (path.join('\0') === found.path.join('\0')) continue;
+      // Another ID field names another thing, or has the same damage; inside an address or a sentence somebody wrote the number.
+      if (isId(value)) continue;
       const said: string[] = String(value).match(LONG) ?? [];
       note(found, 'field', said);
-      // The same rounded number in another ID field is the same damage; inside an address or a sentence somebody wrote it.
-      found.written ||= !isId(value) && said.includes(bare(found.stored));
+      found.written ||= said.includes(bare(found.stored));
     }
   }
   return { ...row, numbers, file: { state: 'none' } };
@@ -119,7 +126,7 @@ function judge(page: ScannedPage, found: Found, files: SourceFiles): Verdict {
   const left = (outcome: string): Verdict => ({ page, found, outcome });
   if (found.named) return left('right_as_its_name');
   if (all.size > 1 || all.size && !same.length && found.written) return left('places_disagree');
-  if (all.size && !same.length && Math.abs(Number(found.stored)) < SHORT) return left('too_short');
+  if (all.size && !found.places.has('file') && Math.abs(Number(found.stored)) < SHORT) return left('too_short');
   const other = found.places.get('other-page');
   if (!all.size && !(other?.size === 1 && !found.written && Math.abs(Number(found.stored)) >= SHORT)) return left('nothing_found');
   const to = `${String(found.stored).startsWith('-') ? '-' : ''}${[...all.size ? all : other!][0]}`;
@@ -213,21 +220,26 @@ const hashOf = (brain: string, sources: string[], choice: string, pages: Numbers
 
 /** What `--class restore` takes back: the last number the ledger says it wrote, where the row still has it. */
 async function planRestore(engine: BrainEngine, ledger: LongNumbersFiles['ledger'], brainId: string, sources: string[]): Promise<{ pages: NumbersPage[]; left: string[][] }> {
-  const last = new Map<number, NumbersPage>(), waiting = new Map<number, NumbersPage>();
+  const wrote = new Map<number, NumbersPage>(), begun = new Map<number, NumbersPage>(), place = (change: NumberChange) => change.path.join('\0');
+  const add = (page: NumbersPage) => {
+    const news = new Set(page.changes.map(place));
+    wrote.set(page.id, { ...page, changes: [...(wrote.get(page.id)?.changes ?? []).filter(change => !news.has(place(change))), ...page.changes] });
+  };
   for (const line of ledger.lines as LongNumbersLine[]) {
-    if (line?.brain_id !== brainId || line.mode !== 'put-back') continue;
-    for (const page of line.pages ?? []) waiting.set(page.id, page);
-    for (const id of line.done ?? []) { const page = waiting.get(id); if (page) last.set(id, page); waiting.delete(id); }
+    if (line?.brain_id !== brainId) continue;
+    if (line.mode === 'restore') { for (const id of line.done ?? []) wrote.delete(id); continue; }
+    // A batch that was cut off has no line of what it did: its rows say it.
+    for (const page of line.pages ?? []) { if (begun.has(page.id)) add(begun.get(page.id)!); begun.set(page.id, page); }
+    for (const id of line.done ?? []) { const page = begun.get(id); if (page) add(page); begun.delete(id); }
   }
-  // A batch that was cut off has no line of what it did: its rows say it.
-  for (const [id, page] of waiting) if (!last.has(id)) last.set(id, page);
-  const pages: NumbersPage[] = [], left: string[][] = [], wanted = [...last.values()].filter(page => sources.includes(page.source_id));
+  for (const page of begun.values()) add(page);
+  const pages: NumbersPage[] = [], left: string[][] = [], wanted = [...wrote.values()].filter(page => sources.includes(page.source_id));
   for (let at = 0; at < wanted.length; at += READ) {
     const some = wanted.slice(at, at + READ), live = new Map((await readRows(engine, some.map(page => page.id))).map(row => [row.id, row]));
     for (const page of some) {
       const row = live.get(page.id), changes = page.changes.filter(change => row && valueAt(row.frontmatter, change.path) === change.to);
-      for (const change of page.changes) if (!changes.includes(change)) left.push([page.source_id, page.slug, field(change.path), String(change.to), String(change.from), row ? 'changed_since' : 'page_gone', '']);
-      if (changes.length) pages.push({ ...page, revision: row!.revision, changes: changes.map(({ path, from, to }) => ({ path, from: to, to: from })) });
+      for (const change of page.changes) if (!changes.includes(change) && !begun.has(page.id)) left.push([page.source_id, page.slug, field(change.path), String(change.to), String(change.from), row ? 'changed_since' : 'page_gone', '']);
+      if (changes.length) pages.push({ ...page, revision: row!.revision, changes: changes.map(({ path, from, to, file }) => ({ path, from: to, to: from, file })) });
     }
   }
   return { pages, left };
@@ -382,9 +394,8 @@ export const longNumbersRepair: RepairHandler = {
         rows.push([source, page.slug, field(found.path), String(found.stored), to ?? [...new Set([...found.places.values()].flatMap(all => [...all]))].join(' or '), outcome, places]);
         if (to === undefined || (outcome === 'other_page') !== (choice === 'other-page')) continue;
         count(from, places);
-        const planned = changed.get(page.id) ?? { id: page.id, source_id: source, slug: page.slug, revision: page.revision, file: false, changes: [] };
-        planned.changes.push({ path: found.path, from: found.stored, to });
-        planned.file ||= needsFile(page, found.path, to);
+        const planned = changed.get(page.id) ?? { id: page.id, source_id: source, slug: page.slug, revision: page.revision, changes: [] };
+        planned.changes.push({ path: found.path, from: found.stored, to, file: needsFile(page, found.path, to) });
         changed.set(page.id, planned);
       }
       pages.push(...changed.values());
@@ -394,7 +405,7 @@ export const longNumbersRepair: RepairHandler = {
     const items = itemsOf(pages, run(hash));
     return { items, preview_hash: hash, residuals: Object.fromEntries(Object.entries(outcomes).filter(([key]) => !(key === 'take_back' || (choice === 'other-page' ? key === 'other_page' : key === 'put_back')))), warnings,
       listing: pages.slice(0, 10).flatMap(page => page.changes.map(change => ({ item: `${page.source_id}:${page.slug}`, class: mode, detail: `${field(change.path)}: ${change.from} -> ${change.to}` }))),
-      details: { numbers: pages.reduce((sum, page) => sum + page.changes.length, 0), pages: pages.length, files: pages.filter(page => page.file).length, batches: items.length, outcomes, found_in: from, fields, list: own.list(rows), ledger: own.ledger.path } };
+      details: { numbers: pages.reduce((sum, page) => sum + page.changes.length, 0), pages: pages.length, files: pages.filter(page => page.changes.some(change => change.file)).length, batches: items.length, outcomes, found_in: from, fields, list: own.list(rows), ledger: own.ledger.path } };
   },
   async apply(ctx, raw): Promise<RepairItemOutcome> {
     if (ctx.remote !== false) throw trustedCliRequired('gbrain repair long-numbers runs only from the local CLI on the brain host.');
@@ -409,7 +420,7 @@ export const longNumbersRepair: RepairHandler = {
     let commits = 0, already = 0;
     const done: number[] = [];
     const putFiles = async (some: NumbersPage[]) => {
-      const { left: refused, committed } = await writeNumbers(engine, files, some.filter(page => page.file).map(page => ({ ...page, source_path: live.get(page.id)!.source_path })));
+      const { left: refused, committed } = await writeNumbers(engine, files, some.filter(page => page.changes.some(change => change.file)).map(page => ({ ...page, changes: page.changes.filter(change => change.file), source_path: live.get(page.id)!.source_path })));
       for (const page of some) if (refused.has(page.id)) leave(page, refused.get(page.id)!);
       if (committed) commits++;
       return some.filter(page => !refused.has(page.id));
