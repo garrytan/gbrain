@@ -41,7 +41,8 @@ import {
   chunkGenerationFilter,
   SAFE_FENCE_CHUNKER_VERSION,
 } from '../../core/search/safe-chunks.ts';
-import { parseUsdLimit, resolveSpendPosture } from '../../core/spend-posture.ts';
+import { askAboveUsd } from '../../core/ask-above.ts';
+import { resolveSpendPosture } from '../../core/spend-posture.ts';
 import { writeChunkerVersion } from '../../core/sync-anchor.ts';
 import { grammarOnlyDrift } from '../../core/sync-cost-gate.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
@@ -245,13 +246,7 @@ export async function shouldDeferRechunkEmbedForCost(
   pendingChars: number,
 ): Promise<boolean> {
   if (pendingChars <= 0) return false;
-  let floorUsd = 0.5;
-  try {
-    const raw = await engine.getConfig('sync.cost_gate_min_usd');
-    floorUsd = parseUsdLimit(raw, 0.5, { allowZero: true });
-  } catch {
-    floorUsd = 0.5;
-  }
+  const floorUsd = await askAboveUsd(engine);
   const posture = await resolveSpendPosture(engine);
   const pendingCostUsd = estimateCostFromChars(pendingChars, currentEmbeddingPricePerMTok());
   return shouldBlockSync(pendingCostUsd, floorUsd, 'inline', posture);

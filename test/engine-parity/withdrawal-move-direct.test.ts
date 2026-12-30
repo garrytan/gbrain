@@ -3,11 +3,9 @@ import { expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { RustEngine } from '../../src/core/rust-engine.ts';
 const { parityTest } = parityArms(testBackends());
 async function seed(engine:BrainEngine,backend:string,source:string,subject:string) {
-  if (backend === 'rust') await (engine as RustEngine).openStore('moveFactWithdrawalSubject').brain.insertFactWithdrawal(source,'world','Fixture claim',subject,null);
-  else await engine.insertFactWithdrawal(source,'world','Fixture claim',subject,null);
+  await engine.insertFactWithdrawal(source,'world','Fixture claim',subject,null);
 }
 parityTest('withdrawal subject moves keep other sources unchanged', {methods:['moveFactWithdrawalSubject']}, async (engine,backend) => {
   await createSource(engine,backend,'work');

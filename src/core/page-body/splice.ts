@@ -27,6 +27,7 @@ import type { BrainEngine } from '../engine.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
 import type { Principal } from '../persistence/model.ts';
+import { servedTextProjectionFilter } from '../search/safe-chunks.ts';
 import { BODY_LEAD_BYTES, stageBatchBytes } from './limits.ts';
 import type { BodyRegion, JsonObject, ManifestRow, ManifestRowInput, SegmentedBodyColumns, SegmentTextInput } from './types.ts';
 import { regionFlags, regionTrust, segmentStream, SEGMENTER_VERSION, type SegmentOut, type StoredRegion } from './segmenter.ts';
@@ -51,7 +52,7 @@ export interface SplicePage {
   truthBytes: number;
   bodyLines: number;
   segmentCount: number;
-  /** The projection is sealed now; an unsealed page stays unsealed and its projection runs after commit. */
+  /** The projection is sealed, or was and a queued rebuild is due (#13556): every occurrence has its chunks; an unsealed page stays unsealed and its projection runs after commit. */
   sealed: boolean;
   /** The tier and corpus generation its stored vectors were embedded under (its contextual-retrieval stamp), for vector reuse. */
   crTier: 'title' | 'none';
@@ -80,9 +81,10 @@ export interface SegmentedSplice {
 
 /**
  * @internal Deterministic work counters for the append and edit cost tests: bytes fed to the segmenter
- * ('segmented'), segment text bytes read back ('read') and manifest rows loaded ('rows'). Counts, never time.
+ * ('segmented'), segment text bytes read back ('read') and manifest rows loaded ('rows'), and the bytes the last
+ * spliceSegmentedBody call segmented ('last'). Counts, never time.
  */
-export const spliceWork = { segmented: 0, read: 0, rows: 0, matches: 0 };
+export const spliceWork = { segmented: 0, read: 0, rows: 0, matches: 0, last: 0 };
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -206,6 +208,11 @@ const rowCore = (row: ManifestRow): RowCore => ({ occurrenceId: Number(row.occur
  * a region, which this path does not do: the caller takes its whole-body path.
  */
 export async function spliceSegmentedBody(engine: BrainEngine, input: SegmentedSpliceInput): Promise<SegmentedSplice | null> {
+  const start = spliceWork.segmented;
+  try { return await spliceSegmentedBodyInner(engine, input); } finally { spliceWork.last = spliceWork.segmented - start; }
+}
+
+async function spliceSegmentedBodyInner(engine: BrainEngine, input: SegmentedSpliceInput): Promise<SegmentedSplice | null> {
   const { page, replacements: reps } = input;
   const flags = page.flags ?? {};
   if (!reps.length) throw new Error('spliceSegmentedBody: no replacements.');
@@ -408,7 +415,7 @@ export async function spliceSegmentedBody(engine: BrainEngine, input: SegmentedS
     return { rescanned: false, prepared: { stagingId, expectedGeneration: page.generation, newGeneration: generation, createRows: null, createChunks: null,
       closeOccurrences, retireChunkOccurrences, unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale: !page.sealed, body,
       bodyUnchanged: changed.length === 0 && retireChunkOccurrences.length === 0, textUnchanged: changed.length === 0 && closeOccurrences.length === 0, rows: { texts: fresh.length, manifest: changed.length, chunks: chunks.rows },
-      stagedChunkIndexes: chunks.indexes } };
+      stagedChunkIndexes: chunks.indexes, fencesChanged: chunks.fencesChanged } };
   } catch (error) {
     await engine.setBodyStagingState(stagingId, 'aborted').catch(() => undefined);
     throw error;
@@ -422,7 +429,7 @@ export async function splicePage(engine: Pick<BrainEngine, 'executeRaw'>, pageId
     contextual_retrieval_mode: string | null; corpus_generation: string | null; page_kind: string }>(
     'SELECT id, body_generation::text AS body_generation, title, type, body_flags, truth_lead, timeline_lead, body_bytes::text AS body_bytes,'
     + ' truth_bytes::text AS truth_bytes, body_lines::text AS body_lines, segment_count, body_storage, contextual_retrieval_mode, corpus_generation, page_kind,'
-    + ' (text_projection_revision = knowledge_revision) IS TRUE AS sealed FROM pages WHERE id=$1', [pageId]);
+    + ` ${servedTextProjectionFilter('pages')} AS sealed FROM pages WHERE id=$1`, [pageId]);
   if (!row || row.body_storage !== 'segmented') return null;
   const title = row.contextual_retrieval_mode === 'title';
   return { id: Number(row.id), generation: Number(row.body_generation), title: row.title, type: row.type, flags: row.body_flags, truthLead: row.truth_lead ?? '',

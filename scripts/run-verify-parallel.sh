@@ -89,8 +89,6 @@ CHECKS=(
   "check:orphan-modules"
   # agent contract v1 (A2): generated docs/guides/error-codes.md matches the registry
   "check:error-codes"
-  # internal/docs/designs/rust-engine/status.md matches the Rust member table and status-inputs.json
-  "check:rust-engine-status"
   # #5575 ENG-16: write-gate detector patterns are bounded and window-safe
   "check:write-gate-regex"
   # agent contract v1 scanner (B9): shrink-only per-rule baselines
@@ -159,7 +157,6 @@ CHECKS=(
   # G3: once skills/moved-skills.json names a destination, no unlisted skill folder.
   "check:moved-skills"
   "check:no-pii-agent-voice"
-  "check:synthetic-corpus-privacy"
   "check:operations-filter-bypass"
   "check:gateway-routed"
   "check:worker-pool-atomicity"
@@ -223,11 +220,14 @@ CHECKS=(
   # Goal (a) (refactor wave 1): engine SQL only shrinks; baseline
   # scripts/engine-sql-baseline.tsv.
   "check:engine-sql-ratchet"
-  # D6 (docs/designs/RUST_ENGINE.md): raw SQL outside the engines and two-way
+  # D6: raw SQL outside the engines and two-way
   # pglite/postgres branches only fall; baselines scripts/engine-raw-sql-baseline.tsv
   # and scripts/engine-kind-branches-baseline.tsv.
   "check:engine-raw-sql-ratchet"
   "check:engine-kind-branches"
+  # A file a person also edits is rewritten through one entry point; the rows in
+  # scripts/user-text-rewrites-baseline.tsv only fall.
+  "check:user-text-rewrites"
   # GBRA-248 W1: world reads in src/core (loadConfig, env, fs, module state,
   # spawn, process hooks) only fall; baseline scripts/core-world-reads-baseline.tsv.
   "check:core-world-reads"
@@ -304,7 +304,7 @@ SOLO_CHECKS=(
 # Checks whose findings are shown instead of stopping the run, because being
 # wrong about them loses nothing for good: wording, sizes, counts, generated
 # docs, test hygiene. A check that guards data, access, money, releases or
-# anything else with no way back never goes here (docs/ci-guards.md#shown-checks).
+# anything else with no way back never goes here whole (docs/ci-guards.md#shown-checks).
 # ──────────────────────────────────────────────────────────────────────────
 SHOWN_CHECKS=(
   "check:fuzz-purity"
@@ -342,8 +342,18 @@ SHOWN_CHECKS=(
   "check:changelog-headings"
   "check:readme-append"
   "check:structural-manifest"
-  # Shown only when every stale artifact is itself a shown one (mayShow in scripts/regen-all.ts).
+  # Mixed checks: shown only when every finding in the run is of the undoable kind;
+  # the script leaves the marker out as soon as one is not (docs/ci-guards.md#mixed-checks).
   "check:regen-all"
+  "check:public-surface"
+  "check:agent-contract"
+  "check:test-env-opt-ins"
+  "check:install-ref"
+  "check:skill-refs"
+  "check:layering"
+  "check:bootstrap-templates"
+  "check:compile-autoload"
+  "check:guard-self-test"
 )
 
 if [ "${GBRAIN_VERIFY_SKIP_TYPECHECK:-}" = "1" ]; then

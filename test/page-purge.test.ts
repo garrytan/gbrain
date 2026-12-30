@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { operations, OperationError, type OperationContext } from '../src/core/operations.ts';
-import { importFromContent } from '../src/core/import-file.ts';
+import { importCodeFile, importFromContent } from '../src/core/import-file.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
@@ -56,6 +56,17 @@ beforeEach(async () => {
 });
 
 describe('page purge', () => {
+  test('a code file whose call graph the database refused stays purged when the same file is imported again', async () => {
+    const code = 'export function alpha() { return beta(); }\n\nexport function beta() { return 1; }\n';
+    await engine.executeRaw(`CREATE FUNCTION refuse_edge() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE='40001'; END $f$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_edge BEFORE INSERT ON code_edges_symbol FOR EACH ROW EXECUTE FUNCTION refuse_edge()');
+    try { await expect(importCodeFile(engine, 'src/x.ts', code, { noEmbed: true })).rejects.toMatchObject({ code: '40001' }); }
+    finally { await engine.executeRaw('DROP FUNCTION refuse_edge() CASCADE'); }
+    expect(await purgePage('src-x-ts')).toMatchObject({ status: 'purged' });
+    expect(await errorText(importCodeFile(engine, 'src/x.ts', code, { noEmbed: true }))).toContain('purged_content');
+    expect(await engine.getPage('src-x-ts')).toBeNull();
+  });
+
   test('sweeps every page-keyed store, deletes the blob after commit and reports counts', async () => {
     await importFromContent(engine, SLUG, CONTENT, { noEmbed: true, sourceId: 'default' });
     await runExtractFacts(engine, { slugs: [SLUG] });

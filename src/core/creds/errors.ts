@@ -63,6 +63,8 @@ export type CredentialErrorCode =
   | 'creds_already_exists'
   | 'creds_internal'
   | 'vault_tracked_by_git'
+  | 'vault_key_unavailable'
+  | 'vault_recovery_unconfirmed'
   // API usage
   | 'api_not_enabled'
   | 'rate_limited'
@@ -89,6 +91,8 @@ interface CatalogEntry {
   fix: string;
   /** True only when fix contains a %s placeholder that should receive detail (e.g. api_not_enabled). */
   interpolateFix?: boolean;
+  /** Fills the fix's %s when the thrower gives no fixDetail. */
+  fixDefault?: string;
   /** Optional per-code documentation URL overriding the default Google connect anchor. */
   doc_url?: string;
 }
@@ -325,19 +329,19 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   creds_env_missing: {
     problem: 'Credential environment variable is not set%s; nothing stored.',
     cause: 'creds set --from-env requires an environment variable that is present and non-empty in this process.',
-    fix: `Export a non-empty value into the named environment variable and re-run ${credsCli('set', '<provider>', '--from-env', '<VAR>')} (or pipe it with --stdin).`,
+    fix: `Export a non-empty value into the named environment variable and re-run the same ${credsCli('set')} command (or pipe the value with --stdin).`,
     doc_url: `${CREDS_DOC_BASE}#creds_env_missing`,
   },
   creds_secret_empty: {
     problem: 'Credential secret value is empty, whitespace-only, or multi-line%s; nothing stored.',
     cause: 'creds set fails closed on blank, whitespace-only, control-character, or multi-line values so broken credentials are never saved.',
-    fix: `Supply a single-line non-empty secret via --from-env <VAR> or piped --stdin, then re-run ${credsCli('set', '<provider>', '--from-env', '<VAR>')}.`,
+    fix: `Supply a single-line non-empty secret via --from-env <VAR> or piped --stdin, then re-run the same ${credsCli('set')} command.`,
     doc_url: `${CREDS_DOC_BASE}#creds_secret_empty`,
   },
   creds_stdin_tty: {
     problem: 'Refusing --stdin on an interactive terminal%s; nothing stored.',
     cause: 'Reading a secret from a TTY blocks waiting for input and risks echoing or mis-capturing terminal characters.',
-    fix: `Pipe the secret on stdin (printf '%s' "$VAR" | ${credsCli('set', '<provider>', '--stdin')}) or pass --from-env <VAR>.`,
+    fix: `Pipe the secret into the same command (printf '%s' "$VAR" | ${credsCli('set', '<provider>', '--account', '<account>', '--stdin')}) or pass --from-env <VAR>.`,
     doc_url: `${CREDS_DOC_BASE}#creds_stdin_tty`,
   },
   creds_input_invalid: {
@@ -349,7 +353,9 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
   creds_already_exists: {
     problem: 'Credential already exists%s; nothing stored.',
     cause: 'Overwriting a stored credential bumps grant_generation and revokes synced device copies on next sync, so overwrite requires explicit --replace.',
-    fix: `Re-run ${credsCli('set', '<provider>', '--replace', '--from-env', '<VAR>')} (or with --stdin) to overwrite and bump grant_generation.`,
+    fix: `To overwrite it and bump grant_generation, re-run the same command with --replace: ${credsCli('set', '%s', '--replace', '--from-env', '<VAR>')} (or --stdin).`,
+    interpolateFix: true,
+    fixDefault: '<provider> --account <account>', // without --account the command means <provider>:default, which can be another key
     doc_url: `${CREDS_DOC_BASE}#creds_already_exists`,
   },
   vault_tracked_by_git: {
@@ -357,6 +363,18 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     cause: 'The GBrain folder is inside a Git checkout, and the file is already tracked or its .gitignore leaves it out. The next commit or push would publish the secret.',
     fix: 'In that folder run `git rm --cached <file>`, make sure a .gitignore covers it, commit, then save again. If Git can\'t say, run `git status` there and fix what it reports. If the file was ever pushed, replace every key in it at its provider.',
     doc_url: `${CREDS_DOC_BASE}#vault_tracked_by_git`,
+  },
+  vault_key_unavailable: {
+    problem: 'The saved keys are encrypted, and GBrain can\'t open them%s. Nothing was changed.',
+    cause: 'The machine key is missing or changed, the encrypted file is damaged, or a restored key hasn\'t been accepted yet.',
+    fix: 'Run `gbrain custody doctor`; it names what is missing. With a lost machine key, run `gbrain custody machine-key new` and enter the recovery key. On another computer, first restore the backup made with `gbrain custody backup`, then accept `saved-keys` from it.',
+    doc_url: `${CREDS_DOC_BASE}#vault_key_unavailable`,
+  },
+  vault_recovery_unconfirmed: {
+    problem: 'The saved keys were not encrypted%s, because no recovery key is confirmed.',
+    cause: 'Without a saved recovery key, a lost machine key would make every saved key unreadable for good.',
+    fix: 'Run `gbrain custody init --recovery-out <file>`, save that key in two places away from this computer, then run `gbrain custody recovery confirm`. That encrypts the saved keys too.',
+    doc_url: `${CREDS_DOC_BASE}#vault_recovery_unconfirmed`,
   },
   creds_internal: {
     problem: 'Unexpected credential vault error%s.',
@@ -378,14 +396,14 @@ export class CredentialError extends Error {
   readonly fix: string;
   readonly doc_url: string;
 
-  constructor(code: CredentialErrorCode, detail?: string, causeErr?: unknown) {
+  constructor(code: CredentialErrorCode, detail?: string, causeErr?: unknown, fixDetail?: string) {
     const entry = CATALOG[code];
     const problem = entry.problem.includes('%s')
       ? entry.problem.replace('%s', detail ?? '')
       : entry.problem;
     const fix =
       entry.interpolateFix && entry.fix.includes('%s')
-        ? entry.fix.replace('%s', detail ?? '')
+        ? entry.fix.replace('%s', () => fixDetail ?? entry.fixDefault ?? detail ?? '')
         : entry.fix;
     super(`${problem} ${fix}`);
     this.name = 'CredentialError';

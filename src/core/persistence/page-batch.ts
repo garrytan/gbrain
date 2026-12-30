@@ -27,7 +27,7 @@ import { declareDurablePersistence } from './protocol.ts';
 import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
-import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
+import { isUnsourcedPut } from './unsourced-put-fork.ts';
 import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
@@ -36,6 +36,7 @@ import { extractIncrementalF6ForBatch } from '../facts/f6-incremental.ts';
 import { estimatedRetryAfterMs, waitForWrite, waitForWrites, writeResponse } from './service.ts';
 import { emitFenceNotice, initializeLocalPersistence, pageMutationSource, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
   withLiveSearchable } from './page-mutations.ts';
+import { withKeptFacts } from './kept-facts.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import type { PageTypeWarning } from './page-input.ts';
 import type { SecretsRedacted } from './write-secrets.ts';
@@ -143,7 +144,7 @@ function batchItemError(error: OperationError, ctx: OperationContext): Record<st
   return redactForTransport(out, render.transport);
 }
 
-function pageEntry(result: PageResult, ctx: OperationContext): Record<string, unknown> {
+async function pageEntry(result: PageResult, ctx: OperationContext): Promise<Record<string, unknown>> {
   const base = { index: result.index, slug: result.slug, ...(result.repeatOf !== undefined ? { repeat_of: result.repeatOf } : {}) };
   if (result.refusal) {
     // GST-4024: a refused entry never echoes a slug holding a secret: not one the screen refused (it may have matched only
@@ -159,13 +160,15 @@ function pageEntry(result: PageResult, ctx: OperationContext): Record<string, un
   try {
     const receipt = writeResponse(row);
     const outcome = (receipt.outcome ?? {}) as Record<string, unknown>;
-    return { ...base, request_id: row.request_id, state: 'committed', revision: receipt.revision ?? outcome.revision ?? null,
+    return await withKeptFacts(ctx, row, { ...base, request_id: row.request_id, state: 'committed', revision: receipt.revision ?? outcome.revision ?? null,
       status: outcome.status, ...(typeof outcome.slug === 'string' && outcome.slug !== result.slug ? { duplicate_of: outcome.slug } : {}),
       ...(outcome.embedding_state !== undefined ? { embedding_state: outcome.embedding_state } : {}), ...warning,
       ...(outcome.fences_normalized ? { fences_normalized: outcome.fences_normalized } : {}),
       ...(outcome.quarantined ? { quarantined: outcome.quarantined } : {}),
       ...(outcome.timeline_rows_removed ? { timeline_rows_removed: outcome.timeline_rows_removed } : {}),
-      ...(outcome.reason_recorded ? { reason_recorded: outcome.reason_recorded } : {}) };
+      ...(outcome.purged_rows_left_out ? { purged_rows_left_out: outcome.purged_rows_left_out } : {}),
+      ...(outcome.reason_recorded ? { reason_recorded: outcome.reason_recorded } : {}),
+      ...(outcome.facts_kept ? { facts_kept: outcome.facts_kept } : {}) });
   } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     return { ...base, request_id: row.request_id, state: row.state, error: batchItemError(error, ctx), ...warning };
@@ -191,8 +194,8 @@ async function batchLinks(ctx: OperationContext, sourceId: string, results: Page
     ...(done.length < effects.length ? { why: 'Mention links from [[wikilinks]] to existing pages are built after commit; read this batch again with put_pages {request_id} to see them settle. Do not add them by hand.' } : {}) };
 }
 
-function batchReceipt(ctx: OperationContext, batchId: string, sourceId: string, results: PageResult[], links: Record<string, unknown>, clientRequestId?: string): Record<string, unknown> {
-  const pages = results.map(result => pageEntry(result, ctx));
+async function batchReceipt(ctx: OperationContext, batchId: string, sourceId: string, results: PageResult[], links: Record<string, unknown>, clientRequestId?: string): Promise<Record<string, unknown>> {
+  const pages = await Promise.all(results.map(result => pageEntry(result, ctx)));
   const committed = pages.filter(page => page.state === 'committed').length;
   const pending = pages.filter(page => ['queued', 'running', 'recovering'].includes(String(page.state))).length;
   const failed = pages.length - committed - pending;
@@ -280,7 +283,7 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
     if (page.reason !== undefined) params.reason = page.reason;
     try {
       // pages-02: a local batch that named no source refuses, page by page, a page that lives only in another source.
-      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
+      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, sentText: {}, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
@@ -335,7 +338,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
       `To check the original batch, call put_pages with only request_id ${batchId}. To write a different set of pages, use a new request_id.`);
   }
   const repeats = findRepeats(pages);
-  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params));
+  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedPut(ctx, params));
   // A grant that may not write here refuses every page alike: answer the call with that one error.
   const attempted = prepared.filter(entry => entry !== undefined);
   const first = attempted[0];
@@ -434,7 +437,7 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
     if ('error' in entry) return { error: entry.error };
     try {
       const row = await waitForWrite(ctx.engine, rows[index]!, ctx.config, remainingWaitMs());
-      const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, row), false));
+      const response = await withKeptFacts(ctx, row, await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, row), false)));
       emitFenceNotice(ctx, response, row.slug);
       if (!entry.prior) newlyAdmitted.push(row);
       return { response };

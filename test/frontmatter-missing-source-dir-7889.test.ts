@@ -36,7 +36,7 @@ test('an existing empty directory is a clean scan', async () => {
 // Value: protects=a registered source with a missing directory is never reported frontmatter-clean (#7889);
 // fails_when=scanBrainSources records a nonexistent local_path as status 'scanned' or the checks fold it into the timeout story;
 // why_new=the missing-path scanner test only asserted zero counts; seam=scanBrainSources + frontmatterEntry.run on PGLite;
-// no_claim=the deadline/partial paths, covered by doctor-frontmatter-partial and brain-writer-partial-scan.
+// no_claim=the deadline/partial paths, covered by doctor-entry-deadline-6803 and brain-writer-partial-scan.
 test('a registered source whose directory is missing is unverified in the audit and in both doctor checks', async () => {
   const absent = join(root, 'absent');
   await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('source-ghost','source-ghost',$1)", [absent]);

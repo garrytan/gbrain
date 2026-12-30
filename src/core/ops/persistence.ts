@@ -118,6 +118,8 @@ async function hostOperatorReceipt(ctx: OperationContext, access: ReceiptAccess,
 
 async function visible(ctx: OperationContext, row: WriteRequest): Promise<boolean> {
   const { ownRequestAccessible } = await import('../persistence/authority.ts');
+  // Members on one machine share its stdio principal, so a write made for one of them, or for the machine's own agent, is only theirs.
+  if (ctx.remote !== false && row.principal_kind === 'local_stdio' && row.authority?.stdioMember !== ctx.stdioMember) return false;
   if (!await ownRequestAccessible(ctx, row)) return false;
   try {
     enforceClientSlugFence(ctx, row.slug, 'write_request');
@@ -184,7 +186,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     ? await (await import('./put-page-revision-source.ts')).findMatchingRevisionSource(ctx, row.source_id, row.slug, expectedRev)
     : null;
   const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
-  return {
+  return (await import('../persistence/kept-facts.ts')).withKeptFacts(ctx, row, {
     ...receipt,
     ...(remoteRead && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
     ...(danglingLinks ? { dangling_links: danglingLinks } : {}),
@@ -204,7 +206,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
       const hint = effect.reason ? receiptDeliveredHint({ error_code: effect.reason, source_id: row.source_id, slug: row.slug }) : null;
       return hint ? { ...effect, suggestion: hint.suggestion, docs: hint.docs } : effect;
     }),
-  };
+  });
 }
 
 /**

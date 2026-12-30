@@ -17,7 +17,8 @@ Five kinds of caller read a brain:
 - **The owner**: a remote credential (token or OAuth client) or stdio server bound to the member named by
   `gbrain access owner set <member>` (config `access.owner_member`). Bind each of the owner's agents, delegates and
   sub-agents included, with `gbrain auth rescope --token <name> --member <owner>`. A Claude Code or Codex install
-  only the owner uses: `gbrain setup <claude-code|codex> --stdio-member <owner>`, which binds that harness's stdio
+  only the owner uses is bound by `gbrain setup` on a new brain, and by `--as-owner` on one you already have
+  ([setup.md](setup.md#own-agent)). `gbrain setup <claude-code|codex> --stdio-member <owner>` binds that harness's stdio
   entry on that machine and nothing else (PGLite or Postgres); for a harness several people talk to, one key per
   person over `gbrain serve --http` (`gbrain auth create <name> --member <id>`, which mints read and write only; add
   `--scopes read,write,admin` for a key that also runs admin tools). On a single-user brain this is how the owner's own
@@ -117,19 +118,8 @@ such as `access: private` are also ignored for remote visibility (while still ke
 `canonical: git` sources, not ordinary non-canonical checkouts). gbrain does not add values to the lists or rewrite
 the label.
 
-Instead it says so. A `put_page`, `gbrain import` or `gbrain sync` that stores such a page carries one
-`privacy_label_ignored` safety notice: it names the key and the value (an import or sync counts pages by value and names
-no page), omits the notice on a repo-less source when `readable_by` or a folder rule already limits remote readers
-(on a git-backed source, `put_page` and doctor still warn with a git-only message for unrecognized labels because
-member and folder access do not govern git placement), leaves out the git-exposure claim on a repo-less source and on
-recognized alias values of `canonical: git` sources when `visibility.honor_aliases` is off, and its fix asks the user
-before adding `visibility: private`. `gbrain doctor --only privacy_label_ignored` applies the same rules and counts the stored
-pages by value: a value containing private, confidential, secret, restricted, personal, health, therapy, sensitive,
-classified, privileged, medical, PII, do not share, eyes-only or owner-only (any case, as a word of its own or in a
-compound such as `trade secrets`, `topsecret`, `psychotherapy notes`, `privateNotes`, `mentalHealth` or
-`strictlyConfidential`, and not negated as in `non-confidential`, `not private` or `unrestricted`) is a warning, any
-other value is information, and the fix is the read-only listing `gbrain list --where <key>=<value> --json`. To keep
-such a page private, add `visibility: private` to its frontmatter.
+To keep such a page private, add `visibility: private` to its frontmatter. `gbrain list --where <key>=<value> --json`
+lists the pages that carry a label.
 
 ### Derived pages and lineage
 

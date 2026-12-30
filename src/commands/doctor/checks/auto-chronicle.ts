@@ -3,15 +3,15 @@
  * phase extracts pending meeting/conversation/calendar pages recorded in `chronicle_page_state`.
  * Reports the setting, 24 h use of the daily limit with the largest writer's share, 7-day outcomes
  * and spend (priced dollars, unpriced calls and missing cost records apart), and the command that
- * runs pending pages now. `auto_chronicle_default_on` stays visible (info) until the operator
- * answers the default-on change with `gbrain config set auto_chronicle true|false`.
+ * runs pending pages now.
  * Config-plane only: no provider calls.
  */
 import {
-  AUTO_CHRONICLE_KEEP_ARGV, AUTO_CHRONICLE_OPT_OUT_ARGV, CHRONICLE_NUMERIC_KEYS, autoChronicleNeedsAcknowledgement,
+  AUTO_CHRONICLE_KEEP_ARGV, AUTO_CHRONICLE_OPT_OUT_ARGV, CHRONICLE_NUMERIC_KEYS,
   autoChronicleSetting, chronicleSettings,
 } from '../../../core/chronicle/config.ts';
 import { describeChronicleActivity, readChronicleDuplicateEvents, readChronicleLedgerStats } from '../../../core/chronicle/ledger-stats.ts';
+import { readChronicleDroppedPages } from '../../../core/engine-sql/chronicle-dropped-pages.ts';
 import { CHRONICLE_REASONS, CHRONICLE_RUN_NOW_ARGV, chronicleBackfillArgv } from '../../../core/chronicle/reasons.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import type { ReadinessState } from '../../../core/readiness.ts';
@@ -38,19 +38,10 @@ function warn(code: string, message: string, fix: Action, extra: Record<string, 
     details: { code, ...extra, fix, ...(fix.argv ? { fix_hint: command(fix.argv) } : {}), docs: AUTO_CHRONICLE_DOCS } };
 }
 
-/** The two answers to the default-on change; keeping it is the paid choice. */
-const KEEP_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid'], actor: 'agent', requires_exclusive: false,
-  why: 'Keeping automatic extraction records that the user accepted one paid chat call per eligible page; page text goes to the chat provider.',
-  user_message: 'Automatic event extraction is on: each new or changed meeting, conversation or calendar page gets one paid chat call. Keep it on, or turn it off?',
-  verify: doctorVerify('auto_chronicle_default_on') };
 /** Off by choice: the enable command, information only (turning it on is paid; ask first). */
 const ENABLE_FIX: Action = { argv: [...AUTO_CHRONICLE_KEEP_ARGV], consent: ['paid'], actor: 'agent', requires_exclusive: false,
   why: 'Turns automatic event extraction back on: one paid chat call per eligible new or changed page, page text sent to the chat provider.',
   verify: doctorVerify('auto_chronicle') };
-const OPT_OUT_FIX: Action = { argv: [...AUTO_CHRONICLE_OPT_OUT_ARGV], consent: [], actor: 'agent', requires_exclusive: false,
-  why: 'Turns automatic extraction off; history stays available on request with chronicle-backfill.',
-  verify: doctorVerify('auto_chronicle_default_on') };
-
 async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const raw = await engine.getConfig('auto_chronicle');
@@ -71,6 +62,7 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
   } else {
     const stats = await readChronicleLedgerStats(engine);
     const chat = await chatAvailable();
+    const dropped = stats.available ? await readChronicleDroppedPages(engine) : { pages: 0, since: null };
     const activity = stats.available ? describeChronicleActivity(stats, settings.dailyLimit)
       : 'The chronicle ledger is not created yet; run `gbrain apply-migrations --yes --no-autopilot-install`.';
     const summary = { enabled: true, source: raw == null ? 'default' : 'explicit', daily_limit: settings.dailyLimit,
@@ -92,6 +84,13 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
       checks.push({ name: 'auto_chronicle', ...warn(reason,
         `auto_chronicle is on; ${stats.last7d.failed} automatic extraction(s) failed in 7 days, most often ${reason}: ${entry.meaning(ctxFix)} ${activity}`,
         fix, { ...summary, readiness: 'degraded' }) });
+    } else if (dropped.pages > 0 && dropped.since) {
+      const fix = CHRONICLE_REASONS.no_write_decision.fix({ since: dropped.since });
+      checks.push({ name: 'auto_chronicle', ...warn('no_write_decision',
+        `auto_chronicle is on; ${dropped.pages} page(s) saved in the last 30 days were never read for events: a tag, timeline entry or lint fix changed them before the ` +
+        `nightly run, and an earlier release then dropped them (#14088). This release keeps such pages. Preview: \`${command(fix.preview_argv!)}\`; ` +
+        `reading them is paid, so ask the user first. ${activity}`,
+        fix, { ...summary, dropped_pages: dropped.pages, readiness: 'degraded' }) });
     } else {
       const limited = stats.pending > 0 && stats.autoCalls24h >= settings.dailyLimit
         ? ' The daily limit is used up, so pending pages wait for a free slot; raising chronicle.auto_daily_limit needs the user\'s agreement.' : '';
@@ -100,7 +99,7 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
       const noChat = chat ? '' : ' No chat provider is configured, so nothing will be extracted until one is.';
       const readiness: ReadinessState = chat ? 'ok' : 'missing';
       checks.push({ name: 'auto_chronicle', status: 'ok', readiness_state: readiness,
-        message: `auto_chronicle is on${raw == null ? ' (default)' : ''}. ${activity}${runNow}${noChat}`,
+        message: `auto_chronicle is on${raw == null ? ' (default)' : ''}; to stop it: \`${command(AUTO_CHRONICLE_OPT_OUT_ARGV)}\`. ${activity}${runNow}${noChat}`,
         details: { ...summary, severity: 'info', readiness, docs: AUTO_CHRONICLE_DOCS } });
     }
   }
@@ -129,27 +128,11 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
     checks.push({ name: 'chronicle_duplicate_events', status: 'ok', message: 'No page holds live events from an earlier extraction run beside its newest one.' });
   }
 
-  if (await autoChronicleNeedsAcknowledgement(engine)) {
-    const ceiling = settings.dailyLimit * settings.jobBudgetUsd;
-    checks.push(infoCheck('auto_chronicle_default_on',
-      'Automatic event extraction is on by default and the user has not confirmed it yet. ' +
-        `Each eligible new or changed meeting, conversation or calendar page gets one paid chat call (cap $${settings.jobBudgetUsd.toFixed(2)} per page; ` +
-        `at most ${settings.dailyLimit} calls per day, so at most $${ceiling.toFixed(2)} per day for a priced model; an unpriced model has no cap), ` +
-        'and page text goes to the configured chat provider. Relay this to the user, then run ' +
-        `\`${command(AUTO_CHRONICLE_KEEP_ARGV)}\` to keep it or \`${command(AUTO_CHRONICLE_OPT_OUT_ARGV)}\` to opt out.`,
-      'ok', KEEP_FIX,
-      { code: 'auto_chronicle_default_on', severity: 'info', ask_user: true, docs: AUTO_CHRONICLE_DOCS, fix: KEEP_FIX,
-        decisions: [{ id: 'keep', label: 'Keep automatic extraction on', argv: [...AUTO_CHRONICLE_KEEP_ARGV], fix: KEEP_FIX },
-          { id: 'opt_out', label: 'Turn automatic extraction off', argv: [...AUTO_CHRONICLE_OPT_OUT_ARGV], fix: OPT_OUT_FIX }],
-        default: 'keep' }));
-  } else {
-    checks.push({ name: 'auto_chronicle_default_on', status: 'ok', message: 'The auto_chronicle setting is confirmed.' });
-  }
   return checks;
 }
 
 export const autoChronicleEntry: DoctorEntry = {
   name: 'auto_chronicle',
-  emits: ['auto_chronicle', 'chronicle_config_invalid', 'chronicle_duplicate_events', 'auto_chronicle_default_on'],
+  emits: ['auto_chronicle', 'chronicle_config_invalid', 'chronicle_duplicate_events'],
   run: runAutoChronicle,
 };

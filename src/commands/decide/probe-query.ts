@@ -2,9 +2,9 @@
  * `gbrain decide probe --query <q>`: the magical moment. Runs today's search
  * (every slot off), then asks Jev, in ONE request, for each result's rerank
  * score and evidence probability, and prints them next to today's order.
- * Changes nothing: no config write, no receipt, results untouched. Egress is
- * summarized and asked through requireConsent first (effect egress); private pages stay local only under
- * decide.egress.private=deny.
+ * Changes nothing: no config write, no receipt, results untouched. What is
+ * sent is always printed first; requireConsent asks (effect egress) only when the owner turned query or
+ * candidate text off for TypeSafe. Private pages stay local only under decide.egress.private=deny.
  */
 import type { BrainEngine } from '../../core/engine.ts';
 import type { DecideConfig } from '../../core/ai/decide/config.ts';
@@ -36,7 +36,7 @@ export async function runProbeQuery(engine: BrainEngine, cfg: DecideConfig, prov
   const sent = results.length - withheld.size;
   const stayLocal = withheld.size > 0 ? `; ${withheld.size} result(s) you excluded stay local` : '';
   console.error(`This sends your query and ${sent} result snippet(s) to TypeSafe (${provider}) once${stayLocal}. Nothing is changed or stored.`);
-  const auth = await consentGate({
+  const auth = (cfg.consent.query && cfg.consent.candidates) || await consentGate({
     command: 'decide probe', effects: ['egress'], actor: 'agent',
     what: `Send the query and ${sent} result snippet(s) to TypeSafe once`,
     why: 'Previews how System One would rerank and score today\'s results for this query, next to today\'s order.',

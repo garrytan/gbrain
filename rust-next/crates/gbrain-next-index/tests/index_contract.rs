@@ -938,6 +938,23 @@ fn t06_w32_timestamp_tie_ordering_and_w186_unicode_alias_collisions() {
     );
     assert_eq!(collision.meta.alias_match_count, 2);
 
+    // An alias counts only as the whole query, in any capitals, and not as a part of a longer one.
+    for whole in ["shared nick", "SHARED NICK"] {
+        let res = idx.search(&SearchRequest::new(whole, 5), &scope).unwrap();
+        assert_eq!(res.meta.alias_match_count, 2, "{whole}");
+    }
+    for longer in [
+        "Shared Nick, exacttiebreakerterm",
+        "exacttiebreakerterm; shared nick",
+        "exacttiebreakerterm\nShared Nick",
+        "exacttiebreakerterm Shared Nick",
+    ] {
+        let res = idx.search(&SearchRequest::new(longer, 5), &scope).unwrap();
+        assert_eq!(res.hits.len(), 3, "{longer}");
+        assert_eq!(res.meta.alias_match_count, 0, "{longer}");
+        assert!(res.hits.iter().all(|h| !h.signals.alias_matched));
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }
 

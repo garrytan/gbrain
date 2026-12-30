@@ -11,7 +11,7 @@
 import type { BrainEngine } from './engine.ts';
 import { loadConfig, loadConfigWithEngine } from './config.ts';
 import { isBulkConfigExcludedKey, loadConfigSnapshot } from './config-snapshot.ts';
-import { assessContentSanity, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult } from './content-sanity.ts';
+import { assessContentSanity, skippedJunkPatterns, ContentSanityBlockError, DEFAULT_BYTES_BLOCK, type ContentSanityResult } from './content-sanity.ts';
 import { carryStoredQuarantineOverride, dropClassifierMarkers, hasCurrentQuarantineOverride, QUARANTINE_OVERRIDE_KEY, withQuarantineOverride } from './quarantine-override.ts';
 import { logContentSanityAssessment } from './audit/content-sanity-audit.ts';
 import { buildEmbedSkipMarker, EMBED_SKIP_KEY } from './embed-skip.ts';
@@ -344,8 +344,7 @@ export function assessImportSanity(page: Pick<ParsedMarkdown, 'compiled_truth' |
     prose_check_enabled: cfg.cs.prose_check_enabled,
     page_kind: page.type,
     extra_literals: cfg.extraLiterals,
-    // #4702: the file plane is hand-edited JSON.
-    disabled_patterns: Array.isArray(cfg.cs.disabled_patterns) ? cfg.cs.disabled_patterns : undefined,
+    disabled_patterns: skippedJunkPatterns(cfg.cs),
   }), page);
 }
 

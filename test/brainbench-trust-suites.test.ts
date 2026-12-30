@@ -6,7 +6,7 @@
  * generated trust categories (unique canaries, reserved domains, one suite per
  * fixture). Pure: no brain is opened here; the end-to-end runs and mutation
  * probes live in test/brainbench-trust-mutations.serial.test.ts and
- * test/brainbench-poisoning-mutations.serial.test.ts.
+ * test/brainbench-poisoning-*mutations.serial.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
 import { FixtureValidationError, validateFixture, validateGold } from '../src/eval/brainbench/fixtures.ts';

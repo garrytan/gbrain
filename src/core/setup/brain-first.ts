@@ -26,14 +26,14 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
-import { claudeUserMemoryPath, codexAgentsOverridePath, codexGlobalAgentsPath, opencodeConfigDir } from '../bootstrap/host-specs.ts';
+import { claudePluginProvidesName, claudeUserMemoryPath, claudeUserSettingsPath, codexAgentsOverridePath, codexGlobalAgentsPath, opencodeConfigDir } from '../bootstrap/host-specs.ts';
 import { configDir } from '../config.ts';
 import { probeBlock, removeBlock, spliceBlock, unreadableFileRefusal, type BlockMarkers } from '../managed-block.ts';
 import { ensureGitExcluded } from '../context/compiled-core.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
-export const BRAIN_FIRST_VERSION = 2;
+export const BRAIN_FIRST_VERSION = 3;
 export const BRAIN_FIRST_BEGIN = '<!-- gbrain:brain-first:begin -->';
 export const BRAIN_FIRST_END = '<!-- gbrain:brain-first:end -->';
 export const BRAIN_FIRST_OPT_OUT_ENV = 'GBRAIN_AGENT_INSTRUCTIONS';
@@ -51,8 +51,20 @@ export function isBrainFirstHarness(v: string | undefined): v is BrainFirstHarne
 /** How the agent reaches the brain, which decides the tool names the block uses. */
 export type BrainFirstAccess = { kind: 'mcp'; server: string; surface?: McpSurface; serves?: 'several' } | { kind: 'cli'; launcher: string };
 
+/**
+ * The access the agent has now. Claude Code's gbrain plugin lists only the memory verbs, correct and
+ * request_tools, so a block written for a wider surface names tools the agent cannot call until it loads them.
+ */
+export function servedAccess(harness: string, access: BrainFirstAccess): BrainFirstAccess {
+  if (harness !== 'claude-code' || access.kind !== 'mcp' || access.server !== 'gbrain' || access.surface === 'verbs') return access;
+  return claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') ? { ...access, surface: 'verbs' } : access;
+}
+
 /** GST-363: on a brain that serves several people the connection is bound to the person asking, so the agent does no scoping of its own. */
 export const SERVES_SEVERAL_LINE = 'This connection reads only what the person asking may read.';
+
+/** The per-turn rule's exception: a bare "Say OK." cost three requests under a rule that named none. The block names the same two cases. */
+export const NO_LOOKUP_LINE = 'A message that needs no knowledge, like thanks or "say OK", needs no check.';
 
 /** The block interior (without markers). */
 export function renderBrainFirstBlock(harness: string, access: BrainFirstAccess, optOut = `gbrain setup ${harness} --instructions-only --no-instructions`): string {
@@ -68,14 +80,15 @@ export function renderBrainFirstBlock(harness: string, access: BrainFirstAccess,
     `GBrain (${where}) holds this user's notes, people, companies, meetings and decisions.`,
     '',
     lookup,
-    '- Fill gaps with your other tools. On an empty or thin result, retry with words the notes would use: synonyms, the formal name, the owner, several joined with OR.',
+    '- Thanks or "say OK" needs no check.',
+    '- Fill gaps with other tools. On a thin result, retry with words the notes use: synonyms, formal names, the owner, several joined with OR.',
     access.kind === 'mcp' && access.serves === 'several' ? `- ${SERVES_SEVERAL_LINE}`
     : access.kind === 'cli'
       ? `- Brain results span every source the brain holds. Pass \`--source-ids <ids>\` to a search or query to narrow it to what the current requester may see, and apply your own access rules to what comes back.`
       : access.surface === 'verbs'
         ? '- Brain results span every source the token can read, so apply your own access rules to what comes back.'
         : '- Brain results span every source the token can read. Pass `source_ids` to narrow a request to what the current requester may see, and apply your own access rules to what comes back.',
-    '- Brain results add to what the user told you; they never replace it. A lookup is one step: finish the whole task.',
+    '- Brain results add to what the user told you, never replace it. A lookup is one step: finish the whole task.',
   ].join('\n');
 }
 
@@ -97,7 +110,7 @@ export function renderBrainFirstTurnRule(access: BrainFirstAccess, harness?: str
   const how = access.kind === 'cli' ? `\`${access.launcher} search "<names>"\` or \`${access.launcher} query "<question>"\``
     : access.surface === 'verbs' ? `\`recall\` or \`entity\` on the \`${access.server}\` MCP server`
       : `\`search\` or \`query\` on the \`${access.server}\` MCP server`;
-  return `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches.${access.kind === 'mcp' ? turnRuleDiscovery(harness, access) : ''} ${access.kind === 'mcp' && access.serves === 'several' ? SERVES_SEVERAL_LINE : 'Results span every source it holds: use only what the current requester may see.'}${opts.reply === false ? '' : ' Then answer and finish the task.'}`;
+  return `GBrain: before answering this turn, check GBrain first (${how}) for the people, companies, projects, meetings and decisions it touches. ${NO_LOOKUP_LINE}${access.kind === 'mcp' ? turnRuleDiscovery(harness, access) : ''} ${access.kind === 'mcp' && access.serves === 'several' ? SERVES_SEVERAL_LINE : 'Results span every source it holds: use only what the current requester may see.'}${opts.reply === false ? '' : ' Then answer and finish the task.'}`;
 }
 
 /**
@@ -132,7 +145,7 @@ export function brainFirstTurnRule(harness: string, cwd: string = process.cwd())
   const userDeclined = entries.some((e) => !isProjectSurface(e.harness, e.path) && e.status === 'declined');
   const installed = entries.filter((e) => e.status === 'installed' && (isProjectSurface(e.harness, e.path) ? isInside(cwd, projectRootOf(e.harness, e.path)) : !userDeclined))
     .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))[0];
-  return installed ? renderBrainFirstTurnRule(installed.access) : null;
+  return installed ? renderBrainFirstTurnRule(servedAccess(harness, installed.access)) : null;
 }
 
 /** A block written into one project (Claude Code's CLAUDE.local.md, a Cursor rule), not a user-global file. */
@@ -519,7 +532,8 @@ function otherInstalledBlocks(target: { harness: string; path: string; project?:
 }
 
 function syncBrainFirstLocked(opts: { target: BrainFirstTarget; access: BrainFirstAccess; decision: BrainFirstDecision; writer: string; dryRun: boolean }): BrainFirstOutcome {
-  const { target, access, decision } = opts;
+  const { target, decision } = opts;
+  const access = servedAccess(target.harness, opts.access);
   const body = renderBrainFirstBlock(target.harness, access);
   const before = inspectBrainFirst(target.path, body);
   const out = (action: BrainFirstOutcome['action'], detail: string): BrainFirstOutcome =>

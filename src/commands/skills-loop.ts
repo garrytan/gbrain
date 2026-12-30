@@ -25,7 +25,6 @@ import { NativeLockUnavailableError } from '../core/persistence/native-lock.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { resolveSkillSaveDir, SaveDirUnresolved, type SaveDirAnswer } from './skill-save-dir.ts';
 import { recordSkillSave, unrecordedNotice } from './skill-save-log.ts';
-import { fetchKnownNamesFromBrain } from './skill-brain-bridge.ts';
 import {
   deleteSkillAfterRetire,
   disablePersonalSource,
@@ -83,7 +82,7 @@ const HELP = 'Usage: gbrain skills <check|draft|activate|evolve|diff|undo|versio
   '        a new draft under GBRAIN_HOME/.gbrain/skill-drafts/<name>/ (SKILL.md and .gbrain-examples.json)\n' +
   '  gbrain skills check <draft name|folder> [--harness claude-code|codex] [--target local|personal|shared]\n' +
   '        [--example "<request>"]... [--json]\n' +
-  '        lint, secrets and routing against the skills the harness loads; exit 0 pass or advisory, 1 fail\n' +
+  '        lint and routing against the skills the harness loads; exit 0 pass or advisory, 1 fail\n' +
   '  gbrain skills activate <draft name|folder> [folder options] [--json]\n' +
   '        checks the draft again, then puts it live in <folder>/<name>; a live name is replaced only from gbrain skills evolve\n' +
   '  gbrain skills evolve <name> [folder options] [--json]\n' +
@@ -103,7 +102,7 @@ const HELP = 'Usage: gbrain skills <check|draft|activate|evolve|diff|undo|versio
   '  gbrain skills follow-dir [--enroll | --sync | --leave] [--dir <path>] [--source <id>] [--yes] [--json]\n' +
   '        follow your personal skills source into a local folder with quarantine, audience: owner and revoked cleanup\n' +
   '  gbrain skills share <name|dir> --to <source> [--dry-run] [--yes] [--json]\n' +
-  '        scrub against G8 known names + secrets, preview outbound bundle, and create or review team share proposals\n' +
+  '        preview the outbound bundle, and create or review team share proposals\n' +
   '        (--list | --show <id> | --approve <id> [--expect-hash <sha>] --yes | --reject <id> [--reason <text>])\n';
 
 function fail(e: unknown, json: boolean): never {
@@ -339,7 +338,6 @@ async function runSkillSyncVerb(
     out({ schema_version: 1, ...res.preview }, json, [
       'dry-run share ' + res.preview.skill_name + ' -> ' + res.preview.source_id + ' (pack: ' + res.preview.pack_id + ')',
       'files: ' + res.preview.file_count + ', bytes: ' + res.preview.total_bytes + ', hash: ' + short(res.preview.inventory_sha256),
-      'scrub: pass (G8 known_names: 0 hits, secrets: 0 hits)',
       ...res.preview.outbound_files.map(f => '  ' + f.path + '  ' + f.bytes + 'B  ' + short(f.sha256) + '  [' + f.file_class + ']'),
     ].join('\n'));
     return;
@@ -357,7 +355,6 @@ async function runSkillSyncVerb(
     total_bytes: p.total_bytes,
     file_hashes: p.file_hashes,
     outbound_files: p.outbound_files,
-    scrub: p.scrub,
     approve_command: approveCommand,
   }, json, 'Proposed ' + p.skill_name + ' -> ' + p.source_id + ' (proposal ' + p.proposal_id + ', status: proposed, hash: ' + short(p.inventory_sha256) + ').\nPublisher approval: ' + approveCommand);
 }
@@ -406,21 +403,17 @@ export async function runSkillsLoop(args: string[], bridgeOpts?: { connectEngine
     if (sub === 'check') {
       const target = (vals['--target']?.[0] ?? 'local') as CheckTarget;
       if (!['local', 'personal', 'shared'].includes(target)) exitCliError(usageError('--target must be local, personal or shared.', 'Omit it for local.'), CMD);
-      const g8 = target === 'shared' ? await fetchKnownNamesFromBrain({ ...bridgeOpts, env: process.env }) : null;
       const r = await checkSkill(resolveDraft(arg, process.env), {
         harness: harnessOf(vals['--harness']?.[0]),
         target,
         examples: vals['--example'] ?? [],
         env: process.env,
-        ...(g8 ? (g8.ok ? { knownNames: g8.people, knownNamesUnavailable: false } : { knownNamesUnavailable: true }) : {}),
       });
       if (resolvePath(r.dir).startsWith(draftsRoot(process.env) + sep)) writeCheckReceipt(r);
       out(r, json, [
         'verdict: ' + r.verdict + (r.name ? ' (' + r.name + ')' : ''),
         'routing: ' + r.routing.routed + ' of ' + r.routing.own_phrases + ' trigger phrases' + (r.routing.phrases_skipped ? ' (' + r.routing.phrases_skipped + ' more not tested)' : '') + ', ' + r.routing.examples_routed + ' of ' + r.routing.examples + ' example requests (catalog: ' + r.catalog + ', word ranking)' + (r.routing.misses.length ? '; missed ' + r.routing.misses.join(', ') : ''),
         ...r.overlap.map(o => 'nearest: ' + o.skill + ' ' + o.score + (o.stolen.length ? ', would take ' + o.stolen.length + ' of its phrases (' + o.stolen.join(', ') + ')' : '')),
-        r.privacy.secrets.length ? 'secrets: ' + r.privacy.secrets.map(s => s.file + ':' + s.line + ' ' + s.pattern).join(', ') : 'secrets: none',
-        ...(target === 'shared' ? [r.privacy.names_source === 'g8' ? (r.privacy.names ? 'names: ' + (r.privacy.name_hits ?? []).map(h => h.file + ':' + h.line + ' ' + h.slug).join(', ') : 'names: none (G8)') : 'names: unavailable (G8)'] : []),
         ...r.lint.map(l => l.level + ' ' + l.code + ': ' + l.message),
       ].join('\n'));
       if (r.verdict === 'fail') setCliExitVerdict(1);

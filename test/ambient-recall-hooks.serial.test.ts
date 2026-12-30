@@ -4,12 +4,14 @@
  * compact_boundary transcript signal. In-process IPC servers (never a spawned
  * serve), same seams as hook-command.serial.test.ts. Serial: env + sockets.
  */
+import { withEnv } from './helpers/with-env.ts';
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runHook, readHeartbeatTail } from '../src/commands/hook.ts';
+import { ownSessionClaim } from '../src/commands/hook-own-session-claim.ts';
 import {
   ensureIpcSecret,
   resolveSocketPath,
@@ -596,6 +598,118 @@ describe('documented hook payload shapes (extra fields tolerated)', () => {
     expect(out.get()).toContain('BRAIN-PACK-BLOCK');
     expect(seen?.trigger).toBe('session-start:compact');
     expect(seen?.sessionId).toBe('sess-full-ss');
+  });
+});
+
+// ── the owner's own session ─────────────────────────────────────────────────
+
+describe("the hook's own-session claim", () => {
+  const shell = { pid: 10, args: ['/bin/zsh'], terminal: true };
+
+  test('both blocks are asked for as the owner\'s own session only when the owner types in it', async () => {
+    const dataDir = join(tmp, 'data');
+    writePgliteConfig(dataDir);
+    mkdirSync(dataDir, { recursive: true });
+    const secret = ensureIpcSecret(dataDir);
+    type Claim = { member?: string } | 'unsure' | undefined;
+    const asked: Array<[string, Claim]> = [];
+    const claimed = (req: { ownSession?: { member?: string }; ownSessionUnsure?: boolean }): Claim => (req.ownSessionUnsure ? 'unsure' : req.ownSession);
+    servers.push((await startResolveIpcServer(resolveSocketPath(dataDir), {
+      resolve: async () => null,
+      context_pack: async (req) => { asked.push(['pack', claimed(req)]); return { text: 'P', pointers: [], factsCount: 0, mode: 'pack' as const }; },
+      turn_context: async (req) => { asked.push(['turn', claimed(req)]); return { text: 'T', pointers: [], volunteered: [], facts: [] } as never; },
+    }, { secret }))!);
+    const typed = [{ pid: 20, args: ['claude'], terminal: true }, shell];
+    const codex = [{ pid: 20, args: ['codex'], terminal: true }, shell];
+    const entry = (member?: string) => ({ command: 'gbrain', args: ['serve', ...(member ? ['--stdio-member', member] : [])] });
+    type Entry = ReturnType<typeof entry>;
+    const claude = (user: Entry[], project: Entry[] = []) => {
+      const servers = (list: Entry[]) => ({ mcpServers: Object.fromEntries(list.map((e, i) => [`${e.command}${i}`, e])) });
+      writeFileSync(join(tmp, '.claude.json'), JSON.stringify({ ...servers(user), projects: { [tmp]: servers(project) } }));
+    };
+    const toml = (member: string) => writeFileSync(join(tmp, 'config.toml'), `[mcp_servers.gbrain]\ncommand = "gbrain"\nargs = ["serve", "--stdio-member", "${member}"]\n`);
+    await withEnv({ CLAUDE_CONFIG_DIR: tmp, CODEX_HOME: tmp }, async () => {
+      for (const [why, setup, harness, ancestry, claim] of [
+        ['typed, no connection named', () => undefined, 'claude-code', typed, {}],
+        ['typed, bound to nobody', () => claude([entry()]), 'claude-code', typed, {}],
+        ['typed, bound to the owner', () => claude([entry('owner-example')]), 'claude-code', typed, { member: 'owner-example' }],
+        ['typed, bound to another member', () => toml('bob-example'), 'codex', codex, { member: 'bob-example' }],
+        ['a project connection binds another member', () => claude([entry('owner-example')], [entry('bob-example')]), 'claude-code', typed, 'unsure'],
+        ['a project connection is bound to nobody', () => claude([entry('owner-example')], [entry()]), 'claude-code', typed, 'unsure'],
+        ['the same binding twice, beside a server that is not gbrain', () => claude([entry('owner-example'), { command: 'other', args: ['serve'] }], [entry('owner-example')]), 'claude-code', typed, { member: 'owner-example' }],
+        ['a binding that names nobody readable', () => claude([entry('Not An Id')]), 'claude-code', typed, 'unsure'],
+        ['a read-only connection', () => claude([{ command: 'gbrain', args: ['serve', '--access', 'read-only'] }]), 'claude-code', typed, 'unsure'],
+        ['the owner\'s read-only connection', () => claude([{ command: 'gbrain', args: ['serve', '--stdio-member', 'owner-example', '--access=read-only'] }]), 'claude-code', typed, 'unsure'],
+        ['the config cannot be read', () => writeFileSync(join(tmp, '.claude.json'), '{'), 'claude-code', typed, 'unsure'],
+        ['another harness', () => claude([]), 'opencode', typed, undefined],
+        ['headless', () => undefined, 'claude-code', [{ pid: 20, args: ['claude', '-p', 'brief'], terminal: true }], undefined],
+        ['under OpenClaw', () => undefined, 'claude-code', [...typed, { pid: 5, args: ['openclaw', 'gateway'] }], undefined],
+      ] as Array<[string, () => void, string, unknown, Claim]>) {
+        setup();
+        asked.length = 0;
+        const io = { write: () => undefined, env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, processAncestry: () => ancestry as never, turnRule: null };
+        const stdin = JSON.stringify({ session_id: `own-${harness}`, cwd: tmp, source: 'startup', prompt: 'who is dana example?' });
+        expect(await runHook(['session-start', '--harness', harness], { ...io, stdin })).toBe(0);
+        expect(await runHook(['user-prompt', '--harness', harness], { ...io, stdin })).toBe(0);
+        expect({ why, asked }).toEqual({ why, asked: [['pack', claim], ['turn', claim]] });
+      }
+    });
+  }, 30_000);
+
+  test('a session in a subfolder sees the binding of the project above it, for Claude Code and Codex', async () => {
+    const project = join(tmp, 'repo');
+    const sub = join(project, 'packages', 'x');
+    const other = join(tmp, 'elsewhere');
+    for (const dir of [sub, other, join(project, '.codex')]) mkdirSync(dir, { recursive: true });
+    const bound = (member: string) => ({ command: 'gbrain', args: ['serve', '--stdio-member', member] });
+    const toml = (path: string, member: string) => writeFileSync(path, `[mcp_servers.gbrain]\ncommand = "gbrain"\nargs = ["serve", "--stdio-member", "${member}"]\n`);
+    const claim = (harness: string, cwd: string, env: Record<string, string> = {}) => ownSessionClaim({
+      harness, env: { CLAUDE_CODE_ENTRYPOINT: 'cli', ...env }, processAncestry: () => [{ pid: 20, args: [harness === 'codex' ? 'codex' : 'claude'], terminal: true }, shell],
+    }, cwd);
+    await withEnv({ CLAUDE_CONFIG_DIR: tmp, CODEX_HOME: tmp }, async () => {
+      writeFileSync(join(tmp, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: bound('owner-example') } }));
+      toml(join(tmp, 'config.toml'), 'owner-example');
+      for (const harness of ['claude-code', 'codex']) expect(await claim(harness, sub)).toEqual({ ownSession: { member: 'owner-example' } });
+      writeFileSync(join(project, '.mcp.json'), JSON.stringify({ mcpServers: { gbrain: bound('bob-example') } }));
+      toml(join(project, '.codex', 'config.toml'), 'bob-example');
+      for (const harness of ['claude-code', 'codex']) {
+        expect(await claim(harness, sub)).toEqual({ ownSessionUnsure: true });
+        expect(await claim(harness, other)).toEqual({ ownSession: { member: 'owner-example' } });
+      }
+      expect(await claim('claude-code', other, { CLAUDE_PROJECT_DIR: project })).toEqual({ ownSessionUnsure: true });
+      rmSync(join(project, '.mcp.json'));
+      writeFileSync(join(tmp, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: bound('owner-example') }, projects: { [project]: { mcpServers: { gbrain: bound('bob-example') } } } }));
+      expect(await claim('claude-code', sub)).toEqual({ ownSessionUnsure: true });
+      const worktree = join(tmp, 'repo-wt');
+      const bare = join(tmp, '.bare');
+      mkdirSync(join(worktree, 'src'), { recursive: true });
+      for (const [at, stored, link] of [[join(project, '.git'), project, join(project, '.git')], [join(project, '.git'), project, '../repo/.git'], [bare, bare, bare]] as const) {
+        mkdirSync(join(at, 'worktrees', 'repo-wt'), { recursive: true });
+        writeFileSync(join(at, 'worktrees', 'repo-wt', 'commondir'), '../..\n');
+        writeFileSync(join(worktree, '.git'), `gitdir: ${link}/worktrees/repo-wt\n`);
+        writeFileSync(join(tmp, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: bound('owner-example') }, projects: { [stored]: { mcpServers: { gbrain: bound('bob-example') } } } }));
+        expect(await claim('claude-code', join(worktree, 'src'))).toEqual({ ownSessionUnsure: true });
+      }
+    });
+  });
+
+  test('a gbrain connection that does not say whose it is makes no claim; the hosted service is another brain', async () => {
+    const owner = { command: 'gbrain', args: ['serve', '--stdio-member', 'owner-example'] };
+    const claim = async (user: Record<string, unknown>, project: Record<string, unknown> = {}) => {
+      writeFileSync(join(tmp, '.claude.json'), JSON.stringify({ mcpServers: user, projects: { [tmp]: { mcpServers: project } } }));
+      return ownSessionClaim({ harness: 'claude-code', env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, processAncestry: () => [{ pid: 20, args: ['claude'], terminal: true }, shell] }, tmp);
+    };
+    await withEnv({ CLAUDE_CONFIG_DIR: tmp }, async () => {
+      const http = { type: 'http', url: 'http://127.0.0.1:3131/mcp', headers: { Authorization: 'Bearer example' } };
+      expect(await claim({ gbrain: http })).toEqual({}); // the prompt hook asks that server
+      expect(await claim({ gbrain: owner }, { gbrain: http })).toEqual({ ownSessionUnsure: true });
+      expect(await claim({ memory: owner }, { memory: http })).toEqual({ ownSessionUnsure: true });
+      expect(await claim({ brain: { command: 'bash', args: ['-lc', 'gbrain serve --stdio-member bob-example'] } })).toEqual({ ownSessionUnsure: true });
+      expect(await claim({ gbrain: owner, hosted: { type: 'http', url: 'https://gbrain.io/mcp' }, github: { type: 'http', url: 'https://mcp.example.com' }, files: { command: 'npx', args: ['files-server', '/home/a/gbrain'] } })).toEqual({ ownSession: { member: 'owner-example' } });
+      expect(await claim({ gbrain: owner, hosted: { type: 'http', url: 'https://gbrain.io.example.com/mcp' } })).toEqual({ ownSessionUnsure: true });
+      expect(await claim({ gbrain: owner }, { gbrain: { type: 'http', url: 'https://gbrain.io/mcp' } })).toEqual({ ownSessionUnsure: true });
+      expect(await claim({ gbrain: { type: 'http', url: 'https://gbrain.io/mcp' } })).toEqual({ ownSession: {} });
+    });
   });
 });
 

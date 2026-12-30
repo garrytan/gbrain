@@ -37,6 +37,7 @@ import { ReadDeadlineError } from '../read-deadline.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
 
 type Sql = ReturnType<typeof postgres>;
+type ReadGauge = Pick<CheckoutGauge, 'acquire' | 'release' | 'checkedOut'>;
 export type RunStatement = <T>(conn: Sql, sql: string, params: unknown[] | undefined, opts: { signal?: AbortSignal; prepare?: boolean }) => Promise<T[]>;
 
 const DEFAULT_BOUNDED_SETTLE_MS = 2_000;
@@ -169,13 +170,13 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
   return out;
 }
 
-/** Conservative fail-closed classifier: true only for a single plain read statement safe inside BEGIN READ ONLY. */
-function isPlainReadStatement(sql: string): boolean {
+/** `sql` without comments and literals when it is one plain read, safe inside BEGIN READ ONLY (no write, no lock, no second statement); null when that is not certain. */
+export function plainReadText(sql: string): string | null {
   const stripped = stripSqlCommentsAndLiterals(sql);
-  if (stripped === null) return false;
+  if (stripped === null) return null;
   const body = stripped.replace(/;\s*$/, '');
-  if (body.includes(';')) return false;
-  return PLAIN_READ_START.test(body) && !UNSAFE_FOR_READ_ONLY.test(body);
+  if (body.includes(';')) return null;
+  return PLAIN_READ_START.test(body) && !UNSAFE_FOR_READ_ONLY.test(body) ? body : null;
 }
 
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
@@ -251,7 +252,7 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
     }
   };
   try {
-    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && isPlainReadStatement(sql));
+    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && plainReadText(sql) !== null);
     const settled = await runOnce(readOnly);
     if (readOnly && settled[0]!.status === 'fulfilled' && settled[1]!.status === 'rejected' && settled[2]!.status === 'fulfilled' && !discarded && !opts.signal?.aborted && isReadOnlyTransactionError(settled[1]!.reason)) {
       const firstErr = settled[1]!.reason;
@@ -279,9 +280,10 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
  * `signal` (the preparation's cancellation, read-deadline.ts) also ends the wait for a connection, and an abort after the
  * connection was reserved rejects at once with an `AbortError` and discards it (#8155): a socket or pooler that stopped
  * answering never keeps the read, or the connection, past the budget.
+ * `jitOff` adds `SET LOCAL jit = off` to the opening statement (jit-off-statement.ts says when compiling costs more than the read).
  */
-// engine-sql-ok: transaction control around a caller's read (BEGIN READ ONLY / SET LOCAL statement_timeout / COMMIT), no storage-domain SQL
-export function runDeadlineRead<T>(conn: Sql, deadlineAt: number | undefined, run: (tx: Sql) => Promise<T>, gauge: CheckoutGauge, settleMs: number, signal?: AbortSignal): Promise<T> {
+// engine-sql-ok: transaction control around a caller's read (BEGIN READ ONLY / SET LOCAL jit / SET LOCAL statement_timeout / COMMIT), no storage-domain SQL
+export function runDeadlineRead<T>(conn: Sql, deadlineAt: number | undefined, run: (tx: Sql) => Promise<T>, gauge: ReadGauge, settleMs: number, signal?: AbortSignal, jitOff = false): Promise<T> {
   if (signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'));
   if (deadlineAt !== undefined && Date.now() >= deadlineAt) return Promise.reject(new ReadDeadlineError());
   return new Promise<T>((resolve, reject) => {
@@ -307,7 +309,7 @@ export function runDeadlineRead<T>(conn: Sql, deadlineAt: number | undefined, ru
         throw new ReadDeadlineError();
       }
       gauge.checkedOut();
-      const openSql = deadlineAt !== undefined ? `BEGIN READ ONLY; SET LOCAL statement_timeout = ${Math.max(1, Math.ceil(deadlineAt - Date.now()))}` : 'BEGIN READ ONLY';
+      const openSql = ['BEGIN READ ONLY', ...(jitOff ? ['SET LOCAL jit = off'] : []), ...(deadlineAt !== undefined ? [`SET LOCAL statement_timeout = ${Math.max(1, Math.ceil(deadlineAt - Date.now()))}`] : [])].join('; ');
       const opened = reserved.unsafe(openSql).simple().execute().then(() => undefined, (error: unknown) => error);
       let discarded = false;
       let cancelDone: Promise<void> | undefined;
@@ -354,7 +356,7 @@ export function runDeadlineRead<T>(conn: Sql, deadlineAt: number | undefined, ru
 }
 
 /** Sends the read's trailing COMMIT; resolves once the connection and gauge slot are returned (or discarded on timeout). */
-function settleCommit(reserved: postgres.ReservedSql, gauge: CheckoutGauge, deadlineAt: number | undefined, settleMs: number): Promise<void> {
+function settleCommit(reserved: postgres.ReservedSql, gauge: ReadGauge, deadlineAt: number | undefined, settleMs: number): Promise<void> {
   return new Promise<void>((resolve) => {
     let settled = false;
     const settle = () => {

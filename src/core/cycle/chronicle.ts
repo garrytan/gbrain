@@ -5,7 +5,8 @@
  * phase under the cycle lock executes `chronicle_page_state` ledger rows:
  *
  *   1. Housekeeping: rows whose content is no longer live become
- *      `superseded`; reservations older than two days are pruned.
+ *      `superseded`; reservations older than two days are pruned; a held result goes
+ *      once the page as it is now was judged to have no events (#14756).
  *   2. Discovery per active source (bounded): pages changed since activation
  *      with no row for their current content. Unmanaged brains (trusted
  *      local writers) get a decision here; managed brains, where every
@@ -22,7 +23,9 @@
  * no_pricing guidance; a default cap on an unpriced model warns and runs.
  */
 import type { BrainEngine } from '../engine.ts';
+import { sweepPaidCalls } from '../ai/paid-call.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { PhaseResult, PhaseStatus } from '../cycle.ts';
 import { getChatModel, isAvailable } from '../ai/gateway.ts';
 import { loadPricingOverrides, type PricingOverrides } from '../budget/budget-tracker.ts';
@@ -37,6 +40,8 @@ import {
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES } from '../chronicle/eligibility.ts';
 import { claimChronicleRow, executeChronicleRow } from '../chronicle/execute.ts';
 import { retireOrphanedChronicleEvents } from '../chronicle/publish.ts';
+import { takeOverRenamedChronicle } from '../engine-sql/chronicle-rename-takeover.ts';
+import { dropAnsweredChronicleHolds } from '../engine-sql/generation-holds.ts';
 import { failExhaustedCampaignRows } from '../chronicle/campaign.ts';
 import { defaultJudge, type ChronicleDropReason, type ChronicleJudge } from '../chronicle/extract-events.ts';
 import {
@@ -72,7 +77,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
   }>(
     `SELECT p.id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.body_storage, p.body_bytes, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash, p.updated_at
        FROM pages p
-      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
+      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
         AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'
         AND ((NOT ${retiredPageSql('p')} AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[])))
           OR EXISTS (SELECT 1 FROM chronicle_page_state e
@@ -112,7 +117,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
 async function candidates(engine: BrainEngine, sourceId: string, enabled: boolean, limit: number): Promise<ChronicleLedgerRow[]> {
   return engine.executeRaw<ChronicleLedgerRow>(
     `SELECT c.* FROM chronicle_page_state c
-       JOIN pages p ON p.id=c.page_id AND p.source_id=c.source_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL
+       JOIN pages p ON p.id=c.page_id AND p.source_id=c.source_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
       WHERE c.source_id=$1 AND c.extractor_version=$2
         AND (c.next_attempt_at IS NULL OR c.next_attempt_at <= now())
         AND ((c.state='pending' AND ($3 OR c.trigger='backfill') AND (c.max_attempts IS NULL OR c.attempts < c.max_attempts))
@@ -155,20 +160,32 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
 
   if (!dryRun) {
     await pruneChronicleReservations(engine);
+    await sweepPaidCalls(engine);
     await failExhaustedCampaignRows(engine);
+    await dropAnsweredChronicleHolds(engine.executeRaw.bind(engine), CHRONICLE_EXTRACTOR_VERSION);
     await engine.executeRaw(
       `UPDATE chronicle_page_state c SET state='skipped', reason='superseded', next_attempt_at=NULL, updated_at=now()
         WHERE c.state IN ('pending','failed') AND NOT EXISTS (SELECT 1 FROM pages p
           WHERE p.id=c.page_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL)`);
   }
   const { withoutGuestSources } = await import('../guests/derived.ts');
-  const sources = await withoutGuestSources(engine, 'chronicle',
+  let sources = await withoutGuestSources(engine, 'chronicle',
     (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE NOT archived ORDER BY id')).map((s) => s.id), id => id);
   details.sources = sources.length;
   for (const sourceId of sources) {
     await discover(engine, sourceId, { managed, enabled, activatedAt, settings, now: now(), dryRun });
   }
+  const sourceErrors: Record<string, string> = {};
   if (!dryRun) {
+    // A page an older release renamed reads as deleted until its events move with it; its source waits when that fails.
+    for (const sourceId of sources) {
+      try { await takeOverRenamedChronicle(engine, sourceId); }
+      catch (error) {
+        sourceErrors[sourceId] = error instanceof Error ? error.message : String(error);
+        console.warn(`[chronicle] ${sourceId}: moving the events of renamed pages failed (${sourceErrors[sourceId]}); this source is skipped and the next run retries.`);
+      }
+    }
+    sources = sources.filter(sourceId => !Object.hasOwn(sourceErrors, sourceId));
     // C-6: a deleted depth page's events retire through `originGone` (no model call, so no chat provider needed).
     for (const sourceId of sources) {
       try { details.events_retired += await retireOrphanedChronicleEvents(engine, sourceId); }
@@ -187,7 +204,9 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
     if (details.candidates > 0 && !details.next_command) details.next_command = RUN_NOW_COMMAND;
     return result(status, summary, details);
   };
+  if (Object.keys(sourceErrors).length) details.source_errors = sourceErrors;
   if (details.candidates === 0) {
+    if (details.source_errors) return result('warn', `chronicle: ${Object.keys(sourceErrors).length} source(s) skipped, the events of renamed pages could not be moved; the next run retries`, details);
     details.reason = enabled ? 'nothing_pending' : 'auto_chronicle_off';
     return result(enabled ? 'ok' : 'skipped', enabled ? 'chronicle: nothing pending'
       : 'chronicle: auto_chronicle is off and no backfill rows are pending (turn on: gbrain config set auto_chronicle true)', details);
@@ -195,7 +214,6 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
   if (dryRun) return finishResult('ok', `chronicle (dry run): ${details.candidates} item(s) ready across ${queues.size} source(s)`);
 
   const maintenance = new Map<string, MaintenanceAuthority | null>();
-  const sourceErrors: Record<string, string> = {};
   let items = 0;
   let lastYield = Date.now();
   const runRow = async (sourceId: string, next: ChronicleLedgerRow, exec: { judge: ChronicleJudge | null; gate: ExtractAtomsCostGate | null; pricingOverrides?: PricingOverrides; tz: string }) => {

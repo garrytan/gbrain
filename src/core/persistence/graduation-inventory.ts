@@ -15,7 +15,7 @@ import type { ColumnTransform, Inventory, InventoryClass, InventoryEntry, LossKi
 type EngineKind = 'pglite' | 'postgres';
 type InventoryEngines = InventoryEntry['engines'];
 
-// The Rust engine stores no relation yet, so every row says rust: false; a row that names its engines names all three.
+// A row that names its engines names all three.
 const BOTH: InventoryEngines = { pglite: true, postgres: true, rust: false };
 
 function entry(relation: string, cls: InventoryClass, lossKind: LossKind, reason: string,
@@ -108,6 +108,8 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('guest_sources', 'security', 'Which sources hold outside-guest notes, their writer list and tier ceiling; dropping it would let any writer add owner-tier pages there.'),
     carry('ingest_applied_captures', 'operational', 'Applied /ingest captures by job idempotency key, so a re-run or a replay of a capture after graduation still writes nothing.'),
     carry('ingest_log', 'operational', 'Ingestion log.'),
+    carry('kept_page_rows', 'user_data', 'The rows of each kept copy, as JSON; for an erased page they exist nowhere else.'),
+    carry('kept_pages', 'user_data', 'Copies of the pages the nightly cleanup erased, with whether anything besides their own labels had closed them.'),
     carry('learning_items', 'user_data', 'The learning ledger: what each night recorded and whether the owner was shown, kept, undid or answered it; that history cannot be rebuilt from the targets.'),
     carry('libraries', 'security', 'Attached read-only reference library registry and cross-process access/disconnect epochs; derived local FTS indexes stay rebuildable per Brain Host.'),
     carry('library_grants', 'security', 'Per-principal read grants and revocation records for reference libraries; dropping them would lose access boundaries.'),
@@ -178,7 +180,7 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('page_segment_derivation_purges', 'operational', 'Recorded purge sweeps of segment derivation rows still in progress, with their cursor and claim; without them a graduated brain stops refusing claimed text and never finishes sweeping it out of copied derivation rows.'),
     carry('page_segment_texts', 'user_data', 'Segment texts of segmented page bodies, stored once per source; without them a large page has no body.'),
     carry('page_versions', 'user_data', 'Page revision history with attribution.'),
-    carry('page_write_guards', 'operational', 'Lock anchors a page write inserts and then locks (INSERT ... ON CONFLICT DO NOTHING, SELECT ... FOR UPDATE), per source incarnation and slug; they hold no data, so a lost row is made again by the next write. The Rust shadow seed does not copy them (a lock anchor, rust/docs/store/seed.md): the Rust store holds the same lock on the page key.'),
+    carry('page_write_guards', 'operational', 'Lock anchors a page write inserts and then locks (INSERT ... ON CONFLICT DO NOTHING, SELECT ... FOR UPDATE), per source incarnation and slug; they hold no data, so a lost row is made again by the next write.'),
     carry('pages', 'user_data', 'Pages with ids, knowledge_revision, revision attribution and timestamps.'),
     carry('people_candidate_labels', 'operational', 'Optional model labels for people candidates (paid); without them the cycle labels every candidate again.'),
     carry('people_promotion_receipts', 'user_data', 'Receipts of the owner\'s people promotes: what each moved and created, so undo can reverse it exactly.'),

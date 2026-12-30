@@ -3,7 +3,7 @@
  * once at render time (src/core/fix-routing.ts via renderAction). The journey
  * proof (a pinned fix run from another directory under conflicting ambient
  * settings acts on the intended brain) lives in
- * test/agent-journey-recovery.serial.test.ts.
+ * test/agent-journey-recovery-elsewhere.serial.test.ts.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import '../src/core/operations.ts';

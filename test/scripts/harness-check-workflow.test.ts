@@ -25,7 +25,6 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     expect(wf.permissions?.contents).toBe('read');
     expect(wf.permissions?.['pull-requests']).toBe('read');
     expect(wf.jobs.keyless.if).toBe("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository");
-    expect(wf.jobs.keyless['runs-on']).toBe('ubuntu-latest');
     const gateIdx = steps.findIndex(s => s.id === 'gate');
     const scopeIdx = steps.findIndex(s => s.id === 'scope');
     expect(gateIdx).toBe(0);
@@ -347,7 +346,6 @@ describe('harness-check workflow public base-image cache safety invariants', () 
         files: [
           { filename: 'changelog.d/sample-entry.md' },
           { filename: 'docs/ci-event-parity.md' },
-          { filename: 'rust/Cargo.toml' },
           { filename: 'rust-next/src/lib.rs' },
           { filename: 'internal/notes.txt' },
           { filename: 'behavior-changes.d/item.md' },

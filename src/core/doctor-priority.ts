@@ -27,12 +27,12 @@ export const DOCTOR_PRIORITIES: readonly DoctorPriority[] = ['p0', 'hygiene', 'a
 
 export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   // Security: a secret or credential is exposed, or an access or database guard that keeps callers apart is missing.
-  'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'function_search_path', 'google_oauth',
+  'access_disabled_member_credentials', 'access_may_act_for_wildcard', 'custody', 'function_search_path', 'google_oauth',
   'guard_ledger_checks', 'legacy_token_null_scope', 'npm_squat', 'owner_only_marks_triggers', 'policy_hook_missing', 'policy_served_mismatch', 'postgres_tls', 'rls',
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
   // Privacy: private content is readable by someone it should not be, or a privacy label, purge or withdrawal did not take.
-  'atom_fence_rows', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'mount_path_boundary', 'open_shared_pages', 'privacy_label_ignored', 'purge_mirror',
+  'atom_fence_rows', 'backup_still_on', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'mount_path_boundary', 'open_shared_pages', 'purge_mirror',
   'purge_parked_pages', 'purged_page_facts', 'unlabeled_people_folders',
   // Data loss or corruption: a write was lost, overwritten or never committed, a deletion Git never held, or a stored row is corrupt.
   'db_ahead_of_git', 'dream_write_deferred', 'git_index_lag', 'jsonb_integrity', 'lost_caller_writes',
@@ -40,7 +40,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'publication_refusals', 'segmented_tiling', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
   'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
-  'claimed_folder_sync', 'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
+  'claimed_folder_sync', 'connection', 'rust_saves', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
   // Child safety: an alert or request from a child's device never reached the parent.
@@ -50,13 +50,14 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
+  'rust_embeddings', 'rust_files', 'rust_upkeep',
   'abandoned_threads', 'access_audience_members', 'access_labelled_only_members', 'access_members_read_lineage',
   'access_owner_reads_restricted', 'access_page_readers_backfill', 'access_pages_read_by_nobody',
   'access_policy_invalid', 'access_policy_pending', 'access_policy_store_mismatch', 'access_policy_widening_held',
   'access_raw_only_rules', 'access_readers_malformed', 'access_recent_narrowings', 'access_shared_source_unread',
   'access_unknown_readers', 'agent_contract', 'agent_session_facts', 'alternative_providers',
   'atom_provenance_drift', 'atom_retirements_restorable', 'attest_read_shared_scope', 'auto_chronicle',
-  'auto_chronicle_default_on', 'autopilot_fanout_concurrency', 'autopilot_lock_scope', 'backup_coverage',
+  'autopilot_fanout_concurrency', 'autopilot_lock_scope', 'backup_coverage',
   'batch_retry_health', 'behavior_changes', 'belief_ledger_coverage', 'bootstrap_durability_job',
   'bootstrap_harness_health', 'bootstrap_hook_schema_pairing', 'bootstrap_hooks_heartbeat', 'bootstrap_last_verify',
   'bootstrap_push_health', 'bootstrap_runbook_skew', 'bootstrap_serve_lock', 'brain_audience', 'brain_score', 'brainstorm_health',
@@ -68,7 +69,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'content_sanity_audit_recent', 'contextual_retrieval_coverage', 'contradictions',
   'conversation_detection_ambiguous', 'conversation_facts_backlog', 'conversation_format_coverage',
   'conversation_label_facts', 'conversation_outcomes_stale', 'conversation_parser_probe_health',
-  'compiled_context_withdrawal_hygiene', 'coordination_lock_location', 'core_memory', 'credential_projection_pending', 'cron_gbrain_home',
+  'compiled_context_withdrawal_hygiene', 'config_switch_words', 'coordination_lock_location', 'core_memory', 'credential_projection_pending', 'cron_gbrain_home',
   'cross_modal_modality_backfill', 'cycle_freshness', 'cycle_phase_scope', 'dangling_aliases', 'database_encoding',
   'db_only_collector_collision', 'db_repair_recurrence', 'decide_health', 'dedupe_auto_links',
   'default_source_local_path', 'derivation_unpriced_model', 'derived_origin_parked', 'dirty_age',
@@ -105,13 +106,13 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'progressive_batch_audit_health', 'provenance_stamp_drift', 'provider_consent', 'quarantined_changes',
   'quarantined_pages', 'queue_health', 'raw_provenance', 'rename_identity_downgrades', 'reranker_health',
   'resolver_health', 'retrieval_feedback_health', 'retrieval_reflex_health', 'revision_backfill', 'rules_regression',
-  'rust_engine_addon', 'safe_index_pending', 'salience_health', 'schema_columns', 'schema_function_bodies',
+  'safe_index_pending', 'salience_health', 'schema_columns', 'schema_function_bodies',
   'schema_pack_active', 'schema_pack_consistency', 'schema_pack_source_drift', 'scraper_junk_pages', 'search_mode',
   'segmented_storage', 'self_capture', 'self_upgrade_health', 'serve_build_drift',
-  'session_lane_budget', 'shared_skills_sources', 'skill_brain_first', 'skill_conformance', 'skill_currency',
+  'session_lane_budget', 'shadow_leftovers', 'shared_skills_sources', 'skill_brain_first', 'skill_conformance', 'skill_currency',
   'skill_follow_health', 'skill_health', 'skill_preconditions', 'skill_save_hooks', 'skill_resolver', 'skillpack_backups', 'skillpack_update_incomplete',
   'skills_manifest_integrity', 'slug_collisions', 'slug_fallback_audit', 'slug_path_mismatch', 'source_config_shape',
-  'source_routing_health', 'stale_embedding_effects', 'stale_frontmatter_keys', 'stale_locks', 'stale_mentions',
+  'source_routing_health', 'spend_hook', 'stale_embedding_effects', 'stale_frontmatter_keys', 'stale_locks', 'stale_mentions',
   'storage_manifest', 'stub_guard_24h', 'subagent_capability', 'subagent_health', 'supersession_calibration',
   'supervisor', 'supervisor_niceness', 'supervisor_singleton', 'sync_admission_restricted', 'sync_config_keys',
   'sync_consolidation', 'sync_failures', 'sync_freshness', 'sync_landing_gaps', 'sync_soak_counters',

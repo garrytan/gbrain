@@ -66,7 +66,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     if (!token.startsWith('--')) throw invalid(`Unknown option: ${token}.`, `Write options in long form with two dashes (e.g. --dry-run); sources ${verb} has no short options.`);
     const equal = token.indexOf('=');
     const key = token.slice(2, equal < 0 ? undefined : equal);
-    if (flags.has(key) || values.has(key)) throw invalid(`Duplicate option --${key}.`, `Pass --${key} once, with the one value you mean.`);
+    if (key !== 'dry-run' && (flags.has(key) || values.has(key))) throw invalid(`Duplicate option --${key}.`, `Pass --${key} once, with the one value you mean.`);
     if (booleans.has(key)) {
       if (equal >= 0) throw invalid(`--${key} does not accept a value.`, `Write --${key} on its own, without =value; leave it out to keep it off.`);
       flags.add(key); continue;
@@ -102,9 +102,7 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
     if (positionals.length && values.has('path')) throw invalid('Specify the set-path target once.',
       `Give the successor directory once: gbrain sources set-path ${id} DIRECTORY, or --path DIRECTORY, not both.`);
     const target = positionals.shift() ?? values.get('path');
-    if (!target) throw invalid('set-path requires the verified successor directory.',
-      `Pass the directory that now holds source ${id}'s checkout: gbrain sources set-path ${id} DIRECTORY (--clear clears a connector source's stale local_path, or any relative one).`);
-    params.path = absolute(target);
+    if (target) params.path = absolute(target);
   }
   if (positionals.length) throw invalid(`Unexpected argument: ${positionals[0]}.`, `Remove ${positionals[0]}; sources ${verb} takes only the source id${verb === 'set-path' ? ' and the directory' : ''} as arguments.`);
   if (verb === 'restore') {

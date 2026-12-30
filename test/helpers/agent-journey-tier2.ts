@@ -19,7 +19,7 @@ export function writeNotes(dir: string, n: number, prefix = 'tier2-note'): strin
   return dir;
 }
 
-async function withBrain<T>(home: string, fn: (engine: PGLiteEngine) => Promise<T>): Promise<T> {
+export async function withBrain<T>(home: string, fn: (engine: PGLiteEngine) => Promise<T>): Promise<T> {
   const engine = new PGLiteEngine();
   await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
   try { return await fn(engine); } finally { await engine.disconnect(); }

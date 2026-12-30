@@ -17,7 +17,7 @@ import { normalizeSlug } from '../core/utils.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { isQuarantined, getContentFlag, QUARANTINE_KEY, CONTENT_FLAG_KEY } from '../core/quarantine.ts';
 import { serializePageToMarkdown, serializeMarkdown } from '../core/markdown.ts';
-import { importFromContent } from '../core/import-file.ts';
+import { pageMovedOn, rewriteStoredPage } from '../core/page-rewrite.ts';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../core/config.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
@@ -281,7 +281,10 @@ async function runClear(engine: BrainEngine, args: string[]): Promise<void> {
     flagReason = getContentFlag(after)?.reason;
     flagged = !!flagReason;
   } else {
-    const result = await importFromContent(engine, slug, markdown, { sourceId: page.source_id, noEmbed, forceRechunk: true, preserveGateMarkers: true });
+    const result = await rewriteStoredPage(engine, page, markdown, { noEmbed, forceRechunk: true }).catch((error: unknown) => {
+      if (!pageMovedOn(error)) throw error;
+      throw opError('revision_conflict', `Page "${slug}" changed while its marker was being cleared.`, 'Nothing was written and the newer version stays. Run the same command again.');
+    });
     reQuarantined = result.quarantined === true;
     flagged = result.flagged ?? false;
     flagReason = result.flag_reason;
@@ -330,7 +333,7 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
   // uses the SAME thresholds importFromContent will use on --apply — otherwise
   // a brain with custom bytes_warn / max_markup_ratio / prose_check_enabled
   // sees a dry-run count that doesn't match what --apply actually does.
-  const { assessContentSanity } = await import('../core/content-sanity.ts');
+  const { assessContentSanity, skippedJunkPatterns } = await import('../core/content-sanity.ts');
   const { loadOperatorLiterals } = await import('../core/content-sanity-literals.ts');
   const { loadConfig, loadConfigWithEngine } = await import('../core/config.ts');
   let effCs: NonNullable<import('../core/config.ts').GBrainConfig['content_sanity']> = {};
@@ -353,7 +356,7 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
   let quarantined = 0;
   let flagged = 0;
   const touched: Array<{ slug: string; outcome: 'quarantine' | 'flag' }> = [];
-  const skipped: Array<{ slug: string; source_id: string; reason: 'page_body_segmented'; message: string }> = [];
+  const skipped: Array<{ slug: string; source_id: string; reason: 'page_body_segmented' | 'page_changed'; message: string }> = [];
 
   for (const ref of refs) {
     if (scanned >= limit) break;
@@ -382,6 +385,7 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
         prose_check_enabled: effCs.prose_check_enabled,
         page_kind: page.type,
         extra_literals: scanLiterals,
+        disabled_patterns: skippedJunkPatterns(effCs),
       });
       if (res.shouldQuarantine) {
         quarantined++;
@@ -396,11 +400,15 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
     // --apply: re-import so the gate sets markers + (for quarantine) drops chunks.
     const tags = await engine.getTags(ref.slug, { sourceId: ref.source_id });
     const markdown = serializePageToMarkdown(page, tags);
-    const result = await importFromContent(engine, ref.slug, markdown, {
-      sourceId: ref.source_id, preserveGateMarkers: true,
-      noEmbed,
-      forceRechunk: true,
+    const result = await rewriteStoredPage(engine, page, markdown, { noEmbed, forceRechunk: true }).catch((error: unknown) => {
+      if (!pageMovedOn(error)) throw error;
+      return null;
     });
+    if (!result) {
+      skipped.push({ slug: ref.slug, source_id: ref.source_id, reason: 'page_changed',
+        message: 'The page was saved again while this scan re-checked it. The newer version stays, and its own save passed the gate.' });
+      continue;
+    }
     if (result.quarantined) {
       quarantined++;
       touched.push({ slug: ref.slug, outcome: 'quarantine' });
@@ -417,8 +425,11 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
   const verb = apply ? '' : '(dry-run) would ';
   console.log(`Scanned ${scanned} page(s): ${verb}quarantine ${quarantined}, ${verb}flag ${flagged}.`);
   if (skipped.length) {
-    console.log(`Not re-checked: ${skipped.length} segmented page(s) (this scan reads a whole body as one string):`);
-    for (const page of skipped) console.log(`  ${page.source_id}:${page.slug}`);
+    const segmented = skipped.filter(page => page.reason === 'page_body_segmented'), changed = skipped.filter(page => page.reason === 'page_changed');
+    if (segmented.length) console.log(`Not re-checked: ${segmented.length} segmented page(s) (this scan reads a whole body as one string):`);
+    for (const page of segmented) console.log(`  ${page.source_id}:${page.slug}`);
+    if (changed.length) console.log(`Not re-checked: ${changed.length} page(s) saved again during the scan (the newer version stays):`);
+    for (const page of changed) console.log(`  ${page.source_id}:${page.slug}`);
   }
   if (!apply && (quarantined > 0 || flagged > 0)) {
     console.log('Re-run with --apply to set the markers.');
@@ -428,8 +439,10 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
 export const QUARANTINE_HELP = `Usage: gbrain quarantine <list|clear|scan|release|drop> [options]
 
   list [--json] [--include-flagged]
-      Pages the content-quality gate hid as junk (quarantine), and with
-      --include-flagged the searchable pages it flagged (content_flag).
+      Pages hidden from search as junk (quarantine): they match your own list
+      in junk-substrings.txt, or a built-in pattern when you set
+      content_sanity.junk_disposition. --include-flagged adds the searchable
+      pages the gate flagged (content_flag).
       Also lists facts and takes the write gate held for review (h<id>).
   clear <slug> [--source-id <id>] [--force] [--no-embed] [--json]
       Remove the markers and write the page again; the gate re-checks it.

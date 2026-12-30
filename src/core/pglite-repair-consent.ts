@@ -12,9 +12,9 @@ import { HANDS_OFF_BRAIN_FILES, inspectPgliteDataDir, type RepairFailedMarker } 
 
 export const WAL_REPAIR_BACKUP_SUFFIX = '.wal-repair-backup-';
 
-export const WAL_REPAIR_RISK = 'Data files are preserved; transactions not checkpointed before the corruption may be lost, and indexes are '
-  + 'not rebuilt (run gbrain reindex --vectors afterwards). Before the reset the current pg_wal and postmaster.pid are moved, '
-  + `and pg_control copied, into a sibling <data-dir>${WAL_REPAIR_BACKUP_SUFFIX}<timestamp> folder (or this incident's existing backup); nothing is deleted.`;
+export const WAL_REPAIR_RISK = 'Data files are preserved; transactions not checkpointed before the corruption may be lost. Before the reset the whole folder '
+  + `is copied into a sibling <data-dir>${WAL_REPAIR_BACKUP_SUFFIX}<timestamp> folder, and nothing is deleted. The next open rebuilds the indexes from the rows and names any row it `
+  + 'can\'t read, which takes a few minutes on a large brain. The vector indexes are not rebuilt: run gbrain reindex --vectors afterwards.';
 
 export { HANDS_OFF_BRAIN_FILES } from './pglite-repair.ts';
 
@@ -60,7 +60,7 @@ export function repairFailedRefusal(dataDir: string, marker: RepairFailedMarker,
     risk: `The repair rewrites the brain's write-ahead log. ${WAL_REPAIR_RISK} If the damage is in the catalog, WAL repair may not be enough; `
       + 'the other recoveries (restoring a backup the user has, or `gbrain reinit-pglite`, which moves the brain aside and starts an empty one without its database-only pages and facts) are also the user\'s decision.',
     user_message: `Your gbrain brain at ${dataDir} is damaged and gbrain's automatic repair did not fix it, so gbrain has stopped opening it to keep it from getting worse. `
-      + 'I can run gbrain\'s repair (it keeps a backup, but changes from just before the crash may be lost), or you can restore it from a backup you have. '
+      + 'I can run gbrain\'s repair (it keeps a backup, but changes from just before the crash may be lost), or you can restore it from a backup you have: move the damaged folder away and put the backup in its place, not into it. '
       + 'I won\'t copy, move or edit the brain files myself. Which do you want?',
     argv: ['gbrain', 'pglite-repair', ...path],
     preview_argv: ['gbrain', 'pglite-repair', ...path, '--dry-run', '--json'],

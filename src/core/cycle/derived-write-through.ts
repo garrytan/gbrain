@@ -44,6 +44,7 @@ import { withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { fileDatabaseDriftToken, replaceableFile } from '../facts/file-body-guard.ts';
 import { markdownItem, pageIdentityHash, readPageRows } from '../generations/adapters/page.ts';
 import type { ProposedItem } from '../generations/contract.ts';
+import { lossyRewriteRefusal } from '../lossy-rewrite.ts';
 
 export const DERIVED_WRITE_THROUGH_KEYS = {
   extract_atoms: 'cycle.extract_atoms.write_through',
@@ -461,7 +462,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
   } catch { /* unreadable gbrain.yml: sync reports it */ }
   const { filePath } = target;
   const check = await replaceableFile(engine, sourceId, slug, filePath);
-  if (!check.ok) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };
+  if (!check.ok || lossyRewriteRefusal(filePath, opts.markdown)) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };
   mkdirSync(dirname(filePath), { recursive: true });
   const staged = `${filePath}.${process.pid}.tmp`;
   writeFileSync(staged, opts.markdown, 'utf-8');

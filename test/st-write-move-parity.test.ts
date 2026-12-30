@@ -13,10 +13,9 @@
  * 2. Fails when: a member drops or changes a guard, a COALESCE, a LEAST or GREATEST, a RETURNING column or the follow-up id
  *    read; sends text other than master's (Postgres text block); or runs outside the transaction it was called in.
  * 3. Existing coverage: engine-parity/open-loops.test.ts compares the engines with each other; no case compared a member with
- *    master's statement, and a Rust brain has no raw SQL to run master's text.
+ *    master's statement.
  * 4. Seam: none. Real engines; `executeRaw` with master's text as the "before", the typed member as the "after". The
- *    "before" and "after" run on two sources of one brain (PGLite, Postgres) and, with GBRAIN_TEST_RUST_ARM=1, master's text
- *    on a PGLite brain against the Rust member. The transaction block runs each member inside `transaction()`, throws, and
+ *    "before" and "after" run on two sources of one brain (PGLite, Postgres). The transaction block runs each member inside `transaction()`, throws, and
  *    requires the write to be gone (scope), and a source pin requires `tx.pruneFrontmatterTags` between the two statements
  *    it sat between in master.
  *    `open_loops` and `tags` carry no visibility column, so there is no private row to add; the world-only rules for loops are
@@ -34,8 +33,7 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
-import { createSource, resetArm, type ParityArm } from './engine-parity/harness.ts';
-import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
+import { resetArm, type ParityArm } from './engine-parity/harness.ts';
 
 // ---------------------------------------------------------------- master's statements, verbatim from 33433faa84
 
@@ -292,8 +290,8 @@ describe('the strict call sites keep master\'s scope and order', () => {
 
   test('main.ts writes no schema-probe notice for a capability refusal, at both places it wrote one', () => {
     const src = read('src/cli/main.ts');
-    expect(src).toContain("result.status === 'error' && !(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(result.error)");
-    expect(src).toContain("if (!(await import('../core/rust-engine/errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected)");
+    expect(src).toContain("result.status === 'error' && !(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(result.error)");
+    expect(src).toContain("if (!(await import('../core/engine-capability-errors.ts')).isCapabilityMissing(err)) writeCliNotice(migrationsNotice(`Schema probe failed (unexpected)");
   });
 
   test('loops-store sends every write through the engine\'s members, one call each, and no longer writes open_loops itself', () => {
@@ -471,58 +469,3 @@ for (const kind of testBackends()) {
   });
 }
 
-// ---------------------------------------------------------------- the Rust arm (opt-in): the three members Rust serves
-
-describe.skipIf(!rustArmRequested())('the Rust write members before and after: master\'s statements on PGLite against Rust', () => {
-  let rust: BrainEngine;
-  let dir: string;
-  let pglite: PGLiteEngine;
-
-  beforeAll(async () => {
-    const opened = await openRustBrain();
-    rust = opened.engine as unknown as BrainEngine;
-    dir = opened.dir;
-    pglite = new PGLiteEngine();
-    await pglite.connect({ engine: 'pglite' } as never);
-    await pglite.initSchema();
-    await newSource(pglite, 'elsewhere');
-    await createSource(rust, 'rust', 'elsewhere');
-  }, 120_000);
-  afterAll(async () => {
-    await rust.disconnect();
-    removeBrainDir(dir);
-    await pglite.disconnect();
-  });
-
-  const rustDriver = (): Driver => ({
-    upsert: l => rust.upsertOpenLoop(l),
-    close: (s, id, st, by) => rust.closeOpenLoop(s, id, st as never, by) as Promise<Record<string, unknown> | null>,
-    rows: async sourceId => (await rust.listOpenLoops({ sourceIds: [sourceId] })) as Array<Record<string, unknown>>,
-    otherSource: 'elsewhere',
-  });
-
-  for (const scenario of SCENARIOS) {
-    test(`${scenario.name}`, async () => {
-      const id = `s${SCENARIOS.indexOf(scenario)}`;
-      await newSource(pglite, id);
-      await createSource(rust, 'rust', id);
-      const was = await play(sqlDrivers(pglite).before, id, scenario.steps);
-      const now = await play(rustDriver(), id, scenario.steps);
-      expect(now).toEqual(was);
-    });
-  }
-
-  test('pruneFrontmatterTags on Rust leaves the tags master\'s delete leaves on PGLite', async () => {
-    for (const [e, backend] of [[pglite, 'pglite'], [rust, 'rust']] as const) {
-      await createSource(e, backend, 'tg');
-      await e.putPage('notes/a', { type: 'note', title: 'a', compiled_truth: 'a', timeline: '' }, { sourceId: 'tg' });
-      for (const t of ['keep', 'drop']) await e.addTag('notes/a', t, { sourceId: 'tg', tagSource: 'frontmatter' });
-      await e.addTag('notes/a', 'explicit', { sourceId: 'tg' });
-    }
-    await pglite.executeRaw(MASTER_PRUNE_TAGS, ['tg', 'notes/a', ['keep']]);
-    await rust.pruneFrontmatterTags('notes/a', ['keep'], { sourceId: 'tg' });
-    const [was, now] = [(await pglite.getTags('notes/a', { sourceId: 'tg' })).sort(), (await rust.getTags('notes/a', { sourceId: 'tg' })).sort()];
-    expect(was).toEqual(['explicit', 'keep']);
-    expect(now).toEqual(was);
-  });
-});

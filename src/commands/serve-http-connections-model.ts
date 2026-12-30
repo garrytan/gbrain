@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { providerKeySource } from '../core/ai/provider-env.ts';
 import type { ProviderKeyReport } from '../core/ai/saved-key-report.ts';
-import { SAVED_KEY_PROVIDERS, SERVICE_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { firstSavedKeys, savedKeyId, SAVED_KEY_PROVIDERS, SERVICE_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import type { GitHubSourceKey } from '../core/github-saved-key.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { connectorEnvVarNames } from '../core/connectors/credentials.ts';
@@ -31,6 +31,7 @@ import {
   type CredentialVault,
   type ProviderClientRecord,
 } from '../core/creds/vault.ts';
+import type { StoreTarget } from '../core/custody/bundle.ts';
 
 export const CONNECTIONS_API_VERSION = 'v1' as const;
 export const CONNECTIONS_CONTRACT_SCHEMA_VERSION = '1.0.0' as const;
@@ -61,6 +62,11 @@ export interface ConnectionRecord {
   grant_generation: number;
   label: string | null;
   account_label: string | null;
+  /** What the owner saved with a key or a website login; null for sign-ins GBrain keeps itself. */
+  url: string | null;
+  username: string | null;
+  title: string | null;
+  saved_as: string | null;
   refreshable: boolean;
   mutating: boolean;
   offline_capable: boolean;
@@ -95,6 +101,8 @@ export interface SecretProbeOutcome {
   accountLabel?: string | null;
   retryable?: boolean;
   rateLimited?: boolean;
+  /** The provider answered, but neither yes nor no. */
+  notConfirmed?: boolean;
   retryAfter?: number;
 }
 
@@ -121,6 +129,11 @@ export interface ConnectionsServiceDeps {
   }) => Promise<SecretProbeOutcome>;
   now?: () => number;
   log?: (entry: string) => void;
+  /** Replaces the storage that backups of private key files go to. */
+  backupTarget?: () => Promise<StoreTarget | null>;
+  /** Replaces the owner's Aside browser, and how long a payment is watched, in tests. */
+  connectPaymentBrowser?: import('../core/payments/aside.ts').ConnectBrowser;
+  paymentWatchMs?: number;
   oauthStateTtlMs?: number;
   completionTicketTtlMs?: number;
   idempotencyTtlMs?: number;
@@ -254,7 +267,7 @@ export function detectEnvShadow(
   }
   const aiKey = SAVED_KEY_PROVIDERS.find((p) => p.provider === provider);
   if (aiKey) {
-    const inUse = providerKeySource(null, env, aiKey.env, {});
+    const inUse = providerKeySource(null, env, aiKey.env, {}, {});
     return inUse.kind === 'env' ? { shadowed: true, envVarName: inUse.variable, secretValue: env[inUse.variable] ?? null } : { shadowed: false, envVarName: null, secretValue: null };
   }
   const service = SERVICE_KEY_PROVIDERS.find((p) => p.provider === provider);
@@ -313,10 +326,12 @@ function computeConnectorStatus(cred: ConnectorCredential | null, shadow: EnvSha
 
 export function buildVaultConnectionRecord(
   entry: CredentialEntry,
-  shadow: EnvShadow,
+  otherKey: EnvShadow,
   nowMs: number,
   refreshableOverride?: boolean,
 ): ConnectionRecord {
+  const goesFirst = SAVED_KEY_PROVIDERS.some((p) => savedKeyId(p.provider) === entry.id && firstSavedKeys()[p.env]);
+  const shadow: EnvShadow = goesFirst ? { shadowed: false, envVarName: null, secretValue: null } : otherKey;
   const meta = redactEntry(entry);
   return {
     credential_id: entry.id,
@@ -338,6 +353,10 @@ export function buildVaultConnectionRecord(
     grant_generation: meta.grant_generation ?? 0,
     label: meta.label ?? null,
     account_label: meta.account ?? null,
+    url: entry.meta.url ?? null,
+    username: entry.meta.username ?? null,
+    title: entry.meta.title ?? null,
+    saved_as: entry.meta.saved_as ?? null,
     refreshable: refreshableOverride ?? Boolean(meta.refreshable),
     mutating: meta.mutating ?? false,
     offline_capable: meta.offline_capable ?? false,
@@ -371,6 +390,10 @@ export function buildConnectorConnectionRecord(
     grant_generation: cred?.grantGeneration ?? 0,
     label: cred?.label ?? null,
     account_label: cred?.accountLabel ?? cred?.accountId ?? null,
+    url: null,
+    username: null,
+    title: null,
+    saved_as: null,
     refreshable: Boolean(cred?.refreshToken || (cred?.strategy === 'browser-session' && cred.cookie)),
     mutating: false,
     offline_capable: false,

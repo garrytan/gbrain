@@ -75,7 +75,7 @@ export async function autopilotInstallConsent(engine: BrainEngine, args: string[
       effects: ['persistent_install'],
       actor: 'agent',
       what: 'Install the gbrain autopilot background service',
-      why: `Installs a ${TARGET_LABEL[plan.target]} that keeps the brain at ${plan.repoPath} synced, extracted and consolidated in the background. Writes: ${installWrites(plan).join(', ')}.`
+      why: `Installs a ${TARGET_LABEL[plan.target]} that keeps the brain at ${plan.repoPath} synced and extracted in the background. Writes: ${installWrites(plan).join(', ')}.`
         + (paid ? ' Provider keys are configured, so its LLM and embedding phases spend provider credits within the configured budgets.' : ''),
       risk: 'A background job keeps running after this session and starts again at login/boot until `gbrain autopilot --uninstall` removes it.',
       user_message: `I'd like to install gbrain's background maintenance (autopilot) so your brain stays synced and indexed without you running anything.`

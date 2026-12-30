@@ -31,7 +31,7 @@ import { ContentHashStream } from './content-hash-stream.ts';
 import { prepareSegmentChunks } from './segment-chunks.ts';
 import { reuseSegmentChunkVectors } from '../import-chunk-reuse.ts';
 import { newFenceChunkBudget, type FenceChunkBudget } from '../markdown-chunks.ts';
-import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
+import { bindPendingFenceRows, fenceOverlayKey, loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { overlaySegmentText, readBodyLedger, type BodyLedger } from './segment-ledger.ts';
 import { readTiledManifest } from './body-tiling.ts';
@@ -103,6 +103,8 @@ export interface PreparedSegmentedBody {
   rows: { texts: number; manifest: number; chunks: number };
   /** `chunk_index` of every chunk row this preparation staged; the flip drops any other row staged under `newGeneration` (a dead preparation's). */
   stagedChunkIndexes: number[];
+  /** #13556: whether a facts row in the chunks staged here changed state since they were made, read before the publication changes the page. */
+  fencesChanged?: (tx: BrainEngine) => Promise<boolean>;
 }
 
 /**
@@ -345,7 +347,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
     unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale, body,
     bodyUnchanged: changed.length === 0 && retireChunkOccurrences.length === 0, textUnchanged: changed.length === 0 && closeOccurrences.length === 0,
     rows: { texts, manifest: changed.length, chunks: chunks.rows },
-    stagedChunkIndexes: chunks.indexes };
+    stagedChunkIndexes: chunks.indexes, fencesChanged: chunks.fencesChanged };
 }
 
 /**
@@ -394,13 +396,15 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
    *  false when the caller lost its claim: that transaction inserts nothing and the staging stops. */
   renew?: (tx: BrainEngine) => Promise<boolean>;
   /** The page's fence-chunk budget when one page is chunked over several calls (the re-chunk, page-body/rechunk.ts); default a new one. */
-  fenceBudget?: FenceChunkBudget }): Promise<{ rows: number; occurrences: number; indexes: number[] }> {
-  if (input.chunking.quarantined || !input.occurrences.length) return { rows: 0, occurrences: 0, indexes: [] };
+  fenceBudget?: FenceChunkBudget }): Promise<{ rows: number; occurrences: number; indexes: number[]; fencesChanged: (tx: BrainEngine) => Promise<boolean> }> {
+  if (input.chunking.quarantined || !input.occurrences.length) return { rows: 0, occurrences: 0, indexes: [], fencesChanged: async () => false };
   const batchBytes = stageBatchBytes(engine.kind);
   const fenceBudget = input.fenceBudget ?? newFenceChunkBudget();
   let ledger: BodyLedger | undefined;
   let rows = 0, done = 0;
   const indexes: number[] = [];
+  const loadOverlay = bindPendingFenceRows((exec: BrainEngine, facts: string) => loadFenceChunkOverlay(exec, { sourceId: input.sourceId, slug: input.slug, compiled_truth: facts }));
+  const fences: Array<{ facts: string; key: string }> = [];
   for (let start = 0; start < input.occurrences.length;) {
     let end = start, bytes = 0;
     while (end < input.occurrences.length && (end === start || bytes + input.occurrences[end]!.byteLen <= batchBytes)) bytes += input.occurrences[end++]!.byteLen;
@@ -420,7 +424,8 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
       segments.push({ row, fenceTrust, text, segment: { region: row.region, bytes, byteStart: row.byteStart, entryState, fenceTrust, protectedRegions: row.protectedRegions as StoredRegion[] } });
     }
     const factsTexts = segments.flatMap(({ text }) => text.includes('gbrain:facts:begin') ? withdrawalFenceBlocks(text).map(block => text.slice(block.start, block.end)) : []);
-    const overlay = factsTexts.length ? await loadFenceChunkOverlay(engine, { sourceId: input.sourceId, slug: input.slug, compiled_truth: factsTexts.join('\n') }) : undefined;
+    const overlay = factsTexts.length ? await loadOverlay(engine, factsTexts.join('\n')) : undefined;
+    if (factsTexts.length && !input.guarded && !input.hold) fences.push({ facts: factsTexts.join('\n'), key: fenceOverlayKey(overlay) });
     const chunks: SegmentChunkInput[] = [];
     for (const { row, fenceTrust, segment, text } of segments) {
       for (const chunk of await prepareSegmentChunks(segment, { fenceTrust, frontmatter: input.frontmatter, overlay, fenceBudget, text })) {
@@ -465,7 +470,10 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
     collectBatchGarbage();
     if (engine.kind === 'pglite') await new Promise(resolve => setImmediate(resolve));
   }
-  return { rows, occurrences: done, indexes };
+  return { rows, occurrences: done, indexes, fencesChanged: async tx => {
+    for (const { facts, key } of fences) if (fenceOverlayKey(await loadOverlay(tx, facts)) !== key) return true;
+    return false;
+  } };
 }
 
 /** The stored body of `pageId` at `generation` (default live), region by region, one segment at a time. */

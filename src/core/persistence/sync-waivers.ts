@@ -5,6 +5,7 @@
  * cursor row (the fixed order), re-reads the page and refuses while any
  * unfinished request names the page, so a waiver never overtakes queued work.
  */
+import { onOffWord } from '../config-switches.ts';
 import { join } from 'node:path';
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -29,6 +30,7 @@ import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { withScreeningPaths } from './screening-paths.ts';
 import { withBoundedReadSession } from './bounded-reads.ts';
 import { isPassBatchKey, passBatchHead } from './sync-pass-batch.ts';
+import { requestConfigValue } from '../config-snapshot.ts';
 
 /**
  * The cursor row a waiver commits beside, locked FOR UPDATE (the fixed order: the page guard, then the cursor). #6712 PR 4b:
@@ -44,27 +46,60 @@ async function heldCursorHead(tx: BrainEngine, key: string, sourceId: string): P
 export interface WaiverCursor { sourceId: string; incarnation: string; root: string; gitRoot: string; slugMode: 'git-root' | 'source-root';
   binding: { worktree_id: string }; authority: SyncAuthority; runId: string; index: number }
 export interface WaiverEntry { requestId: string; slug: string; pageId: number | null; intent: SyncIntent }
-/** `provenance` (a Markdown import): what the waiver records as the page's import provenance, as its publication would have. */
+/** `provenance` (a Markdown or code import): what the waiver records as the page's import provenance, as its publication would have. */
 export interface NoopWaiver { kind: 'import' | 'delete'; kernel: NoopKernelWaiver[]; provenance?: SyncImportProvenanceBase }
 
 /** `persistence.sync_preparation_ms` (preparation-budget.ts validates it): the budget a managed sync member's preparation gets; default 120 s. */
 export const SYNC_PREPARATION_MS_KEY = 'persistence.sync_preparation_ms';
 export const SYNC_PREPARATION_DEFAULT_MS = 120_000;
 const BUDGET_TTL_MS = 5000;
-let budgets = new WeakMap<object, { at: number; read: Promise<number> }>();
-/** The sync preparation budget of `engine`'s brain, read at most every BUDGET_TTL_MS; a failed or malformed read is the default. */
-export function syncPreparationBudgetMs(engine: Pick<BrainEngine, 'getConfig'>, now = Date.now()): Promise<number> {
+/** How long the budget's own row may take to read (and to wait for a connection): a pool another session's lock holds must not hold a sync past its budget. */
+export const SYNC_PREPARATION_READ_MS = 2_000;
+let budgets = new WeakMap<object, { at: number; read: Promise<BudgetRow> }>();
+/** `persistence.sync_preparation_ms` as the read found it: `read: false` when the read itself failed or ran past `ms`. */
+type BudgetRow = { read: true; value: string | null } | { read: false };
+/**
+ * `persistence.sync_preparation_ms`: the stored text (null when unset), the request snapshot first, else a read the server
+ * ends at `ms` and that gives up on a connection at `ms`. PGLite is one in-process session, so its own read keeps the
+ * engine's path.
+ */
+function budgetRow(engine: Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>, now: number, ms: number): Promise<BudgetRow> {
   const held = budgets.get(engine);
   if (held && now - held.at < BUDGET_TTL_MS) return held.read;
-  const read = engine.getConfig(SYNC_PREPARATION_MS_KEY).then(value => {
-    const n = Number(value?.trim());
-    return Number.isInteger(n) && n > 0 ? n : SYNC_PREPARATION_DEFAULT_MS;
-  }, () => SYNC_PREPARATION_DEFAULT_MS);
+  const read = requestConfigValue(engine, SYNC_PREPARATION_MS_KEY)
+    .then(value => value !== undefined ? value : engine.kind === 'postgres'
+      ? engine.executeRaw<{ value: string | null }>('SELECT value FROM config WHERE key = $1', [SYNC_PREPARATION_MS_KEY],
+        { timeoutMs: ms, signal: AbortSignal.timeout(ms) }).then(rows => rows[0]?.value ?? null)
+      : engine.getConfig(SYNC_PREPARATION_MS_KEY))
+    .then((value): BudgetRow => ({ read: true, value }))
+    // silent-read-ok: an unreadable budget row is the documented default (or the caller's own preparation deadline).
+    // capability-refusal-ok: the default budget is right on every engine, a bounded read or not.
+    .catch((): BudgetRow => ({ read: false }));
   budgets.set(engine, { at: now, read });
   return read;
 }
+/**
+ * The sync preparation budget of `engine`'s brain, read at most every BUDGET_TTL_MS; an unset or malformed row is the
+ * default. `required` rejects instead when the row could not be read at all, for a caller whose budget is all it has
+ * left: the read ends at SYNC_PREPARATION_READ_MS, so a pool a lock holds cannot hold the sync while it waits for it.
+ */
+export function syncPreparationBudgetMs(engine: Pick<BrainEngine, 'kind' | 'getConfig' | 'executeRaw'>, now = Date.now(), opts: { required?: boolean } = {}): Promise<number> {
+  return budgetRow(engine, now, SYNC_PREPARATION_READ_MS).then(row => {
+    if (!row.read) {
+      if (opts.required) throw new SyncPreparationBudgetUnreadable();
+      return SYNC_PREPARATION_DEFAULT_MS;
+    }
+    const n = Number(row.value?.trim());
+    return Number.isInteger(n) && n > 0 ? n : SYNC_PREPARATION_DEFAULT_MS;
+  });
+}
 /** Test seam: the next read sees the current config. */
 export function resetSyncPreparationBudget(): void { budgets = new WeakMap(); }
+
+/** The budget row could not be read within SYNC_PREPARATION_READ_MS, and the caller required one. */
+export class SyncPreparationBudgetUnreadable extends Error {
+  constructor() { super('The sync preparation budget could not be read in time.'); this.name = 'SyncPreparationBudgetUnreadable'; }
+}
 
 /** The error `raceSyncBudget` rejects with when the budget passes; callers treat it as "cannot decide" and fail open. */
 export class SyncPreparationBudgetExceeded extends Error {
@@ -181,7 +216,7 @@ async function screenWaiverEntry(engine: BrainEngine, cursor: WaiverCursor, pend
 /** #5984: `GBRAIN_SYNC_WAIVE_BATCH=0` (or `sync.waive_batch=false`) waives one entry per transaction, as before. */
 export async function waiverBatchEnabled(engine: BrainEngine, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const value = env.GBRAIN_SYNC_WAIVE_BATCH ?? await engine.getConfig('sync.waive_batch').catch(() => null);
-  return !(value === '0' || value === 'false');
+  return onOffWord(value) !== false;
 }
 export interface WaiverRunEntry { pending: WaiverEntry; waived: NoopWaiver }
 /** #6423: the most calls `waiveNoopRun` pipelines in one round trip (two per entry: the unfinished-request read and the delete origin check). */
@@ -346,7 +381,7 @@ function waiverRead(root: string, path: string): Buffer | null | undefined {
 /**
  * #6712: the import provenance a waived import records in its waiver transaction, from the file read there: false when
  * the file no longer has the frozen raw hash (the entry is not waived), null for a waiver that records none (a delete,
- * or an import whose preparation carried no provenance, such as a code file).
+ * or an import whose preparation carried no provenance).
  * #8089: the disk half follows `syncDiskBytes`' rule. The imported bytes are the ones whose hash the provenance records
  * (the frozen content, or for a `published` no-op the working file); the file read here is recorded only when it holds
  * them (up to line endings), else the imported bytes are. When neither is in hand, nothing is recorded.

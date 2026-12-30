@@ -28,7 +28,7 @@ import { operations, operationsByName } from '../src/core/operations.ts';
 import { buildFlagRegistry } from '../scripts/generate-flag-registry.ts';
 
 const BOGUS = '--definitely-not-a-real-flag-xyz';
-const EXEMPT = new Set(['call', 'config']); // jobs is exempt only for `submit`
+const EXEMPT = new Set(['call', 'config', 'custody']); // jobs is exempt only for `submit`; custody refuses in its own parser without repeating the text (custody-cli.test.ts)
 
 describe('#2185 sweep — every command rejects a nonsense flag', () => {
   test('every CLI_ONLY command rejects the bogus flag (validator lane)', () => {
@@ -113,6 +113,11 @@ describe('#2185 acceptance — real usage stays legal', () => {
     for (const args of [['--access', 'read-only'], ['--access=read-only']]) expect(validateCommandFlags('serve', args)).toBeNull();
   });
 
+  test('#4135: doctor, sources and repos do not take a flag only extract-conversation-facts reads', () => {
+    expect(validateCommandFlags('extract-conversation-facts', ['--segment-limit', '1'])).toBeNull();
+    for (const command of ['doctor', 'sources', 'repos']) expect(validateCommandFlags(command, ['--segment-limit', '1'])).toBe('--segment-limit');
+  });
+
   test('#12377 a search hint in a shared error never legalises --match on another command', () => {
     for (const command of ['capture', 'doctor', 'embed', 'extract', 'identity', 'quarantine', 'reindex-code', 'sources', 'sync', 'trust']) {
       expect([command, validateCommandFlags(command, ['--match', 'notes/one'])]).toEqual([command, '--match']);
@@ -154,6 +159,13 @@ describe('#2185 acceptance — real usage stays legal', () => {
     expect(findUnknownOpFlag(search, ['needle', '--dry-run'])).toBeNull();
     // Still strict right next to them.
     expect(findUnknownOpFlag(search, ['needle', '--source', 'y', BOGUS])).toBe(BOGUS);
+  });
+
+  test('an unknown option on engine shadow is named by its position, never echoed', () => {
+    for (const args of [['shadow', 'stop', '--sk-secret-token'], ['shadow', 'stop', '--sk-secret-token=/home/alice-example']]) {
+      expect(validateCommandFlags('engine', args)).toBe('(argument 1 of engine shadow stop; it is not shown)');
+    }
+    expect(validateCommandFlags('engine', ['shadow', '--sk-secret-token'])).toBe('(an option of engine shadow; it is not shown)');
   });
 
   test('--json=<v> is coherent between validator and parser (no positional corruption)', async () => {
@@ -245,6 +257,14 @@ describe('#2185 red-team regressions', () => {
     // backfill genuinely consumes it (has('--dry-run') in backfill.ts) —
     // the gate must not strip real consumers.
     expect(CLI_FLAG_REGISTRY['backfill']).toContain('--dry-run');
+  });
+
+  test('decide refuses the source selectors it only prints for other commands', () => {
+    // Accepted and ignored, the first would withdraw r7 for good and the second would sweep every source.
+    expect(validateCommandFlags('decide', ['proposals', 'accept', '12', '--source-id', 'r7', '--yes'])).toBe('--source-id');
+    expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', '--source-id', 'work'])).toBe('--source-id');
+    for (const flag of ['--sources', '--all-sources', '--visibility']) expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', flag])).toBe(flag);
+    expect(validateCommandFlags('decide', ['sweep', '--slot', 'conflict', '--source', 'work'])).toBeNull();
   });
 
   test('the internal run-child argv builder does not legalise its flags for importers', () => {
@@ -426,5 +446,35 @@ describe('#5700 subprocess smoke — the reported invocation fails loud', () => 
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('gbrain put <slug> [options] < file   (--content read from stdin)');
     expect(r.stdout).toMatch(/--content .*\(required: --content needs a value; omit --content, or put it last, to read stdin\)/);
+  });
+});
+
+describe('#11521 unknown long flags with underscores', () => {
+  test('CLI_ONLY and op lanes reject underscore typos while keeping legal flags and passthrough intact', () => {
+    for (const command of ['doctor', 'search']) {
+      expect(validateCommandFlags(command, ['--json'])).toBeNull();
+      expect(validateCommandFlags(command, ['--', '--js_on'])).toBeNull();
+      expect(validateCommandFlags(command, ['---'])).toBeNull();
+      expect(validateCommandFlags(command, ['--js_on'])).toBe('--js_on');
+      expect(validateCommandFlags(command, ['--js_on=true'])).toBe('--js_on');
+      expect(validateCommandFlags(command, ['--_json'])).toBe('--_json');
+    }
+    // CLI_ONLY command rejects --source_id; op command with declared source_id accepts it and consumes its value.
+    expect(validateCommandFlags('doctor', ['--source_id', 'default'])).toBe('--source_id');
+    expect(validateCommandFlags('search', ['--source_id', 'default'])).toBeNull();
+    expect(validateCommandFlags('search', ['--source_id', '--weird-value'])).toBeNull();
+    expect(validateCommandFlags('search', ['--source_id', 'default', '--js_on'])).toBe('--js_on');
+    // --dry_run mirrors parseOpArgs on op commands (CLI-local boolean), while --edits_file stays refused (edit-file-args only reads hyphenated).
+    expect(validateCommandFlags('delete', ['notes/a', '--dry_run'])).toBeNull();
+    expect(validateCommandFlags('delete', ['notes/a', '--dry_run', 'false'])).toBeNull();
+    expect(validateCommandFlags('edit', ['notes/a', '--edits_file', 'e.json'])).toBe('--edits_file');
+    // Prototype-chain keys must never pass op.params lookup.
+    expect(validateCommandFlags('search', ['--__proto__'])).toBe('--__proto__');
+    expect(validateCommandFlags('search', ['--constructor'])).toBe('--constructor');
+    expect(validateCommandFlags('search', ['--no-constructor'])).toBe('--no-constructor');
+    // engine shadow redacts unknown underscore flags without echoing secrets.
+    const shadow = validateCommandFlags('engine', ['shadow', 'status', '--js_on=secret-val']);
+    expect(shadow).toContain('not shown');
+    expect(shadow).not.toContain('secret-val');
   });
 });

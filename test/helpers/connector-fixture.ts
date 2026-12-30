@@ -62,8 +62,7 @@ export async function sourceCheckpoint(engine: BrainEngine, id: string) {
   return engine.executeRaw("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint IN (SELECT intent->>'checkpointKey' FROM persistence_requests WHERE source_id=$1)", [id]);
 }
 
-export function createConnectorFixture() {
-  const backends = testBackends();
+export function createConnectorFixture(backends = testBackends()) {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-connector-parity-'));
   const engines: BrainEngine[] = [];
   let closePostgres: (() => Promise<void>) | undefined;
@@ -206,4 +205,17 @@ export function cursorOf(rows: Array<{ completed_keys?: unknown }> | Record<stri
     const { item_holds: _holds, ...cursor } = entry.state;
     return { state: cursor };
   }));
+}
+
+/**
+ * Runs `write` while the source's pages count as the user's own: the source names another connector, whose marks they
+ * don't carry. A fact saved about a page then goes into the page's `## Facts` table, as gbrain did on connector pages
+ * before their facts stayed in the database; such tables still exist.
+ */
+export async function asOwnPages<T>(engine: BrainEngine, sourceId: string, write: () => Promise<T>): Promise<T> {
+  const [source] = await engine.executeRaw<{ kind: string }>("SELECT config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]);
+  const setKind = (kind: string) => engine.executeRaw("UPDATE sources SET config = config || jsonb_build_object('kind', $2::text) WHERE id=$1", [sourceId, kind]);
+  await setKind(source!.kind === 'published-works' ? 'google' : 'published-works');
+  try { return await write(); }
+  finally { await setKind(source!.kind); }
 }

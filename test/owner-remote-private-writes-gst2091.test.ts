@@ -15,6 +15,8 @@
  *    refused caller's answer or the page changes.
  * 3. Existing coverage: test/access-owner-reads.test.ts (owner reads), test/access-owner-default-writes.test.ts (the
  *    owner's creates in default), test/access-hidden-page-writes.test.ts (hidden pages answer like missing ones).
+ *    #14840: the same holds for the smaller changes to a live page (tags, links, timeline lines, takes, a closed promise);
+ *    everyone else gets master's answer, and a soft-deleted private page stays closed to all of them.
  * 4. Real seams: OAuth client-credentials tokens and legacy tokens bound to members and to the owner, a folder rule
  *    through the access policy, MCP dispatch with remote=true, the durable write path of a repo-less brain (PGLite and
  *    Postgres) and of a managed repo brain (Git commit).
@@ -135,6 +137,59 @@ async function seedBrain(engine: BrainEngine, sourceId: string, writePage: (slug
     return call(who, 'append_page', { slug: page.slug, text: marker, request_id: randomUUID() }, channel);
   }
   return { call, row, revision, seed, write, clients, local };
+}
+
+/** #14840: the changes to an existing page besides the page writes above, each with its call's arguments. */
+type Change = 'add_tag' | 'remove_tag' | 'add_timeline_entry' | 'takes_add' | 'takes_update' | 'takes_resolve' | 'takes_supersede' | 'loops_close' | 'add_link' | 'remove_link';
+/** On a repo-less brain a link is a row of its own, which the owner could always write. */
+const LINKS: readonly Change[] = ['add_link', 'remove_link'];
+type Arguments = (engine: BrainEngine, sourceId: string, slug: string, other: string) => Promise<Record<string, unknown>>;
+const loopOf = async (engine: BrainEngine, sourceId: string, slug: string) =>
+  (await engine.executeRaw<{ id: number; status: string; expired: boolean }>(`SELECT l.id, l.status, f.expired_at IS NOT NULL AS expired FROM open_loops l JOIN facts f ON f.id = l.fact_id
+    WHERE f.source_id = $1 AND f.source_markdown_slug = $2`, [sourceId, slug]))[0];
+const CHANGES: Record<Change, Arguments> = {
+  add_tag: async (_e, _s, slug) => ({ slug, tag: 'garden-example' }),
+  remove_tag: async (_e, _s, slug) => ({ slug, tag: 'stored-example' }),
+  add_timeline_entry: async (_e, _s, slug) => ({ slug, date: '2026-03-01', summary: 'Planted the basil' }),
+  add_link: async (_e, _s, from, to) => ({ from, to }),
+  remove_link: async (_e, _s, from, to) => ({ from, to }),
+  takes_add: async (_e, _s, slug) => ({ slug, claim: 'Mint outgrows basil', kind: 'take', holder: 'world', weight: 0.5 }),
+  takes_update: async (_e, _s, slug) => ({ slug, row_num: 1, weight: 0.7 }),
+  takes_resolve: async (_e, _s, slug) => ({ slug, row_num: 1, quality: 'correct' }),
+  takes_supersede: async (_e, _s, slug) => ({ slug, row_num: 1, claim: 'Mint outgrows basil' }),
+  loops_close: async (engine, sourceId, slug) => ({ id: Number((await loopOf(engine, sourceId, slug))!.id), status: 'done' }),
+};
+const requestId = (change: Change) => (change === 'loops_close' ? {} : { request_id: randomUUID() });
+/** Local setup a change needs on the page: a stored tag, link, take or promise. */
+async function prepareChange(engine: BrainEngine, sourceId: string, change: Change, slug: string, other: string): Promise<void> {
+  const local = async (op: string, params: Record<string, unknown>) => {
+    const out = await dispatchToolCall(engine, op, { ...params, request_id: randomUUID() }, { remote: false, sourceId });
+    if (out.isError) throw new Error(out.content.map(c => c.text).join('\n'));
+  };
+  if (change === 'remove_tag') await local('add_tag', { slug, tag: 'stored-example' });
+  if (change === 'remove_link') await local('add_link', { from: slug, to: other });
+  if (['takes_update', 'takes_resolve', 'takes_supersede'].includes(change)) await local('takes_add', { slug, claim: 'Basil likes sun', kind: 'take', holder: 'world', weight: 0.5 });
+  if (change === 'loops_close') {
+    await local('remember', { fact: 'Send the deck by Friday', entity: slug, provenance: 'notes' });
+    const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', [sourceId, slug]);
+    await engine.executeRaw("INSERT INTO open_loops (source_id, loop_type, summary, dedup_key, detector, fact_id) VALUES ($1, 'commitment_owed_by_me', 'Send the deck', $2, 'manual', $3)", [sourceId, `loop-${slug}`, fact!.id]);
+  }
+}
+/** Whether the change is stored. */
+async function changeLanded(engine: BrainEngine, sourceId: string, change: Change, slug: string, other: string): Promise<boolean> {
+  const count = async (sql: string, params: unknown[]) => Number((await engine.executeRaw<{ n: number }>(sql, params))[0]!.n);
+  const of = 'JOIN pages p ON p.id = x.page_id WHERE p.source_id = $1 AND p.slug = $2';
+  switch (change) {
+    case 'add_tag': return await count(`SELECT count(*)::int AS n FROM tags x ${of} AND x.tag = 'garden-example'`, [sourceId, slug]) === 1;
+    case 'remove_tag': return await count(`SELECT count(*)::int AS n FROM tags x ${of} AND x.tag = 'stored-example'`, [sourceId, slug]) === 0;
+    case 'add_timeline_entry': return await count(`SELECT count(*)::int AS n FROM timeline_entries x ${of} AND x.summary = 'Planted the basil'`, [sourceId, slug]) === 1;
+    case 'add_link': case 'remove_link': return (await count(`SELECT count(*)::int AS n FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
+      WHERE f.source_id = $1 AND f.slug = $2 AND t.slug = $3`, [sourceId, slug, other]) > 0) === (change === 'add_link');
+    case 'takes_add': case 'takes_supersede': return await count(`SELECT count(*)::int AS n FROM takes x ${of} AND x.claim = 'Mint outgrows basil'`, [sourceId, slug]) === 1;
+    case 'takes_update': return await count(`SELECT count(*)::int AS n FROM takes x ${of} AND round(x.weight::numeric, 2) = 0.7`, [sourceId, slug]) === 1;
+    case 'takes_resolve': return await count(`SELECT count(*)::int AS n FROM takes x ${of} AND x.resolved_at IS NOT NULL`, [sourceId, slug]) === 1;
+    case 'loops_close': return (await loopOf(engine, sourceId, slug))!.expired;
+  }
 }
 
 for (const kind of testBackends()) {
@@ -422,6 +477,53 @@ for (const kind of testBackends()) {
         }, 120_000);
       }
     }
+
+    for (const change of (Object.keys(CHANGES) as Change[]).filter(c => !LINKS.includes(c))) {
+      for (const shape of ['private', 'shared'] as const) {
+        test(`#14840: the owner's credential runs ${change} on a ${shape} page it reads; the page keeps its labels and text`, async () => {
+          const page = await h.seed(shape);
+          const other = await h.seed('private');
+          await prepareChange(engine, SRC, change, page.slug, other.slug);
+          const before = await h.row(page.slug);
+          const out = await h.call('owner', change, { ...await CHANGES[change](engine, SRC, page.slug, other.slug), ...requestId(change) });
+          expect({ isError: out.isError, text: out.isError ? out.text : '' }).toEqual({ isError: false, text: '' });
+          expect(await changeLanded(engine, SRC, change, page.slug, other.slug)).toBe(true);
+          const after = await h.row(page.slug);
+          expect(after.body).toContain(page.canary);
+          expect(after.frontmatter.visibility).toBe('private');
+          expect(after.frontmatter.readable_by ?? null).toEqual(before.frontmatter.readable_by ?? null);
+          expect(after.page_readers).toEqual(before.page_readers);
+          for (const member of ['alice', 'bob']) expect((await h.call(member, 'get_page', { slug: page.slug })).text).not.toContain(page.canary);
+        }, 120_000);
+      }
+
+      test(`#14840: ${change} by anyone else, or on a page the owner may not read, changes nothing`, async () => {
+        for (const [label, who, shape, channel] of refused) {
+          const page = await h.seed(shape);
+          const other = await h.seed('private');
+          await prepareChange(engine, SRC, change, page.slug, other.slug);
+          const before = await h.row(page.slug);
+          const out = await h.call(who, change, { ...await CHANGES[change](engine, SRC, page.slug, other.slug), ...requestId(change) }, channel);
+          if (change !== 'loops_close') expect({ label, code: out.code }).toEqual({ label, code: REFUSED_CODE[who] ?? 'page_not_found' });
+          expect(await changeLanded(engine, SRC, change, page.slug, other.slug)).toBe(false);
+          expect(await h.row(page.slug)).toEqual(before);
+        }
+      }, 120_000);
+
+      test(`#14840: ${change} by the owner on a soft-deleted private page is refused and changes nothing`, async () => {
+        const page = await h.seed('private');
+        const other = await h.seed('private');
+        await prepareChange(engine, SRC, change, page.slug, other.slug);
+        const params = await CHANGES[change](engine, SRC, page.slug, other.slug);
+        const deleted = await dispatchToolCall(engine, 'delete_page', { slug: page.slug, expected_revision: await h.revision(page.slug) }, { remote: false, sourceId: SRC });
+        expect(deleted.isError === true).toBe(false);
+        const before = await anyRow(page.slug);
+        const out = await h.call('owner', change, { ...params, ...requestId(change) });
+        if (change !== 'loops_close') expect(out.code).toBe('page_not_found');
+        expect(await changeLanded(engine, SRC, change, page.slug, other.slug)).toBe(false);
+        expect(await anyRow(page.slug)).toEqual(before);
+      }, 120_000);
+    }
   });
 
   describe(`owner remote private writes (GST-2091, ${kind}, managed repo brain)`, () => {
@@ -441,6 +543,33 @@ for (const kind of testBackends()) {
         expect(file).toContain(`Owner change ${page.canary}.`);
         expect(file).toContain('visibility: private');
         expect((await h.row(page.slug)).principal_id).toBe(h.clients.owner!);
+      }, kind === 'postgres' ? { databaseUrl: process.env.DATABASE_URL! } : {});
+    }, 240_000);
+
+    test('#14840: the owner tags, links and dates a private page through Git and it stays private; another member is refused as before', async () => {
+      await managedBrain(async ({ engine, root }) => {
+        const h = await seedBrain(engine, 'default', async (slug, content) => {
+          await dispatchToolCall(engine, 'put_page', { slug, content }, { remote: false, sourceId: 'default' });
+          await settleManagedGitEffects(engine);
+        });
+        const page = await h.seed('private');
+        const other = await h.seed('private');
+        for (const change of ['add_tag', 'add_timeline_entry', ...LINKS] as Change[]) {
+          const args = await CHANGES[change](engine, 'default', page.slug, other.slug);
+          const before = await h.row(page.slug);
+          const refused = await h.call('bob', change, { ...args, request_id: randomUUID() });
+          expect({ change, refused: refused.code ?? refused.json }).toEqual({ change, refused: change === 'remove_link' ? { status: 'ok', removed: 0 } : 'page_not_found' });
+          expect(await h.row(page.slug)).toEqual(before);
+          const out = await h.call('owner', change, { ...args, request_id: randomUUID() });
+          expect({ change, isError: out.isError, text: out.isError ? out.text : '' }).toEqual({ change, isError: false, text: '' });
+          await settleManagedGitEffects(engine);
+          expect({ change, landed: await changeLanded(engine, 'default', change, page.slug, other.slug) }).toEqual({ change, landed: true });
+          const file = readFileSync(join(root, `${page.slug}.md`), 'utf8');
+          expect(file).toContain('visibility: private');
+          if (change === 'add_link') expect(file).toContain(other.slug);
+          expect((await h.row(page.slug)).principal_id).toBe(h.clients.owner!);
+        }
+        for (const who of ['alice', 'bob']) expect((await h.call(who, 'get_page', { slug: page.slug })).text).not.toContain(page.canary);
       }, kind === 'postgres' ? { databaseUrl: process.env.DATABASE_URL! } : {});
     }, 240_000);
   });

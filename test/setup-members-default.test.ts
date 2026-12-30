@@ -7,8 +7,10 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { loginOwnerId } from '../src/commands/setup-serves.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
+const me = loginOwnerId()!;
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 const OWNER = 'olivia-example';
 const roots: string[] = [];
@@ -107,15 +109,15 @@ describe('per-member access by default when setup names the people (HARN-1)', ()
     expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
   }, 120_000);
 
-  test('a one-person setup stays keyless and unchanged: no members, no rules, no keys', async () => {
+  test('a one-person setup stays keyless: its user is the only member and the owner, no rules, no keys', async () => {
     const b = box();
     const r = await setup(b, ['claude-code']);
     expect(r.exitCode).toBe(0);
-    expect(r.doc.serves ?? null).toBeNull();
+    expect(r.doc.serves).toMatchObject({ mode: 'one', brain_serves: 'one', stdio: { member: me, action: 'write' } });
     const serves = JSON.parse((await gbrain(b, ['access', 'serves', '--json', '--no-open-pages'])).stdout);
-    expect(serves).toMatchObject({ serves: 'one', enabled_members: [], owner: null });
+    expect(serves).toMatchObject({ serves: 'one', enabled_members: [me], owner: me });
     expect(JSON.parse((await gbrain(b, ['access', 'rule', 'list', '--json'])).stdout).rules ?? []).toEqual([]);
     expect(existsSync(join(b.home, '.gbrain', 'member-keys'))).toBe(false);
-    expect(readFileSync(join(b.home, '.claude.json'), 'utf8')).not.toContain('--stdio-member');
+    expect(JSON.parse(readFileSync(join(b.home, '.claude.json'), 'utf8')).mcpServers.gbrain.args.slice(-2)).toEqual(['--stdio-member', me]);
   }, 400_000);
 });

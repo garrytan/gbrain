@@ -67,6 +67,7 @@ describe('postgres-unit-arms list', () => {
     expect(job).toContain(`Unit-lane PostgreSQL arms \${{ matrix.shard }}/${ARM_SHARDS}`);
     expect(job).toContain(`run: bun scripts/postgres-unit-arms.ts run \${{ matrix.shard }} ${ARM_SHARDS} --skip-repeated-pglite\n`);
     expect(job).toMatch(new RegExp(`- name: Require PostgreSQL arms of unit-lane suites\\n\\s+timeout-minutes: ${ARM_STEP_TIMEOUT_MS / 60_000}\\n`));
+    expect(job).toContain("GBRAIN_ARM_OWN_DATABASES: '1'\n");
     const ports = [...job.matchAll(/ports: \['(\d+):5432'\]/g)].map(m => m[1]);
     const urls = [...job.matchAll(/postgres:\/\/gbrain_test:gbrain_test@127\.0\.0\.1:(\d+)\/gbrain_test/g)].map(m => m[1]);
     expect(ports.length).toBe(ARM_WORKERS);
@@ -256,7 +257,7 @@ test('${name}', async () => {
       });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout).toContain('3 files, 1 workers, 1 on the PostgreSQL side only');
-      const backends = Object.fromEntries([...r.stdout.matchAll(/::group::(\S+)\n[\s\S]*?saw (\{.*\})/g)].map(m => [m[1]!, JSON.parse(m[2]!).backend]));
+      const backends = Object.fromEntries([...r.stdout.matchAll(/::group::(\S+\.test\.ts)\n[\s\S]*?saw (\{.*\})/g)].map(m => [m[1]!, JSON.parse(m[2]!).backend]));
       expect(backends).toEqual({ 'test/a.test.ts': 'postgres', 'test/b.test.ts': '', 'test/c.test.ts': '' });
     } finally {
       rmSync(root, { recursive: true, force: true });

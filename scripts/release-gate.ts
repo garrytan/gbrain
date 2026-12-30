@@ -112,7 +112,7 @@ export async function evaluate(deps: GateDeps, sha: string, version: string): Pr
   if (cancelled) {
     return {
       kind: 'fail', sha,
-      why: `${cancelled.wf.name} run ${cancelled.run!.id} on ${sha.slice(0, 12)} ended ${cancelled.run!.conclusion}, so v${version} is not published. Master push runs are keyed by commit, so a newer push never cancels them, and a later master commit may carry unreleased changes under the same VERSION, so the gate never publishes one in its place.`,
+      why: `${cancelled.wf.name} run ${cancelled.run!.id} on ${sha.slice(0, 12)} ended ${cancelled.run!.conclusion}, so v${version} is not published. A release commit titled "v<version> release" has its own concurrency group, so a newer push never replaces its runs; another title lets a newer push replace a run that is still waiting. A later master commit may carry unreleased changes under the same VERSION, so the gate never publishes one in its place.`,
       next: `Re-run it (gh run rerun ${cancelled.run!.id}); once Test and E2E Tests are green on ${sha.slice(0, 12)}, ${RERUN}`,
     };
   }

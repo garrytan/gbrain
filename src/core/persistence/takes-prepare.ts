@@ -25,6 +25,7 @@ import { contestHeldRows } from '../trust/fence-guard.ts';
 import { ownerAcceptedRemoval } from '../trust/held-removals.ts';
 import { transitionTrustProposal } from '../trust/proposals.ts';
 import { tierRaiseFix } from '../trust/confirm.ts';
+import { brainToday } from '../effective-date.ts';
 import { requestAttribution } from './attribution.ts';
 import { withWriteAttribution } from './context.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold } from '../write-gate-store.ts';
@@ -34,7 +35,7 @@ import { clearFenceHold, fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from 
 
 /** Server-derived values are frozen after replay lookup, before admission. */
 export async function normalizeTakesIntent(ctx: OperationContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const date = new Date().toISOString().slice(0,10);
+  const date = await brainToday(ctx.engine);
   let resolvedBy = params.resolved_by;
   if (ctx.remote !== false) {
     const id = (ctx.auth?.clientId ?? ctx.transport ?? 'remote').replace(/[^\w.:-]/g,'_').slice(0,64);
@@ -153,17 +154,23 @@ async function takeRemovalRequiresOwner(engine: BrainEngine, row: WriteRequest, 
 export async function heldTakeRows(engine: BrainEngine, sourceId: string, slug: string, pageId: number): Promise<ParsedTake[]> {
   if (!(await engine.executeRaw(`SELECT 1 FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason='fence_absent'`,
     [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug)])).length) return [];
-  const rows = await engine.executeRaw<{ row_num: number; claim: string; kind: string; holder: string; weight: number; since_date: string | null; until_date: string | null;
-    source: string | null; active: boolean; resolved_at: Date | string | null; resolved_quality: TakeQuality | null; resolved_outcome: boolean | null; resolved_source: string | null;
-    resolved_value: number | null; resolved_unit: string | null; resolved_by: string | null }>(`SELECT row_num, claim, kind, holder, weight, since_date, until_date, source, active,
+  const rows = await engine.executeRaw<StoredTakeCells>(`SELECT row_num, claim, kind, holder, weight, since_date, until_date, source, active,
       resolved_at, resolved_quality, resolved_outcome, resolved_source, resolved_value, resolved_unit, resolved_by FROM takes WHERE page_id=$1 ORDER BY row_num`, [pageId]);
-  return rows.map(t => ({ rowNum: Number(t.row_num), claim: t.claim, kind: t.kind, holder: t.holder, weight: Number(t.weight), active: t.active,
+  return rows.map(storedTakeFenceRow);
+}
+
+/** The columns of a stored take its fence row is rendered from. */
+export type StoredTakeCells = { row_num: number; claim: string; kind: string; holder: string; weight: number; since_date: string | null; until_date: string | null;
+    source: string | null; active: boolean; resolved_at: Date | string | null; resolved_quality: TakeQuality | null; resolved_outcome: boolean | null; resolved_source: string | null;
+    resolved_value: number | null; resolved_unit: string | null; resolved_by: string | null };
+
+/** A stored take as its fence row (resolution cells included when it is graded). */
+export const storedTakeFenceRow = (t: StoredTakeCells): ParsedTake => ({ rowNum: Number(t.row_num), claim: t.claim, kind: t.kind, holder: t.holder, weight: Number(t.weight), active: t.active,
     ...(t.since_date ? { sinceDate: t.since_date } : {}), ...(t.until_date ? { untilDate: t.until_date } : {}), ...(t.source ? { source: t.source } : {}),
     ...(t.resolved_quality ? { resolvedQuality: t.resolved_quality, resolvedAt: t.resolved_at ? new Date(t.resolved_at).toISOString() : undefined,
       ...(t.resolved_outcome !== null ? { resolvedOutcome: t.resolved_outcome } : {}), ...(t.resolved_source ? { resolvedEvidence: t.resolved_source } : {}),
       ...(t.resolved_value !== null ? { resolvedValue: Number(t.resolved_value) } : {}), ...(t.resolved_unit ? { resolvedUnit: t.resolved_unit } : {}),
-      ...(t.resolved_by ? { resolvedBy: t.resolved_by } : {}) } : {}) }));
-}
+      ...(t.resolved_by ? { resolvedBy: t.resolved_by } : {}) } : {}) });
 
 /**
  * `editBody`: a same-page edit published with the takes change (consolidation closes its fenced facts here).
@@ -311,7 +318,7 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
   if (editBody) next = editBody(next);
   // #6450 post-condition: never publish a fence the next write would refuse.
   const republished = parseTakesFence(next);
-  if (republished.warnings.length) throw takesRefusal('invalid_params',`The write would publish a takes fence the next write would refuse: ${republished.warnings[0]}`,row,
+  if (republished.warnings.length) throw takesRefusal('invalid_params',`The write would publish a takes fence the next write would refuse: ${republished.warnings[0]!.split(':')[0]}.`,row,
     'One of the values would not round-trip through the takes fence; correct it (holder, kind, claim and source are single-line fence cells).');
   const gate = allocated !== undefined ? decideTakeWrite({ claim: String(p.claim), source: (p.source as string | undefined) ?? null }, { sourceId: row.source_id, slug: row.slug, pageId: snapshot.page.id,
     payload: { page_id: snapshot.page.id, claim: p.claim, kind: p.kind ?? null, holder: p.holder ?? null, weight: p.weight ?? null, source: p.source ?? null, since: p.since ?? null },

@@ -5,13 +5,14 @@
  * `pages unsearchable` (#6696 B3) lists embedding-state rows; its body is pages-unsearchable.ts.
  * `pages ghosts [--source <id>] [--json]` (#6696 B5, pages-ghosts.ts) lists ghost pages, read-only.
  * `pages status <slug...> [--source <id>] [--json]` (#7179, pages-status.ts) says whether each page is searchable and why, read-only.
+ * `pages kept` (pages-kept.ts) lists, shows, restores and erases the copies the nightly cleanup kept of deleted pages.
  * `pages prune-history` (#9737, pages-prune-history.ts) removes saved versions from pages' history, preview first.
  * Manual escape hatch alongside the autopilot purge phase. Hard-deletes pages
  * whose `deleted_at` is older than the cutoff; cascades to content_chunks,
  * page_links, chunk_relations via existing FKs.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
+import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, readPurgeRetentionHours, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
@@ -48,7 +49,9 @@ export function parsePurgeArgs(args: readonly string[]): PurgeArgs {
 }
 
 async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<void> {
-  const { olderThanHours, dryRun, json, retryParked, approvalId, allowBulkPurge } = parsePurgeArgs(args);
+  const { olderThanHours: asked, dryRun, json, retryParked, approvalId, allowBulkPurge } = parsePurgeArgs(args);
+  // #14116: without --older-than the cutoff is the window this brain keeps, the one a delete promised.
+  const olderThanHours = args.some(a => a.startsWith('--older-than')) ? asked : await readPurgeRetentionHours(engine);
   // #6741: one selector for the preview, the consent and the run (selectPurgeCandidates): the same cutoff, rename
   // holds, writer state and parks; --retry-parked puts the parked pages the cutoff selects back among the candidates.
   // GST-2689: the preview reads ahead what the run's carry does (forecastCarry, read-only), so it lists the parked origins
@@ -99,16 +102,17 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
 
   let result: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
   try {
-    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
+    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { byOrder: true, retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
   } catch (e) {
     if (approved.claim && e instanceof OperationError && e.code === 'bulk_purge_aborted') {
       await (await import('../core/policy/approvals.ts')).releaseClaim(engine, approved.claim.approval_id, approved.claim.claimed_at);
     }
     throw e;
   }
+  const kept = await (await import('../core/facts/owned-facts.ts')).describeKeptFacts(engine, result.kept_fact_ids ?? [], false);
   const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
-    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,
+    console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...(kept.length ? { kept_facts: kept } : {}), ...unapproved,
       ...(result.capacity_deferred ? { capacity_deferred: result.capacity_deferred } : {}), ...(result.blocked.length ? { blocked: result.blocked } : {}) }, null, 2));
     if (result.error) setCliExitVerdict(1);
     return;
@@ -121,6 +125,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   } else {
     console.log(`Purged ${result.count} page(s) (older than ${olderThanHours}h):`);
     for (const slug of result.slugs) console.log(`  ${slug}`);
+    for (const f of kept) console.log(`Kept fact ${f.id}, which you confirmed${f.page ? ` (on ${f.page})` : ''}: ${f.fact}`);
   }
 }
 
@@ -138,10 +143,12 @@ Subcommands:
                                     imported again. Restores nothing.
   purge-deleted [--older-than HOURS|Nh|Nd] [--retry-parked] [--dry-run] [--json] [--yes]
                                     Hard-delete soft-deleted pages older than the cutoff
-                                    (default 72h) in every source of the brain (per-source
+                                    (default: purge.retention_hours, 72h unless you set it)
+                                    in every source of the brain (per-source
                                     purge is not supported). Cascades to chunks/links/edges.
                                     Asks first: a TTY prompt, --yes, or exit 3 with the
                                     consent payload. Preview with --dry-run --json.
+                                    Keeps no copy, and erases older copies of those pages.
                                     Mirror of the autopilot purge phase. On a managed brain a
                                     page whose purge failed ${PURGE_PARK_LIMIT} times is parked;
                                     --retry-parked tries each parked page once more.
@@ -156,6 +163,24 @@ Subcommands:
                                     The live page never changes. agent_policy pages, deleted pages
                                     and segmented versions keep their history. A pruned version
                                     can't be restored.
+  move <slug...> --from <source> --to <source> [--open] [--apply --expect <hash>] [--json]
+                                    Move pages to another source, with their files, links, facts
+                                    and history (undo: the same with --from and --to swapped).
+                                    Shows what would move; --apply --expect <hash> does it. The
+                                    old repository's commits keep the text. A page that leaves
+                                    someone's private source gets visibility: private, unless
+                                    you pass --open.
+  kept [<slug>] [--source <id>] [--json]
+                                    List the copies kept of deleted pages. The nightly cleanup
+                                    erases a page some days after it was deleted and keeps a copy
+                                    that only you can read.
+  kept show <id> [--json]           Print a copy; --json shows everything in it.
+  kept restore <id> [--to <new slug>] [--json]
+                                    Bring the page back with its text, labels, tags and takes.
+                                    Links, facts and older versions stay in the copy. If the name
+                                    is in use again, --to picks another one.
+  kept erase <id>... [--yes] [--json]
+                                    Erase copies for good. Asks first, like purge-deleted.
   unsearchable --source <id> [--state <state>] [--limit N] [--json]
                                     Read-only: pages search cannot fully see, one row per
                                     page and embedding state (pending, keyword_only,
@@ -174,8 +199,7 @@ Notes:
   Soft-delete a page via \`gbrain delete <slug> --force\`; restore via \`gbrain restore <slug> --force\`
   (the delete_page / restore_page ops, equally reachable over MCP). Deleting also removes
   the page's markdown file from the source working tree; restoring re-creates it.
-  This command is the manual operator escape hatch — the autopilot cycle's
-  purge phase already calls the same library function on every run.
+  The nightly cycle erases deleted pages as well, but keeps a copy first: gbrain pages kept.
 `);
 }
 
@@ -188,6 +212,8 @@ export async function runPages(engine: BrainEngine, args: string[]): Promise<voi
     case 'unsearchable': return (await import('./pages-unsearchable.ts')).runPagesUnsearchable(engine, args.slice(1));
     case 'ghosts': return (await import('./pages-ghosts.ts')).runPagesGhosts(engine, args.slice(1));
     case 'status': return (await import('./pages-status.ts')).runPagesStatus(engine, args.slice(1));
+    case 'move': return (await import('./pages-move.ts')).runPagesMove(engine, args.slice(1));
+    case 'kept': return (await import('./pages-kept.ts')).runPagesKept(engine, args.slice(1));
     case 'prune-history': return (await import('./pages-prune-history.ts')).runPruneHistory(engine, args.slice(1));
     case undefined:
       printUsage();

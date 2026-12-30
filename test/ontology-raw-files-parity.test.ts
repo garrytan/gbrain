@@ -38,9 +38,9 @@
  * - getRawData lists rows by page source, then raw-data source. An unscoped
  *   putRawData writes to every page with that slug. Rows follow the page's
  *   soft delete on read, but putRawData still writes to a soft-deleted page.
- * - Files are keyed by storage_path alone: an upsert from another source
- *   takes over the existing row (the source_id stays, the page link is
- *   replaced). listFilesForPage is in created_at order, then id, and still
+ * - Files are keyed by storage_path alone: an upsert from another source or
+ *   for another page is refused ('storage_path_held') and changes nothing.
+ *   listFilesForPage is in created_at order, then id, and still
  *   lists the files of a soft-deleted page.
  *
  * 1. Protects: the nine methods above: normalization, dedup and supersede
@@ -49,7 +49,7 @@
  *    grouping and value order, raw-data order and scope, file identity, file
  *    order and the refusal for each invalid input.
  * 2. Fails when: an engine changes a merge action, a stored column, a read
- *    gate, a scope rule, an order, a file takeover rule, or starts to accept
+ *    gate, a scope rule, an order, a file holder rule, or starts to accept
  *    or refuse an input with another code.
  * 3. Existing coverage: test/engine-parity (typed-methods branch) has happy
  *    path cases for each method; test/chronicle-ontology*.test.ts,
@@ -354,7 +354,7 @@ for (const kind of backends) {
       record(kind, 'rawData', { writes, refusals, reads });
     });
 
-    test('upsertFile, getFile and listFilesForPage: identity, takeover, order and refusals', async () => {
+    test('upsertFile, getFile and listFilesForPage: identity, holder, order and refusals', async () => {
       const upsert = (spec: Record<string, unknown>) => outcome(() => engine.upsertFile(spec as never)).then((r) => {
         const x = r as { ok?: { id: unknown; created: boolean } };
         return x.ok ? { id: typeof x.ok.id, created: x.ok.created } : r;
@@ -396,16 +396,18 @@ for (const kind of backends) {
         fractionalSize: { refused: '22P02' }, sizePastBigint: { refused: '22003' }, unknownSource: { refused: '23503' },
         unknownPage: { refused: '23503' }, nullHash: { refused: '23502' },
       });
-      // Another source with the same storage_path takes over the row; the row keeps its source_id.
-      const takeover = {
-        write: await upsert({ source_id: 'src-b', filename: 'b.png', storage_path: 'img/a.png', content_hash: 'h2' }),
+      // Another source, another page or no page with the same storage_path is refused, and the row stays as it was.
+      const alice = Number((await raw(`SELECT id FROM pages WHERE slug = 'people/alice' AND source_id = 'default'`))[0].id);
+      const held = {
+        otherSource: await upsert({ source_id: 'src-b', filename: 'b.png', storage_path: 'img/a.png', content_hash: 'h2' }),
+        otherPage: await upsert({ filename: 'b.png', storage_path: 'img/a.png', content_hash: 'h2', page_slug: 'people/alice', page_id: alice }),
+        noPage: await upsert({ filename: 'b.png', storage_path: 'img/a.png', content_hash: 'h2' }),
         asDefault: view(await outcome(() => engine.getFile('default', 'img/a.png'))),
         asOtherSource: view(await outcome(() => engine.getFile('src-b', 'img/a.png'))),
       };
-      expect(takeover).toEqual({
-        write: { id: 'number', created: false },
-        asDefault: { source_id: 'default', page_slug: null, filename: 'b.png', storage_path: 'img/a.png', mime_type: null, size_bytes: null, content_hash: 'h2', metadata: {}, page_id: null },
-        asOtherSource: null,
+      expect(held).toEqual({
+        otherSource: { refused: 'storage_path_held' }, otherPage: { refused: 'storage_path_held' }, noPage: { refused: 'storage_path_held' },
+        asDefault: afterSameHash, asOtherSource: null,
       });
       // Equal created_at: the order falls back to id, not to where the row sits in the table.
       await upsert({ filename: 't1.png', storage_path: 'img/t1.png', content_hash: 't1', page_id: pid });
@@ -431,8 +433,8 @@ for (const kind of backends) {
       await raw(`DELETE FROM pages WHERE id = ${pid}`);
       lists.purged = (view(await outcome(() => engine.getFile('default', 'img/t2.png'))) as Record<string, unknown>).page_id;
       expect(lists).toEqual({
-        page: ['c.png', 't1.png', 't2.png'], bigSize: 2 ** 40, missingPage: [], nan: { refused: '22P02' }, fractional: { refused: '22P02' },
-        softDeleted: '["c.png","t1.png","t2.png"]', purged: null,
+        page: ['a.png', 'c.png', 't1.png', 't2.png'], bigSize: 2 ** 40, missingPage: [], nan: { refused: '22P02' }, fractional: { refused: '22P02' },
+        softDeleted: '["a.png","c.png","t1.png","t2.png"]', purged: null,
       });
       record(kind, 'undefinedFileArgs', {
         hash: await upsert({ filename: 'e', storage_path: 'img/u1' }),
@@ -440,7 +442,7 @@ for (const kind of backends) {
         get: view(await outcome(() => engine.getFile(undefined as never, 'img/c.png'))),
         list: await list(undefined),
       }, pinned);
-      record(kind, 'files', { writes, afterSameHash, refusals, takeover, lists });
+      record(kind, 'files', { writes, afterSameHash, refusals, held, lists });
     });
   });
 }

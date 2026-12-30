@@ -37,6 +37,7 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { readExportPages, readExportWithdrawals, type ExportWithdrawal } from '../export-snapshot.ts';
 import { canonicalPath, sourceContext } from '../ghost-pages.ts';
 import { privatePagesFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
+import { isPrivateSource } from '../access/private-source.ts';
 import { scannerSourcePath } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { compareInlineExportFile, compareSegmentedExportBlob, declaredDatabaseOnly, DIRECTION_EVIDENCE, readBlobs, readDirectionEvidence, readHeadTree,
@@ -139,7 +140,7 @@ export async function scanRowsBehind(engine: BrainEngine, sourceId: string,
   const scope = relative(checkpoint.gitRoot, realpathSync(root)).split(sep).join('/');
   const gitPath = (rel: string) => scope ? `${scope}/${rel}` : rel;
   const { eligible, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot: checkpoint.gitRoot, sourceId, source: { last_commit: source.last_commit, config: source.config ?? {} } });
-  const policy = { mirror: false, databaseOnlySource: false, dbOnly: (slug: string) => isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
+  const policy = { mirror: false, databaseOnlySource: false, privateSource: await isPrivateSource(engine, sourceId), dbOnly: (slug: string) => isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
   const scan: RowsBehindScan = { ...empty(sourceId, 'known'), checkpoint: checkpoint.commit, head: head.commit };
   const eligibleSql = rederiveHiddenSql('pages', 'pages');
   const [live] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligibleSql} AND source_path IS NOT NULL`, [sourceId]);

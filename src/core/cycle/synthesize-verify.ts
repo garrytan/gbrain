@@ -61,7 +61,7 @@
 
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { importFromContent } from '../import-file.ts';
+import { rewriteStoredPage } from '../page-rewrite.ts';
 import { transcriptsDerivation } from './dream-taint.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -72,6 +72,7 @@ import { prepareAutomaticLinks } from '../persistence/links-preparation.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
+import { withPastedTurns } from '../transcripts/pasted-turns.ts';
 import { resolveVerifyPrior } from './synthesize-verify-epochs.ts';
 import { anchorDateMs, withRelativeDateKeys } from './synthesize-verify-relative-dates.ts';
 export { readVerifyEpoch, loadChildWriteEpochs, loadPreRunRevision, isDreamOwnedPage, resolveVerifyPrior } from './synthesize-verify-epochs.ts';
@@ -621,7 +622,7 @@ export function statedBySpeaker(content: string, turns: SpeakerTurn[], extract: 
 /** Prepare one transcript for verification. */
 export function groundSource(path: string, content: string, opts: { tolerant?: boolean } = {}): GroundedSource {
   const { norm, map } = normalizeForGrounding(content, { tolerant: opts.tolerant });
-  const turns = parseSpeakerTurns(content);
+  const turns = withPastedTurns(content, parseSpeakerTurns(content), label => label.toLowerCase() in ROLE_ALIASES);
   const name = basename(path);
   const anchor = anchorDateMs(name, content);
   return {
@@ -1475,8 +1476,8 @@ export async function verifyAndRepairDreamPages(
         // #5575 I2: the repaired page and its re-projected rows are written at
         // the tier of the transcripts it was synthesized from, with its edges.
         const derivation = await transcriptsDerivation(engine, ref.paths.map(path => ({ filePath: path, content: transcriptsByPath.get(path)!.content })), opts.meetingTranscriptsDir);
-        await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: await importFromContent(tx, ref.slug, md, {
-          noEmbed: true, remote: false, preserveGateMarkers: true, sourceId: ref.source_id,
+        await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: await rewriteStoredPage(tx, page, md, {
+          noEmbed: true, remote: false,
           beforeCommit: async inner => { await project(inner); await links?.apply(inner); },
         }), rows: [{ table: 'pages' as const, id: page.id, sourceId: ref.source_id }] }));
         stats.pages_repaired++;

@@ -23,11 +23,14 @@
  *   gbrain config set dream.drift.visibility private   (only the owner reads new reports)
  */
 
+import { switchWord } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
+import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { resolveSynthMaxOutputTokens } from './synthesize-concepts.ts';
 import { resolveCycleDate, shiftCalendarDate } from './cycle-date.ts';
 import { resolveModel } from '../model-config.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import type { DreamPhaseResult } from './auto-think.ts';
 import { maintenancePreflight, publishMaintenancePage } from '../persistence/prepared-maintenance.ts';
 import { serializeMarkdown } from '../markdown.ts';
@@ -69,11 +72,11 @@ async function loadDriftConfig(engine: BrainEngine): Promise<DriftConfig> {
   const autoStr = await engine.getConfig('dream.drift.auto_update');
   const maxPerStr = await engine.getConfig('dream.drift.max_per_cycle');
   return {
-    enabled: enabledStr === 'true',
+    enabled: switchWord('dream.drift.enabled', enabledStr) === true,
     lookbackDays: lookbackStr ? Math.max(1, parseInt(lookbackStr, 10) || 30) : 30,
     budgetUsd: parseBudgetUsd(budgetStr, 1.0),
     allowUnpriced: await loadAllowUnpriced(engine),
-    autoUpdate: autoStr === 'true',
+    autoUpdate: switchWord('dream.drift.auto_update', autoStr) === true,
     maxPerCycle: maxPerStr ? Math.max(1, parseInt(maxPerStr, 10) || 20) : 20,
     visibility: await engine.getConfig('dream.drift.visibility'),
   };
@@ -358,7 +361,7 @@ export async function runPhaseDrift(
     const check = meter.check({
       modelId,
       // ~4 chars per token over the prompt the judge actually sends.
-      estimatedInputTokens: Math.ceil(buildDriftPrompt(candidate, evidence).length / 4),
+      estimatedInputTokens: estimateTokens(buildDriftPrompt(candidate, evidence)),
       maxOutputTokens,
       label: `drift:${candidate.pageSlug}#${candidate.rowNum}`,
     });
@@ -370,6 +373,7 @@ export async function runPhaseDrift(
       const verdict = await judge({ candidate, evidence, modelHint: modelId, maxOutputTokens });
       judged.push({ candidate, verdict, evidenceIds });
     } catch (e) {
+      if (isSpendHookStop(e)) { budgetExhausted = true; break; }
       failed += 1;
       process.stderr.write(`[drift] judge failed on take ${candidate.takeId}: ${(e as Error).message}\n`);
     }
@@ -412,6 +416,7 @@ export async function runPhaseDrift(
     `judged ${judged.length}/${candidates.length} candidates: ${driftedCount} drifted` +
     (reportSlug ? ` → ${reportSlug}` : '') +
     (reportHold === 'pending' ? ' (report accepted, still publishing)' : '') +
+    (reportHold === 'refresh' ? ' (report not admitted: a checkout refresh is running; the next cycle writes it)' : '') +
     (reportHold === 'contention' ? ' (report not admitted: database contention; the next cycle writes it)' : '') +
     (budgetExhausted ? ' (budget exhausted)' : '') +
     (failed > 0 ? ` (${failed} judge failure(s))` : '') +

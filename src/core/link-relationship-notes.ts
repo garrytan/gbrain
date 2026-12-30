@@ -22,11 +22,11 @@ type RawExec = { executeRaw<R = Record<string, unknown>>(sql: string, params?: u
 
 export interface NoteSubject { slug: string; source_id: string; summary?: string | null }
 
-interface NoteEdge { type: string; slug: string; title: string; status: RelationshipStatus | 'reference'; since: string | null; until: string | null; untilUpperBound: boolean }
+export interface NoteEdge { type: string; slug: string; title: string; status: RelationshipStatus | 'reference'; since: string | null; until: string | null; untilUpperBound: boolean }
 
 export const relationshipNoteKey = (sourceId: string, slug: string): string => `${sourceId}\u0000${slug}`;
 
-function renderNote(summary: string, edges: NoteEdge[]): string | undefined {
+export function renderNote(summary: string, edges: NoteEdge[]): string | undefined {
   const live = edges.filter(e => e.status === 'live' || e.status === 'disputed');
   const ended = edges.filter(e => e.status === 'ended' || e.status === 'ended_unknown_date');
   if (ended.length === 0) return undefined;

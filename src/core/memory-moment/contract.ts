@@ -122,6 +122,7 @@ async function readFeatureFlag(
   fetchRaw: () => Promise<string | null>,
   envKey: string,
   env?: Readonly<Record<string, string | undefined>>,
+  opts: { onTimeout?: boolean } = {},
 ): Promise<boolean> {
   const envVal = parseEnvFlag(envKey, env);
   if (envVal !== null) return envVal;
@@ -154,14 +155,14 @@ async function readFeatureFlag(
           },
           () => {},
         );
-        return false;
+        return opts.onTimeout ?? false;
       }
       const on = isConfigTruthy(raw);
       cache.entries[configKey] = { at: Date.now(), on };
       return on;
-    } catch (err) { // silent-read-ok: feature flag read fails closed to OFF (false) on transient read errors
+    } catch (err) { // silent-read-ok: a failed read is not a setting that was read as off
       rethrowCapabilityRefusal(err);
-      return false;
+      return opts.onTimeout ?? false;
     } finally {
       if (timer) clearTimeout(timer);
       if (cache.inflight[configKey] === task) delete cache.inflight[configKey];
@@ -195,6 +196,7 @@ export function isPreActionCheckEnabled(
     () => engine!.getConfig(PRE_ACTION_CHECK_FLAG_KEY),
     PRE_ACTION_CHECK_FLAG_ENV,
     env,
+    { onTimeout: true },
   );
 }
 

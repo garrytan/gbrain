@@ -23,14 +23,17 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
-import { applyContactPage, recordContactMove } from '../contact-page-apply.ts';
+import { applyContactPage, hiddenPageKept, ownerOfLeftPage, recordContactMove } from '../contact-page-apply.ts';
 import { slugifyPath } from '../sync.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
+import { carryContextFacts } from '../persistence/context-facts.ts';
+import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { connectorTextSql, isPageOfItem } from '../connectors/owner-labels.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
@@ -288,7 +291,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   let existing: string | null = null;
   await applyContactPage(c.resourceName, !!c.deleted, {
     existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
-    owner: (relPath) => contactOwner(deps, relPath),
+    owner: (relPath) => contactOwner(deps, relPath, c.resourceName),
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
     render: (collides) => renderPersonPage(
@@ -304,10 +307,15 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || renamed || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
       return landed;
     },
-    moved: (oldSlug, newSlug) => recordContactMove(deps.engine, deps.sourceId, oldSlug, newSlug),
-    remove: async (relPath) => {
+    moved: async (oldSlug, newSlug) => { if (await canHandOver(deps.engine, deps.sourceId, oldSlug, newSlug)) await recordContactMove(deps.engine, deps.sourceId, oldSlug, newSlug, tx => carryContextFacts(tx, deps.sourceId, oldSlug, newSlug)); },
+    remove: async (relPath, movedTo) => {
+      if (movedTo && !await canHandOver(deps.engine, deps.sourceId, slugifyPath(relPath), movedTo)) { deps.log(keptApart('google', slugifyPath(relPath), movedTo)); return; }
       await unlinkGoogleContactPage(deps.engine, deps.sourceId, slugifyPath(relPath));
-      await deletePageByRelPath(deps, relPath, sweep.summary);
+      await deletePageByRelPath(deps, relPath, sweep.summary, movedTo);
+    },
+    setApart: async (named, slug) => {
+      const line = await storedSlug(deps, slug) && await hiddenPageKept(deps.engine, deps.sourceId, named, slug);
+      if (line) deps.log(`[google] ${line}`);
     },
     skippedHandAuthored: (relPath) => deps.log(`[google] skipping hand-authored ${relPath}`),
     applied: () => deps.tick(`contact ${c.resourceName}`),
@@ -328,17 +336,19 @@ async function storedSlug(deps: GoogleSyncDeps, slug: string | null): Promise<st
  * Ownership is keyed on google_contact_id, not path alone: a page owned by
  * a DIFFERENT contact (name collision — two "John Smith"s) must neither be
  * rewritten nor deleted; the colliding contact gets a disambiguated slug.
+ * So is the name of a page another contact left (`ownerOfLeftPage`).
  */
-async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<string | null> {
+async function contactOwner(deps: GoogleSyncDeps, relPath: string, contactId: string): Promise<string | null> {
+  const left = () => ownerOfLeftPage(deps.engine, deps.sourceId, relPath, 'google_contact_id', contactId);
   if (deps.managed) {
     const page = await deps.managed.page(relPath.replace(/\.md$/, ''));
-    if (!page) return null;
+    if (!page) return left();
     return typeof page.frontmatter.google_contact_id === 'string' ? page.frontmatter.google_contact_id : 'hand-authored';
   }
   const filePath = join(deps.cfg.dir, relPath);
-  if (!existsSync(filePath)) return null;
-  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*"([^"]+)"/m);
-  return m ? m[1] : 'hand-authored';
+  if (!existsSync(filePath)) return left();
+  const m = readFileSync(filePath, 'utf-8').match(/^google_contact_id:\s*(["']?)([^"'\s]+)\1\s*$/m);
+  return m ? m[2]! : 'hand-authored';
 }
 
 /**
@@ -408,40 +418,41 @@ async function resolveContactGroups(
   }
 }
 
-/** Existing calendar page's source_path for an event id, or null. */
-/** Existing person page's source_path for a google contact id, or null. */
+type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean };
+
+/** A page from before gbrain noted who writes one, in the shape the calendar sweep gives an event. */
+const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS NULL AND ingested_via IS NULL AND type = 'meeting'
+  AND frontmatter->>'event_id' IS NOT NULL AND frontmatter->>'start' IS NOT NULL AND frontmatter->>'end' IS NOT NULL)`;
+
+/** The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's. */
+async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event_id', id?: string): Promise<ItemPage[]> {
+  const rows = await deps.engine.executeRaw<ItemPage>(
+    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} OR ${OLD_EVENT_PAGE} AS text FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $3::boolean)
+        AND frontmatter->>'${key}' IS NOT NULL AND ($2::text IS NULL OR frontmatter->>'${key}' = $2) ORDER BY id`, [deps.sourceId, id ?? null, !!deps.managed]);
+  return rows.filter(page => isPageOfItem(page, { [key]: page.frontmatter[key] }, deps.cfg.contactsDir));
+}
+
+/** Existing person page's path for a google contact id (a managed page kept out of Git has no source_path), or null. */
 async function contactPageRelPathByContactId(
   deps: GoogleSyncDeps,
   resourceName: string,
 ): Promise<string | null> {
   try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL
-         AND frontmatter->>'google_contact_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, resourceName],
-    );
-    return rows[0]?.source_path ?? null;
+    return (await itemPages(deps, 'google_contact_id', resourceName))[0]?.rel_path ?? null;
   } catch (error) {
     if (deps.managed) throw error;
     return null;
   }
 }
 
+/** Existing calendar page's path for an event id (a managed page kept out of Git has no source_path), or null. */
 async function calendarPageRelPathByEventId(
   deps: GoogleSyncDeps,
   eventId: string,
 ): Promise<string | null> {
   try {
-    const rows = await deps.engine.executeRaw<{ source_path: string | null }>(
-      `SELECT source_path FROM pages
-       WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%'
-         AND frontmatter->>'event_id' = $2
-       LIMIT 1`,
-      [deps.sourceId, eventId],
-    );
-    return rows[0]?.source_path ?? null;
+    return (await itemPages(deps, 'event_id', eventId)).find(page => page.slug.startsWith('calendar/'))?.rel_path ?? null;
   } catch (error) {
     if (deps.managed) throw error;
     return null;
@@ -580,7 +591,7 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const legacyPage = /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? renderCalendarEventPage(ev, { includeEventDate: false }) : null;
   const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
   if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
-    await deletePageByRelPath(deps, change.retireAfter, ctx.summary);
+    await deletePageByRelPath(deps, change.retireAfter, ctx.summary, landed);
   }
   deps.tick(`event ${ev.id}`);
 }
@@ -595,12 +606,9 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
  */
 async function reconcileCalendarWindow(deps: GoogleSyncDeps, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
   summary: GoogleSyncSummary): Promise<void> {
-  const pages = await deps.engine.executeRaw<{ source_path: string | null; event_id: string | null; start_iso: string | null }>(
-    `SELECT source_path, frontmatter->>'event_id' AS event_id, frontmatter->>'start' AS start_iso FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL`,
-    [deps.sourceId],
-  );
-  const gone = staleCalendarPages(pages, listedIds, range).flatMap(page => page.source_path === null ? [] : [page.source_path]);
+  const pages = (await itemPages(deps, 'event_id')).filter(page => page.slug.startsWith('calendar/')).map(page => ({ source_path: page.rel_path,
+    event_id: page.frontmatter.event_id == null ? null : String(page.frontmatter.event_id), start_iso: page.frontmatter.start == null ? null : String(page.frontmatter.start) }));
+  const gone = staleCalendarPages(pages, listedIds, range).map(page => page.source_path);
   if (gone.length === 0) return;
   const { massReconcileAllowed } = await import('../../commands/sync.ts');
   if (gone.length > 200 && !massReconcileAllowed()) {

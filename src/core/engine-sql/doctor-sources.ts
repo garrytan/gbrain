@@ -1,8 +1,6 @@
 /**
  * Doctor reads over `sources`: the statements `gbrain doctor` checks (and the helpers they call) ran through
- * `executeRaw`, each with the same text and parameters, on the engine's own `executeRaw`; only their home moved. The
- * Rust engine answers the same members from its source records (rust/crates/gbrain-store/src/cli_reads/doctor_sources.rs,
- * rust/docs/store/cli-reads-doctor-src.md).
+ * `executeRaw`, each with the same text and parameters, on the engine's own `executeRaw`; only their home moved.
  *
  * `readDoctorSources(variant, scope)` is every statement that reads the `sources` table alone. Each variant is one or
  * more constant statements (only the constant connector kind list CONNECTOR_KIND_LIST_SQL is spliced in), pinned against the text the caller built before by

@@ -5,31 +5,32 @@
  * the source id) records each page whose extractor call failed: the content
  * hash and prompt version it failed at, the failure code and class, and the
  * number of counted runs in a row it failed the same way (`attempts`). The
- * phase retries a recorded page after its fresh candidates, and a page whose
- * content-class failure (a prompt too long for the model, a provider content
- * block, a truncated or unparseable reply) repeats in PROPOSE_TAKES_HOLD_RUNS counted runs at the same hash and
- * prompt version gets a failure tombstone in take_proposals: a `rejected` row
- * whose claim text names the code, so the idempotency check skips the page
- * until its content or the prompt version changes, and which stays distinct
- * from a successful empty extraction. `gbrain takes propose --retry-failed`
- * deletes the tombstones and records so the next run re-extracts.
+ * phase retries a recorded page after its fresh candidates. A failure tombstone
+ * holds a page: a `rejected` take_proposals row whose claim text names the
+ * code, so the idempotency check skips the page until its content, the prompt
+ * version or the model changes, and which stays distinct from a successful
+ * empty extraction. `gbrain takes propose --retry-failed` deletes the
+ * tombstones and records so the next run re-extracts.
  *
- * A run's failures count only when the run is not systemic (most fresh pages
- * failing trips the ItemRun breaker) and the extractor has succeeded on another
- * page since the failing page first failed (this run, or a stored success
- * after it), so a dead extractor lane never tombstones pages.
+ * A cut or unparseable reply was paid for (#13157), so it holds its page at
+ * once, whatever else failed in that run. An unpaid refusal (a prompt too long
+ * for the model, a provider content block) holds after PROPOSE_TAKES_HOLD_RUNS
+ * counted runs. Refusals count only when the run is not systemic (most fresh
+ * pages failing trips the ItemRun breaker) and the extractor has succeeded on
+ * another page since the failing page first failed (this run, or a stored
+ * success after it).
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
-import { ITEM_BREAKER_MIN_ITEMS, ItemRun, classifyItemFailure, type ClassifiedItemFailure } from '../item-failure.ts';
+import { ItemRun, classifyItemFailure, type ClassifiedItemFailure } from '../item-failure.ts';
 
 export const PROPOSE_TAKES_FAILURE_OP = 'propose-takes-failures';
 export const PROPOSE_TAKES_HOLD_RUNS = 3;
 /** Recorded pages kept per source; the oldest failures drop first. */
 const MAX_RECORDS = 500;
-const TOMBSTONE_PREFIX = '(extraction failed: ';
-/** Billed post-response content codes count toward the breaker and #3763 halt on uncounted repeats and share one systemic breaker bucket with transient failures so single-code or mixed-code dead extractor lanes always halt and never mass-hold pages. */
-const BILLED_CONTENT_CODES = new Set(['output_truncated', 'malformed']);
+export const TOMBSTONE_PREFIX = '(extraction failed: ';
+/** A reply that was paid for and can't be used. */
+const PAID_REPLY_CODES = new Set(['output_truncated', 'malformed']);
 
 export interface ProposeTakesFailureRecord {
   content_hash: string;
@@ -56,7 +57,7 @@ export function retryFailedAction(sourceId: string, slug: string): Action {
   return {
     argv: ['gbrain', 'takes', 'propose', '--retry-failed', '--slug', slug, '--source', sourceId], consent: [], actor: 'agent', requires_exclusive: false,
     why: `Deletes the failure tombstone of ${slug} in source ${sourceId}; the next propose_takes run calls the extractor on it again, and `
-      + `it is tombstoned again after ${PROPOSE_TAKES_HOLD_RUNS} counted runs failing the same way.`,
+      + 'a cut or unreadable reply holds it again.',
     verify: { argv: ['gbrain', 'takes', 'propose', '--failed', '--json', '--source', sourceId] },
   };
 }
@@ -84,15 +85,20 @@ export async function listFailedProposals(engine: BrainEngine, sourceId: string)
   return rows.map(row => ({ slug: row.slug, code: row.claim_text.slice(TOMBSTONE_PREFIX.length, -1), prompt_version: row.prompt_version, proposed_at: row.proposed_at }));
 }
 
-/** Deletes the failure tombstones (and ledger records) of one page or every page of a source, so the next run re-extracts them. */
-export async function retryFailedProposals(engine: BrainEngine, sourceId: string, slug?: string): Promise<{ released: string[] }> {
+async function dropTombstones(engine: BrainEngine, sourceId: string, slug?: string): Promise<string[]> {
   const rows = await engine.executeRaw<{ slug: string }>(
     `DELETE FROM take_proposals WHERE source_id = $1 AND status = 'rejected' AND acted_at IS NULL AND starts_with(claim_text, $2)
         AND ($3::text IS NULL OR page_slug = $3) RETURNING page_slug AS slug`, [sourceId, TOMBSTONE_PREFIX, slug ?? null]);
+  return [...new Set(rows.map(row => row.slug))].sort();
+}
+
+/** Deletes the failure tombstones (and ledger records) of one page or every page of a source, so the next run re-extracts them. */
+export async function retryFailedProposals(engine: BrainEngine, sourceId: string, slug?: string): Promise<{ released: string[] }> {
+  const released = await dropTombstones(engine, sourceId, slug);
   const ledger = await loadFailureLedger(engine, sourceId);
   const pages = slug === undefined ? {} : Object.fromEntries(Object.entries(ledger.pages).filter(([key]) => key !== slug));
   if (Object.keys(pages).length !== Object.keys(ledger.pages).length) await saveFailureLedger(engine, sourceId, { ...ledger, pages });
-  return { released: [...new Set(rows.map(row => row.slug))].sort() };
+  return { released };
 }
 
 /** One page whose extractor call failed this run, as the phase reports it. */
@@ -102,7 +108,7 @@ export interface FailedPage {
   code: string;
   class: 'content' | 'transient';
   message: string;
-  /** Counted runs in a row this page failed the same way; a page reaching PROPOSE_TAKES_HOLD_RUNS is `held`. */
+  /** Counted runs in a row this page failed the same way; a page reaching PROPOSE_TAKES_HOLD_RUNS, or whose paid reply can't be used, is `held`. */
   attempts: number;
   held: boolean;
   /** Set on a held page: the command that releases it. */
@@ -110,21 +116,23 @@ export interface FailedPage {
 }
 
 type RunFailure = { sourceId: string; slug: string; contentHash: string; failure: ClassifiedItemFailure };
+type ProposeTakesRun = { proposalRunId: string; modelId: string };
 
 /** The failure ledgers of every source one run touches, and that run's extractor outcomes. */
 export class ProposeTakesFailures {
   private readonly itemRun = new ItemRun('propose_takes.pages');
   private readonly failures: RunFailure[] = [];
   private readonly succeeded: Array<{ sourceId: string; slug: string }> = [];
-  /** Failures that feed the breaker and the #3763 halt: every failure except a recorded page repeating its content-class code. */
+  /** Failures that feed the #3763 halt: every failure except a recorded page repeating its refusal. */
   freshFailures = 0;
 
-  private constructor(private readonly ledgers: Map<string, ProposeTakesFailureLedger>, private readonly promptVersion: string) {}
+  private constructor(private readonly ledgers: Map<string, ProposeTakesFailureLedger>, private readonly promptVersion: string,
+    private readonly run: ProposeTakesRun) {}
 
-  static async load(engine: BrainEngine, sourceIds: Iterable<string>, promptVersion: string): Promise<ProposeTakesFailures> {
+  static async load(engine: BrainEngine, sourceIds: Iterable<string>, promptVersion: string, run: ProposeTakesRun): Promise<ProposeTakesFailures> {
     const ledgers = new Map<string, ProposeTakesFailureLedger>();
     for (const id of new Set(sourceIds)) ledgers.set(id, await loadFailureLedger(engine, id));
-    return new ProposeTakesFailures(ledgers, promptVersion);
+    return new ProposeTakesFailures(ledgers, promptVersion, run);
   }
 
   /** The page's record when it failed before at this content hash and prompt version. */
@@ -141,28 +149,38 @@ export class ProposeTakesFailures {
 
   /**
    * Records an extractor failure; a run-scoped error (abort, lost connection, failed transaction) is rethrown.
-   * A recorded page repeating an unbilled provider refusal (prompt_too_long, content_blocked), or a billed
-   * post-response content failure (output_truncated, malformed) that already earned at least one counted
-   * attempt (prior.attempts > 0) during a healthy run, stays out of the breaker and the #3763 halt so >=5
-   * genuinely bad pages still reach PROPOSE_TAKES_HOLD_RUNS after healthy pages are cached. Uncounted dead-lane
-   * records (prior.attempts === 0) and transient failures always count so a dead extractor lane still halts
-   * after 5 pages and never mass-holds pages.
+   * A recorded page repeating an unpaid provider refusal (prompt_too_long, content_blocked) stays out of the
+   * breaker and the #3763 halt. A paid reply that can't be used holds its page here, so a run that is stopped later
+   * doesn't pay for it again. It feeds the halt, so a dead extractor lane pays for at most 5 pages a run.
    */
-  fail(sourceId: string, slug: string, contentHash: string, err: unknown): void {
+  async fail(engine: BrainEngine, sourceId: string, slug: string, contentHash: string, err: unknown): Promise<void> {
     const classified = classifyItemFailure(err);
     if (classified.scope === 'run') throw err;
     const prior = this.known(sourceId, slug, contentHash);
-    const repeat = prior?.class === 'content' && classified.class === 'content'
-      && prior.code === classified.code
-      && (!BILLED_CONTENT_CODES.has(classified.code) || prior.attempts > 0);
-    const failure = repeat ? classified : this.itemRun.record(slug, err).failure;
+    const paid = PAID_REPLY_CODES.has(classified.code);
+    const repeat = !paid && prior?.class === 'content' && classified.class === 'content' && prior.code === classified.code;
+    const failure = repeat || paid ? classified : this.itemRun.record(slug, err).failure;
     this.failures.push({ sourceId, slug, contentHash, failure });
     if (!repeat) this.freshFailures += 1;
+    if (paid) await this.hold(engine, sourceId, slug, contentHash, failure.code);
   }
 
   succeed(sourceId: string, slug: string, contentHash: string): void {
     if (this.known(sourceId, slug, contentHash)?.class !== 'content') this.itemRun.succeed();
     this.succeeded.push({ sourceId, slug });
+  }
+
+  /** A page keeps one failure tombstone, naming the model that failed last. */
+  private async hold(engine: BrainEngine, sourceId: string, slug: string, contentHash: string, code: string): Promise<void> {
+    await dropTombstones(engine, sourceId, slug);
+    await engine.executeRaw(
+      `INSERT INTO take_proposals
+         (source_id, page_slug, content_hash, prompt_version, proposal_run_id,
+          claim_text, kind, holder, weight, domain, dedup_against_fence_rows, model_id, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'fact', 'brain', 0, NULL, '[]'::jsonb, $7, 'rejected')
+       ON CONFLICT (source_id, page_slug, content_hash, prompt_version, md5(claim_text)) DO NOTHING`,
+      [sourceId, slug, contentHash, this.promptVersion, this.run.proposalRunId, failureTombstoneText(code), this.run.modelId],
+    );
   }
 
   /**
@@ -171,30 +189,13 @@ export class ProposeTakesFailures {
    * (so the pages are retried after fresh ones) but neither count nor reset.
    * A counted content failure counts only with evidence that the extractor
    * works: a success in this run, or a stored success no earlier than the run
-   * in which the page first failed. A page reaching PROPOSE_TAKES_HOLD_RUNS gets a failure
-   * tombstone (a `rejected` take_proposals row) and leaves the ledger.
+   * in which the page first failed. A held page leaves the ledger.
    */
-  /** Groups billed post-response output errors with transient failures so a mixed output_truncated/malformed dead lane still trips systemic. */
-  private billedContentSystemic(): { code: string; message: string } | undefined {
-    const failures = this.itemRun.failures;
-    const attempted = this.itemRun.succeeded + failures.length;
-    if (attempted < ITEM_BREAKER_MIN_ITEMS || failures.length === 0) return undefined;
-    const billedOrTransient = failures.filter(f => f.class === 'transient' || BILLED_CONTENT_CODES.has(f.code));
-    if (billedOrTransient.length * 2 < attempted) return undefined;
-    const sample = billedOrTransient.slice(0, 3).map(f => `${f.key} (${f.code})`).join(', ');
-    return {
-      code: 'item_failures_systemic',
-      message: `${failures.length} of ${attempted} items failed at propose_takes.pages (transient/extractor-output: ${billedOrTransient.length}); this looks systemic, so no item was held. First failures: ${sample}.`,
-    };
-  }
-
-  async settle(engine: BrainEngine, run: { counted: boolean; proposalRunId: string; modelId: string }):
+  async settle(engine: BrainEngine, run: { counted: boolean }):
     Promise<{ failed: FailedPage[]; tombstones: number; systemic?: { code: string; message: string } }> {
     const now = new Date().toISOString();
     const itemSystemic = this.itemRun.systemic();
-    const systemic = itemSystemic
-      ? { code: 'item_failures_systemic', message: itemSystemic.message }
-      : this.billedContentSystemic();
+    const systemic = itemSystemic ? { code: 'item_failures_systemic', message: itemSystemic.message } : undefined;
     const counted = run.counted && !systemic;
     const changed = new Set<string>();
     const out: FailedPage[] = [];
@@ -204,25 +205,20 @@ export class ProposeTakesFailures {
       ledger.success = { prompt_version: this.promptVersion, at: now };
       if (Object.keys(ledger.pages).length > 0) changed.add(sourceId);
       delete ledger.pages[slug];
+      await dropTombstones(engine, sourceId, slug);
     }
     for (const { sourceId, slug, contentHash, failure } of this.failures) {
       const ledger = this.ledgers.get(sourceId)!;
       const prior = this.known(sourceId, slug, contentHash);
       const evidence = this.succeeded.length > 0
         || (prior !== undefined && ledger.success?.prompt_version === this.promptVersion && ledger.success.at >= prior.first_failed_at);
-      const attempts = !counted || !evidence ? prior?.attempts ?? 0
+      const paid = PAID_REPLY_CODES.has(failure.code);
+      const attempts = paid ? 1 : !counted || !evidence ? prior?.attempts ?? 0
         : failure.class !== 'content' ? 0
         : (prior?.code === failure.code ? prior.attempts : 0) + 1;
-      const held = attempts >= PROPOSE_TAKES_HOLD_RUNS;
+      const held = paid || attempts >= PROPOSE_TAKES_HOLD_RUNS;
       if (held) {
-        await engine.executeRaw(
-          `INSERT INTO take_proposals
-             (source_id, page_slug, content_hash, prompt_version, proposal_run_id,
-              claim_text, kind, holder, weight, domain, dedup_against_fence_rows, model_id, status)
-           VALUES ($1, $2, $3, $4, $5, $6, 'fact', 'brain', 0, NULL, '[]'::jsonb, $7, 'rejected')
-           ON CONFLICT (source_id, page_slug, content_hash, prompt_version, md5(claim_text)) DO NOTHING`,
-          [sourceId, slug, contentHash, this.promptVersion, run.proposalRunId, failureTombstoneText(failure.code), run.modelId],
-        );
+        if (!paid) await this.hold(engine, sourceId, slug, contentHash, failure.code);
         tombstones += 1;
         delete ledger.pages[slug];
       } else {

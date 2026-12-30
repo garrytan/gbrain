@@ -39,7 +39,7 @@ import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { candidateItem } from '../src/core/search/decide-retrieval.ts';
 import { collapseRepeatedTemplateEchoes } from '../src/core/search/dedup.ts';
 import { deadlineBoundEngine } from '../src/core/statement-deadline.ts';
-import { memberKind, READ_ONLY_MEMBERS } from '../src/shadow/write-map.ts';
+import { memberKind, READ_ONLY_MEMBERS } from '../src/core/engine-write-map.ts';
 import { withTrustBackfill } from '../src/core/persistence/context.ts';
 import type { TrustTier } from '../src/core/trust/tier.ts';
 import {
@@ -1221,21 +1221,21 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(cjkRows[0]?.slug).toBe('ops/cjk-p2');
   });
 
-  test('21. Shadow write-map read classification, Proxy-safe usesLegacySupersedingSlugs, and decide checkEgress private-ancestor block', async () => {
-    // Part A: shadow write-map classifies supersedingPageEdges as read_name
+  test('21. Write-map read classification, Proxy-safe usesLegacySupersedingSlugs, and decide checkEgress private-ancestor block', async () => {
+    // Part A: the write map classifies supersedingPageEdges as read_name
     expect(READ_ONLY_MEMBERS.has('supersedingPageEdges')).toBe(true);
     expect(memberKind('supersedingPageEdges')).toBe('read_name');
 
-    // Part B: Proxy wrappers (deadlineBoundEngine and bound-method Proxy like wrapShadowEngine) do not trigger legacy downgrade
+    // Part B: Proxy wrappers (deadlineBoundEngine and a bound-method Proxy) do not trigger legacy downgrade
     const deadlined = deadlineBoundEngine(engine);
     expect(usesLegacySupersedingSlugs(deadlined)).toBe(false);
-    const shadowLikeProxy = new Proxy(engine, {
+    const boundProxy = new Proxy(engine, {
       get(target, prop, receiver) {
         const val = Reflect.get(target, prop, receiver);
         return typeof val === 'function' ? val.bind(target) : val;
       },
     });
-    expect(usesLegacySupersedingSlugs(shadowLikeProxy)).toBe(false);
+    expect(usesLegacySupersedingSlugs(boundProxy)).toBe(false);
     const patched = Object.assign(Object.create(engine), {
       supersedingPageSlugs: async () => new Map<number, string>(),
     });
@@ -1520,7 +1520,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     });
   });
 
-  test('24. Step 11 adversarial invariants: RustEngine --since guard, assembleRerankPool canonical preservation, local quarantine fence', async () => {
+  test('24. Step 11 adversarial invariants: --since guard without raw SQL, assembleRerankPool canonical preservation, local quarantine fence', async () => {
     // Part A: assembleRerankPool never evicts a promoted canonical sitting at the last head slot when co-retaining its superseded anchor
     const { assembleRerankPool } = await import('../src/core/search/hybrid/rank.ts');
     const topNIn = 20;
@@ -1571,10 +1571,10 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(qRows[0]?.superseded).toBeUndefined();
     expect(qRows.some((r) => r.slug === 'ops/q-live')).toBe(false);
 
-    // Part C: engine lacking raw SQL (RustEngine shape) keeps relationalRetrieval disabled under --since even when supersessionPromote=true
-    const rustShaped = Object.assign(Object.create(engine), { kind: 'rust' as const, capabilities: new Set<string>(), executeRaw: undefined });
+    // Part C: an engine without raw SQL keeps relationalRetrieval disabled under --since even when supersessionPromote=true
+    const noSqlEngine = Object.assign(Object.create(engine), { kind: 'rust' as const, capabilities: new Set<string>(), executeRaw: undefined });
     let meta: unknown = null;
-    await hybridSearch(rustShaped, 'Where does Alice Example work?', {
+    await hybridSearch(noSqlEngine, 'Where does Alice Example work?', {
       limit: 5,
       afterDate: '2026-01-01',
       useCache: false,

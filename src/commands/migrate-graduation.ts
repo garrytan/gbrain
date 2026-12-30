@@ -25,7 +25,7 @@ import { readStdinBounded } from '../core/interaction.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { createProgress, type ProgressReporter } from '../core/progress.ts';
 import type {
-  GraduationCommandOptions, GraduationPhase, GraduationPlan, GraduationProgressSink, GraduationReceipt,
+  KeptCopy, GraduationCommandOptions, GraduationPhase, GraduationPlan, GraduationProgressSink, GraduationReceipt,
   GraduationRollbackResult, GraduationStatusDoc, GraduationTargetSpelling, TriggerBypass,
 } from '../core/persistence/engine-graduation.types.ts';
 import { DEFAULT_TARGET_URL_ENV, planArgv, resumeArgv, statusArgv } from '../core/persistence/graduation-errors.ts';
@@ -186,6 +186,7 @@ export const WHAT_STAYS: readonly string[] = [
   'the retained PGLite copy (<path>.graduated-<run_id>), which still holds private memory and token hashes',
 ];
 
+const KEPT_COPY_DOCS = 'docs/guides/move-to-postgres.md#kept-copy';
 const CREDENTIALS_NOTE = 'Existing access tokens, OAuth clients and local writer credentials stay valid on Postgres.';
 const MCP_RESTART_NOTE = 'A gbrain serve handed the brain over during the move: restart your MCP client (or its gbrain server entry) so it reconnects to Postgres.';
 
@@ -222,6 +223,17 @@ function displayHost(plan: GraduationPlan): string {
   return plan.routes.main || `${plan.target.host}:${plan.target.port}/${plan.target.database}`;
 }
 
+/** Tables with their rows, as `pages (40), facts (10), …`. */
+function tableRows(tables: readonly { relation: string; rows: number }[], max = Infinity): string {
+  return tables.slice(0, max).map(t => `${t.relation} (${t.rows})`).join(', ') + (tables.length > max ? ` and ${tables.length - max} more tables` : '');
+}
+
+function keptCopyField(kept: KeptCopy | undefined) { return kept ? { kept_copy: { ...kept, docs: KEPT_COPY_DOCS } } : {}; }
+
+function keptCopyLines(kept: KeptCopy | undefined): string[] {
+  return kept ? [`  Kept copy: what the database held before is in its schema ${kept.schema} (${tableRows(kept.tables, 5)}). gbrain doesn't use or delete it. Bring it back: ${KEPT_COPY_DOCS}`] : [];
+}
+
 function planLines(plan: GraduationPlan, next: string): string {
   const carry = plan.tables.filter(t => t.class === 'carry' || t.class === 'rebind');
   const rows = carry.reduce((n, t) => n + t.rows, 0);
@@ -236,6 +248,7 @@ function planLines(plan: GraduationPlan, next: string): string {
     `  Estimate: ${Math.ceil(plan.estimateSeconds.total)}s (copy ${Math.ceil(plan.estimateSeconds.copy)}s, verify ${Math.ceil(plan.estimateSeconds.verify)}s, doctor ${Math.ceil(plan.estimateSeconds.doctor)}s)`,
     `  Moves:    ${WHAT_MOVES.join('; ')}`,
     `  Stays:    ${WHAT_STAYS.join('; ')}`,
+    ...(plan.wipes?.length ? [`  Replaces: what that database holds now; rows per table: ${tableRows(plan.wipes)}. A copy goes into a schema of its own there (gbrain_kept_...) first.`] : []),
   ];
   for (const b of plan.blockers) lines.push(`  Blocker:  ${b.kind} ${b.id}: ${b.detail}${b.argv?.length ? ` — ${shellQuote([...b.argv])}` : ''}`);
   lines.push(`  plan_hash ${plan.planHash}`, `Next: ${next}`);
@@ -247,13 +260,14 @@ function consentRequest(a: GraduationArgs, plan: GraduationPlan, args: readonly 
   const host = displayHost(plan);
   const people = plan.blockers.filter(b => b.needsUser);
   const before = people.length ? ` Before it can run: ${people.map(b => b.detail).join(' ')}` : '';
+  const replaces = plan.wipes?.length ? `The Postgres database at ${host} already holds data, and this move replaces it; rows per table: ${tableRows(plan.wipes, 5)}. gbrain first copies it into a schema of its own in the same database (gbrain_kept_...), but nothing uses that copy until someone brings it back. ` : '';
   const effects: Effect[] = ['egress', 'destructive'];
   return {
     command: 'migrate', effects, actor: 'agent',
     what: 'Moving this brain to Postgres',
     why: `The brain's database (${WHAT_MOVES.join('; ')}) is copied to ${host}, verified table by table, and only then made authoritative; the PGLite data dir is renamed aside and a tombstone takes its place.`,
-    risk: `Data leaves this computer for ${host}. Until a rollback, the PGLite copy is read-only history; rolling back after the move drops what changed on Postgres.`,
-    user_message: `Move this brain to Postgres at ${host}? That copies ${WHAT_MOVES.join(', ')}. Staying on this computer: ${WHAT_STAYS.join(', ')}.${before}`,
+    risk: `${replaces}Data leaves this computer for ${host}. Until a rollback, the PGLite copy is read-only history; rolling back after the move drops what changed on Postgres.`,
+    user_message: `${replaces}Move this brain to Postgres at ${host}? That copies ${WHAT_MOVES.join(', ')}. Staying on this computer: ${WHAT_STAYS.join(', ')}.${before}`,
     argv: ['gbrain', 'migrate', '--to', s.to, '--url-env', s.urlEnv, ...hatchArgs(a)],
     preview_argv: planArgv(s, hatchArgs(a)),
     plan_hash: plan.planHash,
@@ -285,6 +299,7 @@ function successDoc(receipt: GraduationReceipt) {
     run_id: receipt.runId,
     target: receipt.targetDisplayUrl ?? null,
     retained_path: receipt.retainedPath ?? null,
+    ...keptCopyField(receipt.keptCopy),
     doctor: receipt.doctor ?? null,
     receipt: publicReceipt,
     credentials: CREDENTIALS_NOTE,
@@ -302,6 +317,7 @@ function successLines(receipt: GraduationReceipt): string {
     `  Copied ${receipt.tables.length} tables, ${rows} rows; verify passed; replay probe: ${receipt.replay.status}.`,
     `  Target doctor: ${failing.length ? `failing checks: ${failing.join(', ')}` : 'no failing checks'}.`,
     ...(receipt.retainedPath ? [`  Retained PGLite copy: ${receipt.retainedPath} (still holds private memory and token hashes; deleting it is your call; gbrain doctor reports it).`] : []),
+    ...keptCopyLines(receipt.keptCopy),
     `  ${CREDENTIALS_NOTE}`,
     '  Next: share this brain with other machines: gbrain mcp expose',
     ...(receipt.serveHandoff ? [`  ${MCP_RESTART_NOTE}`] : []),
@@ -316,6 +332,7 @@ function statusLines(doc: GraduationStatusDoc): string {
     ...(doc.source ? [`  Source: ${doc.source.dataDir} (brain ${doc.source.brainId})`] : []),
     ...(doc.target ? [`  Target: ${doc.target.displayUrl} (row ${doc.target.row ?? 'absent'}${doc.target.reachable ? '' : ', unreachable'})`] : []),
     ...(doc.tables.length ? [`  Tables: ${done}/${doc.tables.length} copied`] : []),
+    ...keptCopyLines(doc.keptCopy),
     ...(doc.splitBrain ?? []).map(p => `  Split brain: ${p.path} (brain ${p.brainId ?? 'unknown'}, ${p.rows} rows, newest write ${p.newestWriteAt ?? 'unknown'})`),
     ...(doc.nextArgv ? [`Next: ${shellQuote([...doc.nextArgv])}`] : []),
   ].join('\n') + '\n';
@@ -388,8 +405,8 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
     }
     if (a.mode === 'rollback') {
       const result = await api.rollbackGraduation(opts);
-      emit({ schema_version: 1, status: result.state, restored_path: result.restoredPath, dropped: result.dropped },
-        `Rolled back: ${result.state === 'abandoned' ? 'the Postgres copy was abandoned; the PGLite brain never stopped being authoritative' : `the PGLite brain at ${result.restoredPath} is authoritative again`}.${result.dropped.length ? ` Dropped operational rows: ${result.dropped.map(d => `${d.relation} (${d.rows})`).join(', ')}.` : ''}\n`);
+      emit({ schema_version: 1, status: result.state, restored_path: result.restoredPath, dropped: result.dropped, ...keptCopyField(result.keptCopy) },
+        `Rolled back: ${result.state === 'abandoned' ? 'the Postgres copy was abandoned; the PGLite brain never stopped being authoritative' : `the PGLite brain at ${result.restoredPath} is authoritative again`}.${result.dropped.length ? ` Dropped operational rows: ${result.dropped.map(d => `${d.relation} (${d.rows})`).join(', ')}.` : ''}\n${keptCopyLines(result.keptCopy).map(l => `${l}\n`).join('')}`);
       return 0;
     }
     const receipt = a.mode === 'resume' ? await api.resumeGraduation(opts) : await api.runGraduation(opts);

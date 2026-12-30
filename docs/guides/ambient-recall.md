@@ -54,19 +54,89 @@ pure win. See the per-verb latency table in
   no hooks, no recipe — see
   [`checkpoint-compaction.md`](./checkpoint-compaction.md)).
 
-## Visibility — world-only by default
+## Visibility — your own sessions get your private notes
 
-A pack is injected into an agent context window that may be logged or synced to a
-cloud model, so **every arm is world-visibility by default.** To pull private
-facts in, pass `include_private` — and it is honored ONLY for trusted-local
-callers (`remote === false`, i.e. the CLI/hook path). A remote MCP caller never
-widens, even if it asks (fail-closed). The one exception is the brain owner's
-remote credentials (`gbrain access owner set <member>`): their hot facts in
-`context_pack` and `delta` include private facts, except a fact taken from a
-page the owner cannot read, while entity cards, pages and threads stay
-world-only (see [access designations](access-designations.md)). When a pack
-does widen through `include_private`, all arms widen together, so a pack is
-never a mix of private facts beside world-stripped synopses.
+A pack, a delta and the hook blocks include your private notes and facts when
+the session is your own:
+
+| Whose session | What it gets |
+|---|---|
+| `gbrain context-pack` and `gbrain delta` on the brain's own machine | every note and fact in the brain |
+| A Claude Code or Codex session you type in, through its hooks | what your own credential reads: your private notes, never a page another member closed to you (the "at risk" block still names that member's household record unless it is also marked private) |
+| A remote call with the brain owner's credential (`gbrain access owner set <member>`) | the same; entity-card threads that come from open loops stay local |
+| A Claude Code or Codex session you type in that reaches your own server over HTTP, through its prompt hook | the private notes that fit each prompt, when the connection's key is the brain owner's; the session start stays as it was |
+| Another member, a guest, an unbound token, a member-bound or read-only serve | world-visible notes only |
+| OpenClaw, and a `gbrain` command it runs | world-visible notes only, because other people can read along in its chats; the command gets private notes when it passes `include_private: true` |
+
+A Claude Code or Codex session counts as your own when it runs in a terminal, in
+the VS Code extension or the Claude desktop app, or through Claude's remote
+control. It doesn't when a program started it (`claude -p`, `codex exec`, an SDK,
+a bot reading its output), when a chat channel feeds it (`claude --channels`),
+under OpenClaw or `GBRAIN_ENFORCED_MEMBER`, or when `GBRAIN_SESSION_AGENT` names an
+agent.
+
+When GBrain can't tell whose session it is, it leaves the private notes out and says
+so in one line at the start. That is so for a tmux nobody is attached to, for a terminal
+opened by a program GBrain doesn't know as a terminal, an editor or a login, for
+Codex's own desktop, editor and phone apps, and whenever it can't read what started the
+session. Codex 0.180 and later runs all terminal sessions in one background process, so
+GBrain looks at every Codex terminal you have open then: beside one it can't
+place, such as a worker in a detached tmux, your own Codex session gets the line too.
+If the line stands in a terminal you do type in, start the harness with
+`GBRAIN_SESSION_AGENT=owner`.
+
+**If you run a bot that other people write to,** start it with
+`GBRAIN_SESSION_AGENT=<name>`, and it gets world-visible notes only. GBrain sees by
+itself that a script or an unknown program opened the bot's terminal, but not every way
+to run one: a script that logs in with a terminal of its own (`ssh -tt`), or types into a
+shell it opened in a container (`docker exec -it`), looks like you.
+
+**What is kept of such a session stays private.** When a hook showed one of your private
+notes in a Claude Code or Codex session, an answer can repeat it in other words. So the
+session's pages in the [conversation archive](conversation-archive.md), its page from
+`gbrain transcripts ingest`, the facts GBrain takes from it and what the dream cycle
+writes from it are all private: you find them, other people and their agents don't. A session
+that was shown only open notes is kept as before. A recent private fact comes into a
+prompt only when the prompt is about it. To open such a page, set `visibility: world`
+on it; the archive makes it private again when the session goes on with another private note.
+
+GBrain can't follow a note everywhere. It doesn't mark a session for a private page your agent
+opened with its own tools, for what your agent writes somewhere itself or passes on to
+another session or a subagent, for a resumed session whose new file no longer holds the
+hook's text, or for sessions archived before this version.
+
+On a brain that has or had another member, the harness's own gbrain connection must
+also be bound to the owner: name the owner, then run `gbrain setup claude-code --stdio-member
+<you>` (or `codex`) once ([access designations](access-designations.md)). A session
+whose connection is bound to someone else, or to nobody, gets no private notes, even
+when your own session's server answers it. The same goes when your own and your
+project's configuration bind gbrain differently, or when the connection is named on
+the command line (`--mcp-config`, `-c mcp_servers…`).
+
+**Over HTTP** the prompt hook asks your server whose key the connection has, and sends
+it your prompt only when the answer is the brain's owner. It asks only when your settings
+hold a single gbrain connection and you wrote it in your own configuration. A second one,
+or one from a repository's files, may be the one the session uses, so then it asks no
+server and says so. The key must be bound to
+the owner (`gbrain auth rescope --token <name> --member <you>` on the server). A
+server that doesn't answer within 1.5 seconds adds nothing to that prompt.
+
+On a brain only one person uses, the connection may be bound to nobody. The hook
+then still gives your session your private notes, but the session's own tools can't
+open those pages, and the text tells the agent so.
+
+To leave them out:
+
+- one call: `include_private: false` (`gbrain context-pack --no-include-private`);
+- every session: `gbrain config set context.private_notes off`. A local call that
+  passes `include_private: true` still gets them; a remote call doesn't.
+
+Either one also leaves out private profile facts (`profile: true`) and pinned
+answers, which can rest on private notes.
+
+`include_private: true` gives nothing extra to a remote caller. The hook block
+can name a private page that `get_page` over an unbound stdio connection answers
+with `not_found`; binding that connection to the owner fixes it.
 
 ## Budgets
 
@@ -170,7 +240,7 @@ with `cursor`. Each response also carries `start_cursor`-equivalent detail in
 gbrain context-pack --entities "acme-example,alice-example" --budget-tokens 4000
 ```
 
-Returns entity cards + open threads + hot facts, budget-packed, world-only.
+Returns entity cards + open threads + hot facts, budget-packed.
 Inject the `text` field into the **system prompt** (for example
 `claude --append-system-prompt`) or hook context (`SessionStart`) — **not**
 prepended to the first user message. User turns in the session transcript are

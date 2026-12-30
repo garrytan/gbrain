@@ -828,7 +828,6 @@
         "readHandoverRow",
         "readHealthMemoClock",
         "readIdentitySiblingCandidates",
-        "readIgnoredPrivacyLabelPages",
         "readIncompleteSyncReceipt",
         "readIncompleteSyncReceiptRows",
         "readInlinePageRegions",
@@ -1282,6 +1281,7 @@
         "approveAccessPolicyRevision",
         "archiveSource",
         "attachSourcePath",
+        "autocommit",
         "autocommitSql",
         "backfillSearchVectors",
         "batchLoadEmotionalInputs",
@@ -1944,6 +1944,7 @@
         "oauthClientHoldsAuthorization",
         "oauthClientLive",
         "onCheckout",
+        "open",
         "openBodyStaging",
         "openPageEmbeddingHold",
         "openWakeWatch",
@@ -2077,7 +2078,6 @@
         "readHandoverRow",
         "readHealthMemoClock",
         "readIdentitySiblingCandidates",
-        "readIgnoredPrivacyLabelPages",
         "readIncompleteSyncReceipt",
         "readIncompleteSyncReceiptRows",
         "readInlinePageRegions",
@@ -2474,6 +2474,7 @@
         "upsertWriteGateReceipt",
         "vacuumPurgedTables",
         "vectorIterativeScanSupported",
+        "vectorSearchEstimates",
         "withReservedConnection",
         "withScopedReadTransaction",
         "wordLexemes",
@@ -2569,6 +2570,7 @@
         "embedQueryMultimodalImage",
         "enrich",
         "expand",
+        "freshGatewayConfig",
         "generateOcrText",
         "getChatFallbackChain",
         "getChatModel",
@@ -2606,6 +2608,7 @@
         "transcribe",
         "validateModelId",
         "withBudgetTracker",
+        "withPinnedGateway",
         "withoutBudgetTracker"
       ],
       "./ai/invocation-guard": [
@@ -2613,15 +2616,18 @@
         "currentAIAttribution",
         "hasAIInvocationGuard",
         "hasAIInvocationObservers",
+        "hasAIInvocationPreflightOnly",
         "invokeAI",
         "isAIInvocationPolicyError",
         "observeAIInvocations",
+        "preflightRetries",
         "responseInvocationUsage",
         "sdkInvocationUsage",
         "withAIAttribution",
         "withAIInvocationGuard",
         "withAIInvocationMeter",
-        "withAIInvocationPreflight"
+        "withAIInvocationPreflight",
+        "withSpendHook"
       ],
       "./backoff": [
         "_resetForTest",
@@ -2649,8 +2655,10 @@
         "isEnvDisabled",
         "isThinClient",
         "loadConfig",
+        "loadConfigFileForSave",
         "loadConfigFileOnly",
         "loadConfigWithEngine",
+        "namesDefaultPglitePath",
         "saveConfig",
         "toEngineConfig"
       ],
@@ -2659,6 +2667,7 @@
         "__resetGuardrailProvidersForTests",
         "hasGuardrails",
         "loadGuardrailProvidersFromEnv",
+        "loadedGuardrailSource",
         "registerGuardrailProvider",
         "runGuardrails",
         "unregisterGuardrailProvider"
@@ -2734,6 +2743,7 @@
         "READER_PROMPT_SHA",
         "READER_PROMPT_VERSION",
         "READER_SYSTEM_TEXT",
+        "READER_THINKING_MAX_TOKENS",
         "buildReaderRequest",
         "buildReaderUserText",
         "generateAnswer",
@@ -2742,7 +2752,8 @@
         "readerUsageFromGateway",
         "readerUsageFromMessage",
         "renderRetrievedAsHypothesis",
-        "resolveReaderConfig"
+        "resolveReaderConfig",
+        "withThinkingRoom"
       ],
       "./extract": [
         "STALE_TIME_BUDGET_MS",
@@ -2945,6 +2956,7 @@
         "PgliteBusyError",
         "acquireKernelLockOnly",
         "acquireLock",
+        "brainFolder",
         "getPgliteKernelLockPath",
         "getPgliteMigrationLockPath",
         "heldLockFor",
@@ -2957,6 +2969,7 @@
         "peekLock",
         "pgliteLockDirFor",
         "processStartTime",
+        "publishHeldOwner",
         "readBootId",
         "readMetadata",
         "readPidNs",
@@ -3019,6 +3032,7 @@
         "resolveEvidencePlan",
         "resolveFrozenHits",
         "selectLongPages",
+        "showMatchingPassages",
         "splitPieces",
         "unsupportedDelivery",
         "withLongPagePolicy"
@@ -3099,16 +3113,22 @@
       ],
       "./think": [
         "__thinkAdapter",
+        "answerReadsHidden",
+        "askThinkModel",
         "classifyLlmCallFailure",
         "composeExtractiveFallback",
         "composeFromEvidenceCards",
+        "groundAnswer",
+        "inferIntent",
         "looksLikeJsonEnvelope",
         "maxOutputTokensFor",
         "persistSynthesis",
         "renderEvidenceCardsBlock",
         "runThink",
         "salvageThinkEnvelope",
-        "stripGapsSection"
+        "stampCitationSources",
+        "stripGapsSection",
+        "tryBuildGatewayClient"
       ],
       "./transcription": [
         "transcribe"

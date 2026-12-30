@@ -20,8 +20,7 @@
  * Managed canonical worktrees are refused: the persistence owner is their
  * only writer. The one exception is a keep-checkout publish (`keepCheckout`,
  * `--push-only --keep-checkout`): it pushes HEAD, merging a moved remote in
- * memory, but never moves the checkout and skips its pre-push hook, so `gbrain sources
- * refresh` stays the only importer of remote files into a managed worktree
+ * memory, but never moves the checkout, so `gbrain sources refresh` stays the only importer of remote files into a managed worktree
  * (#7010; the owner's Git effects publish this way). CLI-only; never exposed
  * over MCP (it pushes with host credentials).
  */
@@ -32,6 +31,7 @@ import { loadWorkspaceAllowlist } from '../secret-scan-allowlist.ts';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
+import { blockedFiles, blockedReason, behindTarget, FAST_FORWARD, moveKeepingLocalFiles, type Behind, type BlockedFiles } from './fast-forward.ts';
 import { absGitPath, indexEntries, restoreIndex, restoreRemoved, sleeper, withIndexRetry } from './index-restore.ts';
 export type { SkippedPath } from './skipped-paths.ts';
 import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
@@ -40,6 +40,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
+import { commitHookRefusal, obeyPrePushSync } from './user-hooks.ts';
 import { copiesOnRemote, filesBetween, uncertainFiles } from './remote-copies.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
@@ -89,6 +90,10 @@ export interface CommitPushResult {
   confirmed?: 'push' | 'remote';
   checkout: CheckoutState;
   lagging_reason?: string;
+  /** The files that keep the checkout from advancing. */
+  blocked_files?: BlockedFiles;
+  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  behind?: Behind;
   /** Opt-in quarantine (git config gbrain.quarantine): the local versions of conflicting files, parked under a ref; the remote's version was published. */
   quarantined?: QuarantineEntry;
   /** The checkout has no Git remote: the paths were committed locally (or were already committed) and nothing was pushed. */
@@ -113,6 +118,10 @@ export interface PullResult {
   merged?: boolean;
   /** Why the checkout could not advance (dirty must-change file, HEAD moved). */
   reason?: string;
+  /** The files that keep the checkout from advancing. */
+  blocked_files?: BlockedFiles;
+  /** With blocked_files: how far the checkout is behind what is on the remote. */
+  behind?: Behind;
 }
 
 export interface CommitPushOptions {
@@ -137,7 +146,7 @@ export interface CommitPushOptions {
   advanceOnlyWhenClean?: boolean;
   /** Push-only: publish HEAD to this remote branch instead of the checked-out branch's upstream (the helper's `--push-only <branch>`). */
   branch?: string;
-  /** Push-only: never advance the checkout and skip its pre-push hook (a managed canonical worktree; see the header). */
+  /** Push-only: never advance the checkout (a managed canonical worktree; see the header). */
   keepCheckout?: boolean;
   /** The secret scan's time budget (`--scan-timeout`; default 300 s) and where its progress lines go. */
   scanTimeoutMs?: number;
@@ -555,8 +564,8 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
       recordIntent(root, { writer: 'commit_push', head_before: git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).stdout.trim() || null, message });
       const commit = withIndexRetry(root, ['commit', '--only', '-m', message, '--', ...literalPathspecs(staged)], 'git commit', env);
       if (commit.code !== 0) {
-        throw opError('git_unavailable', `git commit failed in ${root}; the paths were unstaged again and keep their bytes.`,
-          `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) or a refusing pre-commit hook are common causes.`);
+        throw commitHookRefusal(root, commit) ?? opError('git_unavailable', `git commit failed in ${root}; the paths were unstaged again and keep their bytes.`,
+          `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) is a common cause.`);
       }
       landed = { committed: true, paths, listed };
     }
@@ -645,8 +654,8 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
     const commit = git(root, ['commit', '-q', '-m', message], { timeoutMs: 120_000,
       env: { ...env, [COMMIT_VIA_ENV]: scope.lockPath, ...(scope.markHeld ? { [COMMIT_LOCK_ENV]: scope.lockPath } : {}) } });
     if (commit.code !== 0) {
-      throw opError('git_unavailable', `git commit failed in ${root}; the paths are tracked again and keep their bytes.`,
-        `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) or a refusing pre-commit hook are common causes.`);
+      throw commitHookRefusal(root, commit) ?? opError('git_unavailable', `git commit failed in ${root}; the paths are tracked again and keep their bytes.`,
+        `${commit.stderr.trim().slice(0, 300)} A missing git identity (user.name, user.email) is a common cause.`);
     }
     const head = gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD');
     recordCommit(root, { sha: head, writer: 'commit_push' });
@@ -672,7 +681,7 @@ function untrackPaths(root: string, rel: string[], message: string, scope: Commi
 
 export interface PendingWriteThrough { path: string; since: string }
 
-const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged']);
+const PENDING_NOTED = new Set(['commit_lock_busy', 'git_index_locked', 'git_index_stale', 'git_unavailable', 'git_hook_refused', 'git_command_stopped', 'git_operation_in_progress', 'commit_paths_unmerged']);
 
 function readPendingFile(file: string, into: Map<string, string>): void {
   let text: string;
@@ -1176,6 +1185,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
   let integrated = 0;
   let lastError = '';
   let stalled = 0;
+  let asked = '';
   let quarantined: QuarantineEntry | undefined;
   const superseded = new Set<string>();
   let clean = new Set<string>(), allow = '';
@@ -1192,8 +1202,13 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       const lease = bound ?? scannedBase;
       ctx.assertAllowedCommits?.(candidate, lease, ctx.remote);
       assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
-      const push = lease && !isAncestor(ctx.root, lease, candidate) ? null
-        : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', ...(ctx.keepCheckout ? ['--no-verify'] : []), `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
+      const pushes = !lease || isAncestor(ctx.root, lease, candidate);
+      if (pushes && asked !== `${lease}..${candidate}`) {
+        obeyPrePushSync(ctx.root, { remote: ctx.remote, branch: ctx.branch, sha: candidate, ref: ctx.mergeRef, tip: lease }, start, false, ctx.keepCheckout);
+        asked = `${lease}..${candidate}`;
+      }
+      const push = !pushes ? null
+        : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', '--no-verify', `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
       if (push?.code === 0) return { sha: candidate, integrated, confirmed: 'push', ...notes() };
       if (push) lastError = push.stderr.trim();
       if (remoteContains(ctx, candidate)) return onRemote();
@@ -1294,8 +1309,10 @@ function assertNoSecretsInRange(ctx: Ctx, target: string, clean?: Set<string>): 
   for (const commit of listed) clean?.add(commit);
 }
 
+interface Moved { checkout: CheckoutState; reason?: string; blocked_files?: BlockedFiles; behind?: Behind }
+
 /** Advance the shared checkout (caller holds the commit lock) with a real compare-and-swap: fast-forward only, hooks off, never autostash. */
-function advanceLocked(root: string, target: string, expectedHead: string): { checkout: CheckoutState; reason?: string } {
+function advanceLocked(root: string, target: string, expectedHead: string): Moved {
   const head = git(root, ['rev-parse', 'HEAD']).stdout.trim();
   if (head === target || isAncestor(root, target, head)) return { checkout: 'unchanged' };
   if (head !== expectedHead) {
@@ -1304,15 +1321,15 @@ function advanceLocked(root: string, target: string, expectedHead: string): { ch
       : `HEAD moved to ${head.slice(0, 12)} during the push (a writer that did not take the commit lock)` };
   }
   if (!isAncestor(root, head, target)) return { checkout: 'lagging', reason: `HEAD ${head.slice(0, 12)} is not part of the published history (it was rewritten locally)` };
-  const r = withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', 'merge', '--ff-only', '--quiet', target], 'checkout advance');
+  const r = moveKeepingLocalFiles(root, target, () => withIndexRetry(root, ['-c', 'core.hooksPath=/dev/null', '-c', 'merge.autoStash=false', ...FAST_FORWARD, '--quiet', target], 'checkout advance'));
   if (r.code === 0) return { checkout: 'advanced' };
-  const dirty = [...r.stderr.matchAll(/^\t(.+)$/gm)].map(m => m[1]);
-  if (dirty.length) return { checkout: 'lagging', reason: `local edits in ${dirty.join(', ')} block the fast-forward` };
+  const blocked = blockedFiles(root, r.stderr, target);
+  if (blocked) return { checkout: 'lagging', reason: blockedReason(blocked), blocked_files: blocked, behind: behindTarget(root, target) };
   throw opError('git_unavailable', `git could not fast-forward ${root} to ${target.slice(0, 12)}.`,
     `${r.stderr.trim().slice(0, 300) || `exit ${r.code}`}. Nothing in the working tree changed; run gbrain git commit-push --pull once git works in this checkout.`, { detail: target });
 }
 
-function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): { checkout: CheckoutState; reason?: string } {
+function advanceWithLock(root: string, target: string, expectedHead: string, onlyWhenClean: boolean, lockWaitMs?: number): Moved {
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, lockWaitMs); } catch (e) {
     if ((e as { code?: string }).code !== 'commit_lock_busy') throw e;
@@ -1575,7 +1592,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const result: CommitPushResult = {
     outcome: moved.checkout === 'lagging' ? 'pushed_checkout_lagging' : committed || opts.pushOnly ? 'pushed' : 'nothing_to_commit',
     sha: published.sha, committed, branch: ctx.branch, remote: ctx.remote, paths: rel,
-    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}),
+    integrated: published.integrated, confirmed: published.confirmed, checkout: moved.checkout, ...(moved.reason ? { lagging_reason: moved.reason } : {}), ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}),
     ...(published.quarantined ? { quarantined: published.quarantined } : {}),
     ...(published.superseded ? { superseded_remote_paths: published.superseded } : {}),
     ...(redaction ? { redaction: { values: redaction.values, rebuilt: redaction.rebuilt, old_head: redaction.old_head, new_head: redaction.new_head, push_target: redaction.push_target, backup_ref: redaction.backup_ref,
@@ -1618,7 +1635,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
       merged = true;
     }
     const moved = advanceLocked(root, target, head);
-    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason };
+    if (moved.checkout === 'lagging') return { status: 'lagging', from: head, reason: moved.reason, ...(moved.blocked_files ? { blocked_files: moved.blocked_files, behind: moved.behind } : {}) };
     return { status: 'advanced', from: head, to: target, merged };
   } finally {
     lock.release();

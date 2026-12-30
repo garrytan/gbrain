@@ -37,11 +37,15 @@ import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import { validatePageSlug } from '../ops/context.ts';
 import { privatePagesFilterFragment, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
+import { checkoutRefreshWait, type RefreshWait } from '../persistence/refresh-hold.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
+import { conceptNarrativeState, EditedConcepts, publishedNarrativeHash } from './concept-edited.ts';
 import { conceptWriter, type ConceptWrite } from './concept-writes.ts';
+import { stripPreservedConceptSections } from './concept-sections.ts';
 import { heldConceptRebuild, keptReason, submitHeldConceptPurge, type ConceptRebuild, type RebuildKept } from '../persistence/concept-rebuild.ts';
 import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCEPTS_DEFAULT_BUDGET_USD } from './phase-config-values.ts';
 import { ConceptRetryBound, MAX_CONCEPT_ATTEMPTS } from './concept-retry-bound.ts';
@@ -137,6 +141,8 @@ export interface SynthesizeConceptsOpts {
    * before each concept's spend and publication, so an aborted run publishes no further concept page.
    */
   signal?: AbortSignal;
+  /** #13355: refresh only this concept page, also when somebody edited its narrative; the edited text stays in its history. */
+  replaceEdited?: string;
   /** Test seam: alternative chat function. */
   _chat?: typeof gatewayChat;
   /** Test seam: skip DB query; cluster these atoms directly. */
@@ -250,6 +256,17 @@ async function checkPrefetchedConceptSkip(
   return 'unchanged';
 }
 
+/**
+ * #13967: a refresh refuses the save of a concept with a file, so a paid concept (`refresh` is null for a free one) waits
+ * for it before the model call, and its page is read again as the refresh left it.
+ */
+async function readAfterRefresh<T>(read: () => Promise<T>, refresh: RefreshWait | null, databaseOnly: (page: T) => boolean) {
+  const page = await read();
+  if (!refresh || databaseOnly(page)) return { existingSnapshot: page, refreshing: null };
+  const refreshing = await refresh();
+  return { existingSnapshot: refreshing ? page : await read(), refreshing };
+}
+
 export async function runPhaseSynthesizeConcepts(
   engine: BrainEngine,
   opts: SynthesizeConceptsOpts = {},
@@ -276,6 +293,7 @@ export async function runPhaseSynthesizeConcepts(
           WHERE type = 'atom'
             AND source_id = $1
             AND deleted_at IS NULL
+            AND ${rederiveHiddenSql('pages', 'pages')}
             AND (frontmatter->>'imported_from') IS NULL`,
         [opts.sourceId ?? 'default'],
       );
@@ -338,12 +356,14 @@ export async function runPhaseSynthesizeConcepts(
     });
   }
 
+  if (opts.replaceEdited) atomGroups.splice(0, atomGroups.length, ...atomGroups.filter(group => `concepts/${group.conceptSlug}` === opts.replaceEdited));
+
   if (atomGroups.length === 0) {
     return {
       phase: 'synthesize_concepts',
       status: 'skipped',
       duration_ms: 0,
-      summary: `synthesize_concepts: no concept groups with ≥${TIER_T3_MIN} atoms`,
+      summary: `synthesize_concepts: no concept groups with ≥${TIER_T3_MIN} atoms${opts.replaceEdited ? ` for ${opts.replaceEdited}` : ''}`,
       details: { reason: 'no_groups_above_threshold', atoms_seen: atoms.length },
     };
   }
@@ -415,6 +435,7 @@ export async function runPhaseSynthesizeConcepts(
   // maintenance authority before any model spend so a missing canonical owner
   // fails fast; null on an unmanaged brain.
   const maintenance = opts.dryRun ? null : await maintenancePreflight(engine, opts.sourceId ?? 'default', opts.brainDir);
+  const refresh = maintenance && checkoutRefreshWait(engine, opts.sourceId ?? 'default', 'concept synthesis', { signal: opts.signal, onWait: maybeYield });
   const conceptFiles = await derivedWriteThrough(engine, 'synthesize_concepts', opts.sourceId ?? 'default', { managed: maintenance !== null, dryRun: opts.dryRun ?? false });
   // Managed publication outcomes, kept out of `failures` (LLM fallback). A
   // deferred concept moved under a concurrent writer and is retried next run;
@@ -438,8 +459,10 @@ export async function runPhaseSynthesizeConcepts(
   const driftSkips = await ConceptDriftSkips.load(engine, opts.sourceId ?? 'default', !!maintenance?.binding, !!opts.dryRun);
   const skippedFileDrift = driftSkips.skipped;
   const src = opts.sourceId ?? 'default';
-  const countWritten = () => {
+  const edited = await EditedConcepts.load(engine, src);
+  const countWritten = (write?: ConceptWrite) => {
     conceptsWritten++;
+    if (write?.unproven) edited.unproven.push(write.conceptSlug);
     // v0.41.19.0 (T4): one tick per concept group with running count.
     opts.progress?.tick(1, `${conceptsWritten} concepts`);
   };
@@ -463,12 +486,15 @@ export async function runPhaseSynthesizeConcepts(
     const hashFor = (model: string): string => computeConceptMemberHash(model, group, narrativeBodies);
     const hashModel = group.tier === 'T1' || group.tier === 'T2' ? synthModel : '';
     const memberHash = hashFor(hashModel);
-    const prefetchSkip = await checkPrefetchedConceptSkip(engine, src, conceptSlug, group, memberHash, prefetchedMeta.get(conceptSlug), !!opts.dryRun, args => writer.restoreProvenance(args));
+    const asked = opts.replaceEdited === conceptSlug;
+    const prefetchSkip = asked ? null : await checkPrefetchedConceptSkip(engine, src, conceptSlug, group, memberHash, prefetchedMeta.get(conceptSlug), !!opts.dryRun, args => writer.restoreProvenance(args));
     if (prefetchSkip === 'human_owned') { skippedHumanOwned.push(conceptSlug); continue; }
     if (prefetchSkip) { skippedUnchanged.push(conceptSlug); if (prefetchSkip === 'unchanged_restored') provenanceRestored.push(conceptSlug); continue; }
     // A concept page this phase did not write belongs to a human (or another
     // writer). Check before any spend; never replace its body.
-    const existingSnapshot = await engine.readPageSnapshot(conceptSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true });
+    const { existingSnapshot, refreshing } = await readAfterRefresh(() => engine.readPageSnapshot(conceptSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true }),
+      hashModel ? refresh : null, page => conceptPublishesDatabaseOnly(conceptSlug, page, opts.brainDir));
+    if (refreshing) { publicationDeferred.push({ concept: group.conceptSlug, reason: `${refreshing.code}: ${refreshing.message}` }); continue; }
     // #6161: a deleted concept is never resurrected, except (#9653) one hidden only by an input purge and carrying nothing
     // stated: after the model call its tombstone is purged and a fresh page written from the current members (concept-rebuild.ts).
     const rebuild = existingSnapshot?.page.deleted_at ? await conceptRebuildFor(engine, src, existingSnapshot, group, !!opts.dryRun, rebuildKept) : null;
@@ -483,9 +509,11 @@ export async function runPhaseSynthesizeConcepts(
     // #7269: rewriting a deterministic page to the template it already holds, at a visibility it already has, would
     // publish nothing new (a page hashed with the model before the fix keeps its body and is not rewritten).
     const priorVisibility: Visibility = existing?.frontmatter?.visibility === 'private' ? 'private' : 'world';
-    if ((existing?.frontmatter?.member_hash === memberHash && realNarrative)
+    // #13355: a page somebody edited and asked to replace is written also when its members are the ones it was written from.
+    const replacing = asked && existing !== null && await conceptNarrativeState(engine, existing) !== 'own';
+    if (!replacing && ((existing?.frontmatter?.member_hash === memberHash && realNarrative)
       || (hashModel === '' && priorMode === 'deterministic_tier' && strictestVisibility([group.visibility, priorVisibility]) === priorVisibility
-        && stripFenceSections(existing!.compiled_truth).trim() === deterministicNarrative(group).trim())) {
+        && stripFenceSections(existing!.compiled_truth).trim() === deterministicNarrative(group).trim()))) {
       skippedUnchanged.push(conceptSlug);
       // #7548: the cache skips the model, not the member provenance an unchanged concept may have lost.
       if (!opts.dryRun && !await conceptProvenanceCovers(engine, src, conceptSlug, group.atomSlugs)) {
@@ -494,19 +522,22 @@ export async function runPhaseSynthesizeConcepts(
       }
       continue;
     }
+    // #13355: text somebody edited is theirs; checked once there is something to publish, and before any spend.
+    const narrativeState = existing && !asked ? await conceptNarrativeState(engine, existing) : 'own';
+    if (narrativeState === 'edited') { edited.skip(conceptSlug, memberHash, existing!.compiled_truth); continue; }
     // #6643 (B1): a drifted concept would only add a conflict receipt per publication; checked live before any spend.
     if (!rebuild && !conceptPublishesDatabaseOnly(conceptSlug, existingSnapshot, opts.brainDir) && await driftSkips.skip(conceptSlug, existingSnapshot)) continue;
     const held = existing && conceptPublicationHold(existing); // checked before any spend
     if (held) { publicationHeld.push({ concept: group.conceptSlug, reason: held }); continue; }
     // A page hashed by the pre-D-N3 formula (full atom bodies) whose inputs are
     // provably unchanged keeps its narrative: only the hash is rewritten, no spend.
-    const grandfathered = realNarrative && existing?.frontmatter?.member_hash === computeConceptMemberHash(hashModel, group, group.atomBodies);
+    const grandfathered = !replacing && realNarrative && existing?.frontmatter?.member_hash === computeConceptMemberHash(hashModel, group, group.atomBodies);
     if (!grandfathered) tierCounts[group.tier]++;
     let narrative: string;
     let synthesisMode: ConceptSynthesisMode, unverifiedClaims: UnverifiedClaim[] = [];
     let fallbackWriter: string | undefined;
     if (grandfathered) {
-      narrative = stripFenceSections(existing!.compiled_truth);
+      narrative = stripFenceSections(stripPreservedConceptSections(existing!.compiled_truth));
       synthesisMode = priorMode as ConceptSynthesisMode;
       rehashed.push(conceptSlug);
     } else if (group.tier === 'T1' || group.tier === 'T2') {
@@ -619,6 +650,7 @@ export async function runPhaseSynthesizeConcepts(
         composite_score: group.atomTitles.length,
         synthesis_mode: synthesisMode,
         member_hash: fallbackWriter ? hashFor(fallbackWriter) : memberHash,
+        narrative_hash: publishedNarrativeHash(narrative),
         synthesized_at: synthesizedAt,
         synthesized_by: 'synthesize_concepts-v0.41',
         visibility: pageVisibility, ...(unverifiedClaims.length ? { unverified_claims: unverifiedClaims.map(c => ({ ...c, sources: ['member atoms'], detected_at: synthesizedAt.slice(0, 10) })) } : {}),
@@ -629,7 +661,7 @@ export async function runPhaseSynthesizeConcepts(
       // world, so a strict source never commits an intermediate private page.
       const covered = !rebuild && visibility === 'world' && await conceptProvenanceCovers(engine, src, conceptSlug, group.atomSlugs);
       const write: ConceptWrite = { concept: group.conceptSlug, conceptSlug, atomSlugs: group.atomSlugs, visibility, covered, synthesisMode, synthesized, narrative,
-        revision: rebuild ? null : existingSnapshot?.revision ?? null, baseline: existing?.compiled_truth ?? '', ...(rebuild ? { rebuild: maintenance ? { purgedMembers: rebuild.members } : rebuild } : {}) };
+        revision: rebuild ? null : existingSnapshot?.revision ?? null, baseline: existing?.compiled_truth ?? '', unproven: narrativeState === 'unknown' && !grandfathered, ...(rebuild ? { rebuild: maintenance ? { purgedMembers: rebuild.members } : rebuild } : {}) };
       if (rebuild) rebuilds.push(write);
       // GBRA-60: a managed run's concepts publish in batches (concept-writes.ts), each one publication group on Postgres.
       await stopIfAborted();
@@ -651,7 +683,7 @@ export async function runPhaseSynthesizeConcepts(
   // sees the phase ran.
   const driftActions = await driftSkips.finish();
   const warnings = budgetWarnings(budget.warning, budgetCapped, budgetCap);
-  if (!opts.dryRun) await retries.save(engine);
+  if (!opts.dryRun) { await retries.save(engine); await edited.save(); }
   // Managed brains skip the receipt page (a legacy putPage), like extract_atoms;
   // the rollup row below still records the run for doctor.
   if (!opts.dryRun && !maintenance && conceptsWritten > 0) {
@@ -702,6 +734,7 @@ export async function runPhaseSynthesizeConcepts(
       (rebuildDeferred.length > 0 ? ` (${rebuildDeferred.length} hidden by an input purge left hidden for the next run)` : '') +
       (rebuildKept.length > 0 ? ` (${rebuildKept.length} hidden by an input purge kept hidden: ${rebuildKept.map(keptReason).join('; ')})` : '') +
       (skippedHumanOwned.length > 0 ? ` (${skippedHumanOwned.length} human-owned page(s) left untouched)` : '') +
+      edited.summary() +
       (skippedUnchanged.length > 0 ? ` (${skippedUnchanged.length} unchanged)` : '') +
       (rehashed.length > 0 ? ` (${rehashed.length} rehashed without synthesis)` : '') +
       (keptExistingNarrative.length > 0 ? ` (${keptExistingNarrative.length} existing narrative(s) kept)` : '') +
@@ -720,6 +753,9 @@ export async function runPhaseSynthesizeConcepts(
       link_warnings: linkWarnings,
       warnings,
       skipped_human_owned: skippedHumanOwned,
+      skipped_edited: edited.skipped,
+      ...(edited.named.length ? { edited_named: edited.named, edited_next_actions: edited.named.map(slug => edited.replaceCommand(slug)) } : {}),
+      ...(edited.unproven.length ? { updated_unproven: edited.unproven } : {}),
       skipped_deleted: skippedDeleted,
       rebuilt,
       rebuild_deferred: rebuildDeferred,

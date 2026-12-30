@@ -23,7 +23,7 @@ import { capabilitiesForEngineKind } from '../core/engine-capabilities.ts';
 import { isSqlEngineKind } from '../core/sql-engine-kind.ts';
 import type { ManagedFilesystemRoot } from '../core/persistence/filesystem-guard.ts';
 import { guardStatus, installGuard, uninstallGuard } from '../core/git/commit-guard.ts';
-import { appendPushLog } from '../core/brain-repo-durability.ts';
+import { appendPushLog, isUnhardened } from '../core/brain-repo-durability.ts';
 import { opError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -35,7 +35,9 @@ import { managedFilesystemRootFor, refreshVerifiedLegacyManagedRoots, staleEnclo
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords, type RegisteredManagedRootRecord } from '../core/persistence/root-registry.ts';
 import { git } from '../core/git/git-run.ts';
-import { findCanonicalDuplicateOrigins, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
+import { blockedNextStep, staysBehind } from '../core/git/fast-forward.ts';
+import { CHECKOUT_BLOCKED_EXIT_CODE } from '../core/exit-codes.ts';
+import { findCanonicalDuplicateOrigins, hasBrainGitConfig, overlappingProtectedPaths, protectedBrainSubtreesForDuplicates, unpushedCommitsTouchingSubtrees, type DuplicateOriginMatch } from '../core/git/remote-origin.ts';
 
 const HELP = `Usage: gbrain git commit-push [--path <dir>] -m <msg> [--json] [--] <paths...>
        gbrain git commit-push --push-only [--path <dir>] [--branch <b>]
@@ -62,9 +64,9 @@ Flags:
                       commit, for more paragraphs (a second -m <trailer> is the body).
   --push-only         Publish commits already on the branch; commit nothing.
   --branch <name>     With --push-only: publish HEAD to this remote branch (one exact name).
-  --keep-checkout     With --push-only: never move the checkout and skip its pre-push hook. The one
-                      publish allowed in a managed canonical worktree (its Git effects' integrate_conflict
-                      fix); gbrain sources refresh brings the merged remote files in afterwards.
+  --keep-checkout     With --push-only: never move the checkout. The one publish allowed in a
+                      managed canonical worktree (its Git effects' integrate_conflict fix); gbrain
+                      sources refresh brings the merged remote files in afterwards.
   --scan-secrets      Accepted for older scripts: every push scans what the unpublished commits add
                       (messages, added lines, merge resolutions) and refuses publish_secret_found on a finding.
   --scan-timeout <s>  The secret scan's time budget in seconds (default 300); a first push of a long
@@ -94,7 +96,9 @@ Flags:
 
 Paths are relative to --path when it is given (like git -C), else to the current
 directory. Exit 0 on pushed, committed_local, nothing_to_commit, push_deferred and
-pushed_checkout_lagging (a notice names the blocking files); 4 when the commit is local but no push was
+pushed_checkout_lagging (a notice names the blocking files); 27 when the checkout stays where it is because the
+incoming commits hold a file this machine has as its own, untracked one (it is never overwritten; a push that was
+asked for has landed); 4 when the commit is local but no push was
 confirmed (push_unconfirmed); 1 on other failures, each with an "Error [<code>]" line. Guide: docs/guides/shared-checkout-git.md
 
 gbrain git guard [--install | --uninstall]: the opt-in commit guard, a local
@@ -212,6 +216,8 @@ interface SourceCheckoutOpts {
   branch?: string;
   message?: string;
   dryRun?: boolean;
+  /** `--push-only --require-clean` without `--path`: the call of the post-commit hook `gbrain sources harden` installs. */
+  fromHook?: boolean;
 }
 
 function duplicateOriginCheckoutError(
@@ -272,7 +278,14 @@ async function refreshLegacyManagedRoots(
 
 async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
   let registered = registeredManagedRootRecords(false, true);
-  if (!registered.length) return undefined;
+  const unhardened = opts.fromHook === true && isUnhardened(repo);
+  if (!registered.length || unhardened) {
+    // One core.hooksPath for every repository: Git runs that hook in all of them, and it pushes only those harden set up.
+    if (!opts.fromHook || !unhardened && (hasBrainGitConfig(repo, repo) || existsSync(join(repo, 'scripts', 'brain-commit-push.sh')))) return undefined;
+    appendPushLog('not-set-up', '', '', repo); // the hook's own output goes to /dev/null
+    throw opError('checkout_not_a_source', `${repo} ${unhardened ? 'was taken back with gbrain sources unharden, or its source was removed' : 'was not set up with gbrain sources harden'}, so the post-commit hook pushed nothing.`,
+      'Nothing to do if this repository is not a brain. If it is one, run gbrain sources harden <source-id>. To push it by hand, leave out --require-clean or name the repository with --path.');
+  }
   const top = canonicalFilesystemPath(repo);
   const within = (root: string, path: string) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); };
   const metadata = checkoutGitMetadata(top);
@@ -491,7 +504,7 @@ async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) 
  */
 async function runRedactUnpushed(p: Parsed): Promise<number> {
   const { redactUnpushed, spoolSealer } = await import('../core/git/redact-unpushed.ts');
-  const { allowedLocally } = await import('../core/secret-store/spool.ts');
+  const { restoredMatcher } = await import('../core/secret-store/spool.ts');
   if (p.apply && !p.expect) throw opError('commit_paths_invalid', '--apply needs --expect <hash> from the preview.', `Preview first: gbrain git redact-unpushed ${p.source ? `--source ${p.source}` : '--path <dir>'}`);
   let dir = p.path;
   if (!dir && p.source) {
@@ -504,7 +517,7 @@ async function runRedactUnpushed(p: Parsed): Promise<number> {
   try { base = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', '@{upstream}'], { stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv({ ...GIT_ENV }) }).toString().trim(); } catch { /* no upstream: every unreached commit is unpushed */ }
   const target = p.source ? ['--source', p.source] : ['--path', repo];
   if (!p.apply) {
-    const preview = redactUnpushed(repo, { base, allowed: allowedLocally, sourceId: p.source ?? null });
+    const preview = redactUnpushed(repo, { base, allowed: restoredMatcher(repo, { unplaced: true }), sourceId: p.source ?? null });
     if (!preview) { emit(p.json, { repo, base, redact: false }, `nothing to redact: the unpushed commits in ${repo} hold no value the scan names`); return 0; }
     const apply = ['gbrain', 'git', 'redact-unpushed', ...target, '--apply', '--expect', preview.hash];
     emit(p.json, { ...preview, apply }, [`${preview.commits} unpushed commit(s) on ${preview.branch} would be rebuilt (preview ${preview.hash}); nothing was written`,
@@ -545,7 +558,7 @@ export async function runGit(args: string[]): Promise<number> {
     }
     const repo = checkoutRoot(p.path ?? process.cwd());
     const cwd = p.path ? realpathSync(p.path) : process.cwd();
-    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message, dryRun: p.dryRun });
+    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message, dryRun: p.dryRun, fromHook: p.pushOnly && p.requireClean && !p.path });
     const bases = new Map(p.base.map(spec => {
       const eq = spec.lastIndexOf('=');
       const [path, blob] = [spec.slice(0, eq), spec.slice(eq + 1)];
@@ -577,8 +590,9 @@ export async function runGit(args: string[]): Promise<number> {
       const r = pullShared(repo, { requireClean: p.requireClean });
       emit(json, { ...r, repo }, r.status === 'advanced' ? `advanced ${r.from!.slice(0, 7)}→${r.to!.slice(0, 7)}${r.merged ? ' (merged)' : ''}`
         : r.status === 'lagging' ? `not advanced: ${r.reason}` : r.status === 'skipped_dirty' ? 'skipped: the checkout has local edits (--require-clean)' : r.status.replace('_', ' '));
-      if (r.status === 'lagging' && !json) process.stderr.write(`[gbrain notice] checkout not advanced: ${r.reason}. Rerun --pull once those edits are committed.\n`);
-      return 0;
+      const blocked = !!r.blocked_files?.local_only.length;
+      if (r.status === 'lagging' && !json) process.stderr.write(`[gbrain notice] checkout not advanced: ${r.reason}. ${r.blocked_files ? `${staysBehind(r.blocked_files, r.behind!)} ${blockedNextStep(r.blocked_files)} Then rerun --pull.` : 'Rerun --pull to try again.'}\n`);
+      return blocked ? CHECKOUT_BLOCKED_EXIT_CODE : 0;
     }
 
     const result = commitAndPush({
@@ -627,10 +641,11 @@ export async function runGit(args: string[]): Promise<number> {
     if (result.superseded_remote_paths && !json) {
       process.stderr.write(`[gbrain notice] kept this machine's version of ${result.superseded_remote_paths.join(', ')}: the remote held a version this checkout had already replaced. See docs/guides/shared-checkout-git.md#conflicts.\n`);
     }
+    const blocked = !!result.blocked_files?.local_only.length;
     if (result.outcome === 'pushed_checkout_lagging' && !json) {
-      process.stderr.write(`[gbrain notice] the push landed but this checkout was not advanced: ${result.lagging_reason}. The next commit-push or --pull catches it up.\n`);
+      process.stderr.write(`[gbrain notice] the push landed but this checkout was not advanced: ${result.lagging_reason}. ${result.blocked_files ? `${staysBehind(result.blocked_files, result.behind!)} ${blockedNextStep(result.blocked_files)} Then run gbrain git commit-push --pull.` : 'The next commit-push or --pull tries again.'}\n`);
     }
-    return 0;
+    return blocked ? CHECKOUT_BLOCKED_EXIT_CODE : 0;
   } catch (e) {
     const code = (e as { code?: string }).code;
     let failed = e as { code?: string | null; detail?: string | null };
@@ -645,7 +660,7 @@ export async function runGit(args: string[]): Promise<number> {
       } catch { /* best-effort */ }
     }
     if (failed.code === 'push_unconfirmed' || failed.code === 'integrate_conflict' || failed.code === 'commit_outside_source_root'
-      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused') {
+      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused' || failed.code === 'git_hook_refused') {
       try {
         const bi = args.indexOf('--branch');
         const branch = bi !== -1 && args[bi + 1] ? args[bi + 1].replace(/^refs\/heads\//, '') : currentBranchOf(args);
@@ -653,7 +668,8 @@ export async function runGit(args: string[]): Promise<number> {
           const d = JSON.parse(String(failed.detail ?? '{}')) as { commit?: string; kind?: string; username?: string | null; helpers?: Array<{ helper: string; answered: boolean }> };
           const answered = d.helpers?.find(h => h.answered);
           appendPushLog('refused', branch, d.commit ?? '', `push_credential_refused: the host refused the credential git used (${d.kind === 'not_found' ? 'repository not found, HTTP 404' : 'HTTP 403'}${answered ? `, from ${answered.helper}${d.username ? ` for ${d.username}` : ''}` : ''})`);
-        } else if (failed.code.startsWith('publish_')) appendPushLog('refused', branch, '', failed.code);
+        } else if (failed.code === 'git_hook_refused') appendPushLog('refused', branch, '', `git_hook_refused: ${String(failed.detail ?? '').replace(/\s+/g, ' ')}`);
+        else if (failed.code.startsWith('publish_')) appendPushLog('refused', branch, '', failed.code);
         else appendPushLog(failed.code === 'integrate_conflict' ? 'conflict' : 'local-only', branch, failed.detail ?? '');
       } catch { /* best-effort */ }
     }

@@ -68,7 +68,7 @@ export const STAGE_BATCH_BYTES: Readonly<Record<'postgres' | 'pglite', number>> 
   pglite: 4 * 1024 ** 2,
 };
 
-/** STAGE_BATCH_BYTES for the engine's kind; a Rust brain stages no SQL rows, so it is refused (`engine_capability_missing`). */
+/** STAGE_BATCH_BYTES for the engine's kind. */
 export function stageBatchBytes(kind: EngineKind): number {
   return STAGE_BATCH_BYTES[sqlEngineKind(kind, 'page body staging')];
 }

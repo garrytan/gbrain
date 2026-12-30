@@ -45,12 +45,14 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
+import { readHomeSource } from '../source-id.ts';
 import { appliesRemoteReadPolicy, callerIsOwner, callerRelaxesPrivacy, currentCallerAccess, currentOwnerOnlyForm, privateFactSources, privateReadableSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { withStrictWorldAccess } from '../context/context-pack-bounded.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { tagRecordVisibility } from '../memory-moment/contract.ts';
 import { admitsTrust, OWNER_TIER_FLOOR } from '../trust/tier.ts';
 import {
   canCorroborateCluster,
@@ -214,6 +216,8 @@ export interface GetBrainHotMemoryOpts {
   now?: Date;
   /** Strictly enforce world-only facts and private-page exclusion even when remote privacy is relaxed (push surfaces). */
   forceExcludePrivate?: boolean;
+  /** Called when a failed read left facts out of the payload, which otherwise looks the same as having none. */
+  onIncomplete?: () => void;
 }
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
@@ -521,7 +525,7 @@ async function selectRankedHotFacts(
           ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
           ...(r.quoted ? { quoted: r.quoted } : {}),
         };
-        return !excludeFact(preview);
+        return !excludeFact(r.visibility === 'private' ? tagRecordVisibility(preview, 'private') : preview);
       });
     if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true, degradedBackfill };
   }
@@ -546,7 +550,7 @@ export async function getBrainHotMemoryMeta(
   // GST-359 C2: nor on QM's memory pair, whose own answer is the member's memory.
   if (name === 'recall' || name === 'extract_facts' || name === 'forget_fact' || name === 'memory_recall' || name === 'memory_write') return undefined;
 
-  const sourceId = ctx.sourceId ?? 'default';
+  const sourceId = readHomeSource(ctx);
   // CX2-11: session identity is the TYPED OperationContext.sessionId field,
   // set from MCP `_meta.session_id` at the dispatch boundary. The old ad-hoc
   // `source_session` read is kept as a fallback for legacy embedders, but no
@@ -626,6 +630,7 @@ export async function getBrainHotMemoryMeta(
     [trustGeneration, sessionOnly] = await strictReads;
     policy = await proactiveEligibility(ctx, 'hot_memory');
   } catch {
+    opts.onIncomplete?.();
     return undefined;
   }
   const useCache = opts.now === undefined && !(ranking !== 'recent' && opts.excludeFact !== undefined);
@@ -651,6 +656,8 @@ export async function getBrainHotMemoryMeta(
     tailScoring,
     identityKey,
     ownerOnlyFormKey,
+    // A read that skipped the closed-source test may not answer one that has to make it.
+    currentCallerAccess().nothingClosed === true,
   ]);
 
   // Cache hit?
@@ -696,6 +703,7 @@ export async function getBrainHotMemoryMeta(
     const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = forceExcludePrivate
       ? await withStrictWorldAccess(runRanked)
       : await runRanked();
+    if (degradedBackfill) opts.onIncomplete?.();
     if (rankedRows.length === 0 && !suppressed) {
       if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;

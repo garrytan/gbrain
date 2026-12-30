@@ -8,8 +8,8 @@
  * resolves exactly the approved items, one coordinated write per twin (`managed_maintenance_resolve_origin_twin`; an
  * unmanaged brain does the same in one maintenance transaction):
  *
- * - `merge` (verified duplicates, also what the sync-time heal runs): `mergeTwinInto` re-points what other pages say
- *   about the twin to the survivor, records the twin's slug as an alias, clears its origin, marks it database-only
+ * - `merge` (verified duplicates, also what the sync-time heal runs): `mergeTwinInto` moves everything that hangs on
+ *   the twin (links, facts, takes, open loops, versions and the rest) to the survivor, records the twin's slug as an alias, clears its origin, marks it database-only
  *   (`origin_twin`, so a restore writes no file and the purge removes none) and soft-deletes it;
  * - `detach` (a person's `--slug <keep>` choice on a held group): the other claimants forget the file and are marked
  *   `origin_twin`; they stay live with their content, links and history, so nothing is lost.
@@ -34,6 +34,7 @@ import { existingHostIdFor } from '../persistence/identity.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
+import { admissionAllows, readSyncAdmission } from '../persistence/sync-admission.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { decideOriginTwins, ORIGIN_TWIN_REASON, readOriginClaimants, slugPathOccupied, type OriginClaimant, type OriginConflictReason, type OriginTwinVerdict } from '../persistence/origin-twins.ts';
 import { mergeTwinInto, twinMergeConflicts } from '../persistence/twin-merge.ts';
@@ -70,7 +71,7 @@ const previewFix = (sourceId: string) => readFix('Previews the duplicate-origin 
 export const ORIGIN_TWINS_CONSENT_TEXT = {
   what: 'Resolve each previewed duplicate-origin group: the canonical page keeps the file; each other page gives it up',
   why: 'Several live pages record the same file, which held that file out of every sync; the preview listed each group with its pages, revisions and verdict.',
-  risk: `A merged twin's inbound links, aliases, tags and facts others assert move to the surviving page, its slug becomes an alias, and it is soft-deleted (the file stays) and purged ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h later; gbrain restore brings back its text as a database-only page, and moved references stay on the survivor. A detached page only forgets the file and stays live.`,
+  risk: `Everything that hangs on a merged twin (links, facts, takes, open loops, aliases, tags someone added, saved versions) moves to the surviving page, its slug becomes an alias, and it is soft-deleted (the file stays) and purged ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h later; gbrain restore brings back its text as a database-only page, and what moved stays on the survivor. A detached page only forgets the file and stays live.`,
   user_message: `Resolve the previewed duplicate-origin groups? Merged twins are soft-deleted (the file stays) and purged after ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h`,
 };
 
@@ -307,17 +308,18 @@ export async function originPairNow(engine: BrainEngine, pair: OriginTwinPair, o
   return verdict.survivor.id === pair.survivor.page_id ? null : 'another page is now canonical';
 }
 
-/** Resolves one pair; a managed brain submits it under `requestId()`. Returns the receipt fields on success. */
-export async function resolveOriginTwin(ctx: OperationContext, pair: OriginTwinPair, owner: GhostOwner | null, requestId: () => Promise<string>): Promise<RepairItemOutcome> {
+/** Resolves one pair; a managed brain submits it under `requestId()`. Returns the receipt fields on success. `bySync`: no person asked for it, so `sync.admission` can stop it until it publishes. */
+export async function resolveOriginTwin(ctx: OperationContext, pair: OriginTwinPair, owner: GhostOwner | null, requestId: () => Promise<string>, bySync = false): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
   const moved = await originPairNow(engine, pair, owner);
   if (moved) return changed(moved);
   if (await managedPersistenceEnabled(engine)) {
     const authority = (await maintenancePreflight(engine, pair.source_id))!;
     try {
-      const receipt = await submitDatabaseMaintenanceIntent(engine, authority, pair.twin.slug, { kind: ORIGIN_TWINS_INTENT, expected_revision: pair.twin.revision, pair, owner }, await requestId());
+      const receipt = await submitDatabaseMaintenanceIntent(engine, authority, pair.twin.slug, { kind: ORIGIN_TWINS_INTENT, expected_revision: pair.twin.revision, pair, owner, ...(bySync ? { bySync } : {}) }, await requestId());
       return { applied: true, outcome: pair.mode === 'merge' ? 'merged' : 'detached', detail: receipt };
     } catch (error) {
+      if (error instanceof OperationError && error.code === 'admission_paused') return { applied: false, outcome: 'deletes_paused' };
       if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'source_changed'].includes(error.code)) return changed(error.message);
       throw error;
     }
@@ -348,7 +350,7 @@ async function droppedFrontmatter(tx: BrainEngine, pair: OriginTwinPair): Promis
   const of = (id: number) => { const raw = rows.find(row => Number(row.id) === id)?.frontmatter; return (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as Record<string, unknown>; };
   const survivor = of(pair.survivor.page_id), twin = of(pair.twin.page_id);
   return Object.fromEntries(Object.entries(twin).filter(([key, value]) => JSON.stringify(survivor[key]) !== JSON.stringify(value))
-    .map(([key, value]) => { const text = JSON.stringify(value) ?? 'null'; return [key, text.length > DROPPED_VALUE_MAX ? `${text.slice(0, DROPPED_VALUE_MAX)}… (truncated; the twin's page version holds it)` : value]; }));
+    .map(([key, value]) => { const text = JSON.stringify(value) ?? 'null'; return [key, text.length > DROPPED_VALUE_MAX ? `${text.slice(0, DROPPED_VALUE_MAX)}… (truncated; the page version saved before the merge, now in the surviving page's history, holds it)` : value]; }));
 }
 
 /** The write itself, inside the caller's transaction with both page keys held. */
@@ -363,8 +365,8 @@ async function applyOriginTwin(tx: BrainEngine, pair: OriginTwinPair, incarnatio
   const merged = await mergeTwinInto(tx, { sourceId: pair.source_id, incarnation, survivor: { page_id: pair.survivor.page_id, slug: pair.survivor.slug }, twin: { page_id: pair.twin.page_id, slug: pair.twin.slug } });
   return { status: 'origin_twin_resolved', ...base, links_moved: merged.links_moved.length, link_ids: merged.links_moved, facts_moved: merged.facts_moved.length,
     transitions_moved: merged.transitions_moved, tags_moved: merged.tags_moved, deduplicated: merged.deduplicated, dropped_frontmatter: dropped, restore_argv: restore,
-    restore_note: `${restore.join(' ')} brings back ${pair.twin.slug}'s own text as a database-only page within ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h; references moved to ${pair.survivor.slug} stay there. `
-      + `${pair.survivor.slug}'s frontmatter comes from ${pair.source_path}, so each key in dropped_frontmatter (the twin's value) is kept only in the twin's page version; `
+    restore_note: `${restore.join(' ')} brings back ${pair.twin.slug}'s own text as a database-only page within ${ORIGIN_TWINS_PURGE_FUSE_HOURS} h; what moved to ${pair.survivor.slug} stays there. `
+      + `${pair.survivor.slug}'s frontmatter comes from ${pair.source_path}, so each key in dropped_frontmatter (the twin's value) is kept only in the page version saved before the merge, now in ${pair.survivor.slug}'s history; `
       + 'its free-text aliases answer for the survivor until the file is next imported. Add any of them to the file to keep them.' };
 }
 
@@ -392,6 +394,8 @@ export async function prepareOriginTwinResolve(engine: BrainEngine, row: WriteRe
       await authorizeWrite(tx, row.authority, 'submit_job', row.slug);
       const locked = await pairLocked(tx, pair);
       if (locked) throw refuse(locked);
+      if (row.intent!.bySync && !admissionAllows(await readSyncAdmission(tx), 'destructive')) throw opError('admission_paused', 'sync.admission paused destructive sync writes before this merge published.',
+        `sync.admission is not normal, so ${row.slug} in source ${row.source_id} was not merged and stays live; a sync merges it once deletes are allowed again.`, { fix: previewFix(row.source_id) });
       prepared.databaseOnlyWarning = pair.mode === 'merge'
         ? `Twin ${row.slug} is hidden; ${pair.source_path} is untouched and stays ${pair.survivor.slug}'s, which takes its inbound references; ${row.slug} resolves to it as an alias.`
         : `${row.slug} no longer records ${pair.source_path}, which stays ${pair.survivor.slug}'s; ${row.slug} stays live as a database-only page.`;

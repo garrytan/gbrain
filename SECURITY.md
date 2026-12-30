@@ -1,5 +1,7 @@
 # Security
 
+What counts as a security problem in GBrain, and what never does: [docs/SECURITY.md](docs/SECURITY.md). Read it before you report.
+
 ## Reporting Vulnerabilities
 
 If you discover a security issue in GBrain, please report it privately by opening
@@ -79,10 +81,8 @@ gbrain starts Bun so that none of them count:
 - Release binaries are compiled with `--no-compile-autoload-bunfig` and
   `--no-compile-autoload-dotenv`, and Bun ignores `tsconfig.json` in a compiled
   program. A CI guard keeps every build invocation flagged.
-- On Windows, the `gbrain` command from `bun install -g` ignores `.env` but
-  still reads `bunfig.toml` and `tsconfig.json`, because Windows has no path
-  that is always an empty file. There, run gbrain in directories you control or
-  use the hook launcher that `gbrain setup` installs.
+- On Windows, the empty file is `C:/Windows/NUL` instead of `/dev/null`; the rest is
+  the same.
 - `env -S` needs GNU coreutils, macOS or a BSD. On Alpine Linux, install it once
   with `apk add coreutils`.
 
@@ -93,8 +93,8 @@ the files of the directory you are in, and the checks below still drop what a
 
 In your own scripts, start gbrain with the `gbrain` command. If a script has to
 name Bun and the file, give Bun the same flags, so it starts the same way in
-every folder and keeps every setting you made before the start (on Windows, only
-the first):
+every folder and keeps every setting you made before the start (on Windows, write
+`C:/Windows/NUL` for `/dev/null`):
 
 ```bash
 bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null /path/to/gbrain/src/cli.ts stats
@@ -203,7 +203,7 @@ every `AZURE_*` name except the key, and two named groups:
   `GBRAIN_HOME`, `GBRAIN_MOUNTS_PATH`; the brain connection string
   `GBRAIN_DATABASE_URL` (a cwd `.env` would retarget every hook, query and
   write at a database it names — the `DATABASE_URL` value guard covers only
-  the bare name), the OAuth relay `GBRAIN_OAUTH_RELAY_URL`, and the opt-in
+  the bare name), the OAuth relay `GBRAIN_OAUTH_RELAY_URL`, and the
   telemetry endpoint `GBRAIN_TELEMETRY_URL` with its key `GBRAIN_TELEMETRY_KEY`
   (a planted endpoint would receive the install id, forge the public pulse and
   fake a `forget` confirmation); posture-widening
@@ -663,16 +663,22 @@ Transcript ingest, captures and syncs redact credential-shaped strings before
 anything is written: vendor key prefixes, JWTs, cloud/API key shapes, `Bearer`
 headers, connection strings carrying inline passwords, PEM private keys, and
 high-entropy `KEY=`/`TOKEN=`/`PASSWORD=` assignments. No pattern set is
-complete. If you find a live credential in a page:
+complete.
 
-1. **Rotate the credential first.** Anything readable by a connected agent
-   should be treated as exposed.
-2. **Remove the page immediately**, from the host machine:
+**A key or password you saved in your own brain isn't an incident.** GBrain is a
+database: it keeps what you put in, and you can leave it there. Act only when
+someone who shouldn't have it could read it, for example because the page went to
+a public repository or to a person you don't want to have it:
+
+1. **Rotate the credential** with its provider. That is what ends the exposure.
+2. **If you also want the page gone,** edit the value out, or delete the page from
+   the host machine:
 
    ```bash
    gbrain delete <slug> --purge
    ```
 
+   This deletes the whole page, not just the value, and can't be undone.
    `--purge` is honored only by the local CLI; remote/MCP callers keep the
    72-hour soft delete. It removes the row and its chunks, links and raw session
    metadata with no recovery window, along with any sealed secret store
@@ -681,18 +687,15 @@ complete. If you find a live credential in a page:
    file still cannot be removed, stops with `storage_error` naming the path so
    you can fix permissions and re-run (the row stays soft-deleted until the
    file is gone). Verify with `gbrain get <slug>` (expects not found).
-3. **Check the other copies.** The brain-repo git history, a synced working
+3. **Other copies:** the brain-repo git history, a synced working
    tree, an export directory or a compiled context file may still hold the
-   value; rewrite/re-push or regenerate those as needed.
-4. Add a value's fingerprint (printed with every `gbrain sources push` finding)
-   to `<workspace>/.gbrain-scan-allow` ONLY for values you have confirmed are
-   not credentials. A `path:<glob> pattern:<rule>` line allows one rule in the
-   files the glob matches and keeps every other rule active there; a malformed
-   line or an unknown rule name allows nothing and is reported.
+   value.
 
-**Say to your agent:** *"a secret leaked into a brain page — rotate it and
-purge the page"* (your agent rotates the credential, then runs
-`gbrain delete <slug> --purge` on the host).
+To let a value through the push scan, add its fingerprint (printed with every `gbrain sources push` finding)
+to `<workspace>/.gbrain-scan-allow` if you want it
+pushed. A `path:<glob> pattern:<rule>` line allows one rule in the
+files the glob matches and keeps every other rule active there; a malformed
+line or an unknown rule name allows nothing and is reported.
 
 Behavior note: connection strings with inline passwords now block
 `gbrain sources push` / bootstrap verify and are dropped from compiled-context

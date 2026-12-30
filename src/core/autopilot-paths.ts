@@ -351,6 +351,9 @@ export function autopilotDisableStrikesPath(): string {
  */
 export const MIGRATE_PAUSE_MARKER_PREFIX = 'paused by gbrain migrate';
 
+/** First words of the pause a finished backup restore leaves (core/backup/snapshot.ts). No process holds it; a person lifts it. */
+export const RESTORE_HOLD_PREFIX = 'Paused by backup restore ';
+
 /**
  * Is the pid recorded in a pause-marker body still a live process?
  * ESRCH = provably dead. EPERM = exists but owned by another user: alive.
@@ -375,6 +378,11 @@ export function markerHolderAlive(body: string): 'alive' | 'dead' | 'unknown' {
  */
 export function autopilotOperatorPauseMarkerPath(): string {
   return join(gbrainPath(), 'autopilot-operator-paused');
+}
+
+/** #14386: the steps at which autopilot had to end its own frozen process since the last finished cycle (autopilot-stops.ts). */
+export function autopilotStopsPath(): string {
+  return gbrainPath('autopilot-stops.json');
 }
 
 /** True while either pause marker is present; the daemon and workers do no new work. */

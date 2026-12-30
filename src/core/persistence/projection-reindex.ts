@@ -9,6 +9,7 @@ import { readProjectionSnapshot, preparePageProjection, installPageProjection, i
 import { PageRevisionConflictError } from '../page-state/types.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
+import { isEmbedSkipped } from '../embed-skip.ts';
 import { submissionAuthority } from './authority.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter } from './identity.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './ownership.ts';
@@ -83,7 +84,7 @@ export async function reindexCodeProjection(engine: BrainEngine, slug: string, s
     if (!prepared) throw opError('revision_conflict', 'Code changed before embedding preparation.',
       `Code page ${slug} in source ${sourceId} changed after its text was reindexed, so no vectors were computed; the reindexed text is committed. Run gbrain reindex-code --source ${sourceId} again to embed the current revision.`,
       { fix: previewFix(sourceId) });
-    const chunks = prepared.chunks.filter(c => c.embedding_is_null);
+    const chunks = isEmbedSkipped(prepared.snapshot.page.frontmatter) ? [] : prepared.chunks.filter(c => c.embedding_is_null);
     if (chunks.length) {
       if (prepared.embeddingColumn.embeddingModel && prepared.embeddingColumn.embeddingModel !== prepared.embeddingModel) {
         throw opError('embedding_model_mismatch', 'The configured provider does not match the active embedding column. Text recovery is complete; configure the matching model before embedding.',

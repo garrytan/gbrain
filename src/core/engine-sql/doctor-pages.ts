@@ -1,9 +1,8 @@
 /**
- * Doctor page reads: the page-table statements `gbrain doctor` checks ran through `executeRaw`, each with the same text
- * and parameters, on the engine's own `executeRaw`; only their home moved (src/commands/doctor/**, src/core/backup,
- * src/core/maintenance, src/core/trust). Each variant is one constant statement, so no clause is spliced into SQL.
- * The Rust engine answers the same members from its store records
- * (rust/crates/gbrain-store/src/cli_reads/doctor_pages.rs, rust/docs/store/cli-reads-doctor-pages.md).
+ * Doctor page reads: the page-table statements `gbrain doctor` checks ran through `executeRaw`, each with the same
+ * text and parameters, on the engine's own `executeRaw`; only their home moved (src/commands/doctor/**,
+ * src/core/backup, src/core/maintenance, src/core/trust). Each variant is one constant statement, so no clause is
+ * spliced into SQL.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 

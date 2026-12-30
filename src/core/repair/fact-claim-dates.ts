@@ -33,6 +33,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { factsFenceSection, factsFenceSections, normalizeClaimWhitespace, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { claimDate, findBulkFactDays, type BulkFactDay } from '../facts/bulk-days.ts';
+import { parseValidDate } from '../facts/extract-from-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -62,9 +63,7 @@ const previewCommand = (sourceId: string, day: string | null) => `gbrain repair 
 
 /** The UTC day a fence valid_from cell projects to, read the way the fence projection reads it. */
 function cellDay(cell: string | undefined): string | null {
-  if (!cell) return null;
-  const date = new Date(cell);
-  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : null;
+  return parseValidDate(cell)?.toISOString().slice(0, 10) ?? null;
 }
 
 /**

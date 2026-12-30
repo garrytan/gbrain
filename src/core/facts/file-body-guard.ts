@@ -94,7 +94,7 @@ export async function mirrorFileBody(tx: BrainEngine, sourceId: string, slug: st
 }
 
 /** Writes that leave a page's own text alone: labels and links, and facts, which outlive the page. */
-const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember', 'forget', 'forget_fact', 'correct', 'confirm_memory', 'submit_job'];
+const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember', 'forget', 'forget_fact', 'correct', 'scoped_correction_save', 'scoped_correction_undo', 'confirm_memory', 'submit_job'];
 
 /**
  * #13395: the id of the first request that may have put someone's own text into the page (`put_page`, a timeline entry, a

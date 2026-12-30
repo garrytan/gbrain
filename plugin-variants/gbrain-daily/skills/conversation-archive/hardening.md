@@ -77,11 +77,10 @@ Before writing any page on either lane:
    `conversations.json` (or export files). Count total threads, date range,
    approximate byte size, and detect oversized threads (>1 MB or >24 MiB hard
    ceiling).
-3. **Keep the text as it is.** GBrain saves what it's given. Leave out only what
-   the user asks to leave out; their patterns in
-   `harvest-private-patterns.txt` apply on the Native Lane. A user who wants
-   credentials hidden while saving turns on `gbrain config set
-   secrets.on_write redact` before the import.
+3. **Keep the text as it is.** Leave out only what the user asks to leave out;
+   their patterns in `harvest-private-patterns.txt` apply on the Native Lane.
+   What `gbrain transcripts ingest` replaces by itself, such as text shaped like
+   a key, is the `redactions` count in its dry run; mask nothing else.
 
 ## Step 2: Preview, Who Can Read It & Canary
 

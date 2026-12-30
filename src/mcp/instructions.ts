@@ -30,6 +30,9 @@ import { wakeshiftPublished } from '../core/wakeshift/config.ts';
  */
 export const MCP_SERVER_DESCRIPTION = 'Shared memory: search gbrain before external lookup; remember what the user explicitly asks you to keep.';
 
+/** How an agent uses the one private mark (docs/guides/privacy.md): GBrain never guesses it, so the agent has to know when to set it. */
+export const PRIVATE_MARK_CLAUSE = 'Private or not: only the brain\'s owner can read a page or fact marked private; GBrain never guesses, you decide. Write `visibility: private` when the user asks, or for what they would not want anyone else to read: net worth, passwords, details of a serious medical, legal or family matter. Leave everything else open. If one detail of an ordinary note is private, save that detail on its own private page. What you write from something private is private too, unless you leave the detail out.';
+
 /** Which tools this connection can call (the tools/list predicate). */
 export type CallablePredicate = (toolName: string) => boolean;
 
@@ -81,6 +84,9 @@ export async function readInstructionContent(engine: { getConfig(key: string): P
   };
 }
 
+/** The whole handshake text of a work-only connection: no deployment identity, readiness or memory guidance. */
+export const WORK_ONLY_INSTRUCTIONS = 'This connection is limited to work_* tools. It has no access to memory, pages, sources or settings.';
+
 const ALL: CallablePredicate = () => true;
 const DEFAULT_REFERENCES: InstructionReferences = { namesRow: true, records: false };
 
@@ -113,7 +119,7 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
   }
   if (c('put_page')) {
     const batch = c('put_pages');
-    out.push(`Writing:${batch ? ' for more than 3 pages use put_pages (one request_id per batch, about 5-8 large pages per call).' : ''} Pass wait_ms (e.g. 25000) instead of polling; if still pending, ${batch ? 'follow the reply\'s `next`' : 'replay with the same request_id'} no sooner than retry_after_ms.`);
+    out.push(`Writing:${batch ? ' for more than 3 pages use put_pages (one request_id per batch, 5-8 large pages per call).' : ''} Pass request_id and wait_ms (e.g. 25000); ${batch ? 'if no reply comes, repeat with that id; if pending, use `next`' : 'if a reply is lost or pending, repeat with the same request_id'} after retry_after_ms.`);
   }
   // Entity recall: a brief starts from the single-name card's referrers, wherever `entity` is served; a `names` row
   // carries no `referenced_by`, so the clause names only the fields those rows carry on this brain.
@@ -137,6 +143,8 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
       out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${stopRule} ${batch} ${names}`);
     }
   }
+  // After the governing rule, which has to end inside the 2,048 characters capped harnesses read; Claude Code reads 4,096.
+  if (any('put_page', 'put_pages', 'capture', 'remember')) out.push(PRIVATE_MARK_CLAUSE);
   // GST-4628: after the governing rule so its recorded offsets stay inside the 2,048-char harness read limit.
   if (c('find_conflicts') && c('entity_timeline')) {
     out.push('Use `find_conflicts` where notes disagree about an entity, and `entity_timeline` for its dated history.');

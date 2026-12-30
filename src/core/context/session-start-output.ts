@@ -13,8 +13,8 @@
  */
 import { CLAUDE_HOOK_OUTPUT_CAP_CHARS, CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES } from '../bootstrap/host-specs.ts';
 import { SESSION_START_SECTION_ORDER, type SessionStartSection } from './session-start-sections.ts';
-import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
-import { BRIEF_HEADER, BRIEF_PULL_HEADER, CHECKPOINTS_FOOTER, CHECKPOINTS_HEADER, CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX, ENTITY_FACTS_HEADER, NEWER_MENTIONS_HEADER, PACK_HEADERS, TRANSCRIPT_QUOTE_MARKER_SUFFIX } from './pack-headings.ts';
+import { PRIVATE_NOTES_MARK, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import { BRIEF_HEADER, BRIEF_PULL_HEADER, CHECKPOINTS_FOOTER, CHECKPOINTS_HEADER, CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX, ENTITY_FACTS_HEADER, NEWER_MENTIONS_HEADER, PACK_GAPS_LINE_RE, PACK_HEADERS, TRANSCRIPT_QUOTE_MARKER_SUFFIX } from './pack-headings.ts';
 
 export type SessionStartHarness = 'claude-code' | 'codex';
 
@@ -640,6 +640,7 @@ export interface DecomposedPack { leadingTrivia: string; trailingTrivia: string;
 
 function classifyPackHeading(line: string): { key: string; priority: number; isBrief?: boolean; isCheckpoints?: boolean } | null {
   if (line === BRIEF_HEADER || line === BRIEF_PULL_HEADER) return { key: 'pack:brief', priority: 25, isBrief: true };
+  if (PACK_GAPS_LINE_RE.test(line)) return { key: 'pack:gaps', priority: 10 };
   if (line === CHECKPOINTS_HEADER) return { key: 'pack:checkpoints', priority: 41, isCheckpoints: true };
   if (line === PACK_HEADERS[0]) return { key: 'pack:entities', priority: 42 };
   if (line === PACK_HEADERS[1]) return { key: 'pack:threads', priority: 43 };
@@ -752,7 +753,9 @@ function scanPackSegments(
       continue;
     }
     const rawKnown = canSplit ? classifyPackHeading(line.content) : null;
-    const known = rawKnown?.isBrief && seenNonBriefSection ? null : rawKnown;
+    // The not-loaded line opens its pack; the same words further down are page text.
+    const misplaced: boolean = rawKnown?.isBrief ? seenNonBriefSection : rawKnown?.key === 'pack:gaps' && !(pendingEnvLine && !current);
+    const known: ReturnType<typeof classifyPackHeading> = misplaced ? null : rawKnown;
     const isUnknownH2 = canSplit && !known && /^## /.test(line.content) && !(current && current.isBrief);
 
     if (known?.isBrief) {
@@ -780,7 +783,7 @@ function scanPackSegments(
 
     if (known || isUnknownH2) {
       seenNonBriefSection = true;
-      const spec = known ?? { key: 'pack:other', priority: 45 };
+      const spec: NonNullable<typeof known> = known ?? { key: 'pack:other', priority: 45 };
       const wasBrief = current?.isBrief === true;
       closeCurrent();
       if (pendingEnvLine) openPendingEnvelope();
@@ -945,7 +948,7 @@ export function decomposePackText(raw: string): DecomposedPack {
 // ── Structured SessionStart composer (Stage 1 + Stage 2) ────────────────────
 
 export interface SessionStartBlockInput { key: string; priority: number; text: string; kind: 'atomic' | 'digest' | 'pack'; fallback?: string; coaching?: boolean }
-export interface SessionStartComposeInput { coreText: string; corePages?: readonly CorePageBoundary[]; sections: SessionStartSection[]; blocks: SessionStartBlockInput[]; harness?: SessionStartHarness; limit?: number }
+export interface SessionStartComposeInput { coreText: string; corePages?: readonly CorePageBoundary[]; sections: SessionStartSection[]; blocks: SessionStartBlockInput[]; harness?: SessionStartHarness; limit?: number; /** The text gets the mark of private notes in front, within the limit (turn-context-envelope.ts). */ privateNotes?: boolean }
 export interface SessionStartComposeResult { text: string; quiet: boolean; emitted: boolean; first?: SessionStartSection; survivingKeys: ReadonlySet<string>; trimmed: boolean; shedBlocks: number; shedItems: number; briefShed: boolean; coreOmitted: boolean; coreTrimmed: boolean; deliveredCoreChars?: number; renders: number }
 
 interface InternalEntry {
@@ -1116,7 +1119,9 @@ function fitCoreStage1(
       includeMarker: true, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders: 0,
     };
   }
-  const healthTexts = entries.filter((e) => e.priority === 10).map((e) => e.fullText);
+  const health = entries.filter((e) => e.priority === 10);
+  const healthTexts = health.map((e, i) => (e.envelopeGroupId !== null && health.findIndex((h) => h.envelopeGroupId === e.envelopeGroupId) === i
+    ? `${e.envelopeHeader ?? TURN_CONTEXT_ENVELOPE}\n\n${e.fullText}` : e.fullText));
   let renders = 1;
   const coreAndHealthWithMarker = [coreText, ...healthTexts, SESSION_START_TRIM_MARKER].join('\n\n').toWellFormed();
   if (measure(coreAndHealthWithMarker) <= limit) {
@@ -1359,6 +1364,10 @@ function fitSessionStartOnce(
  */
 export function composeSessionStart(input: SessionStartComposeInput): SessionStartComposeResult {
   const harness: SessionStartHarness = input.harness ?? 'claude-code';
+  if (input.privateNotes) {
+    const result = composeSessionStart({ ...input, privateNotes: false, limit: (input.limit ?? defaultLimitForHarness(harness)) - PRIVATE_NOTES_MARK.length - 1 });
+    return result.text ? { ...result, text: `${PRIVATE_NOTES_MARK}\n${result.text}` } : result;
+  }
   const limit = input.limit ?? defaultLimitForHarness(harness);
   const first = input.sections.find((s) => s.name === 'first_session' && s.text.length > 0);
 

@@ -19,7 +19,8 @@ import { loopYield, type LoopYield } from './sync-yield.ts';
 
 export type Dp = 'clean' | 'clean_eol' | 'clean_lfs' | 'modified' | 'deleted' | 'staged' | 'untracked' | 'unknown';
 export interface GitTreeEntry { mode: string; oid: string }
-export interface GitIndexEntry extends GitTreeEntry { stage: number }
+/** `hidden`: the entry carries the skip-worktree bit, so Git counts it as unchanged with no file on disk (a sparse checkout). */
+export interface GitIndexEntry extends GitTreeEntry { stage: number; hidden?: true }
 export interface GitRenameHint { from: string; to: string; oid: string }
 export interface DirtinessProbe { dp: Dp; rawOid: string | null; rawSha256: string | null }
 
@@ -171,11 +172,12 @@ export async function readTreeChanges(gitRoot: string, from: string, to: string,
 /** `X`: the index (never the worktree), keyed by Git-root-relative path; a conflicted path keeps its highest stage. */
 export async function readIndexLevel(gitRoot: string, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, GitIndexEntry>> {
   const index = new Map<string, GitIndexEntry>();
-  await readRecords(gitRoot, ['ls-files', '-s', '-z'], 'ls-files', record => {
-    const fields = headerFields(record);
+  await readRecords(gitRoot, ['ls-files', '-s', '-v', '-z'], 'ls-files', record => {
+    const tag = String.fromCharCode(record[0] ?? 0);
+    const fields = record[1] === 32 && /[A-Za-z]/.test(tag) ? headerFields(record.subarray(2)) : null;
     if (!fields || !OID.test(fields.a) || !/^[0-3]$/.test(fields.b)) throw malformed('ls-files', record.toString('utf8'));
     const stage = Number(fields.b);
-    if ((index.get(fields.path)?.stage ?? -1) < stage) index.set(fields.path, { mode: fields.mode, oid: fields.a, stage });
+    if ((index.get(fields.path)?.stage ?? -1) < stage) index.set(fields.path, { mode: fields.mode, oid: fields.a, stage, ...(tag === 'S' || tag === 's' ? { hidden: true as const } : {}) });
   }, shared, signal);
   return index;
 }
@@ -210,6 +212,25 @@ export async function readIndexDelta(gitRoot: string, tree: Map<string, GitTreeE
     else if (indexed.stage !== 0 || indexed.oid !== committed.oid || indexed.mode !== committed.mode) whole.set(path, indexed);
   }
   return whole;
+}
+
+/** Git's rename pairs from `commit` to the index (never the worktree, so no clean filter runs), the new path to the old one. */
+export async function readStagedRenames(gitRoot: string, commit: string, shared?: LoopYield, signal?: AbortSignal): Promise<Map<string, string>> {
+  const renames = new Map<string, string>();
+  let status: string | null = null, from: string | null = null;
+  await readRecords(gitRoot, ['diff-index', '--cached', '-M', '-z', commit], 'diff-index', bytes => {
+    const record = bytes.toString('utf8');
+    if (status === null) {
+      if (!record.startsWith(':')) throw malformed('diff-index', record);
+      status = record.split(' ')[4] ?? '';
+      return;
+    }
+    if (status.startsWith('R') && from === null) { from = record; return; }
+    if (from !== null) renames.set(record, from);
+    status = null; from = null;
+  }, shared, signal);
+  if (status !== null) throw new SyncTreeReadIncomplete('diff-index', 'a status record had no path');
+  return renames;
 }
 
 /**
@@ -587,12 +608,14 @@ async function readAttributes(gitRoot: string, paths: string[]): Promise<Map<str
 /**
  * The working stat cache (design v3.2 §2.1, Git's freshness contract). Each
  * Git-root-relative path maps to the `lstat` key `dev:ino:mode:uid:size:mtime_ns:ctime_ns`
- * it had when its bytes were hashed, or `absent`. A user can restore `mtime` but
+ * it had when its bytes were hashed, `absent`, or `hidden` (no file, and the
+ * index marks the path skip-worktree). A user can restore `mtime` but
  * not `ctime`, so a same-size, same-inode edit still changes the key. Plain JSON;
  * entries are self-contained, so two caches of one root merge by spreading
- * their entries.
+ * their entries. `unvouched` lists the paths the read saw but wrote no entry
+ * for: they read as changed even once they are gone (#8527).
  */
-export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string> }
+export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string>; unvouched: string[] }
 
 const WORKING_RACY_WINDOW_NS = 2_000_000_000n;
 
@@ -616,7 +639,7 @@ function racyFloor(gitRoot: string): bigint {
 }
 const WORKING_HASH_ATTEMPTS = 3;
 const WORKING_STAT_CACHES_REMEMBERED = 64;
-const ABSENT = 'absent';
+const ABSENT = 'absent', HIDDEN = 'hidden';
 const STAT_KEY = /^\d+:\d+:\d+:\d+:\d+:\d+:\d+$/;
 /** Entries a cache keeps (by path order); a path beyond the bound reads as changed [estimated]. */
 export const WORKING_STAT_CACHE_MAX_ENTRIES = 100_000;
@@ -627,10 +650,19 @@ export function workingStatKey(stats: Pick<BigIntStats, 'dev' | 'ino' | 'mode' |
   return [stats.dev, stats.ino, stats.mode, stats.uid, stats.size, stats.mtimeNs, stats.ctimeNs].join(':');
 }
 
+/** Whether the index marks a path skip-worktree. */
+const isHidden = (index: ReadonlyMap<string, GitIndexEntry> | undefined, path: string): boolean => index?.get(path)?.hidden === true;
+
 /** `absent` for a path nothing backs, its key, or null for any other stat failure (uncertain). */
 function statAt(root: string, path: string): string | null {
   try { return workingStatKey(lstatSync(join(root, path), { bigint: true })); }
   catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? ABSENT : null; }
+}
+
+/** `statAt`, with a path nothing backs told apart by its skip-worktree bit: setting or clearing the bit alone is a change. */
+function levelStatAt(root: string, path: string, index: ReadonlyMap<string, GitIndexEntry> | undefined): string | null {
+  const key = statAt(root, path);
+  return key === ABSENT && isHidden(index, path) ? HIDDEN : key;
 }
 
 function rootStill(root: string): boolean {
@@ -643,20 +675,20 @@ function rootStill(root: string): boolean {
  * hold (new, racy when hashed, past the bound), a stat that fails or has no
  * `ctime`, and every path when there is no cache or its root moved. Uncertainty is
  * never "no change". Returns the changed paths, sorted, and the cache without
- * them.
+ * their entries.
  */
-export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<string>): { changed: string[]; cache: WorkingStatCache | null } {
+export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<string>, index?: ReadonlyMap<string, GitIndexEntry>): { changed: string[]; cache: WorkingStatCache | null } {
   const all = new Set(paths);
   if (!cache || !rootStill(cache.root)) return { changed: [...all].sort(), cache: null };
-  for (const path of Object.keys(cache.entries)) all.add(path);
+  for (const path of [...Object.keys(cache.entries), ...cache.unvouched]) all.add(path);
   const changed: string[] = [];
   const entries: Record<string, string> = {};
   for (const path of [...all].sort()) {
     const entry = cache.entries[path];
-    if (entry !== undefined && statAt(cache.root, path) === entry) entries[path] = entry;
+    if (entry !== undefined && levelStatAt(cache.root, path, index) === entry) entries[path] = entry;
     else changed.push(path);
   }
-  return { changed, cache: { v: 1, root: cache.root, entries } };
+  return { changed, cache: { v: 1, root: cache.root, entries, unvouched: changed } };
 }
 
 /**
@@ -668,14 +700,16 @@ export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<s
  * `mtime` and `ctime` are older than 2 s before that attempt began, by the earlier of
  * the process's and the filesystem's clocks (`racyFloor`; a racy entry is
  * left out, so the next pass rehashes it), and only for a probe with a level
- * (raw bytes read, or `deleted` with nothing at the path). `afterHash` runs between
+ * (raw bytes read, or nothing at the path). A regular file of `tree` that the index marks
+ * skip-worktree and no file backs is `clean`: Git still has it, unchanged, so its
+ * level is the committed blob. `afterHash` runs between
  * the hash and the re-stat (tests inject an edit there).
  */
 export async function hashWorkingLevel(root: string, gitRoot: string, paths: string[], tree: Map<string, GitTreeEntry>,
-  opts: { batch?: number; maxEntries?: number; afterHash?: (paths: string[]) => void | Promise<void> } = {}): Promise<{ probes: Map<string, DirtinessProbe>; cache: WorkingStatCache | null }> {
+  opts: { batch?: number; maxEntries?: number; index?: ReadonlyMap<string, GitIndexEntry>; afterHash?: (paths: string[]) => void | Promise<void> } = {}): Promise<{ probes: Map<string, DirtinessProbe>; cache: WorkingStatCache | null }> {
   let realGitRoot: string | null = null;
   try { realGitRoot = realpathSync.native(gitRoot); } catch {}
-  const statOf = (path: string) => (realGitRoot === null ? null : statAt(realGitRoot, path));
+  const statOf = (path: string) => (realGitRoot === null ? null : levelStatAt(realGitRoot, path, opts.index));
   const probes = new Map<string, DirtinessProbe>();
   const entries = new Map<string, string>();
   let pending = [...new Set(paths)];
@@ -686,30 +720,33 @@ export async function hashWorkingLevel(root: string, gitRoot: string, paths: str
     await opts.afterHash?.(pending);
     const moved: string[] = [];
     for (const path of pending) {
-      const probe = probed.get(path)!;
-      probes.set(path, probe);
       const key = before.get(path)!;
+      let probe = probed.get(path)!;
+      if (key === HIDDEN && probe.dp === 'deleted' && REGULAR_MODES.has(tree.get(path)?.mode ?? '')) probe = { ...probe, dp: 'clean' };
+      probes.set(path, probe);
       if (statOf(path) !== key) { moved.push(path); continue; }
       if (key === null) continue;
-      const [mtimeNs = '0', ctimeNs = '0'] = key === ABSENT ? [] : key.split(':').slice(5);
-      const vouched = key === ABSENT ? probe.dp === 'deleted' : probe.rawOid !== null && BigInt(mtimeNs) < racyFrom && BigInt(ctimeNs) < racyFrom;
+      const [mtimeNs = '0', ctimeNs = '0'] = key === ABSENT || key === HIDDEN ? [] : key.split(':').slice(5);
+      const vouched = key === ABSENT || key === HIDDEN ? probe.rawSha256 === null && (probe.dp === 'deleted' || probe.dp === 'clean') : probe.rawOid !== null && BigInt(mtimeNs) < racyFrom && BigInt(ctimeNs) < racyFrom;
       if (vouched) entries.set(path, key);
     }
     pending = moved;
   }
   if (realGitRoot === null) return { probes, cache: null };
   const kept = [...entries.keys()].sort().slice(0, Math.max(0, opts.maxEntries ?? WORKING_STAT_CACHE_MAX_ENTRIES));
-  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])) } };
+  return { probes, cache: { v: 1, root: realGitRoot, entries: Object.fromEntries(kept.map(path => [path, entries.get(path)!])),
+    unvouched: [...probes.keys()].filter(path => !entries.has(path)) } };
 }
 
 /** A serialized cache (a pass row's copy), or null for anything that is not one; null reads as "everything changed". */
 export function parseWorkingStatCache(value: unknown): WorkingStatCache | null {
   if (!value || typeof value !== 'object') return null;
-  const { v, root, entries } = value as Record<string, unknown>;
-  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)) return null;
+  const { v, root, entries, unvouched } = value as Record<string, unknown>;
+  if (v !== 1 || typeof root !== 'string' || !entries || typeof entries !== 'object' || Array.isArray(entries)
+    || !Array.isArray(unvouched) || !unvouched.every(path => typeof path === 'string')) return null;
   const list = Object.entries(entries as Record<string, unknown>);
-  if (list.length > WORKING_STAT_CACHE_MAX_ENTRIES || !list.every(([, key]) => typeof key === 'string' && (key === ABSENT || STAT_KEY.test(key)))) return null;
-  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string> };
+  if (list.length > WORKING_STAT_CACHE_MAX_ENTRIES || !list.every(([, key]) => typeof key === 'string' && (key === ABSENT || key === HIDDEN || STAT_KEY.test(key)))) return null;
+  return { v: 1, root, entries: Object.fromEntries(list) as Record<string, string>, unvouched };
 }
 
 const rememberedCaches = new Map<string, WorkingStatCache>();

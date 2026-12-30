@@ -5,6 +5,7 @@
  * grammar (src/core/line-grammar.ts) never reads a typed relation or a fact
  * line inside them: writers fill these sections with per-event references.
  */
+import { maskLinkNames } from './link-role-priors.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 
 /**
@@ -43,16 +44,29 @@ export function rolePriorSuppressedRanges(content: string): Array<[number, numbe
   return ranges;
 }
 
-export function inSuppressedRange(ranges: Array<[number, number]>, idx: number): boolean {
-  for (const [start, end] of ranges) {
-    if (idx >= start && idx < end) return true;
+/** Whether a position is inside any of `ranges`, which may overlap and be in any order. */
+export function rangeTester(ranges: ReadonlyArray<readonly [number, number]>): (idx: number) => boolean {
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    const last = merged.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
   }
-  return false;
+  return idx => {
+    let low = 0;
+    let high = merged.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (merged[middle]![0] <= idx) low = middle + 1; else high = middle;
+    }
+    return low > 0 && idx < merged[low - 1]![1];
+  };
 }
 
 /**
  * The text the page-role priors read their trigger from (#7882): `text` without its machine-written sections
- * (rolePriorSuppressedRanges), the sections whose links never receive the prior either. `open` are the headings
+ * (rolePriorSuppressedRanges), the sections whose links never receive the prior either, and without the names of
+ * the pages it links (maskLinkNames). `open` are the headings
  * still open before `text` (a segmented block, openHeadings), so a section that began in an earlier block still counts.
  */
 export function roleTriggerText(text: string, open: ReadonlyArray<string | null | undefined> = []): string {
@@ -64,5 +78,5 @@ export function roleTriggerText(text: string, open: ReadonlyArray<string | null 
     if (start - head.length > at) kept += `${text.slice(at, start - head.length)}\n`;
     at = end - head.length;
   }
-  return kept + text.slice(at);
+  return maskLinkNames(kept + text.slice(at));
 }

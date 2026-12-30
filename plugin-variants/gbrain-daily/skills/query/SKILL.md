@@ -31,6 +31,8 @@ mutating: false
 when_to_use: "Use when the user asks: \"what do we know about\", \"tell me about\", \"who is\", \"what happened\", \"search for\"."
 ---
 
+If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
+
 # Query Skill
 
 Answer questions using the brain's knowledge with 3-layer search and synthesis.

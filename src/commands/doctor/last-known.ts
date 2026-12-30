@@ -16,6 +16,7 @@
  * Only a brain-wide local CLI run (no --only, no --source, not remote) reads or
  * writes these rows; writing is best-effort and never fails the run.
  */
+import { switchWord } from '../../core/config-switches.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { isReadOnlyEngine } from '../../core/read-only-state.ts';
 import type { Check } from '../doctor.ts';
@@ -79,7 +80,7 @@ export async function readLastKnown(engine: BrainEngine): Promise<Map<string, La
 /** Store the entries this run finished (best-effort: a read-only role or an old schema just keeps the previous results). */
 export async function writeLastKnown(engine: BrainEngine, outcomes: readonly EntryOutcome[], now = Date.now()): Promise<void> {
   if (isReadOnlyEngine(engine)) return;
-  const rows = outcomes.filter(o => o.state === 'done').map(o => ({ entry: o.entry.name,
+  const rows = outcomes.filter(o => o.state === 'done' && !o.entry.unrecorded).map(o => ({ entry: o.entry.name,
     value: { checks: o.checks.filter(c => c.details?.last_known === undefined), measured_at: new Date(now).toISOString(), elapsed_ms: o.elapsed_ms,
       emits: [...o.entry.emits] } satisfies LastKnownEntry }));
   if (!rows.length) return;
@@ -154,7 +155,7 @@ export function unmeasuredCheck(stale: readonly EntryOutcome[], cache: ReadonlyM
 /** Queue one background refresh (deduplicated per hour); null when it cannot be queued or `doctor.background_refresh` is false. */
 export async function queueRefresh(engine: BrainEngine, now = Date.now()): Promise<{ id: number } | null> {
   try {
-    if ((await bounded(engine.getConfig(BACKGROUND_REFRESH_KEY)))?.trim().toLowerCase() === 'false') return null;
+    if (switchWord(BACKGROUND_REFRESH_KEY, await bounded(engine.getConfig(BACKGROUND_REFRESH_KEY))) === false) return null;
     const { MinionQueue } = await import('../../core/minions/queue.ts');
     const slot = new Date(now).toISOString().slice(0, 13);
     const job = await bounded(new MinionQueue(engine).add(REFRESH_JOB, {}, { queue: 'default', idempotency_key: `${REFRESH_JOB}:${slot}`, max_attempts: 1, timeout_ms: REFRESH_TIMEOUT_MS, priority: REFRESH_PRIORITY, maxWaiting: 1 }));

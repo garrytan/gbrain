@@ -234,7 +234,7 @@ describe('fix-wave gate workflow', () => {
     }
     // Only the steps that fetch or compare the PR's commits as Git data may name them (test/scripts/rust-master-preserved-workflow.test.ts).
     const readsCommits = wf.jobs['contributor-gate'].steps.filter(s => /pull_request\.head|refs\/pull|head\.sha|head_ref/.test(JSON.stringify(s)));
-    expect(readsCommits.map(s => s.name)).toEqual(['Fetch master and the PR as Git data', 'Refuse a Rust PR that undoes master', 'Refuse a large CHANGELOG.md deletion or move']);
+    expect(readsCommits.map(s => s.name)).toEqual(['Fetch master and the PR as Git data', 'Refuse a large CHANGELOG.md deletion or move']);
     const decide = wf.jobs['contributor-gate'].steps.findIndex(s => s.run === 'bun scripts/fix-wave-gate.ts');
     expect(decide).toBeGreaterThan(0);
     expect(decide).toBeLessThan(wf.jobs['contributor-gate'].steps.indexOf(readsCommits[0]!));
@@ -249,7 +249,7 @@ describe('fix-wave gate workflow', () => {
     expect(wf.permissions).toEqual({});
     expect(wf.jobs['contributor-gate'].permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
     expect(wf.jobs['welcome-comment'].permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
-    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'");
+    expect(wf.jobs['welcome-comment'].if).toBe("github.event.action == 'opened' && github.event.pull_request.base.ref == 'master' && github.event.pull_request.head.repo.full_name != 'garrytan/gbrain'");
     for (const job of Object.values(wf.jobs)) for (const s of job.steps) if (s.uses) expect(s.uses).toMatch(/@[0-9a-f]{40}$/);
     const script = readFileSync(join(ROOT, 'scripts', 'fix-wave-gate.ts'), 'utf8');
     const imports = [...script.matchAll(/^import .* from '([^']+)';$/gm)].map(m => m[1]);

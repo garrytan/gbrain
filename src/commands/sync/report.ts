@@ -106,6 +106,7 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       `(${u.added} untracked/added, ${u.modified} modified, ${u.deleted} deleted) — ` +
       `commit them or run 'gbrain sync --working-tree'.`,
     );
+  if (result.pass?.reread?.left) write(`  ${result.pass.reread.left} unchanged file(s) are still to be read again after a GBrain update; each later sync reads some more. New commits don't wait for them.`);
   switch (result.status) {
     case 'up_to_date':
       write('Already up to date.');

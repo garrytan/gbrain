@@ -145,7 +145,8 @@ export class ReferenceModel {
     if (d.actor !== 'local' && this.revoked.has(d.actor) && o.status === 'committed') {
       this.violate({ class: 'authorization', op: d.id, detail: `${d.kind} by revoked ${d.actor} committed` });
     }
-    if (o.status === 'pending') { this.pending.set(d.id, d); return; }
+    // It can commit at any moment from here, also before this step's checks.
+    if (o.status === 'pending') { this.pending.set(d.id, d); this.allowInFlight([d]); return; }
     this.pending.delete(d.id);
     if (o.status !== 'committed') {
       if (marker && !this.committedMarkers.has(marker)) this.refusedMarkers.add(marker);

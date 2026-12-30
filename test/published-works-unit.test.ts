@@ -2,7 +2,7 @@
  * Published-works connector unit suite (GST-5495):
  * Covers URL/feed resolution, secret-locator rejection & canary isolation, XML entity + body sanitization,
  * owner-transcript fence precedence, archive parsing (urls/jsonl/yt-dlp/csv/Takeout), lifecycle arg parsing,
- * native-Rust pre-work refusal, and engine-free CLI --help with closed stdin.
+ * pre-work refusal without raw SQL, and engine-free CLI --help with closed stdin.
  * 100% synthetic R34/R133-clean fixtures; zero live network calls.
  */
 import { describe, expect, test } from 'bun:test';
@@ -280,10 +280,10 @@ describe('published-works archive parser & lifecycle args', () => {
   });
 });
 
-describe('published-works Gate 7: Rust pre-work refusal & engine-free CLI help', () => {
-  test('native-only Rust engine refuses pre-work with engine_capability_missing and 0 HTTP calls', async () => {
+describe('published-works Gate 7: pre-work refusal & engine-free CLI help', () => {
+  test('an engine without raw SQL refuses pre-work with engine_capability_missing and 0 HTTP calls', async () => {
     let httpCalls = 0;
-    const mockRustEngine = { kind: 'rust', capabilities: new Set() } as unknown as BrainEngine;
+    const noSqlEngine = { kind: 'rust', capabilities: new Set() } as unknown as BrainEngine;
     const cfg = parsePublishedWorksSourceConfig({
       kind: 'published-works',
       pw_record: 'database',
@@ -299,7 +299,7 @@ describe('published-works Gate 7: Rust pre-work refusal & engine-free CLI help',
       }],
     });
     await expect(
-      runPublishedWorksSync(mockRustEngine, 'my-works', cfg, {}, {
+      runPublishedWorksSync(noSqlEngine, 'my-works', cfg, {}, {
         http: async () => { httpCalls++; throw new Error('must not be called'); },
       }),
     ).rejects.toMatchObject({ code: 'engine_capability_missing' });

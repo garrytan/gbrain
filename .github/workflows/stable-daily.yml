@@ -1,7 +1,7 @@
 name: Stable daily
 
 # The daily stable check (docs/RELEASING.md#daily-stable-check,
-# scripts/stable-daily.ts). Twice a day it promotes the newest release whose
+# scripts/stable-daily.ts). Eight times a day it promotes the newest release whose
 # exact tree passed the production soak with every integrity gate clean and
 # whose upgrade matrix run on that tag and tree is green, but only when a
 # reason exists: a merged PR labelled stable:important that is released but
@@ -31,6 +31,12 @@ on:
   schedule:
     - cron: '17 5 * * *'
     - cron: '17 13 * * *'
+    - cron: '17 15 * * *'
+    - cron: '17 16 * * *'
+    - cron: '17 17 * * *'
+    - cron: '17 18 * * *'
+    - cron: '17 19 * * *'
+    - cron: '17 21 * * *'
   workflow_dispatch:
     inputs:
       dry_run:

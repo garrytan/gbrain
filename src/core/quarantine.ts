@@ -3,8 +3,9 @@
  * content-quality gate writes (issue #1699).
  *
  * Why two markers, not one (Q1=A confidence split):
- *   - `quarantine` HIDES. Set ONLY for high-confidence junk (Cloudflare /
- *     CAPTCHA interstitial patterns + operator literals). The page lands
+ *   - `quarantine` HIDES. Set for the operator's own literals, and for the
+ *     built-in Cloudflare / CAPTCHA / error-page patterns when he chose them
+ *     (`runsJunkPatterns`). The page lands
  *     (reviewable via get_page / quarantine list) but writes zero chunks
  *     and is excluded from search via `QUARANTINE_FILTER_FRAGMENT`.
  *   - `content_flag` WARNS, does NOT hide. Set for the fuzzy markup-ratio

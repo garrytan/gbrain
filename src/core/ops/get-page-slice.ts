@@ -26,6 +26,7 @@
  * the returned text plus one segment and at most context paragraphs.
  */
 import { stepCodeFence } from '../fence-scan.ts';
+import { TIMELINE_LINE_RE } from '../timeline-citations.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
@@ -318,7 +319,9 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
     }
     // A table has no blank lines, so each row is its own record instead of one paragraph (#9104).
     const row = !l.continued && openFence === null && l.text.trimStart().startsWith('|');
-    if (para && !l.continued && (row || paraIsRow)) {
+    // Neither does a timeline: each dated entry is its own record, with the indented detail lines under it (#14736).
+    const entry = !l.continued && openFence === null && TIMELINE_LINE_RE.test(l.text);
+    if (para && !l.continued && (row || entry || paraIsRow)) {
       close(para);
       para = null;
     }

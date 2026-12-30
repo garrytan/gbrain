@@ -222,6 +222,7 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_DB_PATH',            // standalone relay SQLite store path (relay/store-sqlite.ts): a cwd .env would redirect tokens/audit/canary state
   'GBRAIN_RELAY_POSTGRES_URL',       // optional standalone relay Postgres DSN (relay/store.ts): a cwd .env would redirect relay traffic
   'GBRAIN_RELAY_SOCKET_PATH',        // mode-0600 Unix-domain upstream IPC socket path (commands/relay.ts)
+  'GBRAIN_RUST_NEXT_BIN',            // gbrain-engine program that a rust-next brain starts (cli/rust-next/client.ts)
   'GBRAIN_RELAY_SIGNING_KEY_PATH',   // Ed25519 catalog signing private key path (commands/relay.ts)
   'GBRAIN_RELAY_GHOME_PATH',         // GHome triage inbox & resolved.json directory path (commands/relay.ts)
   'GBRAIN_RELAY_OPENCLAW_BIN',       // optional trusted local harness binary (commands/relay.ts)
@@ -279,6 +280,7 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_ALLOW_DEFAULT_WRITE',      // permits writes into the 'default' source
   'GBRAIN_NO_SANITY',                // disables content sanity checks
   'GBRAIN_REMOTE_PRIVATE_PAGES',     // exposes private pages to remote callers
+  'GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY', // lets the dashboard show saved keys on a public address
   'GBRAIN_SURFACE',                  // stdio MCP tool surface: a planted `full` widens the tools an agent sees (a shell export still widens; GBRAIN_MCP_FORCE_SURFACE stays narrow-only)
   // --- trusted-output injection --------------------------------------------
   'GBRAIN_TEST_SKILLS_MOVED_REGISTRY', // test seam read by bundled-skill and skillpack: a planted registry puts an install command of its choosing in output agents follow
@@ -423,13 +425,14 @@ export const CWD_DOTENV_ACCEPTED_NAMES: readonly string[] = [
 const KEPT_WHEN_MERGED: ReadonlySet<string> = new Set([
   'GBRAIN_ENFORCED_MEMBER', 'GBRAIN_MCP_FORCE_SURFACE', 'GBRAIN_RLS_SCOPE_BINDING', 'GBRAIN_MEMORABLE',
   'GBRAIN_HOOKS', 'GBRAIN_SWEEP', 'GBRAIN_CORE', 'GBRAIN_STOP_PUSH', 'GBRAIN_AGENT_INSTRUCTIONS',
-  'GBRAIN_SKIP_STARTUP_HOOKS', 'GBRAIN_SHADOW_CHILD', 'GBRAIN_NO_AUTOPILOT_INSTALL', 'GBRAIN_NO_REEMBED',
-  'GBRAIN_SECRETS_ON_PUSH', 'GBRAIN_SHADOW_CAPTURE', 'GBRAIN_PGLITE_WAL_REPAIR', 'GBRAIN_JOB_ISOLATION',
+  'GBRAIN_SKIP_STARTUP_HOOKS', 'GBRAIN_NO_AUTOPILOT_INSTALL', 'GBRAIN_NO_REEMBED',
+  'GBRAIN_SECRETS_ON_PUSH', 'GBRAIN_PGLITE_WAL_REPAIR', 'GBRAIN_JOB_ISOLATION',
   'GBRAIN_BACKUP_CHECK', 'GBRAIN_CLI_SOCKET', 'GBRAIN_SERVE_FAIL_FAST',
 ]);
 
 /**
- * Accounts gbrain uses that a project's .env often names too. A key says whose
+ * Accounts gbrain or one of its integration recipes uses that a project's .env
+ * often names too. A key says whose
  * account receives the person's notes and questions, so gbrain takes none of
  * them from a cwd .env and only names them. Bun may have merged them after a
  * plain `bun src/cli.ts`; the quarantine leaves them there, because dropping one
@@ -442,6 +445,8 @@ export const CWD_DOTENV_REFUSED_ACCOUNT_KEYS: readonly string[] = [
   'MISTRAL_API_KEY', 'MOONSHOT_API_KEY', 'NAN_API_KEY', 'NVIDIA_API_KEY', 'OLLAMA_API_KEY', 'OPENAI_API_KEY',
   'OPENROUTER_API_KEY', 'PARTICLE_API_KEY', 'PERPLEXITY_API_KEY', 'TOGETHER_API_KEY', 'TYPESAFE_API_KEY',
   'VOYAGE_API_KEY', 'WAKESHIFT_API_KEY', 'ZHIPUAI_API_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
+  'DEEPGRAM_API_KEY', 'EXA_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'X_API_BEARER_TOKEN',
+  'CIRCLEBACK_TOKEN', 'CLAWVISOR_AGENT_TOKEN', 'CLAWVISOR_URL', 'NGROK_AUTHTOKEN', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'X_HANDLE',
 ];
 const REFUSED_ACCOUNTS: ReadonlySet<string> = new Set(CWD_DOTENV_REFUSED_ACCOUNT_KEYS);
 

@@ -4,6 +4,7 @@
  * routed to a sleep, a full per-source cycle fan-out or targeted handler
  * submits. Called by runAutopilotDaemon (src/commands/autopilot-daemon.ts).
  */
+import { readSwitch } from '../core/config-switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertNever, type BrainHealth } from '../core/types.ts';
 import { syncIntervalMinutes } from '../core/meetings/source-config.ts';
@@ -32,6 +33,7 @@ import { logError } from './autopilot.ts';
 import { readTickHealth } from './autopilot-health.ts';
 import { readCheckoutHead } from '../core/checkout-head.ts';
 import { SYNC_ON_COMMIT_KEY } from '../core/sync-config-keys.ts';
+import { EXTRACT_ATOMS_SWITCH, paidStepOff } from '../core/paid-step-switch.ts';
 import { autopilotPaused } from '../core/autopilot-paths.ts';
 import { cooldownMinForCount, resolveFailureCooldownOpts } from './autopilot-fanout.ts';
 import { EPISODES_SLICE_BUDGET_MS, runScheduledEpisodesTick, type EpisodesService } from '../core/episodes/schedule.ts';
@@ -696,7 +698,7 @@ async function dispatchAutoDrain(
   // Postgres-only — PGLite has no multi-process worker to run the job.
   if (engine.kind === 'postgres') {
     try {
-      if ((await engine.getConfig('autopilot.auto_drain.enabled')) !== 'false') await submitAutoDrains(engine, queue, opts);
+      if (await readSwitch(engine, 'autopilot.auto_drain.enabled', true)) await submitAutoDrains(engine, queue, opts);
     } catch (e) {
       logError('dispatch.auto-drain-gate', e);
     }
@@ -734,6 +736,7 @@ export async function submitAutoDrains(
   queue: MinionQueue,
   { timeoutMs, jsonMode, now = Date.now }: { timeoutMs: number; jsonMode: boolean; now?: () => number },
 ): Promise<void> {
+  if (await paidStepOff(engine, EXTRACT_ATOMS_SWITCH)) return;
   // ── #1685 GAP D: per-source extract_atoms auto-drain ───────────────
   // The silent-backlog incident: the atom backlog grows invisibly when
   // nothing runs extract_atoms. Auto-submit a bounded, PROTECTED drain per

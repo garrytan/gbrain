@@ -41,7 +41,7 @@
 import { attributionCompatible } from './attribution.ts';
 import type { NewFact, FactKind, FactVisibility } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
-import { computeEffectiveDate } from '../effective-date.ts';
+import { computeEffectiveDate, parseDateLoose } from '../effective-date.ts';
 
 /** #7247: the page dates that say when its content happened. A page's creation or import time is not one. */
 /**
@@ -51,8 +51,13 @@ import { computeEffectiveDate } from '../effective-date.ts';
  */
 export { UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { folderHoldingSlug, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
-import { facetOfMetric, PROFILE_METRIC_PREFIX } from '../profile/facets.ts';
+import { facetOfMetric } from '../profile/facets.ts';
+import { normalizeMetricLabel } from './typed-claim.ts';
+import { saysAllOf } from './restatement.ts';
+import { isExtractedSource } from './audit-sources.ts';
+export { METRIC_NORMALIZATION_MAP, normalizeMetricLabel } from './typed-claim.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
+import type { ClaimOrigin } from './claim-origin.ts';
 
 export const FACT_DATE_SOURCES: ReadonlySet<string> = new Set(['event_date', 'date', 'published', 'filename']);
 
@@ -81,6 +86,8 @@ export type FenceExtractedFact = NewFact & {
    * a supersession.
    */
   superseded_by_row?: number;
+  /** Who made the claim, as its cell says (claim-origin.ts): a row new to the database is trusted no more than that. */
+  claim_origin?: ClaimOrigin;
 };
 
 /**
@@ -97,31 +104,46 @@ export const FENCE_SOURCE_DEFAULT = 'fence:reconcile';
 /**
  * #1781: duplicate ACTIVE fence rows (same claim and source) index once.
  * Rows two different known speakers asserted are not duplicates (attribution.ts),
- * nor are memory/unattributed rows held for two different entities (GST-2492).
+ * nor are memory/unattributed rows held for two different entities (GST-2492),
+ * nor is a row that states a date or a typed claim the earlier one does not
+ * (restatement.ts: `remember` saved each month's figure). Rows gbrain extracted
+ * itself carry the date they were extracted for, so there the text decides.
  * Returns the row numbers of the later copies, which extract_facts leaves
  * out of the index. A struck history row never collapses with an active row
  * that carries the same text, so a claim that reverts to an earlier value
  * stays active.
  */
 export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
-  const seen = new Map<string, Array<ParsedFact['attributedTo']>>();
+  const seen = new Map<string, ParsedFact[]>();
   const duplicates = new Set<number>();
   for (const f of facts) {
     if (!f.active) continue;
     const key = `${f.claim}\u0000${f.source ?? FENCE_SOURCE_DEFAULT}\u0000${f.entity ?? ''}`;
-    const speakers = seen.get(key) ?? [];
-    if (speakers.some(s => attributionCompatible(s, f.attributedTo))) duplicates.add(f.rowNum);
-    else seen.set(key, [...speakers, f.attributedTo]);
+    const kept = seen.get(key) ?? [];
+    if (kept.some(k => attributionCompatible(k.attributedTo, f.attributedTo) && (isExtractedSource(f.source) || saysAllOf(cellDetails(k), cellDetails(f))))) duplicates.add(f.rowNum);
+    else seen.set(key, [...kept, f]);
   }
   return duplicates;
 }
 
-function parseValidDate(s: string | undefined): Date | undefined {
-  if (!s) return undefined;
-  // Be lenient on date shape — accept 'YYYY-MM-DD' or full ISO.
-  // Invalid → undefined (caller decides whether to default or skip).
-  const d = new Date(s);
-  return Number.isFinite(d.getTime()) ? d : undefined;
+/** What a fence row says beside its text; an undated claim has no save time there, so two undated ones are as of the same day. */
+export const cellDetails = (f: ParsedFact) => ({ fact: f.claim, valid_from: parseValidDate(f.validFrom) ?? null, valid_until: parseValidUntil(f.validUntil) ?? null, created_at: new Date(0),
+  claim_metric: f.claimMetric ?? null, claim_value: f.claimValue ?? null, claim_unit: f.claimUnit ?? null, claim_period: f.claimPeriod ?? null });
+
+/** The date a fence cell names, read like a page date; undefined when it names none (caller decides whether to default or skip). */
+export function parseValidDate(s: string | undefined): Date | undefined {
+  return parseDateLoose(s) ?? undefined;
+}
+
+/**
+ * An end written with only a year or a month and a year (`end of 2027`, `June 2027`) is that period's last day, so a
+ * fact that still holds is never closed at its start (#13158). A month this reader does not know ends with the year.
+ */
+export function parseValidUntil(s: string | undefined): Date | undefined {
+  const date = parseValidDate(s);
+  if (!date || !/^\D*\d{4}\D*$/.test(s!) || !/\p{L}/u.test(s!)) return date;
+  const month = date.getUTCMonth() > 0 || /\bjan(?:uary)?\b/i.test(s!) ? date.getUTCMonth() : 11;
+  return new Date(Date.UTC(date.getUTCFullYear(), month + 1, 0));
 }
 
 /**
@@ -159,69 +181,6 @@ export interface ExtractFromFenceOpts {
    * treated identically: fall through to behavior (3).
    */
   pageEffectiveDate?: Date | null;
-}
-
-/**
- * v0.35.4 (D-ENG-4) — normalized metric vocabulary.
- *
- * Seed map for common founder/company metrics. Free-text labels normalize
- * to lowercase snake_case so trajectory queries don't fragment across
- * capitalization variants. Unknown labels still pass through (lowercased
- * + spaces → underscores) so the user can author arbitrary metrics
- * without a code change. Exported so tests can pin the map.
- */
-export const METRIC_NORMALIZATION_MAP: ReadonlyMap<string, string> = new Map([
-  // Revenue / financial
-  ['mrr', 'mrr'],
-  ['monthly recurring revenue', 'mrr'],
-  ['arr', 'arr'],
-  ['annual recurring revenue', 'arr'],
-  ['revenue', 'revenue'],
-  ['burn', 'burn_rate'],
-  ['burn rate', 'burn_rate'],
-  ['runway', 'runway'],
-  ['cash', 'cash'],
-  ['gross margin', 'gross_margin'],
-  // Funding
-  ['fundraise', 'fundraise'],
-  ['raise', 'fundraise'],
-  // People
-  ['headcount', 'headcount'],
-  ['team size', 'team_size'],
-  ['team', 'team_size'],
-  // Users / engagement
-  ['users', 'users'],
-  ['mau', 'mau'],
-  ['monthly active users', 'mau'],
-  ['dau', 'dau'],
-  ['daily active users', 'dau'],
-  ['churn', 'churn_rate'],
-  ['churn rate', 'churn_rate'],
-  // Unit economics
-  ['cac', 'cac'],
-  ['ltv', 'ltv'],
-]);
-
-/**
- * Normalize a free-text metric label to lowercase snake_case. Known
- * labels (seed map above) map to canonical names; unknown labels are
- * lowercased + whitespace-collapsed → underscores. Returns undefined for
- * empty / whitespace-only input so the caller can treat it as "no
- * metric set" without an extra null check.
- */
-export function normalizeMetricLabel(raw: string | undefined | null): string | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed) return undefined;
-  // Lane 3 P1: a profile.<facet> metric with a valid facet (profile/facets.ts) is kept as written; any other profile.* label normalizes as before.
-  const facet = facetOfMetric(trimmed);
-  if (facet) return PROFILE_METRIC_PREFIX + facet;
-  const seed = METRIC_NORMALIZATION_MAP.get(trimmed);
-  if (seed) return seed;
-  // Collapse runs of whitespace to single underscore, strip non-alphanumeric
-  // edges. Allows users to write "Net Promoter Score" → `net_promoter_score`
-  // without registering it.
-  return trimmed.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
 }
 
 const NOT_A_RAISE = /valuation|price|cap|share|equity|stake|ownership|dilution|acquisition|revenue|pct|percent|count|number|date|multiple|investor|runway|month|interest|loan|target|need|trip|rate|burn/;
@@ -270,7 +229,7 @@ export function extractFactsFromFenceText(
     // consolidator phase populates it later from the newer row's
     // valid_from.
     let validUntil: Date | null;
-    const explicitUntil = parseValidDate(f.validUntil);
+    const explicitUntil = parseValidUntil(f.validUntil);
     if (explicitUntil) {
       validUntil = explicitUntil;
     } else if (!f.active && (f.forgotten || f.supersededBy === undefined)) {
@@ -324,6 +283,7 @@ export function extractFactsFromFenceText(
       claim_unit:   f.claimUnit ?? null,
       claim_period: f.claimPeriod ?? null,
       attributed_to: f.attributedTo ?? null,
+      ...(f.origin ? { claim_origin: f.origin } : {}),
     };
     return row;
   });

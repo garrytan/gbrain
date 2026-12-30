@@ -1,9 +1,10 @@
 /**
  * The provider keys saved in the credential vault (`~/.gbrain/credentials.json`, written by the connections API and
  * `gbrain creds set`) that GBrain's own AI calls may use. `mergedProviderEnv` folds them in below the environment and
- * config.json, so both still win. Only the `default` account of the four providers in SAVED_KEY_PROVIDERS counts.
+ * config.json, so both still win, except over a key marked `meta.use_first_at`: its owner typed it on the connections
+ * page to be used first (`firstSavedKeys`). Only the `default` account of the four providers in SAVED_KEY_PROVIDERS counts.
  *
- * A saved key is not used when:
+ * A saved key, marked or not, is not used when:
  *   - this process is on a mounted brain or has opened one, or which brain is meant cannot be resolved: the vault belongs to the home
  *     folder's own brain;
  *   - it waits: it was saved by a release that never used saved keys (or came in through `gbrain creds import`), and its
@@ -14,7 +15,7 @@
  *   - the brain's own settings send the provider's calls to another address: whoever can write to a shared brain could
  *     otherwise collect the key.
  *
- * Reads are three stats until a file changes. Nothing here returns or prints a key except `savedProviderKeys`.
+ * Reads are three stats until a file changes. Nothing here returns or prints a key except `savedProviderKeys` and `firstSavedKeys`.
  */
 import { readFileSync, statSync } from 'node:fs';
 import { HOST_BRAIN_ID, mountedBrainOpened } from '../brain-registry.ts';
@@ -23,7 +24,7 @@ import { getCliOptions } from '../cli-options.ts';
 import { configPath } from '../config.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
 import { readConfigFileStrict } from '../gbrain-home-guard.ts';
-import { credentialsPath, parseVaultFile, readUsedKeys, usedKeysPath, type CredentialEntry, type GitHubSourceYes } from '../creds/vault.ts';
+import { credentialsPath, readUsedKeys, readVaultFileNow, usedKeysPath, type CredentialEntry, type GitHubSourceYes } from '../creds/vault.ts';
 
 export interface SavedKeyProvider { provider: string; name: string; env: string }
 
@@ -44,7 +45,8 @@ const isService = (p: SavedKeyProvider): boolean => SERVICE_KEY_PROVIDERS.some(s
 
 export type SavedKeyState = 'none' | 'usable' | 'waiting' | 'declined' | 'off' | 'removed' | 'expired' | 'redirected' | 'config_unreadable' | 'other_brain' | 'brain_unclear' | 'unreadable';
 /** `stopped`: GBrain called the provider with a saved key before and may not now, so the provider refuses instead of handing its work to another one. */
-export interface SavedKeyStatus extends SavedKeyProvider { id: string; state: SavedKeyState; stopped: boolean }
+/** `first`: the saved key is marked to go before every other key. It is used that way only while `state` is 'usable'. */
+export interface SavedKeyStatus extends SavedKeyProvider { id: string; state: SavedKeyState; stopped: boolean; first: boolean }
 
 export const savedKeyId = (provider: string): string => `${provider}:default`;
 
@@ -79,7 +81,8 @@ function configReadable(): boolean {
   return configSeen.readable;
 }
 
-interface VaultRead { revision: string; entries: Record<string, CredentialEntry> | null; used: Record<string, string>; expiries: number[] }
+/** `keyFile`: where the machine key is that opens an encrypted vault. */
+interface VaultRead { revision: string; keyFile: string | null; entries: Record<string, CredentialEntry> | null; used: Record<string, string>; expiries: number[] }
 let cached: VaultRead | null = null;
 /** Every saved provider key this process has read, so a call that was under way when its key was removed is still scrubbed from the error. */
 const seen = new Set<string>();
@@ -89,8 +92,9 @@ export const seenSavedKeys = (): Record<string, string> => Object.fromEntries([.
 function readVault(): VaultRead {
   const vaultFile = fileRevision(credentialsPath);
   const usedFile = fileRevision(() => usedKeysPath(credentialsPath()));
-  const revision = `${vaultFile}|${usedFile}`;
-  if (cached?.revision === revision) return cached;
+  const revisionWith = (keyFile: string | null) => `${vaultFile}|${usedFile}|${keyFile === null ? '' : fileRevision(() => keyFile)}`;
+  if (cached?.revision === revisionWith(cached?.keyFile ?? null)) return cached;
+  let keyFile: string | null = null;
   let entries: Record<string, CredentialEntry> | null = {};
   let used: Record<string, string> = {};
   if (usedFile !== 'absent') {
@@ -102,15 +106,18 @@ function readVault(): VaultRead {
   if (entries && vaultFile !== 'absent') {
     try {
       const raw = readFileSync(credentialsPath(), 'utf-8');
-      const file = raw.trim() === '' ? null : parseVaultFile(raw);
-      entries = file?.credentials ?? {};
+      if (raw.trim() !== '') {
+        const read = readVaultFileNow(raw);
+        keyFile = read.keyFile;
+        entries = read.file?.credentials ?? null; // null: encrypted, and this computer's machine key doesn't open it
+      }
     } catch { // silent-read-ok: reported as state 'unreadable'; the parse error itself can quote a secret
       entries = null;
     }
   }
   const saved = ALL_SAVED_KEY_PROVIDERS.flatMap(p => entries?.[savedKeyId(p.provider)] ?? []);
   for (const { secret } of saved) if (secret?.token?.trim()) seen.add(secret.token.trim());
-  cached = { revision, entries, used, expiries: saved.map(e => Date.parse(e.secret?.expiry ?? '')).filter(Number.isFinite) };
+  cached = { revision: revisionWith(keyFile), keyFile, entries, used, expiries: saved.map(e => Date.parse(e.secret?.expiry ?? '')).filter(Number.isFinite) };
   return cached;
 }
 
@@ -152,18 +159,26 @@ export function savedKeyStatuses(providers: readonly SavedKeyProvider[] = SAVED_
   return providers.map(p => {
     const id = savedKeyId(p.provider);
     const state = entries ? stateOf(p.env, entries[id], !!used[id], brain) : 'unreadable';
-    return { ...p, id, state, stopped: !!used[id] && state !== 'usable' && brain() === 'home' };
+    return { ...p, id, state, stopped: !!used[id] && state !== 'usable' && brain() === 'home', first: !!entries?.[id]?.meta?.use_first_at };
   });
 }
 
-/** The saved keys GBrain's AI calls may use, by the env name a recipe reads. */
-export function savedProviderKeys(): Record<string, string> {
+function usableKeys(which: (status: SavedKeyStatus) => boolean): Record<string, string> {
   const { entries } = readVault();
   if (!entries) return {};
   const out: Record<string, string> = {};
-  for (const s of savedKeyStatuses()) if (s.state === 'usable') out[s.env] = entries[s.id]!.secret.token!.trim();
+  for (const s of savedKeyStatuses()) if (s.state === 'usable' && which(s)) out[s.env] = entries[s.id]!.secret.token!.trim();
   return out;
 }
+
+/** The saved keys GBrain's AI calls may use, by the env name a recipe reads. */
+export const savedProviderKeys = (): Record<string, string> => usableKeys(() => true);
+
+/** Those of them that go before a key from the environment, config.json or the brain's settings. */
+export const firstSavedKeys = (): Record<string, string> => usableKeys(s => s.first);
+
+/** Whether a key saved now with the wish to go first would be used on this process's brain. */
+export const savedKeyCanGoFirst = (envName: string): boolean => vaultBrain() === 'home' && configReadable() && !redirected.has(envName) && readVault().entries !== null;
 
 /** The saved Exa or GitHub key, while its owner lets GBrain use it. */
 export function savedServiceKey(provider: 'exa' | 'github'): string | null {
@@ -203,7 +218,7 @@ export function savedKeyReason(status: SavedKeyStatus): string | null {
       return `A saved ${status.name} key (${status.id}) exists, but it belongs to this computer's main brain and isn't used for a mounted brain. Set ${status.env} to use a key here.`;
     case 'brain_unclear':
       return `A saved ${status.name} key (${status.id}) exists, but GBrain can't tell which brain is meant here, so it isn't used. Run \`gbrain mounts list\`, or set ${status.env}.`;
-    case 'unreadable': return `The saved keys can't be read, so none of them is used. Check ${credentialsPath()} and used-provider-keys.json beside it.`;
+    case 'unreadable': return `The saved keys can't be read, so none of them is used. ${cached?.keyFile != null ? 'They are encrypted and don\'t open with this computer\'s machine key. Run `gbrain creds encrypt`; it repairs that or says what is missing.' : `Check ${credentialsPath()} and used-provider-keys.json beside it.`}`;
     default: { const never: never = status.state; return never; }
   }
 }

@@ -138,6 +138,32 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         });
       }, 240_000);
 
+      test('#14756: a held result goes once the page as it is now was judged to have no events; until then it stays', async () => {
+        await world(databaseUrl, async w => {
+          const holds = async () => (await w.engine.executeRaw<{ held_reason: string }>(
+            "SELECT held_reason FROM derived_generations WHERE kind='chronicle_event' AND state='held'")).map(row => row.held_reason);
+          const release: GenerationsSelection = { kind: 'chronicle-event', mode: 'release-held', held: true };
+          await w.put(DEPTH, BODY);
+          await w.judge(['Alice agreed to ship the beta', 'Bob owns the launch email', 'Carol books the venue', 'Dan drafts the agenda']);
+          await w.put(DEPTH, `${BODY} v2.`);
+          await w.judge(['Alice agreed to ship the beta']);
+          await w.judge([]);
+          expect(await holds()).toEqual(['shrunk']);
+          expect((await repair(w.engine, release)).listing?.map(row => row.class)).toEqual(['release-held']);
+          await w.put(DEPTH, `${BODY} v3.`);
+          await w.judge(null);
+          expect(await holds()).toEqual(['shrunk']);
+          const refused = await repair(w.engine, release);
+          expect(refused.listing?.map(row => row.class)).toEqual(['refused']);
+          await w.put(DEPTH, `${BODY} v4.`);
+          await w.judge([]);
+          await w.judge([]);
+          expect(await holds()).toEqual([]);
+          expect(JSON.stringify(refused)).toContain('drops it once the page as it is now has been judged');
+          expect((await eventState(w.engine)).map(e => [e.deleted, e.projections])).toEqual([[false, 1], [false, 1], [false, 1], [false, 1]]);
+        });
+      }, 240_000);
+
       test('C-6: a deleted depth page retires its events through originGone', async () => {
         await world(databaseUrl, async w => {
           await w.put(DEPTH, BODY);

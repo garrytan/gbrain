@@ -74,7 +74,7 @@ describe('gbrain repair split-facts', () => {
     // A preview writes nothing.
     expect((await engine.readPageSnapshot(slug, { sourceId }))!.page.compiled_truth).toContain(FACTS_FENCE_BEGIN);
 
-    const expect_ = preview.apply_command.split('--expect ')[1];
+    const expect_ = preview.apply_command!.split('--expect ')[1];
     const applied = await (await repairRunner(engine, { apply: true, logger })).run('split-facts', scope, { explicit: true, sourceFlag: sourceId, expect: expect_ });
     expect(applied.applied).toBe(1);
     const after = (await engine.readPageSnapshot(slug, { sourceId }))!;

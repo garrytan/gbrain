@@ -12,6 +12,7 @@
  * against the tmp home. Follows test/hook-command.serial.test.ts exactly for
  * env save/restore + tmp GBRAIN_HOME + collectStdout + runHook.
  */
+import { noteRemoteVerdict } from '../src/core/repo-visibility.ts';
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -241,6 +242,17 @@ describe('user-prompt backup banner (hook-banner channel)', () => {
     expect(bannerEntries).toHaveLength(1);
     expect(bannerEntries[0]!.declined_count).toBe(1);
     expect(state.global_shown_count).toBe(1);
+  });
+
+  test('the public-repository warning of a push nobody watched is shown at the next prompt, once', async () => {
+    noteRemoteVerdict('https://github.com/acme-example/widget-co.git', { verdict: 'public', via: 'rest', detail: 'public', rungs: [] }, { seen: false });
+    const prompt = async () => {
+      const out = collectStdout();
+      expect(await runHook(['user-prompt'], { ...out.io, stdin: '{}' })).toBe(0);
+      return out.get();
+    };
+    expect((JSON.parse(await prompt()) as { systemMessage?: string }).systemMessage).toContain('NOTICE: https://github.com/acme-example/widget-co.git is a public repository');
+    expect(await prompt()).not.toContain('public repository');
   });
 
   test('push-failure banner outranks the backup banner (single banner slot)', async () => {

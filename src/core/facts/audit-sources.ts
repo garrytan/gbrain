@@ -99,3 +99,22 @@ export function outcomeExtractorVersion(context: string | null | undefined): num
   const match = context ? EXTRACTOR_VERSION_RE.exec(context) : null;
   return match ? Number(match[1]) : null;
 }
+
+/** Every provenance tag the facts backstop writes (capture-sources.ts). */
+export const FACTS_BACKSTOP_SOURCES = [
+  'sync:import',
+  'mcp:put_page',
+  'mcp:extract_facts',
+  'file_upload',
+  'code_import',
+  'hook:compact',
+  'hook:writeback',
+  'sweep:corpus',
+] as const;
+
+const EXTRACTED: ReadonlySet<string> = new Set(FACTS_BACKSTOP_SOURCES);
+
+/** Whether gbrain's own extraction wrote the row: its text is a caller's or a page's, its dates and claim fields are gbrain's reading of it. */
+export function isExtractedSource(source: string | null | undefined): boolean {
+  return source != null && (EXTRACTED.has(source) || source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX));
+}

@@ -537,7 +537,7 @@ function withSavedKeys(check: Pick<Check, 'status' | 'message' | 'details'>): ty
   const saved = savedKeyStatuses(ALL_SAVED_KEY_PROVIDERS).filter(s => s.state !== 'none');
   if (!saved.length) return check;
   const lines = saved.map(s => s.state === 'usable'
-    ? `The saved ${s.name} key (${s.id}) is on, ${SAVED_KEY_PROVIDERS.some(p => p.provider === s.provider) ? `background jobs included, unless ${s.env} or config.json supplies one` : `unless ${s.env} is set${s.provider === 'github' ? ', for the GitHub sources you allowed it for' : ''}`}; stop it with \`gbrain creds use ${s.provider} off\`.`
+    ? `The saved ${s.name} key (${s.id}) is on, ${s.first ? `background jobs included, and goes before ${s.env} and config.json` : SAVED_KEY_PROVIDERS.some(p => p.provider === s.provider) ? `background jobs included, unless ${s.env} or config.json supplies one` : `unless ${s.env} is set${s.provider === 'github' ? ', for the GitHub sources you allowed it for' : ''}`}; stop it with \`gbrain creds use ${s.provider} off\`.`
     : savedKeyReason(s));
   const unused = saved.some(s => s.state === 'waiting' || s.state === 'expired' || s.state === 'unreadable');
   return { ...check, status: unused && check.status === 'ok' ? 'warn' : check.status, message: `${check.message} ${lines.join(' ')}`,

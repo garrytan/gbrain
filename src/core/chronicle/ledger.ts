@@ -10,11 +10,11 @@ import { derivedExtractionSkip } from '../persistence/derived-extraction-gate.ts
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { CHRONICLE_ACTIVATED_AT_KEY, autoChronicleSetting, chronicleSettings, type ChronicleSettings } from './config.ts';
-import { CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow, type ChronicleTrigger } from './contract.ts';
+import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow, type ChronicleTrigger } from './contract.ts';
 import { isChronicleEligible, isChronicleShaped } from './eligibility.ts';
 import { chronicleBackstopReceipt, type ChronicleBackstopReceipt, type ChronicleReasonCode, type ChronicleReasonContext } from './reasons.ts';
 
-/** Publications that import page content and therefore carry a decision (C1). */
+/** Publications that import page content and therefore carry a decision (C1); every other write only carries a waiting one along. */
 const DECIDING_OPERATIONS = new Set(['put_page', 'capture', 'edit_page', 'append_page', 'restore_page', 'revert_version']);
 const DECIDING_INTENTS = new Set(['managed_sync_import', 'connector_v2_import']);
 /** Skip reasons after which an earlier extracted generation of the page is retired (E8). */
@@ -126,6 +126,12 @@ export interface ChronicleRowWrite {
   nextAttemptAt: Date | null;
 }
 
+/** Whether a decision for content that already has a row `c` may replace that row; the rules are upsertChronicleRow's. */
+const REPLACEABLE_ROW_SQL = `NOT (EXCLUDED.trigger='auto' AND c.trigger='backfill' AND c.state IN ('pending','failed'))
+       AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer
+         WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
+           AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at))`;
+
 /**
  * Record a decision. An extracted row stays extracted unless a later
  * generation of the page was extracted after it (A→B→A re-extracts A once,
@@ -143,15 +149,42 @@ export async function upsertChronicleRow(engine: BrainEngine, w: ChronicleRowWri
        principal_kind=EXCLUDED.principal_kind, principal_id=EXCLUDED.principal_id, request_id=EXCLUDED.request_id,
        no_extract=EXCLUDED.no_extract, next_attempt_at=EXCLUDED.next_attempt_at, decided_at=now(), updated_at=now(),
        campaign_id=NULL, attempt_cap_usd=NULL, max_attempts=NULL, pricing_policy=NULL, campaign_max_usd=NULL
-     WHERE NOT (EXCLUDED.trigger='auto' AND c.trigger='backfill' AND c.state IN ('pending','failed'))
-       AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer
-         WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
-           AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at))
+     WHERE ${REPLACEABLE_ROW_SQL}
      RETURNING page_id`,
     [w.sourceId, w.pageId, w.contentHash, CHRONICLE_EXTRACTOR_VERSION, w.slug, w.state, w.reason, w.trigger,
       w.principalKind ?? null, w.principalId ?? null, w.requestId ?? null, w.noExtract === true,
       w.nextAttemptAt ? w.nextAttemptAt.toISOString() : null]);
   return written.length > 0;
+}
+
+/**
+ * #9636, #14088: a write that decides nothing about extraction (a link, a tag, a timeline entry, a lint fix) publishes new
+ * content, and the queue is keyed by content. When the page's latest decision still waits to run or to be retried, the new
+ * content takes it over as it stands: the first writer's grant, the settle time, the retry count and date, and a backfill's
+ * cap. The executor rechecks eligibility before any call. The row of the replaced content stays for the spend it recorded.
+ */
+async function carryWaitingChronicleRow(tx: BrainEngine, sourceId: string, page: PageSnapshot['page']): Promise<void> {
+  await tx.executeRaw(
+    `INSERT INTO chronicle_page_state AS c (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger,
+       principal_kind, principal_id, request_id, no_extract, attempts, next_attempt_at, decided_at,
+       campaign_id, attempt_cap_usd, max_attempts, pricing_policy, campaign_max_usd)
+     SELECT w.source_id, w.page_id, $3, w.extractor_version, $5, w.state, w.reason, w.trigger,
+       w.principal_kind, w.principal_id, w.request_id, w.no_extract, w.attempts, w.next_attempt_at, w.decided_at,
+       w.campaign_id, w.attempt_cap_usd, w.max_attempts, w.pricing_policy, w.campaign_max_usd
+       FROM (SELECT * FROM chronicle_page_state
+         WHERE source_id=$1 AND page_id=$2 AND extractor_version=$4 AND reason IS DISTINCT FROM 'superseded'
+         ORDER BY decided_at DESC, updated_at DESC LIMIT 1) w
+      WHERE w.content_hash <> $3 AND NOT w.no_extract
+        AND (w.state='pending' OR (w.state='failed' AND w.attempts < COALESCE(w.max_attempts, $6)
+          AND (w.next_attempt_at IS NOT NULL OR w.reason IN ('judge_llm_unavailable','no_pricing'))))
+     ON CONFLICT (source_id, page_id, content_hash, extractor_version) DO UPDATE SET
+       slug=EXCLUDED.slug, state=EXCLUDED.state, reason=EXCLUDED.reason, trigger=EXCLUDED.trigger,
+       principal_kind=EXCLUDED.principal_kind, principal_id=EXCLUDED.principal_id, request_id=EXCLUDED.request_id,
+       no_extract=EXCLUDED.no_extract, attempts=GREATEST(c.attempts, EXCLUDED.attempts), next_attempt_at=EXCLUDED.next_attempt_at,
+       decided_at=EXCLUDED.decided_at, updated_at=now(), campaign_id=EXCLUDED.campaign_id, attempt_cap_usd=EXCLUDED.attempt_cap_usd,
+       max_attempts=EXCLUDED.max_attempts, pricing_policy=EXCLUDED.pricing_policy, campaign_max_usd=EXCLUDED.campaign_max_usd
+     WHERE ${REPLACEABLE_ROW_SQL}`,
+    [sourceId, Number(page.id), String(page.content_hash), CHRONICLE_EXTRACTOR_VERSION, page.slug, CHRONICLE_DEFAULTS.maxAttempts]);
 }
 
 /** Does an extracted generation with events exist for this page (so an ineligible revision must retire it)? */
@@ -179,9 +212,7 @@ export async function recordChronicleDecision(tx: BrainEngine, row: DecidingRequ
   const kind = typeof row.intent?.kind === 'string' ? row.intent.kind : null;
   const page = snapshot.page;
   if (!DECIDING_OPERATIONS.has(row.operation) && !(row.operation === 'submit_job' && kind && DECIDING_INTENTS.has(kind))) {
-    // #9636: add_link authors no content; it only carries a still-pending automatic decision to the revision it publishes.
-    if (row.operation !== 'add_link' || !(await tx.executeRaw(`SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND state='pending'
-      AND trigger='auto' AND no_extract=false AND extractor_version=$3 LIMIT 1`, [row.source_id, Number(page.id), CHRONICLE_EXTRACTOR_VERSION])).length) return;
+    return carryWaitingChronicleRow(tx, row.source_id, page);
   }
   const base = { sourceId: row.source_id, pageId: Number(page.id), contentHash: String(page.content_hash), slug: page.slug,
     trigger: 'auto' as const, principalKind: row.principal_kind ?? null, principalId: row.principal_id ?? null, requestId: row.id };

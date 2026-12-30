@@ -21,10 +21,13 @@
 
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
+  closeSync,
   existsSync,
+  fchmodSync,
+  fchownSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -32,8 +35,17 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
+
+/** `path` below its nearest folder that exists, as a real path. A link at `path` itself is not followed. */
+export function realLocation(path: string): { dir: string; file: string } {
+  const full = resolve(path);
+  let dir = dirname(full);
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  const real = realpathSync(dir);
+  return { dir: real, file: join(real, relative(dir, full)) };
+}
 
 /** Resolve the write target through symlinks, INCLUDING dangling ones.
  * existsSync follows symlinks, so a DANGLING link reads "absent" and a bare
@@ -41,7 +53,7 @@ import { assertNotLossyRewrite } from '../lossy-rewrite.ts';
  * link text is resolved hop by hop (relative to each link's dir, bounded
  * against loops) and the write lands at the final target, preserving the
  * link the same way the live-symlink realpath branch does. */
-function resolveWriteTarget(path: string): string {
+export function resolveWriteTarget(path: string): string {
   if (existsSync(path)) {
     // TOCTOU guard: the file can vanish between existsSync and realpathSync
     // (a concurrent unlink), which would throw a raw ENOENT out of a writer
@@ -59,7 +71,13 @@ function resolveWriteTarget(path: string): string {
     try {
       st = lstatSync(target);
     } catch {
-      return target; // truly absent — fresh-file target
+      // Truly absent: a fresh-file target. `link/..` goes up from where the link leads, which only the system resolves.
+      let folder = dirname(target);
+      if (folder.split(/[\\/]/).includes('..')) {
+        while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+        target = join(realpathSync.native(folder), relative(folder, target));
+      }
+      return realLocation(target).file;
     }
     if (!st.isSymbolicLink()) return target;
     const linkText = readlinkSync(target);
@@ -71,12 +89,15 @@ function resolveWriteTarget(path: string): string {
 export function atomicWriteTextFile(
   path: string,
   text: string,
-  opts?: { freshMode?: number; forceMode?: number },
+  /** `beforeReplace` runs once the new text is staged, right before it replaces the file; a throw leaves the file as it is. */
+  opts?: { freshMode?: number; forceMode?: number; beforeReplace?: () => void },
 ): void {
   const target = resolveWriteTarget(path);
   assertNotLossyRewrite(target, text);
   mkdirSync(dirname(target), { recursive: true });
   let mode: number | undefined;
+  // Root rewriting someone's file must not take it from them.
+  const owner = process.getuid?.() === 0 ? statSync(target, { throwIfNoEntry: false }) : undefined;
   if (opts?.forceMode !== undefined) {
     mode = opts.forceMode;
   } else {
@@ -91,8 +112,14 @@ export function atomicWriteTextFile(
   // turned into a directory, …) must not leak the tmp file next to the
   // user's config — unlink it best-effort and rethrow the original error.
   try {
-    writeFileSync(tmp, text, { encoding: 'utf8', ...(mode !== undefined ? { mode } : {}) });
-    if (mode !== undefined) chmodSync(tmp, mode);
+    // Everything goes through the one handle that created the file, never through its name again.
+    const fd = openSync(tmp, 'wx', mode ?? 0o666);
+    try {
+      writeFileSync(fd, text, { encoding: 'utf8' });
+      if (owner && owner.uid !== 0) fchownSync(fd, owner.uid, owner.gid);
+      if (mode !== undefined) fchmodSync(fd, mode);
+    } finally { closeSync(fd); }
+    opts?.beforeReplace?.();
     renameSync(tmp, target);
   } catch (e) {
     try {

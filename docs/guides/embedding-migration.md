@@ -17,10 +17,10 @@ command. It uses the same flags, preview, consent and verification workflow.
 gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --dry-run
 
 # After reviewing the plan, run with interactive confirmation.
-gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --max-cost-usd 1
+gbrain migrate embeddings --to voyage:voyage-4 --dim 1024
 
-# Only after explicit approval: --yes is required non-interactively, else exit 2.
-gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --max-cost-usd 1 --yes
+# Only after explicit approval: --yes is required non-interactively, else exit 3.
+gbrain migrate embeddings --to voyage:voyage-4 --dim 1024 --yes
 ```
 
 `--dim <N>` overrides the target width; it defaults to the provider recipe's
@@ -70,13 +70,14 @@ even if a custom base URL still serves its old model.
    (pages whose chunks were embedded without a provenance stamp). Prices the re-embed
    from the pricing table; unknown providers print "estimate unavailable"
    instead of a fabricated number.
-2. **Consent gate.** Prints the plan; requires an interactive `y` or `--yes`,
-   plus a finite `--max-cost-usd` total authorization for a new migration.
-   Non-TTY without `--yes` refuses with exit 2 (mirrors the `reindex-code`
+2. **Consent gate.** Prints the plan; requires an interactive `y` or `--yes`.
+   That yes authorizes the printed worst case as the migration's total, unless
+   you set another finite total with `--max-cost-usd`.
+   Non-TTY without `--yes` refuses with exit 3 (mirrors the `reindex-code`
    gate in [spend-controls](../operations/spend-controls.md)). Unlike the pure
    cost gates there, `spend.posture=tokenmax` does **not** bypass this one:
    this gate guards both destructive work and bounded provider attempts.
-   `--yes` confirms the operation; it does not waive the cap. The plan prints a
+   On a resumed run `--yes` keeps the total authorized before. The plan prints a
    **worst-case authorization** beside the estimate: every planned provider
    request (probes, chunks per page, chunks that projection recovery will
    rebuild, fact batches, smoke-check queries) at its
@@ -161,7 +162,7 @@ even if a custom base URL still serves its old model.
 
 Legacy saved facts have no recorded embedding model until they are repaired.
 Exact-text duplicate detection still works, but semantic duplicate detection
-and consolidation do not compare these unverified vectors. Preview the scoped
+do not compare these unverified vectors. Preview the scoped
 work with `gbrain embed --facts --stale --source 'source-example' --dry-run --json`;
 repair requires explicit `--yes --max-cost-usd <amount>` authorization. No paid
 re-embedding is started automatically on upgrade. Existing page vectors with a
@@ -207,6 +208,7 @@ brain selection when inspecting status; do not blindly retry or reset the migrat
 | `apply_failed` (operation: `failed`) | Inspect the specific blocker first. Restore an archived source with `gbrain sources restore <id>` only after owner approval; unsealed unsupported projections need their original importer. Resolve configuration, database, or ownership errors before retrying. | Canonical repairs, schema/config changes, vectors, and debits may have committed in earlier phases. |
 | `retained_vectors_blocked` within `apply_failed` (operation: `failed`) | Inspect both the retained page-chunk/fact/take counts and the archived-page blocked-work count. Migration can lack an eligible rebuild path even when vectors are already missing. Preserve the data and obtain the owner's retention/recovery decision before retrying. | Refusal does not undo earlier committed progress or authorization debits. |
 | `retained_vector_check_failed` within `apply_failed` (operation: `failed`) | Rebuildability could not be established. Inspect the same selected brain's status and database/schema/embedding-registry access; restore reliable inspection before retrying. Do not interpret an unavailable census as zero blockers. | This phase is refused; the failed check does not establish that previous phases made no changes or spent nothing. |
+| `completed` with `budget_limited` | Pages held for approval or at their per-page spend cap were left out: `budget_limited.message` names them and the command that approves them (`gbrain embed --held`). Relay it; approving them is a separate choice. | The migration is finished. Those pages stay searchable by keyword only until approved. |
 | `incomplete` | Inspect remaining work, provider health, and ownership; resume only after resolving the blocker. | Completed chunks/facts and prior debits remain; incomplete is not a rollback. |
 
 Keeping the current model, or leaving an in-flight migration paused, is valid until

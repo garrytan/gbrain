@@ -42,8 +42,10 @@ import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql 
 import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
+import { namedKeys } from '../entities/name-key.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql, trustFloorSql } from '../eligibility/sql.ts';
+import { pipelined } from '../page-state/transactions.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { requestSignal } from '../request-signal.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
@@ -314,8 +316,12 @@ const comparable = (model: string, dims: string | null) =>
  */
 function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[], jitOff = false): Promise<T[]> {
   return engine.transaction(async tx => {
-    await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined);
+    // #12456: sent together, in order on the transaction's connection, so the setting costs no round trip of its own.
+    const [, rows] = await pipelined(tx, [
+      () => tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan'),
+      () => tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined),
+    ]);
+    return rows as T[];
   });
 }
 
@@ -850,6 +856,10 @@ function keyCandidates(query: string): string[] {
       if (key.includes('-')) keys.add(key);
     }
   }
+  const spoken = query.split(/\s+/).map(word => word.replace(/^[("'`\[]+|[)"'`\]?!.,;:]+$/g, '')).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  for (let i = 0; i < spoken.length; i++) {
+    for (let n = 1; n <= MAX_KEY_WORDS && i + n <= spoken.length; n++) for (const key of namedKeys(spoken.slice(i, i + n).join(' '))) keys.add(key);
+  }
   return [...keys];
 }
 
@@ -937,6 +947,8 @@ export interface ScoredFact {
   cosine: number;
   /** Whole-word content terms of the question the fact holds. */
   matched: number;
+  /** The question's words the fact holds (`matched` counts them). */
+  held: ReadonlySet<string>;
   /** The question's content-term count. */
   terms: number;
   termShare: number;
@@ -976,7 +988,7 @@ export function scoreFactCandidates(question: string, candidates: FactCandidate[
     const termShare = asked.length ? hits.length / denominator : 0;
     const scoredShare = asked.length ? (exact + STEM_ONLY_WEIGHT * (hits.length - exact)) / denominator : 0;
     const cosine = c.similarity ?? 0;
-    return { candidate: c, cosine, matched: hits.length, terms: asked.length, termShare, score: cosine + scoredShare + (isDatedFact(c) ? DATED_BONUS : 0) };
+    return { candidate: c, cosine, matched: hits.length, held: new Set(hits), terms: asked.length, termShare, score: cosine + scoredShare + (isDatedFact(c) ? DATED_BONUS : 0) };
   }).sort((a, b) => b.score - a.score
     || factRecency(b.candidate) - factRecency(a.candidate)
     || b.candidate.id - a.candidate.id);

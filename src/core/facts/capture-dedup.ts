@@ -39,9 +39,13 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
+import { isExtractedSource } from './audit-sources.ts';
+import { restatementOf, rollingEndMs, savedDetails, type SavedFact } from './restatement.ts';
+import { claimMarks, sameStatementText } from '../facts-fence.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { NAME_BREAK_RE } from '../word-pattern.ts';
+import { ownerHeldSql } from '../trust/tier.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
@@ -51,8 +55,6 @@ export const CAPTURE_LANES = ['hook:writeback', 'sweep:corpus', 'hook:compact'] 
 export const CAPTURE_DEDUP_WINDOW_MS = 15 * 60 * 1000;
 /** Shadow-mode near-duplicate threshold (measured, never a drop). */
 export const NEAR_DUPLICATE_THRESHOLD = 0.92;
-/** The bar consolidate clusters untyped facts at (#6023). Explicit-lane supersession reads the per-model threshold instead (supersession-threshold.ts). */
-export const EXPLICIT_DUPLICATE_THRESHOLD = 0.95;
 const CAPTURE_DEDUP_SCAN_LIMIT = 50;
 
 export function isCaptureLane(source: string | null | undefined): boolean {
@@ -153,7 +155,8 @@ export type CosineVerdict = 'duplicate' | 'near_duplicate' | 'distinct';
 export interface CosineVerdictOptions {
   /**
    * 'default': preserves existing explicit-lane behavior (remember same-kind supersession under B1).
-   * 'drop_only': applies the divergence + discriminator veto on explicit lanes that would silently drop.
+   * 'drop_only': an explicit lane that would silently drop the claim. Beyond the threshold it needs the divergence +
+   * discriminator veto to pass and the same text (#13216, #13167).
    */
   mode?: 'default' | 'drop_only';
   veto?: DedupVetoContext;
@@ -186,6 +189,9 @@ export function cosineVerdict(
           if (vetoMode === 'on') return 'distinct';
         } else if (claimsDiverge(claim, existing)) {
           opts.veto?.onVeto?.({ vetoed: true, reason: 'symbol', tokens: [] });
+          if (vetoMode === 'on') return 'distinct';
+        } else if (!sameStatementText(claim, existing)) {
+          opts.veto?.onVeto?.({ vetoed: true, reason: 'wording', tokens: [] });
           if (vetoMode === 'on') return 'distinct';
         }
       }
@@ -285,7 +291,7 @@ export interface CaptureScope {
   sessionId: string | null;
   /** The source turn's own time when the lane knows it, else check time; null drops the time bound (#7043). */
   anchor: Date | null;
-  /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043). */
+  /** Ignore this page's own conversation-extractor rows: a replacement is about to clear them (#7043), but not those a person confirmed (#13276). */
   replacingPage?: string;
 }
 export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'; }
@@ -293,19 +299,21 @@ export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
-  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
+  const marks = claimMarks(candidate.fact);
+  const rows = (await scope.engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
     `WITH cand AS MATERIALIZED (
       SELECT *
       FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
         AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
         AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
-        AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
+        AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%' OR ${ownerHeldSql('facts')})
         AND NOT ${onOwnedMemoryPageSql('facts')}
     )
-    SELECT id,entity_slug,source,source_session,created_at FROM cand facts
+    SELECT id,fact,entity_slug,source,source_session,created_at FROM cand facts
     WHERE ${projectionEligibleSql('facts', 'facts', undefined)}
     ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
-    [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
+    [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]))
+    .filter(row => claimMarks(row.fact) === marks);
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;
   const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
@@ -408,21 +416,32 @@ export function withCaptureDrops<R extends { inserted: number; duplicate: number
 
 export type HotFactRow = FactRow & { fact_fingerprint?: string | null };
 /** What the collapse reads of a row. */
-export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & { fact_fingerprint?: string | null };
+export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & Partial<Pick<FactRow, 'source' | 'claim_metric' | 'claim_value' | 'claim_unit' | 'claim_period'>> & { valid_from?: Date | string | null; valid_until?: Date | string | null; fact_fingerprint?: string | null };
 export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: string[] };
+
+const DETAILS = ['valid_from', 'valid_until', 'claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;
+/** Whether only the text of the row counts: an untyped row gbrain extracted, or a read that does not carry its source. */
+const textDecides = (row: CollapsibleFact) => row.source === undefined || isExtractedSource(row.source) && !row.claim_metric;
+function sayTheSame(a: CollapsibleFact, b: CollapsibleFact): boolean {
+  if (textDecides(a) || textDecides(b)) return true;
+  const [x, y] = [a, b].map(r => ({ ...r, ...Object.fromEntries(DETAILS.map(k => [k, r[k] ?? null])) }) as unknown as SavedFact) as [SavedFact, SavedFact];
+  return [[x, y], [y, x]].every(([one, other]) => restatementOf(one!, other!.fact, { ...savedDetails(other!), endToleranceMs: rollingEndMs(other!) }) === 'repeat');
+}
 
 /**
  * V2 hot-memory collapse: one representative (the newest row) per
- * (fingerprint, entity) group; groups of different entities merge only when
+ * (fingerprint, marks, entity) group (`claimMarks`); groups of different entities merge only when
  * the claim names one of them. Input order is preserved by representative.
  * A group holding claims from two different known speakers (user and
- * assistant) also splits by speaker, so one never hides the other.
+ * assistant) also splits by speaker, so one never hides the other. Rows that
+ * do not state the same dates, ends and figures split too (restatement.ts), so a
+ * less trusted copy that adds one never hides the user's, where the read carries them; the date of an untyped row gbrain extracted is its own.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
 export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
   const byFingerprint = new Map<string, R[]>();
   for (const row of rows) {
-    const key = row.fact_fingerprint ?? `id:${row.id}`;
+    const key = row.fact_fingerprint ? `${row.fact_fingerprint}\u0000${claimMarks(row.fact)}` : `id:${row.id}`;
     byFingerprint.set(key, [...(byFingerprint.get(key) ?? []), row]);
   }
   const multiEntity = [...byFingerprint.values()].filter(group => new Set(group.map(r => r.entity_slug)).size > 1);
@@ -434,13 +453,16 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
   for (const group of byFingerprint.values()) {
     const named = group.some(r => r.entity_slug && claimNamesEntity(r.fact, names.get(r.entity_slug) ?? []));
     const speakers = new Set(group.flatMap(r => r.attributed_to ? [r.attributed_to] : []));
-    const clusters = new Map<string, R[]>();
+    const clusters = new Map<string, R[][]>();
     for (const row of group) {
       const entityKey = named ? '*' : row.entity_slug ?? '';
-      const key = speakers.size > 1 ? `${entityKey}\u0000${row.attributed_to ?? ''}` : entityKey;
-      clusters.set(key, [...(clusters.get(key) ?? []), row]);
+      const speakerKey = speakers.size > 1 ? `${entityKey}\u0000${row.attributed_to ?? ''}` : entityKey;
+      const said = clusters.get(speakerKey) ?? [];
+      const cluster = said.find(c => c.every(other => sayTheSame(other, row)));
+      if (cluster) cluster.push(row);
+      else clusters.set(speakerKey, [...said, [row]]);
     }
-    for (const cluster of clusters.values()) for (const row of cluster) clusterOf.set(row, cluster);
+    for (const cluster of [...clusters.values()].flat()) for (const row of cluster) clusterOf.set(row, cluster);
   }
   const out: CollapsedHotFact<R>[] = [];
   const emitted = new Set<R[]>();
@@ -458,7 +480,7 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
 
 /** A row of a read that spans sources and visibilities; `created_at` may arrive as text from a raw read. */
 export type FactReadRow = Omit<CollapsibleFact, 'created_at'> & { source_id: string; visibility: string; created_at: Date | string;
-  expired_at?: Date | string | null; valid_until?: Date | string | null; entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
+  expired_at?: Date | string | null; valid_from?: Date | string | null; valid_until?: Date | string | null; entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
 /** `collapsed_ids`: every row id the representative stands for (internal; callers drop it from responses). */
 export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_count?: number; collapsed_ids?: number[] };
 
@@ -467,8 +489,8 @@ export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_coun
  * within one (source, visibility), so a remote caller's already-filtered rows
  * never meet a hidden copy; expired or lapsed rows pass through unchanged.
  * Rows without `fact_fingerprint` get it from one read of their text. Order
- * is preserved by representative (the group's newest row, holding its
- * first member's place); a representative standing for several rows carries
+ * is preserved by representative (the group's newest row, or the one that
+ * holds since a later day; one with a day passes one without, in its first member's place); a representative standing for several rows carries
  * `collapsed_count` and `collapsed_ids`, and `entity_slugs` when they name
  * more than one entity. A row that is already a representative counts as the
  * rows it stands for, so collapsing a merged list of two collapsed reads
@@ -501,7 +523,8 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
     partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
-      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint || fingerprints.get(r.id) || null }]);
+      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint || fingerprints.get(r.id) || null,
+      source: r.source, valid_from: r.valid_from, valid_until: r.valid_until, claim_metric: r.claim_metric, claim_value: r.claim_value, claim_unit: r.claim_unit, claim_period: r.claim_period }]);
   }
   const members = new Map<number, number>();
   for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members, scope);
@@ -516,7 +539,9 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
     if (emitted.has(rep)) continue;
     emitted.add(rep);
     const group = groups.get(rep)!;
-    const kept = byId.get(rep)!;
+    // A restored row is the newest one saved, though the same words can be true again since.
+    const since = (r: R) => { const at = r.valid_from ? new Date(r.valid_from).getTime() : NaN; return at <= refMs ? at : -Infinity; };
+    const kept = group.reduce((best, r) => since(r) > since(best) ? r : best, byId.get(rep)!);
     const slugs = [...new Set([kept.entity_slug, ...group.flatMap(r => r.entity_slugs ?? [r.entity_slug])].filter((s): s is string => !!s))];
     const ids = [...new Set(group.flatMap(r => r.collapsed_ids ?? [r.id]))].sort((a, b) => a - b);
     out.push({ ...kept, ...(slugs.length > 1 ? { entity_slugs: slugs } : {}), ...(ids.length > 1 ? { collapsed_count: ids.length, collapsed_ids: ids } : {}) });

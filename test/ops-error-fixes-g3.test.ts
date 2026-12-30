@@ -87,6 +87,15 @@ describe('request_tools', () => {
 });
 
 describe('skillopt / connectors / receipts / files', () => {
+  test('run_onboard refuses an unknown mode instead of directing the caller to authorize spending', async () => {
+    for (const transport of ['cli', 'http'] as const) {
+      const env = await envelopeOf('run_onboard', ctx(transport), { mode: 'preview' });
+      expect(env.code).toBe('invalid_params');
+      expect(`${env.message} ${env.suggestion}`).toMatch(/check.*auto.*auto-with-prompt/);
+      expect(`${env.message} ${env.suggestion}`).not.toMatch(/max[_-]usd/);
+    }
+  });
+
   test('run_onboard auto without max_usd says to ask before spending', async () => {
     const env = await envelopeOf('run_onboard', ctx('http'), { mode: 'auto' });
     expect(env.code).toBe('invalid_params');
