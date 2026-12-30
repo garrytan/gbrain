@@ -5212,6 +5212,26 @@ var init_effective_date = __esm(() => {
   NAIVE_DATETIME = Symbol.for("gbrain.naive-datetime");
 });
 
+// src/core/exact-json.ts
+function readJson(text) {
+  if (!/\d{16}/.test(text))
+    return JSON.parse(text);
+  return JSON.parse(text, (_key, value, read) => {
+    const digits = read?.source;
+    return typeof value === "number" && digits !== undefined && /^-?\d{16,}$/.test(digits) && !isKept(digits) ? digits : value;
+  });
+}
+function valueOf(number) {
+  const [, minus, whole = "", part = "", power = "0"] = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(number) ?? [];
+  const digits = `${whole}${part}`.replace(/^0+/, "");
+  let end = digits.length;
+  while (digits[end - 1] === "0")
+    end--;
+  return end === 0 ? "0" : `${minus}${digits.slice(0, end)}e${Number(power) - part.length + digits.length - end}`;
+}
+var isKept = (number) => valueOf(number) === valueOf(String(Number(number)));
+var init_exact_json = () => {};
+
 // src/core/data-frontmatter.ts
 function loadBoundedYaml(text, opts = {}) {
   const value = load(text, opts);
@@ -5304,7 +5324,7 @@ function parseDataFrontmatter(input) {
   const { language, block } = fenced;
   let value;
   try {
-    value = block.trim() === "" ? {} : language === "json" ? JSON.parse(block) : loadBoundedYaml(block, { schema: FRONTMATTER_SCHEMA });
+    value = block.trim() === "" ? {} : language === "json" ? readJson(block) : loadBoundedYaml(block, { schema: FRONTMATTER_SCHEMA });
   } catch (error) {
     const line = error?.mark?.line;
     throw new Error(`Malformed ${language === "json" ? "JSON" : "YAML"} frontmatter${typeof line === "number" ? ` at line ${line + 2}` : ""}`);
@@ -5340,6 +5360,7 @@ var baseTimestamp, calendarTimestamp, baseInteger, safeInteger, FRONTMATTER_SCHE
 var init_data_frontmatter = __esm(() => {
   init_js_yaml();
   init_effective_date();
+  init_exact_json();
   baseTimestamp = DEFAULT_SCHEMA.compiledTypeMap.scalar["tag:yaml.org,2002:timestamp"];
   calendarTimestamp = new Type("tag:yaml.org,2002:timestamp", {
     kind: "scalar",
@@ -17394,7 +17415,6 @@ var init_sync_dispatch_read = __esm(() => {
   init_sync_dispatch();
   scope = new AsyncLocalStorage12;
 });
-
 // src/core/cli-flag-registry.generated.ts
 var init_cli_flag_registry_generated = () => {};
 

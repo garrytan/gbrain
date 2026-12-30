@@ -163,7 +163,7 @@ describe('buildRecencyComponentSql', () => {
       fallback: DEFAULT_FALLBACK,
     });
     expect(sql).toContain('EXTRACT(EPOCH FROM (NOW() - p.updated_at)) / 86400.0');
-    expect(sql).toContain('1.5 * 14.0 / (14.0 + EXTRACT(EPOCH');
+    expect(sql).toContain('1.5 * 14.0 / (14.0 + GREATEST(0.0, EXTRACT(EPOCH');
   });
 
   test('NowExpr.fixed is escaped (single-quote doubling) and timestamptz-cast', () => {

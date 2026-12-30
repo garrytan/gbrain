@@ -800,7 +800,7 @@ export class PostgresEngine implements BrainEngine {
         connect_timeout: db.resolveUrlConnectTimeout(url),
         // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
         max_lifetime: db.resolveMaxLifetimeSeconds(),
-        types: { bigint: postgres.BigInt },
+        types: { bigint: postgres.BigInt, json: EXACT_JSON },
         // Silence postgres NOTICE-level messages by default. See db.ts for
         // rationale (stdout-parsing callers like jobs-submit --json break when
         // idempotent CREATE migrations flood stdout). Opt back in with
@@ -3998,6 +3998,7 @@ export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, key
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
+import { EXACT_JSON } from './exact-json.ts';
 import type { Part7FactsMembers } from './engine-members/part7-facts.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
 import type { RepairTrack2Members } from './engine-members/track2-repair.ts';

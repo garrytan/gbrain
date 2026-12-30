@@ -431,24 +431,33 @@ impl Beside {
             all => all?,
         };
         let (what, sum) = all.split_at(all.len().saturating_sub(64));
-        if hex(&Sha256::digest(what)).as_bytes() != sum {
+        // It has the text of every private page, so it can be long. What was read of it counts only once the sum is right.
+        let (is_right, read) = std::thread::scope(|s| {
+            let sum_of = s.spawn(|| hex(&Sha256::digest(what)).as_bytes() == sum);
+            let read = serde_json::from_slice::<Self>(what);
+            (sum_of.join().expect("a sum"), read)
+        });
+        if !is_right {
             return refuse(format!("{NAME}_damaged: {} can't be read", from.display()));
         }
-        // Before the rest, which can have another shape there.
+        // The rest can have another shape there.
         #[derive(Deserialize)]
         struct Made {
             format: u64,
             #[serde(default)]
             store: u64,
         }
-        let made: Made = serde_json::from_slice(what)?;
+        let made = match &read {
+            Ok(b) => Made { format: b.format, store: b.store },
+            Err(_) => serde_json::from_slice(what)?,
+        };
         if made.format != FORMAT || made.store > store::FORMAT {
             return refuse(format!(
                 "brain_newer: a newer version of GBrain wrote {}. Nothing was changed. Open the brain with that version or a later one",
                 from.display()
             ));
         }
-        Ok(Some(serde_json::from_slice(what)?))
+        Ok(Some(read?))
     }
 }
 
