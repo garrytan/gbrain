@@ -1,6 +1,7 @@
 //! A brain in memory, for tests of the logic. It says nothing about the real store or indexes.
 
-use gbrain_steps::{Name, Page, View, name_key};
+use gbrain_steps::names::spelling;
+use gbrain_steps::{Has, Name, Page, View, name_key};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
@@ -51,15 +52,26 @@ impl View for Seen<'_> {
         Ok(self.stored(page).map(|s| s.page.clone()))
     }
 
-    fn named(&self, key: &str) -> io::Result<Vec<Name>> {
+    fn having(&self, key: &str) -> io::Result<Vec<Has>> {
         let mut out = Vec::new();
-        for page in self.brain.0.keys().filter_map(|p| self.stored(*p)).map(|s| &s.page) {
-            let ending = page.slug.rsplit('/').next().unwrap_or_default();
-            let own = [&page.title, &page.slug, ending].map(|t| (t.to_owned(), false));
-            let all = own.into_iter().chain(page.aliases.iter().map(|a| (a.clone(), true)));
-            let name = |(text, alias)| Name { page: page.number, source: page.source.clone(), slug: page.slug.clone(), text, alias };
-            out.extend(all.filter(|(text, _)| name_key(text) == key).map(name));
+        for page in self.brain.0.keys() {
+            out.extend(self.named(key, *page)?.iter().map(|n| Has { page: *page, alias: n.alias, spelling: spelling(&n.text) }));
         }
         Ok(out)
+    }
+
+    fn named(&self, key: &str, page: u32) -> io::Result<Vec<Name>> {
+        let Some(Stored { page, .. }) = self.stored(page) else { return Ok(vec![]) };
+        let ending = page.slug.rsplit('/').next().unwrap_or_default();
+        let own = [&page.title, &page.slug, ending].map(|t| (t.to_owned(), false));
+        let all = own.into_iter().chain(page.aliases.iter().map(|a| (a.clone(), true)));
+        let name = |(text, alias)| Name { page: page.number, source: page.source.clone(), slug: page.slug.clone(), text, alias };
+        Ok(all.filter(|(text, _)| name_key(text) == key).map(name).collect())
+    }
+
+    fn first(&self, mut pages: Vec<u32>, most: usize) -> io::Result<Vec<u32>> {
+        pages.sort_by_key(|p| self.stored(*p).map(|s| (&s.page.source, &s.page.slug)));
+        pages.truncate(most);
+        Ok(pages)
     }
 }

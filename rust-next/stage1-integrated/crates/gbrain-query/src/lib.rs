@@ -393,17 +393,8 @@ impl<'a> Search<'a> {
     /// The pages whose title is the whole question, without those that a newer page replaced. None if it is the title of too many: then it says
     /// nothing about which of them is meant.
     fn titled(&self, seen: &Seen, gate: &Gate, ask: &Ask, within: &Pages) -> Result<Vec<u32>> {
-        let mut out = Vec::new();
-        for page in called::titled(seen, &ask.text)?.into_iter().filter(|p| within.contains(*p)) {
-            if gate.superseded(page)? {
-                continue;
-            }
-            if out.len() == ONE_TITLE {
-                return Ok(vec![]);
-            }
-            out.push(page);
-        }
-        Ok(out)
+        let counts = |page| Ok(within.contains(page) && !gate.superseded(page).map_err(steps::into_io)?);
+        Ok(called::titled(seen, &ask.text, ONE_TITLE, counts)?)
     }
 
     /// Searches again for what the question names, among the pages that use another name for it: with the question's embedding, and with its
@@ -418,7 +409,7 @@ impl<'a> Search<'a> {
         pool: usize,
         pages: &mut HashMap<u32, Option<Page>>,
     ) -> Result<(Vec<Called>, Vec<(Arm, Vec<Ranked>)>, Vec<u32>, bool)> {
-        let (names, alone) = (called::others(seen, &ask.text)?, called::alone(seen, &ask.text)?);
+        let (names, alone) = (called::others(seen, &ask.text)?, called::alone(seen, &ask.text, OFFSET_MOST + LIMIT_MOST)?);
         let mut on = Pages::new();
         for c in &names {
             on |= self.indexes.text().with_all(&c.name, within)?;
@@ -460,10 +451,10 @@ impl<'a> Search<'a> {
         }
         if matches!(ask.mode, Mode::Hybrid | Mode::Keyword) {
             let mut found = Vec::new();
-            for c in &names {
-                let (before, after) = (&ask.text[..c.at.start], &ask.text[c.at.end..]);
-                let hits = self.indexes.search_text(&[before, &c.name, after].concat(), within, 4 * pool)?;
-                found.extend(uses(hits, std::slice::from_ref(c), Some(&[before, " ", after].concat()))?);
+            let with = |c: &Called, name: &str| [&ask.text[..c.at.start], name, &ask.text[c.at.end..]].concat();
+            let each: Vec<String> = names.iter().map(|c| with(c, &c.name)).collect();
+            for (c, hits) in names.iter().zip(self.indexes.search_texts(&each, within, 4 * pool)?) {
+                found.extend(uses(hits, std::slice::from_ref(c), Some(&with(c, " ")))?);
             }
             found.sort_by(|a: &Ranked, b| b.score.total_cmp(&a.score));
             let mut once = Pages::new();
