@@ -57,6 +57,7 @@ import { QUARANTINE_ATTEMPTS, TOOL_RESULTS_MISSING, fullSyncArgv, planConnectorF
 import {
   authErrorAtKey,
   connectorSourceKey,
+  listErrorKey,
   DEFAULT_EMBED_KICKOFF_MIN_PAGES,
   DEFAULT_WINDOW_DAYS,
   readConnectorState,
@@ -123,6 +124,8 @@ export interface ConnectorSyncResult {
    * request ceiling or deadline (#7515: MAX_CONNECTOR_REQUESTS_PER_RUN, --max-requests, --deadline).
    */
   stopReason?: 'consecutive_fetch_failures' | 'max_requests' | 'deadline';
+  /** Why the probe or the conversation list failed: what the run did not reach is unknown, not "nothing new". */
+  listError?: string;
   /** Dry run: whether the listing reached its end; a listing that stopped early makes the preview `partial`. */
   listComplete?: boolean;
   /** Dry run: conversations a real run would fetch from what was listed. */
@@ -137,6 +140,15 @@ export interface ConnectorSyncResult {
 export const CONSECUTIVE_FETCH_FAILURE_LIMIT = 5;
 
 type TerminalStatus = 'auth_required' | 'forbidden' | 'rate_limited';
+
+/**
+ * True when the provider refused the run or did not answer it, so a scheduler must see a failure (#13596). A run that
+ * stopped at its own `--limit`, request ceiling or deadline, or left conversations in the retry ledger, continues by itself.
+ */
+export function isFailedConnectorSync(r: Pick<ConnectorSyncResult, 'status' | 'listError' | 'stopReason'>): boolean {
+  return ['auth_required', 'forbidden', 'rate_limited', 'not_supported'].includes(r.status)
+    || r.listError !== undefined || r.stopReason === 'consecutive_fetch_failures';
+}
 
 /** Probe failures that end the run before listing; drift and network fall through to `partial`. */
 const PROBE_TERMINAL: Partial<Record<Exclude<ProbeResult, { ok: true }>['kind'], TerminalStatus>> = {
@@ -284,7 +296,7 @@ export async function runConnectorSync(
     if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, opts.provider, now);
     if (term) return { ...base, status: term, hint: probe.kind === 'invalid_credential' ? probe.detail : terminalHint(term, provider) };
     // drift / network → surface as forbidden-ish partial with the detail.
-    return { ...base, status: 'partial', hint: `probe failed: ${probe.detail}` };
+    return { ...base, status: 'partial', listError: probe.detail, hint: `probe failed: ${probe.detail}` };
   }
 
   // Resolve the trailing-window since bound from this source's watermark.
@@ -317,9 +329,13 @@ export async function runConnectorSync(
       if (term === 'auth_required' && !opts.dryRun) await stampAuthError(engine, opts.provider, now);
       return { ...base, status: term, hint: terminalHint(term, provider) };
     }
-    log(`[connector] list error: ${e instanceof Error ? e.message : String(e)}`);
+    const message = e instanceof Error ? e.message : String(e);
+    log(`[connector] list error: ${message}`);
+    if (!base.stopReason && !opts.signal?.aborted) base.listError = message;
   }
   base.listed = stubs.length;
+  // `last_sync_at` below only says that a sync ran; doctor reads this to tell a complete listing from a failed one.
+  if (!opts.dryRun && (base.listError || !listErrored)) await engine.setConfig(listErrorKey(opts.provider, sourceId), base.listError ?? '');
 
   // A complete --full listing is the provider's whole history: a failed
   // conversation it no longer contains cannot be archived any more.
@@ -347,7 +363,7 @@ export async function runConnectorSync(
   const toFetch = [...plan.retries, ...plan.listed];
 
   if (opts.dryRun) {
-    const hint = listErrored ? `the listing stopped early; ${toFetch.length} conversation(s) listed so far would be fetched` : `${toFetch.length} conversation(s) would be fetched`;
+    const hint = listErrored ? `the listing stopped early; ${toFetch.length} conversation(s) listed so far would be fetched${base.listError ? ` (${base.listError})` : ''}` : `${toFetch.length} conversation(s) would be fetched`;
     return { ...base, status: listErrored ? 'partial' : 'dry_run', listed: stubs.length, unresolved: Object.keys(failed).length, listComplete: !listErrored, wouldFetch: toFetch.length, hint };
   }
 
@@ -566,6 +582,10 @@ async function fetchReadable(engine: BrainEngine, provider: ChatHistoryProvider,
 /** What the run left unarchived (failed or still publishing) and the command that shows it. */
 function unresolvedHint(base: ConnectorSyncResult, provider: ConnectorProviderName, sourceId: string, toolResults: string): string | undefined {
   const parts: string[] = [];
+  if (base.listError) {
+    parts.push(`The conversation list stopped early (${base.listError}); conversations past that point were not seen. ` +
+      'The next sync lists them again; if this persists, use the official export + `gbrain transcripts ingest`.');
+  }
   if (base.stopReason === 'consecutive_fetch_failures') {
     parts.push(`Stopped after ${CONSECUTIVE_FETCH_FAILURE_LIMIT} conversation fetches failed in a row; the provider may be ` +
       'throttling or down. The next sync resumes from the same place.');

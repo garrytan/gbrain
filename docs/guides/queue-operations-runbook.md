@@ -11,7 +11,8 @@ gbrain doctor --json | jq '.checks[] | select(.name == "queue_health")'
 
 `queue_health` flags two patterns:
 
-- **stalled-forever**: active job whose `started_at` is older than 1h.
+- **stalled-forever**: active job whose `started_at` is older than 1h, unless
+  its worker still renews the lease and its own deadline (`timeout_at`) has not passed.
 - **waiting-depth**: any per-name queue deeper than 10 (override via
   `GBRAIN_QUEUE_WAITING_THRESHOLD`). Signals a missing `maxWaiting`.
 
