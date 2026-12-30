@@ -139,7 +139,7 @@ export async function whereIs(config: Place, resolve: (name: string) => Promise<
 /** A name for a storage place that survives a changed login but not a changed bucket, folder or address. Holds no secret. */
 export function describeStorage(config: Place): { destination: string; remote: boolean } {
   if (config.backend === 'local') {
-    if (!config.localPath) throw invalid('Local storage has no folder set, and its default is a shared temporary folder.', { next: 'Set storage.localPath in .gbrain/config.json, or use backup --out.', detail: { field: 'storage' } });
+    if (!config.localPath) throw invalid('Local storage has no folder set, and its default is inside this gbrain folder, where a backup is lost together with the brain.', { next: 'Set storage.localPath in .gbrain/config.json, or use backup --out.', detail: { field: 'storage' } });
     return { destination: `local:${resolveReal(config.localPath)}`, remote: false };
   }
   const { host, name } = hostOf(config);

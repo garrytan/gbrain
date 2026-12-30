@@ -18,6 +18,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath, loadConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import type { StorageBackend, StorageConfig } from '../storage.ts';
+import { defaultStorageFolder } from '../storage/default-folder.ts';
 import { currentKey, keyById, storeHost } from './keyring.ts';
 import { insertBackupRows, openEntry, storeSnapshot, type BackupEntryRow, type BackupOccurrenceRow } from './store.ts';
 
@@ -55,7 +56,7 @@ const aad = (keyId: string, createdAt: string) => Buffer.from(`${KIND}-v1\0${key
  */
 export function storageIdentity(config: Pick<StorageConfig, 'backend' | 'bucket'> & Partial<Pick<StorageConfig, 'endpoint' | 'projectUrl' | 'localPath'>>): string {
   const host = (url?: string) => { try { return url ? new URL(url).host : ''; } catch { return ''; } };
-  return [config.backend, config.bucket, host(config.endpoint) || host(config.projectUrl), config.localPath ?? ''].join(':').replace(/:+$/, '');
+  return [config.backend, config.bucket, host(config.endpoint) || host(config.projectUrl), config.localPath || (config.backend === 'local' ? defaultStorageFolder() : '')].join(':').replace(/:+$/, '');
 }
 
 /** The storage backend the owner configured for files with its identity, or null when there is none. */
