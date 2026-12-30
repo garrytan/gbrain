@@ -789,6 +789,10 @@ src/core/repair/file-drift-compare.ts	driftDifference	field	NONE	compares the co
 src/core/repair/file-drift.ts	prepareDriftPage	call:serializePageToMarkdown	NONE	renders the reconcile reading of both sides and of the result (readReconcileState materializes a segmented page) to count lost lines; no stored page body is read here
 src/core/repair/frontmatter.ts	analyzeFile	field	LEAD	
 src/core/repair/frontmatter.ts	pagesByOrigin	sql	LEAD	
+src/core/repair/long-numbers.ts	examine	sql	INLINE	only the runs of 16 or more digits leave the database; a segmented body is read piece by piece in longNumbersOfBody
+src/core/repair/long-numbers.ts	hashAfter	call:contentHash	INLINE	a segmented page takes segmentedContentHash before this
+src/core/repair/long-numbers.ts	hashAfter	field	INLINE	a segmented page takes segmentedContentHash before this
+src/core/repair/long-numbers.ts	readRows	sql	INLINE	inline body columns for the content hash, 200 pages at a time; a segmented page is hashed from its stored pieces
 src/core/repair/lost-fence-rows.ts	lostIn	field	NONE	walks the history scanLostFenceRows built (inline page_versions bodies and a materialized snapshot); no stored page body is read here
 src/core/repair/lost-fence-rows.ts	plannedLostRows	call:serializePageToMarkdown	SEGW	materializedSnapshot within the single-string ceiling; over it counts as fence_unreadable (segmentedOverCeiling, checked before the read)
 src/core/repair/lost-fence-rows.ts	plannedLostRows	field	SEGW	materializedSnapshot within the single-string ceiling; over it counts as fence_unreadable (segmentedOverCeiling, checked before the read)
