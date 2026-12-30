@@ -69,6 +69,7 @@ import {
 } from '../core/bootstrap/hooks.ts';
 import { removeCodexHooks, writeCodexHooks } from '../core/bootstrap/codex-hooks.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../core/setup/hook-launcher.ts';
+import { policyHookRemovalSteps } from '../core/setup/policy-hook-removal.ts';
 import { isRegistrationSurface, registeredAdvertise, registeredSurface, registrationAdvertise, stdioServeArgv } from '../core/mcp-registration.ts';
 import { harnessDefaultProfile } from './setup-codex-default.ts';
 import type { McpSurface } from '../mcp/surface.ts';
@@ -1907,6 +1908,10 @@ async function runUninstall(ws: string, rest: string[], home: string, runner: Ex
           break;
         }
       }
+    }
+
+    for (const harness of ['claude-code', 'codex'] as const) {
+      for (const s of policyHookRemovalSteps(harness, effectiveHome, { brainDeleted: result.brain_deleted })) console.log(`${s.action === 'remove' ? 'removed' : 'kept'} ${s.detail}`);
     }
 
     // Per-root hook-lane state [D13]: remove this workspace's push-status,

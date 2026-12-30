@@ -25,6 +25,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { removeHermesTurnHook, syncHermesTurnHook } from '../core/setup/hermes-turn-hook.ts';
+import { policyHookRemovalSteps } from '../core/setup/policy-hook-removal.ts';
 import { hermesMcpStep } from './setup-hermes-mcp.ts';
 import { removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../core/setup/openclaw-turn-plugin.ts';
 import { describeOpenclawSkill, operatorRuleProblem, readOpenclawSkillState, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin, type OpenclawSkillResult, type OpenclawSkillTuning, type OpenclawSuggestClass } from '../core/setup/openclaw-skill-plugin.ts';
@@ -1083,10 +1084,17 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
   }
 }
 
+function sayRemoved(out: Out, steps: Array<{ step: string; action: string; detail: string }>, dryRun: boolean): void {
+  for (const s of steps) say(out, `  ${(dryRun ? `would ${s.action}` : s.action).padEnd(14)} ${s.step.padEnd(7)} ${s.detail}`);
+}
+
 async function runCodexRemove(flags: SetupFlags, receipt: CodexSetupReceipt | null, receiptPath: string, brainHome: string, out: Out): Promise<number> {
+  const policyHooks = () => policyHookRemovalSteps('codex', brainHome, { dryRun: flags.dryRun, receiptPath });
   if (!receipt) {
-    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns nothing here, so nothing was removed.`);
-    return finish(out, { harness: 'codex', dryRun: flags.dryRun, remove: true, steps: [], states: [], verify: null, notices: [], notes: [], resolver: await resolverFor('codex', flags, '') });
+    const steps = policyHooks();
+    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns no connection here${steps.length ? '.' : ', so nothing was removed.'}`);
+    sayRemoved(out, steps, flags.dryRun);
+    return finish(out, { harness: 'codex', dryRun: flags.dryRun, remove: true, steps, states: [], verify: null, notices: [], notes: [], resolver: await resolverFor('codex', flags, '') });
   }
   if (receipt.gbrain_home !== brainHome) {
     return refuse(ownerConflict('other_install', `The '${receipt.name}' connection belongs to the gbrain install at ${receipt.gbrain_home}, not ${brainHome}; --remove leaves it alone.`, {
@@ -1094,13 +1102,14 @@ async function runCodexRemove(flags: SetupFlags, receipt: CodexSetupReceipt | nu
   }
   const unreadable = unreadableInstructions('codex', {}, flags); if (unreadable) return refuse(unreadable, out);
   const r = await removeCodexSetup(receipt, receiptPath, { dryRun: flags.dryRun });
-  for (const s of r.steps) say(out, `  ${(flags.dryRun ? `would ${s.action}` : s.action).padEnd(14)} ${s.step.padEnd(7)} ${s.detail}`);
+  const steps = [...r.steps, ...policyHooks()];
+  sayRemoved(out, steps, flags.dryRun);
   for (const n of r.notes) say(out, `note: ${n}`);
   const instructions = removeBrainFirstFor('codex', {}, flags);
   const skills = removeSkillsFor('codex', {}, flags);
   const resolver = await resolverFor('codex', flags, '');
   say(out, 'The brain, its notes and unrelated Codex settings were left as they were.');
-  return finish(out, { harness: 'codex', dryRun: flags.dryRun, remove: true, steps: r.steps, states: [], verify: null, notices: [], notes: r.notes, preserved: r.preserved, instructions, skills, resolver });
+  return finish(out, { harness: 'codex', dryRun: flags.dryRun, remove: true, steps, states: [], verify: null, notices: [], notes: r.notes, preserved: r.preserved, instructions, skills, resolver });
 }
 
 function hostedConnection(url: string, wired: boolean, flags: Pick<SetupFlags, 'name' | 'skillResolver'>, harness: SetupHarnessId = 'claude-code'): OperationError {
@@ -1118,9 +1127,12 @@ function hostedConnection(url: string, wired: boolean, flags: Pick<SetupFlags, '
 }
 
 async function runRemove(flags: SetupFlags, receipt: ClaudeSetupReceipt | null, receiptPath: string, brainHome: string, out: Out): Promise<number> {
+  const policyHooks = () => policyHookRemovalSteps('claude-code', brainHome, { dryRun: flags.dryRun, receiptPath });
   if (!receipt) {
-    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns nothing here, so nothing was removed.`);
-    return finish(out, { dryRun: flags.dryRun, remove: true, steps: [], states: [], verify: null, notices: [], notes: [], resolver: await resolverFor('claude-code', flags, '') });
+    const steps = policyHooks();
+    say(out, `No gbrain setup receipt at ${receiptPath}; setup owns no connection here${steps.length ? '.' : ', so nothing was removed.'}`);
+    sayRemoved(out, steps, flags.dryRun);
+    return finish(out, { dryRun: flags.dryRun, remove: true, steps, states: [], verify: null, notices: [], notes: [], resolver: await resolverFor('claude-code', flags, '') });
   }
   if (receipt.gbrain_home !== brainHome) {
     return refuse(ownerConflict('other_install', `The '${receipt.name}' connection belongs to the gbrain install at ${receipt.gbrain_home}, not ${brainHome}; --remove leaves it alone.`, {
@@ -1128,12 +1140,13 @@ async function runRemove(flags: SetupFlags, receipt: ClaudeSetupReceipt | null, 
   }
   const unreadable = unreadableInstructions('claude-code', { scope: receipt.scope, projectDir: receipt.project_dir }, flags); if (unreadable) return refuse(unreadable, out);
   const r = await removeClaudeSetup(receipt, receiptPath, { dryRun: flags.dryRun });
-  for (const s of r.steps) say(out, `  ${(flags.dryRun ? `would ${s.action}` : s.action).padEnd(14)} ${s.step.padEnd(7)} ${s.detail}`);
+  const steps = [...r.steps, ...policyHooks()];
+  sayRemoved(out, steps, flags.dryRun);
   const instructions = removeBrainFirstFor('claude-code', { scope: receipt.scope, projectDir: receipt.project_dir }, flags);
   const skills = removeSkillsFor('claude-code', { scope: receipt.scope, projectDir: receipt.project_dir }, flags);
   const resolver = await resolverFor('claude-code', flags, '');
   say(out, 'The brain, its notes and unrelated Claude Code settings were left as they were.');
-  return finish(out, { dryRun: flags.dryRun, remove: true, steps: r.steps, states: [], verify: null, notices: [], notes: [], preserved: r.preserved, instructions, skills, resolver });
+  return finish(out, { dryRun: flags.dryRun, remove: true, steps, states: [], verify: null, notices: [], notes: [], preserved: r.preserved, instructions, skills, resolver });
 }
 
 /** The brain-first block for this run: decided from flags, env and the ledger, then applied (or previewed under --dry-run). */
