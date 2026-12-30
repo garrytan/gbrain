@@ -167,6 +167,8 @@ export interface PublicationHooks {
    * write without this hook, awaits afterCommit before the publication returns.
    */
   projectionPending?(done: WriteRequest, afterCommit: () => Promise<void>): void;
+  /** #6841: a write whose file changed is given back only once the file is quiet, a committed change included (claimed-sync.ts). */
+  waitForQuiet?: boolean;
   /** #295631: the user's Git hook already refused this very write in its group of one; it is not asked twice about one save. */
   hookRefusal?: OperationError;
 }
@@ -912,7 +914,16 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
 export async function recoverPublication(engine: BrainEngine, id: string, hostId = hostIdFor(engine), alreadyLocked = false,
   terminalError?: PublicationFailure, capacityAlreadyHeld = false, hooks: PublicationHooks = {}): Promise<WriteRequest> {
   const request = await getWriteRequestById(engine, id);
-  return inStoredSlugScope(request ?? { operation: '', slug: '' }, () => recoverPublicationRow(engine, id, hostId, alreadyLocked, terminalError, capacityAlreadyHeld, hooks));
+  return inStoredSlugScope(request ?? { operation: '', slug: '' }, async () => {
+    const row = await recoverPublicationRow(engine, id, hostId, alreadyLocked, terminalError, capacityAlreadyHeld, hooks);
+    if (row.blocked_reason !== 'unexpected_file_bytes' || row.recovery?.version !== 1 || isTerminal(row)) return row;
+    // #6841: nobody has to choose here. A failure leaves the request blocked as it is, and the next pass tries again.
+    const { giveBackCutOffWrite } = await import('./recovery-resolve.ts');
+    return await giveBackCutOffWrite(engine, row, hostId, { alreadyLocked, capacityAlreadyHeld, waitForQuiet: hooks.waitForQuiet }).catch(error => {
+      console.error(`[gbrain] The interrupted save ${row.request_id} could not be given back yet: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }) ?? row;
+  });
 }
 async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: string, alreadyLocked: boolean,
   terminalError: PublicationFailure | undefined, capacityAlreadyHeld: boolean, hooks: PublicationHooks): Promise<WriteRequest> {

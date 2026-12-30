@@ -153,7 +153,7 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     const facts = JSON.parse(await done(home, ['recall', '--entity', 'people/alice-example', '--source', 'default', '--json'])).facts as Row[];
     await done(home, ['remember', 'Alice wants to stay', ...about, '--replaces', String(facts.find(f => f.fact === 'Alice wants to leave quietly')!.id)]);
     let stopped = 0;
-    for (let after = 1000; ; after += 700, stopped++) {
+    for (let after = 400; ; after += 200, stopped++) {
       const { code, err } = await gbrain(home, ['engine', 'back'], '', after);
       if (code === 0 || configOf(home).engine !== 'rust-next') break;
       expect(after, err).toBeLessThan(60_000);
@@ -494,7 +494,7 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect((await over(home)).code).toBe(0);
     await work(home);
     let kills = 0;
-    for (let after = 1_200; ; after += 400) {
+    for (let after = 600; ; after += 250) {
       const back = await gbrain(home, ['engine', 'back'], '', after);
       if (back.code === 0) break;
       expect(back.err).not.toContain('Fix:');
