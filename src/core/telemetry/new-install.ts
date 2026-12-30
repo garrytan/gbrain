@@ -17,16 +17,20 @@
  *
  * GBRAIN_HOME keeps a brain and its answer in another folder. A brain in a
  * folder of the home folder is an earlier install, and so is a shell profile
- * that names a GBRAIN_ setting or says DO_NOT_TRACK: the program that runs init
- * may not have been started from that shell. A brain gbrain cannot see is why
- * one outside ~/.gbrain gets the question at most.
+ * that names a GBRAIN_ setting: the program that runs init may not have been
+ * started from that shell. A brain gbrain cannot see is why one outside
+ * ~/.gbrain gets the question at most.
+ *
+ * DO_NOT_TRACK or GBRAIN_TELEMETRY=off here, or DO_NOT_TRACK in a profile, says
+ * no to the counts only. Such an install leaves its own note, new-no-counts.json,
+ * and is new for everything else (GSkills): no notice, no question, nothing saved.
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { configDir, configPath } from '../config.ts';
 import { spawnSync } from '../spawn.ts';
-import { awaitingAnswer, inCi, telemetryDir } from './client.ts';
+import { forcedOff, inCi, readSettings, telemetryDir } from './client.ts';
 import { telemetryEndpoint } from './endpoint.ts';
 import { asksLikeEurope, systemTimeZone } from './europe.ts';
 
@@ -100,19 +104,22 @@ function shellProfiles(env: Env, home: string): string[] {
     ...[join(config, 'fish', 'conf.d'), join(config, 'environment.d')].flatMap(dir => entries(dir).filter(f => /\.(fish|conf)$/.test(f)).map(f => join(dir, f))),
   ]);
 }
-/** Whether a profile knows gbrain, or says no to every program: DO_NOT_TRACK with a value that means yes, outside a comment. */
-function profileSaysSo(path: string): boolean {
+/** Whether a profile knows gbrain. One that cannot be read counts as knowing it. */
+function profileNamesGbrain(path: string): boolean {
   const text = textOf(path);
-  if (text === undefined || text === null) return text === undefined;
-  return /\bGBRAIN_[A-Z]/.test(text) || text.split('\n').some(line =>
+  return text === undefined || /\bGBRAIN_[A-Z]/.test(text ?? '');
+}
+/** Whether a profile says no to every program: DO_NOT_TRACK with a value that means yes, outside a comment. */
+function profileSaysNo(path: string): boolean {
+  return (textOf(path) ?? '').split('\n').some(line =>
     isSet(/\bDO_NOT_TRACK(?:\s*[=:]\s*|\s+)["']?([^"'\s;]+)/.exec(line.replace(/(^|\s)#.*$/, ''))?.[1]));
 }
 /** macOS asks the person for permission before a program may look inside these. */
 const MAC_ASKS_FIRST: ReadonlySet<string> = new Set(['Desktop', 'Documents', 'Downloads', 'Library', 'Movies', 'Music', 'Pictures', 'Public']);
 
-/** A brain GBRAIN_HOME put in another folder of the home folder, or a shell profile that tells of one or of a no. */
+/** A brain GBRAIN_HOME put in another folder of the home folder, or a shell profile that tells of one. */
 function hasBrainInAnotherFolder(env: Env, home: string): boolean {
-  return shellProfiles(env, home).some(profileSaysSo)
+  return shellProfiles(env, home).some(profileNamesGbrain)
     || entries(home).filter(f => process.platform !== 'darwin' || !MAC_ASKS_FIRST.has(f))
       .map(f => join(home, f, '.gbrain')).some(path => path !== configDir() && mayExist(path));
 }
@@ -131,10 +138,17 @@ export function accountHome(): string | undefined {
 function hasBrainOfTheSamePerson(env: Env, home: string): boolean {
   if (process.platform === 'win32') return false;
   if (env.SUDO_USER?.trim() && env.SUDO_USER.trim() !== 'root') return true;
-  // cwd-dotenv-ok: only read where a test has blocked every send
-  const own = env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' ? env.GBRAIN_TEST_ACCOUNT_HOME ?? home : accountHome();
+  const own = ownHome(env, home);
   if (!own) return true;
   return own !== home && (mayExist(join(own, '.gbrain')) || mayExist(seenPath({}, own)) || hasBrainInAnotherFolder({}, own));
+}
+// cwd-dotenv-ok: only read where a test has blocked every send
+const ownHome = (env: Env, home: string): string | undefined => env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' ? env.GBRAIN_TEST_ACCOUNT_HOME ?? home : accountHome();
+/** A no to usage counts, in this environment or in a shell profile of this person. It says nothing about an earlier install. */
+function saysNoToCounts(env: Env = process.env, home = homedir()): boolean {
+  if (forcedOff() || shellProfiles(env, home).some(profileSaysNo)) return true;
+  const own = process.platform === 'win32' ? home : ownHome(env, home);
+  return !!own && own !== home && shellProfiles({}, own).some(profileSaysNo);
 }
 const SERVICE_DIRS = (home: string) => [join(home, 'Library', 'LaunchAgents'), join(home, '.config', 'systemd', 'user')];
 
@@ -198,6 +212,8 @@ export function isPersonalComputer(p: MachineProbe = realProbe()): boolean {
 }
 
 const notePath = () => join(telemetryDir(), 'new-install.json');
+/** The same note for an install whose counts stay off: nothing that reads the first one can turn them on. */
+const noCountsNotePath = () => join(telemetryDir(), 'new-no-counts.json');
 
 /** These set up no brain, so they leave no note. After one that writes to ~/.gbrain, the next init is not new and stays off. */
 const NO_NOTE_FLAGS = ['--help', '-h', '--instructions-only', '--skills-index-only', '--remove', '--status'];
@@ -206,30 +222,32 @@ const NO_NOTE_FLAGS = ['--help', '-h', '--instructions-only', '--skills-index-on
 export function noteFirstRun(command: string | undefined, argv: readonly string[]): void {
   try {
     if (!switchedOn() || (command !== 'setup' && command !== 'init') || NO_NOTE_FLAGS.some(f => argv.includes(f))) return;
-    if (inCi() || inTestRun() || !awaitingAnswer() || !telemetryEndpoint() || hasEarlierState()) return;
+    if (inCi() || inTestRun() || readSettings().answered_at || !telemetryEndpoint() || hasEarlierState()) return;
+    const path = saysNoToCounts() ? noCountsNotePath() : notePath();
     mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(notePath(), `${JSON.stringify({ at: new Date().toISOString() })}\n`, { mode: 0o600, flag: 'wx' });
+    writeFileSync(path, `${JSON.stringify({ at: new Date().toISOString() })}\n`, { mode: 0o600, flag: 'wx' });
   } catch { /* silent-read-ok: no note means not new, so nothing turns on */ }
 }
 
-function noted(now: number): boolean {
+function noted(path: string, now = Date.now()): boolean {
   try {
-    const age = now - Date.parse((JSON.parse(readFileSync(notePath(), 'utf8')) as { at: string }).at);
+    const age = now - Date.parse((JSON.parse(readFileSync(path, 'utf8')) as { at: string }).at);
     return age >= 0 && age < NOTE_TTL_MS;
   } catch { return false; } // silent-read-ok: no readable note means not new
 }
 
 /** Whether the next init would find the note, so a dry run can say what a new install gets. */
-export const firstRunNoted = (): boolean => noted(Date.now());
+export const firstRunNoted = (): boolean => noted(notePath()) || noted(noCountsNotePath());
 
-let firstInit = false;
+let firstInit: 'counts' | 'no_counts' | null = null;
 /** Called once as an init starts: takes the note, so a later init is never new, and looks again outside ~/.gbrain. Never throws. */
 export function takeFirstRunNote(): void {
-  firstInit = false;
+  firstInit = null;
   try {
-    const isNoted = noted(Date.now());
+    const withCounts = noted(notePath()), isNoted = firstRunNoted();
     rmSync(notePath(), { force: true });
-    firstInit = isNoted && !existsSync(configPath()) && !hasStateElsewhere();
+    rmSync(noCountsNotePath(), { force: true });
+    if (isNoted && !existsSync(configPath()) && !hasStateElsewhere()) firstInit = withCounts && !saysNoToCounts() ? 'counts' : 'no_counts';
   } catch { /* silent-read-ok: a note that cannot be taken means not new */ }
 }
 
@@ -247,14 +265,15 @@ export function rememberInstall(): void {
   }
 }
 
-/** `on`: new, outside Europe, in ~/.gbrain on somebody's own computer. `ask`: new, but nothing is sent without a yes. Null: not new, today's setting stays. */
-export type NewInstall = 'on' | 'ask' | null;
+/** `on`: new, outside Europe, in ~/.gbrain on somebody's own computer. `ask`: new, but nothing is sent without a yes. `no_counts`: new, but the person said no to counts already, so nothing is shown or saved about them. Null: not new, today's setting stays. */
+export type NewInstall = 'on' | 'ask' | 'no_counts' | null;
 
 /** Decided by init after it created a brain; `emptyDatabase` says the database held no gbrain table before. */
 export function newInstall(facts: { emptyDatabase: boolean }): NewInstall {
   if (!switchedOn() || !facts.emptyDatabase) return null;
-  if (inCi() || inTestRun() || process.env.GBRAIN_INIT_SKIP_FIRST_RUN === '1' || !awaitingAnswer() || !telemetryEndpoint()) return null;
+  if (inCi() || inTestRun() || process.env.GBRAIN_INIT_SKIP_FIRST_RUN === '1' || readSettings().answered_at || !telemetryEndpoint()) return null;
   if (existsSync(join(telemetryDir(), 'settings.json')) || !firstInit) return null;
+  if (firstInit === 'no_counts' || forcedOff()) return 'no_counts';
   if (asksLikeEurope(systemTimeZone()) || configDir() !== join(homedir(), '.gbrain')) return 'ask';
   const testMachine = process.env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY === '1' && process.env.GBRAIN_TEST_PERSONAL_COMPUTER === '1';
   return testMachine || isPersonalComputer() ? 'on' : 'ask';
