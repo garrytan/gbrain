@@ -73,10 +73,16 @@ export function derivationWriteTrust(intent: WriteRequest['intent'] | null | und
   return derivation ? declaredWriteTrust(derivation) : effectiveWriteTrust({ channel: 'unknown', origin: { channel: 'derivation_unreadable' } });
 }
 
+/** The tier that a page has on the Rust engine, when it is brought back from there (persistence/page-mutations.ts admits that only from here). */
+function broughtBackTrust(row: Pick<WriteRequest, 'id' | 'authority' | 'intent'>): WriteTrust | undefined {
+  const tier = row.intent?.brought_trust;
+  return row.authority?.remote === false && row.intent?.brought_back && isTrustTier(tier) ? effectiveWriteTrust({ channel: tier, origin: { channel: 'cli:engine_back', request_id: row.id } }) : undefined;
+}
+
 /** The tier of one journaled page write, or undefined when the request's channel declares none. */
 export function pageWriteTrust(row: Pick<WriteRequest, 'id' | 'operation' | 'authority' | 'intent'>, frontmatter: Record<string, unknown> | null | undefined): WriteTrust | undefined {
   // A managed derived page (atoms, synthesis, concepts, chronicle) carries its derivation declaration (trust/taint.ts).
-  const channel = derivationWriteTrust(row.intent) ?? requestChannelTrust(row);
+  const channel = derivationWriteTrust(row.intent) ?? broughtBackTrust(row) ?? requestChannelTrust(row);
   if (!channel || isFenceEditWrite(row)) return channel;
   const caps: TrustTier[] = [...frontmatterTrustCaps(frontmatter), ...(row.intent?.guest_note !== undefined ? ['external_untrusted' as const] : [])];
   return caps.length ? effectiveWriteTrust({ channel: channel.tier, lowerTo: caps, origin: channel.origin ?? { channel: row.operation } }) : channel;
@@ -191,11 +197,12 @@ export function assertNotLoweringTrust(
  * #7905: a derived page publication (a derivation declaration on a write that is not a fence edit) stamps it as a
  * content write does, so a re-read of the repository cannot rate model-written text at the source default.
  */
-export function stampPageTrustMarker(row: Pick<WriteRequest, 'operation' | 'intent'>, frontmatter: Record<string, unknown>, trust: WriteTrust | undefined, stored: TrustTier | null,
+export function stampPageTrustMarker(row: Pick<WriteRequest, 'id' | 'operation' | 'authority' | 'intent'>, frontmatter: Record<string, unknown>, trust: WriteTrust | undefined, stored: TrustTier | null,
   storedFrontmatter?: Record<string, unknown> | null): void {
   if (!trust || isFenceEditWrite(row)) return;
   if (!CONTENT_OPERATIONS.includes(row.operation) && !declaresDerivation(row.intent)) return;
-  const prior = stored && stored !== 'unknown' ? [stored] : frontmatterTrustCaps(storedFrontmatter);
+  // On the way back the page has the tier it got there, also if its owner's file has taken the place of what an agent wrote here before.
+  const prior = broughtBackTrust(row) ? [] : stored && stored !== 'unknown' ? [stored] : frontmatterTrustCaps(storedFrontmatter);
   const tier = minTrust(trust.tier, ...prior);
   const stamped = stampTrustMarker(frontmatter, tier);
   if (stamped !== frontmatter) frontmatter.trust_tier = stamped.trust_tier;

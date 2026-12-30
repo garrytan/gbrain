@@ -181,6 +181,13 @@ impl Brain {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_as(dir, true)
+    }
+    /// It neither follows its repositories nor commits to them.
+    pub(crate) fn open_still(dir: &Path) -> Result<Self> {
+        Self::open_as(dir, false)
+    }
+    fn open_as(dir: &Path, follows: bool) -> Result<Self> {
         crate::copy::is_ready(dir)?;
         let columns: Columns = match std::fs::read(dir.join(COLUMNS)) {
             Ok(kept) => listed(COLUMNS, &kept)?,
@@ -201,14 +208,14 @@ impl Brain {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        // A copy's files are in its own folder, wherever somebody moves that.
+        // A copy's files are in its own folder, wherever somebody moves that. A checkout that was there before has its whole path.
         let is_copy = dir.join(crate::copy::COPY_OF).exists();
         if is_copy {
             for p in places.iter_mut().flatten() {
                 p.root = dir.join(&p.root);
             }
         }
-        let records = Records::open(dir, places.as_deref())?;
+        let records = Records::open(dir, places.as_deref(), follows)?;
         let named: Vec<(&str, usize)> = columns
             .iter()
             .map(|(name, dims)| (name.as_str(), *dims))

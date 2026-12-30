@@ -136,7 +136,9 @@ fn work_out_private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
         let all = all.iter().filter(|(_, w)| w.held.is_none());
         all.filter(|(_, w)| w.saving.source == source)
     };
-    let mut files: BTreeSet<&String> = ours().flat_map(|(_, w)| &w.saving.private).collect();
+    let mut files: BTreeSet<&String> = ours()
+        .flat_map(|(_, w)| w.saving.private.iter().chain(&w.saving.beside))
+        .collect();
     let mut out = BTreeSet::new();
     loop {
         let before = out.len();
@@ -229,6 +231,7 @@ fn leave_out(s: &mut Saving, stays_out: bool, goes: &dyn Fn(&String) -> bool) {
         });
     }
     s.private.retain(|p| !goes(p));
+    s.beside.retain(|p| !goes(p));
 }
 /// The saves up to `by` aren't about this file any more.
 fn free(all: &mut AllWaiting, source: &str, path: &str, by: &str) {

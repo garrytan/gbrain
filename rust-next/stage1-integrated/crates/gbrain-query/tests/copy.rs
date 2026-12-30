@@ -378,6 +378,89 @@ fn in_git(dir: &Path, source: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// A repository with a file of each kind, and the brain that goes with it: `same` as its file, `page` and `file` otherwise, `secret` in no commit.
+fn with_a_checkout(root: &Path) -> Vec<Value> {
+    std::fs::create_dir_all(root).unwrap();
+    git(root, &["init", "-q", "-b", "notes"]);
+    let there = |slug: &str| format!("---\nrating: 7\ntype: note\ntitle: {slug}\n---\nThere it says {slug}.\r\n");
+    for slug in ["same", "page", "file"] {
+        std::fs::write(root.join(format!("{slug}.md")), there(slug)).unwrap();
+    }
+    std::fs::write(root.join("README.md"), "# About\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "start"]);
+    let left = file("secret", true, "Nobody reads this.", "");
+    std::fs::write(root.join("secret.md"), &left).unwrap();
+    let commit = git(root, &["rev-parse", "HEAD"]);
+    let mut lines = vec![begin()];
+    lines[0]["begin"]["checkouts"] = json!([{ "source": "s", "root": root, "branch": "notes", "commit": commit.trim(), "push": "never",
+        "left": { "secret.md": gbrain_git::hash(left.as_bytes()) } }]);
+    let named = |id: u64, slug: &str, private: bool, text: &str, own: Value| {
+        let mut p = page(id, slug, private, text);
+        p["page"]["own"] = own;
+        p
+    };
+    let own = |slug: &str, how: &str| json!({ "path": format!("{slug}.md"), "how": how, "text": there(slug) });
+    let mut same = named(1, "same", false, "There it says same.", own("same", "in_git"));
+    same["page"]["file"] = Value::Null;
+    same["page"]["body"]["truth"] = json!("There it says same.\r");
+    lines.push(same);
+    lines.push(named(2, "page", false, "Here it says otherwise.", own("page", "page")));
+    lines.push(named(3, "file", false, "Here it says otherwise.", own("file", "file")));
+    lines.push(named(4, "secret", true, "Nobody reads this.", json!({ "path": "secret.md", "how": "beside" })));
+    lines.push(json!({ "settings": { "owner": "alice" } }));
+    lines.push(json!({ "source": { "id": "s" } }));
+    lines.push(json!({ "member": { "id": "alice", "email": "alice@example.com" } }));
+    lines.push(json!({ "member": { "id": "bob" } }));
+    lines.push(json!({ "end": {} }));
+    lines
+}
+
+#[test]
+fn a_source_keeps_the_repository_it_has_and_nothing_is_written_there_until_it_is_opened() {
+    let (dir, repo) = (folder("checkout"), folder("checkout-notes"));
+    let lines = with_a_checkout(&repo.0);
+    let seen = || {
+        let status = git(&repo.0, &["status", "--porcelain", "--ignored"]);
+        status + &git(&repo.0, &["for-each-ref"]) + &git(&repo.0, &["ls-files", "-s"])
+    };
+    let before = seen();
+    let (said, why, ok) = run("copy", &dir.0, &lines);
+    assert!(ok, "{why}");
+    assert_eq!(said.last().unwrap(), &json!({ "whole": true }));
+    let same = compared(&dir.0, &lines);
+    assert_eq!(differ(&same), (0, 0), "{same}");
+    let files = &same["files"];
+    let counts = ["in_git", "kept_out", "page_counts", "file_counts"].map(|k| files[k].as_u64().unwrap());
+    assert_eq!((counts, &files["none"]), ([1, 1, 1, 1], &json!([])), "{files}");
+    assert_eq!(seen(), before);
+
+    // Opened, it reads the one file, and commits the one page.
+    let b = Brain::open(&dir.0).unwrap();
+    let Records::Followed(files) = &b.records else { panic!() };
+    files.round("s").unwrap();
+    let text = |id: u64| {
+        let now = b.records.store().snapshot().unwrap();
+        now.read_body(&Caller::local(), id).unwrap().unwrap().truth
+    };
+    assert_eq!([text(2).trim(), text(3).trim()], ["Here it says otherwise.", "There it says file."]);
+    drop(b);
+    assert!(git(&repo.0, &["show", "notes:page.md"]).contains("Here it says otherwise."));
+    let parent = git(&repo.0, &["rev-parse", "notes~1"]);
+    assert_eq!(json!(parent.trim()), lines[0]["begin"]["checkouts"][0]["commit"]);
+    assert!(!git(&repo.0, &["log", "-p", "--all"]).contains("Nobody reads this"));
+    assert_eq!(git(&repo.0, &["status", "--porcelain"]), "?? secret.md\n");
+}
+
+#[test]
+fn a_checkout_that_lost_the_commit_its_pages_were_held_against_is_refused() {
+    let (dir, repo) = (folder("lost"), folder("lost-notes"));
+    let lines = with_a_checkout(&repo.0);
+    git(&repo.0, &["commit", "-q", "--amend", "-m", "again"]);
+    let (_, why, ok) = run("copy", &dir.0, &lines);
+    assert!(!ok && why.contains("source_changed"), "{why}");
+}
+
 #[test]
 fn a_page_whose_file_would_say_less_or_more_has_none_and_is_named() {
     let dir = folder("files");

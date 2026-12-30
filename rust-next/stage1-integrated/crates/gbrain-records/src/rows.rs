@@ -276,6 +276,9 @@ pub struct Saving {
     /// Files whose pages are private with this save, or were when it deleted them. It stays out of Git then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private: Vec<String>,
+    /// Files whose pages stay out of Git although everybody who is in may read them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
     /// Git has it already, and somebody put back what was there before. It only waits for somebody to settle it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undone: bool,

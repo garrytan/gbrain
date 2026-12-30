@@ -28,8 +28,31 @@ The old brain is still there, as it was. It takes no saves, so nobody goes on wr
 
 It doesn't move yet:
 
-- a brain with a source whose files are in a folder of your own, such as a Git checkout that `gbrain sync` reads (`sources.local_path`). The folder that `gbrain init` makes under `~/.gbrain/content` is fine, and so is the one that gbrain made for a Google source;
 - a brain whose address is only in `GBRAIN_DATABASE_URL` or `DATABASE_URL`, in your shell or in `~/.gbrain/.env`: write it into `config.json` first.
+
+## Notes in a Git folder of your own
+
+A source that `gbrain sync` reads from your own Git repository stays there. The Rust engine goes on in the same folder and on the same branch, and makes no new repository. Nothing is written into it until the move is done.
+
+Before it closes the brain, the move holds each page against its file in the last commit, and stops if you have to do something first. It names the pages and the command:
+
+- **Changes nobody committed,** or commits that gbrain hasn't read. Commit them and run `gbrain sync --source <id>`.
+- **A page and its file say different things.** Say once for all of them what counts: `--where-different page` writes the pages to their files with the first commit, and `--where-different file` reads the files into the pages. Look at the list first: what doesn't count is only in the old brain, or in Git's history, afterwards.
+- **A folder it can't go on in:** one that isn't a Git repository, is only a part of one, shares one with another source, or is only read here.
+
+After that:
+
+- **Each save is committed** to your repository, on this machine. The old engine did that only with [Git durability](git-canonical.md) on.
+- **It's pushed only if the old brain pushed.** Otherwise nothing leaves this machine.
+- **Private pages aren't committed.** The old engine commits them too when Git durability is on. A file of theirs that is in Git already stays there as it is, and the move names it.
+- **Pages that were never in Git stay out of it,** such as those in folders that `gbrain.yml` lists under `db_only`. The move names the others.
+- **What you change in a file by hand isn't written over.** A page saved meanwhile waits until you commit the file or undo the change.
+- **Don't let the old brain write there.** It is closed, so its `gbrain sync`, its running servers and its nightly work change nothing in that folder. Restart them all the same.
+
+`gbrain engine back` reads what is committed there, and the old brain goes on from that commit. It adds no commit of its own, and the next `gbrain sync` has nothing to do for those pages. A page whose file you renamed there keeps its links, facts and history under the new name.
+Private pages saved in between get a file in the folder that isn't committed, as the old engine always writes them.
+A save that still waited for one of your files comes back too, and your file stays as you left it. When you commit it, `gbrain sync` holds it and asks which of the two counts.
+What the Rust engine committed stays in your history. That is also so with `--discard`, and the next `gbrain sync` would then read it: use `git revert` first if you don't want it.
 
 ## Back
 

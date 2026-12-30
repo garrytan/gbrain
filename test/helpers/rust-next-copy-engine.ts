@@ -348,6 +348,8 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect((await gbrain(mine, ['put', 'people/taker', '--expected-revision', revision(taker)], taker.out.replace('He builds', 'He still builds'))).code).toBe(0);
       const linked = await get('notes/linked');
       expect((await gbrain(mine, ['put', 'notes/linked', '--expected-revision', revision(linked)], `${linked.out.trimEnd()}\nShe likes it there.\n`)).code).toBe(0);
+      // Comparing looks and commits nothing, so what is still to be committed would be one more difference later.
+      await soon(committed('default', 'notes/linked'), t => t.includes('She likes it there.'));
       stop(to);
       const found = JSON.parse((await run('compare', to, ['--json'])).out) as Record<'private_marks' | 'differences', { count: number; first: Array<{ what: string; name: string; how: unknown }> }>;
             const { count, first } = found.differences;

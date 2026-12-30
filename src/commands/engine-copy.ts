@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../core/brain-copy/read-postgres.ts';
+import type { OwnCheckouts } from '../core/brain-copy/own-checkouts.ts';
 import { loadConfig, toEngineConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { constructEngine } from '../core/engine-construct.ts';
@@ -37,7 +38,7 @@ const HELP = [
 
 export interface EngineCopyDeps { open?: () => Promise<BrainEngine>; bin?: string; out?: (line: string) => void; err?: (line: string) => void }
 interface Differences { count: number; first: Array<{ what: string; name: string; how: unknown }> }
-interface Files { in_git: number; kept_out: number; deleted: number; none: Array<{ name: string; why: string }> }
+interface Files { in_git: number; kept_out: number; page_counts?: number; file_counts?: number; deleted: number; none: Array<{ name: string; why: string }> }
 interface Compared { compared: Record<string, number>; here: Record<string, number>; files: Files; private_marks: Differences; differences: Differences; hidden_only_here: Differences }
 
 /** Sends the lines to the program, which answers in lines. `from` gets its answer to the first one and says what comes next, or nothing. */
@@ -139,11 +140,11 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
 
 export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared }
 /** Copies the brain, or goes on with it, and compares both. All of it sees one moment of the brain. */
-export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy', limitedAsPrivate = false): Promise<Copied> {
+export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy', limitedAsPrivate = false, own?: OwnCheckouts): Promise<Copied> {
   return engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
-    const seen = await survey(tx, columnOf, leaveOut, limitedAsPrivate);
-    const begin = { from: seen.from, columns: seen.columns };
+    const seen: Survey = { ...await survey(tx, columnOf, leaveOut, limitedAsPrivate), own };
+    const begin = { from: seen.from, columns: seen.columns, ...(own?.checkouts.length ? { checkouts: own.checkouts } : {}) };
     if (command === 'copy') {
       await converse(bin, 'copy', dir, begin, first => {
         if (first.whole) { say('This copy is complete already.'); return null; }
@@ -159,6 +160,20 @@ export async function copyBrain(engine: BrainEngine, bin: string, dir: string, l
   }), { readOnly: true });
 }
 
+/** What the owner should know of the repositories that go on, and of pages and files that weren't the same. */
+function aboutCheckouts(own: OwnCheckouts, files: Files): string[] {
+  const some = (names: string[]) => names.slice(0, 20).map(x => `  ${x}`).concat(names.length > 20 ? [`  and ${names.length - 20} more: --json names them all.`] : []);
+  const list = (what: string, names: string[]) => (names.length ? [what, ...some(names)] : []);
+  return [
+    ...own.checkouts.map(c => `${c.source} goes on in ${c.root}, on the branch ${c.branch}. ${c.push === 'usual' ? 'What is saved is committed there and pushed, as before.' : 'What is saved is committed there from now on. Nothing is pushed.'}`),
+    ...(files.page_counts ? [`${files.page_counts} pages say something else than their file, and count. The first commit writes them to their files.`] : []),
+    ...(files.file_counts ? [`${files.file_counts} files say something else than their page, and count. They are read when the new brain is opened.`] : []),
+    ...list(`${own.neverInGit.length} pages aren't private and were never in Git. They stay out of it:`, own.neverInGit),
+    ...list(`${own.stillInGit.length} pages are private or for the database alone, and Git has a file of each. It stays as it is, and what is saved of them from now on isn't committed:`, own.stillInGit),
+    ...list(`${own.notPages.length} Markdown files are in Git and are no page of this brain. They stay as they are:`, own.notPages),
+  ];
+}
+
 /** Says what was compared, and whether everything is there. */
 export function report({ counted, seen, sent, found }: Copied, json: boolean, out: (line: string) => void, about: string, more: Record<string, unknown> = {}): boolean {
   const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes };
@@ -166,6 +181,7 @@ export function report({ counted, seen, sent, found }: Copied, json: boolean, ou
   const ok = found.private_marks.count === 0 && found.differences.count === 0 && counts.every(c => c.postgres === c.copy);
   if (json) {
     out(JSON.stringify({ ok, about, ...more, private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, files: found.files, private: sent, hidden_only_here: found.hidden_only_here,
+      ...(seen.own?.checkouts.length ? { checkouts: seen.own.checkouts, never_in_git: seen.own.neverInGit, still_in_git: seen.own.stillInGit, not_pages: seen.own.notPages, different: seen.own.different } : {}),
       left_out: seen.leftOut, not_needed: seen.notNeeded, settings_not_copied: seen.settings, search_settings: seen.searchSettings, notes: seen.notes }));
     return ok;
   }
@@ -176,7 +192,8 @@ export function report({ counted, seen, sent, found }: Copied, json: boolean, ou
   rows(found.differences).forEach(r => out(r));
   for (const c of counts) out(`  ${c.kind}: ${c.postgres} in Postgres, ${c.copy} in the copy${c.postgres === c.copy ? '' : '  <- differs'}`);
   const { files } = found;
-  out(`Files: ${files.in_git} pages are in Git, ${files.kept_out} private ones have a file that no commit has, and ${files.deleted} are deleted in Postgres and have none.`);
+  out(`Files: ${files.in_git} pages are in Git, ${files.kept_out} have a file that no commit has, because they're private or never were in Git, and ${files.deleted} are deleted in Postgres and have none.`);
+  if (seen.own?.checkouts.length) aboutCheckouts(seen.own, files).forEach(l => out(l));
   if (found.here.versions) out(`${found.here.versions} older versions of pages are kept in the copy and not in Git, whose history begins with the copy.`);
   if (found.hidden_only_here.count) out(`${found.hidden_only_here.count} facts are open in Postgres and only for the owner in the copy.`);
   if (sent.hidden_pages || sent.hidden_facts) out(`${sent.hidden_pages} pages and ${sent.hidden_facts} facts that Postgres shows nobody, not even the owner, such as one made from something purged since: they are kept, and no search in the copy finds them.`);

@@ -30,6 +30,7 @@ import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
 import { holdAgainst } from './bring-check.ts';
 import { Folders, type Keep } from './bring-files.ts';
+import type { Committed } from './own-checkouts.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
 import { atOneMoment, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
 
@@ -78,19 +79,26 @@ export interface There {
 /** Where a page waits while another one has its place. Nobody reads it without being told of it. */
 const ASIDE = 'moved-back-aside';
 
-export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, there: There, keep: Keep, say: (line: string) => void): Promise<Brought> {
+export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, there: There, git: Committed, keep: Keep, say: (line: string) => void): Promise<Brought> {
   const brought: Brought = { saved: 0, deleted: 0, purged: 0, moved: 0, forgotten: 0, versions: 0, same: 0, differences: [] };
   const { changes } = there;
   const run = randomUUID().slice(0, 8);
   let writes = 0;
   const ctx = (sourceId: string) => ({ engine, config, logger: { info: () => undefined, warn: () => undefined, error: () => undefined }, dryRun: false, remote: false, sourceId }) as unknown as OperationContext;
-  const save = async (operation: string, page: { source: string; slug: string }, params: Raw) => {
+  const save = async (operation: string, page: { id?: number; source: string; slug: string }, params: Raw) => {
     const submit = (over: string | true) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, brought_back: over }, waitMs: 120_000 } as never);
-    try { await submit(true); } catch (e) {
+    try { await submit(isFiled(page) ? 'in_git' : true); } catch (e) {
       const changed = e instanceof OperationError && e.code === 'source_changed' ? await folders.keepChanged(page) : undefined;
       if (changed === undefined) throw e;
       await submit(changed);
     }
+  };
+  // A page that became private there has an older file in Git. Here it gets one that says so, as this brain does with every private page.
+  const isFiled = (page: { id?: number; source: string; slug: string }) => {
+    // It only passes through this place, and the file there is another page's by now.
+    if (page.id !== undefined && isCopied(page.id) && pageOf.get(nameOf(page)) !== page.id && git.has(page)) return true;
+    const known = page.id !== undefined && isCopied(page.id) ? light.get(page.id) : undefined, at = known?.current ? known : page;
+    return git.has(at) && !light.get(pageOf.get(nameOf(at))!)?.private;
   };
   const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
@@ -100,7 +108,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   const folders = await Folders.of(engine, keep, async page => {
     const [p] = await reading(async tx => readPages(tx, seen, (await pagesNamed(tx, [page])).map(x => x.id)));
     if (p) await save('put_page', page, { content: await reading(tx => wholeFile(tx, p)), force: true, allow_empty: true });
-  });
+  }, (source, path) => git.hasFile(source, path));
   // Of a try that was stopped: later another page can have that name and the same text.
   await folders.left();
   const named = async (page: { source: string; slug: string }) => (await reading(tx => pagesNamed(tx, [page])))[0];
@@ -129,7 +137,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for (let at = 0; at < under.length; at += 500) names.push(...(await reading(tx => pagesNamed(tx, under.slice(at, at + 500)))).filter(p => isCopied(p.id) && pageOf.get(nameOf(p)) !== p.id));
   await closeFirst(engine, reading, {
     there: all.filter(p => light.get(p.id)?.private === true), openVersions,
-    leaving: [...all.filter(p => { const to = light.get(p.id); return isCopied(p.id) ? isAnother(p) || to!.gone || to!.deleted || !to!.private || to!.source !== p.source : !pageOf.has(nameOf(p)); }), ...names],
+    leaving: [...all.filter(p => { const to = light.get(p.id); return isCopied(p.id) ? isAnother(p) || to!.gone || to!.deleted || !to!.private || nameOf(to!) !== nameOf(p) : !pageOf.has(nameOf(p)); }), ...names],
   });
   const mine: number[] = [];
   for await (const number of there.privateFacts()) { const id = number - seen.factsAfter; if (id > 0 && id <= n(of.facts)) mine.push(id); }
@@ -147,7 +155,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   const withdrawn = new Map<string, FiledWithdrawal[]>();
   for await (const { source, ...w } of there.withdrawals()) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);
   const leaves = new Set<string>();
-  for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && light.get(p.id)!.source !== p.source) leaves.add(p.source);
+  for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && nameOf(light.get(p.id)!) !== nameOf(p)) leaves.add(p.source);
   const ended: number[] = [];
   for await (const c of changes()) {
     const id = c.number - seen.factsAfter;
@@ -205,7 +213,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       const stored = textOf(body);
       try {
         const whole = withHiddenFacts(file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? [], page.slug);
-        await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true });
+        await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true, ...(page.trust ? { brought_trust: page.trust } : {}) });
         isLive = true;
         if (isHoldingSlug(page.slug)) await nameSubjects(engine, await reading(tx => factsOn(tx, at)), (c.facts ?? []).map(([, f]) => f).filter(f => !f.expired_at));
       } catch (e) {
@@ -221,7 +229,10 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const c of pages()) { const at = copied.get(c.number); if (at) await bring(c, at); }
   brought.moved = await moveAll(engine, reading, seen, copied, light, save, folders);
   for await (const c of pages()) if (!copied.has(c.number)) await bring(c, await named(c.page) ?? c.page);
-  await folders.finish();
+  await folders.finish(page => pageOf.has(nameOf(page)));
+  const filed: Array<{ source: string; slug: string }> = [];
+  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
+  await git.note(engine, filed);
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
   await forget(true, refused.size === 0);
@@ -248,7 +259,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const name = `${source}/${path.replace(/\.md$/, '')}`, bytes = text === null ? null : Buffer.from(text as string);
     brought.differences.push({ name, what: 'note', how: bytes ? `a save of it was set aside on the Rust engine, because its file had another text, and what it says is in ${keep(`${name}.${sha256(bytes).slice(0, 8)}`, bytes)} now` : 'on the Rust engine a save that deletes it was set aside, because its file had another text' });
   }
-  brought.differences.push(...folders.notes.map(note => ({ ...note, what: 'note' as const })));
+  brought.differences.push(...[...git.unread, ...folders.notes].map(note => ({ ...note, what: 'note' as const })));
   await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
 
   for await (const { number, fact } of changes()) {
@@ -306,25 +317,39 @@ async function forWhom(tx: BrainEngine, source: string, all: FiledWithdrawal[]):
 
 type Save = (operation: string, page: { source: string; slug: string }, params: Raw) => Promise<void>;
 
-/** Every copied page gets the place that it has there. */
-async function moveAll(engine: BrainEngine, reading: Reading, seen: Survey, copied: Map<number, Here>, light: Map<number, { source: string; current: boolean }>, save: Save, folders: Folders): Promise<number> {
-  const goes = (id: number) => { const [at, to] = [copied.get(id), light.get(id)]; return at && to!.current && to!.source !== at.source ? to!.source : undefined; };
+/** A name for a page that waits for another one's name. */
+const onTheWay = (p: { id: number; slug: string }) => (p.slug.endsWith(`~back-${p.id}`) ? p.slug : `${p.slug}~back-${p.id}`);
+/** Every copied page gets the place that it has there: another source, and another name if somebody gave its file one. */
+async function moveAll(engine: BrainEngine, reading: Reading, seen: Survey, copied: Map<number, Here>, light: Map<number, { source: string; slug: string; current: boolean }>, save: Save, folders: Folders): Promise<number> {
+  const goes = (id: number) => { const [at, to] = [copied.get(id), light.get(id)]; return at && to!.current && nameOf(to!) !== nameOf(at) ? to! : undefined; };
+  const go = async (page: Here, to: { source: string; slug: string }) => {
+    if (to.source === page.source) await rename(engine, page, to.slug, folders); else await move(engine, page, to.source, folders);
+    Object.assign(page, { source: to.source, slug: to.slug });
+  };
   let left = [...copied.values()].filter(p => goes(p.id) !== undefined);
   const count = left.length;
   while (left.length) {
     const stuck: Here[] = [];
     for (const page of left) {
       const to = goes(page.id)!;
-      const [other] = await engine.executeRaw<Raw>('SELECT id, deleted_at IS NOT NULL AS deleted FROM pages WHERE (source_id, slug) = ($1, $2)', [to, page.slug]);
+      // A page that stays can have the old name in the new source, or the new one in the old source. So it goes over under a name that nobody has.
+      if (to.source !== page.source && to.slug !== page.slug) {
+        if (page.slug !== onTheWay(page)) await go(page, { source: page.source, slug: onTheWay(page) });
+        await go(page, { source: to.source, slug: page.slug });
+      }
+      const [other] = await engine.executeRaw<Raw>('SELECT id, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE (source_id, slug) = ($1, $2)', [to.source, to.slug]);
       if (other && goes(n(other.id)) !== undefined) { stuck.push(page); continue; }
-      if (other) await giveUp(engine, reading, seen, page.id, { id: n(other.id), source: to, slug: page.slug, deleted: other.deleted === true }, save);
-      await move(engine, page, to, folders);
-      page.source = to;
+      if (other) await giveUp(engine, reading, seen, page.id, { id: n(other.id), source: to.source, slug: to.slug, deleted: other.deleted === true }, save);
+      await go(page, to);
     }
+    // They have each other's places. One steps aside.
     if (stuck.length === left.length) {
-      await writeRows(engine, tx => tx.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": false}') ON CONFLICT DO NOTHING`, [ASIDE]));
-      await move(engine, stuck[0]!, ASIDE, folders);
-      stuck[0]!.source = ASIDE;
+      const page = stuck[0]!;
+      if (goes(page.id)!.source === page.source) await go(page, { source: page.source, slug: onTheWay(page) });
+      else {
+        await writeRows(engine, tx => tx.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"federated": false}') ON CONFLICT DO NOTHING`, [ASIDE]));
+        await go(page, { source: ASIDE, slug: page.slug });
+      }
     }
     left = stuck;
   }
@@ -495,6 +520,30 @@ async function move(engine: BrainEngine, page: Here, to: string, folders: Folder
       await folders.arrive(tx, { source: to, slug: page.slug });
       if (sealed) await sealAgain(tx, { ...sealed, source: to });
     })), attribution);
+    await leaves(tx);
+  });
+  if (beliefs.appended) await markBeliefCommits(engine, [publicationId]);
+  await folders.left();
+}
+
+/** Its links, facts and history go along, and its name before still finds it. */
+async function rename(engine: BrainEngine, page: Here, slug: string, folders: Folders): Promise<void> {
+  const leaves = await folders.leaving(page, page.source);
+  const publicationId = randomUUID(), beliefs = { appended: 0 }, slugs = [page.slug, slug];
+  await writeRows(engine, async tx => {
+    await tx.lockPageKeys(slugs.map(x => ({ sourceId: page.source, slug: x })));
+    await withBeliefBatch(tx, { sourceId: page.source, slugs, publicationId, op: 'move_back', remote: false, report: beliefs }, async () => {
+      const [sealed] = await sealedOf(tx, [page.id]);
+      if (await tx.updateSlug(page.slug, slug, { sourceId: page.source }) !== 1) throw opError('source_changed', `${nameOf(page)} isn't there any more, so it can't be called ${slug}.`, 'Run gbrain engine back again.');
+      // origin-guard-ok: this only takes the page's old file from it
+      await tx.executeRaw('UPDATE pages SET source_path = NULL WHERE id = $1 AND source_path IS NOT NULL', [page.id]);
+      for (const name of slugs.filter(x => x === onTheWay({ ...page, slug: x }))) {
+        await tx.executeRaw('DELETE FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2', [page.source, name]);
+        await tx.executeRaw('DELETE FROM slug_rename_history WHERE source_id = $1 AND old_slug = $2', [page.source, name]);
+      }
+      await folders.arrive(tx, { source: page.source, slug });
+      if (sealed) await sealAgain(tx, { ...sealed, slug });
+    });
     await leaves(tx);
   });
   if (beliefs.appended) await markBeliefCommits(engine, [publicationId]);

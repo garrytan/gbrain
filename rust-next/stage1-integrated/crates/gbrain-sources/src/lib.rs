@@ -39,6 +39,12 @@ pub struct Place {
     pub branch: String,
     #[serde(default)]
     pub push: Push,
+    /// Folders in it whose pages are saved and never go to Git, such as `raw/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stay_out: Vec<String>,
+    /// Files of pages that stay out of Git which another program wrote into the folder, by their hash. A page that goes to Git takes the place of its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, String>,
 }
 /// Where a source's commits are sent. That's the user's choice, also if the repository has a remote.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,7 +290,7 @@ impl Source {
         ))
     }
     fn at(p: &Place, step: &Step) -> Result<Self> {
-        let repo = Repo::open(&p.root, &p.branch, step.clone())?;
+        let repo = Repo::open(&p.root, &p.branch, step.clone())?.with_left(p.left.clone());
         let now = Now {
             pushes: p.push != Push::Never,
             skipped_hooks: repo.skipped_hooks()?,
@@ -925,6 +931,21 @@ impl Inner {
                     newest_save(all, &it.source, &f.path).is_some_and(|n| private.contains(&n.0))
                 });
             let is_open = page.as_ref().is_some_and(|p| !p.1.is_private());
+            // Its page is open and Git doesn't get it, or has another text of it on purpose. A change of it doesn't publish that.
+            let stays_out = match &page {
+                Some(_) => waits == Some(true) && is_open && !is_private,
+                None => {
+                    !hidden
+                        && s.place
+                            .stay_out
+                            .iter()
+                            .any(|folder| f.path.starts_with(folder))
+                }
+            };
+            if stays_out && f.bytes.is_some() && f.from.is_none() && !all_go {
+                it.beside.push(f.path.clone());
+                continue;
+            }
             if waits == Some(false) && is_open && !all_go {
                 return refuse(format!("changed_meanwhile: {was}"));
             }
@@ -980,7 +1001,7 @@ impl Inner {
         it.save.files.retain(|f| {
             f.bytes.is_some() || f.base != Base::Nothing || !it.opens.contains(&f.path)
         });
-        let on_private = !it.private.is_empty();
+        let on_private = !it.private.is_empty() || !it.beside.is_empty();
         let mut secret = Vec::new();
         for (path, w, hidden) in withdrawn {
             let w = w.map(|w| self.is_secret(s, it, at.as_deref(), &w));

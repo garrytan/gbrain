@@ -42,6 +42,7 @@ async function tiers(engine: BrainEngine, slug: string): Promise<string[]> {
 
 const UPDATE_SLUG_CALLERS = [
   'src/commands/sync/rename-collision.ts',
+  'src/core/brain-copy/bring-back.ts',
   'src/core/import-file.ts',
   'src/core/persistence/file-repair.ts',
   'src/core/persistence/sync-prepare.ts',

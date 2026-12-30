@@ -79,6 +79,8 @@ impl Test {
                 root: self.repo(s),
                 branch: "main".into(),
                 push: Push::Never,
+                stay_out: Vec::new(),
+                left: Default::default(),
             })
             .collect();
         let engine = engine::Options {
