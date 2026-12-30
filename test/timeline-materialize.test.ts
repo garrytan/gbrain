@@ -220,6 +220,15 @@ describe('#5567 database-only rows are materialized as marked bullets', () => {
     });
   });
 
+  test('a line the page showed is written back by a save without a Timeline section, also when it begins as a backlink receipt', async () => {
+    await fixture(async f => {
+      const line = '- **2026-07-02** | meetings/kickoff — Referenced in [meetings/kickoff](meetings/kickoff) — walked through the plan';
+      await f.put(slug, page('Draft.', line));
+      await f.put(slug, page('Edited.'), { force: true });
+      expect(await f.body(slug)).toContain(line);
+    });
+  });
+
   test('a markdown rebuild keeps markers and their protection', async () => {
     await fixture(async f => {
       await f.put(slug, page('Draft.'));
