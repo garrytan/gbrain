@@ -62,6 +62,6 @@ describe('#12309 class parent chunk keeps the class own text', () => {
 
   test('CHUNKER_VERSION and GRAMMAR_REVISIONS stay unchanged (no classic-sync full-walk hazard)', () => {
     expect(CHUNKER_VERSION).toBe(8);
-    expect(GRAMMAR_REVISIONS).toEqual({ lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 });
+    expect(GRAMMAR_REVISIONS).toEqual({ lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1, kotlin: 1 });
   });
 });
