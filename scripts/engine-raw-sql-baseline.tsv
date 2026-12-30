@@ -1097,6 +1097,7 @@ src/core/repair/frontmatter.ts	execute_raw	7
 src/core/repair/ghost-pages.ts	execute_raw	1
 src/core/repair/label-write.ts	execute_raw	1
 src/core/repair/legacy-twins.ts	execute_raw	9
+src/core/repair/long-numbers.ts	execute_raw	11	gbrain repair long-numbers: the scan in groups of 1,000 pages, the bulk write of numbers under a revision check and the marks it carries; used nowhere else
 src/core/repair/loop-facts.ts	execute_raw	2
 src/core/repair/lost-fence-rows.ts	execute_raw	10
 src/core/repair/missing-tables.ts	execute_raw	2

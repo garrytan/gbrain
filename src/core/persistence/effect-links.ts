@@ -25,6 +25,8 @@ import { TextScanLimitError } from '../text-scan.ts';
 import { isRemoteWantedPagesEnabled, isTranscriptOriginForWantedLinks, replaceWantedLinks } from '../wanted-links.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { writerReadPolicy } from './page-visibility.ts';
+import type { OwnedLink } from '../engine-sql/remote-links.ts';
+import { closedMark, closedRank, wantedContext, type ClosedMark } from '../closed-mark.ts';
 
 /** `mcp.remote_auto_links`: unset is on; false/0/no/off (any case) turns the remote `links` effect off. */
 export async function isRemoteAutoLinksEnabled(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
@@ -68,10 +70,13 @@ const liveResolver = (engine: BrainEngine, sourceId: string) => makeResolver(eng
 
 const mentionOptions = async (engine: BrainEngine) => ({ skipFrontmatter: true, pack: null, globalBasename: await isGlobalBasenameEnabled(engine) });
 
-/** The plain mention targets among extracted candidates (no frontmatter edge, never the page itself), each with its first context. */
+/** Each target slug with the context stored on its edge and, when only closed text states it, that mark. */
+type LinkTargets = Map<string, { context: string; mark?: ClosedMark }>;
+
+/** The plain mention targets among extracted candidates (no frontmatter edge, never the page itself), each with its context: the first one, or the one from the most open text (closed-mark.ts). */
 async function mentionCandidates(engine: BrainEngine, written: PageLinksResult['candidates'], pageSlug: string, sourceId: string) {
   const candidates = written.map(followSlugAliases(await liveSlugAliases(engine, sourceId, written.map(c => c.targetSlug)), sourceId));
-  const targets = new Map<string, string>();
+  const targets: LinkTargets = new Map();
   const authoredGroups = new Map<string, Set<string>>();
   const skipped: SkippedLinkTarget[] = [];
   for (const candidate of candidates) {
@@ -81,7 +86,8 @@ async function mentionCandidates(engine: BrainEngine, written: PageLinksResult['
       if (!skipped.some(target => target.slug === slug)) skipped.push({ slug, reason: 'invalid_slug' });
     } else if (candidate.targetSourceId && candidate.targetSourceId !== sourceId) skipped.push({ slug: candidate.targetSlug, reason: 'cross_source' });
     else {
-      if (!targets.has(candidate.targetSlug)) targets.set(candidate.targetSlug, candidate.context);
+      const prior = targets.get(candidate.targetSlug);
+      if (!prior || closedRank(candidate.originField) < closedRank(prior.mark)) targets.set(candidate.targetSlug, { context: candidate.context, mark: closedMark(candidate.originField) });
       if (candidate.authoredRef && (!candidate.authoredRef.targetSourceId || candidate.authoredRef.targetSourceId === sourceId)) {
         let group = authoredGroups.get(candidate.authoredRef.key);
         if (!group) { group = new Set(); authoredGroups.set(candidate.authoredRef.key, group); }
@@ -139,8 +145,9 @@ export async function runLinksEffect(engine: BrainEngine, effect: PersistenceEff
     if (!live) return;
     if (live.revision !== snapshot.revision) { await skip(tx, 'superseded'); return; }
     const { wanted, owned, hidden } = await writableTargets(tx, row, live, targets, skipped);
-    const obsolete = owned.filter(link => !wanted.has(link.slug)).map(link => link.id);
-    const kept = new Set(owned.map(link => link.slug));
+    const keeps = (link: OwnedLink) => wanted.has(link.slug) && closedMark(link.origin_field) === wanted.get(link.slug)!.mark;
+    const obsolete = owned.filter(link => !keeps(link)).map(link => link.id);
+    const kept = new Set(owned.filter(keeps).map(link => link.slug));
     const additions = mentionEdges(live.page.slug, sourceId, wanted, kept);
     const added = await beliefs.run(tx, async () => {
       if (obsolete.length) await tx.deleteOwnedLinks(live.page.id, REMOTE_MENTION_LINK_SOURCE, obsolete);
@@ -161,7 +168,7 @@ export async function runLinksEffect(engine: BrainEngine, effect: PersistenceEff
       await replaceWantedLinks(tx, { pageId: Number(live.page.id), sourceId }, { producers: isTranscript ? ['body', 'frontmatter'] : ['body'], rows: skipped
         .filter(target => target.reason === 'missing' && !hidden.has(target.slug) && wantedAuthored.has(target.slug))
         .map(target => ({ producer: 'body', ref_kind: 'slug', target_source_id: sourceId, target_ref: target.slug,
-          link_type: 'mentions', context: (targets.get(target.slug) ?? '').slice(0, 240) })) });
+          link_type: 'mentions', context: wantedContext(targets.get(target.slug)?.context ?? '', targets.get(target.slug)?.mark) })) });
     }
     await completeEffect(tx, effect, linksOutcome(added, obsolete.length, skipped));
   });
@@ -198,9 +205,15 @@ async function runAppendLinksEffect(engine: BrainEngine, effect: PersistenceEffe
     // the range is read again at the live revision and applies only when it still reads as before, so the effect never retries.
     if (live.revision !== snapshot.revision && await appendedText(tx, live, range, true, audience) !== text) { await skip(tx, 'superseded'); return; }
     const { wanted, owned } = await writableTargets(tx, row, live, targets, skipped);
-    const additions = mentionEdges(live.page.slug, sourceId, wanted, new Set(owned.map(link => link.slug)));
-    const added = await beliefs.run(tx, async () => additions.length ? await tx.addLinksBatch(additions, { auditSite: 'addLinksBatch' }) : 0);
-    await completeEffect(tx, effect, linksOutcome(added, 0, skipped));
+    // An edge that only closed text stated so far is replaced when the added text states it more openly.
+    const opened = owned.filter(link => wanted.has(link.slug) && closedRank(wanted.get(link.slug)!.mark) < closedRank(link.origin_field));
+    const kept = owned.filter(link => !opened.includes(link));
+    const additions = mentionEdges(live.page.slug, sourceId, wanted, new Set(kept.map(link => link.slug)));
+    const added = await beliefs.run(tx, async () => {
+      if (opened.length) await tx.deleteOwnedLinks(live.page.id, REMOTE_MENTION_LINK_SOURCE, opened.map(link => link.id));
+      return additions.length ? await tx.addLinksBatch(additions, { auditSite: 'addLinksBatch' }) : 0;
+    });
+    await completeEffect(tx, effect, linksOutcome(added - opened.length, 0, skipped));
   });
   await beliefs.commit(engine);
 }
@@ -253,7 +266,7 @@ const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).dige
  * finishes the effect as skipped), the page keys of the page and its targets, and the claim. Returns the live page,
  * or null when the effect finished or lost its claim.
  */
-async function lockedPage(tx: BrainEngine, effect: PersistenceEffect, row: WriteRequest, snapshot: PageSnapshot, targets: Map<string, string>, hostId: string): Promise<PageSnapshot | null> {
+async function lockedPage(tx: BrainEngine, effect: PersistenceEffect, row: WriteRequest, snapshot: PageSnapshot, targets: LinkTargets, hostId: string): Promise<PageSnapshot | null> {
   const skip = (reason: string) => completeEffect(tx, effect, { links: 'skipped', reason });
   const sourceId = effect.source_id;
   await tx.setEffectTransactionLimits();
@@ -278,7 +291,7 @@ async function lockedPage(tx: BrainEngine, effect: PersistenceEffect, row: Write
  * `missing`, so the receipt cannot tell it from an absent page, and is returned in `hidden` so it is never recorded
  * as wanted. Also the edges this producer already owns from the page.
  */
-async function writableTargets(tx: BrainEngine, row: WriteRequest, live: PageSnapshot, targets: Map<string, string>, skipped: SkippedLinkTarget[]) {
+async function writableTargets(tx: BrainEngine, row: WriteRequest, live: PageSnapshot, targets: LinkTargets, skipped: SkippedLinkTarget[]) {
   const sourceId = live.page.source_id;
   const hidePrivate = row.authority.remote && ((row.authority.excludePrivate ?? true) || await excludesPrivateWrites(tx, true));
   const policy = row.authority.remote && targets.size ? await writerReadPolicy(tx, row.authority) : null;
@@ -286,20 +299,20 @@ async function writableTargets(tx: BrainEngine, row: WriteRequest, live: PageSna
   const found = new Map(existing.filter(page => page.readable).map(page => [page.slug, page.visible]));
   const hidden = new Set(existing.filter(page => !page.readable).map(page => page.slug));
   const granted = await targetGrant(tx, row.authority);
-  const wanted = new Map<string, string>();
-  for (const [slug, context] of targets) {
+  const wanted: LinkTargets = new Map();
+  for (const [slug, target] of targets) {
     const reason = !found.has(slug) ? 'missing' : hidePrivate && !found.get(slug) ? 'not_visible' : !granted(slug) ? 'outside_grant' : null;
     if (reason) skipped.push({ slug, reason });
-    else wanted.set(slug, context);
+    else wanted.set(slug, target);
   }
   const owned = await tx.readOwnedLinks(REMOTE_MENTION_LINK_SOURCE, live.page.id);
   return { wanted, owned, hidden };
 }
 
 /** Plain `mentions` edges from the page to each wanted target it does not already have from this producer. */
-function mentionEdges(slug: string, sourceId: string, wanted: Map<string, string>, kept: Set<string>): LinkBatchInput[] {
-  return [...wanted].filter(([target]) => !kept.has(target)).map(([target, context]) => ({
-    from_slug: slug, to_slug: target, from_source_id: sourceId, to_source_id: sourceId, link_type: 'mentions', context,
+function mentionEdges(slug: string, sourceId: string, wanted: LinkTargets, kept: Set<string>): LinkBatchInput[] {
+  return [...wanted].filter(([target]) => !kept.has(target)).map(([target, { context, mark }]) => ({
+    from_slug: slug, to_slug: target, from_source_id: sourceId, to_source_id: sourceId, link_type: 'mentions', context, origin_field: mark,
     link_source: REMOTE_MENTION_LINK_SOURCE, link_kind: 'plain', origin_slug: slug, origin_source_id: sourceId }));
 }
 

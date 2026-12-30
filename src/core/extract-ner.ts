@@ -19,6 +19,7 @@ import type { BrainEngine } from './engine.ts';
 import type { LinkBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
+import { closedMarkAt, closedRanges } from './closed-text.ts';
 import { activeSourceIds } from './mentions/policy.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
 import { PageRegexBudget } from './schema-pack/redos-guard.ts';
@@ -330,6 +331,7 @@ export async function extractNerLinks(
     if (mentions.length === 0) continue;
 
     const ordered = [...mentions].sort((a, b) => a.offset - b.offset);
+    const closed = closedRanges(body);
     const budget = new PageRegexBudget();
     const seenOrgNames: string[] = [];
     let prevEnd = 0;
@@ -381,6 +383,7 @@ export async function extractNerLinks(
           context: m.name,
           from_source_id: source_id,
           to_source_id: m.source_id,
+          origin_field: closedMarkAt(closed, m.offset), // its verb is read beside the mention
         });
         if (batch.length >= BATCH_SIZE) await flush();
       }

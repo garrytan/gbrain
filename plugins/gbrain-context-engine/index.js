@@ -122,7 +122,7 @@ var init_config_switches = __esm(() => {
     "rules.session_start": ON_OFF,
     "search.use_chunk_fts": ON_OFF,
     ...plain("backup.check_enabled", "migrate.graduation", "push.allow_unverified_remote"),
-    ...plain("access.requester_scope_enforce", "agent.use_gateway_loop", "auto_chronicle", "auto_link", "auto_timeline", "autopilot.fanout_clamp_to_concurrency", "autopilot.git_pull", "autopilot.incremental_extract_include_frontmatter", "content_sanity.disabled", "content_sanity.junk_patterns_enabled", "content_sanity.prose_check_enabled", "context.hot_memory.session_only", "context.private_notes", "context.proactive_brief", "cycle.consolidate.enabled", "cycle.conversation_facts_backfill.require_parseable_flag", "cycle.extract_atoms.connector_pages", "cycle.extract_atoms.write_through", "cycle.grade_takes.auto_resolve.enabled", "cycle.lint.enabled", "cycle.lint_fix", "cycle.synthesize_concepts.write_through", "doctor.background_refresh", "dream.attribution_checks", "dream.propose_takes.attribution_rules", "dream.quote_verify", "dream.synthesize.attribution_rules", "dream.synthesize.link_manifest", "dream.synthesize.quote_verify", "dream.synthesize.summary_file_write", "dream.write_deferral.enabled", "embed.restamp.enabled", "embedding_disabled", "entity.name_variants", "entity.names_references", "entity.row_page_status", "entity_identity.union", "episodes.personal_default.enabled", "episodes.personal_default.project", "eval.capture", "eval.scrub_pii", "extraction.date_grounding", "facts.attribution", "facts.entity_inference", "facts.extraction_junk_filter", "facts.unbacked_entity_keys", "feedback.enabled", "feedback.implicit", "feedback.influence", "feedback.learn", "feedback.rating_prompt", "fences.normalize", "fences.repair.enabled", "generations.synthesis.retire_previous", "google.gmail.redact_credentials", "import.require_configured_root", "learning.note.push", "ledger.owner_only", "libraries.default_search", "line_grammar.allow_undeclared_types", "line_grammar.effective_ranges", "line_grammar.enabled", "link_resolution.cross_source", "link_resolution.global_basename", "loops.updates_require_reciprocity", "maintenance.auto", "mcp.allow_session_widen", "mcp.remote_auto_links", "memory.core.enabled", "memory.pressure.enabled", "memory_moment.bounded_response", "memory_moment.pre_action_check", "memory_moment.rule_resolution", "memory_moment.select_or_silent", "mentions.auto_link", "mentions.multiword_aliases", "mentions.newer_on_cards", "mentions.sibling_merge", "persistence.drift_classifier_shadow", "persistence.fast_import_ahead", "persistence.preadmit_cache", "persistence.preparation_deadlines", "persistence.refresh_barrier", "persistence.single_consumer", "persistence.single_write_group", "persistence.three_way_head_fence", "persistence.uncommitted_precheck", "planner.auto_analyze", "put_page.similar_pages", "schema.type_warnings", "search.adaptive_return", "search.autocut", "search.cache.enabled", "search.collapse", "search.contextual_retrieval_disabled", "search.demote_generated", "search.entity_anchoring", "search.evidence_date_header", "search.evidence_tail_trim", "search.evidence_titles", "search.fact_source_pages", "search.graph_signals", "search.intentWeighting", "search.keywordOrFallback", "search.keyword_phrase", "search.mcp_keyword_only", "search.qualified_aliases", "search.query_facts_arm", "search.query_facts_block", "search.rank_priors", "search.relational_orient_onehop", "search.relational_planner", "search.relational_retrieval", "search.saved_facts_supersede", "search.supersession_promote", "search.temporal_fact_reserve", "search.title_qualified", "search.track_retrieval", "search.vector_halfvec_index", "search.vector_legacy_guard", "serve.cli_socket", "serve.vector_prewarm", "shared_skills.migration.enabled", "skillopt.capture_enabled", "skillopt.models_strict", "sources.refresh_publish_diverged", "storage.git_lfs", "sync.bulk", "sync.federated_v2", "sync.foreground_priority", "sync.git_first_commit_dates", "sync.include_working_tree", "sync.job_drain", "sync.level_reuse", "sync.on_commit", "sync.origin_twins.auto_resolve", "sync.slug_conflicts.auto_remove", "sync.waive_batch", "sync.write_through", "think.quote_verify", "think.trajectory_enabled", "transcripts.archive.enabled", "transcripts.codex.include_guardian", "visibility.honor_aliases", "wanted_pages.enabled", "wanted_pages.remote", "write_gate.orphan_sweep", "writer.lint_on_put_page")
+    ...plain("access.requester_scope_enforce", "agent.use_gateway_loop", "auto_chronicle", "auto_link", "auto_timeline", "autopilot.fanout_clamp_to_concurrency", "autopilot.git_pull", "autopilot.incremental_extract_include_frontmatter", "backup.daily", "content_sanity.disabled", "content_sanity.junk_patterns_enabled", "content_sanity.prose_check_enabled", "context.hot_memory.session_only", "context.private_notes", "context.proactive_brief", "cycle.consolidate.enabled", "cycle.conversation_facts_backfill.require_parseable_flag", "cycle.extract_atoms.connector_pages", "cycle.extract_atoms.write_through", "cycle.grade_takes.auto_resolve.enabled", "cycle.lint.enabled", "cycle.lint_fix", "cycle.synthesize_concepts.write_through", "doctor.background_refresh", "dream.attribution_checks", "dream.propose_takes.attribution_rules", "dream.quote_verify", "dream.synthesize.attribution_rules", "dream.synthesize.link_manifest", "dream.synthesize.quote_verify", "dream.synthesize.summary_file_write", "dream.write_deferral.enabled", "embed.restamp.enabled", "embedding_disabled", "entity.name_variants", "entity.names_references", "entity.row_page_status", "entity_identity.union", "episodes.personal_default.enabled", "episodes.personal_default.project", "eval.capture", "eval.scrub_pii", "extraction.date_grounding", "facts.attribution", "facts.entity_inference", "facts.extraction_junk_filter", "facts.unbacked_entity_keys", "feedback.enabled", "feedback.implicit", "feedback.influence", "feedback.learn", "feedback.rating_prompt", "fences.normalize", "fences.repair.enabled", "generations.synthesis.retire_previous", "google.gmail.redact_credentials", "import.require_configured_root", "learning.note.push", "ledger.owner_only", "libraries.default_search", "line_grammar.allow_undeclared_types", "line_grammar.effective_ranges", "line_grammar.enabled", "link_resolution.cross_source", "link_resolution.global_basename", "loops.updates_require_reciprocity", "maintenance.auto", "mcp.allow_session_widen", "mcp.remote_auto_links", "memory.core.enabled", "memory.pressure.enabled", "memory_moment.bounded_response", "memory_moment.pre_action_check", "memory_moment.rule_resolution", "memory_moment.select_or_silent", "mentions.auto_link", "mentions.multiword_aliases", "mentions.newer_on_cards", "mentions.sibling_merge", "persistence.drift_classifier_shadow", "persistence.fast_import_ahead", "persistence.preadmit_cache", "persistence.preparation_deadlines", "persistence.refresh_barrier", "persistence.single_consumer", "persistence.single_write_group", "persistence.three_way_head_fence", "persistence.uncommitted_precheck", "planner.auto_analyze", "put_page.similar_pages", "schema.type_warnings", "search.adaptive_return", "search.autocut", "search.cache.enabled", "search.collapse", "search.contextual_retrieval_disabled", "search.demote_generated", "search.entity_anchoring", "search.evidence_date_header", "search.evidence_tail_trim", "search.evidence_titles", "search.fact_source_pages", "search.graph_signals", "search.intentWeighting", "search.keywordOrFallback", "search.keyword_phrase", "search.mcp_keyword_only", "search.qualified_aliases", "search.query_facts_arm", "search.query_facts_block", "search.rank_priors", "search.relational_orient_onehop", "search.relational_planner", "search.relational_retrieval", "search.saved_facts_supersede", "search.supersession_promote", "search.temporal_fact_reserve", "search.title_qualified", "search.track_retrieval", "search.vector_halfvec_index", "search.vector_legacy_guard", "serve.cli_socket", "serve.vector_prewarm", "shared_skills.migration.enabled", "skillopt.capture_enabled", "skillopt.models_strict", "sources.refresh_publish_diverged", "storage.git_lfs", "sync.bulk", "sync.federated_v2", "sync.foreground_priority", "sync.git_first_commit_dates", "sync.include_working_tree", "sync.job_drain", "sync.level_reuse", "sync.on_commit", "sync.origin_twins.auto_resolve", "sync.slug_conflicts.auto_remove", "sync.waive_batch", "sync.write_through", "think.quote_verify", "think.trajectory_enabled", "transcripts.archive.enabled", "transcripts.codex.include_guardian", "visibility.honor_aliases", "wanted_pages.enabled", "wanted_pages.remote", "write_gate.orphan_sweep", "writer.lint_on_put_page")
   };
   SWITCH_FAMILIES = [
     [/^connectors\.[^.]+\.auto_sync$/, {}],
@@ -6331,6 +6331,42 @@ var init_owner_only = __esm(() => {
 // src/core/search/meeting-timeline-access.ts
 var init_meeting_timeline_access = () => {};
 
+// src/core/mentions/versions.ts
+var MARKING_MENTION_VERSION = 9;
+
+// src/core/closed-mark.ts
+function unreadClosedSql(r, privateSources) {
+  const beside = besideSql(r.context);
+  const tells = (row) => `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
+  return `(EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread("cp")}
+    AND (EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = cp.source_id AND cf.source_markdown_slug = cp.slug AND ${closedFactSql(privateSources)} AND ${tells("cf.fact")})
+      OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells("ct.claim")})))${r.before ? ` OR ${r.before(privateSources)}` : ""})`;
+}
+var CLOSED_MARKS_SQL = "'private_fact', 'closed_text'", wantedMarkSql = (alias) => `substring(${alias}.context FROM '^\\[(private_fact|closed_text)\\] ')`, LINKS_MARKED_SINCE_KEY = "_internal.links_marked_since", LINKS_MARKED_SINCE_SQL, MARKED_SINCE_SQL, besideSql = (context) => `regexp_replace(regexp_replace(lower(replace(${context}, '\\|', '|')), '^(markdown link|wikilink \\(basename match\\)): \\[(.*)\\]$', '\\2'), '^cited at ', '')`, rowTextSql = (text) => `btrim(lower(regexp_replace(${text}, '\\s+', ' ', 'g')))`, overlapsSql = (text, beside) => `(strpos(${text}, ${beside}) > 0 OR strpos(${beside}, left(${text}, 24)) > 0 OR strpos(${beside}, right(${text}, 24)) > 0)`, closedFactSql = (privateSources) => `cf.row_num IS NOT NULL AND (${privateSources.length ? `(cf.visibility <> 'world' AND cf.source_id NOT IN (${privateSources.map((id) => `'${id}'`).join(", ")}))` : `cf.visibility <> 'world'`} OR cf.expired_at IS NOT NULL)`, CLOSED_TAKE_SQL = `(ct.holder <> 'world' OR NOT ct.active)`, markOpenSql = (r) => `COALESCE(${r.mark}, '') NOT IN (${CLOSED_MARKS_SQL})`, bodyUnread = (page) => `(${page}.links_extracted_at < ${MARKED_SINCE_SQL} OR ${page}.links_extracted_at IS NULL AND ${MARKED_SINCE_SQL} IS NOT NULL)`, mentionsUnread = (page) => `(${MARKED_SINCE_SQL} IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM page_mention_state cs WHERE cs.page_id = ${page}.id AND cs.mention_version >= ${MARKING_MENTION_VERSION}))`, isBodyLink = (l) => `(${l}.link_source IS NULL OR ${l}.link_source IN ('markdown', 'wikilink-resolved'))`, isMention = (l) => `(${l}.link_source = 'mentions')`, isDatedLink = (l) => `(${l}.link_source = 'mcp-remote-mention')`, storedLink = (l) => ({
+  mark: `${l}.origin_field`,
+  context: `COALESCE(${l}.context, '')`,
+  page: `COALESCE(${l}.origin_page_id, ${l}.from_page_id)`,
+  unread: (page) => `CASE WHEN ${isBodyLink(l)} THEN ${bodyUnread(page)} WHEN ${isMention(l)} THEN ${mentionsUnread(page)}
+      WHEN ${isDatedLink(l)} THEN ${l}.created_at < ${MARKED_SINCE_SQL} ELSE false END`,
+  named: isMention(l)
+}), storedWanted = (w) => ({
+  mark: wantedMarkSql(w),
+  context: `${w}.context`,
+  page: `${w}.origin_page_id`,
+  unread: (page) => `(${w}.producer = 'body' AND ${bodyUnread(page)})`,
+  named: "false"
+}), JOINING_PAGE_SQL = "(SELECT id FROM pages WHERE source_id = $1 AND slug = $2)", SETTLE_LINKS_SQL;
+var init_closed_mark = __esm(() => {
+  LINKS_MARKED_SINCE_SQL = `(SELECT value::timestamptz FROM config WHERE key = '${LINKS_MARKED_SINCE_KEY}')`;
+  MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE key = 'version'), '0')::integer < 365 THEN 'infinity'::timestamptz
+  ELSE max(value) FILTER (WHERE key = '${LINKS_MARKED_SINCE_KEY}')::timestamptz END FROM config WHERE key IN ('version', '${LINKS_MARKED_SINCE_KEY}'))`;
+  SETTLE_LINKS_SQL = `WITH wanted AS (UPDATE wanted_links w SET context = left('[closed_text] ' || w.context, 240)
+    WHERE w.origin_page_id = ${JOINING_PAGE_SQL} AND ${markOpenSql(storedWanted("w"))} AND ${unreadClosedSql(storedWanted("w"), [])})
+  UPDATE links l SET origin_field = 'closed_text'
+  WHERE (l.origin_page_id = ${JOINING_PAGE_SQL} OR l.origin_page_id IS NULL AND l.from_page_id = ${JOINING_PAGE_SQL}) AND ${markOpenSql(storedLink("l"))} AND ${unreadClosedSql(storedLink("l"), [])}`;
+});
+
 // src/core/search/private-visibility.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
 function derivedPageSql(pageAlias) {
@@ -6675,6 +6711,7 @@ var init_private_visibility = __esm(() => {
   init_provenance_slug_sql();
   init_config_values();
   init_meeting_timeline_access();
+  init_closed_mark();
   callerAccessStore = new AsyncLocalStorage5;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],
@@ -7523,6 +7560,8 @@ var init_config = __esm(() => {
     "secrets.on_write",
     "backup.check_enabled",
     "backup.check_interval_days",
+    "backup.daily",
+    "backup.folder",
     "backup.remote_timeout_ms",
     "search.mode",
     "search.cache.enabled",
@@ -13349,13 +13388,15 @@ function isSaidPassword(place, before, start, end) {
   if (/^[\s"'-]{0,24}value["']?\s?[:=]/i.test(before))
     before = `${place.previous} ${before.trimStart()}`;
   before = before.replace(NO_PASSWORD_RE, "");
-  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || /\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))
+  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || SUDO_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || /\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))
     return 2;
   if (OPTION_RE.test(before) || WEAK_BEFORE_RE.test(before) || PAIR_BEFORE_RE.test(before) || isPasswordColumn(place, start))
     return 1;
   const opens = /^[\s"'`*_(<>\\[-]*$/.test(before);
   if (opens && NAMED_ABOVE_RE.test(place.above))
     return /^["'`*_)>\].,]*\s*$/.test(after) ? 2 : 1;
+  if (opens && place.headed && /^["'`*_)>\].,]*\s*$/.test(after))
+    return 1;
   const said = PASSWORD_WORD_RE.test(before) || opens && (PASSWORD_WORD_RE.test(place.above) || WEAK_ABOVE_RE.test(place.above));
   return said && (NEW_VALUE_RE.test(before) || !FOR_ADDRESS_RE.test(before)) ? 1 : 0;
 }
@@ -13365,7 +13406,7 @@ function loginAddresses(text, before = "") {
   const out = [];
   let [from, above, previous] = [0, before, ""];
   let table = [];
-  let continued = false;
+  let [continued, headed] = [false, false];
   for (const line of text.split(`
 `)) {
     const shown = line.trim();
@@ -13376,11 +13417,12 @@ function loginAddresses(text, before = "") {
         const escape = line[start - 1] === "\\" ? /^u[0-9a-f]{4}/i.exec(local)?.[0].length ?? 0 : 0;
         const lead = (continued ? "\\ " : "") + unescaped(line.slice(Math.max(0, start - BEFORE_CHARS), start + escape))[continued ? "trimStart" : "toString"]();
         const glued = isGluedLogin(lead, hit[0].slice(escape), line.slice(end, end + 8));
-        const said = glued ? 2 : isSaidPassword({ line, above, previous, table }, lead, start, end);
+        const said = glued ? 2 : isSaidPassword({ line, above, headed, previous, table }, lead, start, end);
         if (said)
           out.push({ start: from + start, end: from + end, sure: said === 2 });
       }
     continued = shown.endsWith("\\");
+    headed = !shown && HEADING_RE.test(above);
     if (!shown) {
       table = [];
       if (!/[:=：]["'`*_]{0,3}$/.test(above))
@@ -13419,7 +13461,7 @@ function loginSpans(text, sure = sureLogins([text]), before = "") {
   }
   return [...out.values()].sort((a, b) => a.start - b.start);
 }
-var ADDRESS_RE, BEFORE_CHARS, AFTER_CHARS, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|口令|パスワード|비밀번호)", PASSWORD_WORD_RE, SOFT_WORD = "(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role|app|webhook|stripe|anon|deploy|pre-?shared)[ _-]?key|psk|masterauth)", HOLDER = "(?:owner|e-?mail|holder|contact|name|recipient|(?<!pass\\w{0,5}[_-]?)user(?!\\d))", inName = (word) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|srcstore|deststore|keystore|truststore|key|bind|require|access|refresh|proxy|ldap|api|jwt|shared|webhook)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))` + `\\d{0,3}(?:[_-](?!${HOLDER})[\\w-]{1,30}|(?!${HOLDER})(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z]|[_-]${HOLDER})`, WEAK_WORD, ANY_WORD, NO_PASSWORD_RE, WEAK_WORD_RE, WEAK_ABOVE_RE, NAMED_ABOVE_RE, VALUE_START = "[\\s\"'`*_(<\\\\]{0,12}(?:[^\\s,;&@\"'`]|(?<=\\w)'){0,64}$", NAMED_BEFORE_RE, WEAK_BEFORE_RE, PAIR_BEFORE_RE, PASSWORD_AFTER_RE, OPTION_RE, PASSWORD_OPTION_RE, GIVEN_LOGIN_RE, FOR_ADDRESS_RE, NEW_VALUE_RE, HOST = "(?:localhost|[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8})(?::\\d{2,5})?", WHOLE_HOST_RE, PARAMETER_AFTER_HOST_RE, ENDED_LINK_RE, VALUE_OPENS_RE, GLUE_RES, unescaped = (text) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))), asAbove = (line) => line.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(line) ? line.slice(-BEFORE_CHARS) : "";
+var ADDRESS_RE, BEFORE_CHARS, AFTER_CHARS, PASSWORD_WORD = "(?:pass(?:word|wd|code|phrase|wort)|pwd|kennwort|wachtwoord|contrase(?:ñ|n)a|mot de passe|senha|parola|has(?:ł|l)o|пароль|密码|密碼|口令|パスワード|비밀번호)", PASSWORD_WORD_RE, SOFT_WORD = "(?:pw|sshpass|passkey|basic[_-]?auth|creds?|credentials?|secret|token|(?:api|access|secret|private|license|encryption|master|signing|session|client|auth|service[ _-]?role|app|webhook|stripe|anon|deploy|pre-?shared)[ _-]?key|psk|masterauth)", HOLDER = "(?:owner|e-?mail|holder|contact|name|recipient|(?<!pass\\w{0,5}[_-]?)user(?!\\d))", inName = (word) => `(?:(?<![a-z])(?:db|pg|smtp|imap|mail|ftp|ssh|redis|mysql|postgres|auth|client|admin|root|user|app|bot|my|store|srcstore|deststore|keystore|truststore|key|bind|require|access|refresh|proxy|ldap|api|jwt|shared|webhook)?${word}|(?<=[a-z])(?-i:Pass|Pw|Pin|Secret|Token|(?:Api|Access|Secret|Private|License|Master)Key)|(?<=[A-Z])(?-i:PASS|PW|SECRET|TOKEN))` + `\\d{0,3}(?:[_-](?!${HOLDER})[\\w-]{1,30}|(?!${HOLDER})(?-i:(?<=[a-z])[A-Z]\\w{0,20}))?(?![a-z]|[_-]${HOLDER})`, WEAK_WORD, ANY_WORD, NO_PASSWORD_RE, WEAK_WORD_RE, WEAK_ABOVE_RE, NAMED_ABOVE_RE, VALUE_START = "[\\s\"'`*_(<\\\\]{0,12}(?:[^\\s,;&@\"'`]|(?<=\\w)'){0,64}$", NAMED_BEFORE_RE, WEAK_BEFORE_RE, PAIR_BEFORE_RE, PASSWORD_AFTER_RE, SUDO_AFTER_RE, OPTION_RE, PASSWORD_OPTION_RE, GIVEN_LOGIN_RE, FOR_ADDRESS_RE, NEW_VALUE_RE, HOST = "(?:localhost|[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,8})(?::\\d{2,5})?", WHOLE_HOST_RE, PARAMETER_AFTER_HOST_RE, ENDED_LINK_RE, VALUE_OPENS_RE, GLUE_RES, unescaped = (text) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))), HEADING_RE, asAbove = (line) => line.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(line) ? line.slice(-BEFORE_CHARS) : "";
 var init_address_logins = __esm(() => {
   ADDRESS_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
   [BEFORE_CHARS, AFTER_CHARS] = [512, 128];
@@ -13433,7 +13475,8 @@ var init_address_logins = __esm(() => {
   NAMED_BEFORE_RE = new RegExp(anyCase(`(?:${PASSWORD_WORD}[\\w-]{0,30}|${WEAK_WORD})(?:\\s(?:for|of|with|on|in)\\s[^\\n]{1,60}?|\\s?\\([^()\\n]{1,40}\\))?["'\`*_\\\\)]{0,4}\\s{0,4}(?:[:=：|]|[-=]>|→|(?:is|was|are|ist)(?:\\snow)?\\s)${VALUE_START}` + `|${PASSWORD_WORD}\\s{1,4}["'\`][^\\s"'\`]{0,64}$|(?<![a-z])(?:identified by|bearer|authorization["']?\\s?[:=]\\s?["']?[\\w-]{1,20})\\s${VALUE_START}` + `|(?:<[\\w:.-]{0,30}?${ANY_WORD}(?:\\s[^<>\\n]{1,200})?>|\\s--?[\\w-]{0,20}${WEAK_WORD}\\s|(?:^|\\s)(?:requirepass|masterauth|bindpw)\\s|(?-i:(?:^|\\s)(?:ENV|ARG)|config(?:ure)? set)\\s\\S{0,60}?${ANY_WORD}\\s|(?:login|user)\\s\\S{1,64}\\s{1,4}password\\s|(?-i:[A-Z]_(?:AUTH|PAT)|(?:^|[\\s:])_auth|"(?:auth|pat)")["']?\\s?[:=]|[?&](?:key|auth)=)${VALUE_START}|(?:^|\\s)user\\s\\S{1,64}\\son\\s(?:\\S{1,40}\\s){0,6}>[^\\s@]{0,64}$` + `|(?:(?:name|key)["']?\\s?[:=]\\s?["']?[\\w.-]{0,60}?${ANY_WORD}["']?,?\\s{0,4}["']?value["']?\\s?[:=]|${ANY_WORD}["']?\\s(?:[^\\n]{0,60}\\s)?--(?:body|value)[\\s=])${VALUE_START}`));
   WEAK_BEFORE_RE = new RegExp(anyCase(`(?:${WEAK_WORD}\\s{0,4}(?:-(?!-[a-z])|–|—)|(?:${inName(SOFT_WORD)}|(?-i:_PASS))\\s(?!\\s{0,11}-))${VALUE_START}`));
   PAIR_BEFORE_RE = /(?<![a-z/.])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
-  PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))|^["']?\\s?\\|\\s?[^\\n]{1,80}?--(?:password-stdin|with-token)`, "i");
+  PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))|^["'\`*_]{0,3}\\s{1,4}\\((?:(?:the|my|your|our)\\s)?(?:(?:new|old|current)\\s)?${PASSWORD_WORD}\\)|^["']?\\s?\\|\\s?[^\\n]{1,80}?--(?:password-stdin|with-token)`, "i");
+  SUDO_AFTER_RE = /^["']?\s?\|\s?sudo\s(?:-\S{1,30}\s(?:[\w-]{1,30}\s)?){0,4}(?:-[A-RT-Za-z]{0,5}S[A-Za-z]{0,5}|--stdin)(?=\s|$)/;
   OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z](?:[ \t]{1,4}["'`]?[^\s@{}"'`:/=]{0,16}|[^\sA-Za-z:/][^\s@{}"'`:/]{0,16}))?$/;
   PASSWORD_OPTION_RE = /\S[ \t]{1,4}-[pP](?:[ \t]{1,4}["'`]?|["'`][^\s/:]{0,32}|[^\sA-Za-z/:]{1,4})$/;
   GIVEN_LOGIN_RE = /(?:(?:^|\s)-{1,2}[A-Za-z][\w-]{0,30}[ \t]{1,4}|=(?!["'`]{0,2}(?:from|to|b?cc):)|proxy["']?\s{0,2}:\s{0,2})["'`]{0,2}(?!(?:mailto|serviceAccount):)[\w.-]{1,64}:["'`]?[^\s@:/,;&|"'`]{0,64}$/i;
@@ -13458,6 +13501,7 @@ var init_address_logins = __esm(() => {
     /[<>(){}[\]"'`*_~|,;.!?&#+=\\-]|[^\x00-\x7f\p{L}\p{N}]/uy,
     /@$/y
   ];
+  HEADING_RE = new RegExp(`^(?:#{1,6}\\s{1,4}[*_]{0,2}|[*_]{2})${PASSWORD_WORD}[*_#\\s]{0,6}$`, "i");
 });
 
 // src/core/skillpack/harvest-lint.ts

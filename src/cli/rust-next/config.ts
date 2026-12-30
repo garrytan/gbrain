@@ -1,7 +1,9 @@
-/** `gbrain config` for the settings of a rust-next brain that are in config.json. Every other key is refused as before. */
+/** `gbrain config` for the settings of a rust-next brain, of search and of its backups, that are in config.json. Every other key is refused as before. */
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { loadConfig, loadConfigFileOnly, saveConfig } from '../../core/config.ts';
+import { mkdirSync } from 'node:fs';
 import { opError } from '../../core/ops/contract.ts';
+import { BACKUP_SETTINGS, backupSettings, readBackupSetting } from '../../core/rust-next/backup-settings.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, searchSettings } from '../../core/rust-next/search-settings.ts';
 
 const IN_EFFECT: Record<string, (k: ReturnType<typeof searchSettings>['knobs']) => unknown> = {
@@ -14,13 +16,15 @@ const IN_EFFECT: Record<string, (k: ReturnType<typeof searchSettings>['knobs']) 
 /** Whether `args` was about one of them, and is done. */
 export async function runRustNextConfig(args: string[]): Promise<boolean> {
   const [verb, key, ...rest] = args;
-  if (key === undefined || !SEARCH_SETTINGS.includes(key) || !['get', 'set', 'unset'].includes(verb!) || (loadConfig()?.engine as string | undefined) !== 'rust-next') return false;
+  if (key === undefined || ![...SEARCH_SETTINGS, ...BACKUP_SETTINGS].includes(key) || !['get', 'set', 'unset'].includes(verb!) || (loadConfig()?.engine as string | undefined) !== 'rust-next') return false;
   const config = loadConfigFileOnly()!;
   const flag = rest.find(a => a.startsWith('-'));
   if (flag !== undefined) throw opError('invalid_params', `config ${verb} ${key} doesn't know ${flag}. Nothing was written.`, 'Leave it out.');
+  const ofBackups = BACKUP_SETTINGS.includes(key);
   if (verb === 'get') {
-    const given = givenSettings(config)[key];
-    console.log(String(given ?? IN_EFFECT[key]!(searchSettings(config).knobs)));
+    const given = ofBackups ? (config.backup as Record<string, unknown> | undefined)?.[key.slice('backup.'.length)] : givenSettings(config)[key];
+    const backups = () => { const { daily, folder } = backupSettings(config, config.database_path!); return key === 'backup.daily' ? daily : folder; };
+    console.log(String(given ?? (ofBackups ? backups() : IN_EFFECT[key]!(searchSettings(config).knobs))));
     if (given === undefined) console.error(`[config] ${key} is not set; this is the default.`);
     return true;
   }
@@ -38,8 +42,12 @@ export async function runRustNextConfig(args: string[]): Promise<boolean> {
   }
   const value = rest[0];
   if (value === undefined) throw opError('invalid_params', `config set ${key} needs a value.`, `Run it as gbrain config set ${key} <value>.`);
-  const read = readSetting(key, value);
+  const read = ofBackups ? readBackupSetting(key, value) : readSetting(key, value);
   if ('problem' in read) throw opError('invalid_params', `${read.problem} Nothing was written.`, `Run it again with a valid value, for example gbrain config set ${key} ${read.example}.`);
+  // Later it's never made by itself: one that isn't there then is on a disk that was taken away.
+  if (key === 'backup.folder') try { mkdirSync(read.value as string, { mode: 0o700 }); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw opError('config_error', `${read.value} can't be made: ${(e as Error).message}. Nothing was written.`, 'Name a folder in one that is there.');
+  }
   const at = path.reduce<Record<string, unknown>>((o, part) => (o[part] ??= {}) as Record<string, unknown>, root);
   at[leaf] = read.value;
   saveConfig(config);

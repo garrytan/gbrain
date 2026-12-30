@@ -10,6 +10,7 @@ import { autopilotLockPath, autopilotPauseReason } from '../../core/autopilot-pa
 import { loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { registerSignalOwner } from '../../core/process-cleanup.ts';
+import { isDue } from '../../core/rust-next/backup-settings.ts';
 import { isRustNext } from '../../core/rust-next/kind.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { spawn } from '../../core/spawn.ts';
@@ -20,9 +21,11 @@ import { onlyTheHost, read, usage } from './sources.ts';
 const HOUR = 3_600_000;
 /** A first reading of a mailbox takes hours. After that a command hangs. */
 const MOST_MS = 6 * HOUR;
-interface Step { name: string; args: string[]; everyMs: number; when?: (dir: string) => boolean }
+interface Step { name: string; args: string[]; everyMs: number; when?: (dir: string, config: GBrainConfig) => boolean }
 const STEPS: Step[] = [
   { name: 'sync', args: ['sync'], everyMs: 0 },
+  // Once a day. One that failed is tried again later that day, not each hour: a disk without room stays so.
+  { name: 'backup', args: ['engine', 'backup'], everyMs: 6 * HOUR, when: (dir, config) => isDue(config, dir) },
   // Once it's turned on or was run by hand.
   { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => { const { off, timezone } = archiveState(dir); return off === false || off === undefined && timezone !== undefined; } },
 ];
@@ -39,7 +42,8 @@ const HELP = `Usage: gbrain autopilot [--interval <seconds>]
        gbrain autopilot --status [--json] | pause [--reason <text>] | resume
 
 Keeps the brain up to date: every five minutes, or every --interval seconds, it runs \`gbrain sync\`, which takes in what is new in your
-folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run.
+folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run. Once a day it
+backs up the whole brain and keeps the last seven (\`gbrain engine backup --help\`).
 --install starts it with the machine. While it runs, the engine stays open, so questions don't wait for it. That takes about 0.2 GB of
 memory with 50,000 pages, and 2 to 3 GB with a million.
 
@@ -101,7 +105,7 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
       const last = lastRounds(dir)[step.name];
       if (stop.signal.aborted || last && Date.now() - Date.parse(last.at) < step.everyMs) continue;
       let went: Went | null;
-      try { went = step.when && !step.when(dir) ? null : await run(step, last); } catch (e) { went = { at: new Date().toISOString(), ok: false, seconds: 0, said: (e as Error).message }; say(`${step.name}: ${went.said}`); }
+      try { went = step.when && !step.when(dir, now!) ? null : await run(step, last); } catch (e) { went = { at: new Date().toISOString(), ok: false, seconds: 0, said: (e as Error).message }; say(`${step.name}: ${went.said}`); }
       await kept.again();
       if (went && !stop.signal.aborted) atomicWriteFileSync(file(dir), `${JSON.stringify({ ...lastRounds(dir), [step.name]: went }, null, 1)}\n`, { mode: 0o600 });
     } else if (!paused) { kept.letGo(); say(`paused: ${why}`); }

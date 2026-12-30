@@ -390,7 +390,7 @@ export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
   (await import('./config/extra-words.ts')).refuseExtraConfigWords(args);
   if (args[1]?.startsWith('skills.resolver.') || args[1]?.startsWith('skills.follow.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
-  if (/^(search|context)\./.test(args[1] ?? '') && await hostBrainSelected() && await (await import('../cli/rust-next/config.ts')).runRustNextConfig(args)) return true;
+  if (/^(search|context|backup)\./.test(args[1] ?? '') && await hostBrainSelected() && await (await import('../cli/rust-next/config.ts')).runRustNextConfig(args)) return true;
   if (args[0] !== 'set') return false;
   const key = args[1];
   const value = args.slice(2).find((a) => !a.startsWith('-'));

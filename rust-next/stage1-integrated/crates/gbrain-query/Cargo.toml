@@ -23,5 +23,6 @@ gbrain-sources = { workspace = true }
 gbrain-steps = { workspace = true }
 redb = { workspace = true }
 roaring = { workspace = true }
+rustix.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }

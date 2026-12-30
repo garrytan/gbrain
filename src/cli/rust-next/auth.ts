@@ -25,7 +25,9 @@ const HELP = `Usage: gbrain auth <command>
 This is the opt-in rust-next engine. It doesn't have the other commands yet.
 `;
 
-const folder = () => join(configDir(), 'http-keys');
+/** A file for each key that `gbrain auth create` made. */
+export const keysFolder = () => join(configDir(), 'http-keys');
+const folder = keysFolder;
 const fileOf = (name: string) => join(folder(), `${name}.json`);
 
 function checked(t: Record<string, unknown>, where: string): HttpToken {

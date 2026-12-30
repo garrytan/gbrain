@@ -98,9 +98,12 @@ https://sam:let&a=lettuce1@api.example.test/v1
 https://let&a=lettuce1@git.example.test/repo`.split('\n').concat('password:\n          lettuce1@tulip.example', 'What is the pw?\nlettuce1@tulip.example', '| name | password |\n|---|---|\n| sam | lettuce1@tulip.example |',
   'Here is the list, sorted:\nuser,password\nsam,lettuce1@tulip.example', 'Accounts:\nuser\tpass\nsam\tlettuce1@tulip.example',
   "mysql -u root \\\n  -p'lettuce1@tulip.example' \\\n  appdb", 'redis-cli \\\n  -h cache.example.test \\\n  -a lettuce1@tulip.example ping',
+  '## Password\n\nlettuce1@tulip.example', '**Password**\n\n`lettuce1@tulip.example`', 'echo lettuce1@tulip.example | sudo -S apt update', "echo 'lettuce1@tulip.example' | sudo -k -S -u root true", 'lettuce1@tulip.example (the new password)', '`lettuce1@tulip.example` (password)',
   'env:\n  - name: API_TOKEN\n    value: lettuce1@tulip.example', '{\n  "name": "DB_PASS",\n  "value": "lettuce1@tulip.example"\n}');
 
 const KEPT = String.raw`Write to alice@example.test about it.
+alice@example.test (who asked for the password)
+echo alice@example.test | sudo -s tee /etc/owner
 Alice <alice@example.test>, Bob <bob@example.test>
 {"email":"alice@example.test","url":"https://example.test"}
 {"url":"https://example.test/a:b","owners":["alice@example.test","bob@example.test"]}

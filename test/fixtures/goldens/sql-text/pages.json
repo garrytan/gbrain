@@ -1097,8 +1097,8 @@
               "array<string>",
               "array<string>"
             ],
-            "sql": "UPDATE pages p SET links_extracted_at = v.ts::timestamptz, links_attendance_blocked_revision = NULL, links_attendance_blocked_at = NULL, links_extract_failure = NULL FROM unnest($1::text[], $2::text[], $3::text[]) AS v(slug, source_id, ts) WHERE p.slug = v.slug AND p.source_id = v.source_id",
-            "textSha256": "8aca8d9906c57653530ec671b03a9eaca5866385f12c765594cc8451c0d63679"
+            "sql": "UPDATE pages p SET links_extracted_at = GREATEST(v.ts::timestamptz, (SELECT value::timestamptz FROM config WHERE key = '_internal.links_marked_since')), links_attendance_blocked_revision = NULL, links_attendance_blocked_at = NULL, links_extract_failure = NULL FROM unnest($1::text[], $2::text[], $3::text[]) AS v(slug, source_id, ts) WHERE p.slug = v.slug AND p.source_id = v.source_id",
+            "textSha256": "95d18ea03f126e04ca9e64b7626e82cffdd42e4801fef9a6c80901ebd4322edb"
           }
         ]
       },
