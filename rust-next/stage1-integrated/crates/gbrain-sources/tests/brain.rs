@@ -1073,6 +1073,55 @@ fn what_was_taken_out_of_the_remote_stays_out() {
 }
 
 /// Nobody knows what the remote had, or only Git's own log of it does, or the folder here is behind it. It waits, however often it looks.
+/// It was taken out there long after it came, and this repository was fetched a thousand times before and after.
+#[test]
+fn what_the_remote_had_long_ago_is_not_forgotten() {
+    for is_gone in [false, true] {
+        let mut t = Test::new(&format!("had long ago {is_gone}"));
+        let bare = t.dir.at("bare");
+        t.places = vec![Place { push: Push::Usual, ..place("s", &t.repo()) }];
+        git(&t.dir.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        git(&t.repo(), &["remote", "add", "origin", bare.to_str().unwrap()]);
+        for (name, value) in [("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main")] {
+            git(&t.repo(), &["config", name, value]);
+        }
+        t.open();
+        for name in ["a", "gone"] {
+            t.put(name, &format!("{name}.md"), Some("text\n"));
+            t.commits();
+            t.push("s").unwrap();
+        }
+        t.b = None;
+        let of = |name: &str| git(&bare, &["rev-parse", name]).trim().to_string();
+        let (old, had) = (of("main~1"), of("main"));
+        // Afterwards the remote had something that was never here, so only the log tells what else it had.
+        let empty = git(&bare, &["hash-object", "-t", "tree", "-w", "/dev/null"]).trim().to_string();
+        let other = git(&bare, &["-c", "user.name=a", "-c", "user.email=a@localhost", "commit-tree", "-m", "other", &empty]).trim().to_string();
+        git(&t.repo(), &["fetch", "-q", bare.to_str().unwrap(), "main"]);
+        git(&bare, &["update-ref", "refs/heads/other", &other]);
+        git(&t.repo(), &["fetch", "-q", bare.to_str().unwrap(), "other"]);
+        git(&bare, &["update-ref", "-d", "refs/heads/other"]);
+        let now = if is_gone { &other } else { &old };
+        for name in ["refs/remotes/origin/main", "refs/worktree/gbrain/had/origin/main", "refs/worktree/gbrain/remotes/origin/main"] {
+            git(&t.repo(), &["update-ref", name, now]);
+        }
+        let line = |a: &str, b: &str| format!("{a} {b} a <a@localhost> 1700000000 +0000\tfetch\n");
+        let log = [line(now, now).repeat(1200), line(now, &had), line(&had, now), line(now, now).repeat(1200)].concat();
+        std::fs::write(t.repo().join(".git/logs/refs/remotes/origin/main"), log).unwrap();
+        git(&bare, &["update-ref", "refs/heads/main", &old]);
+        if is_gone {
+            git(&bare, &["update-ref", "-d", "refs/heads/main"]);
+        }
+        let was = git(&bare, &["for-each-ref"]);
+        t.open();
+        t.put("later", "later.md", Some("later\n"));
+        t.commits();
+        let _ = t.push("s");
+        assert_eq!(git(&bare, &["for-each-ref"]), was, "{is_gone}");
+        let why = t.now("s").unwrap().push.unwrap();
+        assert!(why.starts_with("remote_replaced"), "{is_gone}: {why}");
+    }
+}
 #[test]
 fn what_the_remote_had_is_not_forgotten() {
     let cases = ["other commits", "an older commit", "only in the log", "gone, and behind here"];

@@ -2,7 +2,7 @@
 import type { GBrainConfig } from '../../core/config.ts';
 import type { Notice, Transport } from '../../core/agent-output.ts';
 import type { Link } from '../../core/types.ts';
-import { opError, type OperationContext, type ParamDef } from '../../core/ops/contract.ts';
+import { opError, type Operation, type OperationContext, type ParamDef } from '../../core/ops/contract.ts';
 import { finishLinkPage, parseLinkListing, reportLinkPage } from '../../core/ops/link-paging.ts';
 import { reportTemporal } from '../../core/ops/edge-temporal.ts';
 import { parseTemporalParams } from '../../core/link-validity.ts';
@@ -10,7 +10,7 @@ import { clampSearchLimit } from '../../core/engine.ts';
 import { listingTruncatedNotice, listPagesPagination, readUpdatedAfterCursor, unusedTypeNotice } from '../../core/ops/list-pages-pagination.ts';
 import { invalidParam } from '../../core/ops/op-fix.ts';
 import { bytesOf, howManyFit, MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
-import { alsoPrefixes } from '../../core/ops/slug-params.ts';
+import { alsoPrefixes, withNormalizedSlugParams } from '../../core/ops/slug-params.ts';
 import { whereOpParam } from '../../core/ops/where-param.ts';
 import { valueForms } from '../../core/search/frontmatter-where.ts';
 import { ALL_SOURCES } from '../../core/source-resolver.ts';
@@ -212,7 +212,15 @@ export async function runRustNextLinks(config: GBrainConfig, given: Caller, name
     checkKnown(as, reply);
     return reply.told as Told;
   };
-  await RUNS[name]({ config, caller, pinned, home: pinned ?? key.source, keyed: key.keyed, params, ctx, out, tell });
+  // As on the other engines, `People/Alice-Example` is the page people/alice-example, unless there is one of exactly that name.
+  const spellings = {
+    getPage: async (slug: string) => ((await tell({ history: { slug, limit: 1 } })).rows[0] as { page?: boolean } | undefined)?.page ? { slug } : null,
+    listPages: async ({ slugPrefix }: { slugPrefix: string }) => (await tell({ pages: { prefixes: [slugPrefix], limit: 1 } })).rows,
+    readStoredSlugSpellings: async () => [],
+  };
+  const run = withNormalizedSlugParams({ name } as Operation, (_, named) => RUNS[name]({ config, caller, pinned, home: pinned ?? key.source, keyed: key.keyed, params: named, ctx, out, tell }));
+  // The engine answers each of these as the caller, so nothing is left to hide from him here.
+  await run({ engine: spellings, remote: false } as unknown as OperationContext, params);
   return out;
 }
 

@@ -262,10 +262,14 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(await everything(home)).toEqual(before);
 
     await work(home);
+    const began = new Date().toISOString();
     const home2 = await back(home);
     expect([home2.code, home2.out], home2.err).toEqual([0, expect.stringContaining('is in this brain')]);
     expect(configOf(home)).toEqual(config);
     await expectTheWork(home);
+    // What was made there is as old as it was there.
+    expect(await sql(home, `SELECT slug AS name FROM pages WHERE slug = 'notes/new' AND created_at < $1::text::timestamptz AND effective_date < $1::text::timestamptz AND updated_at >= $1::text::timestamptz
+      UNION ALL SELECT fact FROM facts WHERE fact = 'Alice plays chess' AND created_at < $1::text::timestamptz`, [began])).toEqual([{ name: 'notes/new' }, { name: 'Alice plays chess' }]);
     expect((await gbrain(home, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);
     expect((await back(home)).err).toContain("wasn't moved");
     expect(Bun.spawnSync([PROGRAM, 'back', folder(home)]).stdout.toString()).toContain('"moved_back":true');
@@ -276,6 +280,37 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect((await back(home)).code).toBe(0);
     await expectTheWork(home);
   }, 300_000);
+
+  test('a name in capitals finds what it found before the move, and nobody else\'s private page', async () => {
+    const home = await brain();
+    // From before names were kept in small letters.
+    await inOld(home, async e => {
+      for (const [slug, to] of [['Notes/Old-Plan', 'companies/acme-example'], ['notes/old-plan', 'people/alice-example'], ['Notes/Hushed', 'companies/acme-example'], ['notes/hushed', 'people/alice-example']] as const) {
+        await e.executeRaw("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, trust_tier, chunker_version) VALUES ('default', $1, 'note', $1, $1, '', $2::text::jsonb, 'agent_written', 4)", [slug, slug === 'Notes/Hushed' ? '{"visibility": "private"}' : '{}']);
+        await e.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) SELECT a.id, b.id, 'mentions', '', 'manual' FROM pages a, pages b WHERE (a.source_id, a.slug, b.source_id, b.slug) = ('default', $1, 'default', $2)", [slug, to]);
+      }
+      // The Rust engine leaves out a relationship that is over, whatever the name.
+      await e.executeRaw("DELETE FROM links WHERE assertion_tense = 'past'");
+      await e.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug ILIKE 'notes/old-plan' OR slug ILIKE 'notes/hushed'");
+    });
+    const names = ['companies/acme-example', 'Companies/Acme-Example', 'Notes/Old-Plan', 'notes/old-plan', 'NOTES/OLD-PLAN', 'Notes/Hushed', 'Companies/Acme-Exampel'];
+    const told = async () => {
+      const agent = await served(home), all: Record<string, unknown> = {};
+      try {
+        for (const [tool, param] of [['get_backlinks', 'slug'], ['traverse_graph', 'slug'], ['entity_timeline', 'slug'], ['list_pages', 'slug_prefix'], ['get_recent_salience', 'slugPrefix']] as const) for (const name of names) {
+          const said = JSON.parse((await agent.call(tool, { [param]: name })).content[0].text);
+          all[`${tool} ${name}`] = Array.isArray(said) ? said.map((r: Row) => [r.from_slug, r.to_slug, r.slug].filter(Boolean).join(' > ')).sort() : [said.slug, said.found];
+        }
+      } finally { await agent.end(); }
+      return all;
+    };
+    const before = await told();
+    expect(before['get_backlinks Companies/Acme-Example']).toEqual(before['get_backlinks companies/acme-example']);
+    expect(before['get_backlinks Companies/Acme-Example']).toContain('Notes/Old-Plan > companies/acme-example');
+    expect([before['list_pages Notes/Old-Plan'], before['list_pages Notes/Hushed'], before['get_backlinks Companies/Acme-Exampel']]).toEqual([['Notes/Old-Plan', 'notes/old-plan'], ['notes/hushed'], []]);
+    expect((await move(home)).code).toBe(0);
+    expect(await told()).toEqual(before);
+  }, 180_000);
 
   test('a fact that no file has can be forgotten or put right, and stays so after the way back', async () => {
     const home = await brain();
