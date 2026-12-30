@@ -543,10 +543,52 @@ impl Inner {
         all.write_new(to, &self.store.io)
     }
 
+    /// This save waits for Git, and these files of it are in folders that are kept out of it by now. So it stays here for good.
+    pub fn keep_out(&self, id: &str, paths: &[String]) -> Result<()> {
+        self.with_git(|s| {
+            s.with_git(|w, _| {
+                let mut waiting = self.waiting.lock().unwrap();
+                let Some((_, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
+                    return Ok(None);
+                };
+                Arc::make_mut(&mut it.saving).beside.extend_from_slice(paths);
+                w.only_here()?;
+                Ok(Some(Vec::new()))
+            })
+        })?;
+        Ok(())
+    }
+
+    /// This save waits although the commit that has it is noted. It doesn't any more, and its files are as `h` says Git has them.
+    pub fn has_landed(&self, h: &Head, id: &str) -> Result<()> {
+        let Some(pages) = self.store.pages.clone() else {
+            return refuse("no_files_here: this brain doesn't follow Git");
+        };
+        let read = self.read_from_git(&*pages, h);
+        self.with_git(|s| {
+            s.with_git(|w, lsn| {
+                let mut waiting = self.waiting.lock().unwrap();
+                let it = waiting.iter().find(|w| w.1.saving.save.id == id);
+                let Some((n, it)) = it.map(|(n, w)| (*n, w.saving.clone())) else {
+                    return Ok(None);
+                };
+                has_all_of(&it, &h.files)?;
+                w.lands(id)?;
+                w.not_waited_for(&it, n)?;
+                waiting.remove(&n);
+                let save = saves_of(&waiting, h);
+                drop(waiting);
+                let save = |p: &str| save.get(p).copied().unwrap_or(0);
+                w.read_files(&h.source, read, save, &h.at, lsn).map(Some)
+            })
+        })?;
+        Ok(())
+    }
     /// The store and the saves that wait, with no save between the two.
     pub(crate) fn now_and_waiting(&self) -> (Result<Snapshot<'_>>, AllWaiting) {
         self.store.between_saves(|| (self.store.snapshot(), self.waiting.lock().unwrap().clone()))
     }
+
     /// What the saves that wait say, without a copy of them.
     pub fn look<T>(&self, at: impl FnOnce(&AllWaiting) -> T) -> T {
         at(&self.waiting.lock().unwrap())
@@ -721,5 +763,69 @@ impl Inner {
                 closing = self.wake.wait_timeout(closing, every).unwrap().0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::{Pages, Text};
+    use crate::rebuild::Rebuild;
+    use crate::rows::{Page, Source};
+    use gbrain_git::{Base, Bytes, File, Save, Who};
+
+    struct Plain;
+    impl Pages for Plain {
+        fn slug(&self, path: &str) -> Option<String> {
+            path.strip_suffix(".md").map(Into::into)
+        }
+        fn read(&self, source: &str, path: &str, bytes: &[u8]) -> std::result::Result<Option<Text>, String> {
+            let mut t = Text::default();
+            t.content.page = Page { source: source.into(), slug: self.slug(path).unwrap(), title: path.into(), ..Page::default() };
+            t.content.body.truth = String::from_utf8_lossy(bytes).into();
+            Ok(Some(t))
+        }
+    }
+    fn left(e: &Engine) -> Vec<String> {
+        e.waiting("s").into_values().map(|w| w.saving.save.id.clone()).collect()
+    }
+
+    /// What an older version left behind: it noted the commit of a save that came with a copy, and the save still waited.
+    #[test]
+    fn a_save_whose_commit_was_noted_waits_no_more() {
+        let dir = std::env::temp_dir().join(format!("gbrain-landed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let o = Options { every: None, pages: Some(Arc::new(Plain)), ..Options::default() };
+        Rebuild::begin(&dir, &o).unwrap().unwrap().finish().unwrap();
+        let e = Engine::with(&dir, &o).unwrap();
+        e.commit(&Change::PutSource(Source { id: "s".into(), ..Source::default() }), None).unwrap();
+        for (id, path) in [("copied-1", "a.md"), ("copied-2", "b.md")] {
+            let file = File { path: path.into(), bytes: Some(Bytes(b"text".to_vec())), base: Base::Nothing, from: None };
+            let who = Who { name: "gbrain".into(), email: String::new() };
+            let save = Save { id: id.into(), files: vec![file], who, with: String::new(), why: String::new(), at: 1, settles: Vec::new(), asked: String::new() };
+            e.commit(&Change::Save(Saving::new("s", save)), None).unwrap();
+        }
+        let noted = |w: &mut crate::store::Writer, lsn| w.answer("copied-1", "", lsn, &serde_json::json!({ "commit": "one" })).map(|()| Some(Vec::new()));
+        e.with_git(|s| s.with_git(noted)).unwrap();
+        assert_eq!(left(&e), ["copied-1", "copied-2"]);
+        let is_noted = |id| e.store.snapshot().unwrap().unchecked().has_commit(id).unwrap();
+        assert_eq!((is_noted("copied-1"), is_noted("copied-2"), is_noted("copied-3")), (true, false, false));
+        // Its file is as Git has it by now, in the same step.
+        let now = OnDisk { path: "a.md".into(), bytes: Some(b"newer".to_vec()), ..OnDisk::default() };
+        let h = Head { source: "s".into(), files: vec![now], ..Head::default() };
+        e.has_landed(&h, "copied-1").unwrap();
+        e.has_landed(&h, "copied-1").unwrap();
+        assert_eq!(left(&e), ["copied-2"]);
+        drop(e);
+        let e = Engine::with(&dir, &o).unwrap();
+        assert_eq!(left(&e), ["copied-2"]);
+        let v = e.store.snapshot().unwrap();
+        let page = |slug| v.unchecked().page_from("s", slug, &format!("{slug}.md")).unwrap().unwrap();
+        assert_eq!((page("a").1.waits, page("b").1.waits > 0), (0, true));
+        let says = |slug| v.unchecked().get::<crate::rows::Body>(page(slug).0, 0).unwrap().unwrap().truth;
+        assert_eq!((&*says("a"), &*says("b")), ("newer", "text"));
+        drop(v);
+        drop(e);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
