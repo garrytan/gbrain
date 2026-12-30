@@ -254,6 +254,57 @@ describe('reranking', () => {
     expect(await ask()).toMatchObject({ asked: [{ first: 25 }], sent: 0, rerank: { state: 'kept', why: 'too_few' } });
   }, 120_000);
 
+  /** Twelve long results, in the order that the engine is given. The model turns its order round with every call. */
+  const turning = () => {
+    const long = Array.from({ length: 12 }, (_, i) => ({ ...row, citation: { ...row.citation, slug: `notes/${i}` }, text: `Note ${i}. ${'It whistles, and then it is quiet. '.repeat(150)}` }));
+    const ids = long.map((_, i) => `s\nnotes/${i}\nr${i}\n0`);
+    more = {
+      mode: 'hybrid', passages: ids.map((id, i) => ({ id, title: `Note ${i}`, text: `Passage ${i}`, date: null })),
+      get results() { const { order } = requests.at(-1).ask.rerank ?? {}; return order ? order.map((id: string) => long[ids.indexOf(id)]) : long; },
+    };
+    provider = documents => Response.json({ data: documents.map((_, index) => ({ index, relevance_score: sent.length % 2 ? index / 100 : 1 - index / 100 })) });
+  };
+  type Part = { content: Array<{ text: string }>; _meta: any };
+  const slugsOf = (parts: Part[]) => parts.flatMap(part => { const said = JSON.parse(part.content[0]!.text); return said.results ?? said; }).map((r: any) => r.slug);
+  const nextOf = (part: Part, tool: string) => { const line = part.content.find(c => c.text.includes(`Next part: ${tool} `))?.text; return line ? JSON.parse(line.split(`Next part: ${tool} `)[1]!.split('\n')[0]!) : null; };
+  const plain = Array.from({ length: 12 }, (_, i) => `notes/${i}`);
+
+  test('the parts of an answer are sorted by one call to the model, and each caller\'s by his own', async () => {
+    const holder = (member: string) => ({ sha256: createHash('sha256').update(`token-${member}`).digest('hex'), member });
+    setup(undefined, { ...EMBEDS, http_tokens: ['alice', 'bob'].map(holder) });
+    turning();
+    const port = 20_000 + Math.floor(Math.random() * 20_000);
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve', '--http', '--port', String(port)], { env: env(KEY), stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
+    try {
+      let said = '';
+      for await (const part of p.stderr) { said += new TextDecoder().decode(part); if (said.includes('/mcp')) break; }
+      const call = async (member: string, name: string, args: object): Promise<Part> => (await (await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }), headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer token-${member}` } })).json() as any).result;
+      const parts = async (tool: string) => {
+        [requests, sent] = [[], []];
+        const all: Part[] = [];
+        for (let next: object | null = { query: 'kettle', limit: 12 }; next && all.length < 20; next = nextOf(all.at(-1)!, tool)) all.push(await call('alice', tool, next));
+        return all;
+      };
+      for (const tool of ['search', 'query', 'recall']) {
+        const all = await parts(tool);
+        expect({ tool, many: all.length > 1, slugs: slugsOf(all), asked: sent.length }).toEqual({ tool, many: true, slugs: plain.toReversed(), asked: 1 });
+      }
+      // Asked anew, the model sorts anew. Somebody else with the same line asks it himself, and what he gets changes nothing for her.
+      const first = await call('alice', 'query', { query: 'kettle', limit: 12 }), next = nextOf(first, 'query');
+      expect([slugsOf([first])[0], sent.length]).toEqual(['notes/0', 2]);
+      await call('bob', 'query', next);
+      expect(sent.length).toBe(3);
+      expect([slugsOf([first, await call('alice', 'query', next)]).slice(0, 5), sent.length]).toEqual([plain.slice(0, 5), 3]);
+      // If the model fails for the first part, the others keep the plain order too, and each says so.
+      provider = () => (sent.length === 1 ? Response.json({ detail: 'no' }, { status: 401 }) : best(Array(12).fill('three')));
+      const all = await parts('query');
+      expect({ slugs: slugsOf(all), asked: sent.length, state: [...new Set(all.map(part => JSON.stringify([part._meta.retrieval.rerank.state, part._meta.retrieval.degraded.length])))] }).toEqual({ slugs: plain, asked: 1, state: ['["kept",1]'] });
+      // A reranker that was turned off isn't used for the rest of an answer.
+      setup({ reranker: { enabled: false } }, { ...EMBEDS, http_tokens: ['alice', 'bob'].map(holder) });
+      expect((await call('alice', 'query', next))._meta.retrieval.rerank.state).toBe('off');
+    } finally { p.kill(); await p.exited; }
+  }, 90_000);
+
   test('a server that runs already keeps to it when it is turned off', async () => {
     setup();
     const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(KEY), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });

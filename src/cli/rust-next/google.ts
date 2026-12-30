@@ -30,7 +30,7 @@ import { parseMarkdown, serializeMarkdown } from '../../core/markdown.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { acquirePageLock } from '../../core/page-lock.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../../core/persistence/content-author-schema.ts';
-import { googleSettings, googleSettingsFile, ID_KEY, purgedItem, savedItems, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
+import { configThere, googleSettings, googleSettingsFile, ID_KEY, lacksHere, notAddedYet, purgedItem, refusedHere, savedItems, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { massReconcileAllowed } from '../../core/sync-reconcile.ts';
@@ -220,9 +220,8 @@ const isOfAll = (e: unknown) => e instanceof CredentialError ? e.code !== 'upstr
 function settled(source: string, settings: GoogleSettings): GoogleSourceConfig {
   const cfg = parseGoogleSourceConfig(settings.config, '');
   if (!cfg.account) throw opError('config_error', `The Google source ${source} names no account. Nothing was read.`, `Add it again: \`gbrain sources add ${source} --kind google --account <email>\`.`);
-  // Without them mail would be saved that the owner wants kept out or private.
-  const lacks = [...(cfg.access === 'gbrainio' ? ['access through gbrain.io'] : []), ...(cfg.ingestTiers ? ['ingest tiers'] : []), ...(cfg.privateSendersFile ? ['a list of private senders'] : [])];
-  if (lacks.length) throw rustNextRefusal(`${lacks.join(' and ')} for the Google source ${source}`);
+  const lacks = lacksHere(cfg);
+  if (lacks) throw rustNextRefusal(`${lacks} for the Google source ${source}`);
   return cfg;
 }
 
@@ -451,10 +450,21 @@ export function googleLines(ran: GoogleRun | undefined): string[] {
 
 const TUNING = ['--history-days', '--future-days', '--calendar-id', '--contacts-dir'];
 
+/** `notAddedYet`, and for a source that `gbrain sources add` refuses, why it does and what else its owner can do. */
+export async function notAddedHere(gbrain: GBrainConfig, config: RustNextConfig, sources: Array<{ id: string; archived: boolean }>): Promise<Array<{ id: string; says: string }>> {
+  const all = notAddedYet(gbrain, config.dir, sources);
+  for (const one of all) {
+    // silent-read-ok: this only words a reminder, which never makes a sync or the doctor fail. An engine that doesn't answer is reported by those.
+    const lacks = await ask(config, { op: 'filled', source: one.id, of: [] }).then(({ filled }) => lacksHere(parseGoogleSourceConfig(configThere((filled as { was: { config?: unknown } | null }).was?.config), '')), () => '');
+    if (lacks) one.says = refusedHere(one.id, lacks);
+  }
+  return all;
+}
+
 /** A Google source that came with a moved brain: its settings, how far that brain had read, and a line for each page. Null if it isn't one. */
 async function movedHere(config: RustNextConfig, source: string): Promise<{ settings: GoogleSettings; items: Item[] } | null> {
   const { was, beside, pages } = (await ask(config, { op: 'filled', source, of: Object.values(ID_KEY), with: ['date', 'start', 'aliases', 'emails'] })).filled as { was: { config?: unknown } | null; beside: string[] | null; pages: OldPage[] };
-  const said = (typeof was?.config === 'string' ? JSON.parse(was.config) : was?.config ?? {}) as Record<string, unknown>;
+  const said = configThere(was?.config);
   if (said.kind !== 'google') return null;
   const { g_dir: _dir, g_managed: _managed, ...kept } = Object.fromEntries(Object.entries(said).filter(([key]) => key.startsWith('g_')));
   const cfg = parseGoogleSourceConfig(kept, ''), far = JSON.parse(beside?.[0] ?? '{}') as Partial<GoogleSoFar>;

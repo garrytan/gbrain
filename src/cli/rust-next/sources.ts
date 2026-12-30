@@ -8,14 +8,14 @@ import type { GBrainConfig } from '../../core/config.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
 import { opError } from '../../core/ops/contract.ts';
-import { googleSettings, notAddedYet } from '../../core/rust-next/google-settings.ts';
+import { googleSettings } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { ask, rustNextConfig, type RustNextConfig } from './client.ts';
 import { embedLater } from './embed.ts';
-import { googleLines, googleSources, syncGoogle } from './google.ts';
+import { googleLines, googleSources, notAddedHere, syncGoogle } from './google.ts';
 
 interface Health {
   pushes?: boolean; not_pushed_because?: string | null; trouble?: string | null; waits_for_a_person?: Record<string, string>; held_saves?: number;
@@ -304,7 +304,7 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
     for (const why of troubles({ ...s, not_pushed_because: s.not_pushed_because === s.not_pulled_because ? null : s.not_pushed_because })) note(`  ${why}`);
     if (s.uncommitted_pages) note(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
-  for (const { id, says } of notAddedYet(gbrain, config.dir, places)) note(`${id}: ${says}`);
+  for (const { id, says } of await notAddedHere(gbrain, config, places)) note(`${id}: ${says}`);
   if (out.length === 0) note('No source to take in. Add one: gbrain sources add <id> --path <folder>.');
   // A remote that can't be read counts too, as on the other engines: what is new there isn't here.
   if (wrong.length > 0) setCliExitVerdict(1);
