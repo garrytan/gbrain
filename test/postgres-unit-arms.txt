@@ -1306,6 +1306,7 @@ test/refresh-write-barrier.test.ts
 test/refuse-lowering-10859.test.ts
 test/reindex-multimodal-id-order.test.ts
 test/relationship-closure-readers.test.ts
+test/relink-late-miss-keeps-link-14961.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
 test/remember-companion-worktree-drift.test.ts
@@ -1589,6 +1590,7 @@ test/sync-uppercase-markdown-13036.test.ts
 test/sync-waiver-budget.test.ts
 test/sync-waiver-run-imports.test.ts
 test/sync-working-tree-sparse-checkout.test.ts
+test/sync-written-drift-hold-14929.test.ts
 test/synthesis-refresh-hold-13989.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
