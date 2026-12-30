@@ -67,7 +67,9 @@ const ENTITY_VIEWS_CLAUSE_BYTES = 120;
 const SIMPLE_LOOKUP_STOP_CLAUSE_BYTES = 150;
 /** #14184: how to use the one private mark, +499 on every surface that writes; after the governing rule, and whole inside the 4,096 characters Claude Code reads. */
 const PRIVATE_MARK_CLAUSE_BYTES = 500;
-const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES;
+/** GBRA-2403: one line on a summary over many pages (one get_page call reads the same lines of all), after the governing rule. */
+const MANY_PAGES_CLAUSE_BYTES = 120;
+const LANE_I_CEILING = Math.floor(PRE_F1_BYTES * 1.15) + WRITING_CLAUSE_BYTES + BATCHING_CLAUSE_BYTES + NAMES_ROW_REFERENCES_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES + MANY_PAGES_CLAUSE_BYTES;
 /** Claude Code reads only the first 2,048 characters of a server's initialize instructions. */
 const HARNESS_READ_LIMIT = 2_048;
 
@@ -134,8 +136,9 @@ describe('F1 generated instructions', () => {
     // GST-4628: +108 on starter and full for the entity views clause; verbs does not serve either tool.
     // GST-6435 (GBEV-267): +142 on starter and full for the Clause 5 simple-lookup stop rule; verbs serves no clause 5.
     // #14184: +499 on every surface for the private-mark clause (PRIVATE_MARK_CLAUSE_BYTES).
-    const recorded = { verbs: 2_724, starter: 5_643, full: 5_937 };
-    const maximal = { verbs: 2_755, starter: 5_674, full: 5_968 };
+    // GBRA-2403: +116 on starter and full for the line on a summary over many pages; verbs does not serve get_page.
+    const recorded = { verbs: 2_724, starter: 5_759, full: 6_053 };
+    const maximal = { verbs: 2_755, starter: 5_790, full: 6_084 };
     for (const surface of SURFACES) {
       const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
       const size = buildMcpInstructions({ tools: { callable: n => listed.has(n) } }).length;
@@ -159,7 +162,7 @@ describe('F1 generated instructions', () => {
     expect(text).toContain('worker missing: 3 jobs');
     expect(text).not.toContain('keyless by choice');
     expect(text).not.toContain('Schema is behind');
-    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES);
+    expect(Buffer.byteLength(text) - PRE_F1_BYTES).toBeLessThanOrEqual(1200 + WRITING_CLAUSE_BYTES + CONVERSATION_SWITCH_CLAUSE_BYTES + ENTITY_VIEWS_CLAUSE_BYTES + SIMPLE_LOOKUP_STOP_CLAUSE_BYTES + PRIVATE_MARK_CLAUSE_BYTES + MANY_PAGES_CLAUSE_BYTES);
   });
 
   for (const surface of SURFACES) {

@@ -348,6 +348,8 @@ export interface PageFilters {
    * nothing, unlike OFFSET over a tie cluster.
    */
   slugAfter?: string;
+  /** With `slugAfter`: that row's source, so a listing over several sources resumes between two pages of one slug. */
+  slugAfterSource?: string;
   /**
    * Prefix-match filter on slug. Implemented as `WHERE slug LIKE prefix || '%'`
    * in both engines so it uses the (source_id, slug) UNIQUE constraint's btree

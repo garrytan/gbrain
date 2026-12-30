@@ -586,7 +586,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       : sqlFragment``;
     // #6500 slug keyset (single-source contract, see PageFilters.slugAfter).
     const slugAfterCondition = filters?.slugAfter !== undefined
-      ? sqlFragment`AND p.slug > ${filters.slugAfter}`
+      ? filters.slugAfterSource !== undefined
+        ? sqlFragment`AND (p.slug, p.source_id) > (${filters.slugAfter}::text, ${filters.slugAfterSource}::text)`
+        : sqlFragment`AND p.slug > ${filters.slugAfter}`
       : sqlFragment``;
     // v0.31.12 + v0.34.1 (#876, D9): scope to a single source OR an array
     // of sources. When BOTH are set, the array wins (federated semantics
