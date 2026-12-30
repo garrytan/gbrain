@@ -1168,9 +1168,9 @@ and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The rust-next engine: a preview
 
-`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain transcripts archive`, `gbrain autopilot`, `gbrain doctor`, `gbrain pages move` and the commands that read and save single pages and facts
+`"engine": "rust-next"` in `~/.gbrain/config.json` answers `gbrain query`, `gbrain search`, `gbrain recall`, `gbrain list`, `gbrain backlinks`, `gbrain graph`, `gbrain entity`, `gbrain entity-timeline`, `gbrain salience`, `gbrain context-pack`, `gbrain delta`, `gbrain synthesize`, `gbrain whoami`, `gbrain serve`, `gbrain embed`, `gbrain auth`, `gbrain transcripts archive`, `gbrain autopilot`, `gbrain doctor`, `gbrain sources`, `gbrain sync`, `gbrain google`, `gbrain hook`, `gbrain config` for the settings of search and briefs, `gbrain pages move` and the commands that read and save single pages and facts
 ([below](#saving-on-the-rust-next-engine)) from GBrain v2's native Rust engine (`rust-next/stage1-integrated/`). `gbrain engine move` sets it when it moves
-a brain over ([guide](../guides/move-to-rust-engine.md)); for a new brain you write it there yourself. PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
+a brain over ([guide](../guides/move-to-rust-engine.md)); a new brain takes the same way: `gbrain init`, then `gbrain engine move`. PostgreSQL and PGLite stay the engines, and every other command refuses a `rust-next` brain with `engine_capability_missing`.
 
 > **Not fully separate.** Pages a caller can't read are never shown or counted, but how long a search takes can depend on them. Keep what other people
 > must not even suspect in a brain of its own.

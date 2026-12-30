@@ -14,7 +14,6 @@ It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (201
 
 - A brain with a source in a Git checkout of your own can't be moved. `gbrain engine move` says so and changes nothing.
 - There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders and at Google, and saves your chats, but does nothing more.
-- A Google source that a move takes along keeps its pages and gets no new ones.
 - Other commands that the engine doesn't have say `engine_capability_missing` and change nothing. [What it has](../reference/engines-internals.md#the-rust-next-engine-a-preview) is listed in the reference.
 
 ## Switch it on
@@ -28,7 +27,8 @@ gbrain doctor                          # says "Engine: rust-next"
 
 `move` copies the brain into the new folder, compares both row by row, and switches only if nothing is missing. It names what it can't take before it changes
 anything, and `--leave-out` moves the rest. Your old brain stays where it is.
-Then restart every `gbrain serve` and every agent that uses the brain. [All of it, step by step](move-to-rust-engine.md).
+Then restart every `gbrain serve` and every agent that uses the brain. If the brain reads Gmail, contacts or calendar, run `gbrain sources add <name> --kind google` once for each of those sources: nothing new
+arrives before that, and a few can't go on yet. [All of it, step by step](move-to-rust-engine.md).
 
 A new brain takes the same way: `gbrain init`, then the command above. To try the engine without switching, [make a copy](copy-to-rust-engine.md).
 
