@@ -105,6 +105,25 @@ for (const kind of testBackends()) describe(`page lookup of renamed files (${kin
     }
   });
 
+  test('of two rows for one key, the first the database returns decides', async () => {
+    const twice = (rows: Array<Record<string, unknown>>) => ({ executeRaw: async (sql: string) => sql.includes('AS fm_id') ? [] : rows }) as unknown as Pick<BrainEngine, 'executeRaw'>;
+    for (const path of ['notes/a.md', null]) {
+      const rows = [{ slug: 'notes/a', source_path: path, title: 'First' }, { slug: 'notes/a', source_path: path, title: 'Second' }];
+      expect(await kept([], [['notes/a.md', 'new/a.md', 'First']], undefined, twice(rows))).toEqual(['notes/a.md']);
+      expect(await kept([], [['notes/a.md', 'new/a.md', 'Second']], undefined, twice(rows))).toEqual([]);
+    }
+  });
+
+  test('without a page of its own a file is compared by the title it has, and an empty path is not a missing one', async () => {
+    expect(await kept([], [['notes/a.md', 'new/a.md', 'File title']])).toEqual(['notes/a.md']);
+    expect(await kept([{ slug: 'notes/a', path: '', title: 'Stored' }], [['notes/a.md', 'new/a.md', 'Stored']])).toEqual([]);
+  });
+
+  test('two files with one path inside the source share its page, so neither keeps it', async () => {
+    const renames: Rename[] = [['notes/a.md', 'new/a.md', 'Shared page'], ['a.md', 'new/b.md', 'Shared page']];
+    expect(await kept([{ slug: 'a', path: 'a.md', title: 'Shared page' }], renames, strip)).toEqual([]);
+  });
+
   test('looking up many renamed pages reads each stored page a fixed number of times', async () => {
     const count = 300;
     const pages = Array.from({ length: count }, (_, i) => ({ slug: `notes/n${i}`, path: null, title: `Title ${i}` }));
