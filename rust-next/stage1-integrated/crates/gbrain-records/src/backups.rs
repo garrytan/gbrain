@@ -332,7 +332,8 @@ impl Folder {
         for name in names(&self.dir, PIECES)?.iter().filter(|n| !needed.contains(n)) {
             std::fs::remove_file(self.dir.join(format!("{name}.{PIECES}")))?;
         }
-        Ok(())
+        // Some disks count the room of a removed file as free only then.
+        Ok(sync_dir(&self.dir)?)
     }
     fn remove(&mut self, name: &str) -> Result<()> {
         // First its list, on the disk too, so none is there whose pieces are gone.
