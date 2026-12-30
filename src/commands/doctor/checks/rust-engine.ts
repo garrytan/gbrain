@@ -89,7 +89,8 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
 
   const { backup, ...others } = lastRounds(dir);
   const rounds = Object.entries(others);
-  const chats = archiveState(dir).last;
+  let chats: ReturnType<typeof archiveState>['last'], noChats: string[] = [];
+  try { chats = archiveState(dir).last; } catch (e) { noChats = [(e as Error).message]; }
   let google: Array<{ id: string; last?: GoogleRun | string }>;
   try { google = linkedGoogle(dir).map(({ id }) => ({ id, last: googleSettings(dir, id)!.last })); } catch (e) { google = [{ id: '', last: (e as Error).message }]; }
   const newest = Math.max(...rounds.map(([, r]) => Date.parse(r.at)));
@@ -101,6 +102,7 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
       return ran ? [...Object.entries(ran.errors).map(([what, text]) => `${id}: ${what} failed: ${text}`), ...(ran.failing.length ? [`${id}: ${ran.failing.length} items can't be saved, such as ${ran.failing[0]!.item}: ${ran.failing[0]!.why}`] : [])] : [`${id}: not read yet`];
     }),
     ...notAddedYet(config, dir, sources).map(({ id, says }) => `${id}: ${says}`),
+    ...noChats,
     ...(chats?.failed ? [`${chats.failed} days of chats couldn't be saved at ${chats.at}`] : []),
   ];
   checks.push(behind.length > 0

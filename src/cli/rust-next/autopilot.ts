@@ -77,14 +77,17 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
     const started = Date.now();
     const runtime = /[/\\](bun|node)(\.exe)?$/.test(process.execPath) ? [process.argv[1]!] : [];
     const child = spawn(process.execPath, [...runtime, '--brain', 'host', ...command], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let said = '';
-    for (const out of [child.stdout, child.stderr]) out?.on('data', (part: Buffer) => { said = (said + part.toString()).slice(-4000); });
+    // Which of the two comes first changes from round to round. What went wrong is on stderr, and `gbrain doctor` shows how it begins.
+    const said = { err: '', out: '' };
+    const bothEnds = (text: string) => text.length > 8000 ? `${text.slice(0, 4000)}\n…\n${text.slice(-3900)}` : text;
+    child.stderr?.on('data', (part: Buffer) => { said.err = bothEnds(said.err + part.toString()); });
+    child.stdout?.on('data', (part: Buffer) => { said.out = bothEnds(said.out + part.toString()); });
     const kill = () => { child.kill('SIGTERM'); };
     stop.signal.addEventListener('abort', kill, { once: true });
     const alive = setInterval(beat, 60_000), tooLong = setTimeout(kill, MOST_MS);
     const code = await new Promise<number | string>(done => { child.on('error', e => done(e.message)); child.on('close', (n, signal) => done(n ?? signal ?? 'ended')); });
     clearInterval(alive); clearTimeout(tooLong); stop.signal.removeEventListener('abort', kill);
-    const went: Went = { at: new Date().toISOString(), ok: code === 0, seconds: Math.round((Date.now() - started) / 1000), ...(code === 0 ? {} : { said: said.trim() || String(code) }) };
+    const went: Went = { at: new Date().toISOString(), ok: code === 0, seconds: Math.round((Date.now() - started) / 1000), ...(code === 0 ? {} : { said: `${said.err.trim()}\n${said.out.trim()}`.trim() || String(code) }) };
     // The same trouble isn't written out again every five minutes.
     if (!stop.signal.aborted) say(went.ok ? `${name}: done in ${went.seconds} s` : `${name}: failed (${code})${went.said === before?.said ? ', as before' : `\n${went.said}`}`);
     return went;
