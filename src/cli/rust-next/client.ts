@@ -7,7 +7,7 @@ import { createConnection, type Socket } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import type { GBrainConfig } from '../../core/config.ts';
 import { opError } from '../../core/ops/contract.ts';
-import { configuredEngine, engineProgram } from '../../core/rust-next/program.ts';
+import { configuredEngine, engineProgram, laterEngine } from '../../core/rust-next/program.ts';
 import { parseSemver, semverGt } from '../../core/semver.ts';
 import { spawn } from '../../core/spawn.ts';
 import { VERSION } from '../../version.ts';
@@ -20,6 +20,8 @@ export const START_MS = 50_000;
 const BRAIN_IN_USE = 75;
 /** And when the disk is too full to open the brain. Its log is on that disk, so the reason may not be in there. */
 const DISK_FULL = 74;
+/** And when a later release may have written what it can't read. */
+const BRAIN_NEWER = 76;
 /** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
 const IN_USE_MS = 30_000;
 /** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
@@ -96,6 +98,12 @@ async function connected(config: RustNextConfig, startMs: number): Promise<Socke
     const socket = await connectOnce(config.dir);
     if (socket) return socket;
     if (ended !== null) {
+      const later = ended === BRAIN_NEWER && !config.bin ? laterEngine() : null;
+      if (later && later !== bin) {
+        bin = later;
+        start();
+        continue;
+      }
       // Only one engine can have the brain: another command may have started one just now, or the last one is still stopping. 0 is one
       // that was told to stop. The log can't tell: they all write to it.
       if ((ended !== BRAIN_IN_USE && ended !== 0) || Date.now() - began > Math.min(IN_USE_MS, startMs)) break;
@@ -107,6 +115,7 @@ async function connected(config: RustNextConfig, startMs: number): Promise<Socke
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
   if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
   const said = lastError(log);
+  if (ended === BRAIN_NEWER) throw opError('config_error', `The rust-next engine can't read this brain: ${said?.message ?? 'a later gbrain wrote it, or a file in its folder is damaged. Nothing was changed'}.`, config.bin ? `If a later gbrain used it, use the program of that release or a later one, not ${config.bin}.` : 'If a later gbrain used it, update gbrain to that release or a later one.');
   throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that ${bin} is a gbrain-engine program of this release.`);
 }
 

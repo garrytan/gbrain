@@ -40,7 +40,9 @@ fn serve(dir: &Path) -> Result<Running, String> {
     }
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
-    Err(String::from_utf8(out.stderr).unwrap())
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(76), "{said}");
+    Err(said)
 }
 fn ask(dir: &Path, name: &str, params: &Value) -> Value {
     let request = json!({ "op": "do", "caller": { "local": true }, "key": { "name": "laptop", "source": "team" }, "name": name, "params": params });
