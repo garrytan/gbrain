@@ -15,6 +15,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
 import { extractStaleFromDB } from '../src/commands/extract.ts';
+import { v365 } from '../src/core/schema-migrations/v365-links-marked-since.ts';
 import { runReindexAliases } from '../src/commands/reindex-aliases.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { derivedAliases, mentionLinks } from './helpers/mention-brain.ts';
@@ -41,3 +42,32 @@ test('managed brain: import writes derived aliases; sync-style extraction writes
     expect(await derivedAliases(engine, 'crm/123')).toEqual(['declared:quco (cs)', 'subject:quormiro capital']);
   });
 }, 180_000);
+
+for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABASE_URL] : [])]) {
+  test(`managed brain (${databaseUrl ? 'postgres' : 'pglite'}): after an upgrade the sweep reads the links again of pages with closed rows, and of no others`, async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await put(ctx, 'companies/acme-example', 'company', 'Acme Example', 'A company.');
+      await put(ctx, 'people/alice-example', 'person', 'Alice Example', `Alice writes.\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
+| 1 | Talks with [[companies/acme-example]] | fact | 1.0 | private | medium | 2026-01-01 |  | note |  |
+\n<!--- gbrain:facts:end -->`);
+      await disposePersistenceConsumer(engine);
+      const sweep = () => extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true });
+      await sweep();
+      const marks = async () => (await engine.executeRaw<{ origin_field: string | null }>("SELECT origin_field FROM links l JOIN pages p ON p.id = l.from_page_id WHERE p.slug = 'people/alice-example'")).map(l => l.origin_field);
+      expect(await marks()).toEqual(['private_fact']);
+      const revisions = () => engine.executeRaw('SELECT slug, updated_at, content_hash, knowledge_revision FROM pages ORDER BY slug');
+      const before = await revisions();
+      await engine.executeRaw('UPDATE links SET origin_field = NULL');
+      await engine.executeRaw('UPDATE page_mention_state SET mention_version = 8');
+      await engine.executeRaw(v365.sql!);
+      expect((await sweep()).pagesProcessed).toBe(0);
+      expect(await engine.executeRaw('SELECT slug FROM pages WHERE links_extracted_at IS NULL')).toEqual([{ slug: 'people/alice-example' }]);
+      expect((await sweep()).pagesProcessed).toBe(1);
+      expect(await marks()).toEqual(['private_fact']);
+      expect((await sweep()).pagesProcessed).toBe(0);
+      expect(await revisions()).toEqual(before);
+    }, { databaseUrl });
+  }, 180_000);
+}

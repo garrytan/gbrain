@@ -168,6 +168,26 @@ export function brainCopyCases(get: () => BrainEngine): void {
     }
   });
 
+  test('a link that only a private row states is kept beside its open page, and marked on a page that nobody else reads', async () => {
+    const id = ids['people/alice-example'], context = 'Alice works at Acme.';
+    const contexts = (page: Line) => page.links.map(([, l]: [number, Line]) => l.context);
+    expect(contexts((await read()).page('people/alice-example'))).toContain(context);
+    const [{ was }] = await get().executeRaw<{ was: string }>('SELECT frontmatter::text AS was FROM pages WHERE id = $1', [id]) as [{ was: string }];
+    await get().executeRaw("UPDATE links SET origin_field = 'private_fact' WHERE from_page_id = $1 AND context = $2", [id, context]);
+    try {
+      const { page, sent } = await read();
+      expect(contexts(page('people/alice-example'))).not.toContain(context);
+      expect(page('people/alice-example').page.kept.rows.links.map((row: string) => JSON.parse(row).context)).toEqual([context]);
+      expect(sent.hidden_links).toBe(1);
+      await get().executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility": "private"}'::jsonb WHERE id = $1`, [id]);
+      const alone = (await read()).page('people/alice-example').links.find(([, l]: [number, Line]) => l.context === context);
+      expect(alone[1].kept.private).toBe(true);
+    } finally {
+      await get().executeRaw('UPDATE links SET origin_field = NULL WHERE from_page_id = $1 AND context = $2', [id, context]);
+      await get().executeRaw('UPDATE pages SET frontmatter = $2::text::jsonb WHERE id = $1', [id, was]);
+    }
+  });
+
   test('a row that begins with a number too long for a fact stops nothing, and a held facts row stays held beside it', async () => {
     const [id, stock] = [ids['people/held'], '\n| 2147483648 | Pencil |\n| 1234567890128 | Rubber |\n'];
     await get().executeRaw('UPDATE content_chunks SET chunk_text = chunk_text || $2 WHERE page_id = $1', [id, stock]);
@@ -448,6 +468,46 @@ export function brainCopyCases(get: () => BrainEngine): void {
       await run("DELETE FROM needs_rederive WHERE reason = 'test'");
       await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
       await run("DELETE FROM derivation_inputs WHERE input_table = 'pages' AND input_id = $1", [String(made[0])]);
+    }
+  }, 60_000);
+
+  test('a link that a changed fact or take closes, or its page read again opens, is sent again', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
+    const page = async (slug: string) => (await run("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, content_hash, chunker_version, links_extracted_at) VALUES ('default', $1, 'note', 'Shed', 'Text.', '', 'h', 4, '2020-01-01') RETURNING id", [slug]))[0]!.id;
+    const since = await get().getConfig('_internal.links_marked_since');
+    const made: number[] = [];
+    try {
+      await get().setConfig('_internal.links_marked_since', '2021-01-01T00:00:00.000000Z');
+      const [beside, held, near, far, to] = [await page('sheds/beside'), await page('sheds/held'), await page('sheds/near'), await page('sheds/far'), await page('sheds/aim')];
+      made.push(beside, held, near, far, to);
+      await run("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num) VALUES ('default', 'sheds/beside', 'Lends the amber lamp to the shed', 'fact', 'world', 'test', 'sheds/beside', 1)");
+      await run("INSERT INTO takes (page_id, row_num, claim, kind, holder) VALUES ($1, 1, 'The amber lamp belongs in the shed', 'take', 'world')", [held]);
+      for (const [from, origin, context] of [[near, beside, 'Lends the amber lamp to the shed'], [far, held, 'The amber lamp belongs in the shed']] as const) await run("INSERT INTO links (from_page_id, origin_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, $3, 'mentions', $4, 'markdown')", [from, origin, to, context]);
+      const links = (at: AsSent) => [near, far].map(id => (JSON.parse(at.units.get(id)!).page as Line).links.length);
+
+      const first = await asSent();
+      expect(links(first)).toEqual([1, 1]);
+      await run("UPDATE facts SET visibility = 'private' WHERE source_markdown_slug = 'sheds/beside'");
+      const second = await asSent();
+      expect(links(second)).toEqual([0, 1]);
+      expect(await missedSince(first, second)).toMatchObject({ gone: [], missed: [] });
+      await run("UPDATE takes SET holder = 'people/alice-example' WHERE page_id = $1", [held]);
+      const third = await asSent();
+      expect(links(third)).toEqual([0, 0]);
+      expect(await missedSince(second, third)).toMatchObject({ gone: [], missed: [] });
+
+      await run("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'mentions', 'Shed', 'mentions')", [held, to]);
+      const mentioned = (at: AsSent) => (JSON.parse(at.units.get(held)!).page as Line).links.length;
+      const unread = await asSent();
+      expect(mentioned(unread)).toBe(0);
+      await run("INSERT INTO page_mention_state (page_id, source_id, mention_version) VALUES ($1, 'default', 9)", [held]);
+      const read = await asSent();
+      expect(mentioned(read)).toBe(1);
+      expect(await missedSince(unread, read)).toMatchObject({ gone: [], missed: [] });
+    } finally {
+      await run("DELETE FROM facts WHERE source_markdown_slug LIKE 'sheds/%'");
+      await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
+      if (since === null) await run("DELETE FROM config WHERE key = '_internal.links_marked_since'"); else await get().setConfig('_internal.links_marked_since', since);
     }
   }, 60_000);
 

@@ -12,6 +12,7 @@
  * does not find it anywhere else. How is each table's `otherwise` below.
  */
 import type { BrainEngine } from '../engine.ts';
+import { CLOSED_MARKS_SQL } from '../closed-mark.ts';
 import { edgePairHash, refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
 import { onlyOwnerReadsSql } from '../link-single-value.ts';
 import type { RelationshipScope } from '../link-validity.ts';
@@ -161,7 +162,7 @@ const byName = (table: 'pages' | 'takes' | 'timeline_entries' | 'facts'): RowMov
 export const aboutItem = (table: 'takes' | 'timeline_entries' | 'facts', kind: 'take' | 'timeline' | 'fact'): RowMove[] => [
   { table: 'question_evidence', refs: ['item_id'], where: `r.kind = '${kind}'`, byHand: 'true' }, ...byName(table)];
 
-const LINKS: RowMove = { table: 'links', refs: ['from_page_id', 'to_page_id', 'origin_page_id'], key: ['r.link_type', 'r.link_source'] };
+const LINKS: RowMove = { table: 'links', refs: ['from_page_id', 'to_page_id', 'origin_page_id'], key: ['r.link_type', 'r.link_source'], first: `(COALESCE(r.origin_field, '') IN (${CLOSED_MARKS_SQL}))` };
 const TRANSITIONS: RowMove = { table: 'link_transitions', refs: ['from_page_id', 'to_page_id', 'origin_page_id'], key: ['r.link_type', 'r.link_source', 'r.kind', 'r.occurred_on', 'r.producer'] };
 
 const PAGE_ROWS: readonly RowMove[] = [
@@ -304,7 +305,7 @@ async function mergeStatedLinks(tx: Raw, from: number, to: number, transitions: 
   await tx.executeRaw(`WITH rows AS (${ranked(LINKS)}), said AS (
       SELECT (kept->>'id')::bigint AS id, max(whole->>'assertion_tense') AS tense,
              string_agg(NULLIF(concat_ws(' ', NULLIF(whole->>'context', kept->>'context'), CASE WHEN kept->>'assertion_tense' IS NOT NULL THEN '(stated as ' || ${tense} || ')' END), ''), E'\n') AS more
-        FROM rows WHERE place > 1 AND COALESCE(whole->>'link_source', '') <> ALL (ARRAY['markdown', 'frontmatter', 'mentions', 'wikilink-resolved'])
+        FROM rows WHERE place > 1 AND COALESCE(whole->>'link_source', '') <> ALL (ARRAY['markdown', 'frontmatter', 'mentions', 'wikilink-resolved', 'mcp-remote-mention'])
        GROUP BY 1
     )
     UPDATE links k SET assertion_tense = COALESCE(k.assertion_tense, said.tense), context = concat_ws(E'\n', NULLIF(k.context, ''), NULLIF(said.more, ''))

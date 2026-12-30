@@ -24,12 +24,12 @@ export async function setEffectTransactionLimits(exec: EffectExec): Promise<void
   await exec.executeRaw(EFFECT_TRANSACTION_LIMITS_SQL);
 }
 
-/** One edge a producer owns from a page: the link id and its target's slug. */
-export interface OwnedLink { id: number; slug: string }
+/** One edge a producer owns from a page: the link id, its target's slug and its `origin_field` (a mark of closed text, closed-mark.ts). */
+export interface OwnedLink { id: number; slug: string; origin_field: string | null }
 
 /** readOwnedLinks: the edges of `linkSource` whose origin is page `originPageId`, with each target's slug. */
 export async function readOwnedLinks(exec: LegacyUnscopedRead, linkSource: string, originPageId: number | string): Promise<OwnedLink[]> {
-  return exec.executeRaw<OwnedLink>(`SELECT l.id,t.slug FROM links l JOIN pages t ON t.id=l.to_page_id
+  return exec.executeRaw<OwnedLink>(`SELECT l.id,t.slug,l.origin_field FROM links l JOIN pages t ON t.id=l.to_page_id
     WHERE l.link_source=$1 AND l.origin_page_id=$2`, [linkSource, originPageId]);
 }
 

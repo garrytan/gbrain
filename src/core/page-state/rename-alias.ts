@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { SETTLE_LINKS_SQL } from '../closed-mark.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { moveChronicleGenerations, moveChronicleLedgerSlug } from '../engine-sql/rename-derived-bindings.ts';
@@ -115,6 +116,7 @@ export async function moveSlugBindings(
  * that was purged under the name that stays does not come back there: that fact stays with the old page, as such a take does.
  */
 export async function mergeSlugBindings(tx: BrainEngine, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+  await tx.executeRaw(SETTLE_LINKS_SQL, [sourceId, oldSlug]);
   await withTrustKeep(tx, ['facts'], async () => {
     const purged = (await tx.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND EXISTS (SELECT 1 FROM fact_purges p
       WHERE p.source_id = $1 AND p.visibility = f.visibility AND p.subject IN ('*', $3) AND p.fact_hash = gbrain_fact_fingerprint(f.fact))`, [sourceId, oldSlug, newSlug])).map(row => Number(row.id));
