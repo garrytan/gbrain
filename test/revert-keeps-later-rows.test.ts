@@ -114,6 +114,19 @@ for (const backend of testBackends()) {
     expect((await b.rows()).facts).toEqual(['Bob is unwell', 'Bob runs the yard']);
   });
 
+  brain('timeline lines that begin with `Referenced in [` stay as any other, and so do their links', async b => {
+    await b.start();
+    const before = await b.edit('before nine', 'before ten');
+    const lines = [['companies/acme-example', 'Referenced in [companies/acme-example](companies/acme-example) — signed the first order'],
+      ['notes', 'Referenced in [Widget (old)](companies/widget-example)']] as const;
+    for (const [i, [source, summary]] of lines.entries()) await b.call('add_timeline_entry', { slug: BOB, date: `2026-02-0${i + 1}`, summary, source });
+    const linked = async () => (await b.engine.executeRaw<{ slug: string }>('SELECT DISTINCT p.slug FROM links l JOIN pages p ON p.id=l.to_page_id WHERE l.from_page_id=$1 ORDER BY 1', [(await b.page()).id])).map(r => r.slug);
+    expect(await linked()).toEqual(['companies/acme-example', 'companies/widget-example']);
+    expect((await b.revert(before)).saved_since_kept).toMatchObject({ timeline_rows: 2 });
+    for (const [source, summary] of lines) expect((await b.page()).timeline).toContain(`${source} — ${summary}`);
+    expect(await linked()).toEqual(['companies/acme-example', 'companies/widget-example']);
+  });
+
   brain('a remote caller hears of no fact that only the database keeps private', async b => {
     await b.start();
     const before = await b.edit('before nine', 'before ten');

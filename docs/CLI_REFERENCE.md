@@ -132,7 +132,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain features` | — | Scan usage + recommend unused features |
 | `gbrain feedback` | — | retrieval feedback: learned page weights; rate answers with gbrain rate |
 | `gbrain fetch` | `--id`, `--include-quarantined`, `--min-trust` | Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). |
-| `gbrain files` | — | Subcommands: list, upload, upload-raw, signed-url, sync, verify. |
+| `gbrain files` | — | Subcommands: list, upload, upload-raw, signed-url, sync, remove, +1 more. |
 | `gbrain find` | `--limit`, `--pattern`, `--source-id`, `--type`, `--types` | Find pages by name or path (what ls/find would answer), sorted by slug. |
 | `gbrain find-contradictions` | `--limit`, `--min-trust`, `--severity`, `--slug` | Return suspected-contradiction findings from the most recent `gbrain eval suspected-contradictions` probe run, optionally filtered by slug and/or severity. |
 | `gbrain find-trajectory` | `--entity-slug`, `--kind`, `--limit`, `--metric`, `--since`, `--until` | Return the chronological claim trajectory for an entity (typed metric values over time, plus auto-detected regressions and narrative drift). |

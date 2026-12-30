@@ -41,7 +41,7 @@ import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
-const stubEngine = {} as BrainEngine;
+const stubEngine = { executeRaw: async () => [] } as unknown as BrainEngine;
 
 function sha256(data: Buffer | string): string {
   return createHash('sha256').update(data).digest('hex');

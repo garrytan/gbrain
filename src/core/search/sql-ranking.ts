@@ -429,6 +429,7 @@ function nowExprToSql(now: NowExpr): string {
  * For each prefix in the decay map, emit one CASE branch:
  *   - halflifeDays = 0 (or coefficient = 0) → literal 0 (evergreen short-circuit)
  *   - halflifeDays > 0  → coefficient * halflife / (halflife + days_old)
+ *   - a date in the future counts as today (days_old 0), as in hybrid.ts
  *
  * Prefixes sorted longest-first so 'media/articles/' matches before 'media/'
  * (mirror of buildSourceFactorCase's ordering).
@@ -453,7 +454,7 @@ export function buildRecencyComponentSql(opts: {
   const { slugColumn, dateExpr, decayMap, fallback } = opts;
   const now = opts.now ?? { kind: 'now' };
   const nowSql = nowExprToSql(now);
-  const daysOldSql = `EXTRACT(EPOCH FROM (${nowSql} - ${dateExpr})) / 86400.0`;
+  const daysOldSql = `GREATEST(0.0, EXTRACT(EPOCH FROM (${nowSql} - ${dateExpr})) / 86400.0)`;
 
   const prefixes = Object.keys(decayMap).sort((a, b) => b.length - a.length);
   const branches: string[] = [];
