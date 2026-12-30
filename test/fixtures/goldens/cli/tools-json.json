@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375592,
-    "stdoutSha256": "55b29aa780fc5400ac6a797ccb4b06f38b68195c505141deaadece26b5f67d5a",
+    "stdoutBytes": 375776,
+    "stdoutSha256": "3b73d0bad866b1c0412ab4516cb91480fd71a032cd57d280ae459a9553874042",
     "toolNames": [
       "remember",
       "entity",
@@ -9003,6 +9003,7 @@
           "session_id": "string?",
           "since": "string?",
           "source_id": "string?",
+          "source_ids": "array?",
           "window": "string?"
         },
         "required_scopes": [],
@@ -9110,6 +9111,13 @@
             "source_id": {
               "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
               "type": "string"
+            },
+            "source_ids": {
+              "description": "Resolve entities in these sources only.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "window": {
               "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",
@@ -10803,7 +10811,7 @@
         "scope": "read"
       },
       {
-        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
+        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,

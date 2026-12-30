@@ -13,7 +13,8 @@ mod run;
 
 pub use made::New;
 pub use pass::{Done, Held, Pass};
-pub use repo::{By, Changed, InGit, Pushed, Remote, Repo, Times, repository_of};
+pub use repo::{By, Changed, FilesOf, InGit, Pushed, Remote, Repo, Times, repository_of};
+pub use run::check as check_git;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

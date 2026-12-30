@@ -10,13 +10,14 @@ mod work;
 pub use moves::Move;
 pub use work::Synced;
 
+use gbrain_contract::side_by_side;
 use gbrain_git::{Base, Bytes, File, Remote, Repo, Save, Step, Who};
 use gbrain_records::access::Access;
 use gbrain_records::beside::{self, AllWaiting, Held, Waiting};
 use gbrain_records::engine::{self, Check, Engine};
 use gbrain_records::files::{OnDisk, Pages};
 use gbrain_records::rebuild::Rebuild;
-use gbrain_records::rows::{Page, Saving, Withdrawal};
+use gbrain_records::rows::{Loose, Page, Saving, Withdrawal};
 use gbrain_records::store::{Called, Error, Result};
 use gbrain_records::withdrawals::FOLDER;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,15 @@ pub struct Place {
     pub branch: String,
     #[serde(default)]
     pub push: Push,
+    /// Folders in it whose pages are saved and never go to Git, such as `raw/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stay_out: Vec<String>,
+    /// Files of pages that stay out of Git which another program wrote into the folder, by their hash. A page that goes to Git takes the place of its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, String>,
+    /// Commits that the program that had this source before knows its remote to have had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_had: Vec<String>,
 }
 /// Where a source's commits are sent. That's the user's choice, also if the repository has a remote.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +161,7 @@ pub struct Now {
 }
 
 /// The commit, and the numbers of the saves that waited.
-type SeenAt = (String, Vec<u64>);
+type SeenAt = (String, Arc<BTreeSet<u64>>);
 
 pub(crate) struct Source {
     place: Place,
@@ -167,6 +177,8 @@ pub(crate) struct Source {
     hides: Mutex<(SeenAt, BTreeMap<String, String>)>,
     /// Its folder is an older copy, and somebody said that it counts from this commit on.
     older: Mutex<Option<String>>,
+    /// The commit and the deleted private pages for which it's known that nobody else has a file of their names there.
+    deleted: Mutex<(String, Vec<String>)>,
 }
 #[derive(Default)]
 pub(crate) struct News {
@@ -282,7 +294,7 @@ impl Source {
         ))
     }
     fn at(p: &Place, step: &Step) -> Result<Self> {
-        let repo = Repo::open(&p.root, &p.branch, step.clone())?;
+        let repo = Repo::open(&p.root, &p.branch, step.clone())?.with_left(p.left.clone()).with_had(p.remote_had.clone());
         let now = Now {
             pushes: p.push != Push::Never,
             skipped_hooks: repo.skipped_hooks()?,
@@ -297,26 +309,47 @@ impl Source {
             away: Mutex::default(),
             hides: Mutex::default(),
             older: Mutex::default(),
+            deleted: Mutex::default(),
         };
-        source.now.lock().unwrap().push = source.find_remote().err();
+        source.now.lock().unwrap().push = match source.find_remote() {
+            Ok(Some(remote)) => source.repo.was_replaced(&remote).unwrap_or_else(|e| Some(e.to_string())),
+            other => other.err(),
+        };
         Ok(source)
     }
 }
 impl Brain {
     /// Opens the brain in `dir`, or makes its store first if there is none: the first time, or because it was deleted.
     pub fn open(dir: &Path, places: &[Place], o: &Options) -> Result<Self> {
+        let brain = Self::on(dir, Engine::if_whole(dir, &o.engine)?, places, o)?;
+        brain.go();
+        Ok(brain)
+    }
+    /// The same with a store that is open already, or `None` if it has to be made. Nothing looks what others commit until `go`, so whoever still reads the
+    /// whole store has the disk for himself.
+    pub fn on(
+        dir: &Path,
+        engine: Option<Engine>,
+        places: &[Place],
+        o: &Options,
+    ) -> Result<Self> {
         let Some(pages) = o.engine.pages.clone() else {
             return refuse(
                 "no_pages: a brain that follows Git needs something that reads its files",
             );
         };
         let (mut sources, mut gone, mut first) = (BTreeMap::new(), BTreeMap::new(), None);
-        for p in places {
+        let mut names = BTreeSet::new();
+        if let Some(p) = places.iter().find(|p| !names.insert(&p.source)) {
+            return refuse(format!("same_source_twice: {}", p.source));
+        }
+        // Git is asked a few things about each, which takes a while.
+        let opened = side_by_side(places.len(), |n| {
+            Ok::<_, Error>(Source::at(&places[n], &o.step))
+        })?;
+        for (p, opened) in places.iter().zip(opened) {
             let name = p.source.clone();
-            if sources.contains_key(&name) || gone.contains_key(&name) {
-                return refuse(format!("same_source_twice: {name}"));
-            }
-            match Source::at(p, &o.step) {
+            match opened {
                 Ok(source) => drop(sources.insert(name, Arc::new(source))),
                 Err(e) => {
                     gone.insert(name, (p.clone(), e.to_string()));
@@ -325,15 +358,14 @@ impl Brain {
             }
         }
         // Without all repositories a store that is made again would lack pages, and nobody would know.
-        if !Rebuild::has_store(dir)
+        if engine.is_none()
             && let Some(why) = first
         {
             return Err(why);
         }
-        if let Some(mut r) = Rebuild::begin(dir, &o.engine)? {
-            if let Some(why) = first {
-                return Err(why);
-            }
+        if engine.is_none()
+            && let Some(mut r) = Rebuild::begin(dir, &o.engine)?
+        {
             for s in sources.values() {
                 if let Some(head) = s.repo.head()? {
                     let changed = s.repo.changed(None, &head)?;
@@ -354,7 +386,7 @@ impl Brain {
             r.finish()?;
         }
         let inner = Arc::new(Inner {
-            engine: Engine::with(dir, &o.engine)?,
+            engine: engine.map_or_else(|| Engine::with(dir, &o.engine), Ok)?,
             pages,
             sources: sources.into(),
             gone: gone.into(),
@@ -363,17 +395,19 @@ impl Brain {
             news: Mutex::default(),
             wake: Condvar::new(),
         });
-        let brain = Self {
+        Ok(Self {
             inner,
             threads: Mutex::default(),
             every: o.every,
             push: o.push,
             step: o.step.clone(),
-        };
-        for name in brain.sources() {
-            brain.start(&name);
+        })
+    }
+    /// From now on it looks what others commit, and commits what waits. Once, after `on`.
+    pub fn go(&self) {
+        for name in self.sources() {
+            self.start(&name);
         }
-        Ok(brain)
     }
     /// Whether the repository of this source is there. One that was gone is looked for again.
     pub fn is_there(&self, name: &str) -> Result<()> {
@@ -729,7 +763,19 @@ impl Inner {
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
-        self.save_or_restore(source, save, answer, check, false)
+        self.save_and_end(source, save, None, answer, check)
+    }
+    /// The same, with what it does to facts that no file has.
+    pub fn save_and_end(
+        &self,
+        source: &str,
+        save: Save,
+        loose: Option<Loose>,
+        answer: Value,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Known> {
+        let it = Saving { answer, loose, ..Saving::new(source, save) };
+        self.save_or_restore(it, check)
     }
     /// The same, for files that are deleted now: what they last said may be in Git's history alone, and may be there again.
     pub fn restore(
@@ -739,22 +785,32 @@ impl Inner {
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
-        self.save_or_restore(source, save, answer, check, true)
+        let it = Saving { answer, restores: true, ..Saving::new(source, save) };
+        self.save_or_restore(it, check)
     }
     fn save_or_restore(
         &self,
-        source: &str,
-        mut save: Save,
-        answer: Value,
+        mut it: Saving,
         check: &dyn Fn(&Access) -> Result<()>,
-        restores: bool,
     ) -> Result<Known> {
+        let (source, restores) = (&*it.source.clone(), it.restores);
+        let save = &mut it.save;
         save.check().or_else(refuse)?;
         self.ask(check)?;
         let s = &*self.source(source)?;
         self.has_its_own(s)?;
-        let _locks = self.lock(files_of(source, &save));
-        if let Some(known) = self.asked_before(source, &save)? {
+        let mut round = None;
+        let _locks = loop {
+            let locks = self.lock(files_of(source, save));
+            if round.is_some() || !self.may_open(source, save) {
+                break locks;
+            }
+            // An older save of the file can be on its way to Git, and this one is made on what Git has.
+            drop(locks);
+            round = Some(s.one.lock().unwrap());
+            self.catch_up(s)?;
+        };
+        if let Some(known) = self.asked_before(source, save)? {
             return Ok(known);
         }
         self.free(s)?;
@@ -793,12 +849,20 @@ impl Inner {
             let all = v.unchecked().withdrawals_about(source, &from)?;
             self.go_along(all, &from, (source, &to), &mut save.files)?;
         }
-        let mut it = Saving {
-            answer,
-            ..Saving::new(source, save)
-        };
         let apart = self.mark(s, &mut it, &old)?;
         self.write(&it, apart.as_slice(), check)
+    }
+    /// Whether it takes away a page that stays out of Git, or gives it a text that doesn't say that it's private.
+    fn may_open(&self, source: &str, save: &Save) -> bool {
+        let says = |b: &Bytes| matches!(self.pages.says_private(&b.0), Ok(Some(true)));
+        let mut files = save.files.iter().filter(|f| !f.bytes.as_ref().is_some_and(says)).peekable();
+        files.peek().is_some()
+            && self.engine.look(|all| {
+                let private = beside::private(all, source);
+                let ours = all.iter().filter(|(n, _)| private.contains(n));
+                let paths: BTreeSet<&String> = ours.flat_map(|(_, w)| beside::paths(&w.saving)).collect();
+                files.any(|f| paths.contains(&f.path) || f.from.as_ref().is_some_and(|p| paths.contains(p)))
+            })
     }
     /// Says for each file whether it's private with this save, or open from now on. Gives withdrawals that have to stay out of Git although the rest goes
     /// there, as a save of their own. `old` has the newest texts of the files, and of a deleted one that comes back what it last said.
@@ -899,6 +963,21 @@ impl Inner {
                     newest_save(all, &it.source, &f.path).is_some_and(|n| private.contains(&n.0))
                 });
             let is_open = page.as_ref().is_some_and(|p| !p.1.is_private());
+            // Its page is open and Git doesn't get it, or has another text of it on purpose. A change of it doesn't publish that.
+            let stays_out = match &page {
+                Some(_) => waits == Some(true) && is_open && !is_private,
+                None => {
+                    !hidden
+                        && s.place
+                            .stay_out
+                            .iter()
+                            .any(|folder| f.path.starts_with(folder))
+                }
+            };
+            if stays_out && f.bytes.is_some() && f.from.is_none() && !all_go {
+                it.beside.push(f.path.clone());
+                continue;
+            }
             if waits == Some(false) && is_open && !all_go {
                 return refuse(format!("changed_meanwhile: {was}"));
             }
@@ -954,7 +1033,7 @@ impl Inner {
         it.save.files.retain(|f| {
             f.bytes.is_some() || f.base != Base::Nothing || !it.opens.contains(&f.path)
         });
-        let on_private = !it.private.is_empty();
+        let on_private = !it.private.is_empty() || !it.beside.is_empty();
         let mut secret = Vec::new();
         for (path, w, hidden) in withdrawn {
             let w = w.map(|w| self.is_secret(s, it, at.as_deref(), &w));
@@ -998,10 +1077,12 @@ impl Inner {
                 continue;
             };
             secret |= page.is_private() && !is_here(&page);
+            // Somebody can say the same in the file for everybody.
             is_known = is_known
-                || self
-                    .claims_in_git(s, &it.source, at, &[page.path])?
-                    .contains(&f.text);
+                || f.in_file
+                    && self
+                        .claims_in_git(s, &it.source, at, &[page.path])?
+                        .contains(&f.text);
         }
         Ok(secret || !is_known)
     }
@@ -1150,10 +1231,15 @@ impl Inner {
         let purges: Vec<String> = self
             .engine
             .look(|all| paths.flat_map(|p| names(all, source, p)).collect());
+        // Somebody else's stays where it is, and is a page from now on.
+        let mut stays = Vec::new();
+        for f in &save.files {
+            stays.extend(self.of_others(s, at.as_deref(), &f.path)?);
+        }
         save.files.clear();
-        if let Some(at) = at {
-            for (path, bytes) in purges.iter().zip(s.repo.read_all(&at, &purges)?) {
-                if bytes.is_some() {
+        if let Some(at) = &at {
+            for (path, bytes) in purges.iter().zip(s.repo.read_all(at, &purges)?) {
+                if bytes.is_some() && !stays.iter().any(|f| f.0 == *path) {
                     let base = Base::Commit(at.clone());
                     save.files.push(File {
                         path: path.clone(),
@@ -1164,7 +1250,7 @@ impl Inner {
                 }
             }
         }
-        self.write(
+        let done = self.write(
             &Saving {
                 purges,
                 purged: purged.into_iter().collect(),
@@ -1173,7 +1259,65 @@ impl Inner {
             },
             &[],
             check,
-        )
+        )?;
+        let stays: Vec<_> = stays.into_iter().map(|f| f.0).collect();
+        self.read_now(s, at.as_deref(), &stays)?;
+        Ok(done)
+    }
+
+    /// Files that somebody made in Git under a name of this private page, which had none there: each with what the page was made from. He couldn't know of
+    /// it, so they are his, and go on when the page is gone.
+    pub fn others_files(&self, source: &str, path: &str) -> Result<Vec<String>> {
+        let at = self.followed(source)?;
+        let all = self.of_others(&*self.source(source)?, at.as_deref(), path)?;
+        Ok(all.into_iter().map(|f| f.0).collect())
+    }
+    fn of_others(&self, s: &Source, at: Option<&str>, path: &str) -> Result<Vec<(String, Base)>> {
+        let source = &s.place.source;
+        let Some(at) = at.filter(|_| !self.for_private().contains(source)) else {
+            return Ok(Vec::new());
+        };
+        let (names, base) = self.engine.look(|all| {
+            let newest = newest_save(all, source, path);
+            if newest.is_none_or(|w| !beside::private(all, source).contains(&w.0)) {
+                return (Vec::new(), None);
+            }
+            let names = names(all, source, path);
+            let base = made_from(all, source, &names);
+            (names, base)
+        });
+        // What comes from a text that the page had before it was private is the page's still. A commit that is gone can't tell.
+        let Some(base) = base.filter(|b| !matches!(b, Base::Commit(c) if !s.repo.is_part_of(c, at))) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for (name, there) in names.iter().zip(s.repo.read_all(at, &names)?) {
+            if let Some(there) = there
+                && self.read(s, &base, name)?.is_none()
+                && !self.says_the_same(source, path, name, &there)?
+            {
+                out.push((name.clone(), base.clone()));
+            }
+        }
+        Ok(out)
+    }
+    /// Whether this file has the text of the private page `path`, or a part of it, or is private itself. Then somebody has put the page there by hand, and
+    /// it's no page of others. The same if that can't be told.
+    fn says_the_same(&self, source: &str, path: &str, name: &str, bytes: &[u8]) -> Result<bool> {
+        let Ok(Some(t)) = self.pages.read(source, name, bytes) else {
+            return Ok(true);
+        };
+        let (page, body) = (&t.content.page, &t.content.body);
+        let v = self.engine.store.snapshot()?;
+        let r = v.unchecked();
+        let mut known = false;
+        for slug in [path, name].into_iter().filter_map(|n| self.pages.slug(n)) {
+            if r.is_private_text(source, &slug, page, body)? {
+                return Ok(true);
+            }
+            known |= r.has_private_texts(source, &slug)?;
+        }
+        Ok(!known || page.is_private())
     }
 
     /// What a purge notes of all that Git ever had of these files, by every name that they had.
@@ -1189,6 +1333,7 @@ impl Inner {
             let Some(slug) = self.pages.slug(&f.path) else {
                 continue;
             };
+            let of_others = self.of_others(s, Some(&at), &f.path)?;
             let id = r.page_meant(source, &slug, true)?.unwrap_or(0);
             let page = r.get::<Page>(id, 0)?;
             let earlier: BTreeSet<String> = page
@@ -1199,7 +1344,21 @@ impl Inner {
             let was = |p: &str| self.pages.slug(p).is_some_and(|s| earlier.contains(&s));
             let names = self.engine.look(|all| names(all, source, &f.path));
             for now in names.iter().filter(|n| self.pages.slug(n).is_some()) {
-                let all = s.repo.versions(&at, now, was)?;
+                let mut all = s.repo.versions(&at, now, was)?;
+                // What somebody else wrote under this name isn't the page's, but its text can have been there too.
+                if let Some((_, base)) = of_others.iter().find(|o| o.0 == *now) {
+                    let before = match base {
+                        Base::Commit(c) => s.repo.versions(c, now, was)?,
+                        _ => Vec::new(),
+                    };
+                    let mut its = Vec::new();
+                    for v in all {
+                        if before.contains(&v) || self.says_the_same(source, &f.path, &v.0, &v.1)? {
+                            its.push(v);
+                        }
+                    }
+                    all = its;
+                }
                 let mut called: BTreeSet<String> = all.iter().map(|v| v.0.clone()).collect();
                 called.extend(names.iter().cloned());
                 called.extend(earlier.iter().map(|s| format!("{s}.md")));
@@ -1211,7 +1370,9 @@ impl Inner {
                     }
                 }
                 for slug in called.iter().filter_map(|n| self.pages.slug(n)) {
-                    for k in r.said_now(source, &slug, id)? {
+                    // Git can take another page for this one under a new name. If that was deleted, it can still be restored.
+                    let is_its_own = names.iter().any(|n| self.pages.slug(n).as_ref() == Some(&slug));
+                    for k in r.said_by_others(source, &slug, id, !is_its_own)? {
                         out.remove(&k);
                     }
                 }

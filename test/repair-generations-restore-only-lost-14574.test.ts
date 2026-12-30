@@ -13,8 +13,11 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
+import { projectFactFenceGeneration } from '../src/core/generations/adapters/fact-rows.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
 const ALICE = 'people/alice-example', BOB = 'people/bob-example', SINCE = new Date(Date.now() - 3_600_000).toISOString();
 
@@ -31,10 +34,10 @@ async function edit(b: Brain, slug: string, change: (text: string) => string) {
 const without = (claim: string) => (text: string) => text.split('\n').filter(line => !line.includes(claim)).join('\n');
 const facts = async (b: Brain, slug: string) => (await b.engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL ORDER BY fact', [slug])).map(row => row.fact);
 const takes = async (b: Brain, slug: string) => (await b.engine.executeRaw<{ claim: string }>('SELECT k.claim FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.slug=$1 AND k.active ORDER BY k.claim', [slug])).map(row => row.claim);
-async function repair(b: Brain, selection: Partial<GenerationsSelection>, expectHash?: string) {
+async function repair(b: Brain, selection: Partial<GenerationsSelection>, expectHash?: string, includeAmbiguous = true) {
   const quiet = { info: () => {}, warn: () => {}, error: () => {} };
   return (await repairRunner(b.engine, { apply: expectHash !== undefined, noEmbed: true, logger: quiet })).run('generations', await resolveRepairScope(b.engine, 'default'), { explicit: true,
-    sourceFlag: 'default', generations: { kind: 'fact_fence', mode: 'restore', ...selection } as GenerationsSelection, ...(expectHash ? { expect: expectHash } : {}) });
+    sourceFlag: 'default', includeAmbiguous, generations: { kind: 'fact_fence', mode: 'restore', ...selection } as GenerationsSelection, ...(expectHash ? { expect: expectHash } : {}) });
 }
 const retirements = async (b: Brain) => generationRetirementsCheck(b.engine, ['default']);
 /** Two pages with two facts each, every fact followed by an edit of the text around the table. */
@@ -58,8 +61,9 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     const check = await retirements(b);
     expect(check.details).toMatchObject({ items: 1, keys: 1 });
     expect(check.message).toContain('gbrain repair generations --kind fact_fence --mode restore --source default --since');
+    expect(check.message).toContain('1 of them are fact or take row(s) that somebody may have removed on purpose');
     const preview = await repair(b, { since: SINCE });
-    expect(preview.listing).toEqual([{ item: `default:page:${ALICE}`, class: 'restore', detail: 'generation 3 back to 2: revive 1, retire 0; brings back: "Has 12 engineers"; ends: nothing' }]);
+    expect(preview.listing).toEqual([{ item: `default:page:${ALICE}`, class: 'ambiguous', detail: expect.stringContaining('generation 3 back to 2: revive 1, retire 0; brings back: "Has 12 engineers"; ends: nothing; left out ') }]);
     expect((await repair(b, { since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
     expect(await facts(b, ALICE)).toEqual(BOTH);
     expect(await facts(b, BOB)).toEqual(BOTH);
@@ -126,12 +130,14 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     for (const [fact, from] of [[LISBON, '2024-01-01'], ['Lives in Porto', '2025-01-01'], [LISBON, '2026-01-01']] as const) {
       last = (await call(b, 'remember', { fact, entity: ALICE, provenance: 'chat', ...(dated ? { valid_from: from } : {}), ...(last ? { replaces: last } : {}) }) as { id: string }).id;
     }
+    // Another fact that the edit keeps shows that its writer read the table; without one the save puts row 3 back itself.
+    await remember(b, ALICE, 'Runs the yard');
     await edit(b, ALICE, text => text.split('\n').filter(line => !line.startsWith('| 3 |')).join('\n'));
-    expect(await facts(b, ALICE)).toEqual([]);
+    expect(await facts(b, ALICE)).toEqual(['Runs the yard']);
     expect((await retirements(b)).details).toMatchObject({ items: 1, keys: 1 });
     const preview = await repair(b, { since: SINCE });
     expect((await repair(b, { since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
-    expect(await facts(b, ALICE)).toEqual([LISBON]);
+    expect(await facts(b, ALICE)).toEqual([LISBON, 'Runs the yard']);
     expect((await repair(b, { since: SINCE })).listing).toEqual([]);
   });
 
@@ -142,6 +148,62 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     await edit(b, ALICE, () => page(struck));
     expect((await repair(b, { since: SINCE })).listing).toEqual([]);
     expect((await retirements(b)).details).toMatchObject({ items: 0, keys: 0 });
+  });
+
+  /** A save of the page with its facts table inside a code block. Where that save holds the facts, they end here as gbrain before #14750 ended them. */
+  async function lostToCodeBlock(b: Brain, slug: string) {
+    await edit(b, slug, text => `${text.replace('## Facts', '```\ngate 4512\n\n## Facts')}\n\`\`\`\n`);
+    await b.engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      const { retireIds } = await projectFactFenceGeneration(tx, { sourceId: 'default', slug, read: { state: 'parsed', blocks: { body: null, timeline: null } }, incoming: '[]', rows: [], writer: 'projection' });
+      await tx.executeRaw('UPDATE facts SET expired_at=now(), row_num=NULL WHERE id=ANY($1::bigint[])', [retireIds]);
+    }, TEST_WRITE_ATTRIBUTION));
+    expect(await facts(b, slug)).toEqual([]);
+  }
+
+  brain('only facts whose table stood in a code block come back by default; what a save left out of a kept table is listed apart', async b => {
+    const CARA = 'people/cara-example', DAN = 'people/dan-example', TWO = page(row(1, LISBON, ''), row(2, LISBON, ''), row(3, RENT, ''));
+    for (const slug of [ALICE, DAN]) await call(b, 'put_page', { slug, content: page(row(1, 'Has 12 engineers', ''), row(2, 'Runs the yard', '')) });
+    for (const slug of [BOB, CARA]) await call(b, 'put_page', { slug, content: TWO });
+    await lostToCodeBlock(b, ALICE);
+    await edit(b, BOB, without(RENT));
+    await edit(b, CARA, () => page(row(1, `~~${LISBON}~~`, ''), row(3, RENT, '')));
+    await lostToCodeBlock(b, DAN);
+    await remember(b, DAN, 'Added after the loss'); await edit(b, DAN, text => text.replace('# Example', '# Dan Example'));
+    const listed = async (preview: Awaited<ReturnType<typeof repair>>) => preview.listing!.map(line => [line.item.replace('default:page:', ''), line.class, line.detail]);
+    const preview = await repair(b, { since: SINCE }, undefined, false);
+    expect(await listed(preview)).toEqual([
+      [ALICE, 'restore', expect.stringContaining('brings back: "Has 12 engineers", "Runs the yard"')], [DAN, 'restore', expect.stringContaining('when the facts table stood in a code block')],
+      [BOB, 'ambiguous', expect.stringContaining(`"${RENT}": left out `)], [CARA, 'ambiguous', expect.stringContaining('the same words are struck in row 1')]]);
+    expect(preview.residuals).toMatchObject({ keys: 2, ambiguous: 2 });
+    expect(preview.warnings!.join(' ')).toContain('--include-ambiguous');
+    expect((await repair(b, { since: SINCE }, preview.preview_hash, false)).outcomes).toEqual({ restored: 2 });
+    expect([await facts(b, ALICE), await facts(b, DAN), await facts(b, BOB), await facts(b, CARA)]).toEqual([BOTH, ['Added after the loss', ...BOTH], [LISBON, LISBON], [RENT]]);
+    const again = await repair(b, { since: SINCE }, undefined, false);
+    expect((await listed(again)).map(line => line.slice(0, 2))).toEqual([[BOB, 'ambiguous'], [CARA, 'ambiguous']]);
+    const asked = await repair(b, { since: SINCE, key: `page:${BOB}` });
+    expect((await repair(b, { since: SINCE, key: `page:${BOB}` }, asked.preview_hash)).outcomes).toEqual({ restored: 1 });
+    expect([await facts(b, BOB), await facts(b, CARA)]).toEqual([[LISBON, LISBON, RENT], [RENT]]);
+  });
+
+  brain('a quoted example that a stray code fence made live is not brought back by default', async b => {
+    const example = (close: string) => `# Example\n\nThe table looks like this:\n\n\`\`\`\n${page(row(1, LISBON, '')).replace('# Example\n\n', '')}\`\`\`\n${close}`;
+    await call(b, 'put_page', { slug: ALICE, content: example('') });
+    await edit(b, ALICE, () => `\`\`\`\n\n${example('')}`);
+    expect(await facts(b, ALICE)).toEqual([LISBON]);
+    await edit(b, ALICE, () => example(''));
+    expect(await facts(b, ALICE)).toEqual([]);
+    const preview = await repair(b, { since: SINCE }, undefined, false);
+    expect(preview.listing).toEqual([{ item: `default:page:${ALICE}`, class: 'ambiguous', detail: expect.stringContaining('may be a quoted example') }]);
+    expect(preview.residuals).toMatchObject({ keys: 0 });
+  });
+
+  brain('what an earlier save left out stays listed after later saves, once, and not when the fact came back since', async b => {
+    await call(b, 'put_page', { slug: ALICE, content: page(row(1, LISBON, ''), row(2, LISBON, ''), row(3, RENT, ''), row(4, 'Runs the yard', '')) });
+    await edit(b, ALICE, () => page(row(2, LISBON, ''), row(4, 'Runs the yard', '')));
+    await remember(b, ALICE, RENT);
+    await edit(b, ALICE, () => page(row(2, LISBON, ''), row(5, RENT, '')));
+    await edit(b, ALICE, () => page(row(5, RENT, '')));
+    expect((await repair(b, { since: SINCE }, undefined, false)).listing!.map(line => line.detail!.split(':')[0]).sort()).toEqual([`"${LISBON}"`, '"Runs the yard"']);
   });
 
   brain('a fact that moved to another row, or was ended by the same edit, was not lost', async b => {

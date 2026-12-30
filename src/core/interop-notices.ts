@@ -392,7 +392,7 @@ export function privatePageElsewhereNotice(sourceId: string, entitySlug: string,
     code: 'private_page_elsewhere',
     kind: 'info',
     dedupe_key: [sourceId, entitySlug].join('\0'),
-    why: `This fact was saved private: ${sourceId} has no page for ${entitySlug}, and the page about it, ${page.slug} in source ${page.source}, is private. `
+    why: `This fact was saved private: ${sourceId} has no page for ${entitySlug}, and the page about it, ${page.slug} in source ${page.source}, is private or limited to some people. `
       + `To keep such facts with that page, call remember with source_id "${page.source}". If the user wants everyone who reads ${sourceId} to see this fact, call remember with visibility "world".`,
   };
 }

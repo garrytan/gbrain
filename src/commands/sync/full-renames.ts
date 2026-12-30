@@ -68,7 +68,7 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
     return from !== null && to !== null && selected(to) ? [{ ...pair, from, to }] : [];
   });
   if (holds?.active) await holdUnreadableRenames(engine, holds, pageRoot, toPages([...committed.heldRenames ?? [], ...uncommitted.heldRenames ?? []]));
-  const renamed = await stillRenamed(engine, sourceId, pageRoot, await input.pages(), toPages(manifest.renamed));
+  const renamed = await stillRenamed(engine, sourceId, pageRoot, await input.pages(), toPages(manifest.renamed), holds);
   if (!renamed.length) return nothing;
   const run = createSyncRun(engine, { ckptPaths: null, onProgress: opts.onProgress, completedPaths: [], checkpointEvery: Infinity, swept: 0 });
   const done = await runRenamesPhase(run, { opts, filtered: { added: [], modified: [], deleted: [], renamed }, manifest, lastCommit: previousCommit, pin: headCommit,
@@ -78,10 +78,10 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
 
 /**
  * The pairs that still hold for the files on disk, which are what the walk imports: the old file is gone, the page records
- * exactly that file, the new file isn't another note, and no live page or other renamed file has the new name. The walk handles the rest as if
- * they weren't renames, and the delete limits count the pages that lose their file.
+ * exactly that file, the new file isn't another note, and no live page or other renamed file has the new name. One held for a limited page's
+ * name is still a rename, so that its page waits with it. The walk handles the rest as if they weren't renames, and the delete limits count the pages that lose their file.
  */
-async function stillRenamed<T extends { from: string; to: string }>(engine: BrainEngine, sourceId: string, pageRoot: string, rows: Array<{ slug: string; source_path: string }>, pairs: T[]): Promise<T[]> {
+async function stillRenamed<T extends { from: string; to: string }>(engine: BrainEngine, sourceId: string, pageRoot: string, rows: Array<{ slug: string; source_path: string }>, pairs: T[], holds: LegacyHolds | null): Promise<T[]> {
   const slugs = new Map(rows.map(row => [row.source_path, row.slug]));
   const names = pairs.map(pair => resolveSlugForPath(pair.to));
   const kept: T[] = [];
@@ -92,7 +92,8 @@ async function stillRenamed<T extends { from: string; to: string }>(engine: Brai
     if (slug === undefined || existsSync(join(pageRoot, pair.from))) continue;
     const page = await engine.getPage(slug, { sourceId });
     const holder = await engine.getPage(name, { sourceId });
-    if (!page || (holder && holder.id !== page.id) || explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, pair.to)).id, pageIdentity(page))) continue;
+    const isHeld = holds?.heldPaths.includes(pair.to) && (await holds.limitedPages)?.has(name);
+    if (!page || (holder && holder.id !== page.id && !isHeld) || explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, pair.to)).id, pageIdentity(page))) continue;
     kept.push(pair);
   }
   return kept;

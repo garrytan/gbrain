@@ -8322,6 +8322,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
         "fullSurfaceOnly": true
       },
+      "source_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Resolve entities in these sources only.",
+        "fullSurfaceOnly": true
+      },
       "entity_refs": {
         "type": "array",
         "items": {
@@ -9907,7 +9915,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": false,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
+    "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team.",
     "params": {
       "kind": {
         "type": "string",

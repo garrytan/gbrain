@@ -608,6 +608,23 @@ describe('explicit budget: the cap', () => {
     expect(lead.delivery.dropped_reasons).toEqual({ breadth_cap: 3 });
   });
 
+  test('breadth_capped prices its target window in one pass, not one recount per line', async () => {
+    const lines = Array.from({ length: 1200 }, (_, i) => `**${i % 2 ? 'assistant' : 'user'}:** ok ${i}`);
+    const chunks = Array.from({ length: 20 }, (_, i) => lines.slice(i * 60, i * 60 + 60).join('\n'));
+    const page: FakePage = { page_id: 1, slug: 'chat/c1', title: 'Chat 1', chunks, body: chunks.join('\n') };
+    // selectionCost measures every selected piece's bytes, so the calls count its work without a clock.
+    const measure = Buffer.byteLength;
+    let calls = 0;
+    Buffer.byteLength = ((...args: Parameters<typeof measure>) => { calls++; return measure(...args); }) as typeof measure;
+    try {
+      const { results } = await deliverEvidence(fakeEngine([page]), [hitFor(page, 10)], capPlan(60_000, 'breadth_capped', 20), {});
+      expect(results[0].chunk_text).toBe(page.body!);
+    } finally {
+      Buffer.byteLength = measure;
+    }
+    expect(calls).toBeLessThan(lines.length * 20);
+  });
+
   test('depth_first takes each session whole when it fits, else the largest window, else skips it', async () => {
     const pages = [chatPage(1, 60), chatPage(2, 60), chatPage(3, 60)];
     const hits = pages.map(p => hitFor(p, 1));

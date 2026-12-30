@@ -14,6 +14,8 @@ triggers:
   - "donations"
   - "build a tracker"
   - "data dig"
+  - "keep a running table of"
+  - "turn these into a ledger"
 tools:
   - search
   - query

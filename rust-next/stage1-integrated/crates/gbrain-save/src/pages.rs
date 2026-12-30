@@ -1,6 +1,6 @@
 //! Reading, writing, deleting and restoring whole pages.
 
-use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, notice};
+use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice, tags_of_row};
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
 use crate::kept::with_tables_of;
 use crate::page::{
@@ -76,21 +76,29 @@ impl Ask<'_> {
                 "Pass lines: { \"from\": 1, \"count\": 200 }.",
             );
         }
-        let name = self.name(name)?;
-        let Some(page) = self.find(&name)? else {
+        let Some((page, stored)) = self.find(name)? else {
+            let name = self.name(name)?;
             return if self.p.include_deleted {
                 self.get_deleted(&name)
             } else {
                 not_there(&name)
             };
         };
-        let (above, below) = parts(&page.seen);
+        let (above, below) = stored
+            .as_ref()
+            .map_or_else(|| parts(&page.seen), |b| (&*b.truth, &*b.timeline));
         let fields = &page.page.frontmatter;
         let mut out = json!({
             "slug": page.page.slug, "source_id": page.source, "type": page.page.kind, "title": page.page.title, "revision": revision(&page.seen),
             "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
             "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
         });
+        let mut notices = Vec::new();
+        if stored.is_some() {
+            out["tags"] = self.tags(&page)?.into();
+            out["persistence"] = json!({ "mode": "database", "file_written": false });
+            notices.push(notice("no_file", "This page came into this copy without a file, so it can be read here, but not changed."));
+        }
         // Whoever reads isn't kept from it by a disk that can't be read any further.
         let beside = match self.beside(&page) {
             Ok(0) => None,
@@ -98,9 +106,12 @@ impl Ask<'_> {
             Err(_) => Some("There may be facts, takes or timeline entries that are kept beside this page and aren't in its text. That can't be looked up now.".into()),
         };
         if let Some(said) = beside {
-            out["notices"] = vec![notice("kept_beside", &said)].into();
+            notices.push(notice("kept_beside", &said));
         }
-        if page.page.slug != name {
+        if !notices.is_empty() {
+            out["notices"] = notices.into();
+        }
+        if normal(name).ok().as_ref() != Some(&page.page.slug) && name.trim() != page.page.slug {
             out["resolved_slug"] = page.page.slug.clone().into();
         }
         // Lines are counted on into the timeline.
@@ -131,6 +142,11 @@ impl Ask<'_> {
         Ok(out)
     }
 
+    fn tags(&self, page: &Shown) -> Result<Vec<String>> {
+        let now = self.host.store().snapshot()?;
+        let row = now.unchecked().get::<Page>(page.number, 0)?;
+        Ok(tags_of_row(&page.page, &row.unwrap_or_default().kept))
+    }
     /// How many rows of a copied page its file doesn't say. Only its owner is told.
     fn beside(&self, page: &Shown) -> Result<usize> {
         if !self.owns(&self.access(), &page.source) {
@@ -163,7 +179,7 @@ impl Ask<'_> {
     fn around(&self, page: &Shown, chunk: u64) -> Result<(usize, usize)> {
         const AROUND: usize = 10;
         // A passage has the rows' own numbers.
-        let whole = if self.owns(&self.access(), &page.source) {
+        let whole = if page.path.is_empty() || self.owns(&self.access(), &page.source) {
             page.file.clone()
         } else {
             as_shown(&page.file, false)
@@ -375,6 +391,7 @@ impl Ask<'_> {
             source,
             files,
             is_private,
+            loose: None,
             answer,
         })
     }
@@ -437,7 +454,7 @@ impl Ask<'_> {
                 _ => "It stays in Git's history, and restore_page brings it back.",
             };
             let answer = json!({ "slug": old.page.slug, "status": "soft_deleted", "noop": false, "recoverable_until": kept });
-            Ok(Plan { source, files: vec![file_of(&old, None)], is_private: false, answer })
+            Ok(Plan { source, files: vec![file_of(&old, None)], is_private: false, loose: None, answer })
         })
     }
 
@@ -470,11 +487,12 @@ impl Ask<'_> {
                     from: None,
                 }],
                 is_private,
+                loose: None,
                 answer,
             })
         };
-        self.save_with(make, |source, save, answer, check| {
-            self.host.restore(source, save, answer, check)
+        self.save_with(make, |plan, save, check| {
+            (self.host).restore(&plan.source, save, plan.answer.clone(), check)
         })
     }
 
@@ -503,10 +521,15 @@ impl Ask<'_> {
                 },
             };
             expect(&self.p, Some(&text))?;
-            let answer = json!({
+            let mut answer = json!({
                 "slug": slug, "status": "purged",
                 "residuals": "Taken out of the brain, its search, every waiting save and the current files, and not brought back when the brain is rebuilt from Git. Git's history, other clones, the remote, and older backups may still have the text. If it's a secret, change it.",
             });
+            let others = self.host.brain.others_files(&source, &path)?;
+            if !others.is_empty() {
+                answer["files_of_others"] = json!(others);
+                answer["notice"] = "Git has another text under this name, which wasn't made from this page. It stays there, and is a page for everybody who reads this source. If it's yours and should go too, delete it.".into();
+            }
             Ok(Plan {
                 source,
                 files: vec![File {
@@ -516,11 +539,12 @@ impl Ask<'_> {
                     from: None,
                 }],
                 is_private: false,
+                loose: None,
                 answer,
             })
         };
-        self.save_with(make, |source, save, answer, check| {
-            self.host.purge(source, save, answer, check)
+        self.save_with(make, |plan, save, check| {
+            (self.host).purge(&plan.source, save, plan.answer.clone(), check)
         })
     }
 
@@ -593,6 +617,7 @@ impl Ask<'_> {
                 source: to.into(),
                 files: Vec::new(),
                 is_private: false,
+                loose: None,
                 answer: Value::Null,
             };
             let new = self
@@ -612,13 +637,14 @@ impl Ask<'_> {
             Ok(plan)
         };
         if self.p.preview {
-            let mut answer = make()?.answer;
-            answer["status"] = "preview".into();
-            return Ok(answer);
+            let mut plan = make()?;
+            self.say_who_reads(&mut plan);
+            plan.answer["status"] = "preview".into();
+            return Ok(plan.answer);
         }
         self.need("expected_revision", self.p.expected_revision.as_ref())?;
-        self.save_with(make, |_, save, answer, check| match &*which.borrow() {
-            Some(m) => self.host.move_to(m, save, answer, check),
+        self.save_with(make, |plan, save, check| match &*which.borrow() {
+            Some(m) => (self.host).move_to(m, save, plan.answer.clone(), check),
             None => self.gone(from, &slug),
         })
     }

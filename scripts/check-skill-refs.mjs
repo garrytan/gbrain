@@ -375,8 +375,7 @@ if (RUN_CLI_REFS) {
       for (const m of tableSrc.matchAll(/\{ name: '([a-z][a-z0-9-]*)'/g)) known.add(m[1]);
       // Every CLI-only command has a row in the generated flag registry.
       const registrySrc = readFileSync('src/core/cli-flag-registry.generated.ts', 'utf8');
-      const registry = registrySrc.slice(registrySrc.indexOf('CLI_FLAG_REGISTRY'), registrySrc.indexOf('CLI_ROUTING_FLAGS'));
-      for (const m of registry.matchAll(/^\s+'([a-z][a-z0-9-]*)': \[/gm)) known.add(m[1]);
+      for (const m of registrySrc.matchAll(/^([a-z][a-z0-9-]*) --/gm)) known.add(m[1]);
     } catch (e) {
       unlisted(e);
     }

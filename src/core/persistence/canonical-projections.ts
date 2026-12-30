@@ -549,14 +549,15 @@ export const TIMELINE_COMMENT_MARKUP = /<!--|-->/;
 /**
  * Render one row as a marked bullet, or null when render-then-extract would
  * not return exactly this tuple and its normalized detail (delimiters in the
- * source, `Referenced in [` backlink receipts, empty sources, ...).
+ * source, `Referenced in [` backlink receipts, empty sources, ...). `shown`: the
+ * text this write replaces has the row as a bullet, so it is an entry whatever its words.
  */
-export function renderMaterializedBullet(row: { date: string; source: string; summary: string; detail?: string | null }, slug: string): string | null {
+export function renderMaterializedBullet(row: { date: string; source: string; summary: string; detail?: string | null }, slug: string, shown = false): string | null {
   // Same normalization as timelineKey: sources are trimmed, summaries and details collapsed.
   const tuple = { date: row.date.slice(0, 10), source: sanitizeForJsonb(row.source).trim(), summary: collapse(row.summary) };
   const detail = collapse(row.detail ?? '');
   // Pre-#4277 backlink receipts are graph noise the extractors deliberately skip.
-  if (/^Referenced in\s+\[/i.test(tuple.summary)) return null;
+  if (!shown && /^Referenced in\s+\[/i.test(tuple.summary)) return null;
   // #6184: a row carrying HTML comment markup (a junk row the citation parser filed from a section END marker)
   // would write a second copy of that marker into the page; it stays database-side until `gbrain repair timeline-comments`.
   if (TIMELINE_COMMENT_MARKUP.test(`${row.source}\n${row.summary}\n${row.detail ?? ''}`)) return null;
@@ -600,7 +601,7 @@ export async function materializeTimeline(engine: BrainEngine, body: CanonicalBo
   let unrenderable = 0;
   for (const row of pinned) {
     if (row.action !== 'materialize' || seen.has(row.key) || waiting.has(Number(row.id))) continue;
-    const block = renderMaterializedBullet(row, slug);
+    const block = renderMaterializedBullet(row, slug, row.state === 'removed' || row.state === 'removed_marked');
     if (!block) { unrenderable++; continue; }
     seen.add(row.key);
     blocks.push(block);
@@ -759,7 +760,7 @@ function takeCollision(rows: number[], sections: Map<number, FenceSection>, slug
  * over the single-string ceiling) is read block by block (segmentedPriorView).
  */
 export async function prepareCanonicalProjections(engine: BrainEngine, page: ParsedPage, slug: string, sourceId: string,
-  prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
+  prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy, factsSettled = false): Promise<(tx: BrainEngine, pageId?: number) => Promise<CanonicalProjectionResult>> {
   // #7247: a fence row without a valid_from takes the page's stated date, as extract_facts does, never the import time.
   const factDate = pageFactDate({ slug, frontmatter: page.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   const { factRows, takes, quoted, sections, untilCells } = compileCanonicalProjections(page, slug, sourceId, factDate);
@@ -934,8 +935,8 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         return { timelineRowsRemoved: removedSummary(removedDates), ...(held.length ? { contested: held } : {}) };
       }
       // An automatic fact goes with the text it came from, also one no fence of the page ever held. A body without a facts fence
-      // publishes no generation, so there it is retired here.
-      const goneFacts = prior && !exampleAgain ? async (rows: readonly FactPreimage[]) => new Set(!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source)) ? []
+      // publishes no generation, so there it is retired here. With `factsSettled` the writer says itself which facts are over.
+      const goneFacts = prior && !exampleAgain && !factsSettled ? async (rows: readonly FactPreimage[]) => new Set(!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source)) ? []
         : (await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page, writer: await currentWriteTrust(tx) })).map(row => row.id)) : undefined;
       const retireGone = goneFacts && fenceReads.facts.state === 'absent' ? async (rows: readonly FactPreimage[]) => {
         const gone = await goneFacts(rows);

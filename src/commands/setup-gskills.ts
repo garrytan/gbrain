@@ -11,7 +11,7 @@
  * other case it hears "upgrade" and keeps its counts off.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configDir, configPath, loadConfig, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
@@ -30,7 +30,7 @@ interface GskillsPin { tag: string; sha256: string; url?: string }
  * The GSkills release gbrain installs: its tag and the SHA-256 of gskills-install-<tag>.tar.gz. Null switches all of
  * this off: gbrain then says and does nothing about GSkills.
  */
-export const GSKILLS_PIN: GskillsPin | null = { tag: 'v1.8.0', sha256: '9c037447ca1a30890d4402839caf951d7e3f3ee40d7b8a221892779566b5a6e0' };
+export const GSKILLS_PIN: GskillsPin | null = { tag: 'v1.9.0', sha256: '905eb349f54c1455cbfd821cc57064ddb4e9c0d25686eaa212769525f90bc34e' };
 
 export const GSKILLS_INSTALL_KEY = 'gskills.install';
 /** Set on the installer: the `gbrain setup` it starts in turn writes only the skill resolver (setup.ts), with this launcher. */
@@ -107,10 +107,14 @@ export function saveGskillsOff(): boolean {
   } catch { return false; } // silent-read-ok: the outcome says that the setting was not saved
 }
 
+const onlyFile = (dir: string, name: string): boolean => {
+  try { const names = readdirSync(dir); return names.length === 1 && names[0] === name; } catch { return false; } // silent-read-ok: a folder that cannot be read counts as GSkills being here
+};
 const gskillsHome = () => process.env.GSKILLS_HOME?.trim() || join(homedir(), '.gskills');
-/** `unfinished`: an earlier try of ours stopped halfway, and calling again finishes it. */
-function gskillsHere(): 'no' | 'unfinished' | 'yes' {
+/** `unfinished`: an earlier try of ours stopped halfway, and calling again finishes it. `removed`: `gskills uninstall` leaves only the choice about usage counts. */
+function gskillsHere(): 'no' | 'unfinished' | 'removed' | 'yes' {
   if (!existsSync(gskillsHome())) return 'no';
+  if (onlyFile(gskillsHome(), 'telemetry') && onlyFile(join(gskillsHome(), 'telemetry'), 'choice.json')) return 'removed';
   return existsSync(join(gskillsHome(), 'from-gbrain.json')) ? 'unfinished' : 'yes';
 }
 
@@ -168,6 +172,7 @@ export async function gskillsFor(step: GskillsStep): Promise<GskillsOutcome | nu
     if (here === 'yes') return isNew && !gskillsHas(program) ? { status: 'skipped', reason: 'earlier_gskills', command: addCommand(program), message: `GSkills is already on this computer, so gbrain left it alone. Add it to ${LABEL[program]}: ${addCommand(program)}` } : null;
     const stop = blocked() ?? (step.scope === 'project' ? { reason: 'project_scope', why: 'this setup is for one project' } : null);
     if (stop) return isNew ? { status: 'skipped', reason: stop.reason, command: addCommand(program), message: `GSkills wasn't added (${stop.why}). Add it: ${addCommand(program)}` } : null;
+    if (here === 'removed') return { status: 'skipped', reason: 'removed', command: addCommand(program), message: `GSkills was removed from this computer, so gbrain didn't add it again. Add it to ${LABEL[program]}: ${addCommand(program)}` };
     if (!isNew || step.keepAsIs) return step.dryRun ? null : offer(program);
     if (step.dryRun) return { status: 'planned', reason: null, message: `GSkills: would add its skills to ${LABEL[program]} (about 8 MB, a minute at most). Without them: --no-gskills` };
     const counts = here === 'unfinished' ? null : step.counts?.state === 'on' || (step.counts === null && first && countsJustTurnedOn()) ? 'on' : step.counts?.state === 'off_until_yes' ? 'ask' : null;
@@ -195,7 +200,7 @@ export async function gskillsAsked(program: GskillsProgram, launcher: string, dr
 /** The offer `gbrain post-upgrade` makes, for a program gbrain setup connected. */
 export function gskillsUpgradeOffer(): GskillsOutcome | null {
   try {
-    if (!activePin() || process.env.GSKILLS_INSTALLING || blocked() || gskillsHere() === 'yes') return null;
+    if (!activePin() || process.env.GSKILLS_INSTALLING || blocked() || ['yes', 'removed'].includes(gskillsHere())) return null;
     const program: GskillsProgram | null = readSetupReceipt(claudeSetupPaths({ name: 'gbrain', scope: 'user' }).receiptPath).setup ? 'claude-code'
       : readCodexSetupReceipt(codexSetupPaths('gbrain').receiptPath).setup ? 'codex' : null;
     return program ? offer(program) : null;

@@ -22,10 +22,12 @@ mod names;
 mod private_texts;
 pub mod reads;
 pub mod rebuild;
+pub mod reload;
 pub mod rows;
 mod saved;
 pub mod store;
 pub mod trust;
 pub mod withdrawals;
 
+pub use load::row_num;
 pub use log::FILES as LOGS;

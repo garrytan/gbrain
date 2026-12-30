@@ -3,7 +3,7 @@
 
 use gbrain_records::engine::{Engine, Options};
 use gbrain_records::rebuild::Rebuild;
-use gbrain_records::rows::{Body, Change, Chunk, Fact, Page, Unread};
+use gbrain_records::rows::{Body, Change, Chunk, Fact, Page, Unread, Version};
 use gbrain_records::store::{Error, Result, Snapshot, Store};
 use gbrain_sources::Place;
 use serde_json::Value;
@@ -39,15 +39,33 @@ pub fn put_back(backup: &Path, dir: &Path) -> Result<()> {
 }
 
 impl Records {
-    pub fn open(dir: &Path, places: Option<&[Place]>) -> Result<Self> {
+    /// `follows`: whether it looks what others commit, and commits what waits, from `go` until it's closed. A copy isn't made again from its files alone:
+    /// its older versions and the rows that no file says are only in its store.
+    pub fn open(dir: &Path, places: Option<&[Place]>, follows: bool, is_copy: bool) -> Result<Self> {
         let engine = options(places.is_some());
-        let open = match places {
-            None => Engine::with(dir, &engine).map(Self::Loaded),
-            Some(places) => {
-                gbrain_sources::Brain::open(dir, places, &gbrain_sources::Options { engine, ..Default::default() }).map(Self::Followed)
+        let whole = Engine::if_whole(dir, &engine).map_err(in_use)?;
+        if is_copy && whole.is_none() {
+            return Err(Error::Refused(
+                "copy_not_finished: this copy was stopped before its end. Run the copy again to go on".into(),
+            ));
+        }
+        let open = match (places, whole) {
+            (None, Some(whole)) => Ok(Self::Loaded(whole)),
+            (None, None) => Engine::with(dir, &engine).map(Self::Loaded),
+            (Some(places), whole) => {
+                let mut all = gbrain_sources::Options { engine, ..Default::default() };
+                all.every = all.every.filter(|_| follows);
+                gbrain_sources::Brain::on(dir, whole, places, &all).map(Self::Followed)
             }
         };
         open.map_err(in_use)
+    }
+
+    /// Whoever opened it has read all that it needs. The repositories are looked at from now on.
+    pub fn go(&self) {
+        if let Self::Followed(brain) = self {
+            brain.go();
+        }
     }
 
     pub fn engine(&self) -> &Engine {
@@ -101,16 +119,28 @@ impl Now<'_> {
         self.0.unchecked().get(fact, 0)
     }
 
+    pub fn versions(&self, page: u32) -> Result<Vec<Version>> {
+        Ok(self.0.unchecked().children(page.into())?.into_iter().map(|v| v.1).collect())
+    }
+
     /// Files of this source that should be pages and aren't, or not wholly.
     pub fn unread(&self, source: &str) -> Result<Vec<Unread>> {
         self.0.unchecked().unread(source)
     }
 
-    /// Every fact, also those that no longer hold.
-    pub fn each_fact(&self, mut see: impl FnMut(u32, &Fact)) -> Result<()> {
-        self.0.unchecked().scan::<Fact>((0, 0), None, |fact, _, row| {
-            see(fact as u32, &row);
-            Ok(true)
+    /// What `of` makes of every fact, also of those that no longer hold. Many are read at once, so this is quick also in a big brain.
+    pub fn from_facts<T: Send>(&self, of: impl Fn(&Fact) -> T + Sync) -> Result<Vec<Vec<(u32, T)>>> {
+        self.0.unchecked().gather(|part: &mut Vec<_>, fact, row: Fact| {
+            part.push((fact as u32, of(&row)));
+            Ok(())
+        })
+    }
+
+    /// The same for every page, the deleted ones too.
+    pub fn from_pages<T: Send>(&self, of: impl Fn(&Page) -> T + Sync) -> Result<Vec<Vec<(u32, T)>>> {
+        self.0.unchecked().gather(|part: &mut Vec<_>, page, row: Page| {
+            part.push((page as u32, of(&row)));
+            Ok(())
         })
     }
 

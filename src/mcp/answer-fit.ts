@@ -16,6 +16,12 @@ import { compactText, ROOM_ACCESS_ROW_OVERHEAD_BYTES } from './recall-inline-bud
 export const FITTED_TOOLS: ReadonlySet<string> = new Set(['search', 'query', 'recall']);
 
 const ROWS_CURSOR = /^rows:(\d{1,4})(?:\.(\d{1,4}))?(?::([\s\S]+))?$/;
+/** One part of a `recall` that names no size: the answer stands in the first pages, and every row is paid for. Short pages leave room for more of them. */
+export const RECALL_ENOUGH = { results: 8, bytes: 9_700 };
+/** Room for recall's notices beside its body. */
+export const RECALL_BLOCKS_BYTES = 1_000;
+/** Room for the lines that name the next part and the whole page behind a truncated row. */
+export const NEXT_LINE_BYTES = 1_150;
 /** Pages named in the "not shown" line. */
 const NAMED_PAGES = 8;
 /** The least a cut first row keeps, whatever else the answer carries. */

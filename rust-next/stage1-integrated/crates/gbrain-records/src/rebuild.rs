@@ -3,12 +3,13 @@
 //! Its repositories give the pages, `beside` and the log all the rest. Until all of it is there, the store opens in no other way. Cut short, it starts
 //! again from nothing, because `beside` and the log stay as they were until the end.
 
-use crate::beside::{AllWaiting, Beside, NAME, can_land, opens, took};
+use crate::beside::{AllWaiting, Beside, NAME, RESTORED_AS, can_land, opens, took};
+use crate::disk::open_private;
 use crate::engine::{Logged, Options, apply_again};
 use crate::files::{self, Head, OnDisk, Pages};
 use crate::log::{self, Log};
 use crate::rows::{Change, PrivateTexts, Saving};
-use crate::store::{New, Result, Store, Writer, random, refuse, rows_in};
+use crate::store::{New, Result, Store, Writer, hex, random, refuse, rows_in};
 use gbrain_git::InGit;
 use redb::Durability;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,7 +50,7 @@ impl Rebuild {
             return refuse("no_files_here: this brain doesn't follow Git");
         };
         if rows_in(dir).exists() {
-            if !Store::is_begun(dir, o.cache_bytes)? {
+            if Store::is_whole(dir, o.cache_bytes)? {
                 return Ok(None);
             }
             std::fs::remove_file(rows_in(dir))?;
@@ -229,6 +230,9 @@ impl Rebuild {
         let io = o.io.clone();
         // Its log first, empty. A folder with a log and without the rest is no brain yet.
         drop(Log::open(dir, b.brain()?, b.applied, o.log_bytes, io)?);
+        let line = open_private(&dir.join(RESTORED_AS))?;
+        o.io.write(&line, 0, hex(&random::<16>()?).as_bytes())?;
+        o.io.sync_all(&line)?;
         b.write(&dir.join(NAME), &o.io)
     }
 

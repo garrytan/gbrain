@@ -800,7 +800,7 @@ export class PostgresEngine implements BrainEngine {
         connect_timeout: db.resolveUrlConnectTimeout(url),
         // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
         max_lifetime: db.resolveMaxLifetimeSeconds(),
-        types: { bigint: postgres.BigInt },
+        types: { bigint: postgres.BigInt, json: EXACT_JSON },
         // Silence postgres NOTICE-level messages by default. See db.ts for
         // rationale (stdout-parsing callers like jobs-submit --json break when
         // idempotent CREATE migrations flood stdout). Opt back in with
@@ -1176,10 +1176,10 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null> {
-    // #6276: the remote alias-resolving read's visibility subplans cross the JIT thresholds on larger brains; run it with JIT off.
+    // #6276, #14919: the read policy's subplans cross the JIT thresholds on larger brains (2.5 s of compiling for one row); run it with JIT off.
     return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx =>
       readCanonicalPageSnapshot(async (query, params) => Array.from(await tx.unsafe(query, params as never, { prepare: true })) as never, slug, opts),
-    opts?.resolveAlias ? policyRead(opts) : undefined);
+    policyRead(opts));
   }
 
   async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean }) {
@@ -1442,7 +1442,6 @@ export class PostgresEngine implements BrainEngine {
   hasUnsealedPages(scope: UnsealedPageScope) { return chunkReadsImpl.hasUnsealedPages(this.chunkRead, scope); }
   async listCoveredSources(subjectKey: string) { return this.engineRead(exec => beliefImpl.listCoveredSources(exec, subjectKey)); }
   isFolderRestricted(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return opts?.timeoutMs !== undefined ? accessControlImpl.isFolderRestrictedTimed(this, sourceId, slug, opts.timeoutMs) : this.preparationRead(exec => accessControlImpl.isFolderRestricted(unscopedExecutor(exec, 'access: folder rule read ran unscoped through executeRaw'), sourceId, slug)); }
-  readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }) { return entityReadsImpl.readIgnoredPrivacyLabelPages(this, sourceId, scope, opts); }
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return entityReadsImpl.readLivePageFrontmatter(this, sourceId, slug, opts); }
   listLocalPathSources() { return this.ownRawRead(exec => sourcesImpl.listLocalPathSources(exec)); }
   listSourceRoutingRows() { return retryReadOnlyOnDeadlock(this, () => this.ownRawRead(exec => sourcesImpl.listSourceRoutingRows(exec))); }
@@ -3999,6 +3998,7 @@ export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, key
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
+import { EXACT_JSON } from './exact-json.ts';
 import type { Part7FactsMembers } from './engine-members/part7-facts.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
 import type { RepairTrack2Members } from './engine-members/track2-repair.ts';

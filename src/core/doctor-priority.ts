@@ -32,15 +32,15 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
   // Privacy: private content is readable by someone it should not be, or a privacy label, purge or withdrawal did not take.
-  'atom_fence_rows', 'backup_still_on', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'mount_path_boundary', 'open_shared_pages', 'privacy_label_ignored', 'purge_mirror',
+  'atom_fence_rows', 'backup_still_on', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'mount_path_boundary', 'open_shared_pages', 'purge_mirror',
   'purge_parked_pages', 'purged_page_facts', 'unlabeled_people_folders',
   // Data loss or corruption: a write was lost, overwritten or never committed, a deletion Git never held, or a stored row is corrupt.
   'db_ahead_of_git', 'dream_write_deferred', 'git_index_lag', 'jsonb_integrity', 'lost_caller_writes',
   'missing_recorded_files', 'owner_host_stale', 'persistence_terminal_failures', 'persistence_write_stall',
-  'publication_refusals', 'segmented_tiling', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
+  'publication_refusals', 'segmented_tiling', 'stored_file_pointers', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
   'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
-  'claimed_folder_sync', 'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
+  'claimed_folder_sync', 'connection', 'rust_saves', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
   // Child safety: an alert or request from a child's device never reached the parent.
@@ -50,13 +50,14 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
+  'rust_embeddings', 'rust_files', 'rust_upkeep',
   'abandoned_threads', 'access_audience_members', 'access_labelled_only_members', 'access_members_read_lineage',
   'access_owner_reads_restricted', 'access_page_readers_backfill', 'access_pages_read_by_nobody',
   'access_policy_invalid', 'access_policy_pending', 'access_policy_store_mismatch', 'access_policy_widening_held',
   'access_raw_only_rules', 'access_readers_malformed', 'access_recent_narrowings', 'access_shared_source_unread',
   'access_unknown_readers', 'agent_contract', 'agent_session_facts', 'alternative_providers',
   'atom_provenance_drift', 'atom_retirements_restorable', 'attest_read_shared_scope', 'auto_chronicle',
-  'auto_chronicle_default_on', 'autopilot_fanout_concurrency', 'autopilot_lock_scope', 'backup_coverage',
+  'autopilot_fanout_concurrency', 'autopilot_lock_scope', 'backup_coverage',
   'batch_retry_health', 'behavior_changes', 'belief_ledger_coverage', 'bootstrap_durability_job',
   'bootstrap_harness_health', 'bootstrap_hook_schema_pairing', 'bootstrap_hooks_heartbeat', 'bootstrap_last_verify',
   'bootstrap_push_health', 'bootstrap_runbook_skew', 'bootstrap_serve_lock', 'brain_audience', 'brain_score', 'brainstorm_health',

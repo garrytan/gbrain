@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod back;
 pub mod brain;
 pub mod cards;
 pub mod catalog;
@@ -444,8 +445,7 @@ impl<'a> Search<'a> {
                     e.insert(gate.page(hit.page)?);
                 }
                 let Some(page) = pages[&hit.page].as_ref().filter(|p| p.text_lsn == hit.text_lsn && !never_searched(p)) else { continue };
-                let passages = gate.passages(hit.page)?;
-                let Some(text) = passages.get(hit.number as usize) else { continue };
+                let Some(text) = &gate.passage(hit.page, hit.number)? else { continue };
                 let about = |c: &&Called| called::uses(&page.title, &c.name) && words.is_none_or(|w| words::share_one(w, text));
                 if let Some(c) = names.iter().find(|c| called::uses(text, &c.name) || about(c)) {
                     out.push(Ranked { page: hit.page, text_lsn: hit.text_lsn, chunk: hit.number, score: hit.score, share: hit.share, called: Some(c.name.clone()) });
@@ -579,21 +579,23 @@ impl<'a> Search<'a> {
             let Some(Some(page)) = pages.get(&e.page) else {
                 continue;
             };
-            let passages = gate.passages(e.page)?;
-            let show = |n: usize| Some((n, passages.get(n)?.as_str()));
             // A page found by its title is shown with its first passage. One of a list belongs in the answer even without any.
-            let place = show(e.chunk as usize).or_else(|| show(0));
-            let Some((number, text)) = place.or(ask.lists().then_some((0, ""))) else {
-                continue;
+            let (number, text) = match gate.passage(e.page, e.chunk)? {
+                Some(text) => (e.chunk, text),
+                None => match gate.passage(e.page, 0)? {
+                    Some(text) => (0, text),
+                    None if ask.lists() => (0, String::new()),
+                    None => continue,
+                },
             };
-            if out.iter().any(|r| r.citation.page == e.page && alike(&r.text, text)) {
+            if out.iter().any(|r| r.citation.page == e.page && alike(&r.text, &text)) {
                 continue;
             }
             let body = gate.body(e.page)?.unwrap_or_default();
             let at = [("truth", &body.truth), ("timeline", &body.timeline)]
                 .into_iter()
                 .filter(|_| !text.is_empty())
-                .find_map(|(part, all)| Some((part, all.find(text)?)));
+                .find_map(|(part, all)| Some((part, all.find(&text)?)));
             out.push(Row {
                 citation: Citation {
                     source: page.source.clone(),
@@ -602,14 +604,14 @@ impl<'a> Search<'a> {
                     revision: page.revision.clone(),
                     content_hash: page.content_hash.clone(),
                     text_lsn: e.text_lsn,
-                    chunk: number as u32,
+                    chunk: number,
                     part: at.map(|p| p.0.into()),
                     bytes: at.map(|p| p.1..p.1 + text.len()),
                 },
                 title: page.title.clone(),
                 kind: page.kind.clone(),
                 trust_tier: if page.trust.is_empty() { "unknown".into() } else { page.trust.clone() },
-                text: text.to_owned(),
+                text,
                 score: e.score,
                 votes: e.votes.clone(),
                 title_matched: titles.contains(e.page),

@@ -4,11 +4,12 @@
 //! Pages come first, then facts, both in the order of their numbers, so a copy that was stopped goes on after the last one.
 
 use crate::brain::{Brain, COLUMNS, Columns, RECORDS, SOURCES, indexed};
-use crate::filed::{self, Staged, There, file_of};
+use crate::filed::{self, Checkout, How, Own, Staged, There, file_of};
 use crate::records::Records;
 use gbrain_records::access::Caller;
 use gbrain_records::files::Text;
 use gbrain_records::load::{COPIED_AT, Whole};
+use gbrain_records::reload::Was;
 use gbrain_records::rows::{
     Body, Change, Chunk, Fact, Link, Member, Page, Settings, Source, Take, TimelineEntry, Version,
 };
@@ -26,6 +27,8 @@ use std::path::{Path, PathBuf};
 
 /// What the copy is of. While there is no brain yet, it says that one was begun.
 pub(crate) const COPY_OF: &str = "copy.json";
+/// It's there once all that was saved here is back in the other brain.
+pub(crate) const MOVED_BACK: &str = "moved-back.json";
 /// How much is in memory before it goes to the disk.
 const BATCH_BYTES: usize = 48 << 20;
 const BATCH_PAGES: usize = 2000;
@@ -39,6 +42,12 @@ const TOLD: usize = 100;
 pub struct Begin {
     pub from: Value,
     pub columns: Columns,
+    /// The sources that keep the repository they have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkouts: Vec<Checkout>,
+    /// The other brain goes on while it's copied, and `change` brings what it saved meanwhile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goes_on: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +74,10 @@ pub enum Line {
         subject: String,
         fingerprint: String,
     },
+    /// Pages and facts that are different by now, or gone.
+    Gone {
+        ids: Vec<u64>,
+    },
     End {},
 }
 
@@ -82,6 +95,9 @@ pub struct CopiedPage {
     /// Why it has none.
     #[serde(default)]
     no_file: Option<String>,
+    /// Where it is in the repository that its source keeps.
+    #[serde(default)]
+    own: Option<Own>,
     body: Body,
     chunks: Vec<Chunk>,
     /// By column: the chunk, and its numbers as eight hexadecimal digits each.
@@ -103,7 +119,7 @@ struct Ready {
     filed: Option<std::result::Result<(Staged, Text), String>>,
 }
 
-fn bad<T>(what: &str, why: impl std::fmt::Display) -> Result<T> {
+pub(crate) fn bad<T>(what: &str, why: impl std::fmt::Display) -> Result<T> {
     Err(Error::Refused(format!("bad_line: {what}: {why}")))
 }
 
@@ -150,18 +166,30 @@ impl CopiedPage {
             vectors.insert(column, ready);
         }
         let filed = self.page.deleted_at.is_none().then(|| {
-            if let Some(why) = self.no_file.take() {
-                return Err(why);
-            }
-            let (path, said) = file_of(&self.page, &self.body, self.file.as_deref())?;
-            self.page.path.clone_from(&path);
-            let staged = Staged {
+            let mut staged = Staged {
                 id: self.id,
                 source: self.page.source.clone(),
-                path,
-                stays_out: self.page.is_private(),
-                text: self.file.take().unwrap_or_default(),
+                path: format!("{}.md", self.page.slug),
+                how: if self.page.is_private() {
+                    How::Beside
+                } else {
+                    How::InGit
+                },
+                had: None,
+                open: !self.page.is_private(),
+                text: String::new(),
             };
+            let file = self.no_file.take().map_or(Ok(self.file.take()), Err);
+            let said = match self.own.take() {
+                None => {
+                    let file = file?;
+                    let said = file_of(&self.page, &self.body, file.as_deref(), &staged.path)?;
+                    staged.text = file.unwrap_or_default();
+                    said
+                }
+                Some(own) => own.read(&self.page, &self.body, file, &mut staged)?,
+            };
+            self.page.path.clone_from(&staged.path);
             Ok((staged, said))
         });
         Ok(Ready {
@@ -192,13 +220,13 @@ fn first(lines: &mut impl Iterator<Item = std::io::Result<String>>) -> Result<Be
         _ => bad("the first line", "it has to say what comes"),
     }
 }
-fn tell(out: &mut impl Write, what: &Value) -> Result<()> {
+pub(crate) fn tell(out: &mut impl Write, what: &Value) -> Result<()> {
     writeln!(out, "{what}")?;
     Ok(out.flush()?)
 }
 
 /// What the brain in this folder is a copy of.
-fn copy_of(dir: &Path) -> Result<Option<Begin>> {
+pub(crate) fn copy_of(dir: &Path) -> Result<Option<Begin>> {
     match std::fs::read(dir.join(COPY_OF)) {
         Ok(kept) => Ok(Some(serde_json::from_slice(&kept)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -206,24 +234,22 @@ fn copy_of(dir: &Path) -> Result<Option<Begin>> {
     }
 }
 fn is_whole(dir: &Path) -> Result<bool> {
-    Ok(dir.join(RECORDS).exists() && !Store::is_begun(dir, CACHE_BYTES)?)
+    Store::is_whole(dir, CACHE_BYTES)
 }
-/// A copy isn't made again from its files alone: its older versions and the rows that no file says are only in its store.
+/// Whether there is something to open, if it's a copy. That it's whole shows when it's opened.
 pub(crate) fn is_ready(dir: &Path) -> Result<()> {
     if !dir.join(COPY_OF).exists() {
         return Ok(());
+    }
+    if dir.join(MOVED_BACK).exists() {
+        return Err(Error::Refused(
+            "moved_back: this brain was moved back to the one it was copied from, with all that was saved here. Use that one".into(),
+        ));
     }
     if !dir.join(RECORDS).exists() {
         return Err(Error::Refused(format!(
             "copy_damaged: {RECORDS} is missing from this copy, and its files don't have everything that was in it. Put it back, or copy the brain again into an empty folder"
         )));
-    }
-    let whole = is_whole(dir).map_err(crate::records::in_use)?;
-    if !whole {
-        return Err(Error::Refused(
-            "copy_not_finished: this copy was stopped before its end. Run the copy again to go on"
-                .into(),
-        ));
     }
     Ok(())
 }
@@ -238,15 +264,37 @@ fn has_a_name(s: &Source) -> Result<()> {
 /// Answers the first line with the number it goes on after, or with `whole` if everything is in already. Until the last line is in, the brain
 /// doesn't open.
 pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    // The repositories come last, and nobody should wait hours to hear that they can't be made here.
+    gbrain_git::check_git(Path::new(".")).map_err(filed::git)?;
     let mut lines = lines.lines();
     let begin = first(&mut lines)?;
     match copy_of(dir)? {
         Some(was) if was == begin => {}
+        // Whoever sends it knows what has changed since, and brings that afterwards.
+        Some(was) if was.goes_on && begin.goes_on && was.columns == begin.columns => {
+            keep(dir, COPY_OF, &serde_json::to_vec(&begin)?)?;
+        }
         Some(_) => {
             return Err(Error::Refused("source_changed: the other brain has changed since this copy was begun, or it's another one. Nothing was copied. Start again with an empty folder".into()));
         }
         None => {
-            if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
+            // One that was stopped before it had both of the files below is none yet.
+            let begun = [
+                COLUMNS.into(),
+                format!("{COLUMNS}.new"),
+                format!("{COPY_OF}.new"),
+            ];
+            let mut there = dir
+                .exists()
+                .then(|| std::fs::read_dir(dir))
+                .transpose()?
+                .into_iter()
+                .flatten();
+            if there.any(|e| {
+                e.map_or(true, |e| {
+                    !begun.iter().any(|name| e.file_name() == name.as_str())
+                })
+            }) {
                 return Err(Error::Refused("folder_not_empty: there is something in this folder that isn't a copy. Name an empty one".into()));
             }
             std::fs::create_dir_all(dir)?;
@@ -273,97 +321,100 @@ pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     } else {
         Store::rebuild(dir, CACHE_BYTES, Default::default(), &new)?
     };
-    let named: Vec<_> = begin
-        .columns
-        .iter()
-        .map(|(name, dims)| (name.as_str(), *dims))
-        .collect();
-    let indexes = Indexes::open(
-        &dir.join("search"),
-        Of {
-            brain: store.id(),
-            made: store.made(),
-        },
-        &named,
-    )?;
-    let mut target = Target {
-        dir: dir.into(),
-        store,
-        indexes,
-        columns: begin.columns,
-        batch: Vec::new(),
-        bytes: 0,
-        last: 0,
-    };
+    if store.is_changing()? {
+        return Err(Error::Refused(CHANGE_AGAIN.into()));
+    }
+    let mut target = Target::of(dir, store, begin.columns)?;
     target.last = target.store.snapshot()?.numbered_to()?;
     target.forget_unsaved()?;
     filed::forget_after(dir, target.last)?;
     tell(out, &json!({ "after": target.last }))?;
-    for line in lines {
-        let line = line?;
-        target.bytes += line.len();
-        match read(Ok(line))? {
-            Line::Begin(_) => return bad("a line", "there is a first one already"),
-            Line::Page(p) => {
-                let ready = p.ready()?;
-                if ready.id <= target.last {
-                    return bad(&ready.name, "it's not in order");
-                }
-                target.last = ready.id;
-                target.batch.push(Item::Page(Box::new(ready)));
+    target.receive(lines, out)?;
+    target.end(&begin.checkouts, None)?;
+    tell(out, &json!({ "whole": true }))
+}
+const CHANGE_AGAIN: &str = "copy_not_finished: what changed in the other brain since this copy was begun isn't all here. Run the same command again to go on";
+
+/// Brings a whole copy up to date that nobody uses yet. First come the numbers of all that is different or gone in the other brain, then all that is
+/// different as it is now, and everything that isn't on a page. Until the last line is in, the brain doesn't open. If it was stopped, the numbers of that
+/// time have to come again.
+pub fn change(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    let mut lines = lines.lines();
+    let begin = first(&mut lines)?;
+    if !copy_of(dir)?.is_some_and(|was| was.goes_on && was.columns == begin.columns) {
+        return Err(Error::Refused(
+            "not_a_copy: this folder has no copy that was made to go on with this brain".into(),
+        ));
+    }
+    let store = Store::open_copied(dir, CACHE_BYTES)?;
+    let mut target = Target::of(dir, store, begin.columns.clone())?;
+    let mut text = 0;
+    target.store.write(Durability::Immediate, |w| {
+        text = w.load_more()?;
+        Ok(())
+    })?;
+    target.text = text;
+    keep(dir, COPY_OF, &serde_json::to_vec(&begin)?)?;
+    filed::forget_staged(dir)?;
+    tell(out, &json!({ "changes": text }))?;
+
+    let (mut gone, mut next) = (BTreeSet::new(), None);
+    for line in lines.by_ref() {
+        match read(line)? {
+            Line::Gone { ids } => gone.extend(ids),
+            other => {
+                next = Some(other);
+                break;
             }
-            Line::Fact { id, fact, .. } => {
-                if id <= target.last {
-                    return bad("a fact", "it's not in order");
-                }
-                target.last = id;
-                target.batch.push(Item::Fact(id, fact));
-            }
-            Line::Member(m) => target
-                .batch
-                .push(Item::Change(Box::new(Change::PutMember(m)))),
-            Line::Source(s) => {
-                has_a_name(&s)?;
-                target
-                    .batch
-                    .push(Item::Change(Box::new(Change::PutSource(s))));
-            }
-            Line::Settings(s) => target
-                .batch
-                .push(Item::Change(Box::new(Change::PutSettings(s)))),
-            Line::Purged {
-                source,
-                content_hash,
-            } => target.batch.push(Item::Purged(source, content_hash)),
-            Line::Withdrawn {
-                source,
-                subject,
-                fingerprint,
-            } => target
-                .batch
-                .push(Item::Withdrawn(source, subject, fingerprint)),
-            Line::End {} => {
-                target.save()?;
-                let places = filed::finish(dir, &target.store)?;
-                keep(dir, SOURCES, &serde_json::to_vec_pretty(&places)?)?;
-                target.store.write(Durability::Immediate, |w| w.copied())?;
-                drop(target);
-                filed::forget(dir)?;
-                // Opened once, so that whatever the indexes lack is there before anybody searches.
-                drop(Brain::open(dir)?);
-                return tell(out, &json!({ "whole": true }));
-            }
-        }
-        if target.bytes > BATCH_BYTES || target.batch.len() >= BATCH_PAGES {
-            target.save()?;
-            tell(out, &json!({ "saved_to": target.last }))?;
         }
     }
-    // What is in stays. Whoever sent it was stopped.
-    target.save()?;
-    Err(Error::Refused(
-        "copy_cut_short: the other side stopped before the end. Run it again to go on".into(),
-    ))
+    let before = target.store.snapshot()?.unchecked().counted_of(&gone)?;
+    let files = target.files_of(&gone)?;
+    filed::take_out(dir, &files)?;
+    let all: Vec<u64> = gone.iter().copied().collect();
+    for some in all.chunks(BATCH_PAGES) {
+        target.store.write(Durability::None, |w| {
+            some.iter().try_for_each(|id| w.unload(*id).map(drop))
+        })?;
+    }
+    target.store.write(Durability::Immediate, |_| Ok(()))?;
+    // A page that comes back without a vector would keep the one it had. Its words go with the next text, or with the first opening.
+    let pages: Vec<u32> = all
+        .iter()
+        .filter_map(|id| u32::try_from(*id).ok())
+        .collect();
+    for column in target.columns.keys() {
+        target.indexes.column(column)?.purge(&pages)?;
+    }
+    tell(out, &json!({ "taken_out": all.len() }))?;
+
+    if let Some(line) = next.filter(|l| !matches!(l, Line::End {})) {
+        target.take(line)?;
+        target.receive(lines, out)?;
+    }
+    target.store.write(Durability::None, |w| {
+        gone.iter().try_for_each(|id| w.is_back(*id))
+    })?;
+    let after = target.store.snapshot()?.unchecked().counted_of(&gone)?;
+    target.end(&begin.checkouts, Some(&gone))?;
+    tell(
+        out,
+        &json!({ "whole": true, "rows": { "before": before, "after": after } }),
+    )
+}
+
+/// How many rows of each kind are in this copy. That reads all of it.
+pub fn counted(dir: &Path) -> Result<Value> {
+    is_ready(dir)?;
+    let store = Store::open(dir, CACHE_BYTES)?;
+    let now = store.snapshot()?;
+    Ok(json!(now.unchecked().counted()?))
+}
+
+/// Lets a copy forget what its repositories had before its last changes. Nobody may use them meanwhile.
+pub fn tidy(dir: &Path) -> Result<()> {
+    is_ready(dir)?;
+    filed::forget_others(dir)
 }
 
 fn random<const N: usize>() -> Result<[u8; N]> {
@@ -371,7 +422,7 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut b)?;
     Ok(b)
 }
-fn keep(dir: &Path, name: &str, what: &[u8]) -> Result<()> {
+pub(crate) fn keep(dir: &Path, name: &str, what: &[u8]) -> Result<()> {
     let part = dir.join(format!("{name}.new"));
     std::fs::write(&part, what)?;
     std::fs::File::open(&part)?.sync_all()?;
@@ -395,9 +446,118 @@ struct Target {
     batch: Vec<Item>,
     bytes: usize,
     last: u64,
+    /// The number that the indexes have the words under.
+    text: u64,
 }
 
 impl Target {
+    fn of(dir: &Path, store: Store, columns: Columns) -> Result<Self> {
+        let named = columns.iter().map(|(name, dims)| (name.as_str(), *dims));
+        let named: Vec<_> = named.collect();
+        let of = Of {
+            brain: store.id(),
+            made: store.made(),
+        };
+        Ok(Self {
+            dir: dir.into(),
+            indexes: Indexes::open(&dir.join("search"), of, &named)?,
+            store,
+            columns,
+            batch: Vec::new(),
+            bytes: 0,
+            last: 0,
+            text: COPIED_AT,
+        })
+    }
+    /// Until the last line.
+    fn receive(
+        &mut self,
+        lines: impl Iterator<Item = std::io::Result<String>>,
+        out: &mut impl Write,
+    ) -> Result<()> {
+        for line in lines {
+            let line = line?;
+            self.bytes += line.len();
+            match read(Ok(line))? {
+                Line::End {} => return self.save(),
+                other => self.take(other)?,
+            }
+            if self.bytes > BATCH_BYTES || self.batch.len() >= BATCH_PAGES {
+                self.save()?;
+                tell(out, &json!({ "saved_to": self.last }))?;
+            }
+        }
+        // What is in stays. Whoever sent it was stopped.
+        self.save()?;
+        Err(Error::Refused(
+            "copy_cut_short: the other side stopped before the end. Run it again to go on".into(),
+        ))
+    }
+    fn take(&mut self, line: Line) -> Result<()> {
+        let item = match line {
+            Line::Begin(_) => return bad("a line", "there is a first one already"),
+            Line::Gone { .. } => return bad("a line", "what is gone comes first"),
+            Line::End {} => return bad("a line", "nothing comes after the last one"),
+            Line::Page(p) => {
+                let ready = p.ready()?;
+                if ready.id <= self.last {
+                    return bad(&ready.name, "it's not in order");
+                }
+                self.last = ready.id;
+                Item::Page(Box::new(ready))
+            }
+            Line::Fact { id, fact, .. } => {
+                if id <= self.last {
+                    return bad("a fact", "it's not in order");
+                }
+                self.last = id;
+                Item::Fact(id, fact)
+            }
+            Line::Member(m) => Item::Change(Box::new(Change::PutMember(m))),
+            Line::Source(s) => {
+                has_a_name(&s)?;
+                Item::Change(Box::new(Change::PutSource(s)))
+            }
+            Line::Settings(s) => Item::Change(Box::new(Change::PutSettings(s))),
+            Line::Purged {
+                source,
+                content_hash,
+            } => Item::Purged(source, content_hash),
+            Line::Withdrawn {
+                source,
+                subject,
+                fingerprint,
+            } => Item::Withdrawn(source, subject, fingerprint),
+        };
+        self.batch.push(item);
+        Ok(())
+    }
+    /// All rows are in. `again`: those that were taken out before.
+    fn end(self, checkouts: &[Checkout], again: Option<&BTreeSet<u64>>) -> Result<()> {
+        let dir = self.dir.clone();
+        let places = filed::finish(&dir, &self.store, checkouts, again)?;
+        keep(&dir, SOURCES, &serde_json::to_vec_pretty(&places)?)?;
+        self.store.write(Durability::Immediate, |w| w.copied())?;
+        drop(self);
+        filed::forget(&dir)?;
+        // Opened once, so that whatever the indexes lack is there before anybody searches.
+        drop(Brain::open_still(&dir)?);
+        Ok(())
+    }
+    /// Where the files of these pages are.
+    fn files_of(&self, pages: &BTreeSet<u64>) -> Result<Vec<Was>> {
+        let now = self.store.snapshot()?;
+        let mut all = Vec::new();
+        for id in pages {
+            if let Some(p) = now.unchecked().get::<Page>(*id, 0)? {
+                all.push(Was {
+                    source: p.source,
+                    path: p.path,
+                });
+            }
+        }
+        Ok(all)
+    }
     /// The indexes are on disk before the store, so after a kill they can have pages that it doesn't.
     fn forget_unsaved(&self) -> Result<()> {
         let mut all = self.indexes.text().pages();
@@ -429,17 +589,17 @@ impl Target {
             );
             let text: Vec<_> = text.iter().map(|(n, t)| (*n, t.as_str())).collect();
             let page = u32::try_from(p.id).or_else(|e| bad(&p.name, e))?;
-            self.indexes.put_text(page, COPIED_AT, &text)?;
+            self.indexes.put_text(page, self.text, &text)?;
             for (column, all) in &p.vectors {
                 let all: Vec<_> = all.iter().map(|(n, o, v)| (*n, *o, v.as_slice())).collect();
-                self.indexes.put_vectors(column, page, COPIED_AT, &all)?;
+                self.indexes.put_vectors(column, page, self.text, &all)?;
             }
         }
         self.indexes.flush()?;
         self.store.write(Durability::Immediate, |w| {
             for item in &batch {
                 match item {
-                    Item::Page(p) => w.load_page(p.id, &p.whole),
+                    Item::Page(p) => w.load_page_at(p.id, &p.whole, self.text),
                     Item::Fact(id, f) => w.load_fact(*id, f),
                     Item::Change(c) => w.apply(c, COPIED_AT, 0).map(drop),
                     Item::Purged(source, hash) => w.load_purged(source, hash),
@@ -458,11 +618,20 @@ fn places_of(dir: &Path) -> Result<Vec<Place>> {
     Ok(serde_json::from_slice(&std::fs::read(dir.join(SOURCES))?)?)
 }
 
+fn is_none(n: &u64) -> bool {
+    *n == 0
+}
 /// How many pages have a file, and which have none.
 #[derive(Debug, Default, Serialize)]
 struct Filed {
     in_git: u64,
     kept_out: u64,
+    /// Their files in Git say something else. These pages count, and get there with the first commit.
+    #[serde(skip_serializing_if = "is_none")]
+    page_counts: u64,
+    /// And here the files count.
+    #[serde(skip_serializing_if = "is_none")]
+    file_counts: u64,
     deleted: u64,
     none: Vec<Value>,
 }
@@ -470,8 +639,14 @@ impl Filed {
     fn see(&mut self, p: &Option<std::result::Result<(Staged, Text), String>>, name: &str) {
         match p {
             None => self.deleted += 1,
-            Some(Ok((f, _))) if f.stays_out => self.kept_out += 1,
-            Some(Ok(_)) => self.in_git += 1,
+            Some(Ok((f, _))) => {
+                *match f.how {
+                    How::InGit => &mut self.in_git,
+                    How::Beside => &mut self.kept_out,
+                    How::Page => &mut self.page_counts,
+                    How::File => &mut self.file_counts,
+                } += 1
+            }
             Some(Err(why)) => self.none.push(json!({ "name": name, "why": why })),
         }
     }
@@ -540,6 +715,18 @@ impl Differences {
 
 /// Compares each line with what is here. Answers the first one with what the copy was made from, and says at the end what differs: private marks first, then everything else. It changes nothing.
 pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    compare_with(dir, lines, out, false)
+}
+/// The same for only some pages and facts. That there is nothing else isn't proved.
+pub fn compare_some(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    compare_with(dir, lines, out, true)
+}
+fn compare_with(
+    dir: &Path,
+    lines: impl BufRead,
+    out: &mut impl Write,
+    only_some: bool,
+) -> Result<()> {
     let mut lines = lines.lines();
     let begin = first(&mut lines)?;
     let Some(was) = copy_of(dir)?.filter(|was| was.columns == begin.columns) else {
@@ -547,14 +734,14 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
             "not_a_copy: this folder has no copy of a brain with these embeddings".into(),
         ));
     };
-    let brain = Brain::open(dir)?;
+    let brain = Brain::open_still(dir)?;
     let (Records::Followed(files), false) = (&brain.records, filed::is_waiting(dir)) else {
         return Err(Error::Refused(
             "copy_not_finished: the files of this copy aren't all there. Run the copy again to go on"
                 .into(),
         ));
     };
-    let mut files = There::read(dir, &places_of(dir)?, files)?;
+    let mut files = There::read(dir, &places_of(dir)?, files, only_some)?;
     let mut filed = Filed::default();
     tell(out, &json!({ "from": was.from }))?;
     let now = brain.records.store().snapshot()?;
@@ -575,7 +762,11 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
     let (mut members, mut sources, mut settings) =
         (BTreeSet::new(), BTreeSet::new(), Settings::default());
     let mut compared: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut gone = BTreeSet::new();
     let extra = |other: &mut Differences, from: u64, to: u64| {
+        if only_some {
+            return Ok(());
+        }
         there.scan::<Page>((from + 1, 0), None, |n, _, p| {
             if n < to {
                 other.add(
@@ -588,6 +779,9 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
         })
     };
     let extra_fact = |other: &mut Differences, from: u64, to: u64| {
+        if only_some {
+            return Ok(());
+        }
         there.scan::<Fact>((from + 1, 0), None, |n, _, _| {
             if n < to {
                 other.add("fact", &format!("#{n}"), "extra".into());
@@ -603,6 +797,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
                 let id = p.id;
                 extra(&mut other, last, id)?;
                 last = id;
+                gone.remove(&id);
                 *compared.entry("pages").or_default() += 1;
                 let Some(is) = there.whole_page(id)? else {
                     other.add("page", &p.name, "missing".into());
@@ -647,7 +842,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
                 filed.see(&p.filed, name);
                 if let Some(Ok((file, said))) = &p.filed {
                     let row = there.get::<Page>(id, 0)?.unwrap_or_default();
-                    let wrong = files.check(&row, &file.path, &file.text, file.stays_out);
+                    let wrong = files.check(&row, file)?;
                     if let Some((is_mark, how)) = wrong {
                         let all = if is_mark { &mut marks } else { &mut other };
                         all.add("file", name, how.into());
@@ -693,6 +888,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
             } => {
                 extra_fact(&mut other, last_fact, id)?;
                 last_fact = id;
+                gone.remove(&id);
                 *compared.entry("facts").or_default() += 1;
                 let name = format!("#{id} {}/{}", want.source, want.subject);
                 let Some(mut is) = there.whole_fact(id)? else {
@@ -763,6 +959,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
                     );
                 }
             }
+            Line::Gone { ids } => gone.extend(ids),
             Line::End {} => {
                 ended = true;
                 break;
@@ -773,6 +970,11 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
         return Err(Error::Refused(
             "compare_cut_short: the other side stopped before the end, so nothing is proved".into(),
         ));
+    }
+    for id in gone {
+        if there.get::<Page>(id, 0)?.is_some() || there.get::<Fact>(id, 0)?.is_some() {
+            other.add("page or fact", &format!("#{id}"), "extra".into());
+        }
     }
     for (source, texts) in &files.others {
         let how = json!({ "texts_in_git_that_no_file_has": texts });
@@ -790,8 +992,13 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
         other.add("source", &s.id, "extra".into());
     }
     other.row("settings", "owner", &settings, &access.settings)?;
+    let here = if only_some {
+        Value::Null
+    } else {
+        json!(there.counted()?)
+    };
     tell(
         out,
-        &json!({ "compared": compared, "here": there.counted()?, "files": filed, "private_marks": marks, "differences": other, "hidden_only_here": stricter }),
+        &json!({ "compared": compared, "here": here, "files": filed, "private_marks": marks, "differences": other, "hidden_only_here": stricter }),
     )
 }

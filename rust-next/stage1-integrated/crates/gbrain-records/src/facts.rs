@@ -109,7 +109,7 @@ fn lower(c: char) -> char {
 fn is_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
 }
-fn sha256(text: &str) -> String {
+pub(crate) fn sha256(text: &str) -> String {
     hex(&Sha256::digest(text))
 }
 
@@ -481,23 +481,36 @@ impl Writer<'_> {
     }
     /// `by` is what replaced it and when that began, or 0.
     pub(crate) fn end_fact(&mut self, id: u64, by: (u64, &str), at: &str, lsn: u64) -> Result<()> {
+        let page = self.end_fact_alone(id, by, at, lsn)?;
+        self.file_waits(page, lsn)
+    }
+    /// The same for a fact that its page's file doesn't have, so that file goes on as it was. Gives the page.
+    pub(crate) fn end_fact_alone(
+        &mut self,
+        id: u64,
+        by: (u64, &str),
+        at: &str,
+        lsn: u64,
+    ) -> Result<u64> {
         let mut f = self.believed(id)?;
         (f.expired_at, f.superseded_by, f.updated_lsn) = (at.into(), by.0, lsn);
         end_by(&mut f, at);
         end_by(&mut f, by.1);
         self.put(id, 0, &f)?;
-        self.file_waits(f.page, lsn)
+        Ok(f.page)
     }
 
-    /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on.
+    /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on. `is_it` says which of them this one can be. Any other is a fact of its own: whoever says the same for everybody may not know of the private one, and must not find out.
     pub(crate) fn as_saved(
         &self,
         fact: &Fact,
         page: Option<(&str, u64)>,
         about: Option<&str>,
+        is_it: &dyn Fn(u64, &Fact) -> bool,
     ) -> Result<Fact> {
         let subject = self.r.subject_said(fact, about)?;
-        let same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
+        let mut same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
+        same.retain(|s| is_it(s.0, &s.1));
         let was = page.map_or(Ok(false), |p| self.r.was_private(&fact.source, p.0))?;
         let mut f = Fact {
             about: 0,
@@ -588,14 +601,14 @@ impl Writer<'_> {
         };
         self.made_from_page(made, page)
     }
-    fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
+    pub(crate) fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
         if f.about == 0 {
             let page = self.r.page_about(&f.source, f.about_whom())?;
             f.about = page.map_or(0, |p| p.0);
         }
         Ok(())
     }
-    fn wait_for_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
+    pub(crate) fn wait_for_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
         if f.about == 0 {
             for name in names_of_subject(f.about_whom()) {
                 let name = self.r.names.name(&f.source, &name);

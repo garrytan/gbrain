@@ -1,4 +1,5 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
+import { refreshEventProjection } from '../engine-sql/event-projection.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { savedPageFacts } from './kept-facts.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
@@ -7,10 +8,12 @@ import { boundedReads } from './bounded-reads.ts';
 import { isQuarantined, quarantineOutcome } from '../quarantine.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { isSyncMetafile, matchesAnyGlob } from '../sync.ts';
 import { syncExcludePatterns } from './sync-discovery.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
+import { withDigitsOf } from '../exact-json.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
 import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
@@ -121,7 +124,7 @@ import { parseFenceRepairReceipt } from '../fence-repair/receipt.ts';
 import { fenceRepairCommit, keptFrontmatterCommit, withNoteOf } from './effect-model.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
-import { keepFrontmatter } from './kept-frontmatter.ts';
+import { keepFrontmatter, withFileDigits } from './kept-frontmatter.ts';
 import { keepLeftOutLabels, labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
@@ -247,6 +250,8 @@ function keepsIngestColumns(row: WriteRequest): boolean {
     || (row.authority.remote && ['put_page', 'append_page', 'capture'].includes(row.operation));
 }
 function serverOwnsProvenance(row: WriteRequest): boolean {
+  // The page was saved on the Rust engine, and says itself where it's from.
+  if (row.intent?.brought_back) return false;
   return (row.operation === 'put_page' && !!row.worktree_id) || (row.authority.remote === true && CALLER_CONTENT_OPERATIONS.includes(row.operation));
 }
 /**
@@ -307,7 +312,8 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     // Withdrawal overlays intentionally precede physical mirroring.
     const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...bodies(await overlayCanonicalBodies(engine.executeRaw.bind(engine),
       stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })) }, parsed.tags);
-    return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
+    // A long number the database has rounded is the file's own.
+    return expected.map(page => canonicalDifference(actual, { ...page, frontmatter: withDigitsOf(actual.frontmatter, page.frontmatter) })).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
   const difference = async (content: string, inferred: boolean) => {
     const parsed = parseMarkdown(content, slug, { activePack });
@@ -362,7 +368,7 @@ export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, f
   const bare = (page: Parameters<typeof canonical>[0], tags: string[]) => digest(canonical({ ...page, frontmatter: {} }, tags));
   if (!storedReadings(snapshot.page).some(page => bare({ ...file, type, ...bodies }, file.tags) === bare(page, snapshot.tags))) return null;
   const fileFrontmatter = comparableFrontmatter(withoutSafetyAssessments(file.frontmatter));
-  const stored = comparableFrontmatter(withoutSafetyAssessments(snapshot.page.frontmatter ?? {}));
+  const stored = withDigitsOf(fileFrontmatter, comparableFrontmatter(withoutSafetyAssessments(snapshot.page.frontmatter ?? {})));
   const drifted = [...new Set([...Object.keys(fileFrontmatter), ...Object.keys(stored)])].filter(key => digest(fileFrontmatter[key] ?? null) !== digest(stored[key] ?? null));
   if (!drifted.length || drifted.some(key => POLICY_KEYS.has(key) || protectedReconcileKey(key) || SPLICE_REFUSED_KEYS.has(key))) return null;
   const head = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/;
@@ -610,6 +616,11 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       AND COALESCE(s.last_commit,'')=r.deferred_import_from ORDER BY r.sequence LIMIT 1`, [row.source_id, row.slug, String(row.sequence)]);
   if (heldFirst) throw pendingImportRefusal(row, options.remote === true, heldFirst.deferred_import_from, { root, path });
   const beforeHash = () => before instanceof FileBytes ? before.hash() : sha256(before!);
+  // The way back from the Rust engine (brain-copy/bring-back.ts) names a file that it has kept a copy of, writes one that is gone again, and has marked
+  // pages private whose files don't say so yet.
+  const isBack = Boolean(row.intent?.brought_back);
+  if (before && isBack && row.intent!.brought_back === beforeHash()) return { path, root, content, expectedBeforeHash: beforeHash() };
+  if (!before && isBack && snapshot && content === null) return undefined;
   if (options.deleting === true && options.sharedOrigin && snapshot && before) {
     const target: FileClaimTarget = { sourceId: row.source_id, slug: row.slug, pageId: snapshot.page.id, root, path, canonicalPath: realpathSync(path),
       mode: mode ?? await scannerSlugRootMode(engine, row.source_id, root), recordedUri: capturedPath ? snapshot.page.source_uri ?? null : null };
@@ -631,6 +642,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (publishesDatabaseOnly(root, row.slug, snapshot)) return undefined;
     // A page that was kept when its file went away (detached-pages.ts) lives in the database until a file comes back.
     if (databaseOnlyReason === DETACHED_REASON) return undefined;
+    if (isBack) return { path, root, content, expectedBeforeHash: null };
     if (options.deleting === true && content === null && !snapshot.page.source_path && !capturedPath) return undefined;
     // G2: on a strict source a removal Git already holds (a replay after the door commit landed) completes in the database;
     // G7a: one whose file HEAD still holds (only the worktree copy is gone) is committed through the door.
@@ -655,6 +667,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     // An inline page's file over the push-scan cap cannot hold its body (at most 24 MiB): drift, never read whole.
     const beforeUtf8 = !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
       ? (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8') : null;
+    if (beforeUtf8 !== null && typeof content === 'string') content = withFileDigits(beforeUtf8, content);
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
     const matches = (bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
       : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
@@ -663,6 +676,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       || beforeUtf8 !== null && await keptWithoutTag(engine, row, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped)
       || beforeUtf8 !== null && await waitingOnWhile(options.clock, 'git', () => committedBeforeCrlf(root, path, beforeUtf8, options.clock?.signal)).then(text => text !== null && fileMatchesSnapshot(engine, row.slug, text, snapshot, importPath, options.activePack, stripped))
       || await pageCameFromBytes(engine, snapshot, beforeUtf8, beforeHash(), root, path);
+    if (!matches && isBack && beforeUtf8 !== null && isDeepStrictEqual(await fileSnapshotDifference(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped), ['visibility'])) {
+      return { path, root, content, expectedBeforeHash: beforeHash() };
+    }
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache
@@ -1350,6 +1366,11 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     const tags = versionTags ?? [...new Set([...snapshot.tags,...incoming.tags])].sort();
     if (digest(canonical(snapshot.page,snapshot.tags)) === digest(canonical(incoming,tags))) {
       const file=await prepareFileTarget(engine,row,snapshot,targetDeleted ? null : serializePageToMarkdown(snapshot.page,snapshot.tags),undefined,{ activePack, remote: row.authority.remote, clock });
+      // On the way back from the Rust engine a page is saved with its own text because its file is missing or doesn't say it.
+      if (file && p.brought_back) return {observedRevision,file,apply:async tx=>{
+        await bindOrigin(tx,{sourceId:row.source_id,pageId:Number(snapshot.page.id),sourcePath:scannerSourcePath(file.root,file.path,await scannerSlugRootMode(tx,row.source_id,file.root))});
+        return {status:'created_or_updated',slug:row.slug,source_id:row.source_id,chunks:0,noop:false};
+      }};
       return {observedRevision,noop:true,file,...await pageDatabaseOnlyPublication(engine,row,file),
         apply:async()=>({...pageNoopAdvisories(row),status:'skipped',slug:row.slug,source_id:row.source_id,noop:true,chunks:0,chunk_skip_reason:'write_skipped',
           ...(row.operation==='capture'?{channel:'capture',content_hash:p.capture_hash}:{}),...secretsKeptOutcome,...revertOutcome,...fenceRepairOutcome})};
@@ -1448,7 +1469,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // Projections, advisories, link resolution (links-preparation.ts), the file target and the core guard go out together.
   enterClaimStep(clock, 'link_resolution', undefined, 'db');
   const [project, advisories, links, target, core] = await pipelined(together, [
-    async () => projected ? prepareCanonicalProjections(engine,ready.parsedPage,row.slug,row.source_id,snapshot,writer,timelinePolicy) : undefined,
+    async () => projected ? prepareCanonicalProjections(engine,ready.parsedPage,row.slug,row.source_id,snapshot,writer,timelinePolicy,Boolean(p.brought_back)) : undefined,
     async () => noop || targetDeleted ? pageNoopAdvisories(row) : !ordinaryPage ? remoteLinkHint(row) : preparePageAdvisories(engine,row,ready.parsedPage,snapshot),
     async () => !skipsGuestNote('auto_links', guest.write) && !noop && !targetDeleted && autoLinkedPage && (row.authority.autoLinkTrusted ?? !row.authority.remote) && await isAutoLinkEnabled(engine)
       ? prepareAutomaticLinks(engine,row.slug,{...ready.parsedPage,source_kind:provenance?.source_kind ?? (keepsIngestColumns(row) && snapshot?.page.source_kind ? snapshot.page.source_kind : (typeof p.source_kind === 'string' ? p.source_kind : snapshot?.page.source_kind ?? null))},row.source_id,options.coordinated === true) : undefined,
@@ -1477,6 +1498,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
     let removedTimeline: TimelineRowsRemoved | null = null, lowered: { proposal_ref: string } | null = null, priorAck: PriorAcknowledgedReceipt | null = null;
     let contested: string[] = [], projectionPending = false, segmentedWrite = false;
+    // #11758: saving an event page again brings a day-view row an earlier release left behind up to date.
+    if (noop && ready.parsedPage.type === 'event') await refreshEventProjection(tx, row.source_id, row.slug);
     if (!noop) {
       const prior = snapshot ? await storedPageTier(tx, row.source_id, row.slug) : null;
       const bodyUnchanged = snapshot !== null && !bodyUnread(snapshot.page)

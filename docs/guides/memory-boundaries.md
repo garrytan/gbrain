@@ -56,6 +56,8 @@ false`.
 `gbrain config set facts.page_write_notability_filter medium-and-up` keeps
 only high- and medium-notability facts from page writes (`high-only` keeps the
 high tier, as sync does; `all`, the default, keeps every tier). Image OCR, when turned on (`embedding_image_ocr`), runs before the save.
+Text that comes from an image isn't checked like other imported text; image
+import is off by default (`embedding_multimodal`).
 Set `GBRAIN_AI_CALL_LOG=<path>` to record every model call a process makes (kind,
 model, tokens, duration, and the write request, job or cycle phase it served; no
 prompt or response text).
@@ -816,7 +818,8 @@ the page and prints the command with its `--expected-revision`; without that, or
 when the page changed since, the purge is refused, also with `--force`. It removes
 facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored
-write intents, attached file records and blobs, and the page row with its
+write intents, its file records with the files that were attached to it
+([which files stay](#purge-stored-files)), and the page row with its
 chunks, versions, timeline, links and raw data. It also strips derived fact rows
 from target entity pages' `## Facts` fences, writes scoped `fact_purges`
 tombstones for derived claims with no surviving live input or independent
@@ -862,12 +865,28 @@ restore names that file. Delete it before you connect the folder.
 | 19 | `last_commit_not_updated` | the text is still in the last commit (`last_commit`) or staged for the next one (`staged`). Run the printed Git command: it takes out only the purged files and leaves your other changes alone. GBrain commits page files itself only where Git durability is on |
 | 19 | `page_file_present` | a file is still at the page's path; delete it if it is the purged page's. Or a file of another page that was edited by hand still has a fact made from the purged one (`held_files`); take it out by hand |
 | 19 | `page_folder_not_checked` | Git is missing or could not read the folder (`not_checked` says why), so look there yourself |
-| 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there if no other page uses it. GBrain does not look again, so it stays listed |
+| 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there with the printed `gbrain files remove` command if no other page uses it. GBrain does not look again, so it stays listed |
+| 19 | `stored_file_kept` | GBrain kept a stored file that may be the only copy (`kept_files`); see [which files stay](#purge-stored-files) |
 
 `--status --continue` never deletes a page or an attached file, and with
 `--dry-run` it changes nothing and only says whether there is work to do. A page
 purge that kept the
 page (`purge_held`) exits 19 too.
+
+<a id="purge-stored-files"></a>
+**Which files a page purge deletes.** It deletes the stored files that were
+attached to the page with `gbrain files upload` or the `file_upload` tool. It
+keeps a file that belongs to your notes folder: one stored with `gbrain files
+sync`, `upload-raw`, `mirror` or `redirect` may be the only copy. It also
+keeps a file when GBrain can't tell, which is so for every file stored before
+this rule existed. The answer names each file it kept in the storage
+(`purge.blobs_kept`) with the command that deletes it for good:
+`gbrain files remove <storage-path>`. That command refuses a file that a page or
+a kept copy of a deleted page still has, and asks first. Files that lie in the
+notes folder itself are named under `purge.folder_files`; delete them there.
+`gbrain pages kept erase` follows the same rule.
+`gbrain doctor` names files moved to the storage that are no longer there
+(`stored_file_pointers`).
 
 The automatic purge of expired deleted pages does the same for the write journal on a brain without a write owner, in the transaction that deletes the page: the page's timeline entry text, edit diffs and stored write intents are removed from its journal entries, including entries written while the brain had a write owner. A write still pending keeps its intent and then fails on the missing page. Other pages' journal entries that quote the purged text are not swept. An explicit `gbrain delete --purge` now also removes the diff kept in the page's compacted edit receipts.
 

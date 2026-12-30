@@ -75,6 +75,30 @@ for (const backend of testBackends()) describe(`[${backend}] readers stay`, () =
     expect((await put('bob-example', 'notes/named', page('alice-example, group:staff', 'Better.'))).isError).toBe(false);
   }), 120_000);
 
+  test('a member who deletes a page takes no other reader away by writing it anew under its name', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const anew = async (who: string, slug: string, content: string) => {
+      const live = await call(who, 'get_page', { slug, source_id: 'team' });
+      const out = await call(who, 'delete_page', { slug, source_id: 'team', expected_revision: live.body.revision, request_id: randomUUID() });
+      expect([out.isError, out.body.message]).toEqual([false, undefined]);
+      const gone = await call(who, 'get_page', { slug, source_id: 'team', include_deleted: true });
+      return call(who, 'put_page', { slug, source_id: 'team', content, request_id: randomUUID(), wait_ms: 30_000, expected_revision: gone.body.revision });
+    };
+    await seed('notes/shared-draft', page('alice-example, group:staff'));
+    for (const content of [page('bob-example'), page('alice-example, group:staff').replace('type: note', 'type: note\nvisibility: private')]) {
+      expect((await anew('bob-example', 'notes/shared-draft', content)).body.code).toBe('readable_by_invalid');
+      const gone = await call('alice-example', 'get_page', { slug: 'notes/shared-draft', source_id: 'team', include_deleted: true });
+      const restored = await call('alice-example', 'restore_page', { slug: 'notes/shared-draft', source_id: 'team', expected_revision: gone.body.revision, request_id: randomUUID() });
+      expect([restored.isError, restored.body.message]).toEqual([false, undefined]);
+      expect(await readers('notes/shared-draft')).toEqual(['alice', 'bob', 'charlie']);
+    }
+    expect((await anew('bob-example', 'notes/shared-draft', page('alice-example, group:staff', 'Better.'))).isError).toBe(false);
+    expect(await readers('notes/shared-draft')).toEqual(['alice', 'bob', 'charlie']);
+    await seed('notes/open-draft', page());
+    expect((await anew('bob-example', 'notes/open-draft', page())).isError).toBe(false);
+    await seed('notes/own-draft', page('bob-example'));
+    expect((await anew('bob-example', 'notes/own-draft', page('bob-example', 'Better.'))).isError).toBe(false);
+  }), 120_000);
+
   test('a member adds readers, takes itself out, and names the readers of a page it makes', () => withEnv({ GBRAIN_HOME: home }, async () => {
     expect((await put('alice-example', 'notes/new', page('alice-example'))).isError).toBe(false);
     expect(await readers('notes/new')).toEqual(['alice']);

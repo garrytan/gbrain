@@ -62,6 +62,12 @@ function lastError(log: string): { code?: string; message?: string } | null {
 export const stillStarting = () => opError('rust_engine_starting', 'The rust-next engine is still getting this brain ready, or another gbrain-engine command is working on it. Nothing was read or saved.', 'Wait a minute, then ask the same again. Leave the brain\'s folder and the engine alone meanwhile.');
 
 async function connect(config: RustNextConfig, startMs = START_MS): Promise<Socket> {
+  const socket = await connected(config, startMs);
+  await Promise.all([...keepers].map(k => k.again(config.dir)));
+  return socket;
+}
+
+async function connected(config: RustNextConfig, startMs: number): Promise<Socket> {
   const running = await connectOnce(config.dir);
   if (running && (config.bin || !await isOlder(running))) return running;
   if (!existsSync(config.dir)) throw opError('config_error', `There is no rust-next brain in ${config.dir}.`, 'Create one with `gbrain-engine create`.');
@@ -143,7 +149,7 @@ function checked(reply: Record<string, unknown>): Record<string, unknown> {
 }
 
 /** One request on a connection of its own, asked again if the engine stopped before it answered. A save has an id, by which the engine knows it. */
-export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'sync' | 'status' | 'version' } & Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function ask(config: RustNextConfig, request: { op: 'query' | 'recall' | 'links' | 'knows' | 'do' | 'sources' | 'add_source' | 'change_source' | 'filled' | 'purged' | 'sync' | 'status' | 'version' } & Record<string, unknown>): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     // After the first attempt nobody knows any more whether the engine did it.
     const socket = await connect(config).catch(e => { throw attempt === 0 ? e : opError('internal_error', (e as Error).message, (e as { suggestion?: string }).suggestion ?? ''); });
@@ -155,11 +161,34 @@ export async function ask(config: RustNextConfig, request: { op: 'query' | 'reca
   }
 }
 
-/** A connection that keeps the engine running, for as long as a server needs it. */
+/**
+ * A connection that keeps the engine running, for as long as something here works with the brain. The engine holds the brain in memory meanwhile: about
+ * 0.2 GB with 50,000 pages. If somebody stops the engine, it isn't started again for this, because its files are changed while it's off. Once another
+ * request or command has started it, `again` keeps that one.
+ */
+class Keeper {
+  private socket: Socket | null = null;
+  constructor(private readonly dir: string) {}
+  async again(dir = this.dir): Promise<void> {
+    if (dir !== this.dir || this.socket && !this.socket.destroyed) return;
+    const socket = await connectOnce(dir).catch(() => null);
+    socket?.on('error', () => {}).resume();
+    if (this.socket && !this.socket.destroyed) socket?.destroy(); else this.socket = socket;
+  }
+  letGo(): void { this.socket?.destroy(); this.socket = null; }
+}
+const keepers = new Set<Keeper>();
+/** One that doesn't start the engine. Whoever has it calls `again` after each command that could have. */
+export const keeper = (config: RustNextConfig) => new Keeper(config.dir);
+
+/** Starts the engine and keeps it running until the function it gives is called. */
 export async function hold(config: RustNextConfig, startMs?: number): Promise<() => void> {
-  const socket = await connect(config, startMs);
-  socket.on('error', () => {});
-  return () => socket.destroy();
+  const kept = keeper(config);
+  keepers.add(kept);
+  const letGo = () => { keepers.delete(kept); kept.letGo(); };
+  // `connect` keeps it before this one goes.
+  try { (await connect(config, startMs)).destroy(); } catch (e) { letGo(); throw e; }
+  return letGo;
 }
 
 /** Several requests on one connection, one after the other. The engine lets go of what it holds for it when it closes. */

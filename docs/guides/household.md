@@ -194,7 +194,7 @@ checks that with real agents on a keyless brain with no git repository, seeded w
 
 It costs a few dollars of model use, so it runs only when you ask:
 `GBRAIN_TEST_LIVE_HOUSEHOLD=1 GBRAIN_TEST_KEEP_PROVIDER_KEYS=1 bun test test/e2e/household-cross-harness-real.serial.test.ts`,
-with the `claude` (2.1.280 or newer, for Opus 5.5) and `codex` commands, and `ANTHROPIC_API_KEY` plus `CODEX_API_KEY`
+with the `claude` (2.1.354 or newer, for Opus 5.6) and `codex` (0.177.3 or newer, for GPT-6.3 Astra) commands, and `ANTHROPIC_API_KEY` plus `CODEX_API_KEY`
 or `OPENAI_API_KEY`. If you ask for it and something is missing, it fails and names what. It uses no judge and publishes
 no number. The seed script refuses a directory that already has a `.gbrain` folder, and removes the folder it made if seeding fails.
 
@@ -256,9 +256,5 @@ when the old one is archived. This applies to every write, `put_page` and `edit_
 
 ## account_number_key
 
-A field, the body or the timeline of a household record looked like a full account, card or routing number (on any
-write: the household tools, `put_page`, `edit_page` or sync), so nothing was saved and the value is not repeated back.
-Leave the number out (the last four digits in a title are fine) and keep it in your bank or password manager.
-A frontmatter key shaped like a number counts too, and its name is not repeated back either. Calendar dates and date
-ranges (`2026-12-03 - 2027-01-03`) are never read as numbers. Keys named `account`, `acct`, `iban` or `routing`
-count on their own; a plain `bank` or `card` key only counts when it names the number (`card_number`, `bank_no`).
+Older versions refused a household record that held something shaped like an account, card or phone number. Nothing
+returns this code any more: records are saved as written. Make the same write again, or run `gbrain sync`.

@@ -15,7 +15,7 @@ const USAGE = 'gbrain pages move <slug...> --from <source> --to <source> [--open
 
 type PageFacts = Pick<MovePlanPage, 'slug' | 'old_file' | 'new_path' | 'made_from' | 'private'> & { marks_private: MovePlanPage['marks_private'] | 'mark_missing'; counts: Partial<MovePlanPage['counts']> };
 /** What a preview shows and binds. Each engine makes its own. */
-export type ShownPlan = Pick<MovePlan, 'from' | 'to' | 'open' | 'blocked' | 'already_moved' | 'unfinished' | 'old_files' | 'hash'> & { pages: PageFacts[]; new_readers?: string | null };
+export type ShownPlan = Pick<MovePlan, 'from' | 'to' | 'open' | 'blocked' | 'already_moved' | 'unfinished' | 'old_files' | 'hash'> & { pages: PageFacts[]; new_readers?: string | null; notes?: string[] };
 /** How an engine looks at the pages, and moves them. */
 export interface Mover<P extends ShownPlan> { plan: (args: MoveArgs) => Promise<P>; apply: (plan: P, tick: (slug: string) => void) => Promise<MoveOutcome[]> }
 
@@ -66,6 +66,7 @@ function describePlan(plan: ShownPlan, args: MoveArgs): string {
   }
   if (plan.new_readers && plan.pages.some(page => page.marks_private === 'more_readers')) lines.push(`${gained(plan)} So a page without a private mark gets visibility: private first; --open leaves it without the mark.`);
   if (plan.new_readers && args.open && plan.pages.some(page => !page.private)) lines.push(`${gained(plan)} With --open they can read ${plan.pages.length === 1 ? 'this page' : 'these pages, except the private ones,'} afterwards.`);
+  if (plan.notes) lines.push(...plan.notes);
   if (plan.blocked.length) lines.push(`Can't move ${plural(plan.blocked.length, 'page')}:`, ...plan.blocked.map(b => `  ${b.slug}: ${b.why} ${b.fix}`));
   if (plan.unfinished.length) lines.push(`Would finish the move an earlier run started: ${plan.unfinished.map(move => move.slug).join(', ')}. Run this once more afterwards for what was made from ${plan.unfinished.length === 1 ? 'it' : 'them'}.`);
   if (plan.already_moved.length) lines.push(`Already in ${plan.to}: ${plan.already_moved.join(', ')}`);

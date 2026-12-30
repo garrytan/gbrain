@@ -291,6 +291,22 @@
       },
       {
         "category": "ops",
+        "name": "rust_saves"
+      },
+      {
+        "category": "ops",
+        "name": "rust_files"
+      },
+      {
+        "category": "ops",
+        "name": "rust_embeddings"
+      },
+      {
+        "category": "ops",
+        "name": "rust_upkeep"
+      },
+      {
+        "category": "ops",
         "name": "connection"
       },
       {
@@ -640,10 +656,6 @@
       {
         "category": "brain",
         "name": "timeline_history"
-      },
-      {
-        "category": "brain",
-        "name": "privacy_label_ignored"
       },
       {
         "category": "brain",
@@ -1143,10 +1155,6 @@
       },
       {
         "category": "brain",
-        "name": "auto_chronicle_default_on"
-      },
-      {
-        "category": "brain",
         "name": "config_switch_words"
       },
       {
@@ -1316,6 +1324,10 @@
       {
         "category": "brain",
         "name": "missing_recorded_files"
+      },
+      {
+        "category": "brain",
+        "name": "stored_file_pointers"
       },
       {
         "category": "brain",

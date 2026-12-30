@@ -1,0 +1,103 @@
+# Move a brain to the Rust engine, and back
+
+`gbrain engine move` makes a Postgres or PGLite brain go on as a brain of the [opt-in Rust engine](../reference/engines-internals.md#the-rust-next-engine-a-preview).
+`gbrain engine back` returns to the old one, with everything that was saved in between. The engine is a preview, and it doesn't have every command yet:
+look at [what it has](../reference/engines-internals.md#the-rust-next-engine-a-preview) first. To try it without moving, [make a copy](copy-to-rust-engine.md).
+
+## Over
+
+```bash
+gbrain engine move --to ~/brain-rust
+```
+
+The engine's program is fetched if it isn't here yet ([more](copy-to-rust-engine.md#do-it)).
+
+1. It checks that everything can come along, and stops before it changes anything if not. [What can't](copy-to-rust-engine.md#what-it-cant-bring-over) is the same as for a copy, and is named with its number of rows. The skills and the empty history that gbrain itself puts into a new brain don't count. `--leave-out skills,tasks` moves the rest. The old brain keeps
+   what was left out.
+2. It copies everything into the new folder and compares both, row by row. Everybody can go on reading and saving meanwhile. (A PGLite brain is open in one program at a time, so there nobody else can.)
+3. It closes the old brain for saves, and finishes those that were accepted. Reading goes on. Whoever saves now, also from a `gbrain serve` that has been running for days, is told that nothing was saved, and why.
+4. It brings over what was saved since it began, and compares that too.
+5. If all is the same, `config.json` names the new brain. The settings for searching, such as a reranker you turned off, go along. If they aren't, or if anything fails, the old one takes saves again.
+
+Then restart every `gbrain serve` and every agent. The end says how long the brain was closed.
+
+With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
+
+If a source is your own Git folder, commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
+
+Pages that an agent changes meanwhile can leave proposals in the old brain, which the new one has no place for. If the move names them at the end, run it again with `--leave-out proposals`: it goes on from what is copied.
+
+**Gmail, contacts and calendar get nothing new until you run** `gbrain sources add <name> --kind google` **once for each such source.** The end of the move names them, and `gbrain sync` and `gbrain doctor` do until then. The source keeps its settings and goes on where the old brain stopped, on the same pages, with what you wrote there. What you purged stays out. A page that was only deleted
+in the old brain comes back with your notes when its mail thread, contact or event changes, as it did there. If it has a table of facts or takes, it comes back marked private. A source that sorts mail by sender (`--ingest-tiers`), keeps a list of private senders or gets its access through gbrain.io is refused, and its pages stay as they are.
+
+The old brain is still there, as it was. It takes no saves, so nobody goes on writing into both. `config.json` has its address under `moved_from`: leave it there.
+**The moved brain can't be made again from its repositories alone.** Back up its whole folder, or keep the old brain.
+
+It doesn't move yet:
+
+- a brain whose address is only in `GBRAIN_DATABASE_URL` or `DATABASE_URL`, in your shell or in `~/.gbrain/.env`: write it into `config.json` first.
+
+## Notes in a Git folder of your own
+
+A source that `gbrain sync` reads from your own Git repository stays there. The Rust engine goes on in the same folder and on the same branch, and makes no new repository. Nothing is written into it until the move is done.
+
+Before it closes the brain, the move holds each page against its file in the last commit, and stops if you have to do something first. It names the pages and the command:
+
+- **Changes nobody committed,** or commits that gbrain hasn't read. Commit them and run `gbrain sync --source <id>`.
+- **A page and its file say different things.** Say once for all of them what counts: `--where-different page` writes the pages to their files with the first commit, and `--where-different file` reads the files into the pages. Look at the list first: what doesn't count is only in the old brain, or in Git's history, afterwards.
+- **A folder it can't go on in:** one that isn't a Git repository, is only a part of one, shares one with another source, or is only read here.
+
+After that:
+
+- **Each save is committed** to your repository, on this machine. The old engine did that only with [Git durability](git-canonical.md) on.
+- **It's pushed only if the old brain pushed.** Otherwise nothing leaves this machine. When somebody replaced the remote's history, pushing stops until you say which one counts, as before. `gbrain doctor` names the commands.
+- **Private pages aren't committed.** The old engine commits them too when Git durability is on. A file of theirs that is in Git already stays there as it is, and the move names it.
+- **Pages that were never in Git stay out of it,** such as those in folders that `gbrain.yml` lists under `db_only`. The move names the others.
+- **What you change in a file by hand isn't written over.** A page saved meanwhile waits until you commit the file or undo the change.
+- **Don't let the old brain write there.** It is closed, so its `gbrain sync`, its running servers and its nightly work change nothing in that folder. Restart them all the same.
+
+`gbrain engine back` reads what is committed there, and the old brain goes on from that commit. It adds no commit of its own, and the next `gbrain sync` has nothing to do for those pages. A page whose file you renamed there keeps its links, facts and history under the new name.
+Private pages saved in between get a file in the folder that isn't committed, as the old engine always writes them.
+A save that still waited for one of your files comes back too, and your file stays as you left it. When you commit it, `gbrain sync` holds it and asks which of the two counts.
+What the Rust engine committed stays in your history. That is also so with `--discard`, and the next `gbrain sync` would then read it: use `git revert` first if you don't want it.
+
+## Back
+
+```bash
+gbrain engine back
+```
+
+First it marks everything private that is private in one of the two brains, so nothing private is open even if it stops halfway. Then it saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, settings for searching, facts, takes, timeline entries, and the older versions
+that were made since. A purged page is purged there too. Then it compares, opens the old brain and changes `config.json` back. Pages nobody touched stay exactly as they were.
+The files in the old brain's own folder follow its pages. If you changed one of those files by hand in the meantime, the page wins, and your text is kept in `~/.gbrain/moved-back` and named. If gbrain was upgraded since the move, it upgrades the old brain first.
+Mail, contacts and events that came meanwhile go along too, and the old brain's next `gbrain sync` goes on with them.
+If the Rust engine had set a save aside, because the page's file in Git said something else by then, its text is kept in `~/.gbrain/moved-back` too, and named.
+
+What doesn't fit isn't forced in, and nothing you saved is lost:
+
+- **A page says something else, or the old brain doesn't take it.** Postgres refuses a few names, such as `notes/nul`, and drops fields that only its own checks may set, such as `embed_skip`. The same goes for a fact that the old brain has ended or doesn't take. Each is held: it goes back all the same,
+  names every one in a line, and writes those lines to `~/.gbrain/moved-back/held.md` and the text those pages have on the Rust engine to `~/.gbrain/moved-back/<source>/<page>.md`, with what they said before beside it. You decide what becomes of them. Private pages are among them, and only you can read these files.
+  `gbrain engine back --only-if-same` stays on the Rust engine instead.
+- **A whole page is missing, a purged one is still there, or something private would be open.** That always stops it. It names what it is, and the Rust engine stays in use.
+
+`gbrain engine back --discard` opens the old brain without what was saved since. The folder of the Rust engine stays. Use it if that folder is lost.
+Once `gbrain engine back` has begun, the old brain has part of what was saved, and purged pages are gone from it. So `--discard` is refused as long as that folder is there: finish the way back instead.
+
+Some things are different afterwards:
+
+- **Who reads a source.** If others read a source on the Rust engine than in the old brain, only you read it in the old brain afterwards, and a member whose reading was changed is disabled there. Both are named, and gbrain doesn't guess which of the two you meant.
+  Members who were added are only named: add them yourself. A source that was added is there, without a folder.
+- **Embeddings.** Changed pages have new passages. `gbrain embed --stale` makes and pays for their embeddings. Until then words find them.
+- **Links and timeline entries of a changed page** are read again from its text, as with any save.
+- **A changed page counts as changed on the day it comes back.** When it was changed on the Rust engine isn't brought along yet.
+
+The new folder belongs to a brain that went back, so nothing opens it any more. Delete it when you like. To move again, name another folder.
+
+## If it stops
+
+Run the same command again: both go on where they were, and doing one twice changes nothing. To undo a move that stopped halfway, run `gbrain engine back`. It opens the old brain, which has everything.
+
+Exit code 0 means done. 1 means not done, and the brain you had is the one in use. `--json` answers in JSON.
+
+Both need the role that owns gbrain's tables, because the lock is in the database: one function and its triggers (`gbrain_closed`), which are gone when the brain opens again.
+`gbrain engine back` also needs a direct address, not one of a pooler in transaction mode. Put it into `database_url` under `moved_from` if it says so.

@@ -26,7 +26,7 @@ src/core/agent-output.ts	process_env	1	W6: settings plane out of the core
 src/core/ai/anthropic-key.ts	load_config	1	W3: AI settings arrive on the engine
 src/core/ai/anthropic-key.ts	process_env	3	W3: AI settings arrive on the engine
 src/core/ai/build-gateway-config.ts	load_config	1	W3: AI settings arrive on the engine
-src/core/ai/build-gateway-config.ts	process_env	13	W3: AI settings arrive on the engine
+src/core/ai/build-gateway-config.ts	process_env	14	W3: AI settings arrive on the engine; +1 a saved key that goes first keeps the server's own beside it
 src/core/ai/call-log.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ai/call-log.ts	process_env	1	W3: AI settings arrive on the engine
 src/core/ai/chat-fallback-planes.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -50,7 +50,7 @@ src/core/ai/gateway-model-sources.ts	process_env	1	W3: AI settings arrive on the
 src/core/ai/gateway.ts	als_store	2	W2: engine scope (decision E) replaces ad hoc async context
 src/core/ai/gateway.ts	load_config	2	W3: AI settings arrive on the engine
 src/core/ai/gateway.ts	module_collection	1	W3: per-engine gateway state
-src/core/ai/gateway.ts	process_env	4	W3: AI settings arrive on the engine
+src/core/ai/gateway.ts	process_env	5	W3: AI settings arrive on the engine; +1 a saved key that goes first keeps the server's own beside it
 src/core/ai/invocation-guard.ts	als_store	3	W2: engine scope (decision E) replaces ad hoc async context
 src/core/ai/invocation-guard.ts	module_collection	2	W3: per-engine gateway state
 src/core/ai/key-warnings.ts	process_env	3	W3: AI settings arrive on the engine
@@ -58,7 +58,9 @@ src/core/ai/legacy-model-pin.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/openai-latest.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ai/openai-latest.ts	process_env	2	W3: AI settings arrive on the engine
 src/core/ai/probes.ts	process_env	3	W3: AI settings arrive on the engine
-src/core/ai/provider-env.ts	process_env	3	W3: AI settings arrive on the engine; #13461: +1 keeps the vault out of an injected env
+src/core/ai/provider-env.ts	process_env	5	W3: AI settings arrive on the engine; #13461: +1 keeps the vault out of an injected env; +2 the same for a saved key that goes first
+src/core/ai/provider-key-check.ts	load_config	1	the address a typed key is checked at comes only from this computer's settings
+src/core/ai/provider-key-check.ts	process_env	1	the address a typed key is checked at comes only from this computer's settings
 src/core/ai/providers/claude-cli-continuation.ts	module_collection	1	W3: per-engine gateway state
 src/core/ai/providers/claude-cli-language-model.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ai/providers/claude-cli-language-model.ts	module_collection	1	W3: per-engine gateway state (the per-binary claude --version probe cache, #8350; it caches a property of the installed binary, not of a brain, so it carries no brain's state into another)
@@ -545,9 +547,9 @@ src/core/git/upstream-history.ts	fs_import	1	W7: filesystem boundary moves to th
 src/core/git/user-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app; #295631 reads the user's hook file and what it printed, and keeps the page files it may change
 src/core/git/user-hooks.ts	spawn_import	1	W7: process-wide effects move to src/cli; #295631 runs the user's own pre-commit and pre-push hooks as git would
 src/core/github-app-token.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/github-saved-key.ts	process_env	2	W6: settings plane out of the core (#13461 moved github-source.ts's two token reads here)
 src/core/github-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/github-source.ts	load_config	1	W6: settings plane out of the core
-src/core/github-source.ts	process_env	2	W6: settings plane out of the core
 src/core/google-socket/ledger.ts	fs_import	1	W7: filesystem boundary moves to the local app (broker ledger and mint audit file under the private home)
 src/core/google-socket/preconditions.ts	fs_import	1	W7: filesystem boundary moves to the local app (activation gate checks the mode of GBRAIN_HOME)
 src/core/google-socket/server.ts	fs_import	1	W7: filesystem boundary moves to the local app (socket bind in the private run dir, like cli-socket/server.ts)

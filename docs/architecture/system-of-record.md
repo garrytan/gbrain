@@ -351,11 +351,14 @@ or a physical projection that leaves attribution untouched):
 - `src/core/timeline-dedup-repair.ts` (1): runs only from schema migration v139, before migration v193 adds the attribution columns, so it has no actor to record.
 - `src/core/timeline-write-through.ts` (2): the timeline write-through's page row splice and entry insert run in one `maintenanceTransaction`.
 - `src/core/trust/claim-origin-rows.ts` (1): the lower trust a `## Facts` cell names is set on the rows just inserted, inside the page's coordinated publication or `extract_facts`' own maintenance transaction.
-- `src/core/trust/fence-guard.ts` (2): the guarded fence re-projection detaches or moves higher-tier fact rows inside the page's coordinated publication.
+- `src/core/trust/fence-guard.ts` (3): the guarded fence re-projection detaches, moves or gives back higher-tier fact rows inside the page's coordinated publication.
 - `src/core/trust/held-removals.ts` (1): an owner accept of a held take or timeline removal re-projects the row as the page says in a coordinated (managed) or attributed (unmanaged) transaction under the page key.
 - `src/core/trust/owner-actions.ts` (1): an owner release inserts the held fact database-only at user_confirmed in an attributed transaction (unmanaged) or, on a managed brain, in a coordinated one only for a hold with no entity slug or whose page is missing; every other managed fact release is a journaled `trust_release` publication (`src/core/trust/release-publish.ts`) that writes the fence row to the file first; an index-existing release binds the cell's previewed fields and refuses `preview_changed` when the cell moved, and the database-only release re-checks the approval on the locked hold.
 - `src/core/trust/supersede-handlers.ts` (4): owner accept/undo of a trust proposal re-tiers the new fact (or take) inside the checked supersede's (or takes publication's) transaction; the accept of a held share (GST-2897 B) widens the held fact's visibility in its own attributed transaction.
 - `src/core/trust/timeline-projection.ts` (2): `gbrain extract` timeline walks (file, incremental, stale) and the per-entry fallback write through it: one `maintenanceTransaction` per page tier.
+- `src/core/brain-copy/bring-back.ts` (5): the way back from the Rust engine adds the older versions a page got there, takes the old file and the name on the way from a page that was renamed there, gives a fact of a page that holds facts about others its subject and private mark, and ends a fact that was forgotten or isn't valid there any more. All run in `writeRows`, one transaction in `withCoordinatedWrite` with maintenance attribution, on managed and unmanaged brains.
+- `src/core/brain-copy/bring-check.ts` (1): an older version that is private on the Rust engine and still open here is marked private in the same `writeRows`.
+- `src/core/brain-copy/bring-close.ts` (3): the way back first marks the pages, facts and older versions private that are private in one of the two brains, in `writeRows`.
 <!-- write-attribution-covered:end -->
 
 Unattributed (on unmanaged brains these would write with `NULL` attribution).

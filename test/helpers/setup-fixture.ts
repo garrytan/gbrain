@@ -1,9 +1,14 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { loginOwnerId } from '../../src/commands/setup-serves.ts';
 import { runCli, type CliResult } from './cli-spawn.ts';
 
 export const CLI = resolve(import.meta.dir, '..', '..', 'src', 'cli.ts');
+
+/** What setup adds to the entry on a brain it creates for one person (test/setup-ties-owner.test.ts). */
+export const TIED_ARGS = ['--stdio-member', loginOwnerId()!];
+export const TIED_ENV = { GBRAIN_BRAIN_ID: 'host' };
 
 export interface Box { root: string; home: string; gbrainHome: string; bin: string }
 

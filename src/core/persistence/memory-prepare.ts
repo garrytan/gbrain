@@ -4,7 +4,7 @@ import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import { pageIdentityError, rememberAcceptsPageCreatedSince } from './page-identity.ts';
 import { assertPageRevision } from '../page-state/types.ts';
-import { assertFactNotWithdrawn, decideReplacement, decideSingleFact, factDedupProvenanceSql, prepareFactEmbedding, type FactCandidate, type FactDecision, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { alikeReplaced, assertFactNotWithdrawn, decideReplacement, decideSingleFact, factDedupProvenanceSql, prepareFactEmbedding, type FactCandidate, type FactDecision, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { storedMemberCallerAccess } from './page-visibility.ts';
@@ -70,6 +70,11 @@ function outcome(id: number, status: 'inserted' | 'duplicate' | 'superseded', en
     ...(entitySlug === null ? { warnings: [p.entity_warning === 'ENTITY_LINK_FAILED' ? 'ENTITY_LINK_FAILED' : 'NO_ENTITY'], hint: NO_ENTITY_HINT } : {}),
     protocol_version: 1 };
 }
+
+/** What the reply says about facts that sound like the new one, or stood beside the one it replaced, and may be the user's own. */
+const alikeText = (ids: number[]) => ids.length === 1
+  ? `fact #${ids[0]} sounds alike and stays current too. If this one corrects it, call remember again with replaces: "${ids[0]}"; if both are true, leave them; if you can't tell, ask the user`
+  : `facts ${ids.map(id => `#${id}`).join(', ')} sound alike and stay current too. For each one that this one corrects, call remember again with replaces: its id; leave those that are still true; if you can't tell, ask the user`;
 
 /** The date a fact on `slug` has when its caller states none (#10288): the page's own fact date, as the projection of its empty fence cell gives it. */
 export async function unstatedFactDate(engine: BrainEngine, p: Record<string, unknown>, slug: string, snapshot: { page: { frontmatter: Record<string, unknown> } } | null): Promise<Date | null> {
@@ -147,11 +152,14 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const replaces = p.replaces !== undefined && p.replaces !== null ? Number(p.replaces) : null;
   const userSaid = p.content_origin === 'user_said';
   const writerTier = requestChannelTrust(row)?.tier ?? 'unknown';
-  const replace = (e: BrainEngine, target: number, lock: boolean) =>
-    decideReplacement(e, row.source_id, input, target, { pageSlug: row.slug, remote: row.authority.remote === true, lock, excludePrivate, slugPrefixes: row.authority.slugPrefixes, userSaid });
+  const replace = (e: BrainEngine, target: number, lock: boolean, endsCopy = false) =>
+    decideReplacement(e, row.source_id, input, target, { pageSlug: row.slug, remote: row.authority.remote === true, lock, excludePrivate, slugPrefixes: row.authority.slugPrefixes, userSaid, endsCopy });
   const decideClaim = async (e: BrainEngine, lock = false) => {
     const run = async () => {
-      if (replaces !== null) return replace(e, replaces, lock);
+      if (replaces !== null) {
+        const named = await replace(e, replaces, lock, !isGuessOrigin(p.content_origin));
+        return lock || named.status !== 'superseded' ? named : { ...named, alike: await alikeReplaced(e, row.source_id, input, named.candidate!, excludePrivate) };
+      }
       // The same claim saved earlier without an entity is this fact unlinked: linking it supersedes that copy,
       // so no subjectless duplicate is left whose forget would withdraw the claim from every entity.
       const unlinked = input.entity_slug === null ? null : await activeUnlinkedCopy(e, row.source_id, input, excludePrivate);
@@ -197,13 +205,27 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // Without a fact vector the slot has no cosine; a lexical same-subject match still contests a more trusted fact (never supersedes).
   const lexical = (tx: BrainEngine) => decision.status === 'inserted' && !dedupEmbedding && replaces === null ? lexicalContestCandidate(tx, row.source_id, input, writerTier) : Promise.resolve(null);
   const lexicalOld = await lexical(engine);
-  // What the user says settles a disagreement: the facts that stood beside the replaced one end with it.
-  const settled = (e: BrainEngine, d: Awaited<ReturnType<typeof decide>>, lock: boolean) => userSaid && status === 'superseded' ? disagreeing(e, d.candidate!.id, lock) : Promise.resolve([]);
-  const settles = await settled(engine, decision, false);
+  // What the user says settles a disagreement: the guesses that stood beside the replaced fact end with it, and so does a
+  // saved copy of the new claim. A fact the user may have said stays, and the reply names it.
+  const settled = async (e: BrainEngine, d: FactDecision, lock: boolean) => {
+    if (status !== 'superseded') return { ends: [], stays: [] };
+    const beside = (userSaid ? await disagreeing(e, d.candidate!.id, lock) : []).filter(f => f.id !== d.copy?.id);
+    const mayEnd = (f: { fact: string; write_origin?: unknown }) => !saveKeepsFact({ origin: p.content_origin, named: false, sameClaim: words(f.fact) === words(input.fact) }, f.write_origin);
+    const copy = d.copy && !supersessionGuarded(writerTier, d.copy.trust_tier) && (d.copy.source_markdown_slug ?? row.slug) === row.slug ? [d.copy] : [];
+    return { ends: [...copy, ...beside.filter(mayEnd)], stays: beside.filter(f => !mayEnd(f)).map(f => f.id) };
+  };
+  const { ends: settles, stays } = await settled(engine, decision, false);
   // A guess that only repeats the kept claim, now with its entity, disagrees with nothing.
   const guessKept = contested && guessKeeps(decision) && !supersessionGuarded(writerTier, decision.candidate!.trust_tier);
   const agrees = guessKept && sameWords(decision.candidate!);
-  const contestedOld = contested ? agrees ? null : decision.candidate! : lexicalOld;
+  // Two things the user said may both be true, so they are not marked as a disagreement.
+  const contestedOld = contested ? agrees || userSaid && guessKept ? null : decision.candidate! : lexicalOld;
+  // One claim can stand in several wordings, and a correction ends one at a time: the reply names every one that stays current, not only the nearest.
+  // A remote caller can't read or replace a private fact outside its own member page, so there the reply doesn't add any.
+  const unreadable = row.authority.remote === true && input.visibility !== 'world' && p.member_page !== true;
+  const others = heldFor || unreadable || isGuessOrigin(p.content_origin) ? [] : (decision.alike ?? []).map(c => c.id);
+  const ended = new Set([...(status === 'superseded' ? [decision.candidate!, ...settles] : []), ...(contestedOld ? [contestedOld] : [])].map(f => Number(f.id)));
+  const alike = [...new Set([...(userSaid && guessKept ? [decision.candidate!.id] : stays), ...others])].filter(id => !ended.has(id));
   // GST-2875: a world write restating a more trusted private claim is stored private; its proposal carries the widening.
   const restated = (tx: BrainEngine) => decision.status !== 'duplicate' && input.visibility === 'world' ? restatedPrivateCopy(tx, row.source_id, input.fact, input.entity_slug, writerTier) : Promise.resolve(null);
   const restatedOld = await restated(engine);
@@ -220,7 +242,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     if (embedding && JSON.stringify(await tx.executeRaw(`${embeddingConfigSql} FOR SHARE`)) !== observedEmbeddingConfig) conflict(row);
     const current = await decide(tx, true);
     if (candidateState(current) !== candidateState(decision)) conflict(row);
-    if ((await settled(tx, current, true)).map(f => f.id).join() !== settles.map(f => f.id).join()) conflict(row);
+    const now = await settled(tx, current, true);
+    if (now.ends.map(f => f.id).join() !== settles.map(f => f.id).join() || now.stays.join() !== stays.join()) conflict(row);
     if ((await lexical(tx))?.id !== lexicalOld?.id) conflict(row);
     if ((await restated(tx))?.id !== restatedOld?.id) conflict(row);
     if (await intoNoFile(tx) !== privateOrigin) conflict(row);
@@ -310,9 +333,10 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     const held = heldFor && !restatedOld ? await recordHeldShare(tx, { sourceId: row.source_id, factId: id, tier: writerTier, member: heldFor, pageless: !fence || databaseOnly }) : null;
     const flagged = gate.assessment.verdict === 'allow' ? undefined : gateField(gate.assessment, `f${id}`, await recordFlaggedRow(tx, gate, { table: 'facts', id, sourceId: row.source_id }), await loadAgentActivationMode(tx));
     const superseded = status === 'superseded' ? decision.candidate! : undefined;
-    return { ...outcome(id, status, input.entity_slug, validUntil, degraded, p, superseded?.id,
-      superseded !== undefined && superseded.entity_slug == null && input.entity_slug !== null), ...claims, ...fence?.fencesNormalized,
-      ...(guessKept && !agrees ? { status_text: `remembered as fact #${id}; fact #${contestedOld!.id} says otherwise and stays current too. If the user said this one, save it again with content_origin user_said; otherwise tell the user that they disagree` } : {}),
+    const saved = outcome(id, status, input.entity_slug, validUntil, degraded, p, superseded?.id, superseded !== undefined && superseded.entity_slug == null && input.entity_slug !== null);
+    if (contestedOld && guessKept) saved.status_text = `remembered as fact #${id}; fact #${contestedOld!.id} says otherwise and stays current too. If the user says that this one replaces it, call remember again with content_origin: "user_said" and replaces: "${contestedOld!.id}"; if both are true, leave them; otherwise tell the user that they disagree`;
+    return { ...saved, ...claims, ...fence?.fencesNormalized,
+      ...(alike.length ? { similar_fact_ids: alike.map(String), status_text: `${saved.status_text}; ${alikeText(alike)}` } : {}),
       ...(databaseOnly ? { database_only: true, note: privateOrigin ? PRIVATE_ORIGIN_NOTE : CONNECTOR_PAGE_FACT_NOTE } : {}),
       ...(contestedBy ?? widenedBy ? { contested: contestedBy ?? widenedBy } : {}), ...(flagged ? { gate: flagged } : {}),
       ...(held ? { status_text: `held as fact #${id}: it is about member ${held.member}, so it stays private until the brain owner shares it (gbrain trust confirm ${held.proposal_ref})`, held } : {}),

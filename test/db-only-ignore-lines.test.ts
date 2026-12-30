@@ -94,6 +94,23 @@ describe('the .gitignore line of a source below the Git root', () => {
     expect([ignored(repo, 'brain/contracts/lease.md'), ignored(repo, 'brain/meetings/kickoff.md')]).toEqual([true, true]);
   });
 
+  test('a folder that the gbrain.yml at the Git root names is not one of the source with the same name', () => {
+    const repo = repoWith('same-name', 'brain');
+    writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/\n');
+    for (const dir of ['media', 'brain/media']) { mkdirSync(join(repo, dir)); writeFileSync(join(repo, dir, 'note.md'), 'Synthetic note.\n'); }
+    manageGitignoreAtGitRoot(join(repo, 'brain'), 'pglite');
+    expect([ignored(repo, 'media/note.md'), ignored(repo, 'brain/media/note.md'), ignored(repo, 'brain/meetings/kickoff.md')]).toEqual([true, false, true]);
+  });
+
+  test('a comment that begins like the folder on disk is not its rule', () => {
+    const repo = repoWith('comment', '');
+    mkdirSync(join(repo, '#meetings'));
+    writeFileSync(join(repo, '#meetings', 'note.md'), 'Synthetic note.\n');
+    writeFileSync(join(repo, '.gitignore'), '#meetings/\n');
+    manageGitignoreAtGitRoot(repo, 'pglite');
+    expect(ignored(repo, '#meetings/note.md')).toBe(true);
+  });
+
   test('an invalid gbrain.yml in one place does not hide the other', () => {
     const repo = repoWith('one-broken', 'brain');
     writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - docs/\n  db_only:\n    - docs/\n');
@@ -125,8 +142,17 @@ describe('a gbrain.yml folder written with a leading ./ or /', () => {
     expect(() => read('storage:\n  db_tracked:\n    - people/\n  db_only:\n    - ./people\n')).toThrow(StorageConfigError);
   });
 
-  test('declares nothing when no folder name is left', () => {
-    for (const entry of ['./', '/', '.']) expect(read(`storage:\n  db_only:\n    - ${entry}\n    - .private/\n`).db_only).toEqual(['.private/']);
+  test('names the same folder when it asks for all that is in it, and keeps those files out of Git', () => {
+    for (const [i, entry] of ['meetings/*', 'meetings/**', 'meetings/**/'].entries()) {
+      expect(read(`storage:\n  db_only:\n    - ${entry}\n`).db_only).toEqual(['meetings/']);
+      const repo = repoWith(`stars-${i}`, '', entry);
+      manageGitignoreAtGitRoot(repo, 'pglite');
+      expect([ignored(repo, 'meetings/kickoff.md'), ignored(repo, 'people/alice-example.md')]).toEqual([true, false]);
+    }
+  });
+
+  test('declares nothing when no folder name is left, or when it leaves the source', () => {
+    for (const entry of ['./', '/', '.', '../shared/', 'a/../../b/']) expect(read(`storage:\n  db_only:\n    - ${entry}\n    - .private/\n`).db_only).toEqual(['.private/']);
   });
 });
 

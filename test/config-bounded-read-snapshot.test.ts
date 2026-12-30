@@ -1,11 +1,10 @@
 /**
- * `getConfig(key, { timeoutMs })` is the privacy notice's bounded config read (search/ignored-privacy-labels.ts sourceHasRepo).
- * Master's notice read was one raw statement the server ended at the bound. Inside a request config snapshot that was never
+ * `getConfig(key, { timeoutMs })` is a bounded config read: one statement the server ends at the bound. Inside a request config snapshot that was never
  * seeded, the plain read waits on the snapshot's bulk read first, and that bulk read (`getAllConfig`) has no bound, so a locked
- * `config` table kept the notice past its bound.
+ * `config` table would keep the caller past its bound.
  *
  * A bounded read therefore takes no part in the request snapshot at all: it always sends its own bounded statement and answers
- * what the table holds now. The cost is one extra bounded statement per notice read under a seeded or loaded snapshot.
+ * what the table holds now. The cost is one extra bounded statement per bounded read under a seeded or loaded snapshot.
  *
  * Protects: a bounded read under an unseeded, seeded or loaded snapshot sends exactly its own statement with the
  * transaction-local bound, never the whole-table read, and answers the live value; after a write made mid-request (even while

@@ -29,7 +29,9 @@ serve-side extraction, `memory.auto_writeback`) — is documented in
    each arm carries an honest confidence: alias 0.9, exact title 0.8,
    slug-suffix 0.6, +0.05 when mentioned in ≥2 turns or the newest turn.
    Lowercase mentions ("remind me what alice said") probe the alias table
-   only, and only when the alias is unique across every source in play.
+   only, and only when the alias is unique across every source in play. A
+   lowercase full name ("call alice example") also matches the exact title of a
+   person, company or organization page, when no other page has that title.
    Ambiguity injects nothing — silence beats a wrong pointer. Kill switch for
    lowercase mentions and last names: `retrieval_reflex_lexical_arms`
    (default on).
@@ -93,13 +95,18 @@ this channel production-grade rather than spammy-and-invisible:
 
 - **Cross-turn dedupe.** The hook reads its OWN previous injections back out
   of the session transcript (Claude Code records them as structured
-  `hook_additional_context` attachments; only gbrain-marked blocks count) and
-  passes them as prior context — so a page is volunteered once per session,
-  not once per mention. The dedupe horizon is bounded (the recent transcript
-  window, byte-capped), so a marathon session can eventually re-volunteer its
-  oldest injections. The extraction is structural, never substring matching
-  over raw turn text, so a short slug appearing in a tool payload can't
-  over-suppress.
+  `hook_additional_context` attachments, Codex as `developer` messages; only
+  gbrain-marked blocks count) and passes them as prior context — so a page is
+  volunteered once per session, not once per mention. A pointer ends with the
+  version of the page's text it showed (`[version 3b2666.69aaad]`): once somebody
+  changes the page, it comes back one time, marked "changed since you read it".
+  A tag is no change, and neither is what the session saved itself or has read
+  since. A compaction starts the
+  count again, because the model no longer holds what was injected before it.
+  The dedupe horizon is bounded (the recent transcript window, byte-capped),
+  so a marathon session can eventually re-volunteer its oldest injections. The
+  extraction is structural, never substring matching over raw turn text, so a
+  short slug appearing in a tool payload can't over-suppress.
 - **The feedback loop.** The serve logs each DELIVERED block's volunteered
   pages and pointers to `context_volunteer_events` under the hook's channel
   (`claude-code` by default; a codex hook registration passes

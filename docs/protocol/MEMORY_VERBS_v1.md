@@ -358,10 +358,10 @@ near-duplicates may insert; dedup and supersession ride embedding similarity).
   `valid_from` is as of now (or of the date the page itself has) and is saved
   with that date, so the same sentence next month is a new figure. Dates count
   to the second. GBrain reads no date or number from the text.
-  Text that differs supersedes by the reference rule: same entity + same kind +
-  similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example"), unless
-  the new one [may not end it](#what-may-end-a-fact-additive). When gbrain
+  Text that differs ends a fact only when that one is `inferred` or
+  `tool_output`: same entity + same kind + similarity above the dedup threshold
+  + different text = the new fact supersedes the old. A fact the user may have
+  said [stays](#what-may-end-a-fact-additive) until `replaces` names it. When gbrain
   had only extracted the same fact from a page, the response is `superseded` too:
   the caller's fact replaces that one, so a change of the page can't remove it.
 - Omitted optional inputs echo as `null`, never absent.
@@ -427,7 +427,10 @@ that replaced it), `target_expired`, `replaces_entity_mismatch`,
 `replaces_cross_page` (forget the old fact, then remember),
 `replaces_visibility_mismatch` (an explicit `visibility` that differs from the
 target's; pass the target's visibility), and
-`replaces_duplicate` (another active fact already states the new claim). The
+`replaces_duplicate` (an `inferred` or `tool_output` call, and another active
+fact already states the new claim). When both facts are saved already, any
+other call with `replaces` ends the target and leaves one copy of the new
+claim. The
 target sent again with nothing changed is `status: duplicate` and changes
 nothing; any change, a single symbol, date or number included, replaces it. When
 only the spelling, a date or a claim field changes, the new fact keeps the
@@ -466,20 +469,42 @@ the same parameter, listed on the full surface only.
 
 #### What may end a fact (additive)
 
-What the user said is ended only by the user, or by a save that names it.
-`content_origin` decides, on both facts:
+Two different facts stay two, also when they sound alike: "works in Lisbon" and
+"works in Porto" can be a correction or two jobs, and closeness can't tell which.
+What the user may have said is ended only by a save that names it (`replaces`),
+by `forget`, or by the same claim told again. `content_origin` decides, on both facts:
 
 | New fact | Old fact `user_said`, or with no `content_origin` | Old fact `inferred` or `tool_output` |
 |---|---|---|
-| `user_said` | superseded | superseded |
+| `user_said` | both stay; superseded when `replaces` names it | superseded |
 | no `content_origin` | both stay; superseded when `replaces` names it | superseded |
 | `inferred`, `tool_output` | both stay, `replaces` or not | superseded |
 
-When both stay, `status` is `inserted`, `contested` names the older fact and
-`status_text` says that they disagree. `recall` marks both as `contested`, and
-nothing waits for an approval. If the user said the new one, remember it again
-with `content_origin: "user_said"`: that ends the older fact and the unmarked
-copy together. A fact saved without `content_origin` counts as something the
+When both stay, `status` is `inserted` and nothing waits for an approval.
+
+- The new fact is `user_said`: `similar_fact_ids` and `status_text` name the
+  older ones that sound like it, nearest first, and nothing is marked as a
+  disagreement. For each one the new fact corrects, call `remember` again with
+  the same words and `replaces: <id>`. That fact ends and one copy of the new one
+  stays. Leave those that are still true. If you can't tell, ask the user. Don't
+  `forget` an older fact to correct it: a forgotten claim can't be saved again.
+- Any other new fact: `contested` names the older fact, `status_text` says that
+  they disagree, and `recall` marks both as `contested`. If the user says that
+  the new one replaces the older one, call `remember` again with
+  `content_origin: "user_said"` and `replaces: <id>`.
+
+One claim can be saved in several wordings, and `replaces` ends one fact at a
+time. So a save that names a fact with `replaces` also answers with
+`similar_fact_ids`: the current facts that sound like the one it ended. A save
+with no `content_origin` lists the others there too, beside the one `contested`
+names. The list holds at most five facts, all with the new one's visibility, and
+is empty under an embedding model gbrain has no match threshold for. An
+`inferred` or `tool_output` save corrects nothing and lists none.
+
+When the user confirms or replaces a fact that stood beside others, the guesses
+among them end. A fact the user may have said stays, and `similar_fact_ids`
+names it. `replaces` is accepted on every surface, also where the tool list
+doesn't show it. A fact saved without `content_origin` counts as something the
 user may have said, because most facts saved before agents saw the field carry
 none. A save that only repeats the same text and adds an entity or a typed
 claim still links the copy as above, and the trust tiers still apply: a fact
@@ -538,8 +563,8 @@ Optional response fields; clients must ignore any they do not know.
   and `recall`, `forget` and `replaces` work as for any fact.
 
 A fact saved for an entity with no page is stored and recalled like any
-other. If the call sets no `visibility` and the caller can read a private page
-about the entity in another source, the fact is saved private and a
+other. If the call sets no `visibility` and the caller can read a page
+about the entity in another source that is private or limited to some people, the fact is saved private and a
 `private_page_elsewhere` notice says how to save it on that page (`source_id`)
 or for everyone (`visibility: "world"`). Where the source's pages are in Git, the reply also carries one
 `entity_page_missing` notice per entity per session. While the fact is in the
@@ -720,7 +745,8 @@ record view, below):
   `complete` sets `degraded: true` and adds a `[gbrain notice mention_index]`
   block. Coverage means recognized names within the caller's source.
 - `open_threads` (best-effort in v1): active commitment-kind facts + timeline
-  entries from the last 90 days, capped at 3.
+  entries from the last 90 days, capped at 3. `recorded_at` (additive) is when the
+  fact or entry was saved; `date` is the day it happened.
 
 #### entity identity fields (additive)
 
@@ -1152,7 +1178,7 @@ calls an LLM.
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters
-open-thread events to those after the cursor. **Private notes go to the brain
+open-thread events to those dated or saved after the cursor. **Private notes go to the brain
 owner only**: a trusted-local caller (`remote === false`) gets them on every arm,
 a remote caller whose credential reads as the owner gets what that credential
 reads, and every other caller gets the world view. `include_private: false`, or
@@ -1295,7 +1321,7 @@ the off-by-default hook push ([push context](../guides/push-context.md)).
 
 "What changed since T" for heartbeats — pages updated after
 the cursor (oldest first) + facts recorded after the cursor + open-thread
-events after the cursor. Lets a periodic wake maintain warm state in
+events dated or saved after the cursor. Lets a periodic wake maintain warm state in
 O(changes) instead of re-deriving. Provide `since` (ISO 8601) OR a
 `session_id` whose cursor carries the last wake. Delivery is **at-least-once**:
 when a budget or the fetch limit drops pages, `has_more: true` is set and the

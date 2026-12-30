@@ -8,11 +8,11 @@ use crate::rows::{
     Body, Chunk, Fact, FollowedTo, Link, Loading, Page, Row, Saving, Settings, Take, TimelineEntry,
     Version,
 };
-use crate::store::{Reader, Result, STORE, Snapshot, Store, Tables, Writer, refuse};
+use crate::store::{COPIED_TO, Called, Reader, Result, STORE, Snapshot, Store, Tables, Writer, refuse};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// A page and all that it owns. The numbers are those of the other database.
@@ -31,7 +31,7 @@ pub struct Whole {
 pub const COPIED_AT: u64 = 1;
 
 /// Whether the row came from another database, which has written it into `kept` as it was.
-pub(crate) fn is_copied(kept: &Value) -> bool {
+pub fn is_copied(kept: &Value) -> bool {
     kept.get("postgres").is_some()
 }
 /// What the other database said about it stays with it, also if the file has it in other words.
@@ -80,7 +80,7 @@ fn unnote(kept: &mut Value) {
     }
 }
 /// The number of a row in the table of its page, as the file or the other database has it.
-pub(crate) fn row_num(kept: &Value) -> Option<u64> {
+pub fn row_num(kept: &Value) -> Option<u64> {
     if let Some(n) = kept.get("row_num") {
         return n.as_u64();
     }
@@ -240,6 +240,11 @@ on_page!(
     ]
 );
 
+/// The save that has a page's file and isn't in Git.
+pub fn copied_save(page: u64) -> String {
+    format!("copied-{page}")
+}
+
 type Numbered<T> = Vec<(u64, T)>;
 /// Those that a new text can take away, and what it says besides those that stay.
 pub(crate) fn with_copied<T: OnPage + Clone>(
@@ -349,7 +354,7 @@ fn found<T: OnPage>(mut rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Pri
 }
 
 impl Writer<'_> {
-    fn is_loading(&self) -> Result<()> {
+    pub(crate) fn is_loading(&self) -> Result<()> {
         if self.r.get::<Loading>(STORE, 0)?.is_none() {
             return refuse("a_brain_is_there: only one that was begun is loaded");
         }
@@ -366,6 +371,10 @@ impl Writer<'_> {
     }
     /// Links and entries go by the numbers they have, and those pages can come later.
     pub fn load_page(&mut self, id: u64, w: &Whole) -> Result<()> {
+        self.load_page_at(id, w, COPIED_AT)
+    }
+    /// `text` is the number that the indexes have its words under.
+    pub fn load_page_at(&mut self, id: u64, w: &Whole, text: u64) -> Result<()> {
         self.is_loading()?;
         if id == 0 || id >= u64::from(u32::MAX) {
             return refuse(format!("number_too_high: page {id}"));
@@ -377,7 +386,7 @@ impl Writer<'_> {
         self.put_chunks(id, &w.chunks)?;
         let page = Page {
             updated_lsn: COPIED_AT,
-            text_lsn: COPIED_AT,
+            text_lsn: text,
             versions: w.versions.len() as u64,
             ..w.page.clone()
         };
@@ -455,17 +464,36 @@ impl Writer<'_> {
     /// Everything is in. Unlike `whole`, it changes no fact and no mark: the other database has settled those.
     pub fn copied(&mut self) -> Result<()> {
         self.is_loading()?;
+        // From now on it's noted which of them change.
+        let last = self.counter("number")?;
+        self.count(COPIED_TO, last.max(1))?;
+        self.forget_touched();
         self.drop_row::<Loading>(STORE, 0).map(|_| ())
     }
 }
 
+/// A page or fact that isn't as it was copied any more, or has come since.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Now {
+    Page(Box<Page>),
+    Fact(Box<Fact>),
+    /// Purged, or dropped with what it was on.
+    Gone,
+}
+
 /// Notes the saves that keep private pages out of Git, and writes all that Git doesn't have beside the store. Their numbers are those that `load_file` was
-/// given: from `COPIED_AT + 1` on, in the order they come in.
-pub fn write_beside(store: &Store, dir: &Path, at: u64, all: Vec<Saving>) -> Result<()> {
-    let mut waiting = AllWaiting::new();
+/// given: from `after + 1` on, in the order they come in. `waiting` is what is there already and stays.
+pub fn write_beside(
+    store: &Store,
+    dir: &Path,
+    at: u64,
+    after: u64,
+    mut waiting: AllWaiting,
+    all: Vec<Saving>,
+) -> Result<()> {
     store.write(redb::Durability::Immediate, |w| {
         w.is_loading()?;
-        let mut lsn = COPIED_AT;
+        let mut lsn = after;
         for saving in all {
             lsn += 1;
             w.waits_for_git_as(&saving.save.id)?;
@@ -592,9 +620,78 @@ impl<T: Tables> Reader<T> {
             ("settings", all::<Settings, T>(self)?),
         ]))
     }
+    /// The same for these pages with all that is on them, and for these facts. `counted` reads the whole brain.
+    pub fn counted_of(&self, ids: &BTreeSet<u64>) -> Result<BTreeMap<&'static str, u64>> {
+        fn on<R: Row, T: Tables>(r: &Reader<T>, id: u64) -> Result<u64> {
+            let mut n = 0;
+            r.scan::<R>((id, 0), Some(id), |_, _, _| {
+                n += 1;
+                Ok(true)
+            })?;
+            Ok(n)
+        }
+        let (mut all, mut facts) = (BTreeMap::new(), BTreeSet::new());
+        for id in ids {
+            for (kind, n) in [
+                ("pages", on::<Page, T>(self, *id)?),
+                ("chunks", on::<Chunk, T>(self, *id)?),
+                ("versions", on::<Version, T>(self, *id)?),
+                ("links", on::<Link, T>(self, *id)?),
+                ("entries", on::<TimelineEntry, T>(self, *id)?),
+                ("takes", on::<Take, T>(self, *id)?),
+            ] {
+                *all.entry(kind).or_default() += n;
+            }
+            for f in self.facts_of(*id)?.into_iter().chain([*id]) {
+                let fact = self.get::<Fact>(f, 0)?;
+                if fact.is_some_and(|fact| f == *id || fact.page == *id) {
+                    facts.insert(f);
+                }
+            }
+        }
+        all.insert("facts", facts.len() as u64);
+        Ok(all)
+    }
+    /// The last page of this name, if it's deleted and came with the copy, or 0. What its file doesn't say is only on that one.
+    pub(crate) fn copied_and_deleted(&self, source: &str, slug: &str) -> Result<u64> {
+        let mut last = (0, 0);
+        let mut was_copied = false;
+        for (page, how) in self.called(source, slug)? {
+            let Some(row) = self
+                .get::<Page>(page, 0)?
+                .filter(|_| how == Called::Deleted)
+            else {
+                continue;
+            };
+            if (row.updated_lsn, page) > last {
+                last = (row.updated_lsn, page);
+                was_copied = is_copied(&row.kept) && !row.words_purged;
+            }
+        }
+        Ok(if was_copied { last.1 } else { 0 })
+    }
 }
 
 impl Snapshot<'_> {
+    /// The highest number that a page or fact came with, if this is a copy that notes what changes in it.
+    pub fn copied_to(&self) -> Result<Option<u64>> {
+        Ok(Some(self.counter(COPIED_TO)?).filter(|n| *n > 0))
+    }
+    /// The next of them after this number, in their order. A row can be as it was all the same: somebody may have put it back.
+    pub fn touched_after(&self, number: u64, most: usize) -> Result<Vec<(u64, Now)>> {
+        let mut all = Vec::new();
+        for id in self.reader.touched_after(number, most)? {
+            let now = if let Some(p) = self.reader.get::<Page>(id, 0)? {
+                Now::Page(Box::new(p))
+            } else if let Some(f) = self.reader.get::<Fact>(id, 0)? {
+                Now::Fact(Box::new(f))
+            } else {
+                Now::Gone
+            };
+            all.push((id, now));
+        }
+        Ok(all)
+    }
     /// The highest number a page or fact has. Pages come before facts, and both in the order of their numbers, so a load goes on after it.
     pub fn numbered_to(&self) -> Result<u64> {
         self.counter("number")

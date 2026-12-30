@@ -10,10 +10,10 @@
  */
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hold } from '../src/cli/rust-next/client.ts';
+import { ask, hold, keeper } from '../src/cli/rust-next/client.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'rs-'));
 const brain = join(root, 'b');
@@ -124,6 +124,31 @@ test('an engine that needs long to start is left alone, and the caller is told t
     writeFileSync(join(dir, 'taken'), '#!/bin/sh\necho \'{"error":{"code":"brain_in_use","message":"another process has this brain open"}}\' >&2\nexit 75\n', { mode: 0o755 });
     expect((await hold({ dir, bin: join(dir, 'taken') }, 500).then(() => null, e => e)).code).toBe('rust_engine_starting');
   } finally { process.kill(started()[0]!, 'SIGKILL'); }
+}, 60_000);
+
+test('whoever keeps the engine open keeps the next one too once a request has started it, and starts none himself', async () => {
+  const dir = mkdtempSync(join(root, 'kept-')), bin = join(dir, 'engine'), open = new Set<object>();
+  writeFileSync(bin, `#!/bin/sh\necho $$ >> ${join(dir, 'started')}\nexec sleep 50\n`, { mode: 0o755 });
+  const engine = () => Bun.listen({ unix: join(dir, 'engine.sock'), socket: { open(s) { open.add(s); }, close(s) { open.delete(s); }, data(s) { s.write('{"version":1}\n'); } } });
+  const settled = async (count: number) => { for (const until = Date.now() + 5000; open.size !== count && Date.now() < until;) await Bun.sleep(10); await Bun.sleep(50); expect(open.size).toBe(count); };
+  let it = engine();
+  try {
+    const letGo = await hold({ dir, bin });
+    const kept = keeper({ dir, bin });
+    await kept.again(); await kept.again();
+    await settled(2);
+    it.stop(true); rmSync(join(dir, 'engine.sock'), { force: true });
+    await kept.again();
+    await settled(0);
+    expect(existsSync(join(dir, 'started'))).toBe(false);
+    it = engine();
+    await ask({ dir, bin }, { op: 'version' });
+    await settled(1);
+    await kept.again();
+    await settled(2);
+    letGo(); kept.letGo();
+    await settled(0);
+  } finally { it.stop(true); }
 }, 60_000);
 
 test('a server is there before its engine is, and a tool that was called early gets its answer', async () => {

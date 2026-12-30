@@ -35,6 +35,7 @@ import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
 import { PROACTIVE_CANONICAL_COMPLETENESS_CUE } from './turn-context-envelope.ts';
+import { SEEN_REVISIONS } from './pack-headings.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { CJK_SLUG_CHARS } from '../cjk.ts';
 import { escapeLikePattern } from '../search/sql-ranking.ts';
@@ -135,6 +136,27 @@ export function surnamePushEnabled(): boolean {
   return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
 }
 
+/** Ends a pointer's line: which text of the page it showed, and the page's revision then (6 characters each). */
+const VERSION = /\[version ([0-9a-f]{6})\.([0-9a-f]{6})\]$/m;
+
+/** Every revision that prior context (lower case) names. */
+function seenRevisions(priorLc: string): string[] {
+  const own = priorLc.split(SEEN_REVISIONS).slice(1).flatMap((rest) => rest.split('\n', 1)[0]!.trim().split(' '));
+  return [...new Set([...own, ...[...priorLc.matchAll(new RegExp(VERSION, 'gm'))].map((m) => m[2]!)])].filter(Boolean);
+}
+
+/**
+ * What prior context holds of a page. Shown means the page and its text: a session that was shown an older text is told
+ * once that the page changed. `unknown` was shown without a version, as in blocks of earlier releases, and stays out.
+ */
+function shownBefore(priorLc: string, row: PageRow, seen: readonly string[] | undefined): 'no' | 'this text' | 'older text' | 'unknown' {
+  const slugLc = row.slug.toLowerCase();
+  if (!priorNamesSlug(priorLc, slugLc)) return 'no';
+  const shown = priorLc.split(`→ \`${slugLc}\``).slice(1).flatMap((rest) => VERSION.exec(rest.split('\n', 1)[0]!)?.[1] ?? []);
+  if (!shown.length) return 'unknown';
+  return row.only_tagged || shown.at(-1) === row.text_key || seen?.includes(row.revision_key!) ? 'this text' : 'older text';
+}
+
 export interface ReflexPointer {
   display: string;
   slug: string;
@@ -145,6 +167,10 @@ export interface ReflexPointer {
   arm: ResolveArm;
   /** Base arm confidence (ARM_CONFIDENCE[arm], or SURNAME_PUSH_CONFIDENCE); callers may boost. */
   confidence: number;
+  /** Which text of the page this is (see VERSION), printed so that a later turn can tell whether it changed. */
+  version?: string;
+  /** The session was shown an older text of the page. */
+  changed?: true;
   /**
    * normalizeAlias form of the CANDIDATE that resolved this pointer (v0.43
    * #2095) — lets the volunteer layer join pointers back to window-salience
@@ -334,7 +360,7 @@ async function resolveInScope(
 
   // Federated scope (v0.43 #2095): explicit sourceIds win over the scalar.
   const sourceIds = opts.sourceIds?.length ? opts.sourceIds : [sourceId];
-  const scope: ReflexScope = { sourceIds, privacy };
+  const scope: ReflexScope = { sourceIds, privacy, seen: seenRevisions(priorLc) };
 
   // Ordered set of resolved (source, slug) pairs with arm provenance —
   // alias hits pushed first → higher confidence.
@@ -565,18 +591,17 @@ async function resolveInScope(
 
   const trust = await gatePointerCandidates(engine, resolved, opts); // #5575 gate; then pointers by confidence, suppression + cap
   const suppression = opts.suppression ?? 'slug-and-title';
-  const selected: Array<{ row: PageRow; slug: string; source_id: string; arm: ReflexPointer['arm']; matchedNorm?: string }> = [];
+  const selected: Array<{ row: PageRow; slug: string; source_id: string; arm: ReflexPointer['arm']; matchedNorm?: string; changed: boolean }> = [];
   for (const { slug, source_id, arm, matchedNorm } of await preferEntityTitleMatches(engine, resolved, m => rowByKey.get(keyOf(m.source_id, m.slug)), m => trust.has(pageKey(m)), slugToNorm)) {
     const row = rowByKey.get(keyOf(source_id, slug));
     if (!row || !trust.has(pageKey({ source_id, slug }))) continue;
-    if (priorLc) {
-      if (priorLc.includes(slug.toLowerCase())) continue;
-      if (suppression === 'slug-and-title') {
-        const titleLc = (row.title ?? '').toLowerCase();
-        if (titleLc && wholeWordIncludes(priorLc, titleLc)) continue;
-      }
+    const shown = shownBefore(priorLc, row, scope.seen);
+    if (shown === 'this text' || shown === 'unknown') continue;
+    if (priorLc && shown === 'no' && suppression === 'slug-and-title') {
+      const titleLc = (row.title ?? '').toLowerCase();
+      if (titleLc && wholeWordIncludes(priorLc, titleLc)) continue;
     }
-    selected.push({ row, slug, source_id, arm, matchedNorm });
+    selected.push({ row, slug, source_id, arm, matchedNorm, changed: shown === 'older text' });
     if (selected.length >= maxPointers) break;
   }
   if (!selected.length) return null;
@@ -585,6 +610,7 @@ async function resolveInScope(
     display: displayForRow(s.row, displayByNorm), slug: s.slug, source_id: s.source_id,
     synopsis: safeSynopsis(overlaid[i]!), arm: s.arm,
     confidence: s.arm === 'title-surname' && surnamePush ? SURNAME_PUSH_CONFIDENCE : ARM_CONFIDENCE[s.arm], matchedNorm: s.matchedNorm,
+    ...(s.row.text_key ? { version: `${s.row.text_key}.${s.row.revision_key}` } : {}), ...(s.changed ? { changed: true as const } : {}),
     ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug })),
   }));
   return { pointers, text: renderPointerBlock(pointers) };
@@ -694,6 +720,23 @@ function wholeWordIncludes(haystack: string, needle: string): boolean {
   return new RegExp(`(^|\\W)${esc}(\\W|$)`).test(haystack);
 }
 
+/**
+ * Whether earlier context (lowercased) names this slug, and not only a longer one that contains it:
+ * `companies/acme` is not in `companies/acme-labs` or `companies/acme/notes`, and is in `companies/acme.md`. The
+ * `n` of an escaped line break (JSON tool output) is not part of the slug that follows it. The `[slug] (0.90)` at the
+ * end of a fact line says whom the fact is about; the page itself was not shown there.
+ */
+export function priorNamesSlug(priorLc: string, slugLc: string): boolean {
+  if (!slugLc) return false;
+  for (let at = priorLc.indexOf(slugLc); at !== -1; at = priorLc.indexOf(slugLc, at + 1)) {
+    const end = at + slugLc.length;
+    if (!/(?<!\\)[\p{L}\p{N}\p{M}_-]$/u.test(priorLc.slice(Math.max(0, at - 2), at))
+      && !/^(?:\.(?!md\b))?[\p{L}\p{N}\p{M}_/-]/u.test(priorLc.slice(end, end + 4))
+      && !(priorLc[at - 1] === '[' && /^\] \([01]\.\d\d\)/.test(priorLc.slice(end, end + 8)))) return true;
+  }
+  return false;
+}
+
 /** How an agent on the starter tool list (which does not list get_page) reaches the call a pointer names. */
 export const GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.';
 
@@ -712,15 +755,19 @@ export function renderPointerBlock(pointers: ReflexPointer[]): string {
   return lines.join('\n');
 }
 
+/** Behind a pointer: whether the page changed since this session was shown it, and which text this one is. */
+export const versionNote = (p: Pick<ReflexPointer, 'version' | 'changed'>): string =>
+  `${p.changed ? ' **changed since you read it, what you have of it is out of date**' : ''}${p.version ? ` [version ${p.version}]` : ''}`;
+
 /**
  * One pointer list item. #5575 A6: a labeled pointer carries its compact
  * trust label before the synopsis (an external page's synopsis is wrapped
  * inline as data); an unlabeled one renders as before.
  */
-export function renderPointerLine(p: Pick<ReflexPointer, 'display' | 'slug' | 'synopsis' | 'trust_tier' | 'origin' | 'unconfirmed'>, openFirst = true): string {
+export function renderPointerLine(p: Pick<ReflexPointer, 'display' | 'slug' | 'synopsis' | 'trust_tier' | 'origin' | 'unconfirmed' | 'version' | 'changed'>, openFirst = true): string {
   const trusted = p.trust_tier ? ` ${renderTrustedInline(p.synopsis, { trust_tier: p.trust_tier, origin: p.origin ?? 'legacy', ...(p.unconfirmed ? { unconfirmed: true as const } : {}) })}` : '';
   const syn = p.trust_tier ? (trusted ? ` —${trusted}` : '') : p.synopsis ? ` — ${p.synopsis}` : '';
-  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ''}`;
+  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ''}${versionNote(p)}`;
 }
 
 /**

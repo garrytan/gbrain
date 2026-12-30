@@ -55,6 +55,7 @@ import { readFix } from './ops/op-fix.ts';
 import filingRulesDoc from '../../skills/_brain-filing-rules.json';
 import { gitChildEnv } from './git-env.ts';
 import { DURABILITY_PROTOCOL, HELPER_BANNER, HELPER_REL, PROTOCOL_LINE, renderCommitPushHelper } from './commit-push-helper.ts';
+import { readUpstreamReplaced } from './git/upstream-history.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
 import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 import { describeBackup, exactly, formatBackup, inPushRoots, shq, unknownRoots, type BackupProbe, type BackupStillOn, type BackupUser } from './backup-still-on.ts';
@@ -455,6 +456,11 @@ function installLocalHook(repoPath: string, dryRun: boolean): { status: StepStat
   return { status: 'fixed', detail: `installed local untracked ${relative(repoPath, hookPath)}` };
 }
 
+/** `unharden` leaves this in the repository's Git config: a hook another brain brings back into a shared hooks folder doesn't push here. */
+const UNHARDENED_KEY = 'gbrain.unhardened';
+/** True when the owner took this repository back with `gbrain sources unharden`, or removed its source, since the last `harden`. */
+export const isUnhardened = (repoPath: string): boolean => gitConfigGet(repoPath, UNHARDENED_KEY, true) === 'true';
+
 function uninstallLocalHook(repoPath: string): boolean {
   const { dir } = resolveHooksDir(repoPath);
   const hookPath = join(dir, 'post-commit');
@@ -475,7 +481,7 @@ export function isDurabilityHardened(repoPath: string): boolean {
   try {
     const { dir } = resolveHooksDir(repoPath);
     const hookPath = join(dir, 'post-commit');
-    return existsSync(hookPath) && readFileSync(hookPath, 'utf-8').includes(HOOK_BANNER);
+    return existsSync(hookPath) && readFileSync(hookPath, 'utf-8').includes(HOOK_BANNER) && !isUnhardened(repoPath);
   } catch {
     return false;
   }
@@ -527,7 +533,7 @@ export async function isDurabilityHardenedAsync(repoPath: string): Promise<boole
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     throw durabilityProbeFailure(`The post-commit hook could not be read (${typeof code === 'string' && /^E[A-Z]+$/.test(code) ? code : 'read error'}).`);
   }
-  return hook.includes(HOOK_BANNER);
+  return hook.includes(HOOK_BANNER) && await gitProbe(repoPath, ['config', '--get', '--local', UNHARDENED_KEY]) !== 'true';
 }
 
 /**
@@ -577,7 +583,7 @@ export interface PushLogOutcome {
   /** UTC timestamp parsed from the log line, when found. */
   at?: string;
   /** Where the outcome came from; integrate_conflict is per-repo and never expires by push-log recency. */
-  source?: 'integrate_conflict' | 'credential_refused' | 'push_log';
+  source?: 'integrate_conflict' | 'upstream_rewritten' | 'credential_refused' | 'push_log';
 }
 
 const PUSH_LOG_OK = /^(\S+) \[push\] (?:ok|ok-after-rebase|ok-after-merge|ok-already-on-remote) (\S+)\b/;
@@ -633,6 +639,10 @@ export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcom
   if (conflict && conflict.branch === branch) {
     return { status: 'needs_attention', at: conflict.at, source: 'integrate_conflict',
       detail: `unresolved integrate_conflict on ${branch} (${conflict.paths.join(', ')}): run gbrain git commit-push --push-only --expect-remote ${String(conflict.remote).slice(0, 12)} --resolve <path>=ours|theirs` };
+  }
+  const replaced = repo ? readUpstreamReplaced(repo) : null;
+  if (replaced && replaced.branch === branch) {
+    return { status: 'needs_attention', at: replaced.since, source: 'upstream_rewritten', detail: `upstream_rewritten: ${replaced.refusal.message} ${replaced.refusal.suggestion}` };
   }
   const refused = repo ? readCredentialRefusal(repo) : null;
   if (refused) {
@@ -1157,6 +1167,8 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
   // `git pull` in the shared checkout refuses instead of stashing others' work)
   push('hook', installLocalHook(repoPath, dryRun));
   if (!dryRun) {
+    gitConfigUnset(repoPath, UNHARDENED_KEY);
+    if (isUnhardened(repoPath)) push('hook', { status: 'needs_attention', detail: `${UNHARDENED_KEY} could not be taken out of the repository's Git config, so its commits are not pushed` });
     try {
       gitConfigSet(repoPath, 'gbrain.cliPath', resolveGbrainCliPath());
       gitConfigSet(repoPath, 'rebase.autoStash', 'false');
@@ -1252,7 +1264,7 @@ export function probeBackup(path: string): BackupProbe {
 }
 
 function probeAt(locate: () => { top: string; rel: string } | null): BackupProbe {
-  const probe: BackupProbe = { hook: 'off', repository: null, rel: '', hookPath: null, outside: false, roots: [], credential: null, credentialUsers: [], hookCopy: null };
+  const probe: BackupProbe = { hook: 'off', repository: null, rel: '', hookPath: null, outside: false, roots: [], credential: null, credentialUsers: [], hookCopy: null, obeysMark: false };
   try {
     const at = locate();
     if (!at) return probe;
@@ -1271,6 +1283,8 @@ function probeAt(locate: () => { top: string; rel: string } | null): BackupProbe
     if (list(CRED_MANAGED_KEY, '--local').at(-1) === 'true') probe.credential = ourHelper(list('credential.helper', '--local'));
     let body = '';
     try { body = readFileSync(probe.hookPath, 'utf-8'); } catch (err) { if (!isMissing(err)) throw err; }
+    probe.obeysMark = body.includes(HOOK_BANNER) && body.includes('--push-only --require-clean');
+    if (probe.obeysMark && list(UNHARDENED_KEY, '--local').at(-1) === 'true') return probe;
     if (body.includes(HOOK_BANNER)) Object.assign(probe, { hook: 'on', hookCopy: freeName(`${pathContains(common, dir) ? dir : common}/post-commit.gbrain-off`) });
     else if (/^[^#\n]*\bpush\b/m.test(body)) Object.assign(probe, { hook: 'unknown', why: `${probe.hookPath} is not marked as gbrain's, but it mentions a push.` });
   } catch (err) {
@@ -1373,8 +1387,8 @@ function forgetBackup(folder: string): void {
 
 /**
  * Turn a source's backup off: its scheduled pull, then the hook and the credential when the source is the whole
- * repository and nobody else uses them. Otherwise both stay, and `onBackup` gets what is on (#13111). Committed content
- * (helper, resolver block) stays. Idempotent.
+ * repository and nobody else uses them. A hook in a folder other repositories use stays and skips this one. Otherwise both
+ * stay, and `onBackup` gets what is on (#13111). Committed content (helper, resolver block) stays. Idempotent.
  */
 export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityStep[]> {
   const { repoPath, sourceId } = opts;
@@ -1394,15 +1408,21 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   runStep('cron', () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined), 'cron', 'no cron');
   let backup = backupStillOn(repoPath, sourceId, opts);
   const probe = probeBackup(repoPath);
-  if (isGitRepo(repoPath)) backupUsers(probe, sourceId, repoPath, opts);
+  const others = isGitRepo(repoPath) ? backupUsers(probe, sourceId, repoPath, opts) : [];
   const users = probe.credentialUsers;
   const alone = isGitRepo(repoPath) && backup?.code !== 'backup_state_unknown' && !backup?.also_used_by.length && !probe.outside;
-  if (alone) {
-    runStep('hook', () => (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)), 'hook', 'no gbrain hook');
+  // A hook in a folder other repositories can use stays for them; the mark keeps it from pushing this one.
+  const marked = isGitRepo(repoPath) && probe.outside && probe.hook === 'on' && probe.obeysMark && !others.length;
+  const mark = () => { gitConfigSet(repoPath, UNHARDENED_KEY, 'true'); return true; };
+  if (alone || marked) {
+    if (marked) runStep('hook', () => dryRun || mark(), "this repository's push by the shared hook", '');
+    else runStep('hook', () => (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)), 'hook', 'no gbrain hook');
     runStep('credential', () => !users.length && (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)), 'credential wiring', users.length ? `kept, because source ${users.join(', ')} uses it` : 'no gbrain credential wiring');
     backup = dryRun ? null : backupStillOn(repoPath, sourceId, opts);
+    // Also when a shared hooks folder is set up later. A failure is named; what was removed stays removed.
+    if (alone && !dryRun && !backup) { try { mark(); } catch (e) { failures.push(e instanceof Error ? e : new Error(String(e))); } }
   }
-  if (!alone || backup) {
+  if (!(alone || marked) || backup) {
     const stays = (step: 'hook' | 'credential', what: string | null | undefined): DurabilityStep => (what
       ? { step, status: 'needs_attention', detail: backup!.still_pushing === null && step === 'hook' ? `couldn't tell whether ${what} still pushes` : `still on: ${what}` }
       : { step, status: 'skipped', detail: step === 'hook' ? 'no gbrain hook pushes this folder' : 'no gbrain credential wiring' });

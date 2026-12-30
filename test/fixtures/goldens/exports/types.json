@@ -487,7 +487,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
@@ -858,7 +858,6 @@
           "readHandoverRow: (by: \"id\" | \"plan_hash\", value: string) => Promise<Record<string, unknown> | null>",
           "readHealthMemoClock: () => Promise<string>",
           "readIdentitySiblingCandidates: (sourceId: string, q: SiblingCandidateQuery) => Promise<SiblingCandidateRow[]>",
-          "readIgnoredPrivacyLabelPages: (sourceId: string, scope: { slugs: readonly string[]; } | { since: string; }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean; }) => Promise<IgnoredLabelPageRow[]>",
           "readIncompleteSyncReceipt: (spec: IncompleteSyncReceiptSpec) => Promise<string | null>",
           "readIncompleteSyncReceiptRows: (spec: IncompleteSyncReceiptSpec) => Promise<IncompleteSyncReceiptRow[]>",
           "readInlinePageRegions: (pageId: number) => Promise<InlinePageRegionsRow | null>",
@@ -2014,6 +2013,7 @@
           "includeDeleted?: boolean | undefined",
           "limit?: number | undefined",
           "listColumnsOnly?: boolean | undefined",
+          "minTrust?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "offset?: number | undefined",
           "omitBodies?: boolean | undefined",
           "slugAfter?: string | undefined",
@@ -2561,7 +2561,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
@@ -3000,7 +3000,6 @@
           "readHandoverRow: (by: \"id\" | \"plan_hash\", value: string) => Promise<Record<string, unknown> | null>",
           "readHealthMemoClock: () => Promise<string>",
           "readIdentitySiblingCandidates: (sourceId: string, q: SiblingCandidateQuery) => Promise<SiblingCandidateRow[]>",
-          "readIgnoredPrivacyLabelPages: (sourceId: string, scope: { slugs: readonly string[]; } | { since: string; }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean; }) => Promise<IgnoredLabelPageRow[]>",
           "readIncompleteSyncReceipt: (spec: IncompleteSyncReceiptSpec) => Promise<string | null>",
           "readIncompleteSyncReceiptRows: (spec: IncompleteSyncReceiptSpec) => Promise<IncompleteSyncReceiptRow[]>",
           "readInlinePageRegions: (pageId: number) => Promise<InlinePageRegionsRow | null>",
@@ -6357,7 +6356,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
@@ -6728,7 +6727,6 @@
           "readHandoverRow: (by: \"id\" | \"plan_hash\", value: string) => Promise<Record<string, unknown> | null>",
           "readHealthMemoClock: () => Promise<string>",
           "readIdentitySiblingCandidates: (sourceId: string, q: SiblingCandidateQuery) => Promise<SiblingCandidateRow[]>",
-          "readIgnoredPrivacyLabelPages: (sourceId: string, scope: { slugs: readonly string[]; } | { since: string; }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean; }) => Promise<IgnoredLabelPageRow[]>",
           "readIncompleteSyncReceipt: (spec: IncompleteSyncReceiptSpec) => Promise<string | null>",
           "readIncompleteSyncReceiptRows: (spec: IncompleteSyncReceiptSpec) => Promise<IncompleteSyncReceiptRow[]>",
           "readInlinePageRegions: (pageId: number) => Promise<InlinePageRegionsRow | null>",
@@ -8247,6 +8245,13 @@
         ]
       },
       {
+        "kind": "variable",
+        "name": "READER_THINKING_MAX_TOKENS",
+        "signature": [
+          "4096"
+        ]
+      },
+      {
         "kind": "interface",
         "members": [
           "context_chars: number",
@@ -8360,6 +8365,13 @@
         "name": "resolveReaderConfig",
         "signature": [
           "(input?: { mode?: string; maxTokens?: number; }) => ReaderConfig"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "withThinkingRoom",
+        "signature": [
+          "(config: ReaderConfig, model: string) => ReaderConfig"
         ]
       }
     ],
@@ -11196,7 +11208,7 @@
           "listEntityKeyRows: (opts: EntityKeyRowsOpts) => Promise<EntityKeyRow[]>",
           "listEvalCandidates: (filter?: { since?: Date; limit?: number; tool?: \"query\" | \"search\"; }) => Promise<EvalCandidate[]>",
           "listEvalCaptureFailures: (filter?: { since?: Date; }) => Promise<EvalCaptureFailure[]>",
-          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; }) => Promise<cliReadsOpsImpl.ExactRescanChunkRow[]>",
+          "listExactRescanChunks: (pageIds: readonly number[], opts: { excludePrivate: boolean; requireSafeChunks?: boolean; }) => Promise<cliReadsOpsImpl.ExactRescanChunkRow[]>",
           "listExpiredPageIds: (hours: string) => Promise<number[]>",
           "listExportPageKeys: (q: exportReadsImpl.ExportPageKeyQuery) => Promise<exportReadsImpl.ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<exportReadsImpl.ExportWithdrawalRow[]>",
@@ -11609,7 +11621,6 @@
           "readHandoverRow: (by: \"id\" | \"plan_hash\", value: string) => Promise<Record<string, unknown> | null>",
           "readHealthMemoClock: () => Promise<string>",
           "readIdentitySiblingCandidates: (sourceId: string, q: entityReadsImpl.SiblingCandidateQuery) => Promise<entityReadsImpl.SiblingCandidateRow[]>",
-          "readIgnoredPrivacyLabelPages: (sourceId: string, scope: { slugs: readonly string[]; } | { since: string; }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean; }) => Promise<entityReadsImpl.IgnoredLabelPageRow[]>",
           "readIncompleteSyncReceipt: (spec: checkpointValidationImpl.IncompleteSyncReceiptSpec) => Promise<string | null>",
           "readIncompleteSyncReceiptRows: (spec: checkpointValidationImpl.IncompleteSyncReceiptSpec) => Promise<checkpointValidationImpl.IncompleteSyncReceiptRow[]>",
           "readInlinePageRegions: (pageId: number) => Promise<writeGuardsImpl.InlinePageRegionsRow | null>",
@@ -15039,6 +15050,7 @@
           "includeDeleted?: boolean | undefined",
           "limit?: number | undefined",
           "listColumnsOnly?: boolean | undefined",
+          "minTrust?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "offset?: number | undefined",
           "omitBodies?: boolean | undefined",
           "slugAfter?: string | undefined",

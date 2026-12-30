@@ -120,7 +120,8 @@ impl<T: Tables> Reader<T> {
         all.extend(fields);
         (all, counts)
     }
-    pub(crate) fn is_private_text(
+    /// Whether a private page of this name says half of this or more, or has said it.
+    pub fn is_private_text(
         &self,
         source: &str,
         slug: &str,
@@ -168,6 +169,12 @@ impl Writer<'_> {
             self.put(STORE, self.r.private_texts_at(&t.source, &t.slug), &t)?;
         }
         Ok(())
+    }
+    /// A page that is loaded again says it again.
+    pub(crate) fn forget_private_text(&mut self, source: &str, slug: &str) -> Result<()> {
+        self.unnote(&self.r.private_name(source, slug))?;
+        let at = self.r.private_texts_at(source, slug);
+        self.drop_row::<PrivateTexts>(STORE, at).map(|_| ())
     }
     fn change_private_texts(
         &mut self,

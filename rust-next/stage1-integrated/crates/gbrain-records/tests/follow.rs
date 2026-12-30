@@ -1056,3 +1056,40 @@ fn the_store_ends_up_as_git_is() {
         "control"
     );
 }
+
+/// Git has a private row and an open one with the same words, and only an older save. The newer one has the open row still.
+#[test]
+fn an_older_commit_closes_no_fact_of_somebody_who_says_the_same() {
+    let b = Brain::with_people("both-say-it");
+    let rows = |all: &[(&str, &str)], save| {
+        let texts: Vec<_> = all.iter().map(|f| f.0).collect();
+        let mut f = facts(file("p", json!({}), "text", save), &texts);
+        let said = f.now.as_mut().unwrap().facts.iter_mut();
+        said.zip(all)
+            .for_each(|(f, is)| f.0.visibility = is.1.into());
+        f
+    };
+    let p = b.go(put_text("p", json!({}), "first"));
+    let both = [("Is ill", "private"), ("Is ill", "world")];
+    go(&b.e, vec![rows(&both, newest(&b))]);
+    let had = on_page(&b.e, p);
+    let read = |who: &str| {
+        let (now, all) = (b.now(), on_page(&b.e, p));
+        let sees = |id: &&u64| now.read_fact(&Caller::member(who), **id).unwrap().is_some();
+        all.keys().filter(sees).count()
+    };
+    assert_eq!((had.len(), read("owner"), read("bob")), (2, 2, 1));
+    b.go(put_text("p", json!({}), "second"));
+    let second = newest(&b);
+    b.go(put_text("p", json!({}), "third"));
+    let done = go(&b.e, vec![rows(&both[..1], second)]);
+    assert_eq!(done[0].outcome, Outcome::HasNewerSave);
+    assert_eq!((on_page(&b.e, p), read("bob")), (had.clone(), 1));
+    // In the other order they are the same two.
+    go(&b.e, vec![rows(&[both[1], both[0]], 0)]);
+    go(&b.e, vec![rows(&both, 0)]);
+    assert_eq!((on_page(&b.e, p), read("bob")), (had, 1));
+    // One more is private now, so it was the open one.
+    go(&b.e, vec![rows(&[both[0], both[0]], 0)]);
+    assert_eq!((on_page(&b.e, p).len(), read("bob")), (2, 0));
+}

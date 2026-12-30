@@ -136,8 +136,8 @@ impl Source {
 pub fn came_later(s: &Source, r: &Rebuild, head: &str) -> Result<BTreeSet<String>> {
     let all = r.waiting();
     let source = &s.place.source;
-    let paths: Vec<String> = (beside::gone(all, source).into_iter())
-        .map(|g| g.path)
+    let paths: Vec<String> = (beside::gone(all, source).iter())
+        .map(|g| g.path.clone())
         .collect();
     let mut out = BTreeSet::new();
     for (path, there) in paths.iter().zip(s.repo.read_all(head, &paths)?) {
@@ -318,12 +318,11 @@ impl Inner {
         };
         let (numbers, all) = self.engine.look(|all| {
             let private = beside::private(all, source);
-            let ours = all.iter().filter(|(n, _)| private.contains(n));
-            let numbers: Vec<u64> = ours.clone().map(|w| *w.0).collect();
-            let what = (at.to_string(), numbers);
+            let what = (at.to_string(), private.clone());
             if s.hides.lock().unwrap().0 == what {
                 return (what, Vec::new());
             }
+            let ours = private.iter().filter_map(|n| all.get(n));
             // A brain can have thousands of private pages, and most have one save. Only the others are worth a look at all that waits.
             let mut saves: HashMap<&String, usize> = HashMap::new();
             let not_held = all.values().filter(|w| w.held.is_none());
@@ -345,7 +344,7 @@ impl Inner {
                 (w.saving.save.id.clone(), names, base)
             };
             let of = &of;
-            let all = ours.flat_map(|(_, w)| w.saving.save.files.iter().map(move |f| of(w, f)));
+            let all = ours.flat_map(|w| w.saving.save.files.iter().map(move |f| of(w, f)));
             (what, all.collect())
         });
         let mut seen = s.hides.lock().unwrap();
@@ -377,11 +376,34 @@ impl Inner {
 
     /// Files that become pages now, because the one that had their name is gone.
     fn read_unread(&self, s: &Source, at: Option<&str>) -> Result<()> {
+        let source = &s.place.source;
         let v = self.engine.store.snapshot()?;
-        let paths = v.unchecked().can_be_read_now(&s.place.source)?;
+        let r = v.unchecked();
+        let mut paths = r.can_be_read_now(source)?;
+        let gone = self.engine.look(|all| beside::gone(all, source));
+        let gone = gone.iter().map(|g| g.path.clone()).collect();
+        // Once for each commit, because each time starts a program.
+        let now = (at.unwrap_or_default().to_string(), gone);
+        if *s.deleted.lock().unwrap() != now {
+            for path in &now.1 {
+                if let Some(slug) = self.pages.slug(path)
+                    && r.page_at(source, &slug)?.is_none()
+                {
+                    let there = self.of_others(s, at, path)?.into_iter().map(|f| f.0);
+                    paths.extend(there.filter(|p| p == path));
+                }
+            }
+        }
+        self.read_now(s, at, &paths)?;
+        *s.deleted.lock().unwrap() = now;
+        Ok(())
+    }
+    pub(crate) fn read_now(&self, s: &Source, at: Option<&str>, paths: &[String]) -> Result<()> {
         let Some(at) = at.filter(|_| !paths.is_empty()) else {
             return Ok(());
         };
+        let paths: BTreeSet<&String> = paths.iter().collect();
+        let paths: Vec<String> = paths.into_iter().cloned().collect();
         let mut h = s.head(None, at, Vec::new());
         for (path, bytes) in paths.iter().zip(s.repo.read_all(at, &paths)?) {
             h.files.push(OnDisk {
@@ -400,7 +422,7 @@ impl Inner {
         if self.for_private().contains(source) {
             return Ok(());
         }
-        for g in self.engine.look(|all| beside::gone(all, source)) {
+        for g in &*self.engine.look(|all| beside::gone(all, source)) {
             let v = self.engine.store.snapshot()?;
             let page = (self.pages.slug(&g.path))
                 .map(|slug| v.unchecked().page_from(source, &slug, &g.path));
@@ -409,7 +431,7 @@ impl Inner {
                 continue;
             }
             let has_text = g.said.is_some();
-            let file = g.said.map(|said| File {
+            let file = g.said.clone().map(|said| File {
                 path: g.path.clone(),
                 bytes: Some(said),
                 base: Base::Nothing,
@@ -436,7 +458,7 @@ impl Inner {
                 } else {
                     Vec::new()
                 },
-                frees: vec![(g.path, g.by)],
+                frees: vec![(g.path.clone(), g.by.clone())],
                 ..Saving::new(source, save)
             })?;
         }
@@ -460,10 +482,11 @@ impl Inner {
     fn ready(&self, s: &Source, at: Option<&str>) -> Vec<Save> {
         let go = self.for_private();
         self.engine.look(|all| {
-            let mut private = beside::private(all, &s.place.source);
-            if go.contains(&s.place.source) {
-                private.clear();
-            }
+            let private = if go.contains(&s.place.source) {
+                Arc::default()
+            } else {
+                beside::private(all, &s.place.source)
+            };
             let ours = all.iter().filter(|(n, w)| {
                 let goes = w.saving.source == s.place.source && w.held.is_none();
                 goes && !private.contains(n) && !beside::goes_later(all, &w.saving, &go)

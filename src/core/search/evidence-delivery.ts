@@ -1044,6 +1044,15 @@ function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuris
   return { tokens, chars, size: b.byteCap ? bytes : chars };
 }
 
+/** What adding piece `i` (not in `sel`) changes selectionCost's `size` by: its text, plus the omission line it opens or minus the one it closes. */
+function addedSize(b: Block, sel: ReadonlySet<number>, i: number): number {
+  const { pieces } = b.doc;
+  const text = b.byteCap ? Buffer.byteLength(pieces[i].text, 'utf8') : pieces[i].text.length;
+  if (sel.size === 0) return text;
+  const joins = (sel.has(i - 1) && pieces[i - 1].run === pieces[i].run ? 1 : 0) + (sel.has(i + 1) && pieces[i + 1].run === pieces[i].run ? 1 : 0);
+  return text + (1 - joins) * EVIDENCE_OMISSION.length;
+}
+
 /**
  * The cap (explicit budget under `auto`, docs/evidence-delivery.md
  * "Explicit budgets"): global rank one first, cut to fit if it alone exceeds
@@ -1133,10 +1142,13 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       if (capped) { drop('breadth_cap'); continue; }
       const window = new Set(windowCandidates(b.doc, b.anchors, plan.window));
       const target = new Set(b.anchors[0]?.pieces ?? []);
+      // Priced piece by piece: recounting the whole selection per piece is quadratic in a page of short lines.
+      let size = selectionCost(b, target, tokenizer, omitTok).size;
       for (const i of enrichmentOrder(b)) {
         if (!window.has(i)) continue;
+        size += addedSize(b, target, i);
+        if (size > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) break;
         target.add(i);
-        if (selectionCost(b, target, tokenizer, omitTok).size > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) { target.delete(i); break; }
       }
       const sel = selectionCost(b, target, tokenizer, omitTok);
       const cost = b.titleTok + b.headerTok + sel.tokens - (b === lead ? floorOf(b, tokenizer).tokens : 0);

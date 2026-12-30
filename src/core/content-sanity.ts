@@ -386,6 +386,24 @@ export function assessJunkWindows(windows: string[], opts: { max_markup_ratio?: 
  * fix: pages can have huge timeline sections that would evade a
  * compiled_truth-only check). Frontmatter is NOT counted.
  */
+type JunkConfig = { junk_disposition?: unknown; junk_patterns_enabled?: unknown; disabled_patterns?: unknown } | undefined;
+
+/**
+ * A page that quotes a block or error page is somebody's text, so the built-in patterns run only for an
+ * operator who set `junk_disposition` or `junk_patterns_enabled: true`.
+ */
+export function runsJunkPatterns(cs: JunkConfig): boolean {
+  if (cs?.junk_patterns_enabled === false) return false;
+  return cs?.junk_patterns_enabled === true || cs?.junk_disposition === 'quarantine' || cs?.junk_disposition === 'reject';
+}
+
+/** The built-in patterns a caller skips. */
+export function skippedJunkPatterns(cs: JunkConfig): string[] {
+  if (!runsJunkPatterns(cs)) return BUILT_IN_JUNK_PATTERNS.map(p => p.name);
+  // #4702: the file plane is hand-edited JSON.
+  return Array.isArray(cs?.disabled_patterns) ? cs.disabled_patterns : [];
+}
+
 export function assessContentSanity(opts: {
   /** Post-parseMarkdown body (before timeline split). */
   compiled_truth: string;
@@ -419,7 +437,7 @@ export function assessContentSanity(opts: {
    *  transcripts holds none of it — but it does hold people *writing about*
    *  the things the patterns name. `access_denied` is a line-anchored body
    *  match, so a page that quotes "Access Denied when I open the staging
-   *  dashboard" at the start of a line is hidden from search. Today the
+   *  dashboard" at the start of a line is hidden from search. The
    *  escapes are `content_sanity.junk_patterns_enabled: false` (all
    *  patterns off) or the `content_sanity.disabled` kill-switch (also drops
    *  the load-bearing size gates); an operator who needs ONE pattern off

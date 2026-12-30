@@ -2421,6 +2421,8 @@ once to an instant the preview and apply carry), `--key <owner>`
   `gbrain delete <slug>` if you don't want it. The release is refused when an
   edited page sits where the only new atom would go, and when the atoms' origin
   page changed after the hold (the next extraction reads it again).
+  A held Chronicle result of an older version of its page can't be released; the
+  next Chronicle run drops it once the page as it is now has been judged.
   A retired page's file stays (`file_holds`) when it holds an unsynced, staged
   or uncommitted edit, and the next sync brings that page back; it stays too when
   the source is not a Git checkout.
@@ -2454,11 +2456,17 @@ For the facts and takes tables, `--since` brings back only the lost rows. It
 adds them to the table as it is now and never ends a row, so facts saved since,
 also the ones `remember` saved between two edits, stay. Not restored: a row
 whose claim is on the page again, a withdrawn, purged, superseded or removed
-one, and a row reworded in place. Reworded rows are counted (`reworded`). GBrain
-can't tell a row you deleted on purpose from one that got lost, so read the
-names in the preview before you apply; `--since 30d --key page:<slug>` restores
-the lost rows of one page. A restored row gets no more trust than it had; a
-take, whose earlier trust is in no record, comes back at the lowest tier.
+one, and a row reworded in place. Reworded rows are counted (`reworded`).
+
+By default only facts that ended because the page's own table stood in a code
+block come back, also when the page has changed since: nobody removed those.
+The preview lists every other lost row as `ambiguous`, with the day it ended and
+the row that has the same words struck out: a row that a save left out of a
+table it kept, or a table that may have been a quoted example. GBrain can't tell
+whether somebody meant that. Show the names to the user;
+`--include-ambiguous --since 30d --key page:<slug>` brings back the lost rows of
+one page. A restored row gets no more trust than it had; a take, whose earlier
+trust is in no record, comes back at the lowest tier.
 
 `--key`, `--generation` and `--run` without `--since` undo a page's last table
 change whole: rows it added end, named in the preview. That restore writes the
@@ -2626,7 +2634,7 @@ ledger line only for a page write that landed, so a page that declined under
 them has no record, and the first preview after the upgrade lists it like a
 page not tried yet. If five or more such pages head the window, that apply
 stops once with `item_failures_systemic` after its first batch, which is at
-most one admission window (up to 64 pages, fewer when the writer's
+most one admission window (up to 8 pages, fewer when the writer's
 outstanding-request cap is low). Nothing is written to the declined pages; the
 pages of that batch after them that published stay published and are counted
 in the result. Every page of the batch sent for writing got its intent line
@@ -3024,6 +3032,16 @@ conversations in the preview.
 - **What comes back:** an older fact the run had replaced, also one that an
   earlier run saved. To take back several runs that read the same conversations,
   give one `--since` that covers them all.
+- **What stays gone:** an older fact whose sentence was forgotten, corrected or
+  struck out in a facts table since the run started, by anyone and about anyone
+  in that source, and an open one whose sentence was made private since. The
+  preview counts these as `not_given_back` and lists each with the reason. An
+  older fact that says the same in other words does come back.
+- **What stays private:** an older fact that was open to your other agents until
+  the run made it private. The preview counts these as `made_private` and lists
+  them; the warning gives the `gbrain repair open-facts` command that opens
+  them again, for the ids you put in a file. Older gbrain versions did not record
+  it, so what their runs made private is not listed.
 - **What stays, counted by reason:** a fact you confirmed or edited, one a newer
   fact replaced, one that replaced another fact, one an open loop points at,
   one a saved page was written from, and one an older gbrain made a take from
@@ -3035,16 +3053,17 @@ conversations in the preview.
   long one that is read in sections, and one still being read, is read again
   only where this extraction read it; a section where it found nothing can stay
   read when a later extraction or `--model` is involved.
-- **Not restored:** a fact another part of gbrain did not save because the run
-  had already saved the same one. The run's report page under `extracts/`
+- **Not restored:** the facts of a conversation whose page was purged; those of
+  one that is only deleted wait for its restore. Also a fact another part of
+  gbrain did not save because the run had already saved the same one. The run's report page under `extracts/`
   stays.
 
 A stopped apply goes on when you run the same command again within 7 days. A
 batch of conversations that can't be changed stays whole: the result stops with
 `steps_left` and names it, and the same command does what is left.
 
-An undo restores the group as it was, except a fact you forgot since and a
-conversation that was read again since. An older fact that came back and that
+An undo restores the group as it was, except a fact you forgot or corrected
+since and a conversation that was read again since. An older fact that came back and that
 you confirmed or built on since stays too. What the run had read counts as
 read again, so nothing is paid for twice, unless an extraction read part of
 the conversation in between: then only that newer reading counts. Two
@@ -5010,8 +5029,9 @@ remediation run and the replay of a restore a previous `extractor-facts` apply l
 A write that is accepted but still pending when its wait ends does not stop the run while a consumer
 on this host is publishing (#6543). The run keeps the receipt, leaves its saved position before that
 item, and admits the remaining items without a per-item wait. At most half the principal's
-outstanding-request cap (`persistence.limits.principal_outstanding`, at most 64) stays unresolved at
-once; past that the run waits for earlier receipts first. All receipts settle against one shared wait:
+outstanding-request cap (`persistence.limits.principal_outstanding`, at most 8) stays unresolved at
+once; past that the run waits for earlier receipts first. So a page somebody saves while a repair runs
+waits for at most that many of its pages. All receipts settle against one shared wait:
 the run gives up only when nothing it admitted has published for the write wait. A preview-bound kind
 (`--expect`) settles every earlier receipt before its last item, so its approved set is kept until
 every admitted item is accounted for. When the run still stops, `pending` lists the receipts (item and

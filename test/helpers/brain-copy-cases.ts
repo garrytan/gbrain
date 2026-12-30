@@ -1,9 +1,12 @@
 import { beforeAll, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { differencesOf, hashesOf, toSend, type Hashes } from '../../src/core/brain-copy/changes.ts';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { fillBrain } from './brain-with-everything.ts';
+import { changesOfAnyRow } from './change-any-row.ts';
 
 type Line = Record<string, any>;
 const column = (model: string, dims: number) => `${model}_${dims}`;
@@ -12,8 +15,8 @@ export function brainCopyCases(get: () => BrainEngine): void {
   let ids: Record<string, number>;
   const atOnce = <T>(run: (tx: BrainEngine) => Promise<T>) => get().transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); return run(tx); }), { readOnly: true });
   const look = (...leaveOut: string[]) => atOnce(tx => survey(tx, column, leaveOut));
-  const read = () => atOnce(async tx => {
-    const seen: Survey = await survey(tx, column, []);
+  const read = (limitedAsPrivate = false) => atOnce(async tx => {
+    const seen: Survey = await survey(tx, column, [], limitedAsPrivate);
     const sent: Sent = nothingSent();
     const lines: Line[] = [];
     for await (const line of readBrain(tx, seen, 0, sent)) lines.push(JSON.parse(line) as Line);
@@ -58,6 +61,38 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
   });
 
+  test('what a row was made from is found by the row\'s key, and kept beside its source once the row is gone', async () => {
+    const page = ids['notes/plan'] ?? Object.values(ids)[0]!;
+    const odd = [String(page), `0${page}`, `${page} `, `+${page}`, `${page}.0`, '', 'abc', '-5', '0', '2147483648', '9999999999', '99999999999', '999999999999999999', '9223372036854775807', '9223372036854775808', '1e3', '１２', `${page}\n`];
+    await get().executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) SELECT t, i, 'odd', 'x' FROM unnest($1::text[]) t, unnest($2::text[]) i`, [['pages', 'facts', 'no_table'], odd]);
+    try {
+      const asked: string[] = [];
+      const lines = await atOnce(async tx => {
+        const seen = await survey(tx, column, []);
+        const watched = new Proxy(tx, { get: (of, name) => { const v = Reflect.get(of, name, of) as unknown; return typeof v !== 'function' ? v : name !== 'executeRaw' ? v.bind(of) : (sql: string, args?: unknown[]) => { if (/FROM (derivation_inputs|needs_rederive|owner_only_marks) t\s+WHERE NOT/.test(sql)) asked.push(sql); return of.executeRaw(sql, args); }; } });
+        const all: Line[] = [];
+        for await (const line of readBrain(watched, seen, 0, nothingSent())) all.push(JSON.parse(line) as Line);
+        return all;
+      });
+      const kept = (l: Line) => (((l.page?.page ?? l.fact?.fact ?? l.source)?.kept.rows?.derivation_inputs ?? []) as string[]).map(r => JSON.parse(r) as Line).filter(r => r.input_table === 'odd');
+      const beside = lines.filter(l => l.source).flatMap(kept), with_row = lines.filter(l => l.page || l.fact).flatMap(kept);
+      const facts = new Set((await get().executeRaw<{ id: string }>('SELECT id::text AS id FROM facts')).map(f => f.id));
+      const has = (r: Line) => (r.derived_table === 'pages' && r.derived_id === String(page)) || (r.derived_table === 'facts' && facts.has(r.derived_id));
+      expect(beside.length + with_row.length).toBe(3 * odd.length);
+      expect(beside.filter(has)).toEqual([]);
+      expect(with_row.filter(r => !has(r))).toEqual([]);
+      // Compared as text, no index helps, and Postgres goes through every page of the brain for each of these rows.
+      expect(asked.length).toBeGreaterThan(0);
+      for (const sql of asked) {
+        const plan = (await get().executeRaw<Line>(`EXPLAIN (VERBOSE) ${sql}`)).map(r => String(r['QUERY PLAN'])).join('\n');
+        expect(plan).toMatch(/\br(_\d+)?\.id\b/);
+        expect(plan).not.toMatch(/\br(_\d+)?\.id\)::text/);
+      }
+    } finally {
+      await get().executeRaw("DELETE FROM derivation_inputs WHERE input_table = 'odd'");
+    }
+  });
+
   test('what only the owner may read is marked, and an open page has no private word in it', async () => {
     const { page, lines, sent } = await read();
     for (const slug of ['meetings/secret', 'notes/labelled', 'ledger/notes/plan']) expect({ slug, private: page(slug).private, open: page(slug).open }).toEqual({ slug, private: true, open: false });
@@ -90,7 +125,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(alice.page.kept.rows.timeline_entries[0]).toContain('lighthouse');
     expect(alice.page.other_names).toEqual([{ slug: 'ally', moved: false }, { slug: 'people/ally', moved: false }, { slug: 'people/a', moved: true }, { slug: 'people/b', moved: true }]);
     const facts = lines.filter(l => l.fact).map(l => l.fact);
-    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody owns a zeppelin', 'private'], ['Somebody owned a kite', 'private'], ['Somebody sank', 'private'], ['Somebody swam', 'world'], ['Somebody mailed a harpoon', 'private']]);
+    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody owns a zeppelin', 'private'], ['Somebody owned a kite', 'private'], ['Somebody sank', 'private'], ['Somebody swam', 'world'], ['Somebody mailed a harpoon', 'private'], ['It is cut\u2028in\u2029three', 'world']]);
     expect(facts[0].fact.superseded_by).toBe(facts[4].id);
     expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
     expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
@@ -216,7 +251,221 @@ export function brainCopyCases(get: () => BrainEngine): void {
     await look();
   });
 
+  test('leaves tables that gbrain didn\'t make where they are, once somebody says so', async () => {
+    for (const table of ['tweets', 'My "own" table']) {
+      const name = `"${table.replaceAll('"', '""')}"`;
+      await get().executeRaw(`CREATE TABLE ${name} (id int)`);
+      await get().executeRaw(`INSERT INTO ${name} VALUES (1), (2)`);
+    }
+    try {
+      const kinds = Object.keys(LEFT_OUT);
+      const refusal = await look(...kinds).then(() => '', e => `${e.message} ${e.suggestion}`);
+      for (const part of ['tweets (2 rows): this version', 'My "own" table (2 rows): this version', `--leave-out ${kinds.join(',')},other-tables.`]) expect(refusal).toContain(part);
+      expect(refusal).not.toContain('other-tables (4 rows)');
+      const seen = await look(...kinds, 'other-tables');
+      expect(seen.leftOut.find(l => l.kind === 'other-tables')).toEqual({ kind: 'other-tables', what: 'tables that gbrain didn\'t make: My "own" table, tweets', rows: 4 });
+      expect(Object.keys(seen.from.rows as object)).not.toContain('tweets');
+    } finally {
+      await get().executeRaw('DROP TABLE IF EXISTS tweets, "My ""own"" table"');
+    }
+  });
+
+  test('names another program\'s table that gbrain may not read, and never counts it', async () => {
+    const run = (sql: string) => get().executeRaw(sql);
+    const role = `copy_case_${crypto.randomUUID().slice(0, 8)}`;
+    await run(`CREATE ROLE ${role} BYPASSRLS`);
+    try {
+      for (const what of ['TABLES', 'SEQUENCES']) await run(`GRANT ALL ON ALL ${what} IN SCHEMA public TO ${role}`);
+      await run('CREATE TABLE tweets (id int)');
+      const kinds = Object.keys(LEFT_OUT);
+      const lookAs = (...leaveOut: string[]) => atOnce(async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); return survey(tx, column, leaveOut); });
+      await expect(lookAs(...kinds)).rejects.toThrow(/tweets: gbrain may not read this table/);
+      expect((await lookAs(...kinds, 'other-tables')).leftOut.find(l => l.kind === 'other-tables')).toEqual({ kind: 'other-tables', what: 'tables that gbrain didn\'t make: tweets (not counted, because gbrain may not read it)', rows: 0 });
+    } finally {
+      await run('DROP TABLE IF EXISTS tweets');
+      await run(`DROP OWNED BY ${role}`);
+      await run(`DROP ROLE ${role}`);
+    }
+  });
+
+  test('what the retired shadow mode left counts as gbrain\'s own', async () => {
+    const own = ['engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images'];
+    try {
+      for (const table of own) await get().executeRaw(`CREATE TABLE ${table} AS SELECT 1 AS id`);
+      const seen = await look(...Object.keys(LEFT_OUT));
+      expect(own.map(table => seen.notNeeded.find(t => t.table === table)?.rows)).toEqual([1, 1, 1]);
+    } finally {
+      await get().executeRaw(`DROP TABLE IF EXISTS ${own.join(', ')}`);
+    }
+  });
+
+  test('what is limited to certain readers is for the owner alone in the copy, and only if he says so', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
+    const page = async (slug: string, type: string, text: string, fields: object) => {
+      const [{ id }] = await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter, chunker_version) VALUES ('desk', $1, $2, $1, $3, '', $4::text::jsonb, 4) RETURNING id`, [slug, type, text, JSON.stringify(fields)]) as [{ id: number }];
+      await run("INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source) VALUES ($1, 0, $2, 'compiled_truth')", [id, text]);
+      return Number(id);
+    };
+    await run("INSERT INTO access_policy_state (source_id) VALUES ('desk')");
+    await run("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'board', 'board/', ARRAY['member:bob'], 1)");
+    await run("UPDATE access_members SET labelled_only = true WHERE id = 'bob'");
+    const under = await page('board/minutes', 'note', 'The board sells the zeppelin.', {});
+    const named = await page('notes/for-bob', 'note', 'Bob inherits the zeppelin.', { readable_by: ['member:bob'] });
+    const limited = [under, named, await page('atoms/a', 'atom', 'An atom of the zeppelin.', { source_slug: 'board/minutes' }),
+      await page('notes/told', 'note', 'Retold: the zeppelin.', { derived_from: ['notes/for-bob'] }), await page('events/e', 'event', 'The zeppelin was sold.', { captured_via: 'life-chronicle:1', event: { depth: 'board/minutes' } })];
+    const open = await page('notes/open', 'note', 'Anybody at the desk reads this.', {});
+    await run("INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) VALUES ($1, '2026-01-02', 'test', 'Zeppelin meeting.', '', $2)", [open, under]);
+    await run("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id) VALUES ($1, $2, 'met', 'over a zeppelin', 'markdown', $3)", [open, under, named]);
+    await run("INSERT INTO page_versions (page_id, compiled_truth, timeline, frontmatter, title, type) VALUES ($1, 'Once about the zeppelin.', '', '{\"readable_by\": [\"member:bob\"]}', 'Open', 'note')", [open]);
+    for (const [on, about] of [['board/minutes', 'notes/open'], ['notes/open', 'board/minutes']]) await run("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug) VALUES ('desk', $2, 'It has a zeppelin', 'fact', 'world', 'test', $1)", [on, about]);
+    try {
+      await run("INSERT INTO access_pending_coverage (source_id, prefix, reason) VALUES ('desk', 'soon/', 'pending')");
+      const refusal = await look().then(() => '', e => `${e.message} ${e.suggestion}`);
+      for (const part of ['access_rules (1 rows)', '2 pages that name who may read them', '1 members who may read only pages that name them', '--limited-as-private']) expect(refusal).toContain(part);
+      await expect(atOnce(tx => survey(tx, column, [], true))).rejects.toThrow(/access_pending_coverage/);
+      await run('DELETE FROM access_pending_coverage');
+
+      const { lines, seen } = await read(true);
+      expect(seen.from.limited_as_private).toBe(true);
+      const sent = (id: number) => lines.find(l => l.page?.id === id)!.page as Line;
+      expect(limited.map(id => [sent(id).private, sent(id).open])).toEqual(limited.map(() => [true, false]));
+      for (const id of limited) expect(sent(id).file).toContain('visibility: private');
+      expect([sent(open).private, sent(open).open]).toEqual([false, true]);
+      // On the page that others read nothing says it, but in what only the owner gets, or marked as private.
+      const withoutKept = (key: string, value: unknown) => (key === 'kept' ? undefined : value);
+      expect(JSON.stringify({ ...sent(open), versions: sent(open).versions.filter((v: [number, boolean]) => !v[1]) }, withoutKept).toLowerCase()).not.toContain('zeppelin');
+      expect(sent(open).page.kept.rows.timeline_entries[0]).toContain('Zeppelin');
+      expect(lines.filter(l => l.fact?.fact.text === 'It has a zeppelin').map(l => [l.fact.open, l.fact.fact.visibility])).toEqual([[false, 'private'], [false, 'private']]);
+      expect(lines.filter(l => l.member).map(l => [l.member.id, l.member.disabled === true])).toEqual([['alice', false], ['bob', true], ['charlie-example', true], ['owner', false]]);
+      expect(lines.find(l => l.source?.id === 'desk')!.source.kept.rows.access_rules).toEqual([expect.stringContaining('"prefix": "board/"')]);
+    } finally {
+      await run('DELETE FROM access_pending_coverage');
+      await run("DELETE FROM facts WHERE source_id = 'desk' AND fact = 'It has a zeppelin'");
+      await run('DELETE FROM pages WHERE id = ANY($1::int[])', [[...limited, open]]);
+      await run("DELETE FROM access_policy_state WHERE source_id = 'desk'");
+      await run("UPDATE access_members SET labelled_only = false WHERE id = 'bob'");
+    }
+  });
+
   test('can\'t write to the brain it reads', async () => {
     await expect(atOnce(tx => tx.executeRaw("UPDATE pages SET title = 'x'"))).rejects.toThrow(/read-only/);
   });
+
+  test('a fact that was forgotten is struck out in the copy, whether its page was saved since or not', async () => {
+    const run = (sql: string, params: unknown[]) => get().executeRaw<{ id: number }>(sql, params);
+    const fence = (...claims: string[]) => `# Shed\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n${claims.map((c, i) => `| ${i + 1} | ${c} | fact | 1.0 | world | medium |  |  | a talk |  |\n`).join('')}<!--- gbrain:facts:end -->\n`;
+    const text = fence('The door is crimson', 'The roof is indigo', 'The lamp is amber');
+    const made: number[] = [];
+    try {
+      for (const slug of ['sheds/one', 'sheds/deleted', 'sheds/pieces']) {
+        const [row] = await run(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, content_hash, chunker_version, deleted_at) VALUES ('default', $1, 'note', 'Shed', $2, '', 'h', 4, CASE WHEN $1 = 'sheds/deleted' THEN now() END) RETURNING id`, [slug, text]);
+        made.push(row!.id);
+        await run("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint('the door is Crimson'))", [slug]);
+      }
+      await run("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint('The lamp is amber'))", []);
+      const bytes = Buffer.byteLength(text);
+      const sha = createHash('sha256').update(text).digest('hex');
+      await run("INSERT INTO page_segment_texts (source_id, sha256, byte_len, line_count, body) VALUES ('default', decode($1, 'hex'), $2, 1, convert_to($3, 'UTF8'))", [sha, bytes, text]);
+      await run(`INSERT INTO page_body_manifest (page_id, occurrence_id, gen_from, seq, region, source_id, sha256, byte_start, byte_len, line_start, line_count, cut_kind, entry_state, static_proj_bytes, static_proj_lines, hash_state)
+        VALUES ($1, 0, 1, 0, 'truth', 'default', decode($2, 'hex'), 0, $3, 0, 1, 'blank', '{}', 0, 0, ''::bytea)`, [made[2], sha, bytes]);
+      await run("UPDATE pages SET body_storage = 'segmented', compiled_truth = NULL, timeline = NULL, truth_lead = 'Shed', body_bytes = $2, truth_bytes = $2, body_generation = 3 WHERE id = $1", [made[2], bytes]);
+      const { lines } = await read();
+      for (const id of made) {
+        const page = lines.find(l => l.page?.id === id)!.page as Line;
+        for (const shown of [page.body.truth, ...(page.file ? [page.file] : [])]) {
+          for (const claim of ['The door is crimson', 'The lamp is amber']) expect(shown).toMatch(new RegExp(`~~${claim}~~.*forgotten: `));
+          expect(shown).toContain('| The roof is indigo |');
+        }
+      }
+    } finally {
+      await run("DELETE FROM fact_withdrawals WHERE subject LIKE 'sheds/%' OR fact_hash = gbrain_fact_fingerprint('The lamp is amber')", []);
+      await run('DELETE FROM page_body_manifest WHERE page_id = ANY($1::int[])', [made]);
+      await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
+    }
+  });
+
+  /** Each page and fact as it would be sent now, and what a round after `then` sends. */
+  const asSent = () => atOnce(async tx => {
+    const kinds = [...Object.keys(LEFT_OUT), 'other-tables', 'image-embeddings', 'other-embeddings'];
+    const seen: Survey = { ...await survey(tx, column, kinds, true), factsAfter: 1_000_000 };
+    const units = new Map<number, string>(), closed: string[] = [];
+    for await (const line of readBrain(tx, seen, 0, nothingSent())) {
+      const { page, fact, source } = JSON.parse(line) as Line;
+      if (page ?? fact) units.set((page ?? fact).id, line);
+      if (source?.owner_only) closed.push(source.id);
+    }
+    return { units, hashes: await hashesOf(tx, seen, closed), send: async (then: Hashes, hashes: Hashes) => { const { changed, gone } = differencesOf(then, hashes); return { gone, only: await atOnce(tx => toSend(tx, seen, changed)) }; } };
+  });
+  type AsSent = Awaited<ReturnType<typeof asSent>>;
+  const missedSince = async (before: AsSent, after: AsSent) => {
+    const { gone, only } = await after.send(before.hashes, after.hashes), sent = new Set([...only.pages, ...only.facts.map(f => f + 1_000_000)]);
+    const other = [...after.units].filter(([id, line]) => before.units.get(id) !== line).map(([id]) => id);
+    return { gone, other, missed: other.filter(id => !sent.has(id)) };
+  };
+
+  test('a text that Postgres begins to hold back without a change to its page is sent again', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
+    const page = async (slug: string, text: string) => (await run("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, content_hash, chunker_version) VALUES ('default', $1, 'note', 'Shed', $2, '', 'h', 4) RETURNING id", [slug, text]))[0]!.id;
+    const row = (claim: string) => `# Shed\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | ${claim} | fact | 1.0 | world | medium |  |  | a talk |  |\n<!--- gbrain:facts:end -->\n`;
+    const fact = async (on: string, n: number, text: string, visibility: string, ended: string, until: string) => (await run(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, expired_at, valid_until) VALUES ('default', $1, $3, 'fact', $4, 'talk', $1, $2, ${ended}, ${until}) RETURNING id`, [on, n, text, visibility]))[0]!.id;
+    const made: number[] = [];
+    try {
+      const origin = await page('sheds/talk', 'We talked.');
+      const [ended, until, from, to] = [await page('sheds/ended', row('The door is crimson')), await page('sheds/until', row('The roof is indigo')), await page('sheds/from', 'See the amber lamp there.'), await page('sheds/to', 'A lamp.')];
+      made.push(origin, ended, until, from, to);
+      const f = await fact('sheds/ended', 1, 'The door is crimson', 'private', 'now()', 'NULL');
+      await run("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', $2)", [String(f), String(origin)]);
+      await fact('sheds/until', 1, 'The roof is indigo', 'world', 'NULL', "now() + interval '20 seconds'");
+      await fact('sheds/until', 2, 'The roof is indigo', 'private', 'NULL', 'NULL');
+      await run("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'mentions', 'See the amber lamp there.', 'markdown')", [from, to]);
+      const shown = (at: AsSent, id: number) => { const p = JSON.parse(at.units.get(id)!).page as Line; return `${p.body.open?.join('') ?? p.body.truth} ${JSON.stringify(p.links.map((l: Line) => l[1].context))}`; };
+
+      const first = await asSent();
+      expect([shown(first, ended), shown(first, until)].map(t => /crimson|indigo/.test(t))).toEqual([true, true]);
+      await run('DELETE FROM pages WHERE id = $1', [origin]);
+      const second = await asSent();
+      expect(shown(second, ended)).not.toContain('crimson');
+      expect(await missedSince(first, second)).toMatchObject({ gone: [origin], missed: [] });
+
+      await run("INSERT INTO needs_rederive (derived_table, derived_id, reason) VALUES ('pages', $1, 'test')", [String(to)]);
+      const third = await asSent();
+      expect([second, third].map(at => shown(at, from))).toEqual(['See the amber lamp there. ["See the amber lamp there."]', 'See the amber lamp there. [null]']);
+      expect(await missedSince(second, third)).toMatchObject({ gone: [], missed: [] });
+
+      const [left] = await get().executeRaw<{ ms: string }>("SELECT (extract(epoch FROM max(valid_until) - now()) * 1000)::int::text AS ms FROM facts WHERE source_markdown_slug = 'sheds/until'");
+      expect(Number(left!.ms)).toBeGreaterThan(0);
+      await Bun.sleep(Number(left!.ms) + 50);
+      const last = await asSent();
+      expect(shown(last, until)).not.toContain('indigo');
+      expect(await missedSince(third, last)).toMatchObject({ gone: [], missed: [] });
+    } finally {
+      await run("DELETE FROM facts WHERE source_markdown_slug LIKE 'sheds/%'");
+      await run("DELETE FROM needs_rederive WHERE reason = 'test'");
+      await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
+      await run("DELETE FROM derivation_inputs WHERE input_table = 'pages' AND input_id = $1", [String(made[0])]);
+    }
+  }, 60_000);
+
+  test('whatever is changed in any row, each page and fact that would be sent otherwise is named', async () => {
+    const { change } = await changesOfAnyRow(get(), Number(process.env.GBRAIN_TEST_CHANGES_SEED ?? 1));
+    let before = await asSent(), done = 0;
+    expect([...before.hashes.ids]).toEqual([...before.units.keys()].sort((a, b) => a - b));
+    expect(differencesOf(before.hashes, (await asSent()).hashes)).toEqual({ changed: [], gone: [] });
+    const rounds = Number(process.env.GBRAIN_TEST_CHANGES ?? 40);
+    for (let round = 0; done < rounds && round < rounds * 20; round++) {
+      const { table, what, undo } = await change();
+      let after: AsSent;
+      try { after = await asSent(); } catch (e) {
+        if (!undo) throw e;
+        await undo();
+        before = await asSent();
+        continue;
+      }
+      done++;
+      const { gone, missed } = await missedSince(before, after);
+      expect({ round, table, what, missed, gone }).toEqual({ round, table, what, missed: [], gone: [...before.units.keys()].filter(id => !after.units.has(id)).sort((a, b) => a - b) });
+      before = after;
+    }
+    expect(done).toBe(rounds);
+  }, 300_000);
 }

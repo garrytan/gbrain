@@ -48,6 +48,7 @@ import {
   connectionEntry,
   connectionGateEntry,
 } from './checks/db-connection.ts';
+import { rustEngineEntry } from './checks/rust-engine.ts';
 import { ipcSocketPathEntry } from './checks/local-ipc.ts';
 import { functionSearchPathEntry } from './checks/function-search-path.ts';
 import { guardLedgerChecksEntry } from './checks/guard-ledger-checks.ts';
@@ -210,6 +211,7 @@ import { derivedOriginParkedEntry, purgeParkedPagesEntry } from './checks/purge-
 import { purgeMirrorEntry } from './checks/purge-mirror.ts';
 import { derivationPurgeSweepsEntry } from './checks/derivation-purge-sweeps.ts';
 import { missingRecordedFilesEntry } from './checks/missing-recorded-files.ts';
+import { storedFilePointersEntry } from './checks/stored-file-pointers.ts';
 import { uncommittedSyncDeletionsEntry } from './checks/uncommitted-sync-deletions.ts';
 import { overwrittenEditsEntry } from './checks/overwritten-edits.ts';
 import { rowsBehindEntry } from './checks/rows-behind.ts';
@@ -272,6 +274,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   pgliteDataDirEntry,
   ipcSocketPathEntry,
   projectionResidentEntry,
+  rustEngineEntry,
   offlineConnectionEntry,
   dbChecksGateEntry,
   connectionEntry,
@@ -431,6 +434,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   purgeMirrorEntry,
   derivationPurgeSweepsEntry,
   missingRecordedFilesEntry,
+  storedFilePointersEntry,
   unindexedFilesEntry,
   overwrittenEditsEntry,
   rowsBehindEntry,

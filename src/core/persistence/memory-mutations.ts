@@ -1,8 +1,9 @@
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
+import { emitReplacedNotice } from './git-push-holds.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
-import { saveKeepsFact, storedTrustTier } from '../trust/tier.ts';
+import { isGuessOrigin, saveKeepsFact, storedTrustTier } from '../trust/tier.ts';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
@@ -357,7 +358,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     let defaultedVisibility = await rememberVisibility(ctx, call, plan.snapshot?.page);
     // This source has no page for the subject (a held fact's snapshot is the page that holds it), but the caller keeps a private one elsewhere.
     if (call.visibilityDefaulted && defaultedVisibility === 'world' && p.share !== true && entitySlug !== null && (plan.heldFor || !plan.snapshot)) {
-      const page = await (await import('./private-fork.ts')).privatePageElsewhere(ctx, sourceId, entitySlug);
+      const page = await (await import('./private-fork.ts')).privatePageElsewhere(ctx, sourceId, entitySlug, entity ?? undefined);
       if (page) { defaultedVisibility = 'private'; keptElsewhere = privatePageElsewhereNotice(sourceId, entitySlug, page); }
     }
     visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
@@ -385,7 +386,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
     // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
     if (p.replaces !== undefined && p.replaces !== null) {
       const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes, userSaid: p.content_origin === 'user_said' });
+        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes, userSaid: p.content_origin === 'user_said', endsCopy: !isGuessOrigin(p.content_origin) });
       if (replaced.status === 'superseded') replacedCandidate = replaced.candidate;
     }
     await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
@@ -428,6 +429,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
   const response = { ...throwIfHeld(withRememberTarget(row, () => writeResponse(written))), ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   emitFenceNotice(ctx, response, row.slug);
+  await emitReplacedNotice(ctx, row.source_id);
   if (keptElsewhere) ctx.emitNotice?.(keptElsewhere);
   return rememberLanded(ctx, written, response);
 }

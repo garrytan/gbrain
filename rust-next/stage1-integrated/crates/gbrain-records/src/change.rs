@@ -4,7 +4,7 @@
 //! the same rows, so a log can be replayed.
 
 use crate::access::is_id;
-use crate::facts::{Made, exactly, withdrawn};
+use crate::facts::{Made, exactly, sha256, withdrawn};
 use crate::load::{is_copied, with_copied};
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
@@ -65,6 +65,21 @@ pub(crate) fn purged_there(names: &Names, source: &str, content_hash: &str) -> V
     let hash = names.hash(&["content hash", source, content_hash]);
     key(PURGED, &[&hash])
 }
+/// The mail thread, contact or event that a service made this page for, as the other engines note it when they purge one (`purgedItemMarks`). Its text is
+/// another one with its next message. A page of somebody's own that only names the item isn't its page.
+fn items_of(page: &Page) -> Vec<String> {
+    let end = page.slug.rsplit('-').next().unwrap_or_default();
+    let of = |key: &str| {
+        let id = page.frontmatter.get(key)?.as_str()?;
+        let is_its = (8..=10).contains(&end.len()) && sha256(id).starts_with(end)
+            || key == "google_contact_id" && page.kind == "person";
+        is_its.then(|| format!("item:{}", sha256(&json!({ key: id }).to_string())))
+    };
+    ["google_contact_id", "event_id", "thread_id"]
+        .into_iter()
+        .filter_map(of)
+        .collect()
+}
 pub(crate) fn names_of(page: &Page) -> impl Iterator<Item = &String> {
     std::iter::once(&page.slug).chain(page.other_names.iter().map(|n| &n.slug))
 }
@@ -93,15 +108,25 @@ impl<T: Tables> Reader<T> {
         }
         Ok(out)
     }
-    /// What a purge would note of the text that the live page of this name has, unless it's `except`. Of a page made from another one, the other can have
-    /// that one's first name and text.
-    pub fn said_now(&self, source: &str, slug: &str, except: u64) -> Result<Vec<Vec<u8>>> {
-        let Some(id) = self.page_at(source, slug)?.filter(|p| *p != except) else {
-            return Ok(Vec::new());
-        };
-        let page = self.get::<Page>(id, 0)?.unwrap_or_default();
-        let body = self.get::<Body>(id, 0)?.unwrap_or_default();
-        Ok(purged_text(&self.names, &page, &body.truth, &body.timeline))
+    /// What a purge would note of the text that the page of this name has, unless it's `except`. Of a page made from another one, the other can have that
+    /// one's first name and text. `also_deleted`: the same of those that had the name when they were deleted, since they can still be restored.
+    pub fn said_by_others(
+        &self,
+        source: &str,
+        slug: &str,
+        except: u64,
+        also_deleted: bool,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        for (id, how) in self.called(source, slug)? {
+            if id != except && (how == Called::Now || also_deleted && how == Called::Deleted) {
+                let page = self.get::<Page>(id, 0)?.unwrap_or_default();
+                let body = self.get::<Body>(id, 0)?.unwrap_or_default();
+                let said = purged_text(&self.names, &page, &body.truth, &body.timeline);
+                out.extend(said);
+            }
+        }
+        Ok(out)
     }
     /// Whether `load_withdrawn` or a withdrawal here has noted these words for this subject. `*` is everybody.
     pub fn is_noted_withdrawn(&self, source: &str, subject: &str, print: &str) -> Result<bool> {
@@ -261,7 +286,7 @@ impl Writer<'_> {
             }
             Change::PutFact { fact, page, about } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
-                let fact = self.as_saved(fact, page, about.as_deref())?;
+                let fact = self.as_saved(fact, page, about.as_deref(), &|_, _| true)?;
                 let id = self.save_fact(&fact, page, about.as_deref(), &[], lsn)?;
                 Ok(json!({ "fact": id, "lsn": lsn }))
             }
@@ -273,7 +298,7 @@ impl Writer<'_> {
                 at,
             } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
-                let fact = self.as_saved(fact, page, about.as_deref())?;
+                let fact = self.as_saved(fact, page, about.as_deref(), &|_, _| true)?;
                 let id = self.save_fact(&fact, page, about.as_deref(), replaces, lsn)?;
                 for old in replaces {
                     self.end_fact(*old, (id, &fact.valid_from), at, lsn)?;
@@ -748,8 +773,11 @@ impl Writer<'_> {
             texts.extend(purged_text(&self.r.names, &was, &v.truth, &v.timeline));
         }
         for slug in names_of(page) {
-            let said = self.r.said_now(&page.source, slug, id)?;
+            let said = self.r.said_by_others(&page.source, slug, id, false)?;
             texts.retain(|k| !said.contains(k));
+        }
+        for item in items_of(page) {
+            texts.push(purged_there(&self.r.names, &page.source, &item));
         }
         texts.iter().try_for_each(|k| self.note(k, lsn))
     }

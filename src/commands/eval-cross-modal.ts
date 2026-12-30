@@ -26,6 +26,7 @@ import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getCh
 import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
 import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
 import { getRecipe } from '../core/ai/recipes/index.ts';
+import { frontierModel } from '../core/eval/frontier-models.ts';
 import { chatKeyStopped, PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
@@ -343,6 +344,9 @@ export function substituteUnavailableDefaultSlots(
     const { provider, model } = splitProviderModelId(modelId);
     const resolvedModel = (provider ? getRecipe(provider)?.aliases?.[model] : undefined) ?? model;
     const fam = providerFamily(modelId);
+    // Opus 5.5 and Opus 5.6 are one judge: an install's older chat model never takes a second seat beside the panel's newer one.
+    const claude = fam === 'anthropic' ? /^claude-(opus|sonnet|haiku|fable)-/.exec(resolvedModel)?.[1] : undefined;
+    if (claude) return `anthropic:${claude}`;
     return fam ? `${fam}:${resolvedModel}` : resolvedModel;
   };
 
@@ -369,13 +373,13 @@ export function substituteUnavailableDefaultSlots(
   for (const entry of PROVIDER_TIER_DEFAULTS) {
     const deep = entry.provider === 'openai'
       ? (discoveredOpenAIFrontier === null ? entry.tiers('deep') : (discoveredOpenAIFrontier ?? CROSS_MODAL_OPENAI_FRONTIER_MODEL))
-      : entry.tiers('deep');
+      : entry.provider === 'anthropic' ? frontierModel('anthropic/opus') : entry.tiers('deep');
     if (isAvailable('chat', deep)) {
       providerDeepDefaults.push(deep);
       const fam = providerFamily(deep);
       if (fam) availableFamilies.add(fam);
     }
-    const reasoning = entry.tiers('reasoning');
+    const reasoning = entry.provider === 'anthropic' ? frontierModel('anthropic/sonnet') : entry.tiers('reasoning');
     if (isAvailable('chat', reasoning)) providerReasoningDefaults.push(reasoning);
   }
   const hasMultiKeyedProviders = availableFamilies.size >= 2;
@@ -737,6 +741,8 @@ interface BatchRow {
    * a haystack it never saw.
    */
   answer?: string;
+  /** Date the question was asked, when emitted by the upstream eval (#7501). */
+  question_date?: string;
 }
 
 /**
@@ -751,6 +757,18 @@ interface UpstreamErrorRow {
   question: string;
   question_type?: string;
   error: string;
+}
+
+/** Build the per-question judge task string, forwarding `question_date` before the gold answer when present (#7501). */
+export function buildBatchJudgeTask(row: Pick<BatchRow, 'question' | 'answer' | 'question_date'>): string {
+  const parts = [row.question];
+  if (row.question_date) {
+    parts.push(`Question date (evaluate relative dates such as "last year", "last month", "this year", or "now" against this date): ${row.question_date}`);
+  }
+  if (row.answer) {
+    parts.push(`Expected answer (gold label from the benchmark dataset): ${row.answer}`);
+  }
+  return parts.join('\n\n');
 }
 
 interface BatchReadResult {
@@ -917,6 +935,7 @@ function readBatchRows(path: string): BatchReadResult {
       question: obj.question,
       hypothesis: obj.hypothesis,
       ...(typeof obj.answer === 'string' && obj.answer.length > 0 ? { answer: obj.answer } : {}),
+      ...(typeof obj.question_date === 'string' && obj.question_date.trim().length > 0 ? { question_date: obj.question_date.trim() } : {}),
     });
   }
   if (summarySkipped > 0) {
@@ -945,9 +964,7 @@ function readBatchRows(path: string): BatchReadResult {
 function quoteBatchRow(
   row: BatchRow, dimensions: string[], slots: SlotConfig[], cycles: number, maxTokens: number, overrides?: PricingOverrides,
 ) {
-  const task = row.answer
-    ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
-    : row.question;
+  const task = buildBatchJudgeTask(row);
   const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(task, dimensions, row.hypothesis));
   const cost = estimateCost(slots, cycles, maxTokens, inputTokens, overrides);
   const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));

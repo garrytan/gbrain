@@ -52,7 +52,7 @@ pub struct File {
     pub save: u64,
     /// `None` if it's gone.
     pub now: Option<Content>,
-    /// For a new page, the number it had in another source. 0 if there is none.
+    /// For a new page, the number it had in another source, and for a restored one its own. 0 if there is none.
     pub number: u64,
 }
 /// What its text says, as the host has read it.
@@ -68,6 +68,8 @@ pub struct Content {
     /// Those that the file has, with the name of whom each is about. Others on the page stay. A `superseded_by` is the `row_num` in `kept` of
     /// the one in the file that replaced it.
     pub facts: Vec<(Fact, Option<String>)>,
+    /// Rows that aren't among those because an earlier one says the same for everybody, with the `row_num` of that.
+    pub merged: Vec<(Fact, Option<String>, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,14 +93,68 @@ pub struct Followed {
 }
 
 impl<T: Tables> Reader<T> {
+    /// For each row of the page's file the fact that it is. The number of a row says which one, as in the other database. A row that was given another number is
+    /// one with the same words about the same subject that no other row is, and rather one for the same readers.
+    fn rows_are(
+        &self,
+        source: &str,
+        rows: &[(Fact, Option<String>)],
+        had: &BTreeMap<u64, Fact>,
+    ) -> Result<Vec<Option<u64>>> {
+        let mut saying = BTreeMap::<_, Vec<_>>::new();
+        for (id, f) in had {
+            // What isn't in the file stays beside it, or it would go with this one.
+            if f.in_file || !is_copied(&f.kept) {
+                let all = saying.entry(exactly(&f.text)).or_default();
+                all.push((*id, f, self.subject_of(f)?));
+            }
+        }
+        let mut can = Vec::new();
+        for (row, about) in rows {
+            let of = Fact {
+                source: source.into(),
+                ..row.clone()
+            };
+            let subject = self.subject_said(&of, about.as_deref())?;
+            let all = saying.get(&exactly(&row.text)).into_iter().flatten();
+            can.push(all.filter(|f| f.2.is(&subject)).collect::<Vec<_>>());
+        }
+        let (mut are, mut taken) = (vec![None; rows.len()], BTreeSet::new());
+        for by in ["number", "readers", "words"] {
+            for (n, (row, _)) in rows.iter().enumerate().filter(|r| !can[r.0].is_empty()) {
+                let (number, print) = (row_num(&row.kept), print_of(row)?);
+                let is = |f: &Fact| match row_num(&f.kept) {
+                    Some(has) if by == "number" || is_copied(&f.kept) => Some(has) == number,
+                    _ if by == "readers" => f.is_private() == row.is_private(),
+                    _ => by == "words" && f.in_file,
+                };
+                let free = can[n].iter().filter(|f| !taken.contains(&f.0) && is(f.1));
+                let first = free.min_by_key(|f| (!still_says(&f.1.kept, &print), f.0));
+                if let (None, Some(f)) = (are[n], first) {
+                    are[n] = Some(f.0);
+                    taken.insert(f.0);
+                }
+            }
+        }
+        Ok(are)
+    }
+    /// What is private on this page and isn't said there for everybody as well.
     pub(crate) fn private_on(&self, id: u64) -> Result<BTreeSet<String>> {
+        let all = self.facts_of(id)?.into_iter();
+        let all = all.filter_map(|f| self.get::<Fact>(f, 0).transpose());
+        let all = all.collect::<Result<Vec<_>>>()?.into_iter();
+        let all = all.filter(|f| f.page == id && (f.in_file || f.is_private()));
+        let (closed, open): (Vec<_>, Vec<_>) = all.partition(Fact::is_private);
         let mut private = BTreeSet::new();
-        for fact in self.facts_of(id)? {
-            let f = self.get::<Fact>(fact, 0)?;
-            private.extend(
-                f.filter(|f| f.page == id && f.is_private())
-                    .map(|f| exactly(&f.text)),
-            );
+        for f in closed {
+            let (words, subject) = (exactly(&f.text), self.subject_of(&f)?);
+            let mut is_open = false;
+            for o in open.iter().filter(|o| exactly(&o.text) == words) {
+                is_open |= self.subject_of(o)?.is(&subject);
+            }
+            if !is_open {
+                private.insert(words);
+            }
         }
         Ok(private)
     }
@@ -142,9 +198,9 @@ impl<T: Tables> Reader<T> {
         if let Some(p) = all.iter().find(|c| c.1 == Called::Now) {
             return Ok(Some(p.0));
         }
-        // Saved again after it was deleted, it's a new page.
+        // Saved again after it was deleted, it's a new page, unless it's the restored one.
         if !in_git {
-            return Ok(None);
+            return Ok((self.get::<Page>(f.number, 0)?).map(|_| f.number));
         }
         // Deleted, and the file is back or was never gone: it's the same page. The one that was there last.
         let mut last = None;
@@ -442,14 +498,19 @@ impl Writer<'_> {
             stay_private(&mut new);
             self.save_page(id, Some(row), &new)?;
         }
-        let private = now.facts.iter().filter(|(f, _)| f.is_private());
-        let private: BTreeSet<String> = private.map(|(f, _)| exactly(&f.text)).collect();
-        let mut hides = false;
+        let mut had = BTreeMap::new();
         for fact in self.r.facts_of(id)? {
-            if let Some(f) = self.r.get::<Fact>(fact, 0)?
-                && f.page == id
-                && !f.is_private()
-                && private.contains(&exactly(&f.text))
+            if let Some(f) = self.r.get::<Fact>(fact, 0)?.filter(|f| f.page == id) {
+                had.insert(fact, f);
+            }
+        }
+        let mut hides = false;
+        let are = self.r.rows_are(&row.source, &now.facts, &had)?;
+        for ((said, _), fact) in now.facts.iter().zip(are) {
+            // One with another number can be from the save that waits.
+            let is = |f: &Fact| row_num(&f.kept).is_none_or(|n| Some(n) == row_num(&said.kept));
+            if let Some(fact) = fact.filter(|_| said.is_private())
+                && let Some(f) = had.remove(&fact).filter(|f| !f.is_private() && is(f))
             {
                 let new = Fact {
                     visibility: "private".into(),
@@ -535,7 +596,7 @@ impl Writer<'_> {
         if let Some(takes) = &now.takes {
             self.put_takes(page, &row, takes, lsn)?;
         }
-        self.facts_in_file(page, &row, &now.facts, at, lsn)
+        self.facts_in_file(page, &row, now, at, lsn)
     }
     /// A fact that is there already keeps its number, also if it was saved before the file had it. A file doesn't say when a fact was written, so a new one
     /// is from `at`, when the file was last changed.
@@ -543,23 +604,30 @@ impl Writer<'_> {
         &mut self,
         page: u64,
         row: &Page,
-        facts: &[(Fact, Option<String>)],
+        now: &Content,
         at: &str,
         lsn: u64,
     ) -> Result<()> {
         let mut had = BTreeMap::new();
-        let mut saying = BTreeMap::<_, Vec<_>>::new();
         for id in self.r.facts_of(page)? {
             if let Some(f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page == page) {
-                saying.entry(exactly(&f.text)).or_default().push(id);
                 had.insert(id, f);
             }
         }
         let (mut rows, mut replaced, mut hides) = (BTreeMap::new(), Vec::new(), false);
-        let mut closed = false;
-        for (fact, about) in facts {
-            let by = fact.superseded_by;
-            let print = print_of(fact)?;
+        let mut closed = BTreeSet::new();
+        let facts = &now.facts;
+        let are = self.r.rows_are(&row.source, facts, &had)?;
+        let are = are.into_iter().map(|id| Some((id?, had.remove(&id?)?)));
+        let are: Vec<_> = are.collect();
+        // Rows that were private and that somebody opened by hand. Nothing tells their words from the same ones in another row, so those are closed too.
+        let opened = facts.iter().zip(&are).filter(|(row, _)| !row.0.is_private());
+        let opened = opened.filter_map(|(_, f)| f.as_ref().filter(|f| f.1.is_private()));
+        let opened: BTreeSet<_> = opened.map(|f| f.0).collect();
+        // One that another row says too can be opened as well, since that isn't among these.
+        let twice: BTreeSet<_> = now.merged.iter().map(|m| Some(m.2)).collect();
+        let mut news = Vec::new();
+        for ((fact, about), found) in facts.iter().zip(&are) {
             let fact = Fact {
                 source: row.source.clone(),
                 in_file: true,
@@ -568,35 +636,41 @@ impl Writer<'_> {
                 ..fact.clone()
             };
             let on = Some((&*row.slug, page));
-            let new = self.as_saved(&fact, on, about.as_deref())?;
-            let words = exactly(&new.text);
-            let subject = self.r.subject_said(&new, about.as_deref())?;
+            // A private row can have been opened by hand and given another number.
+            let was = |id: u64, f: &Fact| {
+                let any = found.is_none() || twice.contains(&row_num(&fact.kept));
+                opened.contains(&id) || any && f.in_file && had.contains_key(&id)
+            };
+            let new = self.as_saved(&fact, on, about.as_deref(), &was)?;
             if new.is_private() && !fact.is_private() {
+                let subject = self.r.subject_said(&fact, about.as_deref())?;
                 for k in self.r.private_words(&new.source, &subject, &new.text) {
                     self.note_once(&k, lsn.max(1))?;
                 }
                 self.only_here()?;
                 hides = true;
             }
-            // A copied row is the one with its number. What isn't in the file stays beside it, or it would go with this one.
-            let number = row_num(&fact.kept);
-            let mut same = None;
-            for id in saying.get(&words).into_iter().flatten() {
-                let Some(f) = had.get(id) else { continue };
-                let is_copied = is_copied(&f.kept);
-                let is_another = match row_num(&f.kept).filter(|_| is_copied) {
-                    _ if is_copied && !f.in_file => true,
-                    Some(n) => Some(n) != number,
-                    None => false,
-                };
-                if !is_another && self.r.subject_of(f)?.is(&subject) {
-                    let order = (!is_copied || !still_says(&f.kept, &print), *id);
-                    same = Some(same.map_or(order, |s: (bool, u64)| s.min(order)));
-                }
+            news.push(new);
+        }
+        let open = facts.iter().filter(|f| !f.0.is_private());
+        let open: BTreeSet<_> = open.map(|f| exactly(&f.0.text)).collect();
+        for (((fact, about), found), mut new) in facts.iter().zip(are).zip(news) {
+            let by = fact.superseded_by;
+            let print = print_of(fact)?;
+            let on = Some((&*row.slug, page));
+            // Also what comes before the row that was opened.
+            if hides && !new.is_private() {
+                new = self.as_saved(&new, on, about.as_deref(), &|_, _| false)?;
             }
-            let same = same.map(|s| s.1);
-            let found = same.and_then(|id| Some((id, had.remove(&id)?)));
-            closed |= new.is_private() && found.as_ref().is_none_or(|(_, f)| !f.is_private());
+            let words = exactly(&new.text);
+            // A new private row is no reason to take the words of somebody who says them for everybody out of the older texts.
+            let was_closed = match &found {
+                Some((_, f)) => f.is_private(),
+                None => open.contains(&words),
+            };
+            if new.is_private() && !was_closed {
+                closed.insert(words.clone());
+            }
             let id = match &found {
                 Some((id, _)) => *id,
                 None => match self.save_fact(&new, on, about.as_deref(), &[], lsn) {
@@ -620,6 +694,14 @@ impl Writer<'_> {
                     };
                     self.put(*id, 0, &new)?;
                 }
+                continue;
+            }
+            // Somebody saved an older text, from before it was forgotten.
+            if let Some((_, old)) = &found
+                && !old.expired_at.is_empty()
+                && new.expired_at.is_empty()
+                && self.r.is_withdrawn(&Fact { visibility: fact.visibility.clone(), ..old.clone() })?
+            {
                 continue;
             }
             if by != 0 {
@@ -670,9 +752,9 @@ impl Writer<'_> {
         }
         if hides {
             self.hide_kept(page, lsn)?;
-        } else if closed {
-            let private = self.r.private_on(page)?;
-            self.hide_in_versions(page, row, &private)?;
+        }
+        if !closed.is_empty() {
+            self.hide_in_versions(page, row, &closed)?;
         }
         Ok(())
     }

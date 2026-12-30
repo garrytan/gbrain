@@ -2,6 +2,7 @@
  * What `gbrain engine copy` does with each table of a Postgres brain. Every table is in exactly one of these lists. A table that is in none stops the
  * copy, so nothing is left behind without a word (test/brain-copy.test.ts keeps the lists complete).
  */
+import { DEFAULT_SHARED_PACK_ID } from '../shared-skills/setup-bundle.ts';
 
 /** Rows of their own in the copy, or read into one. */
 export const COPIED = [
@@ -37,7 +38,7 @@ export const LEFT_OUT: Readonly<Record<string, { what: string; tables: readonly 
   attachments: { what: 'attached files and libraries', tables: ['files', 'libraries', 'library_grants'] },
   tasks: { what: 'tasks and open loops', tables: ['tasks', 'task_corrections', 'open_loops', 'loop_suppressions', 'action_intents'] },
   beliefs: { what: 'the history of what was believed when', tables: ['belief_events', 'belief_redactions', 'belief_page_lifetimes', 'belief_commit_marks', 'belief_retier_manifest', 'drift_decisions', 'learning_items'] },
-  skills: { what: 'shared skills, with those that gbrain itself puts into every new brain', tables: ['shared_skill_heads', 'shared_skill_members', 'shared_skill_packs', 'shared_skill_policies', 'shared_skill_policy_audit', 'shared_skill_revisions'] },
+  skills: { what: 'shared skills, with those that gbrain itself put into the brain', tables: ['shared_skill_heads', 'shared_skill_members', 'shared_skill_packs', 'shared_skill_policies', 'shared_skill_policy_audit', 'shared_skill_revisions'] },
   guests: { what: 'guests and their notes', tables: ['guest_sources', 'guest_marks', 'guest_promotions'] },
   proposals: { what: 'proposals and held saves that wait for a decision', tables: ['decide_proposals', 'decide_review_proposals', 'decide_calibrations', 'decision_receipts', 'write_gate_holds', 'write_gate_hold_rechecks', 'write_gate_receipts', 'memory_proposals', 'link_edge_proposals', 'take_proposals', 'trust_proposals'] },
   questions: { what: 'pinned questions', tables: ['pinned_questions', 'question_evidence'] },
@@ -49,8 +50,17 @@ export const LEFT_OUT: Readonly<Record<string, { what: string; tables: readonly 
   'purged-takes': { what: 'notes that keep purged takes and purged history from coming back', tables: ['take_purges', 'reason_purge_tombstones'] },
   episodes: { what: 'engineering episodes', tables: ['episode_enrollments', 'episode_evidence', 'episode_replay_seals'] },
 };
-/** Kinds that are columns, not tables. */
+/** When a kind holds only what gbrain itself put into the brain and nobody has used. Then nobody has to name it. */
+export const ONLY_OURS: Readonly<Record<string, string>> = {
+  skills: `NOT EXISTS (SELECT 1 FROM shared_skill_members) AND NOT EXISTS (SELECT 1 FROM shared_skill_packs WHERE pack_id <> '${DEFAULT_SHARED_PACK_ID}')
+    AND NOT EXISTS (SELECT 1 FROM shared_skill_revisions WHERE pack_id <> '${DEFAULT_SHARED_PACK_ID}')
+    AND (SELECT count(*) FROM shared_skill_revisions) = (SELECT count(*) FROM shared_skill_heads WHERE NOT deleted) AND (SELECT count(*) FROM shared_skill_policy_audit) < 2`,
+  episodes: `NOT EXISTS (SELECT 1 FROM episode_evidence) AND NOT EXISTS (SELECT 1 FROM episode_replay_seals)
+    AND NOT EXISTS (SELECT 1 FROM episode_enrollments WHERE state->>'personal_default' IS DISTINCT FROM 'true')`,
+};
+/** Kinds without a list of tables: columns, and tables that no gbrain made. */
 export const LEFT_OUT_COLUMNS = {
+  'other-tables': 'tables that gbrain didn\'t make',
   'image-embeddings': 'embeddings of images',
   'other-embeddings': 'embeddings of another model or length than search uses',
 } as const;
@@ -68,7 +78,7 @@ export const NOT_NEEDED = [
   'chronicle_judge_reservations', 'chronicle_page_state', 'chunk_fts', 'code_edges_chunk', 'code_edges_symbol', 'code_traversal_cache', 'config', 'context_volunteer_events',
   'conversation_parser_llm_cache', 'conversation_publication_clock', 'decide_review_queue', 'decide_spend', 'decide_state', 'decide_sweep_deferred',
   'derived_generation_activations', 'derived_generation_attempts', 'derived_generation_items', 'derived_generation_valve', 'derived_generations', 'dream_synthesis_completions',
-  'dream_verdicts', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions', 'episode_source_cleanup_claims', 'eval_candidates',
+  'dream_verdicts', 'engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions', 'episode_source_cleanup_claims', 'eval_candidates',
   'eval_capture_failures', 'eval_contradictions_cache', 'eval_contradictions_runs', 'eval_takes_quality_runs', 'extract_atoms_page_state', 'extract_atoms_transcript_state',
   'extract_rollup_7d', 'fact_relink_attempts', 'file_migration_ledger', 'gbrain_cycle_locks', 'git_canonical_brain', 'ingest_applied_captures', 'ingest_log', 'library_session_taint',
   'mcp_request_log', 'mcp_request_log_rollup', 'mcp_spend_log', 'mcp_spend_reservations', 'mention_gazetteer_entries', 'mention_index_status', 'migration_impact_log',

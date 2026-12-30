@@ -6,6 +6,7 @@
  * Same drift class as the four colon-only model-id normalizers — one source of truth.
  *
  * Resolution precedence (#2119 read-side added the middle layer):
+ *   0. a saved key its owner marked to go first (saved-provider-keys.ts `firstSavedKeys`);
  *   1. env `ANTHROPIC_API_KEY` — the operator escape hatch;
  *   2. the gateway env snapshot — pushed by `configureGateway()` (push seam:
  *      gateway.ts imports this module, never the reverse, so no import cycle).
@@ -17,7 +18,7 @@
  *      set`) so stdio MCP launches that don't inherit shell env keep working.
  *      `loadConfig` can throw on first-run installs; that is swallowed and
  *      treated as "no key available";
- *   4. the key saved in the credential vault (saved-provider-keys.ts).
+ *   4. any other key saved in the credential vault (saved-provider-keys.ts).
  *
  * Lives in `src/core/ai/` (not gateway.ts) to keep the gateway module's surface
  * lean and to avoid any import-cycle risk — the three consumers already import
@@ -27,7 +28,7 @@
 import { loadConfig } from '../config.ts';
 import { embeddedSettingsRecord } from '../embedded-engine.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
-import { savedProviderKeys, seenSavedKeys } from './saved-provider-keys.ts';
+import { firstSavedKeys, savedProviderKeys, seenSavedKeys } from './saved-provider-keys.ts';
 import { engineScopeMissing, engineScopeRequired } from './engine-gateway.ts';
 
 /** In an embedded engine's scope (engine-scope.ts): its own `settings.ai` Anthropic key, or null. Undefined outside one. */
@@ -45,6 +46,8 @@ function engineAnthropicKey(): string | null | undefined {
  * `ANTHROPIC_API_KEY`). Cleared by the gateway reset paths via the stash.
  */
 let _gatewayEnvKeySnapshot: string | undefined;
+/** The gateway was given its own keys (no `server_keys`), so a saved key that goes first doesn't replace them here either. */
+let _gatewayHasOwnKeys = false;
 
 /**
  * Push seam for `configureGateway()`: stash the gateway env's Anthropic key
@@ -56,7 +59,9 @@ let _gatewayEnvKeySnapshot: string | undefined;
  */
 export function stashGatewayAnthropicKeyFromEnv(
   env: Record<string, string | undefined> | undefined,
+  ownKeys = false,
 ): void {
+  _gatewayHasOwnKeys = ownKeys && !!env?.ANTHROPIC_API_KEY;
   const key = env?.ANTHROPIC_API_KEY;
   // A saved key, also one stopped since `env` was built, is read from the vault at each call instead, so removing it takes effect at once.
   _gatewayEnvKeySnapshot = key !== process.env.ANTHROPIC_API_KEY && !Object.values(seenSavedKeys()).includes(key ?? '') ? key : undefined;
@@ -101,7 +106,7 @@ export function hasAnthropicKey(): boolean {
 }
 
 /**
- * Resolve the actual key value: env first, then the gateway env snapshot,
+ * Resolve the actual key value: a saved key that goes first, then env, then the gateway env snapshot,
  * then the gbrain config file, then the saved key. In an embedded engine's scope, only that engine's
  * own `settings.ai.providers.anthropic.apiKey`. Callers constructing an Anthropic client
  * directly (e.g. the legacy subagent path) must pass this as `apiKey` — a
@@ -112,6 +117,8 @@ export function resolveAnthropicKey(): string | undefined {
   const scoped = engineAnthropicKey();
   if (scoped !== undefined) return scoped ?? undefined;
   if (unscopedInEmbeddedProcess()) return undefined;
+  const first = _gatewayHasOwnKeys ? undefined : firstSavedKeys().ANTHROPIC_API_KEY;
+  if (first) return first;
   if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY;
   if (_gatewayEnvKeySnapshot) return _gatewayEnvKeySnapshot;
   try {

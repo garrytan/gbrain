@@ -13,6 +13,8 @@ triggers:
   - "health check"
   - "did the restart break anything"
   - "did the container restart break anything"
+  - "quick check after the restart"
+  - "is everything working after the restart"
 tools:
   - exec
   - read

@@ -23,6 +23,7 @@ import { sameClaimSlot } from './typed-claim.ts';
 import { oldKey } from '../entities/name-key.ts';
 import { storedContentOrigin } from '../trust/tier.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
+import { tryParseEmbedding } from '../utils.ts';
 import { carriedDetails, matchCopies, sameWording, type StatedDetails } from './restatement.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
@@ -32,6 +33,10 @@ export interface FactDecision {
   status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null;
   /** `candidate` states the same claim, and the new fact takes its place: what the new fact says beside its text (restatement.ts). */
   carried?: StatedDetails;
+  /** With `replaces`: the fact that already states the new claim. The new fact takes its place too, so one copy stays. */
+  copy?: FactCandidate;
+  /** The facts that sound like the new one, or with `replaces` like the one it names, nearest first; `candidate` may be among them. For the reply only: none of them ends for it. */
+  alike?: FactCandidate[];
 }
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
@@ -191,6 +196,42 @@ const keepsEveryWord = (older: string, newer: string) => {
 /** #13216: how a fact gbrain read by itself is decided: only identical text is a duplicate, and `updates` is the one fact it may replace. */
 export const extractedDecision = (extracted: { updates: number | null }) => ({ dropOnly: true, dedupVetoMode: 'on' as const, updates: extracted.updates });
 
+interface ScoredCandidate { candidate: FactCandidate; score: number }
+/** The current facts that the writer may see and end and that are closest to `embedding`, nearest first, without `copies`, and the similarity from which they count as alike (null: this model has none). */
+async function soundAlike(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array, embeddingModel: string | null | undefined, excludePrivate: boolean, copies: readonly { id: number }[]): Promise<{ scored: ScoredCandidate[]; threshold: number | null }> {
+  const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug!, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
+    { ...(input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true }), endableAs: input.visibility });
+  const read = () => engine.executeRaw<{ id: number; source_markdown_slug: string | null; row_num: number | null; trust_tier: FactRow['trust_tier'];
+    claim_metric: string | null; claim_unit: string | null; claim_period: string | null }>(
+    `SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, excludePrivate)}`,
+    [sourceId, candidates.map(c => c.id)]);
+  const metadata = await (excludePrivate ? withEngineScope(engine, read) : read());
+  const scored: ScoredCandidate[] = [];
+  for (const found of candidates) {
+    const fence = metadata.find(m => Number(m.id) === found.id);
+    if (!fence) continue;
+    const c: FactCandidate = { ...found, ...fence, id: found.id };
+    // A private candidate must never affect a world's response or expire as a
+    // side effect. Cross-page supersession requires a separate multi-page op.
+    if (!c.embedding || c.visibility !== input.visibility || c.expired_at ||
+      c.valid_until && new Date(c.valid_until).getTime() <= Date.now() ||
+      (input.page_slug ? c.source_markdown_slug !== input.page_slug : c.source_markdown_slug && c.source_markdown_slug !== input.entity_slug) ||
+      input.slot && c.claim_metric && !sameClaimSlot(input.slot, c) ||
+      copies.some(copy => copy.id === c.id)) continue;
+    scored.push({ candidate: c, score: cosineSimilarity(embedding, c.embedding) });
+  }
+  return { scored: scored.sort((a, b) => b.score - a.score), threshold: scored.length ? (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold : null };
+}
+const near = (scored: readonly ScoredCandidate[], threshold: number | null) => scored.filter(entry => threshold !== null && entry.score >= threshold).map(entry => entry.candidate);
+
+/** The other current facts that sound like `old`, the fact a save replaces: more wordings of what was just corrected. Uses the vector saved with `old`, so no model call. */
+export async function alikeReplaced(engine: BrainEngine, sourceId: string, input: SingleFactIntent, old: FactCandidate, excludePrivate: boolean): Promise<FactCandidate[]> {
+  const embedding = tryParseEmbedding(old.embedding);
+  if (!embedding?.length || !input.entity_slug) return [];
+  const { scored, threshold } = await soundAlike(engine, sourceId, input, embedding, old.embedding_model, excludePrivate, [old]);
+  return near(scored, threshold);
+}
+
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; updates?: number | null; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
@@ -214,37 +255,19 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
   const match = input.stated ? matchCopies(same, input.fact, input.stated) : null;
   if (match) return match.restatement === 'repeat' ? { status: 'duplicate', candidate: match.copy }
     : { status: 'superseded', candidate: match.copy, carried: carriedDetails(match.copy, input.stated!) };
+  let alike: FactCandidate[] = [];
   if (embedding && input.entity_slug) {
-    const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
-      { ...(input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true }), endableAs: input.visibility });
-    const metadata = await runScoped(() => engine.executeRaw<{ id: number; source_markdown_slug: string | null; row_num: number | null; trust_tier: FactRow['trust_tier'];
-      claim_metric: string | null; claim_unit: string | null; claim_period: string | null }>(
-      `SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}`,
-      [sourceId, candidates.map(c => c.id)]));
-    const scored: Array<{ candidate: FactCandidate; score: number }> = [];
-    for (const found of candidates) {
-      const fence = metadata.find(m => Number(m.id) === found.id);
-      if (!fence) continue;
-      const c: FactCandidate = { ...found, ...fence, id: found.id };
-      // A private candidate must never affect a world's response or expire as a
-      // side effect. Cross-page supersession requires a separate multi-page op.
-      if (!c.embedding || c.visibility !== input.visibility || c.expired_at ||
-        c.valid_until && new Date(c.valid_until).getTime() <= Date.now() ||
-        (input.page_slug ? c.source_markdown_slug !== input.page_slug : c.source_markdown_slug && c.source_markdown_slug !== input.entity_slug) ||
-        input.slot && c.claim_metric && !sameClaimSlot(input.slot, c) ||
-        copies.some(copy => copy.id === c.id)) continue; // the same text about another date, value or end
-      scored.push({ candidate: c, score: cosineSimilarity(embedding, c.embedding) });
-    }
+    // The same text about another date, value or end is a copy, which was decided above.
+    const { scored, threshold } = await soundAlike(engine, sourceId, input, embedding, embeddingModel, opts.excludePrivate === true, copies);
+    alike = near(scored, threshold);
     if (scored.length > 0 && !isCaptureLane(lane)) {
-      scored.sort((a, b) => b.score - a.score);
-      const threshold = (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold;
       const top = scored[0]!;
       const own = opts.updates == null ? undefined : scored.find(entry => entry.candidate.id === opts.updates && entry.candidate.kind === input.kind);
       if (own && threshold !== null && own.score >= threshold && keepsEveryWord(own.candidate.fact, input.fact)) return { status: 'superseded', candidate: own.candidate };
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
         if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
-          return { status: 'superseded', candidate: top.candidate };
+          return { status: 'superseded', candidate: top.candidate, alike };
         }
       } else {
         let vetoMode: DedupVetoMode | undefined = opts.dedupVetoMode;
@@ -269,7 +292,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       }
     }
   }
-  return { status: 'inserted', candidate: null };
+  return { status: 'inserted', candidate: null, ...(alike.length ? { alike } : {}) };
 }
 
 /** #6764: a conversation-derived fact changes when its page is re-extracted (forget + remember would only withdraw it). */
@@ -298,7 +321,8 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
  * duplicate. `lock` takes the target row lock inside the publishing transaction.
  */
 export async function decideReplacement(engine: BrainEngine, sourceId: string, input: SingleFactIntent, targetId: number,
-  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null; /** The user states the new claim: a copy an agent saved first does not stop the correction. */ userSaid?: boolean }): Promise<FactDecision> {
+  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null; /** The user states the new claim: a copy an agent saved first does not stop the correction. */ userSaid?: boolean;
+    /** The caller passed `replaces` and doesn't guess: a saved copy of the new claim ends with the target. */ endsCopy?: boolean }): Promise<FactDecision> {
   // GST-359: a member's write may replace a fact on its own member page (the page this write goes to), private or not.
   const ownPage = input.page_slug && input.page_slug === opts.pageSlug && input.page_slug.startsWith(MEMBER_PAGE_PREFIX) ? input.page_slug : null;
   const notFound = () => verbError('not_found', `No fact with id "${targetId}" to replace.`,
@@ -346,11 +370,14 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   const carried = claim?.same && input.stated ? carriedDetails(candidate, input.stated) : undefined;
   const exact = await decideSingleFact(engine, sourceId, carried ? { ...input, stated: carried } : input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
   // The caller says the text it replaces was wrong, so any change to it counts: `user_events` for `user-events` (#13953).
+  if (exact.status === 'duplicate' && exact.candidate!.id === candidate.id && sameWording(candidate.fact, input.fact)) return { status: 'duplicate', candidate };
+  if (opts.endsCopy && exact.candidate && exact.candidate.id !== candidate.id && sameWording(exact.candidate.fact, input.fact)) {
+    return { status: 'superseded', candidate, copy: exact.candidate, ...(input.stated ? { carried: carriedDetails(exact.candidate, carried ?? input.stated) } : {}) };
+  }
   if (exact.status === 'duplicate' && sameWording(exact.candidate!.fact, input.fact)) {
-    if (exact.candidate!.id === candidate.id) return { status: 'duplicate', candidate };
     if (opts.userSaid && storedContentOrigin(exact.candidate!.write_origin) !== 'user_said') return { status: 'superseded', candidate, ...(carried ? { carried } : {}) };
     throw verbError('invalid_params', `replaces_duplicate: an active fact (#${exact.candidate!.id}) already states this claim.`,
-      `Forget fact #${targetId} if it is no longer true; the existing fact #${exact.candidate!.id} already says the new claim.`);
+      `If the user says that this claim replaces fact #${targetId}, pass content_origin: "user_said" with replaces; the existing fact #${exact.candidate!.id} already says the new claim.`);
   }
   return { status: 'superseded', candidate, ...(carried ? { carried } : {}) };
 }

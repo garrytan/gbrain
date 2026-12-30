@@ -39,8 +39,10 @@
 import { createHash } from 'node:crypto';
 import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
 import { hybridSearch } from '../search/hybrid.ts';
+import { embedSkippedByOwnerSql } from '../embed-skip.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
+import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import type { SearchResult } from '../types.ts';
 import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
 import { GRADE_TAKES_MAX_PARSE_ATTEMPTS, GradeParseBackoff, JudgeParseError, isJudgeParseError, takeClaimSig } from './grade-takes-backoff.ts';
@@ -537,8 +539,11 @@ export async function defaultEvidenceRetriever(
   scope: ScopedReadOpts,
 ): Promise<string> {
   try {
+    // The question is the take: on a page its owner marked embed_skip it is looked up by its words, not sent to be embedded.
+    const [marked] = take.page_id ? await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1 AND ${embedSkippedByOwnerSql('p')}`, [take.page_id]) : [];
     const hits = await hybridSearch(engine, take.claim, withLiteralQueryOperators({
       ...INTERNAL_BREADTH_SEARCH_OPTS,
+      ...(marked ? { decide: { keywordOnly: true } } : {}),
       limit: EVIDENCE_SEARCH_LIMIT,
       expansion: false,
       ...(scope.sourceIds && scope.sourceIds.length > 0
@@ -549,7 +554,7 @@ export async function defaultEvidenceRetriever(
       ...(take.page_slug ? { exclude_slugs: [take.page_slug] } : {}),
     }));
     // Belt-and-suspenders on top of exclude_slugs.
-    const filtered = hits.filter((h) => h.slug !== take.page_slug);
+    const filtered = await dropHeldFenceRows(engine, hits.filter((h) => h.slug !== take.page_slug), false, false);
     return formatEvidenceBlock(take, await servableEvidenceHits(engine, filtered));
   } catch (err) {
     rethrowCapabilityRefusal(err);
