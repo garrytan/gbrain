@@ -25,6 +25,7 @@ export const SUPERSEDED_EXTRACTION_SQL = `(newer.state='extracted' OR (newer.sta
 export interface ChronicleDecisionPage {
   type: string;
   slug: string;
+  title?: string | null;
   /** For a segmented page, its `truth_lead` (the page row has no `compiled_truth`). */
   compiled_truth?: string | null;
   body_storage?: BodyStorage | null;
@@ -58,7 +59,7 @@ export function decideChronicle(input: {
   if (confined) return skip(confined);
   const { page } = input;
   const eligible = isChronicleEligible({
-    type: page.type as never, slug: page.slug, body: page.compiled_truth ?? '',
+    type: page.type as never, slug: page.slug, title: page.title, body: page.compiled_truth ?? '',
     dreamGenerated: page.frontmatter?.dream_generated === true,
     effectiveDate: page.effective_date ?? null, effectiveDateSource: page.effective_date_source ?? null,
     frontmatter: page.frontmatter ?? null,
@@ -198,6 +199,17 @@ async function recordSkip(engine: BrainEngine, base: Omit<ChronicleRowWrite, 'st
   await upsertChronicleRow(engine, { ...base, state: 'skipped', reason, nextAttemptAt: retire ? new Date() : null });
 }
 
+/**
+ * #14952: set a page's extraction aside so its content can be asked about again. The row stays an extracted generation of the
+ * page and keeps the events it recorded, whatever the next answer is; only its key no longer names the live content.
+ */
+export async function setExtractionAside(engine: BrainEngine, page: { sourceId: string; pageId: number; contentHash: string }): Promise<void> {
+  await engine.executeRaw(
+    `UPDATE chronicle_page_state SET content_hash=content_hash || '#' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISSUS')
+      WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='extracted'`,
+    [page.sourceId, page.pageId, page.contentHash, CHRONICLE_EXTRACTOR_VERSION]);
+}
+
 type DecidingRequest = Pick<WriteRequest, 'id' | 'source_id' | 'slug'> & Partial<Pick<WriteRequest, 'operation' | 'intent' | 'authority' | 'principal_kind' | 'principal_id'>>;
 
 /**
@@ -229,7 +241,7 @@ export async function recordChronicleDecision(tx: BrainEngine, row: DecidingRequ
   }
   const now = new Date();
   const setting = autoChronicleSetting(enabledRaw);
-  const decisionPage: ChronicleDecisionPage = isSegmentedPage(page) ? { type: page.type, slug: page.slug, frontmatter: page.frontmatter,
+  const decisionPage: ChronicleDecisionPage = isSegmentedPage(page) ? { type: page.type, slug: page.slug, title: page.title, frontmatter: page.frontmatter,
     effective_date: page.effective_date, effective_date_source: page.effective_date_source, body_storage: page.body_storage, body_bytes: page.body_bytes,
     compiled_truth: (await tx.executeRaw<{ truth_lead: string | null }>('SELECT truth_lead FROM pages WHERE id=$1', [page.id]))[0]?.truth_lead } : page;
   const decision = decideChronicle({ page: decisionPage, authority: row.authority ?? null, noExtract,

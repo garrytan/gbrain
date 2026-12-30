@@ -142,11 +142,16 @@ export function normalizeFileHash(hash: string): string {
   return hash.replace(/^sha256:/, '');
 }
 
-export function storagePathExistsError(storagePath: string): OperationError {
+/** The row recorded for a storage path, whichever page has it. */
+export async function readRecordedFile(engine: Pick<BrainEngine, 'executeRaw'>, storagePath: string): Promise<{ content_hash: string } | null> {
+  return (await engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM files WHERE storage_path = $1', [storagePath]))[0] ?? null;
+}
+
+export function storagePathExistsError(storagePath: string, removeCommand?: string): OperationError {
   return opError(
     'invalid_params',
     `${storagePath} already exists in storage and is not owned by this page, so nothing was uploaded.`,
-    UPLOAD_CONFLICT_SUGGESTION,
+    removeCommand ? `${UPLOAD_CONFLICT_SUGGESTION} If that stored file is no longer needed, delete it first: ${removeCommand}` : UPLOAD_CONFLICT_SUGGESTION,
   );
 }
 
@@ -263,18 +268,22 @@ export function classifyFileUploadOwnership(row: FileUploadOwnerRow | null, targ
     : { kind: 'conflict', row, error: fileUploadOwnerConflictError(row, target) };
 }
 
-const KEPT_ROWS_READABLE_SQL = `SELECT has_table_privilege(t, 'SELECT') AND NOT row_security_active(t) AS readable FROM to_regclass('kept_page_rows') AS t WHERE t IS NOT NULL`;
+/** Whether this login can see the kept copies of deleted pages, and change them; null where the database has none. */
+export async function keptCopyRights(exec: RawExec): Promise<{ readable: boolean; writable: boolean } | null> {
+  return (await exec.executeRaw<{ readable: boolean; writable: boolean }>(`SELECT has_table_privilege(t, 'SELECT') AND NOT row_security_active(t) AS readable,
+    has_table_privilege(t, 'SELECT') AND has_table_privilege(t, 'UPDATE') AND NOT row_security_active(t) AS writable FROM to_regclass('kept_page_rows') AS t WHERE t IS NOT NULL`))[0] ?? null;
+}
 
 /** A login that can't see the copies gets a no for a page's file: overwriting it could lose the last one. A database from before the copies has none. */
 async function keptCopyNeeds(exec: RawExec, row: FileUploadOwnerRow, storagePath: string): Promise<boolean> {
-  const [table] = await exec.executeRaw<{ readable: boolean }>(KEPT_ROWS_READABLE_SQL);
-  if (!table?.readable) return table !== undefined && row.page_slug !== null;
+  const table = await keptCopyRights(exec);
+  if (!table?.readable) return table !== null && row.page_slug !== null;
   return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows WHERE tbl = 'files' AND data->>'storage_path' = $1 LIMIT 1`, [storagePath])).length > 0;
 }
 
 /** A kept copy needs the bytes at this path and they are not the ones about to be stored. A copy that was brought back no longer counts, unless that stopped halfway. */
 async function copyNeedsOtherBytes(exec: RawExec, target: FileUploadTarget): Promise<boolean> {
-  const [table] = await exec.executeRaw<{ readable: boolean }>(KEPT_ROWS_READABLE_SQL);
+  const table = await keptCopyRights(exec);
   if (!table?.readable) return false;
   return (await exec.executeRaw(`SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.tbl = 'files' AND r.data->>'storage_path' = $1
     AND regexp_replace(COALESCE(r.data->>'content_hash', ''), '^sha256:', '') <> $2 AND (k.restored_at IS NULL
