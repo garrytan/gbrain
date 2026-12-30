@@ -12,7 +12,7 @@ use crate::store::{COPIED_TO, Called, Reader, Result, STORE, Snapshot, Store, Ta
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// A page and all that it owns. The numbers are those of the other database.
@@ -619,6 +619,38 @@ impl<T: Tables> Reader<T> {
             ("facts", all::<Fact, T>(self)?),
             ("settings", all::<Settings, T>(self)?),
         ]))
+    }
+    /// The same for these pages with all that is on them, and for these facts. `counted` reads the whole brain.
+    pub fn counted_of(&self, ids: &BTreeSet<u64>) -> Result<BTreeMap<&'static str, u64>> {
+        fn on<R: Row, T: Tables>(r: &Reader<T>, id: u64) -> Result<u64> {
+            let mut n = 0;
+            r.scan::<R>((id, 0), Some(id), |_, _, _| {
+                n += 1;
+                Ok(true)
+            })?;
+            Ok(n)
+        }
+        let (mut all, mut facts) = (BTreeMap::new(), BTreeSet::new());
+        for id in ids {
+            for (kind, n) in [
+                ("pages", on::<Page, T>(self, *id)?),
+                ("chunks", on::<Chunk, T>(self, *id)?),
+                ("versions", on::<Version, T>(self, *id)?),
+                ("links", on::<Link, T>(self, *id)?),
+                ("entries", on::<TimelineEntry, T>(self, *id)?),
+                ("takes", on::<Take, T>(self, *id)?),
+            ] {
+                *all.entry(kind).or_default() += n;
+            }
+            for f in self.facts_of(*id)?.into_iter().chain([*id]) {
+                let fact = self.get::<Fact>(f, 0)?;
+                if fact.is_some_and(|fact| f == *id || fact.page == *id) {
+                    facts.insert(f);
+                }
+            }
+        }
+        all.insert("facts", facts.len() as u64);
+        Ok(all)
     }
     /// The last page of this name, if it's deleted and came with the copy, or 0. What its file doesn't say is only on that one.
     pub(crate) fn copied_and_deleted(&self, source: &str, slug: &str) -> Result<u64> {

@@ -34,6 +34,8 @@ interface Kept {
   loose: boolean;
   /** What was found when all of it was compared, and since. */
   found: Compared | null;
+  /** The rows in `found` are as many as the copy has: no round was stopped before it said how many it brought. */
+  counted: boolean;
   sent: Sent | null;
   again: number;
 }
@@ -123,7 +125,14 @@ export class BringOver {
         kept.sending = numbers;
         kept.loose ||= numbers.length > 0;
         this.keep();
-        await converse(this.bin, 'change', this.dir, begin, () => lines(nothingSent()), () => undefined);
+        const wasCounted = kept.counted;
+        kept.counted = false;
+        this.keep();
+        const { rows: brought } = await converse(this.bin, 'change', this.dir, begin, () => lines(nothingSent()), () => undefined) as unknown as { rows: Record<'before' | 'after', Record<string, number>> };
+        if (kept.found && wasCounted) {
+          for (const [kind, n] of Object.entries(brought.after)) kept.found.here[kind] = kept.found.here[kind]! - (brought.before[kind] ?? 0) + n;
+          kept.counted = true;
+        }
         kept.again += only.pages.length + only.facts.length;
         this.have = now;
         this.keep();
@@ -134,7 +143,7 @@ export class BringOver {
         }
         if (kept.found) {
           const some = await converse(this.bin, 'compare-some', this.dir, begin, () => lines(nothingSent()), () => undefined) as unknown as Compared;
-          kept.found = { ...kept.found, here: some.here, files: { ...kept.found.files, none: await this.withoutFile(tx, kept.found.files.none, some.files.none, only) },
+          kept.found = { ...kept.found, files: { ...kept.found.files, none: await this.withoutFile(tx, kept.found.files.none, some.files.none, only) },
             private_marks: joined(kept.found.private_marks, some.private_marks), differences: joined(kept.found.differences, some.differences), hidden_only_here: joined(kept.found.hidden_only_here, some.hidden_only_here) };
         }
         // Until these were compared too, a stop makes the next round send them again.
@@ -145,6 +154,11 @@ export class BringOver {
         kept.sent = nothingSent();
         const sent = kept.sent;
         kept.found = await converse(this.bin, 'compare', this.dir, begin, () => readBrain(tx, seen, 0, sent), () => undefined) as unknown as Compared;
+        kept.counted = true;
+      }
+      if (since === 'closed' && !kept.counted) {
+        kept.found.here = await converse(this.bin, 'count-copy', this.dir, {}, () => null, () => undefined) as unknown as Record<string, number>;
+        kept.counted = true;
       }
       const all: Copied = { counted: since === 'closed' ? await countAgain(tx) : {}, seen, sent: kept.sent!, found: kept.found, again: kept.again };
       if (since === 'closed') {
@@ -166,7 +180,7 @@ export class BringOver {
       }
       if (after && !first.whole) this.say(`Going on after row ${after}.`);
       this.have = this.have ? joinedAt(this.have, now, after) : now;
-      this.kept ??= { brain, facts_after: seen.factsAfter, whole: false, sending: [], loose: false, found: null, sent: null, again: 0 };
+      this.kept ??= { brain, facts_after: seen.factsAfter, whole: false, sending: [], loose: false, found: null, counted: false, sent: null, again: 0 };
       this.keep();
       return first.whole ? null : readBrain(tx, seen, after, nothingSent());
     }, said => { if (said.saved_to) this.say(`Saved to row ${String(said.saved_to)}.`); });

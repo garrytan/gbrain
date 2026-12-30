@@ -359,6 +359,7 @@ pub fn change(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<(
             }
         }
     }
+    let before = target.store.snapshot()?.unchecked().counted_of(&gone)?;
     let files = target.files_of(&gone)?;
     filed::take_out(dir, &files)?;
     let all: Vec<u64> = gone.iter().copied().collect();
@@ -385,8 +386,17 @@ pub fn change(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<(
     target.store.write(Durability::None, |w| {
         gone.iter().try_for_each(|id| w.is_back(*id))
     })?;
+    let after = target.store.snapshot()?.unchecked().counted_of(&gone)?;
     target.end(&begin.checkouts, Some(&gone))?;
-    tell(out, &json!({ "whole": true }))
+    tell(out, &json!({ "whole": true, "rows": { "before": before, "after": after } }))
+}
+
+/// How many rows of each kind are in this copy. That reads all of it.
+pub fn counted(dir: &Path) -> Result<Value> {
+    is_ready(dir)?;
+    let store = Store::open(dir, CACHE_BYTES)?;
+    let now = store.snapshot()?;
+    Ok(json!(now.unchecked().counted()?))
 }
 
 /// Lets a copy forget what its repositories had before its last changes. Nobody may use them meanwhile.
@@ -970,8 +980,13 @@ fn compare_with(
         other.add("source", &s.id, "extra".into());
     }
     other.row("settings", "owner", &settings, &access.settings)?;
+    let here = if only_some {
+        Value::Null
+    } else {
+        json!(there.counted()?)
+    };
     tell(
         out,
-        &json!({ "compared": compared, "here": there.counted()?, "files": filed, "private_marks": marks, "differences": other, "hidden_only_here": stricter }),
+        &json!({ "compared": compared, "here": here, "files": filed, "private_marks": marks, "differences": other, "hidden_only_here": stricter }),
     )
 }

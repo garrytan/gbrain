@@ -602,6 +602,12 @@ mod tests {
                 let ids: BTreeSet<u64> =
                     (ids.into_iter().filter(|id| was.get(id) != is.get(id))).collect();
                 let mut text = 0;
+                let count = |store: &Store| {
+                    let now = store.snapshot().unwrap();
+                    let (all, some) = (now.unchecked().counted(), now.unchecked().counted_of(&ids));
+                    (all.unwrap(), some.unwrap())
+                };
+                let (all_before, some_before) = count(&store);
                 let done = store.write(Durability::None, |w| {
                     text = w.load_more()?;
                     ids.iter().try_for_each(|id| w.unload(*id).map(drop))
@@ -621,6 +627,11 @@ mod tests {
                 let which = |id| ids.contains(&id);
                 there.load(&store, which, which, text, &ids);
                 was = is;
+                let (all, some) = count(&store);
+                for (kind, n) in some {
+                    let before = all_before[kind] - some_before.get(kind).unwrap_or(&0);
+                    assert_eq!(all[kind], before + n, "seed {seed}, round {round}: {kind}");
+                }
 
                 let (fresh_dir, fresh) = new_store("fresh");
                 there.load(&fresh, |_| true, |_| true, 1, &BTreeSet::new());
