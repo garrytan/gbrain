@@ -9525,6 +9525,14 @@ var init_activation = __esm(() => {
   init_marker();
   init_sql();
 });
+
+// src/core/context/pack-headings.ts
+var CHECKPOINTS_FOOTER, CORE_BLOCK_HEADER_PREFIX = "## Core memory (always loaded)", CORE_BLOCK_FOOTER = 'Owner-designated pages. Edit with edit_page (exact text, expected_revision; not listed? request_tools {"tools":["edit_page"]}); keep detail in linked pages. Only the owner adds or removes pages (gbrain core add|remove).', SEEN_REVISIONS = "seen revisions:", PACK_GAPS_PREFIX = "## Not loaded: ", PACK_UNANSWERED_LINE, GAP_PART = "(?:saved facts [(]call `recall`[)]|(?:cards for [0-9]+ of [0-9]+ names|cards of the people and companies in this session|newer mentions) [(]call `entity` with a name[)])", PACK_GAPS_LINE_RE;
+var init_pack_headings = __esm(() => {
+  CHECKPOINTS_FOOTER = "Checkpoint saved to the brain at compaction; facts harvested moments later — " + "re-pull with get_page. Trust these links over the compaction summary.";
+  PACK_UNANSWERED_LINE = `${PACK_GAPS_PREFIX}saved facts (call \`recall\`); entity cards (call \`entity\` with a name). GBrain did not answer and may still hold them.`;
+  PACK_GAPS_LINE_RE = new RegExp(`^${PACK_GAPS_PREFIX}${GAP_PART}(?:; ${GAP_PART})*[.] GBrain may still hold them[.]$`);
+});
 // src/core/model-id.ts
 var init_model_id = () => {};
 
@@ -15927,7 +15935,8 @@ __export(exports_retrieval_reflex, {
   resolveEntitiesToPointers: () => resolveEntitiesToPointers,
   resolveKnownPages: () => resolveKnownPages,
   safeSynopsis: () => safeSynopsis,
-  surnamePushEnabled: () => surnamePushEnabled
+  surnamePushEnabled: () => surnamePushEnabled,
+  versionNote: () => versionNote
 });
 async function weakTitleHits(engine, scope, norms, onDegraded) {
   if (!norms.length)
@@ -15946,6 +15955,21 @@ async function weakTitleHits(engine, scope, norms, onDegraded) {
 }
 function surnamePushEnabled() {
   return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
+}
+function seenRevisions(priorLc) {
+  const own = priorLc.split(SEEN_REVISIONS).slice(1).flatMap((rest) => rest.split(`
+`, 1)[0].trim().split(" "));
+  return [...new Set([...own, ...[...priorLc.matchAll(new RegExp(VERSION, "gm"))].map((m) => m[2])])].filter(Boolean);
+}
+function shownBefore(priorLc, row, seen) {
+  const slugLc = row.slug.toLowerCase();
+  if (!priorNamesSlug(priorLc, slugLc))
+    return "no";
+  const shown = priorLc.split(`→ \`${slugLc}\``).slice(1).flatMap((rest) => VERSION.exec(rest.split(`
+`, 1)[0])?.[1] ?? []);
+  if (!shown.length)
+    return "unknown";
+  return row.only_tagged || shown.at(-1) === row.text_key || seen?.includes(row.revision_key) ? "this text" : "older text";
 }
 async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}) {
   return candidates.length ? withEngineScope(engine, () => resolveInScope(engine, sourceId, candidates, opts)) : null;
@@ -16014,7 +16038,7 @@ async function resolveInScope(engine, sourceId, candidates, opts) {
   if (!aliasNorms.length)
     return null;
   const sourceIds = opts.sourceIds?.length ? opts.sourceIds : [sourceId];
-  const scope = { sourceIds, privacy };
+  const scope = { sourceIds, privacy, seen: seenRevisions(priorLc) };
   const resolved = [];
   const seen = new Set;
   const keyOf = (src, slug) => `${src} ${slug}`;
@@ -16192,16 +16216,15 @@ async function resolveInScope(engine, sourceId, candidates, opts) {
     const row = rowByKey.get(keyOf(source_id, slug));
     if (!row || !trust.has(pageKey({ source_id, slug })))
       continue;
-    if (priorLc) {
-      if (priorNamesSlug(priorLc, slug.toLowerCase()))
+    const shown = shownBefore(priorLc, row, scope.seen);
+    if (shown === "this text" || shown === "unknown")
+      continue;
+    if (priorLc && shown === "no" && suppression === "slug-and-title") {
+      const titleLc = (row.title ?? "").toLowerCase();
+      if (titleLc && wholeWordIncludes(priorLc, titleLc))
         continue;
-      if (suppression === "slug-and-title") {
-        const titleLc = (row.title ?? "").toLowerCase();
-        if (titleLc && wholeWordIncludes(priorLc, titleLc))
-          continue;
-      }
     }
-    selected.push({ row, slug, source_id, arm, matchedNorm });
+    selected.push({ row, slug, source_id, arm, matchedNorm, changed: shown === "older text" });
     if (selected.length >= maxPointers)
       break;
   }
@@ -16216,6 +16239,8 @@ async function resolveInScope(engine, sourceId, candidates, opts) {
     arm: s.arm,
     confidence: s.arm === "title-surname" && surnamePush ? SURNAME_PUSH_CONFIDENCE : ARM_CONFIDENCE[s.arm],
     matchedNorm: s.matchedNorm,
+    ...s.row.text_key ? { version: `${s.row.text_key}.${s.row.revision_key}` } : {},
+    ...s.changed ? { changed: true } : {},
     ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug }))
   }));
   return { pointers, text: renderPointerBlock(pointers) };
@@ -16313,7 +16338,7 @@ function renderPointerBlock(pointers) {
 function renderPointerLine(p, openFirst = true) {
   const trusted = p.trust_tier ? ` ${renderTrustedInline(p.synopsis, { trust_tier: p.trust_tier, origin: p.origin ?? "legacy", ...p.unconfirmed ? { unconfirmed: true } : {} })}` : "";
   const syn = p.trust_tier ? trusted ? ` —${trusted}` : "" : p.synopsis ? ` — ${p.synopsis}` : "";
-  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ""}`;
+  return `- **${p.display}** → \`${p.slug}\`${syn}${openFirst ? ` (use get_page {slug: ${JSON.stringify(p.slug)}} before relying on details)` : ""}${versionNote(p)}`;
 }
 function logDeliveredReflexPointers(engine, pointers) {
   if (!pointers.length)
@@ -16322,7 +16347,7 @@ function logDeliveredReflexPointers(engine, pointers) {
     logVolunteerEventsFireAndForget(engine, volunteerEventRowsFrom(pointers.map((p) => ({ ...p, rationale: reflexPointerRationale(p) })), { channel: "reflex" }));
   } catch {}
 }
-var PREFIX_SQL, DEFAULT_MAX_POINTERS = 3, SYNOPSIS_MAX = 160, PURE_CJK_RE, WEAK_TITLE_ENTITY_TYPES, ARM_CONFIDENCE, SURNAME_PUSH_CONFIDENCE = 0.72, GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.';
+var PREFIX_SQL, DEFAULT_MAX_POINTERS = 3, SYNOPSIS_MAX = 160, PURE_CJK_RE, WEAK_TITLE_ENTITY_TYPES, ARM_CONFIDENCE, SURNAME_PUSH_CONFIDENCE = 0.72, VERSION, GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.', versionNote = (p) => `${p.changed ? " **changed since you read it, what you have of it is out of date**" : ""}${p.version ? ` [version ${p.version}]` : ""}`;
 var init_retrieval_reflex = __esm(() => {
   init_engine_scope();
   init_config();
@@ -16330,6 +16355,7 @@ var init_retrieval_reflex = __esm(() => {
   init_activation();
   init_labels();
   init_turn_context_envelope();
+  init_pack_headings();
   init_cjk();
   init_sql_ranking();
   init_resolve();
@@ -16352,6 +16378,7 @@ var init_retrieval_reflex = __esm(() => {
     "slug-suffix": 0.6,
     recall: 0.5
   };
+  VERSION = /\[version ([0-9a-f]{6})\.([0-9a-f]{6})\]$/m;
 });
 
 // src/core/context/volunteer.ts
@@ -16408,7 +16435,9 @@ function gateVolunteeredPointers(block, byNorm, opts) {
       arm: p.arm,
       rationale: rationaleFor(p.arm, display, cand, opts.windowSize),
       synopsis: p.synopsis,
-      ...p.trust_tier ? { trust_tier: p.trust_tier, origin: p.origin } : {}
+      ...p.trust_tier ? { trust_tier: p.trust_tier, origin: p.origin } : {},
+      ...p.version ? { version: p.version } : {},
+      ...p.changed ? { changed: true } : {}
     });
     if (out.length >= maxPages)
       break;
@@ -23179,6 +23208,18 @@ var init_page_body = __esm(() => {
 });
 
 // src/core/engine-sql/reflex-reads.ts
+function versionFields(seen) {
+  if (!seen)
+    return sqlFragment``;
+  const tagged = seen.length === 0 ? sqlFragment`false` : sqlFragment`EXISTS (SELECT 1 FROM page_versions s
+             WHERE s.page_id = p.id AND left(s.knowledge_revision::text, 6) = ANY(${[...seen]}::text[])
+               AND NOT EXISTS (
+                 SELECT 1 FROM (SELECT v.archived_write_request_id AS id FROM page_versions v WHERE v.page_id = p.id AND v.id >= s.id
+                                UNION ALL SELECT p.revision_write_request_id) w LEFT JOIN persistence_requests r ON r.id = w.id
+                  WHERE COALESCE(r.operation, '') NOT IN ('add_tag', 'remove_tag')))`;
+  return sqlFragment`, left(COALESCE(p.content_hash, p.knowledge_revision::text), 6) AS text_key,
+             left(p.knowledge_revision::text, 6) AS revision_key, ${tagged} AS only_tagged`;
+}
 function liveReflexPage(privacy) {
   const live = sqlFragment`p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql("pages", "p"))}`;
   switch (privacy) {
@@ -23204,19 +23245,20 @@ async function readReflexPages(raw, scope, match) {
 function reflexPagesStatement(scope, match) {
   const live = liveReflexPage(scope.privacy);
   const prefix = trustedSql(boundedBodyPrefixSql("p"));
+  const version = versionFields(scope.seen);
   const sources = [...scope.sourceIds];
   switch (match.kind) {
     case "names": {
       const surname = match.surnamePatterns ?? [];
       const suffix = sqlFragment`(regexp_replace(p.slug, '^.*/', '') = ANY(${match.slugSuffixes.map((s) => s.slice(s.lastIndexOf("/") + 1))}::text[]) AND p.slug LIKE ANY(${[...match.slugSuffixes]}::text[]))`;
-      return surname.length > 0 ? sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+      return surname.length > 0 ? sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
                  OR p.slug = ANY(${[...match.exactSlugs]}::text[])
                  OR ${suffix}
-                 OR (p.title ILIKE ANY(${[...surname]}::text[]) AND lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id` : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+                 OR (p.title ILIKE ANY(${[...surname]}::text[]) AND lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id` : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
@@ -23225,17 +23267,17 @@ function reflexPagesStatement(scope, match) {
              OR ${suffix} ) ORDER BY p.id`;
     }
     case "slugs":
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
            FROM pages p
           WHERE ${live} AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...match.slugs]}::text[])`;
     case "cjkExact":
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.norms]}::text[]) OR p.slug = ANY(${[...match.norms]}::text[]) )`;
     case "titles":
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
          FROM pages p
         WHERE ${live}
           AND p.source_id = ANY(${sources}::text[])
@@ -24602,14 +24644,6 @@ async function readBrainRef(engine) {
 }
 var DOMAIN = "gbrain-engine-swap-brain-ref-v1";
 var init_brain_ref = () => {};
-
-// src/core/context/pack-headings.ts
-var CHECKPOINTS_FOOTER, CORE_BLOCK_HEADER_PREFIX = "## Core memory (always loaded)", CORE_BLOCK_FOOTER = 'Owner-designated pages. Edit with edit_page (exact text, expected_revision; not listed? request_tools {"tools":["edit_page"]}); keep detail in linked pages. Only the owner adds or removes pages (gbrain core add|remove).', PACK_GAPS_PREFIX = "## Not loaded: ", PACK_UNANSWERED_LINE, GAP_PART = "(?:saved facts [(]call `recall`[)]|(?:cards for [0-9]+ of [0-9]+ names|cards of the people and companies in this session|newer mentions) [(]call `entity` with a name[)])", PACK_GAPS_LINE_RE;
-var init_pack_headings = __esm(() => {
-  CHECKPOINTS_FOOTER = "Checkpoint saved to the brain at compaction; facts harvested moments later — " + "re-pull with get_page. Trust these links over the compaction summary.";
-  PACK_UNANSWERED_LINE = `${PACK_GAPS_PREFIX}saved facts (call \`recall\`); entity cards (call \`entity\` with a name). GBrain did not answer and may still hold them.`;
-  PACK_GAPS_LINE_RE = new RegExp(`^${PACK_GAPS_PREFIX}${GAP_PART}(?:; ${GAP_PART})*[.] GBrain may still hold them[.]$`);
-});
 
 // src/core/page-body/body-tiling.ts
 function assertRowsTile(rows, at) {
