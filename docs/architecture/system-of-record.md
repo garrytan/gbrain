@@ -359,6 +359,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/brain-copy/bring-back.ts` (6): the way back from the Rust engine adds the older versions a page got there, takes the old file and the name on the way from a page that was renamed there, gives a fact of a page that holds facts about others its subject and private mark, keeps the day a page or fact was made there, and ends a fact that was forgotten or isn't valid there any more. All run in `writeRows`, one transaction in `withCoordinatedWrite` with maintenance attribution, on managed and unmanaged brains.
 - `src/core/brain-copy/bring-check.ts` (1): an older version that is private on the Rust engine and still open here is marked private in the same `writeRows`.
 - `src/core/brain-copy/bring-close.ts` (3): the way back first marks the pages, facts and older versions private that are private in one of the two brains, in `writeRows`.
+- `src/core/brain-copy/limited.ts` (1): the last step of the way back takes the private mark off a page that only certain readers read before the brain moved, so that they read it again, in `writeRows`.
 <!-- write-attribution-covered:end -->
 
 Unattributed (on unmanaged brains these would write with `NULL` attribution).
