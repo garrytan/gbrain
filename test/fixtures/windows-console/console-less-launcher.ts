@@ -37,6 +37,8 @@ const env = () => ({ ...process.env });
 const exited = (child: { once(event: 'exit', listener: () => void): unknown }) => new Promise<void>(resolve => child.once('exit', resolve));
 
 await record('control', () => unhiddenSpawnSync(probe, [], { env: env() }));
+const controlWindow = join(dir, 'control.json.window');
+results.controlWindow = existsSync(controlWindow) ? readFileSync(controlWindow, 'utf8') : 'unknown';
 await record('worker', async () => {
   let stopping = false;
   await new ChildWorkerSupervisor({
