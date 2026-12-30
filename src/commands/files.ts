@@ -5,6 +5,7 @@ import { join, relative, extname, basename, dirname, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, storedObjectMatchesHash, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
+import { localStorageFolder } from '../core/storage/default-folder.ts';
 import { executeRawJsonb, FILES_METADATA_MERGE_SQL, sqlQueryForEngine } from '../core/sql-query.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -1410,7 +1411,7 @@ async function cleanFiles(args: string[]) {
   let unchecked = 0;
   if (pointers.length > 0) {
     const config = (await import('../core/config.ts')).loadConfig()?.storage as StorageConfig | undefined;
-    const canOpen = config && (config.backend !== 'local' || existsSync(config.localPath || '/tmp/gbrain-storage'));
+    const canOpen = config && (config.backend !== 'local' || existsSync(localStorageFolder(config)));
     const whyStays = pointerCheck(canOpen ? await requireStorageBackend('clean', { readOnly: true }) : null);
     for (const { filePath, content, fields } of pointers) {
       const reason = await whyStays(filePath, fields)
