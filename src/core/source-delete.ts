@@ -2,6 +2,7 @@ import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 import { dropKeptFromSource } from './persistence/kept-pages.ts';
+import { recordSourceFiles } from './persistence/stored-files.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 import { keepFactReadersWithoutPages } from './facts/gone-page-readers.ts';
 import { dropSourceFromGrants } from './grants/removed-source.ts';
@@ -56,12 +57,13 @@ const PAGES_CASCADE_SQL = `EXISTS (
  * otherwise nothing is deleted and `source_pages_remain` is thrown. #10924: the statement first moves a
  * `needs_rederive` mark filed under this source for a row another source owns to that source
  * (rehomeNeedsRederiveSql), so the delete's cascade never removes another source's mark. Every live key that names the
- * source loses it in the same transaction (dropSourceFromGrants); stderr names each one. Returns whether a row was deleted.
+ * source loses it in the same transaction (dropSourceFromGrants); stderr names each one. The source's stored files are
+ * recorded there too, and `removeOwnedFolderThen` settles them after the commit. Returns whether a row was deleted.
  */
 export async function deleteSourceRow(
   engine: Pick<BrainEngine, 'executeRaw' | 'transaction'>,
   id: string,
-  opts: { expiredArchiveOnly?: boolean; claim?: ActiveCleanupClaimRef | null } = {},
+  opts: { expiredArchiveOnly?: boolean; claim?: ActiveCleanupClaimRef | null; keepStorage?: boolean } = {},
 ): Promise<boolean> {
   const expired = opts.expiredArchiveOnly
     ? `AND ${EXPIRED_ARCHIVE_SQL}`
@@ -72,7 +74,10 @@ export async function deleteSourceRow(
     // One transaction: the facts of a source that stays are left as they were.
     await engine.transaction(async tx => {
       if (opts.claim) await assertSourceCleanupClaimInTx(tx, id, opts.claim);
-      if ((await tx.executeRaw(`SELECT 1 FROM sources WHERE id = $1 ${expired} FOR UPDATE`, [id])).length) await keepFactReadersWithoutPages(tx, { leaving: id });
+      if ((await tx.executeRaw(`SELECT 1 FROM sources WHERE id = $1 ${expired} FOR UPDATE`, [id])).length) {
+        await keepFactReadersWithoutPages(tx, { leaving: id });
+        await recordSourceFiles(tx, id, opts.keepStorage);
+      }
       const rows = await tx.executeRaw<{ id: string | null; stranded: number; ep_partial: boolean }>(
         `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
          ep_partial AS (SELECT ((to_regclass('episode_enrollments') IS NOT NULL) <> (to_regclass('episode_source_cleanup_claims') IS NOT NULL)) AS partial),

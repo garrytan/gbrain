@@ -9,7 +9,7 @@ import { consentGate } from '../core/consent-cli.ts';
 import { loadConfig } from '../core/config.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
 import { dropKeptPages, listKeptPages, readKeptRows, type KeptPage } from '../core/persistence/kept-pages.ts';
-import { describeKeptFiles, settleDroppedFiles, sortDroppedFiles, type KeptFiles } from '../core/persistence/stored-files.ts';
+import { describeKeptFiles, recordDroppedFiles, settleDroppedFiles, sortDroppedFiles, type KeptFiles } from '../core/persistence/stored-files.ts';
 
 const USAGE = `Usage: gbrain pages kept [<slug>] [--source <id>] [--json]
        gbrain pages kept show <id> [--json]
@@ -72,7 +72,11 @@ export async function runPagesKept(engine: BrainEngine, args: string[]): Promise
     const left: string[] = [], keptFiles: KeptFiles = { stored: [], folder: [] };
     const ctx = { engine, config: loadConfig() ?? { engine: engine.kind } };
     for (const k of kept) {
-      const gone = await engine.transaction(tx => dropKeptPages(tx, k.source_id, { ids: [k.id] }));
+      const gone = await engine.transaction(async tx => {
+        const dropped = await dropKeptPages(tx, k.source_id, { ids: [k.id] });
+        await recordDroppedFiles(tx, k.source_id, dropped.files);
+        return dropped;
+      });
       copies += gone.copies;
       const settled = await settleDroppedFiles(ctx, k.source_id, sortDroppedFiles(gone.files));
       left.push(...settled.left); keptFiles.stored.push(...settled.kept.stored); keptFiles.folder.push(...settled.kept.folder);
