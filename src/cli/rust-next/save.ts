@@ -7,6 +7,7 @@ import type { GBrainConfig } from '../../core/config.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { ask, rustNextConfig } from './client.ts';
 import type { Caller } from './query.ts';
+import { WHOLE_TEXT_RESULT_CHARS } from '../../core/search/answer-size.ts';
 import { RULE_TEXT_MAX } from '../../core/rules/record.ts';
 
 /** What the owner has written down for a key: its name, the source it writes to, and whether it only reads. `program` is what its user runs. */
@@ -21,10 +22,10 @@ const reason = text('Why, in one line. It goes into Git with your name.');
 const expected_revision = text('The revision that get_page gave. Leave it out only for a new page.');
 const force = flag('Write over whatever is there, without a revision.');
 
-/** Every command with what it takes. `saver`: only for a key that can save, although it saves nothing itself. */
-const COMMANDS: Array<{ name: string; reads?: true; saver?: true; description: string; properties: Record<string, object>; required?: string[] }> = [
-  { name: 'get_page', reads: true, required: ['slug'], description: 'Read a page. For a change, pass include_content: true and keep revision.', properties: {
-    slug, source_id, include_content: flag('Also the whole file as it is, to change it and send it back.'), include_deleted: flag('Also a page that was deleted, as it last was.'),
+/** Every command with what it takes. `saver`: only for a key that can save, although it saves nothing itself. `whole`: gives the texts of the page that was asked for, whole. */
+const COMMANDS: Array<{ name: string; reads?: true; saver?: true; whole?: true; description: string; properties: Record<string, object>; required?: string[] }> = [
+  { name: 'get_page', reads: true, whole: true, required: ['slug'], description: 'Read a page. For a change, pass include_content: true and keep revision.', properties: {
+    slug, source_id, include_content: flag('The whole file as it is in content, to change it and send it back.'), include_deleted: flag('Also a page that was deleted, as it last was.'),
     lines: { type: 'object', description: 'Only these lines, counted from 1.', properties: { from: { type: 'integer' }, count: { type: 'integer' } }, required: ['from', 'count'], additionalProperties: false },
     around_chunk_id: { type: 'integer', description: 'Only the lines around this passage: chunk in the citation of a search result.' },
   } },
@@ -63,7 +64,7 @@ const COMMANDS: Array<{ name: string; reads?: true; saver?: true; description: s
     mode: { type: 'string', enum: ['off', 'salient', 'all', 'brain'], description: 'off: only what the user asks to save. salient: also what matters later. all: every fact the user states. brain: back to this brain\'s own way.' },
   } },
   { name: 'forget', required: ['fact_id'], description: 'Withdraw a fact. The page and Git\'s history keep it, struck out.', properties: { fact_id: text('The id that remember or recall gave. It is new after a brain is rebuilt.'), id: text('The same as fact_id.'), reason, request_id } },
-  { name: 'get_write_request', reads: true, required: ['request_id'], description: 'What became of a save: whether it is in Git yet, or waits to be merged.', properties: { request_id: text('The one you sent, or the one of a conflict.') } },
+  { name: 'get_write_request', reads: true, whole: true, required: ['request_id'], description: 'What became of a save: whether it is in Git yet, or waits to be merged.', properties: { request_id: text('The one you sent, or the one of a conflict.') } },
   { name: 'list_write_conflicts', reads: true, description: 'Saves that Git had another version for. Git\'s counts until somebody merges the two: save the merged page, then whoever made the held save, or the source\'s owner, cancels it.', properties: { source_id } },
   { name: 'cancel_write_request', required: ['request_id'], description: 'Give up a save of yours that waits to be merged, because Git\'s version is right or both are merged now. Its text is nowhere else after that. In a source that is yours, also one that somebody else made.', properties: { request_id: text('The one in list_write_conflicts.'), reason } },
 ];
@@ -77,9 +78,10 @@ export const isCommand = (name: string) => COMMANDS.some(c => c.name === name);
 export const isRead = (name: string) => READS.includes(name);
 
 export function commandTools(key: Key) {
-  return COMMANDS.filter(c => !key.read_only || (c.reads && !c.saver)).map(({ name, reads, description, properties, required = [] }) => ({
+  return COMMANDS.filter(c => !key.read_only || (c.reads && !c.saver)).map(({ name, reads, whole, description, properties, required = [] }) => ({
     name, description, inputSchema: { type: 'object' as const, additionalProperties: false, properties, required },
     annotations: reads ? { readOnlyHint: true } : { readOnlyHint: false, destructiveHint: ['put_page', 'delete_page', 'cancel_write_request'].includes(name), idempotentHint: true },
+    ...(whole ? { _meta: { 'anthropic/maxResultSizeChars': WHOLE_TEXT_RESULT_CHARS } } : {}),
   }));
 }
 
