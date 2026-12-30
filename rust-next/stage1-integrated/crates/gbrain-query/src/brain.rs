@@ -208,12 +208,10 @@ impl Brain {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        // A copy's files are in its own folder, wherever somebody moves that. A checkout that was there before has its whole path.
         let is_copy = dir.join(crate::copy::COPY_OF).exists();
-        if is_copy {
-            for p in places.iter_mut().flatten() {
-                p.root = dir.join(&p.root);
-            }
+        // Repositories that a copy or a restore has made are in the brain's own folder, wherever somebody moves that. The others have their whole path.
+        for p in places.iter_mut().flatten() {
+            p.root = dir.join(&p.root);
         }
         let records = Records::open(dir, places.as_deref(), follows)?;
         let named: Vec<(&str, usize)> = columns

@@ -42,6 +42,9 @@ const COMPARE: usize = 300;
 const RECENT: usize = 4096;
 /// Slots in a block. A search holds up the puts to one block at a time.
 const SLOTS: usize = 1024;
+/// A copy reads so many slots at a time, and gives them in pieces of this many bytes.
+const COPIED: usize = 1024;
+const PIECE: usize = 64 << 10;
 
 /// What a vector was made from: a hash of the model and the text it was given. The same again needs no new embedding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -398,6 +401,37 @@ impl Vectors {
         pages.shrink_to_fit();
         let highest = pages.keys().max().copied().unwrap_or(0);
         *self.known.write().unwrap() = Known { pages, highest, ..Known::default() };
+        Ok(())
+    }
+
+    /// Gives the files as they are on the disk, each from its start on, by name and piece. Puts, flushes and purges go on between two pieces, so call
+    /// `flush` first. A page that is put meanwhile can be missing. Whoever opens these files with the same store has the rest.
+    pub fn copy<E: From<io::Error>>(&self, mut give: impl FnMut(&'static str, &[u8]) -> Result<(), E>) -> Result<(), E> {
+        let mut head = vec![0; self.dir.size(HEAD)? as usize];
+        self.dir.file(HEAD)?.read_at(&mut head, 0)?;
+        give(HEAD, &head)?;
+        let ends = [self.slots.size()?, self.vectors.size()?];
+        let mut buf = Vec::new();
+        for first in (0..).step_by(COPIED) {
+            let from = [self.entry_at(first), self.vector_at(first)];
+            if from[0] >= ends[0] && from[1] >= ends[1] {
+                return Ok(());
+            }
+            // A slot is filled with zeros and used again only under this lock, so an entry and its vector belong together.
+            let one = self.upkeep.lock().unwrap();
+            let to = [self.entry_at(first + COPIED as u32), self.vector_at(first + COPIED as u32)];
+            let parts = [0, 1].map(|i| (from[i].min(ends[i])..to[i].min(ends[i]), [&self.slots, &self.vectors][i]));
+            buf.clear();
+            for (range, file) in &parts {
+                let was = buf.len();
+                buf.resize(was + (range.end - range.start) as usize, 0);
+                file.read_at(&mut buf[was..], range.start)?;
+            }
+            drop(one);
+            let (slots, vectors) = buf.split_at((parts[0].0.end - parts[0].0.start) as usize);
+            slots.chunks(PIECE).try_for_each(|p| give(SLOTS_FILE, p))?;
+            vectors.chunks(PIECE).try_for_each(|p| give(VECTORS_FILE, p))?;
+        }
         Ok(())
     }
 

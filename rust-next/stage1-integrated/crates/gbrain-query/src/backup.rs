@@ -1,0 +1,343 @@
+//! A whole brain in a folder of backups, taken while it's in use, and the brain made again from one: its store, its embeddings, the commits of its
+//! repositories, and every other file in its folder. Only what can be made from those is left out: the keyword index.
+
+use crate::brain::{Brain, SOURCES, keep, listed};
+use crate::records::Records;
+use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, size_of};
+use gbrain_records::LOGS;
+use gbrain_records::backup::put_back;
+use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_no_room};
+use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
+use gbrain_records::disk::{Io, open_private, sync_dir};
+use gbrain_records::store::{Error, Result};
+use gbrain_sources::Place;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{BufWriter, ErrorKind, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// How many there are, unless the disk has no room for so many.
+pub const KEEP: usize = 7;
+const GIT: &str = "git";
+const SEARCH: &str = "search";
+/// Repositories that are made again are in this folder of the brain, as those of a copy are.
+const FILES: &str = "files";
+const PIECE: usize = 64 << 10;
+/// In a folder in which a brain is being made again. Held by whoever does it.
+const RESTORING: &str = "restoring";
+
+/// Whatever a brain's folder has beside these is taken as it is. The store, its log and `not-in-git` go in as one moment, the index by itself, and the
+/// repositories as commits. The rest is a running engine's.
+const NOT_AS_A_FILE: [&str; 13] =
+    ["records.redb", LOGS[0], LOGS[1], NOT_IN_GIT, RESTORED_AS, SEARCH, FILES, "lock", RESTORING, "engine.sock", "engine.log", ".engine", ".room"];
+
+/// What the brain says of a backup. Only what a restore can't find out itself.
+#[derive(Debug, Serialize, Deserialize)]
+struct About {
+    /// The program that wrote it.
+    engine: String,
+    /// The brain's folder.
+    was_at: PathBuf,
+    repositories: Vec<Repository>,
+    sources: Vec<Taken>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+struct Repository {
+    branch: Branch,
+    /// Commits that the store follows, if somebody has taken them out of the branch.
+    also: Vec<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+struct Taken {
+    source: String,
+    /// Which repository, and its folder in there.
+    repository: usize,
+    inside: String,
+}
+
+fn refuse<T>(why: String) -> Result<T> {
+    Err(Error::Refused(why))
+}
+
+impl Brain {
+    /// Writes a backup into `to` and removes the oldest beyond `keep`. If the disk hasn't the room, the oldest goes first, and the newest whole one never.
+    pub fn back_up_into(&self, dir: &Path, to: &Path, keep: usize, room: Room, engine: &str) -> Result<Value> {
+        let (dir, to) = (dir.canonicalize()?, real(to));
+        if to.starts_with(&dir) {
+            return refuse(format!("folder_in_the_brain: {} is in the brain's own folder, and would be lost with it. Give another one", to.display()));
+        }
+        let store = self.records.store();
+        let line = std::fs::read_to_string(dir.join(RESTORED_AS)).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(String::new()) } else { Err(e) })?;
+        let mut folder = Folder::open(&to, &Of { brain: store.id(), line }, room, Arc::new(Io::default()))?;
+        let mirror = Mirror::new(&to.join(GIT));
+        let mut removed = Vec::new();
+        let (made, without) = loop {
+            self.tidy(&folder, &mirror)?;
+            match self.write_backup(&dir, &folder, &mirror, engine) {
+                Err(e) if is_no_room(&e) => match folder.remove_oldest()? {
+                    Some(name) => removed.push(name),
+                    None => {
+                        self.tidy(&folder, &mirror)?;
+                        // A full disk says it in its own words.
+                        return Err(folder.has_room(u64::MAX / 4).err().unwrap_or(e));
+                    }
+                },
+                done => break done?,
+            }
+        };
+        // It's there. What can't be removed is tried again with the next one.
+        folder.took(&made)?;
+        removed.extend(folder.keep(keep)?);
+        self.tidy(&folder, &mirror)?;
+        let mut said = json!({ "backed_up": to, "backup": made, "removed": removed, "kept": folder.backups().all.len() });
+        if !without.is_empty() {
+            said["repositories_not_in_it"] = json!(without);
+        }
+        Ok(said)
+    }
+    fn tidy(&self, folder: &Folder, mirror: &Mirror) -> Result<()> {
+        let names: BTreeSet<_> = folder.backups().all.iter().map(|k| k.name.clone()).collect();
+        Ok(mirror.keep(&names, |more| folder.has_room(more).is_ok())?)
+    }
+
+    fn write_backup(&self, dir: &Path, folder: &Folder, mirror: &Mirror, engine: &str) -> Result<(Made, Vec<Value>)> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut run = folder.begin(now)?;
+        // Before the store: a page that is saved meanwhile then lacks its embedding, and one that the store doesn't know of would keep it from getting one.
+        self.index_changed()?;
+        self.indexes.flush()?;
+        for name in self.columns().keys() {
+            let parts = ["head", "slots", "vectors"].map(|f| (f, run.part(&format!("{SEARCH}/vectors-{name}/{f}"))));
+            let part = |file| parts.iter().find(|p| p.0 == file).expect("one of the three").1;
+            self.indexes.column(name)?.copy(|file, piece| run.piece(part(file), piece))?;
+        }
+        let moment = self.records.engine().moment(dir)?;
+        moment.write(&mut run)?;
+        self.files(dir, Path::new(""), &mut run)?;
+        // Last, so the repositories have at least what the store has.
+        let mut about = About { engine: engine.into(), was_at: dir.into(), repositories: Vec::new(), sources: Vec::new() };
+        let mut without = Vec::new();
+        for place in self.places() {
+            let followed = moment.now().unchecked().followed(&place.source)?;
+            if let Err(e) = commits(&place, followed, folder, mirror, &run.name, &mut about) {
+                if is_no_room(&e) {
+                    return Err(e);
+                }
+                // The rest is worth having all the same, and the pages are in the store.
+                without.push(json!({ "source": place.source, "why": e.to_string() }));
+            }
+        }
+        drop(moment);
+        Ok((run.done(serde_json::to_value(about)?)?, without))
+    }
+    /// All repositories that it follows, also those that aren't there.
+    fn places(&self) -> Vec<Place> {
+        let Records::Followed(brain) = &self.records else {
+            return Vec::new();
+        };
+        let mut all: Vec<_> = brain.sources().iter().filter_map(|s| brain.place(s).ok()).collect();
+        all.extend(brain.gone().into_values().map(|g| g.0));
+        all
+    }
+    fn files(&self, dir: &Path, inside: &Path, run: &mut Run) -> Result<()> {
+        let mut all = std::fs::read_dir(dir.join(inside))?.collect::<std::io::Result<Vec<_>>>()?;
+        all.sort_by_key(std::fs::DirEntry::file_name);
+        for f in all {
+            let (name, at) = (f.file_name(), inside.join(f.file_name()));
+            // One that is just being written has a name of its own until it's whole.
+            let is_ours = inside.as_os_str().is_empty() && NOT_AS_A_FILE.iter().any(|n| *n == name);
+            if is_ours || [".new", ".tmp"].iter().any(|end| name.to_string_lossy().ends_with(end)) {
+                continue;
+            }
+            let kind = f.file_type()?;
+            if kind.is_dir() {
+                self.files(dir, &at, run)?;
+            } else if kind.is_file() {
+                let Some(named) = at.to_str() else {
+                    return refuse(format!("odd_name: {} has a name that is no text, so it can't be in a backup. Give it another", dir.join(&at).display()));
+                };
+                let mut file = match File::open(dir.join(&at)) {
+                    // It was there a moment ago.
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                    file => file?,
+                };
+                let part = run.part(named);
+                let mut piece = Vec::with_capacity(PIECE);
+                while Read::by_ref(&mut file).take(PIECE as u64).read_to_end(&mut piece)? > 0 {
+                    run.piece(part, &piece)?;
+                    piece.clear();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+/// The folder without links, whether it's there or not.
+fn real(at: &Path) -> PathBuf {
+    at.canonicalize().unwrap_or_else(|_| match (at.parent(), at.file_name()) {
+        (Some(above), Some(name)) => real(above).join(name),
+        _ => at.into(),
+    })
+}
+
+fn commits(place: &Place, followed: Option<String>, folder: &Folder, mirror: &Mirror, name: &str, about: &mut About) -> Result<()> {
+    let (top, inside) = checkout_of(&place.root)?;
+    let known = about.repositories.iter().position(|r| r.branch.at == top && r.branch.name == place.branch);
+    let repository = if let Some(n) = known {
+        n
+    } else {
+        let branch = Branch::of(&place.root, &place.branch)?;
+        about.repositories.push(Repository { branch, also: Vec::new() });
+        about.repositories.len() - 1
+    };
+    let r = &mut about.repositories[repository];
+    // Of another repository that was put here nothing is known. `restore` says so then, as a start does.
+    if let Some(c) = followed.filter(|c| r.branch.commit.as_ref() != Some(c) && !r.also.contains(c) && has(&place.root, c)) {
+        r.also.push(c);
+    }
+    if !mirror.has(&r.branch, &r.also) {
+        folder.has_room(size_of(&place.root)?.saturating_sub(mirror.size()?))?;
+    }
+    mirror.take(&r.branch, &r.also, &format!("{name}/{repository}"))?;
+    about.sources.push(Taken { source: place.source.clone(), repository, inside });
+    Ok(())
+}
+
+/// What there is in a folder of backups, the newest first.
+pub fn list(from: &Path) -> Result<Value> {
+    let all = Backups::read(from)?;
+    let of = |k: &Kept| json!({ "name": k.name, "at": k.at(), "brain": k.brain(), "bytes": k.bytes(), "was_at": k.about()["was_at"] });
+    Ok(json!({ "backups": all.all.iter().rev().map(of).collect::<Vec<_>>(), "damaged": all.damaged }))
+}
+
+/// Which one is meant: the newest, or that of this name.
+fn chosen<'a>(all: &'a Backups, from: &Path, name: Option<&str>) -> Result<&'a Kept> {
+    let found = match name {
+        Some(name) => all.all.iter().find(|k| k.name == name),
+        None => all.all.last(),
+    };
+    let Some(found) = found else {
+        let there: Vec<_> = all.all.iter().map(|k| k.name.as_str()).collect();
+        return refuse(format!("no_backup: {} has no such backup that can be read. It has: {}", from.display(), if there.is_empty() { "none".into() } else { there.join(", ") }));
+    };
+    // Two brains with the same number, of which each has something that the other lacks.
+    if name.is_none() && all.all.iter().any(|k| k.line() != found.line()) {
+        return refuse(format!("which_backup: {} has backups of this brain from more than one machine. Say which with `--at`: {}", from.display(), all.all.iter().map(|k| format!("{} of {}", k.name, k.about()["was_at"])).collect::<Vec<_>>().join(", ")));
+    }
+    Ok(found)
+}
+
+/// Removes a folder that was begun, unless it became the brain.
+struct Begun(PathBuf);
+impl Drop for Begun {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn begin(dir: &Path) -> Result<(Begun, File)> {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(dir.file_name().ok_or_else(|| Error::Refused("bad_folder: the new brain needs a folder with a name".into()))?);
+    name.push(".restoring");
+    let at = dir.with_file_name(name);
+    let mark = at.join(RESTORING);
+    if at.exists() {
+        // Of one that was cut short.
+        let old = File::open(&mark).map_err(|_| Error::Refused(format!("folder_in_use: {} is needed for a moment, and there is something else. Move it away", at.display())))?;
+        if old.try_lock().is_err() {
+            return refuse("restore_running: somebody is restoring into this folder already".into());
+        }
+        std::fs::remove_dir_all(&at)?;
+    }
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&at)?;
+    let begun = Begun(at);
+    let mark = open_private(&mark)?;
+    mark.try_lock().map_err(|_| Error::Refused("restore_running: somebody is restoring into this folder already".into()))?;
+    Ok((begun, mark))
+}
+
+/// Makes the brain again in a folder that isn't there, or is empty. It's there whole or not at all. A repository that is still where it was, and that no
+/// brain follows any more, is used as it is, and the others are made in the brain's folder.
+pub fn restore(from: &Path, name: Option<&str>, dir: &Path) -> Result<(Brain, Value)> {
+    let dir = &std::path::absolute(dir)?;
+    let is_empty = match std::fs::read_dir(dir) {
+        Ok(mut all) => all.next().is_none(),
+        Err(e) if e.kind() == ErrorKind::NotFound => true,
+        Err(e) => return Err(e.into()),
+    };
+    if !is_empty {
+        return refuse(format!("folder_not_empty: {} has something in it. Give a new folder", dir.display()));
+    }
+    let all = Backups::read(from)?;
+    let kept = chosen(&all, from, name)?;
+    let about: About = serde_json::from_value(kept.about().clone())?;
+    let (begun, mark) = begin(dir)?;
+    let at = &begun.0;
+    if !Room::Bytes(0).has(at, kept.bytes())? {
+        return refuse(format!("disk_full: the brain takes about {} GB, and the disk of {} has less", (kept.bytes() >> 30) + 1, dir.display()));
+    }
+    let mut pieces = all.open(kept);
+    for part in kept.parts().iter().filter(|p| !gbrain_records::backup::PARTS.contains(&p.name.as_str())) {
+        let to = Path::new(&part.name);
+        if to.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return refuse(format!("backup_damaged: it has a file called {}", part.name));
+        }
+        let to = at.join(to);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to.parent().unwrap_or(at))?;
+        let mut file = BufWriter::with_capacity(1 << 20, open_private(&to)?);
+        pieces.each(&part.name, |piece| Ok(file.write_all(piece)?))?;
+        file.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()?;
+    }
+    let follows = at.join(SOURCES).exists();
+    put_back(&all, kept, at, None, &crate::records::options(follows))?;
+    let repositories = if follows { places(&about, from, at)? } else { json!([]) };
+
+    // It neither commits nor pushes yet: nobody has looked at it.
+    let brain = Brain::open_still(at)?;
+    brain.flush()?;
+    drop(brain);
+    drop(mark);
+    std::fs::remove_file(at.join(RESTORING))?;
+    std::fs::rename(at, dir)?;
+    sync_dir(dir.parent().unwrap_or(Path::new("/")))?;
+    let brain = Brain::open_still(dir)?;
+    Ok((brain, json!({ "restored": dir, "from": kept.name, "made_at": kept.at(), "repositories": repositories })))
+}
+/// Where each source's files are from now on.
+fn places(about: &About, from: &Path, dir: &Path) -> Result<Value> {
+    let mut places: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
+    let mirror = Mirror::new(&from.join(GIT));
+    // Two brains in one repository would each commit what the other doesn't know of.
+    let is_moved = !about.was_at.join("records.redb").exists();
+    let mut roots = Vec::new();
+    for (n, r) in about.repositories.iter().enumerate() {
+        let is_there = is_moved && !r.branch.at.starts_with(&about.was_at) && Branch::of(&r.branch.at, &r.branch.name).is_ok_and(|b| b.at == r.branch.at && b.commit.is_some());
+        let whole = || r.branch.commit.iter().chain(&r.also).all(|c| has(&r.branch.at, c));
+        roots.push(if is_there && whole() {
+            (r.branch.at.clone(), "as_it_was")
+        } else {
+            let first = about.sources.iter().find(|s| s.repository == n).map_or("repository", |s| &s.source);
+            let root = Path::new(FILES).join(first);
+            mirror.give(&r.branch, &r.also, &dir.join(&root))?;
+            (root, "from_the_backup")
+        });
+    }
+    let mut said = Vec::new();
+    for p in &mut places {
+        let Some(taken) = about.sources.iter().find(|s| s.source == p.source) else {
+            said.push(json!({ "source": p.source, "is": "not_in_the_backup", "path": p.root }));
+            continue;
+        };
+        let (root, how) = &roots[taken.repository];
+        p.root = root.join(&taken.inside);
+        // A folder without a file has none in Git.
+        std::fs::create_dir_all(dir.join(&p.root))?;
+        said.push(json!({ "source": p.source, "is": how, "path": p.root }));
+    }
+    keep(dir, SOURCES, &serde_json::to_vec_pretty(&places)?)?;
+    Ok(said.into())
+}

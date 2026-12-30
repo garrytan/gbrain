@@ -7,6 +7,7 @@
 
 mod files;
 mod made;
+pub mod mirror;
 mod pass;
 mod repo;
 mod run;

@@ -766,6 +766,11 @@ pub(crate) fn make(at: &Path, io: &Arc<Io>, salt: &[u8; 32], instance: u128) -> 
     Ok(db)
 }
 
+pub(crate) fn open_rows(at: &Path, cache_bytes: usize, io: &Arc<Io>) -> Result<Database> {
+    let file = Shared(Arc::new(Backend::new(open_private(at)?, io.clone())));
+    Ok(Database::builder().set_cache_size(cache_bytes).create_with_backend(file)?)
+}
+
 /// A fixed point in time. Holding one never blocks a save, but it holds up the end of a purge.
 pub struct Snapshot<'a> {
     pub(crate) store: &'a Store,
@@ -774,7 +779,7 @@ pub struct Snapshot<'a> {
     /// The newest change that `Writer::only_here` was called for.
     pub(crate) only_here: u64,
     access_version: u64,
-    tx: ReadTransaction,
+    pub(crate) tx: ReadTransaction,
 }
 
 impl Snapshot<'_> {

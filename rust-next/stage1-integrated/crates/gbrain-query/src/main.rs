@@ -8,9 +8,10 @@
 use gbrain_query::Ask;
 use gbrain_query::brain::{Brain, Embeddings};
 use gbrain_query::embed::{Made, Turn, Which};
-use gbrain_query::{gate, links};
+use gbrain_query::{backup, gate, links};
 use gbrain_query::recall::Recall;
 use gbrain_records::access::Caller;
+use gbrain_records::backups::Room;
 use gbrain_records::rows::Change;
 use gbrain_records::store::{Error, Result};
 use gbrain_save::commands::Key;
@@ -38,8 +39,10 @@ gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine copy <dir>       makes a brain from the lines on its input, or goes on with one that was begun
 gbrain-engine compare <dir>       says in what the brain differs from the lines on its input
 gbrain-engine back <dir>       says what isn't as it was copied, asked line by line, and closes the brain once the other one has it
-gbrain-engine backup <dir> --to <file>       all that the repositories don't have, also while the brain is served
-gbrain-engine restore <dir> --from <file> --columns <json> --sources <file>       makes the brain again from a backup and the repositories
+gbrain-engine backup <dir> --to <folder>       the whole brain, also while it's served. Only what is new since the last one takes room, and the last 7 stay
+gbrain-engine backups <folder>       which there are
+gbrain-engine restore <dir> --from <folder> [--at <name>]       makes the brain again in a new folder, from the newest backup or that one
+gbrain-engine restore <dir> --from <file> --columns <json> --sources <file>       the same from a backup of the older kind, one file, and the repositories
 gbrain-engine version";
 const LINE_MOST: u64 = 64 << 20;
 const SOCKET: &str = "engine.sock";
@@ -295,6 +298,15 @@ fn run(args: &[String]) -> Result<()> {
         (Some("backup"), Some(dir)) => {
             let to = std::path::absolute(need("--to")?)?;
             println!("{}", with(Path::new(dir), |ask| ask(&json!({ "op": "backup", "to": to })))?);
+        }
+        (Some("backups"), Some(from)) => println!("{}", backup::list(Path::new(from))?),
+        (Some("restore"), Some(dir)) if Path::new(need("--from")?).is_dir() => {
+            let (brain, mut said) = backup::restore(Path::new(need("--from")?), named("--at"), Path::new(dir))?;
+            let missing = brain.columns().keys().map(|c| Ok((c.clone(), brain.left(c)?))).collect::<Result<BTreeMap<_, _>>>()?;
+            said["embeddings_missing"] = json!(missing);
+            said["status"] = brain.status()?;
+            said["from_the_backup"] = FROM_THE_BACKUP.into();
+            println!("{said}");
         }
         (Some("restore"), Some(dir)) => {
             let (columns, places) = (serde_json::from_str(need("--columns")?)?, serde_json::from_slice::<Vec<Place>>(&std::fs::read(need("--sources")?)?)?);
@@ -722,6 +734,8 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             Some(passages) => json!({ "passages": passages }),
             None => json!({ "busy": true }),
         },
+        Request::Backup { to } if !to.is_file() => brain.back_up_into(dir, &to, backup::KEEP, Room::Usual, env!("GBRAIN_RELEASE"))?,
+        // Of the older kind: somebody's script writes it anew.
         Request::Backup { to } => {
             brain.back_up(&to)?;
             let mut said = json!({ "backed_up": to, "bytes": std::fs::metadata(&to)?.len() });

@@ -1183,30 +1183,40 @@ fn a_copy_of_an_older_release_says_that_it_needs_a_new_one() {
     }
 }
 
-/// Such a file has what the repositories don't, and a copy has rows that neither would bring back.
+/// The older kind of backup has what the repositories don't, and a copy has rows that neither would bring back.
 #[test]
 fn a_copy_makes_no_backup_that_would_leave_something_out() {
     let dir = copied("backup");
     let to = dir.0.join("backup-file");
-    let said = Command::new(PROGRAM)
-        .args([
-            "backup",
-            dir.0.to_str().unwrap(),
-            "--to",
-            to.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    let all = format!(
-        "{}{}",
-        String::from_utf8_lossy(&said.stdout),
-        String::from_utf8_lossy(&said.stderr)
-    );
-    assert!(
-        !said.status.success() && all.contains("back up the whole folder"),
-        "{all}"
-    );
+    let why = Brain::open(&dir.0).unwrap().back_up(&to).unwrap_err().to_string();
+    assert!(why.contains("back up the whole folder"), "{why}");
     assert!(!to.exists());
+}
+
+/// Rows that only came with the copy, private ones among them, pages with their numbers, embeddings and what was saved since.
+#[test]
+fn a_backup_of_a_copy_brings_everything_back() {
+    let (dir, to) = (copied("whole"), folder("whole-backups"));
+    let new = folder("whole-new");
+    let said = |args: &[&str]| {
+        let out = Command::new(PROGRAM).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let [old, to, new] = [&dir, &to, &new].map(|f| f.0.to_str().unwrap());
+    let done = said(&["backup", old, "--to", to]);
+    assert!(done["repositories_not_in_it"].is_null(), "{done}");
+    // Nothing is left of it.
+    std::fs::remove_dir_all(old).unwrap();
+    let back = said(&["restore", new, "--from", to]);
+    assert_eq!(back["embeddings_missing"]["model_4"]["passages"], 0, "{back}");
+    let is = compared(Path::new(new), &brain());
+    assert_eq!(differ(&is), (0, 0), "{is}");
+    let status = &back["status"]["sources"];
+    assert!(status["s"]["trouble"].is_null() && status["hers"]["trouble"].is_null(), "{back}");
+    // It's a copy still, that can be moved back.
+    let (_, why, ok) = run("back", Path::new(new), &[]);
+    assert!(ok || !why.contains("not_a_copy"), "{why}");
 }
 
 const TABLE: &str = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | She plays the tuba | fact | 1.0 | world | medium | 2024-01-02 |  | chat |  |\n<!--- gbrain:facts:end -->\n";

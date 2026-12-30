@@ -1,4 +1,5 @@
-//! A machine is lost. On another one the program makes the brain again from clones of the repositories and the one file that `backup` made.
+//! A machine is lost. On another one the program makes the brain again from clones of the repositories and the one file that `backup` made. That is the
+//! older kind, which is written only where one is already. `backups.rs` has the newer one.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -37,6 +38,10 @@ fn refused(dir: &Path, args: &[&str], why: &str) {
     let out = tried(PROGRAM, dir, args);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && said.contains(why), "{args:?}: {said}");
+}
+/// The first one of the older kind, as an older program made it.
+fn older_kind(dir: &Path, to: &str) {
+    gbrain_query::brain::Brain::open(&dir.join("brain")).unwrap().back_up(&dir.join(to)).unwrap();
 }
 fn serve(dir: &Path) -> Running {
     let mut child = Command::new(PROGRAM).arg("serve").arg(dir.join("brain")).stdout(Stdio::piped()).spawn().unwrap();
@@ -118,6 +123,8 @@ fn a_backup_and_the_repositories_make_the_same_brain_on_another_machine() {
     std::fs::write(old.join("vectors.jsonl"), "").unwrap();
     run(PROGRAM, old, &["create", "brain", "--columns", COLUMNS, "--sources", "sources.json"]);
     run(PROGRAM, old, &["load", "brain", "--changes", "changes.jsonl", "--vectors", "vectors.jsonl"]);
+    older_kind(old, "../copy");
+    older_kind(old, "../mine.gbrain");
     let running = serve(old);
 
     put(old, "olga", "team", "town", "The market is in the north.\n");
@@ -222,6 +229,7 @@ fn a_backup_and_a_restore_say_which_embeddings_have_to_be_made_again() {
     std::fs::write(d.0.join("changes.jsonl"), json!({ "change": { "PutSource": { "id": "team" } } }).to_string()).unwrap();
     std::fs::write(d.0.join("vectors.jsonl"), "").unwrap();
     run(PROGRAM, &d.0, &["load", "brain", "--changes", "changes.jsonl", "--vectors", "vectors.jsonl"]);
+    older_kind(&d.0, "copy");
     let running = serve(&d.0);
     let request = json!({ "slug": "town", "content": "The market is in the north.\n", "source_id": "team", "request_id": "put town" });
     done(send(&d.0, &json!({ "op": "do", "caller": { "local": true }, "key": { "program": "gbrain" }, "name": "put_page", "params": request })));
@@ -281,12 +289,14 @@ fn a_restored_brain_leaves_the_backups_of_the_first_one_alone() {
     std::fs::write(one.join("changes.jsonl"), json!({ "change": { "PutSource": { "id": "team" } } }).to_string()).unwrap();
     std::fs::write(one.join("vectors.jsonl"), "").unwrap();
     run(PROGRAM, one, &["load", "brain", "--changes", "changes.jsonl", "--vectors", "vectors.jsonl"]);
+    older_kind(one, "../kept");
     let _one = serve(one);
     page(one, "first");
     backup(one, "../kept");
     // Somebody tries it out.
     let said: Value = serde_json::from_str(&restore(two, "../kept")).unwrap();
     assert!(said["next_backups"].as_str().unwrap().contains("another file"), "{said}");
+    older_kind(two, "../kept-two");
     let running = serve(two);
     page(one, "second");
     backup(one, "../kept");

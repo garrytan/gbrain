@@ -132,6 +132,7 @@ dependencies = [
  "gbrain-git",
  "redb",
  "roaring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
