@@ -154,7 +154,7 @@ export async function readManyPages(ctx: OperationContext, p: Params, readPage: 
   const sourceIdParam = parseSourceIdParam(p.source_id, 'get_page', { allowAll: true });
   const scope = federatedSearchScope(ctx, sourceIdParam);
   await assertExplicitSourceLive(ctx, sourceIdParam);
-  const { targets, more } = await listTargets(ctx, p, entries, at, scope);
+  const { targets, more, unmatched } = await listTargets(ctx, p, entries, at, scope);
   if (pattern && !targets.length) throw pageNotFoundError(ctx, p.slug as string, { includeDeleted: false, sourceIdParam });
 
   const room = await windowBudget(ctx, typeof p.max_bytes === 'number' ? p.max_bytes : undefined, MAX_ANSWER_BYTES);
@@ -201,7 +201,7 @@ export async function readManyPages(ctx: OperationContext, p: Params, readPage: 
   const pages: Fields[] = [];
   const strips: Array<(() => Promise<boolean>) | undefined> = [];
   const noMatch: string[] = [];
-  const missing: string[] = [];
+  const missing: string[] = [...unmatched];
   const readIds: number[] = [];
   const started = Date.now();
   let used = 0, covered = 0, gone = 0, outside = false;
@@ -244,7 +244,7 @@ export async function readManyPages(ctx: OperationContext, p: Params, readPage: 
   const upTo = Math.min(total, at.done + covered + (next?.part ? 1 : 0));
   const byName = targets.some(t => t.listed);
   const result = {
-    covered: `Pages ${Math.min(at.done + 1, upTo)}-${upTo} of ${more ? `more than ${total}` : total}, ${byName ? 'in order of name' : 'in the order asked'}.`,
+    covered: !total ? 'No page.' : `Pages ${Math.min(at.done + 1, upTo)}-${upTo} of ${more ? `more than ${total}` : total}, ${byName ? 'in order of name' : 'in the order asked'}.`,
     ...(next ? { next: nextCall(p, entries, next) } : {}),
     ...(noMatch.length ? { no_match: nameLine(noMatch) } : {}),
     ...(missing.length ? { not_found: nameLine(missing) } : {}),
@@ -266,25 +266,27 @@ function nextCall(p: Params, entries: string[], at: Position): Fields {
 type Scope = ReturnType<typeof federatedSearchScope>;
 
 /** The pages this call may read, in order, and where the listing stopped when a pattern has more than a call lists. */
-async function listTargets(ctx: OperationContext, p: Params, entries: string[], at: Position, scope: Scope): Promise<{ targets: Target[]; more?: { entry: number; after?: [string, string] } }> {
+async function listTargets(ctx: OperationContext, p: Params, entries: string[], at: Position, scope: Scope): Promise<{ targets: Target[]; unmatched: string[]; more?: { entry: number; after?: [string, string] } }> {
   const targets: Target[] = [];
+  const unmatched: string[] = [];
   const filters = { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), minTrust: (await resolveReadEligibility(ctx, { minTrust: p.min_trust })).floor };
   const asked = entries.map(patterns);
   for (let entry = at.i; entry < entries.length; entry++) {
     const slugPatterns = asked[entry];
     if (!slugPatterns) { targets.push({ slug: entries[entry]!, entry, listed: false }); continue; }
-    if (targets.length >= MAX_PAGES) return { targets, more: { entry } };
+    if (targets.length >= MAX_PAGES) return { targets, unmatched, more: { entry } };
     const after = entry === at.i ? at.after : undefined;
     const rows: Page[] = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({
       slugPatterns, sort: 'slug', listColumnsOnly: true, limit: MAX_PAGES + 1,
       ...(after ? { slugAfter: after[0], slugAfterSource: after[1] } : {}), ...filters, ...scope,
     });
+    if (!rows.length && !after) unmatched.push(entries[entry]!);
     const earlier = (slug: string) => entries.slice(0, entry).some((e, k) => asked[k]?.some(pattern => fits(slug, pattern)) || e === slug);
     for (const row of rows.slice(0, MAX_PAGES)) if (!earlier(row.slug)) targets.push({ slug: row.slug, source_id: row.source_id, entry, listed: true });
     if (rows.length > MAX_PAGES) {
       const end = rows[MAX_PAGES - 1]!;
-      return { targets, more: { entry, after: [end.slug, end.source_id] } };
+      return { targets, unmatched, more: { entry, after: [end.slug, end.source_id] } };
     }
   }
-  return { targets };
+  return { targets, unmatched };
 }

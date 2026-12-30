@@ -102,6 +102,9 @@ for (const kind of testBackends()) {
       expect(r.pages.map((p: Answer) => p.slug)).toEqual([day(3), day(1)]);
       expect(r.not_found).toBe('chats/none');
       expect(r.covered).toBe('Pages 1-3 of 3, in the order asked.');
+      const some = await get({ slug: ['chats/2027-*', day(1)], grep: 'question' });
+      expect([some.covered, some.not_found]).toEqual(['Pages 1-1 of 1, in the order asked.', 'chats/2027-*']);
+      expect(await get({ slug: ['chats/2027-*'] })).toEqual({ covered: 'No page.', not_found: 'chats/2027-*', pages: [] });
     });
 
     test('names, beginnings and other spellings mix, and a page is read once', async () => {
