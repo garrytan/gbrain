@@ -62,18 +62,19 @@ export async function converse(bin: string, what: string, dir: string, begin: un
   return JSON.parse(await lastSaid(bin, what, dir, begin, from, heard)) as Record<string, unknown>;
 }
 
-/** The result of a comparison, which can take hours, and what was sent for it. It's in a file before anybody reads it. */
-export async function compareAll(bin: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string>, sent: Sent, file: string): Promise<{ sent: Sent; found: Compared }> {
+interface Result { of?: string; sent: Sent; found: Compared }
+/** The result of a comparison, which can take hours, and what was sent for it. It's in a file before anybody reads it, with the name `of` that the caller gave it. */
+export async function compareAll(bin: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string>, sent: Sent, file: string, of?: string): Promise<Result> {
   rmSync(file, { force: true });
   const said = await lastSaid(bin, 'compare', dir, begin, from);
-  writeFileSync(`${file}.part`, `${JSON.stringify(sent)}\n${said}\n`, { mode: 0o600, flush: true });
+  writeFileSync(`${file}.part`, `${JSON.stringify({ of, sent })}\n${said}\n`, { mode: 0o600, flush: true });
   renameSync(`${file}.part`, file);
   return readCompared(file);
 }
-export function readCompared(file: string): { sent: Sent; found: Compared } {
+export function readCompared(file: string): Result {
   const text = readFileSync(file, 'utf8'), end = text.indexOf('\n');
   try {
-    return { sent: JSON.parse(text.slice(0, end)) as Sent, found: JSON.parse(text.slice(end + 1)) as Compared };
+    return { ...JSON.parse(text.slice(0, end)) as Omit<Result, 'found'>, found: JSON.parse(text.slice(end + 1)) as Compared };
   } catch (e) {
     throw opError('internal_error', `Both brains are compared, but the result can't be read: ${(e as Error).message}`, `The result is kept in ${file}. Run gbrain doctor --json and report this. To compare again instead, delete that file and run the same command again.`);
   }
