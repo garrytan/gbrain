@@ -29,7 +29,7 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
   const config = rustNextDoctorConfig(ctx);
   // The `connection` check says it when the engine wasn't asked or doesn't answer.
   if (!config || ctx.fastMode) return checks;
-  const [{ rustNextConfig, converse }, { all: allSources, uncommitted, troubles }, { modelOf, lastRun }, { lastRounds }, { archiveState }, { googleSettings, linkedGoogle }] = await Promise.all([
+  const [{ rustNextConfig, converse }, { all: allSources, uncommitted, troubles }, { modelOf, lastRun }, { lastRounds }, { archiveState }, { googleSettings, linkedGoogle, notAddedYet }] = await Promise.all([
     import('../../../cli/rust-next/client.ts'), import('../../../cli/rust-next/sources.ts'), import('../../../cli/rust-next/embed.ts'), import('../../../cli/rust-next/autopilot.ts'), import('../../../cli/rust-next/archive.ts'), import('../../../core/rust-next/google-settings.ts'),
   ]);
 
@@ -84,6 +84,7 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
       if (typeof ran === 'string') return [ran];
       return ran ? [...Object.entries(ran.errors).map(([what, text]) => `${id}: ${what} failed: ${text}`), ...(ran.failing.length ? [`${id}: ${ran.failing.length} items can't be saved, such as ${ran.failing[0]!.item}: ${ran.failing[0]!.why}`] : [])] : [`${id}: not read yet`];
     }),
+    ...notAddedYet(config, dir, sources).map(({ id, says }) => `${id}: ${says}`),
     ...(chats?.failed ? [`${chats.failed} days of chats couldn't be saved at ${chats.at}`] : []),
   ];
   checks.push(behind.length > 0

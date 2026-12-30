@@ -82,6 +82,9 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
       expect([said.code === 0, said.all]).toEqual([false, expect.stringContaining(says)]);
     }
     expect(existsSync(join(dir, 'google'))).toBe(false);
+    const says = 'mail: it gets no new mail, contacts or events until you run gbrain sources add mail --kind google';
+    expect((await gbrain(['sync', '--no-embed'])).all).toContain(says);
+    expect((await gbrain(['doctor', '--only', 'rust_upkeep'])).all).toContain(says);
   }, 60_000);
 
   test('it goes on where the old brain stopped, and what was purged stays away', async () => {
@@ -93,6 +96,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
     const fetched = mail.fetched.length, lists = [people.lists, events.lists];
     changed();
     const nothing = await sync();
+    expect((await gbrain(['doctor', '--only', 'rust_upkeep'])).all).not.toContain('mail: it gets no new');
     expect([nothing.saved, nothing.deleted, nothing.waiting, nothing.errors, mail.fetched.length, people.lists, events.lists]).toEqual([0, 0, 0, {}, fetched, ...lists]);
 
     TITLES.slice(0, 11).forEach((title, i) => more(`aa${i.toString(16)}`, `The second message of ${title}.`));
@@ -152,6 +156,7 @@ describe.skipIf(!PROGRAM)('a Google source of a moved brain', () => {
 
   test('the way back takes along what came from Google meanwhile, and the old engine goes on with it', async () => {
     expect(await ok(['engine', 'back'])).toContain('Everything that was saved');
+    expect(Object.keys(JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')))).not.toContain('google');
     const noted = await page(slugs.Noted!);
     expect([times(noted, 'The second message of Noted.'), times(noted, 'My note from before the move.')]).toEqual([1, 1]);
     for (const title of ['Kettle', 'Noted']) more(`aa${TITLES.indexOf(title)}`, `The third message of ${title}.`);
