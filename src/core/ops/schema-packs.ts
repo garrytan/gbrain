@@ -122,7 +122,7 @@ const schema_lint: Operation = {
     const { existsSync } = await import('node:fs');
     const { join } = await import('node:path');
     let manifest;
-    if (p.pack) {
+    if (p.pack != null) {
       // Locate by name without trust-gating per-call schema_pack opt
       // (that's a separate axis — this is just file lookup).
       const packName = p.pack as string;

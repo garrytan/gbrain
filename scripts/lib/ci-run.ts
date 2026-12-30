@@ -128,7 +128,7 @@ export function reproduceCommand(file: string, postgres: boolean): string | unde
  */
 export const JOBS_PER_PAGE = 50;
 
-export async function pagedJobs(client: GitHubClient, run: RunInfo): Promise<{ jobs: JobInfo[]; complete: boolean }> {
+export async function pagedJobs(client: GitHubClient, run: Pick<RunInfo, 'id' | 'run_attempt'>): Promise<{ jobs: JobInfo[]; complete: boolean }> {
   const jobs: JobInfo[] = [];
   let total = 0;
   for (let page = 1; page <= 500 / JOBS_PER_PAGE; page++) {
