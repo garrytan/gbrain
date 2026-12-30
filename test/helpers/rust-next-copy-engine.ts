@@ -331,19 +331,21 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     }, 120_000);
 
     test('a very long number keeps every digit where the page is read, in its file and when it is changed', async () => {
-      const read = async (slug: string) => JSON.parse((await gbrain(mine, ['call', 'get_page', JSON.stringify({ slug, source_id: 'default' })])).out) as { frontmatter: object };
-      expect((await read('notes/exact')).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
+      const alice = await agent(mine, 'alice', 'default');
+      const read = async () => alice.call('get_page', { slug: 'notes/exact', source_id: 'default' });
+      expect((await read()).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
       expect(git(to, 'default', 'show', 'HEAD:notes/exact.md')).toContain("id: '1234567890123456789'");
       const page = await get('notes/exact');
       expect((await gbrain(mine, ['put', 'notes/exact', '--expected-revision', revision(page)], page.out.replace('It was counted.', 'It was counted twice.'))).code).toBe(0);
-      expect((await read('notes/exact')).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
+      expect((await read()).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
+      await alice.end();
       expect(parseMarkdown(await soon(committed('default', 'notes/exact'), t => t.includes('twice'))).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
     }, 60_000);
 
-    test('a page without a file is never written over, and a deleted one\'s name is free', async () => {
+    test('a page without a file is read and never written over, and a deleted one\'s name is free', async () => {
       for (const slug of ['notes/broken', 'people/müller', 'calendar:event-1']) {
         const said = [await get(slug), await gbrain(mine, ['put', slug], 'Over it.\n')];
-        expect(said.map(s => [s.code === 0, s.err.includes('engine_capability_missing')])).toEqual([[false, true], [false, true]]);
+        expect(said.map(s => [s.code === 0, s.err.includes('engine_capability_missing')])).toEqual([[true, false], [false, true]]);
       }
       const about = await gbrain(mine, ['remember', 'Müller rows', '--entity', 'people/müller', '--provenance', 'chat', '--source', 'default']);
       expect([(await gbrain(mine, ['delete', 'people/müller'])).err, about.err]).toEqual([expect.stringContaining('engine_capability_missing'), expect.stringContaining('engine_capability_missing')]);
