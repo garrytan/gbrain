@@ -10,7 +10,7 @@
 import type { Check } from '../../doctor.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { identityDowngradeReasonText, identityRestoreArgv, identityStatusArgv, listIdentityDowngrades, withIdentityRemedies } from '../../../core/sync-identity-downgrades.ts';
+import { carryUnavailableText, identityDowngradeReasonText, identityRestoreArgv, identityStatusArgv, listIdentityDowngrades, withIdentityRemedies } from '../../../core/sync-identity-downgrades.ts';
 
 const DOCS = 'docs/guides/live-sync.md#renaming-a-page';
 const SAMPLE = 5;
@@ -36,7 +36,7 @@ async function runRenameIdentityDowngrades(ctx: DoctorContext): Promise<Check[]>
     const route = carry
       ? `To carry an old page's identity onto its new page, preview ${first.remedy.preview_argv.join(' ')} and, after the user agrees, apply it. `
       : first.remedy.carry_unavailable
-        ? `Carrying identity is unavailable on a managed source (${first.remedy.carry_unavailable}); to release the purge hold without carrying it, preview ${first.remedy.preview_argv.join(' ')} and, after the user agrees, apply it. `
+        ? `Carrying identity ${carryUnavailableText(first.remedy.carry_unavailable)} (${first.remedy.carry_unavailable}); to release the purge hold without carrying it, preview ${first.remedy.preview_argv.join(' ')} and, after the user agrees, apply it. `
         : `The new file did not import; to release the purge hold, preview ${first.remedy.preview_argv.join(' ')} and, after the user agrees, apply it. `;
     checks.push({ name: 'rename_identity_downgrades', status: 'warn', details: { ...details, restore_unavailable_sources: unrestorable },
       message: `${open.length} rename(s) did not keep their page identity, so each old page's facts, links and aliases stay on its soft-deleted slug, held from the purge until the pair is settled `
@@ -48,12 +48,12 @@ async function runRenameIdentityDowngrades(ctx: DoctorContext): Promise<Check[]>
       fix: agentFix(first.remedy.argv,
         (carry
           ? `Carries ${first.old_slug}'s page identity (version history, timeline, links, facts and aliases) onto ${first.new_slug}, applies the new file as an edit and retires the provisional page; the pair settles. Preview first.`
-          : `Closes the pair of ${first.old_slug} without carrying its identity${first.remedy.carry_unavailable ? ` (carrying is unavailable on a managed source: ${first.remedy.carry_unavailable})` : ''}, so the purge no longer waits for it; nothing moves. Preview first.`)
+          : `Closes the pair of ${first.old_slug} without carrying its identity${first.remedy.carry_unavailable ? ` (carrying ${carryUnavailableText(first.remedy.carry_unavailable)}: ${first.remedy.carry_unavailable})` : ''}, so the purge no longer waits for it; nothing moves. Preview first.`)
           + (restore ? ` The alternative is ${restore}.` : ''),
         'rename_identity_downgrades', { docs: DOCS, ask_user: true, consent: ['destructive'], preview_argv: first.remedy.preview_argv, plan_hash: first.remedy.plan_hash,
           user_message: (carry
-            ? `Sync did not keep the identity of ${first.old_slug} when ${first.from} became ${first.to}. Carry its history, ${first.facts} fact(s) and ${first.links} link(s) onto ${first.new_slug}`
-            : `Sync did not keep the identity of ${first.old_slug} when ${first.from} became ${first.to}${first.remedy.carry_unavailable ? ', and carrying it is unavailable on a managed source' : ', and the new file did not import'}. Release the purge hold so ${first.old_slug} is purged`)
+            ? `Sync did not keep the identity of ${first.old_slug} when ${first.from} became ${first.to}. Join the two pages: its history, timeline, takes, ${first.facts} fact(s) and ${first.links} link(s) go onto ${first.new_slug}, and whoever may read ${first.new_slug} then reads them`
+            : `Sync did not keep the identity of ${first.old_slug} when ${first.from} became ${first.to}${first.remedy.carry_unavailable ? `, and carrying it ${carryUnavailableText(first.remedy.carry_unavailable)}` : ', and the new file did not import'}. Release the purge hold, so ${first.old_slug} is purged with its history, timeline, takes, ${first.facts} fact(s) and ${first.links} link(s)`)
             + (restore ? ` (or restore it as its own page with ${restore})?` : '?') }) });
   } catch (error) {
     checks.push(checkError('rename_identity_downgrades', 'read the renames whose identity was not kept', error, { details: { count: 'unknown', docs: DOCS } }));

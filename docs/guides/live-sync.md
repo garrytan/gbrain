@@ -452,8 +452,9 @@ until the pair gets a disposition; there is no time limit, so a pair can still
 be repaired later. Each pair names its remedy, `gbrain repair rename-identity
 --source <id> --slug <new-slug>`: preview it, and after the user agrees apply it
 to carry the old page's identity (history, links, facts) onto the new page, or
-add `--close` to release the hold without carrying it. On a managed source only
-`--close` is available (`managed_remedy_unavailable`). See
+add `--close` to release the hold without carrying it. On a managed source
+(`managed_remedy_unavailable`), and when the new page has other readers
+(`rename_readers_differ`), only `--close` is available. See
 [rename identity](repair.md#rename-identity). Restoring the old page also
 settles the pair: run
 `gbrain restore <old-slug> --source-id <id> --force` (it then lives beside the

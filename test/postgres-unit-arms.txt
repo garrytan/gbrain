@@ -1332,6 +1332,7 @@ test/removed-source-grants.test.ts
 test/removed-text-stays-13300.test.ts
 test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
+test/rename-identity-readers.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
 test/rename-rekeys-attachments.test.ts
 test/renamed-page-keeps-unfiled-facts-13977.test.ts
