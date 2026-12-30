@@ -39,8 +39,10 @@ const CLI = join(import.meta.dir, '../../src/cli.ts');
  * recall +3 (#14745's follow-up): the alias, title and case-sensitive alias reads that find which page the question
  * names, so its other names are searched too, as search does (search/alias-fanout.ts resolveQueryEntities). They run
  * at once and while the search runs.
+ * recall +1 (#14993): one read of the facts index's statistics, which tells a common word (the owner's name) from the
+ * rarer ones that choose the facts to rank (search/fact-relevance.ts collectFactCandidates).
  */
-const BUDGET: Record<string, number> = { search: 68, get: 19, recall: 43 };
+const BUDGET: Record<string, number> = { search: 68, get: 19, recall: 44 };
 
 const run = process.env.DATABASE_URL ? describe : describe.skip;
 let home = '';
