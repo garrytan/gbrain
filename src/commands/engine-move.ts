@@ -157,6 +157,7 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
     out(ABOUT);
     out('Restart every gbrain serve and every agent that has this brain open. Until then they read the old one, and it tells them why it saves nothing.');
     for (const id of google) out(`${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
+    out('New chats are saved once you run gbrain transcripts archive on.');
     return 0;
   } finally {
     await engine.disconnect().catch(() => undefined);

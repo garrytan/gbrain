@@ -54,6 +54,8 @@ const SOCKET: &str = "engine.sock";
 const BRAIN_IN_USE: i32 = 75;
 /// The exit code when the disk is too full to open the brain.
 const DISK_FULL: i32 = 74;
+/// The exit code when a later release may have written what this one can't read: the later program is worth a try.
+const BRAIN_NEWER: i32 = 76;
 const FULL: &str = "The disk with the brain is full, so nothing can be saved there. What was confirmed is safe.";
 /// What a start may need of it.
 const ROOM: usize = 4 << 20;
@@ -255,6 +257,7 @@ fn main() {
         std::process::exit(match said["error"]["code"].as_str() {
             Some("brain_in_use") => BRAIN_IN_USE,
             Some("disk_full") => DISK_FULL,
+            Some("brain_newer" | "list_unreadable") => BRAIN_NEWER,
             _ => 1,
         });
     }
