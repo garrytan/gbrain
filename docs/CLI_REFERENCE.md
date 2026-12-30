@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **285 commands**, **828 flags**, **4 `--json` fields**, **618 config keys**, and **1124 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): commands, flags, `--json` fields, config keys and registered error exit codes (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -431,121 +431,121 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 ## Config key namespaces
 
-All 618 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
+Namespaces of the contracted configuration keys (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
 
-| Namespace | Keys |
-| --- | ---: |
-| (top-level) | 47 |
-| `access.*` | 6 |
-| `agent.*` | 7 |
-| `ai.*` | 2 |
-| `apple.*` | 1 |
-| `apple_contacts.*` | 6 |
-| `autopilot.*` | 1 |
-| `backup.*` | 3 |
-| `brain.*` | 2 |
-| `chronicle.*` | 6 |
-| `consent.*` | 2 |
-| `content_sanity.*` | 8 |
-| `context.*` | 6 |
-| `conversation_parser.*` | 1 |
-| `cycle.*` | 25 |
-| `dedupe.*` | 3 |
-| `derive.*` | 1 |
-| `doctor.*` | 4 |
-| `dream.*` | 41 |
-| `embed.*` | 6 |
-| `emotional_weight.*` | 2 |
-| `entity.*` | 4 |
-| `entity_identity.*` | 1 |
-| `episodes.*` | 5 |
-| `eval.*` | 2 |
-| `extraction.*` | 1 |
-| `facts.*` | 21 |
-| `feedback.*` | 9 |
-| `fences.*` | 5 |
-| `fts.*` | 1 |
-| `generations.*` | 6 |
-| `google.*` | 1 |
-| `google_contacts.*` | 1 |
-| `gskills.*` | 1 |
-| `health.*` | 1 |
-| `hooks.*` | 1 |
-| `identity.*` | 1 |
-| `import.*` | 2 |
-| `ingestion.*` | 5 |
-| `integrations.*` | 1 |
-| `learning.*` | 1 |
-| `ledger.*` | 1 |
-| `libraries.*` | 6 |
-| `line_grammar.*` | 3 |
-| `link_resolution.*` | 2 |
-| `loops.*` | 5 |
-| `maintenance.*` | 3 |
-| `mcp.*` | 17 |
-| `memory.*` | 10 |
-| `memory_moment.*` | 5 |
-| `mentions.*` | 9 |
-| `migrate.*` | 1 |
-| `models.*` | 25 |
-| `oauth.*` | 2 |
-| `orphans.*` | 2 |
-| `pages.*` | 3 |
-| `people.*` | 3 |
-| `persistence.*` | 48 |
-| `planner.*` | 2 |
-| `pricing.*` | 1 |
-| `proposals.*` | 6 |
-| `propose.*` | 8 |
-| `purge.*` | 1 |
-| `push.*` | 1 |
-| `put_page.*` | 1 |
-| `recall.*` | 3 |
-| `rules.*` | 1 |
-| `schema.*` | 1 |
-| `search.*` | 99 |
-| `secrets.*` | 2 |
-| `self_upgrade.*` | 11 |
-| `serve.*` | 2 |
-| `shared_skills.*` | 5 |
-| `skillopt.*` | 4 |
-| `skillpack.*` | 1 |
-| `skills.*` | 10 |
-| `sources.*` | 4 |
-| `spend.*` | 1 |
-| `storage.*` | 1 |
-| `sync.*` | 27 |
-| `takes.*` | 3 |
-| `think.*` | 6 |
-| `transcripts.*` | 10 |
-| `trust.*` | 2 |
-| `value.*` | 1 |
-| `versions.*` | 2 |
-| `visibility.*` | 1 |
-| `wanted_pages.*` | 2 |
-| `write_gate.*` | 3 |
-| `writer.*` | 1 |
+| Namespace |
+| --- |
+| (top-level) |
+| `access.*` |
+| `agent.*` |
+| `ai.*` |
+| `apple.*` |
+| `apple_contacts.*` |
+| `autopilot.*` |
+| `backup.*` |
+| `brain.*` |
+| `chronicle.*` |
+| `consent.*` |
+| `content_sanity.*` |
+| `context.*` |
+| `conversation_parser.*` |
+| `cycle.*` |
+| `dedupe.*` |
+| `derive.*` |
+| `doctor.*` |
+| `dream.*` |
+| `embed.*` |
+| `emotional_weight.*` |
+| `entity.*` |
+| `entity_identity.*` |
+| `episodes.*` |
+| `eval.*` |
+| `extraction.*` |
+| `facts.*` |
+| `feedback.*` |
+| `fences.*` |
+| `fts.*` |
+| `generations.*` |
+| `google.*` |
+| `google_contacts.*` |
+| `gskills.*` |
+| `health.*` |
+| `hooks.*` |
+| `identity.*` |
+| `import.*` |
+| `ingestion.*` |
+| `integrations.*` |
+| `learning.*` |
+| `ledger.*` |
+| `libraries.*` |
+| `line_grammar.*` |
+| `link_resolution.*` |
+| `loops.*` |
+| `maintenance.*` |
+| `mcp.*` |
+| `memory.*` |
+| `memory_moment.*` |
+| `mentions.*` |
+| `migrate.*` |
+| `models.*` |
+| `oauth.*` |
+| `orphans.*` |
+| `pages.*` |
+| `people.*` |
+| `persistence.*` |
+| `planner.*` |
+| `pricing.*` |
+| `proposals.*` |
+| `propose.*` |
+| `purge.*` |
+| `push.*` |
+| `put_page.*` |
+| `recall.*` |
+| `rules.*` |
+| `schema.*` |
+| `search.*` |
+| `secrets.*` |
+| `self_upgrade.*` |
+| `serve.*` |
+| `shared_skills.*` |
+| `skillopt.*` |
+| `skillpack.*` |
+| `skills.*` |
+| `sources.*` |
+| `spend.*` |
+| `storage.*` |
+| `sync.*` |
+| `takes.*` |
+| `think.*` |
+| `transcripts.*` |
+| `trust.*` |
+| `value.*` |
+| `versions.*` |
+| `visibility.*` |
+| `wanted_pages.*` |
+| `write_gate.*` |
+| `writer.*` |
 
 ## Exit codes
 
-Summary of all 1124 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of the registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
-| Exit code | Count | Registered codes |
-| ---: | ---: | --- |
-| 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 1017 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +1012 more |
-| 2 | 53 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +48 more |
-| 3 | 28 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `custody_unprotected_loss`, `downgrade_blocked_deferred_writes`, +23 more |
-| 4 | 1 | `push_unconfirmed` |
-| 10 | 1 | `write_pending` |
-| 11 | 6 | `atom_drain_incomplete`, `episodes_partial`, `generation_fenced`, `generation_live_conflict`, `graduation_drain_timeout`, `library_index_interrupted` |
-| 12 | 4 | `maintenance_backpressure`, `write_capacity_backpressure`, `write_quota_exhausted`, `write_quota_insufficient` |
-| 13 | 1 | `pending_verify` |
-| 14 | 1 | `bootstrap_cleanup_pending` |
-| 16 | 1 | `host_upgrade_required` |
-| 17 | 1 | `doctor_alert_act` |
-| 18 | 1 | `doctor_alert_unknown` |
-| 69 | 1 | `serve_unhealthy_exit` |
-| 75 | 2 | `graduation_in_progress`, `migrations_running` |
-| 124 | 1 | `timeout` |
-| 130 | 2 | `interrupted`, `seed_interrupted` |
+| Exit code | Registered codes |
+| ---: | --- |
+| 0 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
+| 1 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable` and more |
+| 2 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty` and more |
+| 3 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `custody_unprotected_loss`, `downgrade_blocked_deferred_writes` and more |
+| 4 | `push_unconfirmed` |
+| 10 | `write_pending` |
+| 11 | `atom_drain_incomplete`, `episodes_partial`, `generation_fenced`, `generation_live_conflict`, `graduation_drain_timeout`, `library_index_interrupted` |
+| 12 | `maintenance_backpressure`, `write_capacity_backpressure`, `write_quota_exhausted`, `write_quota_insufficient` |
+| 13 | `pending_verify` |
+| 14 | `bootstrap_cleanup_pending` |
+| 16 | `host_upgrade_required` |
+| 17 | `doctor_alert_act` |
+| 18 | `doctor_alert_unknown` |
+| 69 | `serve_unhealthy_exit` |
+| 75 | `graduation_in_progress`, `migrations_running` |
+| 124 | `timeout` |
+| 130 | `interrupted`, `seed_interrupted` |

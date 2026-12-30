@@ -12,6 +12,7 @@ use gbrain_records::load::{COPIED_AT, Whole};
 use gbrain_records::reload::Was;
 use gbrain_records::rows::{
     Body, Change, Chunk, Fact, Link, Member, Page, Settings, Source, Take, TimelineEntry, Version,
+    long_as_text,
 };
 use gbrain_records::store::{Error, New, Result, Store};
 use gbrain_search::{Indexes, Of, Origin};
@@ -127,6 +128,7 @@ pub(crate) fn bad<T>(what: &str, why: impl std::fmt::Display) -> Result<T> {
 fn fields(text: &mut Value, private: bool) -> std::result::Result<(), serde_json::Error> {
     let read: Value = serde_json::from_str(text.as_str().unwrap_or("{}"))?;
     let mut read = if read.is_object() { read } else { json!({}) };
+    long_as_text(&mut read);
     if private {
         read["visibility"] = "private".into();
     }
