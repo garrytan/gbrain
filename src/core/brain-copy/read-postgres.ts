@@ -121,18 +121,25 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   noteSchemaVersion(tx, version);
   await readHonorAliases(tx);
   const count = async (sql: string) => n((await tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${sql}`))[0]?.n);
-  const names = await tx.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_class c
+  const names = await tx.executeRaw<{ name: string; readable: boolean }>(`SELECT c.relname AS name, has_table_privilege(c.oid, 'SELECT') AS readable FROM pg_class c
     WHERE c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass) AND c.relkind IN ('r', 'p') AND NOT c.relispartition
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') ORDER BY 1`);
   const rows = new Map<string, number>();
-  for (const { name } of names) { const there = await count(quoted(name)); if (there > 0) rows.set(name, there); }
+  // Another program's table may belong to a role that lets nobody else read it, and counting it would end the transaction.
+  const closed = new Set(names.filter(t => !t.readable && !FATES.has(t.name)).map(t => t.name));
+  for (const { name } of names) { const there = closed.has(name) ? 0 : await count(quoted(name)); if (there > 0 || closed.has(name)) rows.set(name, there); }
 
   const refusals: string[] = [];
   const left = new Map<string, number>();
   const notNeeded: Survey['notNeeded'] = [];
+  const unknown: string[] = [];
   for (const [table, there] of rows) {
     const fate = FATES.get(table);
-    if (fate === undefined) refusals.push(`${table} (${there} rows): this version doesn't know what is in this table.`);
+    if (fate === undefined) {
+      unknown.push(closed.has(table) ? `${table} (not counted, because gbrain may not read it)` : table);
+      left.set('other-tables', (left.get('other-tables') ?? 0) + there);
+      if (!leaveOut.includes('other-tables')) refusals.push(closed.has(table) ? `${table}: gbrain may not read this table.` : `${table} (${there} rows): this version doesn't know what is in this table.`);
+    }
     else if (fate === 'refused' && limitedAsPrivate && table === FOLDER_RULES) continue;
     else if (fate === 'refused') refusals.push(`${table} (${there} rows): ${REFUSED[table]}. A copy without them would show pages to people who may not read them.`);
     else if (fate === 'not_needed') notNeeded.push({ table, rows: there });
@@ -166,9 +173,9 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   // Without a model nobody can say what a question has to be embedded with, so none of them is of use.
   const others = await count(`content_chunks cc WHERE cc.${quoted(active.name)} IS NOT NULL${model ? ` AND cc.model IS NOT NULL AND ${short('cc.model')} <> ${short(`'${model.replaceAll("'", "''")}'`)}` : ''}`);
   if (others) left.set('other-embeddings', (left.get('other-embeddings') ?? 0) + others);
-  const what = (kind: string) => LEFT_OUT[kind]?.what ?? LEFT_OUT_COLUMNS[kind as keyof typeof LEFT_OUT_COLUMNS];
+  const what = (kind: string) => kind === 'other-tables' ? `${LEFT_OUT_COLUMNS[kind]}: ${unknown.join(', ')}` : LEFT_OUT[kind]?.what ?? LEFT_OUT_COLUMNS[kind as keyof typeof LEFT_OUT_COLUMNS];
   const unnamed = [...left].filter(([kind]) => !leaveOut.includes(kind));
-  refusals.push(...unnamed.map(([kind, there]) => `${kind} (${there} rows): ${what(kind)}. The copy has no place for them.`));
+  refusals.push(...unnamed.filter(([kind]) => kind !== 'other-tables').map(([kind, there]) => `${kind} (${there} rows): ${what(kind)}. The copy has no place for them.`));
   if (refusals.length) {
     const limited = !limitedAsPrivate && (readers || labelled || rows.has(FOLDER_RULES)) ? ' To make what is limited private in a copy, for the brain\'s owner alone, add --limited-as-private to gbrain engine copy.' : '';
     throw opError('invalid_params', `Nothing was copied, because the copy can't hold all of this brain:\n${refusals.map(r => `  - ${r}`).join('\n')}`,

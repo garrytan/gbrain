@@ -58,8 +58,9 @@ export const ONLY_OURS: Readonly<Record<string, string>> = {
   episodes: `NOT EXISTS (SELECT 1 FROM episode_evidence) AND NOT EXISTS (SELECT 1 FROM episode_replay_seals)
     AND NOT EXISTS (SELECT 1 FROM episode_enrollments WHERE state->>'personal_default' IS DISTINCT FROM 'true')`,
 };
-/** Kinds that are columns, not tables. */
+/** Kinds without a list of tables: columns, and tables that no gbrain made. */
 export const LEFT_OUT_COLUMNS = {
+  'other-tables': 'tables that gbrain didn\'t make',
   'image-embeddings': 'embeddings of images',
   'other-embeddings': 'embeddings of another model or length than search uses',
 } as const;
@@ -77,7 +78,7 @@ export const NOT_NEEDED = [
   'chronicle_judge_reservations', 'chronicle_page_state', 'chunk_fts', 'code_edges_chunk', 'code_edges_symbol', 'code_traversal_cache', 'config', 'context_volunteer_events',
   'conversation_parser_llm_cache', 'conversation_publication_clock', 'decide_review_queue', 'decide_spend', 'decide_state', 'decide_sweep_deferred',
   'derived_generation_activations', 'derived_generation_attempts', 'derived_generation_items', 'derived_generation_valve', 'derived_generations', 'dream_synthesis_completions',
-  'dream_verdicts', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions', 'episode_source_cleanup_claims', 'eval_candidates',
+  'dream_verdicts', 'engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images', 'engine_writer_coverage_gaps', 'engine_writer_observations', 'engine_writer_sessions', 'episode_source_cleanup_claims', 'eval_candidates',
   'eval_capture_failures', 'eval_contradictions_cache', 'eval_contradictions_runs', 'eval_takes_quality_runs', 'extract_atoms_page_state', 'extract_atoms_transcript_state',
   'extract_rollup_7d', 'fact_relink_attempts', 'file_migration_ledger', 'gbrain_cycle_locks', 'git_canonical_brain', 'ingest_applied_captures', 'ingest_log', 'library_session_taint',
   'mcp_request_log', 'mcp_request_log_rollup', 'mcp_spend_log', 'mcp_spend_reservations', 'mention_gazetteer_entries', 'mention_index_status', 'migration_impact_log',
