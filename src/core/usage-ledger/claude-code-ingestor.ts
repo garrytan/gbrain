@@ -425,13 +425,31 @@ function parseClaudeJsonlTranscript(
   const toolResults: ResolvedToolResult[] = [];
   const sessionBounds = new Map<string, TimeBounds>();
 
-  let lineIndex = 0;
+  // Chunks from the same streamed assistant message can inconsistently omit
+  // requestId; pre-scan to associate (sessionId, message.id) with its requestId.
+  const parsedLines: Array<{ lineIndex: number; entry: Record<string, unknown> }> = [];
+  const requestIdByMessage = new Map<string, string>();
+  let lineCounter = 0;
   for (const rawLine of content.split(/\r?\n/)) {
-    lineIndex += 1;
+    lineCounter += 1;
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
-    let entry: Record<string, unknown>;
-    try { entry = JSON.parse(trimmed) as Record<string, unknown>; } catch { continue; }
+    let parsed: Record<string, unknown>;
+    try { parsed = JSON.parse(trimmed) as Record<string, unknown>; } catch { continue; }
+    parsedLines.push({ lineIndex: lineCounter, entry: parsed });
+    const pMsg = parsed.message as Record<string, unknown> | undefined;
+    if (parsed.type !== 'assistant' || !pMsg || typeof pMsg !== 'object') continue;
+    const pReq = typeof parsed.requestId === 'string' ? parsed.requestId.trim() : '';
+    const pMsgId = typeof pMsg.id === 'string' ? pMsg.id.trim() : '';
+    if (!pReq || !pMsgId) continue;
+    const pSession = typeof parsed.sessionId === 'string' && parsed.sessionId.trim()
+      ? parsed.sessionId.trim()
+      : defaultSessionId;
+    const pKey = `${pSession}\0${pMsgId}`;
+    if (!requestIdByMessage.has(pKey)) requestIdByMessage.set(pKey, pReq);
+  }
+
+  for (const { lineIndex, entry } of parsedLines) {
 
     const sessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim()
       ? entry.sessionId.trim()
@@ -448,8 +466,10 @@ function parseClaudeJsonlTranscript(
     const tsMs = parsedEntryTs ?? fallbackNowMs;
 
     if (entry.type === 'assistant') {
-      const requestId = typeof entry.requestId === 'string' && entry.requestId.trim() ? entry.requestId.trim() : null;
       const messageId = typeof msg.id === 'string' && msg.id.trim() ? msg.id.trim() : null;
+      const requestId = typeof entry.requestId === 'string' && entry.requestId.trim()
+        ? entry.requestId.trim()
+        : (messageId ? requestIdByMessage.get(`${sessionId}\0${messageId}`) ?? null : null);
       const uuid = typeof entry.uuid === 'string' && entry.uuid.trim() ? entry.uuid.trim() : `l${lineIndex}`;
       const runId = requestId ?? messageId ?? uuid;
       const eventId = canonicalClaudeEventId(sessionId, requestId, messageId, uuid);
