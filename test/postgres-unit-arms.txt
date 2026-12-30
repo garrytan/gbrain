@@ -611,6 +611,7 @@ test/file-upload-rename-protection-12988.test.ts
 test/files-mirror-redirect-restore-12499.test.ts
 test/files-redirect-keeps-mdx-notes.test.ts
 test/find-orphans-private-rule-13166.test.ts
+test/first-line-indentation-11933.test.ts
 test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
@@ -1244,6 +1245,7 @@ test/purge-fact-unseen-and-restored.test.ts
 test/purge-fact.test.ts
 test/purge-follows-retention-setting-14116.test.ts
 test/purge-global-marker.test.ts
+test/purge-indented-page-11933.test.ts
 test/purge-keeps-only-copies-13447.test.ts
 test/purge-keeps-own-lines-13031.test.ts
 test/purge-keeps-restored-file.test.ts
