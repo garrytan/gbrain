@@ -272,7 +272,12 @@ impl Ask<'_> {
                 return self.stays_closed(&source);
             }
             // The name of a private page would be in Git. With a file, that page has the fact.
-            let is_private = is_private || all_private || about.is_private && about.has_no_file;
+            // What a folder rule covers is private before there is a page, and so is what would go to a page that a rule covers.
+            let is_ruled = (!about.is_page || about.has_no_file) && {
+                let access = self.access();
+                [&*about.name, HOLDING].iter().any(|slug| access.is_closed(&source, slug))
+            };
+            let is_private = is_private || all_private || about.is_private && about.has_no_file || is_ruled;
             if is_private {
                 self.check_private(&self.access(), &source)?;
             }

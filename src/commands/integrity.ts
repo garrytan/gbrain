@@ -21,7 +21,8 @@
  *
  * Progress is durable at ~/.gbrain/integrity-progress.jsonl. Re-running
  * after a kill resumes from the last processed slug; already-repaired pages
- * are not revisited.
+ * are not revisited. A page with a failed lookup or write is taken again by
+ * the next run, and the run reports the failure (exit 1).
  */
 
 import { appendFileSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'fs';
@@ -46,6 +47,7 @@ import type { BodyStorage } from '../core/page-body/types.ts';
 import { bodyLines } from '../core/page-body/segment-lines.ts';
 import { detachedValue } from '../core/page-body/segment-blocks.ts';
 import { HANDLE_FRONTMATTER_KEYS } from '../core/by-mention.ts';
+import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -231,7 +233,9 @@ function loadProgress(): Set<string> {
     try {
       const entry = JSON.parse(line) as ProgressEntry;
       if (entry.source_id == null) legacy++;
-      seen.add(progressKey(entry.source_id, entry.slug));
+      // A page with a failed lookup or write is unfinished.
+      if (entry.status === 'error') seen.delete(progressKey(entry.source_id, entry.slug));
+      else seen.add(progressKey(entry.source_id, entry.slug));
     } catch {
       /* skip malformed lines */
     }
@@ -268,7 +272,10 @@ function ensureDir(path: string): void {
 
 export { INTEGRITY_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
 
-export async function runIntegrity(args: string[]): Promise<void> {
+/** What `integrity auto` could not do: failed lookups and writes, or 1 when it stopped before the first page. */
+export interface IntegrityRunResult { errors: number; firstError?: string }
+
+export async function runIntegrity(args: string[]): Promise<IntegrityRunResult | void> {
   const sub = args[0] as (typeof INTEGRITY_SUBCOMMANDS)[number] | undefined;
 
   if (!sub || subcommandHelpRequested(args, ROUTERS.integrity)) {
@@ -281,8 +288,7 @@ export async function runIntegrity(args: string[]): Promise<void> {
     return;
   }
   if (sub === 'auto') {
-    await cmdAuto(args.slice(1));
-    return;
+    return cmdAuto(args.slice(1));
   }
   if (sub === 'review') {
     cmdReview();
@@ -505,7 +511,7 @@ async function scanIntegrityBatch(
 // auto — three-bucket repair
 // ---------------------------------------------------------------------------
 
-async function cmdAuto(args: string[]): Promise<void> {
+async function cmdAuto(args: string[]): Promise<IntegrityRunResult> {
   const dryRun = args.includes('--dry-run');
   const confidenceThreshold = extractFloatFlag(args, '--confidence') ?? 0.8;
   const reviewLower = extractFloatFlag(args, '--review-lower') ?? 0.5;
@@ -522,6 +528,13 @@ async function cmdAuto(args: string[]): Promise<void> {
   ensureDir(gbrainPath());
 
   const engine = await connect();
+  // The repair inserts timeline rows directly, which a brain with coordinated writes refuses: say so before a lookup is paid for.
+  if (!dryRun && !skipTweet && await managedPersistenceEnabled(engine)) {
+    await engine.disconnect();
+    const firstError = 'gbrain integrity auto cannot save its repairs on this brain, whose writes go through the coordinator; nothing was looked up';
+    console.error(`${firstError}.\nList the citations it would add: gbrain integrity auto --dry-run\nAdd one: gbrain timeline-add <slug> <date> "<summary>" --source <tweet url>\nCheck links only: gbrain integrity auto --skip-bare-tweet`);
+    return { errors: 1, firstError };
+  }
   const registry = getDefaultRegistry();
   registerBuiltinResolvers(registry);
   // One writer PER SOURCE: BrainWriter scopes every read/write (and
@@ -555,6 +568,7 @@ async function cmdAuto(args: string[]): Promise<void> {
   let bucketReview = 0;
   let bucketSkip = 0;
   let bucketErr = 0;
+  let firstError: string | undefined;
   let bucketDeadLink = 0;
   let pagesProcessed = 0;
   const skippedPages: IntegritySkippedPage[] = [];
@@ -596,6 +610,7 @@ async function cmdAuto(args: string[]): Promise<void> {
         const hits = found.bare;
         const handle = extractXHandleFromFrontmatter(page.frontmatter);
         if (hits.length > 0 && handle) {
+          const errorsBefore = bucketErr;
           for (const hit of hits) {
             try {
               const result = await registry.resolve<{ handle: string; keywords: string }, {
@@ -631,11 +646,13 @@ async function cmdAuto(args: string[]): Promise<void> {
               }
             } catch (e) {
               bucketErr++;
+              firstError ??= `${slug}: ${e instanceof Error ? e.message : String(e)}`;
               logSkip({ slug, hit, reason: `resolver error: ${e instanceof Error ? e.message : String(e)}` });
-              if (!dryRun) {
-                appendProgress({ slug, source_id, status: 'error', timestamp: new Date().toISOString() });
-              }
             }
+          }
+          // Written last: another reference repaired on this page does not finish it.
+          if (!dryRun && bucketErr > errorsBefore) {
+            appendProgress({ slug, source_id, status: 'error', timestamp: new Date().toISOString() });
           }
         } else if (hits.length > 0 && !handle) {
           // Can't repair without a handle; log once per page
@@ -690,7 +707,7 @@ async function cmdAuto(args: string[]): Promise<void> {
     console.log(`Auto-repaired (≥${confidenceThreshold}): ${bucketAuto}`);
     console.log(`Review queue (≥${reviewLower} <${confidenceThreshold}): ${bucketReview}`);
     console.log(`Skipped (<${reviewLower}): ${bucketSkip}`);
-    if (bucketErr > 0) console.log(`Resolver errors: ${bucketErr}`);
+    if (bucketErr > 0) console.log(`Failed lookups or writes: ${bucketErr} (first: ${firstError}).${dryRun ? '' : ' Their pages stay unfinished; the next run takes them again.'}`);
     if (bucketDeadLink > 0) console.log(`Dead links surfaced (see skipped log): ${bucketDeadLink}`);
     if (skippedPages.length > 0) {
       console.log(`Pages not scanned: ${skippedPages.length}`);
@@ -699,6 +716,7 @@ async function cmdAuto(args: string[]): Promise<void> {
     console.log(`\nReview queue: ${getReviewFile()}`);
     console.log(`Skipped log:  ${getLogFile()}`);
     console.log(`Progress:     ${getProgressFile()}`);
+    return { errors: bucketErr, ...(firstError ? { firstError } : {}) };
   } finally {
     await engine.disconnect();
   }

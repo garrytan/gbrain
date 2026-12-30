@@ -68,7 +68,7 @@ pub fn is_mark(line: &str) -> bool {
     let key = line
         .split_once(':')
         .map(|(k, _)| trim(k).trim_matches(['"', '\'']));
-    key.is_some_and(|k| k.eq_ignore_ascii_case("visibility"))
+    key.is_some_and(|k| k.eq_ignore_ascii_case("visibility") || k == crate::READERS)
 }
 
 /// The fields of a file and the text below them.

@@ -90,6 +90,24 @@ async function withExecuteRawHook<T>(
   }
 }
 
+/**
+ * Runs `other` once in full between the moment an upload in `work` has stored its object and the moment it records its row.
+ * The row is written under the lock of its path (#13224), so no second upload can commit in the middle of that statement.
+ */
+async function withConcurrentUpload<T>(engine: BrainEngine, stored: () => boolean, other: () => Promise<void>, work: () => Promise<T>): Promise<T> {
+  const orig = engine.transaction;
+  let ran = false;
+  engine.transaction = async function (this: BrainEngine, run: never) {
+    if (!ran && stored()) { ran = true; await other(); }
+    return orig.call(this, run);
+  } as BrainEngine['transaction'];
+  try {
+    return await work();
+  } finally {
+    delete (engine as Partial<BrainEngine>).transaction;
+  }
+}
+
 /** Synthetic S3 stand-in that rejects If-None-Match with 501 NotImplemented on PutObject and CompleteMultipartUpload. */
 function startS3WithoutIfNoneMatch(opts: { missingHeadStatus: 404 | 403; preserveMultipartMetadata?: boolean }) {
   const objects = new Map<string, { body: Buffer; meta: Record<string, string> }>();
@@ -716,22 +734,23 @@ for (const backend of testBackends()) {
       await withExecuteRawHook(
         engine,
         async (next, sql, params, opts) => {
-          if (!injectedConcurrentAdopt && sql.includes('INSERT INTO files') && params?.includes(adoptedKey)) {
-            injectedConcurrentAdopt = true;
-            const bRes = await operationsByName.file_upload!.handler(ctxFor(false), {
-              path: adopterFile,
-              page_slug: slugAdopted,
-            });
-            expect((bRes as { status: string }).status).toBe('uploaded');
+          if (injectedConcurrentAdopt && sql.includes('INSERT INTO files') && params?.includes(adoptedKey)) {
             throw new Error('simulated creator DB failure after concurrent adopt');
           }
           return next(sql, params, opts);
         },
-        async () => {
+        () => withConcurrentUpload(engine, () => existsSync(join(storageDir, adoptedKey)), async () => {
+          const bRes = await operationsByName.file_upload!.handler(ctxFor(false), {
+            path: adopterFile,
+            page_slug: slugAdopted,
+          });
+          expect((bRes as { status: string }).status).toBe('uploaded');
+          injectedConcurrentAdopt = true;
+        }, async () => {
           await expect(
             operationsByName.file_upload!.handler(ctxFor(false), { path: creatorFile, page_slug: slugAdopted }),
           ).rejects.toThrow('simulated creator DB failure after concurrent adopt');
-        },
+        }),
       );
       expect(injectedConcurrentAdopt).toBe(true);
       expect(existsSync(join(storageDir, adoptedKey))).toBe(true);
@@ -845,22 +864,23 @@ for (const backend of testBackends()) {
           if (sql.includes('SELECT 1 FROM files WHERE storage_path') && params?.includes(raceKey)) {
             rollbackProbeCalled = true;
           }
-          if (!injectedConcurrentSync && sql.includes('INSERT INTO files') && params?.includes(raceKey)) {
-            injectedConcurrentSync = true;
-            _resetCliExitVerdictForTests();
-            process.exitCode = 0;
-            const syncBRes = await runFilesCaptured(engine, ['sync', raceDirB]);
-            expect(syncBRes.exitCode).toBe(0);
-            expect(syncBRes.stdout).toContain('1 uploaded');
+          if (injectedConcurrentSync && sql.includes('INSERT INTO files') && params?.includes(raceKey)) {
             throw new Error('simulated sync A DB failure alongside concurrent sync B');
           }
           return next(sql, params, opts);
         },
-        async () => {
+        () => withConcurrentUpload(engine, () => existsSync(join(storageDir, raceKey)), async () => {
+          _resetCliExitVerdictForTests();
+          process.exitCode = 0;
+          const syncBRes = await runFilesCaptured(engine, ['sync', raceDirB]);
+          expect(syncBRes.exitCode).toBe(0);
+          expect(syncBRes.stdout).toContain('1 uploaded');
+          injectedConcurrentSync = true;
+        }, async () => {
           await expect(runFilesCaptured(engine, ['sync', raceDirA])).rejects.toThrow(
             'simulated sync A DB failure alongside concurrent sync B',
           );
-        },
+        }),
       );
       expect(injectedConcurrentSync).toBe(true);
       expect(rollbackProbeCalled).toBe(false);

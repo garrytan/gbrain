@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 376106,
-    "stdoutSha256": "e9b06929c3c59f074b012b5f2997f434bd21323aa9b23701c2ceb81fa733d3c6",
+    "stdoutBytes": 376196,
+    "stdoutSha256": "13fdec5d64421c4d31f5806de3392849e7b75f8539d703c835fa6106723abb14",
     "toolNames": [
       "remember",
       "entity",
@@ -7563,7 +7563,7 @@
         "scope": "read"
       },
       {
-        "description": "Hard-remove a source (cascades pages/chunks/embeddings). Refuses to delete the auto-managed clone dir unless its resolved path is confined under $GBRAIN_HOME/clones/ (realpath+lstat — symlink-safe). For most workflows prefer the soft-delete path (`gbrain sources archive`). Confined to the caller's WRITE authority, not its read scope: an untrusted caller may remove only its own write source (a federated read grant naming a source does not make it removable); any other id answers not_found, indistinguishable from a nonexistent source. Only the trusted local CLI (`gbrain sources remove`) can remove any source.",
+        "description": "Hard-remove a source (cascades pages/chunks/embeddings; files attached to its pages leave the file storage unless keep_storage is set). Refuses to delete the auto-managed clone dir unless its resolved path is confined under $GBRAIN_HOME/clones/ (realpath+lstat — symlink-safe). For most workflows prefer the soft-delete path (`gbrain sources archive`). Confined to the caller's WRITE authority, not its read scope: an untrusted caller may remove only its own write source (a federated read grant naming a source does not make it removable); any other id answers not_found, indistinguishable from a nonexistent source. Only the trusted local CLI (`gbrain sources remove`) can remove any source.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -7590,7 +7590,7 @@
               "type": "string"
             },
             "keep_storage": {
-              "description": "Skip clone-dir cleanup even when the source is auto-managed.",
+              "description": "Keep the auto-managed clone folder and every stored file of the source.",
               "type": "boolean"
             }
           },

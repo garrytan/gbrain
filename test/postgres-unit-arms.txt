@@ -60,6 +60,7 @@ test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
 test/atom-rescan-keeps-fields.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
+test/attachments-follow-their-page-13109.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
 test/background-rerun-after-completion-12403.test.ts
@@ -209,6 +210,7 @@ test/doctor-reached-database-warning.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-second-copy-advice.test.ts
 test/doctor-session-lane-gbra133.test.ts
+test/doctor-source-cycle-failing-phase.test.ts
 test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
@@ -547,6 +549,7 @@ test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
 test/extract-entities-managed.test.ts
 test/extract-facts-fence-failure-health-8758.test.ts
+test/extract-failed-pages-exit.test.ts
 test/extract-ner-lost-links-13596.test.ts
 test/extract-stale-frontmatter-loop-9295.test.ts
 test/extract-stale-managed-signal-gbra438.test.ts
