@@ -11,6 +11,7 @@ import type { Action } from '../agent-output.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { EXPIRED_ARCHIVE_SQL, removedSourceScrubCtes } from '../source-delete.ts';
+import { recordSourceFiles, settleOwedFiles } from './stored-files.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
 import { defaultCloneDir, isInsideManagedClonesDir } from '../url-clone.ts';
@@ -49,6 +50,8 @@ export interface SourceLifecycleInput {
   remoteUrl?:string;
   createDirectory?:boolean;
   expiredOnly?:boolean;
+  /** `--keep-storage`: the source's stored files stay in the file storage. */
+  keepStorage?:boolean;
   requireGitContent?:boolean;
   allowDuplicateImport?:boolean;
   expectedAdminState?:string;
@@ -520,6 +523,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         const [impact]=await tx.executeRaw<{count:string}>('SELECT count(*)::text AS count FROM pages WHERE source_id=$1',[input.sourceId]);
         pagesDeleted+=Number(impact.count);
         await keepFactReadersWithoutPages(tx,{leaving:input.sourceId});
+        await recordSourceFiles(tx,input.sourceId,input.keepStorage);
         await tx.executeRaw(`WITH gone AS (DELETE FROM sources WHERE id=$1 AND incarnation=$2::uuid RETURNING id),${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')} SELECT 1`,[input.sourceId,incarnation]);
         changedGrants=await dropSourceFromGrants(tx,input.sourceId);
         await tx.executeRaw(`WITH ${removedSourceScrubCtes('true')} SELECT 1`,[input.sourceId]);
@@ -551,6 +555,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     });
     await refreshManagedFilesystemRoots(engine,managedFilesystemDatastorePath(engine)).catch(()=>{});
     for(const line of changedGrants) console.error(`[gbrain] ${line}`);
+    if(['remove','purge'].includes(input.operation)) await settleOwedFiles(engine);
     return receipt;
     }catch(error){
       if(retiredPages&&error instanceof OperationError&&!error.suggestion?.startsWith('Only the'))
