@@ -67,12 +67,13 @@ if (import.meta.main) {
   if (!dir || !(Number(pages) > 0) || !file) { console.error('usage: bun scripts/rust-next-scale/ask.ts <brain folder> <pages> <answers.jsonl> [--count n] [--at-once n] [--saves] [--pause 200] [--cold] [--rerank] [--running] [--seed n] [--rounds n] [--kind name]'); process.exit(2); }
   const brain = new Brain(Number(pages), 1, 1, true), all = questions(brain, number('count', 330), number('seed', 1)).filter(q => !has('kind') || q.kind === args[args.indexOf('--kind') + 1]), atOnce = number('at-once', 1);
   const cold = has('cold') && !has('running') ? forgetFiles() : false, engine = has('running') ? null : await start(dir);
+  const run = `said-${Date.now().toString(36)}`;
   let saving = has('saves'), saved = 0;
   const saves = (async () => {
     if (!saving) return;
     const c = await Connection.open(dir);
     for (; saving; saved++) {
-      const r = await c.do('bob', 'team', 'put_page', { request_id: `said-${saved}`, slug: `notes/said-${saved}`, content: `---\ntitle: Notes\ntype: note\n---\n# Notes\n\nSaved while others ask, ${saved}.\n` });
+      const r = await c.do('bob', 'team', 'put_page', { request_id: `${run}-${saved}`, slug: `notes/${run}-${saved}`, content: `---\ntitle: Notes\ntype: note\n---\n# Notes\n\nSaved while others ask, ${saved}.\n` });
       if (r.error || r.refused) throw new Error(JSON.stringify(r).slice(0, 400));
       await Bun.sleep(number('pause', 200));
     }
