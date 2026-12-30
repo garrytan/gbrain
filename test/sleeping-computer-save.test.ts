@@ -11,6 +11,7 @@ import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
 import { admitWrite, lockCounters } from '../src/core/persistence/journal.ts';
 import { COUNTER_IDLE_MS } from '../src/core/engine-sql/persistence-journal.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
+import { topologyTransaction } from '../src/core/persistence/topology-transaction.ts';
 import { declarePublication } from '../src/core/persistence/publication-deadline.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
@@ -59,13 +60,14 @@ for (const backend of testBackends()) {
   const brain = (name: string, run: (brain: ManagedBrain) => Promise<void>) => test(name, () => managedBrain(run, { databaseUrl }), 180_000);
 
   describe(`a computer asleep in the middle of a save (${backend})`, () => {
-    brain('whoever holds the row every save needs may be idle for 15 seconds on Postgres, unless it writes files under the lock', async ({ engine }) => {
+    brain('whoever holds the row every save needs may be idle for 15 seconds on Postgres, unless it writes files or moves folders under the lock', async ({ engine }) => {
       const session = await engine.transaction(idleLimit);
       const held = (before: (tx: BrainEngine) => Promise<unknown>) => engine.transaction(async tx => { await before(tx); await lockCounters(tx, ['brain']); return idleLimit(tx); });
       const setTo = (value: string) => (tx: BrainEngine) => tx.executeRaw("SELECT set_config('idle_in_transaction_session_timeout',$1,true)", [value]);
       const bounded = engine.kind === 'postgres' ? COUNTER_IDLE_MS : session;
       expect(await held(async () => undefined)).toBe(bounded);
       expect(await held(declarePublication)).toBe(session);
+      expect(await topologyTransaction(engine, async tx => { await lockCounters(tx, ['brain']); return idleLimit(tx); })).toBe(session);
       if (engine.kind === 'postgres') {
         expect(await held(setTo('0'))).toBe(COUNTER_IDLE_MS);
         expect(await held(setTo('2s'))).toBe(2_000);

@@ -68,7 +68,7 @@ async function releaseLostOwner(engine: BrainEngine, host: string, expectedState
     } catch (error) {
       if (!isLockTimeoutError(error)) throw error;
       if (performance.now() >= until) throw opError('owner_unavailable', 'A save that another gbrain has not finished holds a lock that this command needs.',
-        'Nothing changed. If the lost computer stopped in the middle of it and has an older gbrain, Postgres ends its session after five minutes. Wait that long and run the command again.',
+        'Nothing changed. If the lost computer stopped in the middle of it, Postgres ends its session after five minutes at the latest. Wait that long and run the command again.',
         { reason: 'database_contention', ...statusFix('Shows which computer holds the folder of each source, read-only.') });
     }
   }
