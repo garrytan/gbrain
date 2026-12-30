@@ -27,7 +27,7 @@ import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion } from '../search/saf
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePagesFilterForCaller, privacyForCaller, callerReadersAllowedSql, currentCallerAccess } from '../search/private-visibility.ts';
 import { validDateSql } from '../valid-time.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { pageHasMarkedTakeSql, rederiveHiddenSql, trustFloorSql } from '../eligibility/sql.ts';
 import { normalizeSlug, validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
 import { DELETE_BATCH_SIZE } from '../engine-constants.ts';
 import { derivedOriginPurgeHold, OWED_PURGE_OP } from '../persistence/derived-origin-hold.ts';
@@ -53,6 +53,7 @@ import { discardAnswersOfPages } from '../ai/batch/ledger.ts';
 import * as factsPurge from './facts-purge.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
+import { guestSourceSql } from '../guests/note.ts';
 import { EXACT_AUTHOR_MARK } from '../persistence/content-author-schema.ts';
 import { followRename } from '../persistence/moved-on.ts';
 
@@ -603,6 +604,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
     const privateCondition = filters?.excludePrivate === true
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`)
       : sqlFragment``;
+    const trustCondition = filters?.minTrust && filters.minTrust !== 'external_untrusted'
+      ? trustedSql(`AND ${trustFloorSql('p', filters.minTrust)} AND NOT EXISTS (SELECT 1 FROM sources guest_src WHERE guest_src.id = p.source_id AND ${guestSourceSql('guest_src.config', 'guest_src.id')})`)
+      : sqlFragment``;
     const effectiveAfterCondition = filters?.effective_after
       ? sqlFragment`AND p.effective_date >= ${filters.effective_after}::timestamptz`
       : sqlFragment``;
@@ -625,7 +629,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       const { rows } = await exec.run(sqlFragment`
         SELECT ${columns}, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso FROM pages p
         ${tagJoin}
-        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
+        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${trustCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
         ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}
       `);
       if (!filters?.listColumnsOnly && !filters?.omitBodies) {

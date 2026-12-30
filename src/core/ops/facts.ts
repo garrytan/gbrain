@@ -795,7 +795,7 @@ const context_pack: Operation = {
   cliHints: { name: 'context-pack' },
   annotations: { title: 'context_pack (boundary bundle)', readOnlyHint: true },
   handler: async (ctx, p) => typeof p.window === 'string' && appliesRemoteReadPolicy(ctx.remote) ? (await import('../context/own-session.ts')).ownerTurn(ctx, p.window, p) : (await import('../context/own-session.ts')).withPackPrivacy(ctx, p.include_private, async (includePrivate, declined, asOwner) => {
-    const { assembleContextPack, renderPack, isAfter, PACK_DEFAULT_MAX_ENTITIES, renderCardLine, renderThreadLine, renderFactLine, packHeaderCost,
+    const { assembleContextPack, renderPack, isThreadAfter, PACK_DEFAULT_MAX_ENTITIES, renderCardLine, renderThreadLine, renderFactLine, packHeaderCost,
       renderNewerMentionLines, ENTITY_FACTS_HEADER } = await import('../context/turn-context.ts');
     const { NEWER_MENTIONS_HEADER } = await import('../mentions/newer-mentions.ts');
     const rawSince = typeof p.since === 'string' && p.since.trim() ? p.since : undefined;
@@ -861,8 +861,9 @@ const context_pack: Operation = {
       : appliesRemoteReadPolicy(ctx.remote) ? (ctx.localFederatedSourceIds ?? [sourceId]) : null;
     const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: appliesRemoteReadPolicy(ctx.remote) })
       .catch(() => null);
-    const coreText = core?.text ?? '';
-    const coreTokens = estimateTokens(coreText);
+    // budget_tokens bounds the core block and the brief in `text`; the core and brief fields keep them whole.
+    const { briefText, coreText } = (await import('../context/core-budget.ts')).packHeadWithinBudget(pullBrief?.text ?? '', core, budgetTokens === null ? null : budgetTokens - packHeaderCost());
+    const headTokens = estimateTokens(coreText) + estimateTokens(briefText);
     const withheld = (res.suppressed?.withheld ?? 0) + (core?.activation_withheld ?? 0);
     const suppressionNotice = activationSuppressionNotice(withheld, 'this context pack');
     if (suppressionNotice) packNotices.push(suppressionNotice);
@@ -901,14 +902,14 @@ const context_pack: Operation = {
     // structured array whenever budget packing ran) — shared with the card
     // cost below, since a card's rendered threads ride its budget.
     const threadsOf = (c: (typeof cards)[number]) =>
-      (c.open_threads ?? []).filter((t) => !since || (t.date !== null && isAfter(t.date, since)));
+      (c.open_threads ?? []).filter((t) => !since || isThreadAfter(t, since));
     let droppedCount: number | undefined;
-    const profilePack = p.profile === true ? await (await import('../profile/read.ts')).contextPackProfile(ctx, walk.sources, budgetTokens === null ? null : budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0), eligibility, declined, asOwner) : null;
+    const profilePack = p.profile === true ? await (await import('../profile/read.ts')).contextPackProfile(ctx, walk.sources, budgetTokens === null ? null : budgetTokens - packHeaderCost() - headTokens, eligibility, declined, asOwner) : null;
     let gapLine = res.gapLine;
     if (budgetTokens !== null) {
       // #4761: reserve the envelope + headers, then price each card as its
       // rendered line plus its rendered (since-filtered) thread lines.
-      const room = budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0) - (profilePack?.used ?? 0);
+      const room = budgetTokens - packHeaderCost() - headTokens - (profilePack?.used ?? 0);
       // #13257: what was not read is said inside the budget too. What only did not fit is counted in dropped_count.
       const gapCost = gapLine ? lineCost('') + lineCost(gapLine) : 0;
       if (gapCost > room) gapLine = undefined;
@@ -953,7 +954,7 @@ const context_pack: Operation = {
     const recordLines = cards.flatMap(renderRecordLines);
     const basePack = entities.length === 0 ? '' : budgetTokens !== null ? renderPack(cards, open_threads, facts, undefined, walk.home, entityFacts, appliesRemoteReadPolicy(ctx.remote), gapLine) : res.text;
     const packText = recordLines.length ? [basePack, ['', RECORDS_HEADER, ...recordLines].join('\n')].filter(Boolean).join('\n') : basePack;
-    const text = [coreText, pullBrief?.text ?? '', profilePack?.text ?? '', packText].filter(Boolean).join('\n\n');
+    const text = [coreText, briefText, profilePack?.text ?? '', packText].filter(Boolean).join('\n\n');
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 
     return boundedMod.finalizePackOpWithBoundedMemory(ctx, {
