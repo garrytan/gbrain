@@ -1,7 +1,8 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { runConnectorSyncCmd } from '../src/commands/connectors/sync.ts';
@@ -37,6 +38,9 @@ async function expectInvalidParams(args: string[], flag: string): Promise<void> 
     message: expect.stringContaining(flag),
   });
 }
+
+// These syncs have no credentials, so each one sets the exit code of the process it runs in.
+afterEach(() => { _resetCliExitVerdictForTests(); process.exitCode = 0; });
 
 describe('connector sync flags', () => {
   test('--limit requires a positive safe integer', async () => {
