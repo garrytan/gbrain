@@ -10,7 +10,7 @@
 - A Claude Code session file stays until what you typed after a slash command, such as `/note`, has been read. Before, it could be deleted unread.
 - Importing an image no longer replaces the page of a note with nearly the same name.
 
-**Your agent starts with what it needs, sooner.** On a large Postgres brain with many sources, the first help in a session comes in about a second, also after a quiet spell. In a long session your agent gets each page and fact once, and again after a compaction. In Claude Code and Codex it can now read long pages, and who links to a busy page, instead of a file name.
+**Your agent starts with what it needs, sooner.** On a large Postgres brain with many sources, the first help in a session comes in about a second, also after a quiet spell. In a long session your agent gets each page and fact once, again after a compaction, and again when someone changed the page. In Claude Code and Codex it can now read long pages, and who links to a busy page, instead of a file name.
 
 **On a new brain only you use, your own agent finds what you marked private.** On a brain you already have, nothing opens by itself: run `gbrain setup claude-code --as-owner` or `gbrain setup codex --as-owner` if you want that. [When to mark something private](https://github.com/garrytan/gbrain/blob/master/docs/guides/privacy.md).
 
@@ -20,7 +20,7 @@
 
 **Calendar and timeline.** Short calendar entries reach your timeline once they are over, and pages dated in the future no longer upset what counts as recent.
 
-**In OpenClaw, the same question in a new conversation finds the right skill again.**
+**Your agent is offered the right skill more often** for everyday requests such as "remind me to" or "did I ever reply to". In OpenClaw, the same question in a new conversation finds its skill again.
 
 **Security and privacy repairs. Upgrade soon if your brain is kept in a Git remote or other people use it.** When the history of a brain's Git remote was replaced, GBrain sends nothing there until you decide, and gives you the command for each way on. Folders you keep out of Git stay out, and a repository you took back from GBrain is no longer pushed. A fact you forgot stays out of answers, also in older pieces of a page. Many of these repairs, and many of those above, began with reports by @DaCal90. Reports or code also came from @Barack-zero-to-one, @warren-commits, @thebergerking91, @Masashi-Ono0611, @knicolov and others named below. Thank you.
 
@@ -44,5 +44,6 @@ The opt-in Rust engine can now take over a brain and give it back. PGLite and Po
 ### Known issues
 - **A long number that an earlier version already rounded isn't put back by the update.** If the page's file still has the right digits, GBrain keeps them when the page is saved; the page itself shows them after it's imported from its file again. If the file has the rounded number too, correct it there by hand.
 - What you typed after a slash command in a Claude Code session from before December 7, 2026 may be gone if an earlier version read that session on or after that day and you had no conversation archive.
+- A file that an earlier version deleted from the file storage when you purged its page doesn't come back. `gbrain doctor` now names pointers in your notes folder that lead to nothing, so you can put the originals back from a backup.
 - `gbrain doctor` can't see a backup you made with `pg_dump`.
 - The known limits under 0.60.893.0 still apply, and so do the known issues under 0.60.891.0, except the ones repaired in 0.60.895.0 and one repaired here: your own agent can read a page you marked private, once it's set up as described above.
