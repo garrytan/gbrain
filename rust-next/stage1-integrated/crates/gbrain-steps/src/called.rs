@@ -86,7 +86,9 @@ fn spaced(text: &str) -> String {
 /// not in "a mark on the wall". An e-mail address uses no name of one word.
 pub fn uses(text: &str, name: &str) -> bool {
     let key = name_key(name);
-    if key.is_empty() || !spaced(text).contains(&format!(" {key} ")) {
+    // Most texts don't have its letters, and splitting one into words takes much longer than looking for them.
+    let letters = name_key(text);
+    if key.is_empty() || !key.split(' ').all(|w| letters.contains(w)) || !spaced(text).contains(&format!(" {key} ")) {
         return false;
     }
     let capital = |t: &str| t.chars().find(|c| c.is_alphanumeric()).is_some_and(|c| !c.is_lowercase());
@@ -132,6 +134,7 @@ mod tests {
         assert!(!uses("There is a mark on the wall.", "Mark"));
         assert!(uses("the copper heron leaks", "Copper Heron"));
         assert!(!uses("Copper Herons nest here", "Copper Heron"));
+        assert!(uses("José’s boat, says Łukasz", "Jose") && uses("Saw Jose there", "José") && !uses("Joséphine came", "Jose"));
     }
 
     #[test]

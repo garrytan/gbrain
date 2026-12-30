@@ -659,6 +659,7 @@ export function divergenceSafePull(
   } catch (e) {
     const code = (e as { code?: string }).code;
     if (code === 'commit_lock_busy') return { status: 'skipped_busy' };
+    if (code === 'upstream_rewritten') return { status: 'conflict_aborted', detail: `${(e as Error).message} ${(e as { suggestion?: string }).suggestion ?? ''}`.trim() };
     if (code === 'integrate_conflict' || code === 'git_operation_in_progress' || code === 'git_detached_head') {
       return { status: 'conflict_aborted', detail: `pull on ${branch} conflicted and was not applied: ${(e as Error).message} — manual attention needed` };
     }

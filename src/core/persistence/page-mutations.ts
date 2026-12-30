@@ -1,4 +1,5 @@
 import { normalizeSlug } from '../utils.ts';
+import { emitReplacedNotice } from './git-push-holds.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
 import { indexRestoredNotice } from './git-door.ts';
@@ -389,6 +390,7 @@ export async function awaitPageMutation(
   if (admitted.prior) return finishSettled(settled, true);
   const response = await finishSettled(settled, admitted.replayedAtAdmit);
   emitFenceNotice(ctx, response, admitted.row.slug);
+  if (!admitted.isInternalPut) await emitReplacedNotice(ctx, admitted.row.source_id);
   if (!admitted.isInternalPut) {
     await extractIncrementalF6ForMutation(ctx, settled, {
       wireWaitMs: admitted.wireWaitMs,
