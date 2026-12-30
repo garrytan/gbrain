@@ -20,6 +20,7 @@ import type { SyncResult } from '../sync.ts';
 
 const recordKey = (sourceId: string) => `sync.uncommitted_imports.${sourceId}`;
 const GONE_SHOWN = 10;
+const ATTRIBUTE_BATCH = 500;
 
 type Entries = Record<string, string | null>;
 type LivePage = { path: string; slug: string; revision: string | null };
@@ -48,6 +49,16 @@ async function readRecord(engine: BrainEngine, sourceId: string): Promise<Record
     const parsed: unknown = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, Entries> : {};
   } catch { return {}; }
+}
+
+/** The paths Git runs through a content filter (git-crypt, LFS): their files differ from the commit without an edit. */
+async function contentFiltered(gitRoot: string, paths: string[]): Promise<Set<string>> {
+  const filtered = new Set<string>();
+  for (let at = 0; at < paths.length; at += ATTRIBUTE_BATCH) {
+    const fields = (await gitAsync(gitRoot, ['check-attr', '-z', 'filter', '--', ...paths.slice(at, at + ATTRIBUTE_BATCH)], { raw: true })).split('\0');
+    for (let i = 0; i + 2 < fields.length; i += 3) if (!['unspecified', 'unset'].includes(fields[i + 2]!)) filtered.add(fields[i]!);
+  }
+  return filtered;
 }
 
 /**
@@ -105,9 +116,11 @@ export async function openUncommittedImports(engine: BrainEngine, input: {
       const next = new Map(known);
       for (const path of ignored) next.delete(path);
       for (const path of back) if (!waiting.has(path) || run.finished || run.processed(pagePath(path))) next.delete(path);
-      for (const [path, revision] of Object.entries(written)) next.set(path, revision);
       const after = await livePages([...dirty, ...gone]);
-      for (const [key, path] of candidates) if (before.has(key) && !after.has(key) && !onDisk(path)) next.set(path, null);
+      const noted: Entries = { ...written };
+      for (const [key, path] of candidates) if (before.has(key) && !after.has(key) && !onDisk(path)) noted[path] = null;
+      const filtered = await contentFiltered(gitRoot, Object.keys(noted));
+      for (const [path, revision] of Object.entries(noted)) if (!filtered.has(path)) next.set(path, revision);
       const left = gone.flatMap(path => {
         const page = after.get(pagePath(path)), wrote = known.get(path);
         next.delete(path);
