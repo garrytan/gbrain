@@ -108,9 +108,9 @@ async function restore(o: Options, say: Say): Promise<object> {
   else if (!existsSync(dirname(dir))) mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
   const said = await program(['restore', dir, '--from', from, ...(o.at ? ['--at', o.at] : []), ...(o.replace ? ['--replace'] : [])]) as {
     from: string; made_at: number; repositories: Array<{ source: string; is: string; path: string }>; embeddings_missing: Record<string, number | object>; from_the_backup: string; was_there?: string;
-    forgotten_since?: { pages: string[]; facts: number; private: string[] }; not_known_what_was_forgotten_since?: string; status: { pages: number };
+    forgotten_since?: { pages: string[]; facts: number; private: string[] }; not_known_what_was_forgotten_since?: string; status: { pages_indexed: number };
   };
-  say(`The brain is in ${dir}, as it was at ${day(said.made_at)}: ${said.status.pages} pages.`);
+  say(`The brain is in ${dir}, as it was at ${day(said.made_at)}: ${said.status.pages_indexed} pages.`);
   if (said.was_there) say(`The one that was there is in ${said.was_there}. Delete that folder once you don't need it: it has your private pages, and what you purged before may be in it.`);
   const again = said.forgotten_since;
   if (again && (again.pages.length || again.facts || again.private.length)) say(`Since that backup ${again.pages.length} of its pages were purged, ${again.facts} of its facts forgotten and ${again.private.length} of its pages made private. That stays so.`);

@@ -7502,6 +7502,8 @@ var init_config = __esm(() => {
     "secrets.on_write",
     "backup.check_enabled",
     "backup.check_interval_days",
+    "backup.daily",
+    "backup.folder",
     "backup.remote_timeout_ms",
     "search.mode",
     "search.cache.enabled",

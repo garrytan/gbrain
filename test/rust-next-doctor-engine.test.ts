@@ -41,12 +41,13 @@ describe.skipIf(!PROGRAM)('doctor on the rust-next engine', () => {
     for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=p', '-c', 'user.email=p@example.com', 'commit', '-qm', 'start']]) expect((await run(['git', ...args], team)).code).toBe(0);
     writeFileSync(join(home, 'sources.json'), JSON.stringify([{ source: 'team', root: team, branch: 'main' }]));
     expect((await run([PROGRAM, 'create', dir, '--columns', '{"ollama_tiny_4":4}', '--sources', join(home, 'sources.json')])).code).toBe(0);
+    expect((await run(['bun', '--no-env-file', 'src/cli.ts', 'engine', 'backup'])).code).toBe(0);
   }, 60_000);
   afterAll(async () => { await run([PROGRAM, 'stop', dir]); rmSync(home, { recursive: true, force: true }); });
 
   test('a healthy brain is healthy, and nothing says that it lacks a database', async () => {
     const all = await checks();
-    expect(Object.fromEntries(Object.entries(all).map(([name, [status]]) => [name, status]))).toEqual({ connection: 'ok', rust_saves: 'ok', rust_files: 'ok', rust_embeddings: 'ok', rust_upkeep: 'ok' });
+    expect(Object.fromEntries(Object.entries(all).map(([name, [status]]) => [name, status]))).toEqual({ connection: 'ok', rust_saves: 'ok', rust_files: 'ok', rust_embeddings: 'ok', rust_upkeep: 'ok', rust_backup: 'ok' });
     expect(all.connection![1]).toContain('with 1 pages');
     expect((await doctor('--alert')).code).toBe(0);
     expect((await doctor()).out).not.toMatch(/No database configured|database unreachable/);
