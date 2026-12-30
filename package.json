@@ -256,7 +256,7 @@
     "express-rate-limit": "^7.5.0",
     "fast-xml-parser": "5.12.1",
     "heic-decode": "^2.1.0",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "jsonc-parser": "^3.3.1",
     "marked": "^18.0.2",
     "openai": "^4.0.0",
@@ -302,7 +302,7 @@
     "hono": "^4.13.26",
     "ip-address": "^10.7.4",
     "qs": "6.16.1",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "undici": "^6.29.1",
     "zod": "^4.6.6"
   }

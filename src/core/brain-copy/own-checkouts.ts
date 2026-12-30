@@ -6,12 +6,15 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import { readExportPages, readExportWithdrawals } from '../export-snapshot.ts';
 import { shellQuote } from '../agent-output.ts';
 import { git as runGit } from '../git/git-run.ts';
 import { askSync, notedTips, shareNotes } from '../git/upstream-history.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { isHostAbsolutePath } from '../path-confine.ts';
+import { LATEST_VERSION } from '../migrate.ts';
+import { noteSchemaVersion } from '../migrate-pending.ts';
 import { opError } from '../ops/contract.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { CONTENTION_CODES } from '../persistence/effects.ts';
@@ -353,7 +356,11 @@ async function savedSince(engine: BrainEngine, source: string, since: string, is
 
 /** Those of these pages that not everybody gets who may read their source. */
 async function limitedOf(engine: BrainEngine, ids: number[]): Promise<Set<number>> {
-  return new Set((await engine.executeRaw<{ id: number }>(`SELECT p.id FROM pages p WHERE p.id = ANY($1::int[]) AND ${openPage('p')} IS NOT TRUE`, [ids])).map(r => Number(r.id)));
+  return engine.transaction(tx => withEngineScope(tx, async () => {
+    // Which pages are the owner's alone is asked in the way of this version.
+    noteSchemaVersion(tx, LATEST_VERSION);
+    return new Set((await tx.executeRaw<{ id: number }>(`SELECT p.id FROM pages p WHERE p.id = ANY($1::int[]) AND ${openPage('p')} IS NOT TRUE`, [ids])).map(r => Number(r.id)));
+  }), { readOnly: true });
 }
 
 const isNameOf = (path: string, slug: string) => isMarkdownFilePath(path) && slugifyPath(path).toLowerCase() === slug;

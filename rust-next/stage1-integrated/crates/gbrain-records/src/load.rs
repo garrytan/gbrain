@@ -242,8 +242,9 @@ on_page!(
 
 /// The save that has a page's file and isn't in Git.
 pub fn copied_save(page: u64) -> String {
-    format!("copied-{page}")
+    format!("{COPIED}{page}")
 }
+pub const COPIED: &str = "copied-";
 
 const DELETION: &str = "copied-gone-";
 /// The same for a file that the other brain deleted.

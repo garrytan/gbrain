@@ -169,10 +169,13 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     for (const name of ['listed', 'listed-still']) write(home, `notes/${name}.md`, listed(`Only Bob reads ${name}.`));
     write(home, 'ruled/one.md', '# Ruled\n\nThe folder says who reads this.\n');
     commit(home, 'notes/listed.md', 'notes/listed-still.md', 'ruled/one.md');
+    await done(home, ['sources', 'add', 'diary']);
     await inOld(home, async e => {
       await e.executeRaw("INSERT INTO access_members (id) VALUES ('bob') ON CONFLICT DO NOTHING");
       await e.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('vault') ON CONFLICT DO NOTHING");
       await e.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('vault', 'r1', 'ruled/', ARRAY['member:bob'], 1)");
+      // Another source is the owner's alone, which makes no page of this one his alone.
+      await e.updateSourceConfig('diary', { owner_only: true });
     });
     await done(home, ['sync', '--source', 'vault']);
     const before = git(home, 'rev-parse', 'HEAD').trim();
@@ -321,7 +324,8 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
       it = await over(home, undefined, ...LEAVE);
     }
     expect([it.code, it.err], failed.join('\n')).toEqual([0, expect.any(String)]);
-    for (const why of failed) expect(why).toMatch(/moving|moved|closed|engine move/i);
+    // Whatever began in the old brain and found the other one says that it did nothing.
+    for (const why of failed) expect(why).toMatch(/moving|moved|closed|engine move|Nothing was read or written/i);
     expect(saved).toBeGreaterThan(5);
     await day(n++);
     const isThere = async () => {
