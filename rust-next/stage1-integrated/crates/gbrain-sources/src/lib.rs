@@ -969,7 +969,7 @@ impl Inner {
             let is_open = page.as_ref().is_some_and(|p| !p.1.is_private());
             // Its page is or was open and Git doesn't get it, or has another text of it on purpose. A change of it doesn't publish that.
             let stays_out = !is_private && (waits == Some(true) && is_open || was_open && page.is_none());
-            let is_kept = folders.keeps(f) && (page.is_some() || !hidden);
+            let is_kept = folders.keeps(f) && !is_taken && (page.is_some() || !hidden);
             if is_kept && !is_private || stays_out && f.bytes.is_some() && f.from.is_none() {
                 it.beside.push(f.path.clone());
                 continue;

@@ -958,6 +958,13 @@ impl Writer<'_> {
             refuse(IDEMPOTENCY_CONFLICT)
         }
     }
+    /// Whether the commit with this save was seen.
+    pub(crate) fn has_commit(&self, request: &str) -> Result<bool> {
+        let at = self.r.request_at(request)?.map(|r| r.1).unwrap_or_default();
+        let row = self.r.t.rows.get(&at[..])?;
+        let row = row.map(|v| unpack::<crate::rows::Request>(v.value()));
+        Ok(row.transpose()?.is_some_and(|row| row.result["commit"].is_string()))
+    }
     pub(crate) fn add_to_answer(
         &mut self,
         request: &str,

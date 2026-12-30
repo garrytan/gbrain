@@ -4,6 +4,7 @@ use crate::{Inner, Push, Source, gone, itself, made_from, names};
 use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, Times, hash};
 use gbrain_records::beside::{self, AllWaiting, Held};
 use gbrain_records::date_and_time;
+use gbrain_records::load::COPIED;
 use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
 use gbrain_records::rebuild::Rebuild;
 use gbrain_records::rows::{Change, Saving};
@@ -282,7 +283,7 @@ impl Inner {
                 self.hold(s, &id, at.as_deref())?;
             }
             let ready = self.ready(s, at.as_deref());
-            if self.keep_out(&ready, &folders)? {
+            if self.keep_out(&ready, &folders)? || self.has_landed(s, at.as_deref(), &ready)? {
                 continue;
             }
             let fits = |path: &str, text: &[u8]| {
@@ -312,6 +313,19 @@ impl Inner {
             s.now.lock().unwrap().waits = waits;
             return Ok(!pass.done.is_empty());
         }
+    }
+
+    /// Before 0.60.897.0, a save that came with a copied brain still waited after Git had it. Committed once more, it would undo what was saved since. So it
+    /// ends here, and its pages are as Git has them. Whether there were any.
+    fn has_landed(&self, s: &Source, at: Option<&str>, ready: &[Save]) -> Result<bool> {
+        let mut paths = Vec::new();
+        for save in ready.iter().filter(|save| save.id.starts_with(COPIED)) {
+            if self.engine.has_landed(&s.place.source, &save.id)? {
+                paths.extend(save.files.iter().map(|f| f.path.clone()));
+            }
+        }
+        self.read_now(s, at, &paths)?;
+        Ok(!paths.is_empty())
     }
 
     /// Saves that stay out of Git, and it has one of their pages with a text that they weren't made from. Nobody reads that one here, so somebody has to
@@ -683,6 +697,12 @@ impl Inner {
         h.odd = std::mem::take(&mut changed.odd);
         let source = &s.place.source;
         if changed.anew {
+            if let Some(at) = at {
+                let went: BTreeSet<&String> = changed.moved.iter().map(|m| &m.0).collect();
+                let gone = s.repo.names_between(Some(at), to)?.into_iter();
+                let gone = gone.filter(|(path, was, is)| *was && !is && !went.contains(path));
+                self.keep_untracked(s, at, to, gone.map(|n| n.0))?;
+            }
             let slugs = |(from, to): &(String, String)| {
                 Some((self.pages.slug(from)?, self.pages.slug(to)?)).filter(|(a, b)| a != b)
             };
@@ -709,6 +729,8 @@ impl Inner {
         if !facts.is_empty() {
             self.engine.text_went(source, &facts)?;
         }
+        self.stay_where_saved(s, &mut changed.moved);
+        let went: BTreeSet<String> = changed.moved.iter().map(|m| m.0.clone()).collect();
         let from: BTreeMap<String, String> = changed
             .moved
             .into_iter()
@@ -728,7 +750,10 @@ impl Inner {
         // First, so that it's there whenever the store is at this commit.
         if let Some(at) = since.filter(|_| by == By::Others) {
             self.keep_undone(s, at, to, &h.files)?;
-            self.keep_untracked(s, at, to, &h.files)?;
+        }
+        if let Some(at) = since {
+            let gone = h.files.iter().filter(|f| f.bytes.is_none() && !went.contains(&f.path));
+            self.keep_untracked(s, at, to, gone.map(|f| f.path.clone()))?;
         }
         let mut more: BTreeSet<String> = saved.into_keys().collect();
         // Another file can have the name of one that is gone.

@@ -6,7 +6,7 @@
 
 mod common;
 use common::*;
-use gbrain_git::Base;
+use gbrain_git::{Base, Bytes};
 use gbrain_records::access::Caller;
 use gbrain_sources::{Move, State};
 use serde_json::Value;
@@ -172,4 +172,89 @@ fn a_source_in_a_folder_of_a_checkout_follows_the_file_of_the_whole_one_too() {
         t.commits();
         assert_eq!(t.in_git(&format!("team/{path}")).is_some(), id == "s3", "{path}");
     }
+}
+
+#[test]
+fn a_page_that_gets_a_name_there_goes_there_without_its_new_text() {
+    let mut t = Test::new("renamed-there");
+    goes(&t, "s1", "a.md", "in Git\n");
+    goes(&t, "s2", "b.md", "in Git too\n");
+    says(&t, RAW);
+    let mut s = save("s3", "raw/a.md", Base::Bytes(Bytes(b"in Git\n".to_vec())), Some("only here-1\n"));
+    s.files[0].from = Some("a.md".into());
+    t.go(s).unwrap();
+    t.commits();
+    assert_eq!((t.text("raw/a").as_deref(), t.text("a"), t.in_git("a.md").as_deref()), (Some("only here-1\n"), None, Some("in Git\n")));
+    // Private and with its new name, then open while nobody can tell which folders.
+    let mut s = save("s4", "raw/b.md", Base::Bytes(Bytes(b"in Git too\n".to_vec())), Some("private\nonly here-2\n"));
+    s.files[0].from = Some("b.md".into());
+    t.go(s).unwrap();
+    says(&t, "storage:\n  db_only: [raw/,\n    media/]\n");
+    t.put("s5", "raw/b.md", Some("world\nonly here-3\n"));
+    t.commits();
+    says(&t, RAW);
+    t.commits();
+    assert_eq!(t.text("raw/b").as_deref(), Some("world\nonly here-3\n"));
+    assert!(!t.history().contains("only here"), "{}", t.history());
+    t.same_again();
+}
+
+#[test]
+fn what_was_saved_there_stays_when_git_gives_the_file_another_name() {
+    let mut t = Test::new("renamed-in-git");
+    goes(&t, "s1", "raw/old.md", "one\ntwo\nthree\n");
+    says(&t, RAW);
+    stays(&t, "s2", "raw/old.md", "one\ntwo\nonly here\n");
+    std::fs::create_dir_all(t.repo().join("archive")).unwrap();
+    git(&t.repo(), &["mv", "raw/old.md", "archive/old.md"]);
+    git(&t.repo(), &["commit", "-qm", "moved"]);
+    t.commits();
+    assert_eq!((t.text("raw/old").as_deref(), t.text("archive/old").as_deref()), (Some("one\ntwo\nonly here\n"), Some("one\ntwo\nthree\n")));
+    t.same_again();
+}
+
+#[test]
+fn pages_stay_however_git_lost_them() {
+    let mut t = Test::new("lost");
+    for path in ["raw/one.md", "raw/two.md", "raw/three.md"] {
+        t.by_hand(path, Some(&format!("{path} said this\n")));
+    }
+    t.commits();
+    says(&t, RAW);
+    // Among so many files that nobody looks at each.
+    for n in 0..20_001 {
+        edit(&t.repo().join(format!("x/{n}.txt")), "x");
+    }
+    git(&t.repo(), &["rm", "-q", "--cached", "raw/one.md"]);
+    git(&t.repo(), &["add", "gbrain.yml", "x"]);
+    git(&t.repo(), &["commit", "-qm", "out"]);
+    t.commits();
+    git(&t.repo(), &["rm", "-q", "--cached", "raw/two.md"]);
+    git(&t.repo(), &["commit", "-qm", "Revert \"three\"\n\nThis reverts commit 0123456789012345678901234567890123456789."]);
+    t.commits();
+    // In a history that was written anew.
+    git(&t.repo(), &["rm", "-q", "--cached", "raw/three.md"]);
+    git(&t.repo(), &["commit", "-q", "--amend", "-m", "out"]);
+    t.commits();
+    for path in ["raw/one", "raw/two", "raw/three"] {
+        assert_eq!(t.text(path), Some(format!("{path}.md said this\n")));
+        assert_eq!(t.in_git(&format!("{path}.md")), None);
+    }
+    t.same_again();
+}
+
+#[test]
+fn a_file_that_an_editor_has_just_emptied_doesnt_open_the_folders() {
+    let mut t = Test::new("emptied");
+    says(&t, RAW);
+    stays(&t, "s1", "raw/a.md", "only here-1\n");
+    says(&t, "");
+    t.put("s2", "raw/b.md", Some("only here-2\n"));
+    t.commits();
+    assert!(matches!(t.state("s2"), State::Waiting(Some(_))));
+    says(&t, RAW);
+    t.commits();
+    assert_eq!(t.state("s2"), State::Private);
+    assert!(!t.history().contains("only here"), "{}", t.history());
+    t.same_again();
 }

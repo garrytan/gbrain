@@ -559,6 +559,29 @@ impl Inner {
         Ok(())
     }
 
+    /// If this save still waits although a commit that has it is noted, it doesn't any more.
+    pub fn has_landed(&self, source: &str, id: &str) -> Result<bool> {
+        let mut any = false;
+        self.with_git(|s| {
+            s.with_git(|w, _| {
+                let mut waiting = self.waiting.lock().unwrap();
+                let it = waiting.iter().find(|(_, w)| w.saving.source == source && w.saving.save.id == id);
+                let Some((n, it)) = it.map(|(n, w)| (*n, w.saving.clone())) else {
+                    return Ok(None);
+                };
+                if !w.has_commit(id)? {
+                    return Ok(None);
+                }
+                any = true;
+                w.lands(id)?;
+                w.not_waited_for(&it, n)?;
+                waiting.remove(&n);
+                Ok(Some(Vec::new()))
+            })
+        })?;
+        Ok(any)
+    }
+
     /// What the saves that wait say, without a copy of them.
     pub fn look<T>(&self, at: impl FnOnce(&AllWaiting) -> T) -> T {
         at(&self.waiting.lock().unwrap())
@@ -733,5 +756,63 @@ impl Inner {
                 closing = self.wake.wait_timeout(closing, every).unwrap().0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::{Pages, Text};
+    use crate::rebuild::Rebuild;
+    use crate::rows::{Page, Source};
+    use gbrain_git::{Base, Bytes, File, Save, Who};
+
+    struct Plain;
+    impl Pages for Plain {
+        fn slug(&self, path: &str) -> Option<String> {
+            path.strip_suffix(".md").map(Into::into)
+        }
+        fn read(&self, source: &str, path: &str, bytes: &[u8]) -> std::result::Result<Option<Text>, String> {
+            let mut t = Text::default();
+            t.content.page = Page { source: source.into(), slug: self.slug(path).unwrap(), title: path.into(), ..Page::default() };
+            t.content.body.truth = String::from_utf8_lossy(bytes).into();
+            Ok(Some(t))
+        }
+    }
+    fn left(e: &Engine) -> Vec<String> {
+        e.waiting("s").into_values().map(|w| w.saving.save.id.clone()).collect()
+    }
+
+    /// What an older version left behind: it noted the commit of a save that came with a copy, and the save still waited.
+    #[test]
+    fn a_save_whose_commit_was_noted_waits_no_more() {
+        let dir = std::env::temp_dir().join(format!("gbrain-landed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let o = Options { every: None, pages: Some(Arc::new(Plain)), ..Options::default() };
+        Rebuild::begin(&dir, &o).unwrap().unwrap().finish().unwrap();
+        let e = Engine::with(&dir, &o).unwrap();
+        e.commit(&Change::PutSource(Source { id: "s".into(), ..Source::default() }), None).unwrap();
+        for (id, path) in [("copied-1", "a.md"), ("copied-2", "b.md")] {
+            let file = File { path: path.into(), bytes: Some(Bytes(b"text".to_vec())), base: Base::Nothing, from: None };
+            let who = Who { name: "gbrain".into(), email: String::new() };
+            let save = Save { id: id.into(), files: vec![file], who, with: String::new(), why: String::new(), at: 1, settles: Vec::new(), asked: String::new() };
+            e.commit(&Change::Save(Saving::new("s", save)), None).unwrap();
+        }
+        let noted = |w: &mut crate::store::Writer, lsn| w.answer("copied-1", "", lsn, &serde_json::json!({ "commit": "one" })).map(|()| Some(Vec::new()));
+        e.with_git(|s| s.with_git(noted)).unwrap();
+        assert_eq!(left(&e), ["copied-1", "copied-2"]);
+        assert!(e.has_landed("s", "copied-1").unwrap());
+        assert!(!e.has_landed("s", "copied-1").unwrap());
+        assert!(!e.has_landed("s", "copied-2").unwrap());
+        assert_eq!(left(&e), ["copied-2"]);
+        drop(e);
+        let e = Engine::with(&dir, &o).unwrap();
+        assert_eq!(left(&e), ["copied-2"]);
+        let v = e.store.snapshot().unwrap();
+        let waits = |slug| v.unchecked().page_from("s", slug, &format!("{slug}.md")).unwrap().unwrap().1.waits;
+        assert_eq!((waits("a"), waits("b") > 0), (0, true));
+        drop(v);
+        drop(e);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
