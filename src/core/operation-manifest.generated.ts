@@ -425,12 +425,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "grep": {
         "type": "string",
-        "description": "Only paragraphs with this text (any case, no regex; \"a|b\": either)."
+        "description": "Only paragraphs with this text (any case, no regex; \"a|b\": either); `context`:1 adds those beside."
       },
       "context": {
         "type": "number",
         "appliesWith": "grep",
-        "description": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).",
+        "description": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, over many pages 0; max 5).",
         "fullSurfaceOnly": true
       },
       "include_deleted": {

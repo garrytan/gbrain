@@ -132,6 +132,8 @@ export async function readManyPages(ctx: OperationContext, p: Params, readPage: 
   const at = decode(ctx, p.cursor);
   const options: Params = Object.fromEntries(PER_PAGE.filter(k => p[k] !== undefined).map(k => [k, p[k]]));
   const sliced = options.grep !== undefined || options.section !== undefined;
+  // Over many pages the paragraphs around each match cost more than the matches, so they come only when asked for.
+  if (options.grep !== undefined) options.context ??= 0;
   if (!sliced) options.body = 'window';
   parseBodyRequest(ctx, { ...options, slug: 'x', ...(p.max_bytes === undefined ? {} : { max_bytes: p.max_bytes }) });
 

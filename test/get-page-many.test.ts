@@ -8,12 +8,22 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, OperationError, type OperationContext } from '../src/core/operations.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
+import { addGroup, addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { flushAccessReadLog } from '../src/core/access/read-log.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { buildQuarantineMarker, QUARANTINE_KEY } from '../src/core/quarantine.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { asOwner } from './helpers/owner-tier.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const get_page = operations.find(o => o.name === 'get_page')!;
 type Answer = Record<string, any>;
@@ -26,9 +36,18 @@ async function put(engine: BrainEngine, slug: string, body: string, o: { sourceI
 const chat = (n: number, turns = 3) => Array.from({ length: turns }, (_, i) => `**User:** question ${n}-${i} about widget-co\n\n**Assistant:** answer ${n}-${i}`).join('\n\n');
 const day = (n: number) => `chats/2026-01-${String(n).padStart(2, '0')}`;
 
-function suite(name: string, open: () => Promise<BrainEngine>) {
-  describe(name, () => {
+async function open(kind: string): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
+  if (kind === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  return { engine, close: () => engine.disconnect() };
+}
+
+for (const kind of testBackends()) {
+  describe(`get_page over many pages (${kind})`, () => {
     let engine: BrainEngine;
+    let close: () => Promise<void>;
     const ctx = (o: Partial<OperationContext> = {}): OperationContext => ({ engine, config: {} as any, logger: { info() {}, warn() {}, error() {} }, dryRun: false,
       remote: true, transport: 'stdio', sourceId: 'default', ...o }) as OperationContext;
     const get = async (p: Record<string, unknown>, c = ctx()) => await get_page.handler(c, p) as Answer;
@@ -50,7 +69,7 @@ function suite(name: string, open: () => Promise<BrainEngine>) {
     };
 
     beforeAll(async () => {
-      engine = await open();
+      ({ engine, close } = await open(kind));
       for (let n = 1; n <= 20; n++) await put(engine, day(n), chat(n));
       await put(engine, 'chats/2026-01-21', 'Nothing of the kind.');
       await put(engine, 'chats/2026-01-22', chat(22), { frontmatter: { visibility: 'private' } });
@@ -61,10 +80,10 @@ function suite(name: string, open: () => Promise<BrainEngine>) {
       await put(engine, 'plans/a', '# A\n\n## Goals\n\nShip the widget.\n\n## Risks\n\nNone.');
       await put(engine, 'plans/b', '# B\n\n## Risks\n\nSome.');
     }, 120_000);
-    afterAll(async () => { await engine.disconnect(); });
+    afterAll(async () => { await close?.(); });
 
     test('a common beginning reads the matching lines of every page in one call, in order of name', async () => {
-      const r = await get({ slug: 'chats/2026-*', grep: '**User:**', context: 0 });
+      const r = await get({ slug: 'chats/2026-*', grep: '**User:**' });
       expect(r.pages.map((p: Answer) => p.slug)).toEqual(Array.from({ length: 20 }, (_, i) => day(i + 1)));
       expect(r.pages[4].text).toBe('[1] **User:** question 5-0 about widget-co\n\n[5] **User:** question 5-1 about widget-co\n\n[9] **User:** question 5-2 about widget-co');
       expect(r.covered).toBe('Pages 1-21 of 21, a common beginning in order of name.');
@@ -72,6 +91,10 @@ function suite(name: string, open: () => Promise<BrainEngine>) {
       expect(r.source_id).toBe('default');
       expect(r.next).toBeUndefined();
       expect(r.pages[0].revision).toBeUndefined();
+    });
+
+    test('the paragraphs around a match come when asked for', async () => {
+      expect((await get({ slug: [day(5)], grep: 'question 5-1', context: 1 })).pages[0].text).toBe('[3-7] **Assistant:** answer 5-0\n\n**User:** question 5-1 about widget-co\n\n**Assistant:** answer 5-1');
     });
 
     test('names come back as asked; a missing one is named and the rest are read', async () => {
@@ -171,18 +194,86 @@ function suite(name: string, open: () => Promise<BrainEngine>) {
   });
 }
 
-suite('PGLite', async () => {
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  return engine;
-});
+/** The same call through the MCP dispatch, as people with their own keys. */
+for (const kind of testBackends()) {
+  describe(`get_page over many pages, by caller (${kind})`, () => {
+    let engine: BrainEngine;
+    let close: () => Promise<void>;
+    const tokens: Record<string, string> = {};
+    const call = async (who: string, params: Record<string, unknown>, o: { surface?: 'starter'; room?: string } = {}) => {
+      const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const out = await dispatchToolCall(engine, 'get_page', { ...params }, {
+        remote: true, transport: 'http', auth: await provider.verifyAccessToken(tokens[who]!) as any, sourceId: 'team', takesHoldersAllowList: ['world'],
+        config: { engine: kind } as any, ...(o.surface ? { surface: o.surface } : {}), ...(o.room ? { room: { header: o.room, requestMeta: undefined } } : {}),
+      } as any);
+      return { error: out.isError === true, json: JSON.parse(out.content[0]!.text) as Answer, meta: out._meta as Answer | undefined, text: out.content.map(c => c.text).join('\n') };
+    };
 
-const url = process.env.DATABASE_URL;
-if (url) suite('Postgres', async () => {
-  const engine = new PostgresEngine();
-  await engine.connect({ database_url: url });
-  await engine.initSchema();
-  await engine.executeRaw('DELETE FROM pages');
-  return engine;
-});
+    beforeAll(async () => {
+      ({ engine, close } = await open(kind));
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('team', 'team') ON CONFLICT DO NOTHING`);
+      for (const id of ['owner-example', 'alice-example', 'bob-example']) await addMember(engine, id);
+      await addGroup(engine, 'team-a', ['bob-example', 'owner-example']);
+      await setOwner(engine, 'owner-example');
+      for (const [name, member] of [['owner', 'owner-example'], ['alice', 'alice-example'], ['bob', 'bob-example']] as const) {
+        const minted = await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'], sourceGrant: ['team'] });
+        tokens[name] = minted.token;
+        await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+      }
+      const at = { sourceId: 'team' };
+      await put(engine, 'logs/1', 'needle one', at);
+      await put(engine, 'logs/2', 'needle for the owner', { ...at, frontmatter: { readable_by: ['owner-example'] } });
+      await put(engine, 'logs/3', 'needle for alice', { ...at, frontmatter: { readable_by: ['alice-example'] } });
+      await put(engine, 'logs/4', 'needle kept private', { ...at, frontmatter: { visibility: 'private' } });
+      await put(engine, 'logs/5', `needle five\n\n## Facts\n\n${renderFactsTable([{ rowNum: 1, claim: 'needle in a private fact', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', active: true }] as never)}\n`, at);
+      await put(engine, 'logs/6', 'needle in quarantine', at);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || jsonb_build_object($1::text, $2::text::jsonb) WHERE slug = 'logs/6'`,
+        [QUARANTINE_KEY, JSON.stringify(buildQuarantineMarker('junk_pattern', 'cloudflare_ray_id'))]);
+    }, 240_000);
+    afterAll(async () => { await close?.(); });
+
+    test('each caller gets the pages a single read gives him, and the counts hold no other page', async () => {
+      const slugs = [1, 2, 3, 4, 5, 6].map(n => `logs/${n}`);
+      for (const who of ['owner', 'alice', 'bob']) {
+        const single: string[] = [];
+        for (const slug of slugs) if (!(await call(who, { slug })).error) single.push(slug);
+        const many = (await call(who, { slug: 'logs/*' })).json;
+        expect(many.pages.map((p: Answer) => p.slug)).toEqual(single);
+        expect(many.covered).toBe(`Pages 1-${single.length} of ${single.length}, a common beginning in order of name.`);
+        const named = (await call(who, { slug: slugs })).json;
+        expect(named.pages.map((p: Answer) => p.slug)).toEqual(single);
+        expect(named.not_found ?? '').toBe(slugs.filter(s => !single.includes(s)).join(', '));
+      }
+      expect((await call('bob', { slug: 'logs/*' })).json.pages.map((p: Answer) => p.slug)).toEqual(['logs/1', 'logs/5', 'logs/6']);
+      expect((await call('alice', { slug: 'logs/*' })).json.pages.length).toBe(4);
+    });
+
+    test('text a single read strips or holds back is stripped and held back here', async () => {
+      const r = await call('bob', { slug: 'logs/*', grep: 'needle' });
+      expect(r.text).not.toContain('private fact');
+      expect(r.text).not.toContain('in quarantine');
+      expect(r.text).not.toContain('for the owner');
+      expect(r.text).not.toContain('logs/2');
+    });
+
+    test('the read log of a member names every page returned', async () => {
+      await call('alice', { slug: 'logs/*', grep: 'needle' });
+      await flushAccessReadLog();
+      const [row] = await engine.executeRaw<{ page_ids: number[] }>(`SELECT page_ids FROM access_read_log WHERE member = 'alice-example' ORDER BY id DESC LIMIT 1`);
+      const ids = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug IN ('logs/1', 'logs/3', 'logs/5')`);
+      for (const { id } of ids) expect(row!.page_ids.map(Number)).toContain(Number(id));
+    });
+
+    test('in a declared room each page has its own mark', async () => {
+      const r = await call('owner', { slug: ['logs/1', 'logs/2'] }, { room: 'group:team-a' });
+      expect(r.json.pages.map((p: Answer) => p.room_access)).toEqual([{ readable: true }, { readable: false, reason: 'readers' }]);
+      expect(r.meta?.room).toMatchObject({ counts: { items: 2, readable: 1, above: 1, unknown: 0 } });
+    });
+
+    test('the starter surface takes grep, a list and a beginning', async () => {
+      const r = await call('bob', { slug: ['logs/*'], grep: 'five' }, { surface: 'starter' });
+      expect(r.json.pages.map((p: Answer) => [p.slug, p.text?.split('\n')[0], p.body_omitted])).toEqual([['logs/5', '[1] needle five', undefined], ['logs/6', undefined, true]]);
+      expect(r.json.no_match).toBe('logs/1');
+    });
+  });
+}

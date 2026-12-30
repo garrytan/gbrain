@@ -42,8 +42,8 @@ export { SECTION_HEADINGS_LISTED };
 
 export const GET_PAGE_SLICE_PARAMS: Record<string, ParamDef> = {
   section: { type: 'string', description: 'Heading section (first match), with heading_path and edit_target.' },
-  grep: { type: 'string', description: 'Only paragraphs with this text (any case, no regex; "a|b": either).' },
-  context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
+  grep: { type: 'string', description: 'Only paragraphs with this text (any case, no regex; "a|b": either); `context`:1 adds those beside.' },
+  context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, over many pages 0; max 5).', fullSurfaceOnly: true },
 };
 
 export const DEFAULT_GREP_CONTEXT = 1;
