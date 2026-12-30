@@ -668,6 +668,8 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
     // abort-classifier branch here; removed because timer-based aborts
     // in a sync walker can't surface as a thrown error anyway.
     checks.push(checkError('frontmatter_integrity', 'scan frontmatter', e));
+    // The repairability check uses the same scan, so its health is also unknown on error.
+    checks.push(checkError('frontmatter_repairable', 'scan frontmatter', e));
   } finally {
     fmHb();
   }
