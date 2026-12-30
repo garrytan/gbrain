@@ -78,11 +78,14 @@ export const mergedProviderEnv = (cfg: GBrainConfig | null, env: Record<string, 
 /** The keys this computer has besides the saved ones, for the providers that can have a saved key: what a call falls back to when a saved key that goes first is stopped. */
 export function serverProviderKeys(cfg: GBrainConfig | null, env: Record<string, string | undefined> = process.env): Record<string, string> {
   const own = withoutSavedKeys(cfg, env);
-  return Object.fromEntries(SAVED_KEY_PROVIDERS.flatMap(p => own[p.env] ? [[p.env, own[p.env]!]] : []));
+  const keys = Object.fromEntries(SAVED_KEY_PROVIDERS.flatMap(p => own[p.env] ? [[p.env, own[p.env]!]] : []));
+  for (const key of Object.values(keys)) serverKeysSeen.add(key);
+  return keys;
 }
 
-/** `server_keys` under names of their own, for scrubbing them from an error beside a different key of the same provider. */
-export const serverKeysToScrub = (keys: Record<string, string> = {}): Record<string, string> => Object.fromEntries(Object.entries(keys).map(([name, key]) => [`SERVER_${name}`, key]));
+const serverKeysSeen = new Set<string>();
+/** Every key `serverProviderKeys` has returned in this process, as env entries, so a call still in flight scrubs one that was replaced since. */
+export const seenServerKeys = (): Record<string, string> => Object.fromEntries([...serverKeysSeen].map((key, i) => [`SERVER_${i}_API_KEY`, key]));
 
 function withoutSavedKeys(cfg: GBrainConfig | null, env: Record<string, string | undefined>): Record<string, string> {
   const fromConfig: Record<string, string> = {};

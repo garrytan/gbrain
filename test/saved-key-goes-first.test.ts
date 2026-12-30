@@ -459,6 +459,21 @@ for (const kind of testBackends()) {
       });
     });
 
+    test('a call that is waiting for its answer keeps its key out of the error, whatever changes meanwhile', async () => {
+      const old = 'fake-older-key-4444444444444444';
+      const changed = 'fake-newer-key-5555555555555555';
+      await withEnv(env(), async () => {
+        await start({ ...anthropic.config, anthropic_api_key: old });
+        writeConfig({ ...anthropic.config, anthropic_api_key: changed });
+        refuse = old;
+        beforeAnswer = async () => { beforeAnswer = async () => {}; await type('anthropic'); await anthropic.call(); };
+        const text = await anthropic.call().then(() => '', e => [e.message, e.stack, e.cause?.message, e.cause?.responseBody].join());
+        expect(calls).toEqual([old, TYPED]);
+        expect(text).not.toBe('');
+        for (const key of [old, changed, TYPED]) expect(text).not.toContain(key);
+      });
+    });
+
     test('a client that resolves the Anthropic key itself keeps the key a gateway was given', async () => {
       await withEnv(env(), async () => {
         await start({ ...anthropic.config, anthropic_api_key: SERVER });
