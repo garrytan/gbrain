@@ -532,6 +532,12 @@ export interface AIGatewayConfig {
   provider_chat_options?: Record<string, Record<string, unknown>>;
   /** Env snapshot read once at configuration time. Gateway never reads process.env at call time. */
   env: Record<string, string | undefined>;
+  /**
+   * The keys this computer has besides the saved ones, by env name (`serverProviderKeys`). Set by `buildGatewayConfig`,
+   * and only then may a saved key that goes first replace a key in `env`; these come back when it is stopped. Holds
+   * keys: never log it.
+   */
+  server_keys?: Record<string, string>;
 }
 
 export interface ParsedModelId {

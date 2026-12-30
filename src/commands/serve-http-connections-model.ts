@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { providerKeySource } from '../core/ai/provider-env.ts';
 import type { ProviderKeyReport } from '../core/ai/saved-key-report.ts';
-import { SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { firstSavedKeys, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { connectorEnvVarNames } from '../core/connectors/credentials.ts';
 import {
@@ -100,6 +100,8 @@ export interface SecretProbeOutcome {
   accountLabel?: string | null;
   retryable?: boolean;
   rateLimited?: boolean;
+  /** The provider answered, but neither yes nor no. */
+  notConfirmed?: boolean;
   retryAfter?: number;
 }
 
@@ -269,7 +271,7 @@ export function detectEnvShadow(
   }
   const aiKey = SAVED_KEY_PROVIDERS.find((p) => p.provider === provider);
   if (aiKey) {
-    const inUse = providerKeySource(null, env, aiKey.env, {});
+    const inUse = providerKeySource(null, env, aiKey.env, {}, {});
     return inUse.kind === 'env' ? { shadowed: true, envVarName: inUse.variable, secretValue: env[inUse.variable] ?? null } : { shadowed: false, envVarName: null, secretValue: null };
   }
   const upper = provider.toUpperCase().replace(/-/g, '_');
@@ -325,10 +327,12 @@ function computeConnectorStatus(cred: ConnectorCredential | null, shadow: EnvSha
 
 export function buildVaultConnectionRecord(
   entry: CredentialEntry,
-  shadow: EnvShadow,
+  otherKey: EnvShadow,
   nowMs: number,
   refreshableOverride?: boolean,
 ): ConnectionRecord {
+  const goesFirst = SAVED_KEY_PROVIDERS.some((p) => savedKeyId(p.provider) === entry.id && firstSavedKeys()[p.env]);
+  const shadow: EnvShadow = goesFirst ? { shadowed: false, envVarName: null, secretValue: null } : otherKey;
   const meta = redactEntry(entry);
   return {
     credential_id: entry.id,

@@ -25,12 +25,13 @@
  *     Entra opt-in fold so the azure-openai recipe works in any shell. The
  *     bearer token is minted at request time via `az`; no secret stored.
  *   - Keys saved in the credential vault (saved-provider-keys.ts) fill what
- *     neither the env nor config.json supplies. An injected `env` stays
+ *     neither the env nor config.json supplies. One its owner marked to go
+ *     first (`firstSavedKeys`) beats both. An injected `env` stays
  *     hermetic: the vault is read only for this process's own environment.
  */
 
 import type { GBrainConfig } from '../config.ts';
-import { savedKeyId, savedProviderKeys, SAVED_KEY_PROVIDERS } from './saved-provider-keys.ts';
+import { firstSavedKeys, savedKeyId, savedProviderKeys, SAVED_KEY_PROVIDERS } from './saved-provider-keys.ts';
 
 /**
  * File-plane API keys and the env variable each fills. The GEMINI_API_KEY
@@ -68,11 +69,19 @@ function suppliedBy(env: Record<string, string | undefined>, name: string): stri
 
 /** The usable saved keys, for this process's own environment only. */
 const savedFor = (env: Record<string, string | undefined>): Record<string, string> => env === process.env ? savedProviderKeys() : {};
+/** Those that go before every other key. */
+const firstFor = (env: Record<string, string | undefined>): Record<string, string> => env === process.env ? firstSavedKeys() : {};
 
-export function mergedProviderEnv(
-  cfg: GBrainConfig | null,
-  env: Record<string, string | undefined> = process.env,
-): Record<string, string> {
+export const mergedProviderEnv = (cfg: GBrainConfig | null, env: Record<string, string | undefined> = process.env): Record<string, string> =>
+  ({ ...savedFor(env), ...withoutSavedKeys(cfg, env), ...firstFor(env) });
+
+/** The keys this computer has besides the saved ones, for the providers that can have a saved key: what a call falls back to when a saved key that goes first is stopped. */
+export function serverProviderKeys(cfg: GBrainConfig | null, env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const own = withoutSavedKeys(cfg, env);
+  return Object.fromEntries(SAVED_KEY_PROVIDERS.flatMap(p => own[p.env] ? [[p.env, own[p.env]!]] : []));
+}
+
+function withoutSavedKeys(cfg: GBrainConfig | null, env: Record<string, string | undefined>): Record<string, string> {
   const fromConfig: Record<string, string> = {};
   for (const [configKey, name] of CONFIG_API_KEY_ENV) {
     const value = cfg?.[configKey];
@@ -85,7 +94,7 @@ export function mergedProviderEnv(
   const envReal = Object.fromEntries(
     Object.entries(env).filter(([, v]) => v !== undefined && v !== ''),
   ) as Record<string, string>;
-  const merged = { ...savedFor(env), ...fromConfig, ...envReal };
+  const merged = { ...fromConfig, ...envReal };
   if (!envReal.GOOGLE_GENERATIVE_AI_API_KEY && envReal.GEMINI_API_KEY) {
     merged.GOOGLE_GENERATIVE_AI_API_KEY = envReal.GEMINI_API_KEY;
   }
@@ -100,7 +109,8 @@ export interface ProviderKeyShadow {
 
 /**
  * #5137: every config-plane key that an environment value overrides with a
- * different value (env wins, as in mergedProviderEnv). Pure. `fileCfg` must be
+ * different value (env wins, as in mergedProviderEnv), except where a saved key
+ * goes before both. `fileCfg` must be
  * the file-only config (`loadConfigFileOnly`): `loadConfig` already folds
  * OPENAI/ANTHROPIC/OPENROUTER env values into the config fields.
  */
@@ -115,14 +125,15 @@ export function providerKeyShadows(
     const fromEnv = realEnv(env, variable);
     if (fromConfig && fromEnv && fromEnv !== fromConfig) shadows.push({ variable, config_key: configKey });
   }
-  return shadows;
+  const first = shadows.length ? firstFor(env) : {};
+  return shadows.filter(s => !first[CONFIG_API_KEY_ENV.find(([key]) => key === s.config_key)![1]]);
 }
 
 /** #5137: where the key a recipe reads from `name` comes from, by name only. */
 export type ProviderKeySource =
   | { kind: 'env'; variable: string; config_key?: string; shadows_config: boolean }
   | { kind: 'config'; variable: string; config_key: string }
-  | { kind: 'saved'; variable: string; config_key?: string; credential_id: string }
+  | { kind: 'saved'; variable: string; config_key?: string; credential_id: string; /** It goes before the environment and config.json, whatever they hold. */ first?: true }
   | { kind: 'missing'; variable: string; config_key?: string };
 
 export function providerKeySource(
@@ -130,14 +141,17 @@ export function providerKeySource(
   env: Record<string, string | undefined>,
   name: string,
   saved: Record<string, string> = savedFor(env),
+  first: Record<string, string> = firstFor(env),
 ): ProviderKeySource {
   const configKey = CONFIG_API_KEY_ENV.find(([, envName]) => envName === name)?.[0];
   const variable = suppliedBy(env, name);
   const fromEnv = realEnv(env, variable);
   const fromConfig = configKey ? fileCfg?.[configKey] : undefined;
+  const vault = saved[name] || first[name] ? SAVED_KEY_PROVIDERS.find(p => p.env === name) : undefined;
+  const fromVault = vault && { kind: 'saved' as const, variable, ...(configKey ? { config_key: configKey } : {}), credential_id: savedKeyId(vault.provider) };
+  if (fromVault && first[name]) return { ...fromVault, first: true };
   if (fromEnv) return { kind: 'env', variable, ...(configKey ? { config_key: configKey } : {}), shadows_config: !!fromConfig && fromConfig !== fromEnv };
   if (configKey && fromConfig) return { kind: 'config', variable, config_key: configKey };
-  const vault = saved[name] ? SAVED_KEY_PROVIDERS.find(p => p.env === name) : undefined;
-  if (vault) return { kind: 'saved', variable, ...(configKey ? { config_key: configKey } : {}), credential_id: savedKeyId(vault.provider) };
+  if (fromVault) return fromVault;
   return { kind: 'missing', variable, ...(configKey ? { config_key: configKey } : {}) };
 }
