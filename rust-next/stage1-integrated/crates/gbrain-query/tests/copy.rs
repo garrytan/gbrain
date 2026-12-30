@@ -2234,7 +2234,11 @@ fn a_copy_is_brought_up_to_date_as_often_as_somebody_asks() {
     left();
     let (said, why, ok) = run("change", &dir.0, &changes);
     assert!(ok, "{why}");
-    assert_eq!(said.last().unwrap(), &json!({ "whole": true }));
+    let said = said.last().unwrap();
+    assert_eq!(said["whole"], true);
+    // The round that was stopped has taken the old ones out already.
+    let rows = &said["rows"];
+    assert_eq!((&rows["before"]["pages"], &rows["after"]["pages"]), (&json!(0), &json!(7)));
 
     let (said, why, ok) = run("compare-some", &dir.0, &changes);
     assert!(ok, "{why}");
