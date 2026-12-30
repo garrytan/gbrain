@@ -92,3 +92,13 @@ export async function detachLostOwner(tx: RawSql, worktrees: readonly string[], 
   await tx.executeRaw('DELETE FROM persistence_host_bindings WHERE worktree_id=ANY($1::uuid[])', [worktrees]);
   await tx.executeRaw("UPDATE persistence_worktrees SET state='retired', owner_epoch=owner_epoch+1, topology_generation=topology_generation+1, manifest=NULL WHERE id=ANY($1::uuid[])", [worktrees]);
 }
+
+export interface ReleasedFolders { held: string[]; roots: string[]; loose: string[]; released_at: string | Date }
+
+/** Each `writer release --lost-owner` that named this computer, newest first: what it held, and `loose`, the sources of it that no computer has a folder for now. */
+export function releasesOf(exec: RawSql, host: string): Promise<ReleasedFolders[]> {
+  return exec.executeRaw<ReleasedFolders>(`SELECT c.outcome->'sources' AS held, COALESCE(c.outcome->'source_roots','[]'::jsonb) AS roots, c.created_at AS released_at,
+      ARRAY(SELECT s.id FROM sources s WHERE c.outcome->'sources' ? s.id AND s.local_path IS NULL AND NOT s.archived
+        AND NOT EXISTS (SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id) ORDER BY s.id) AS loose
+    FROM persistence_topology_changes c WHERE c.operation='writer_release' AND c.state='committed' AND c.outcome->>'lost_owner'=$1 ORDER BY c.created_at DESC`, [host]);
+}

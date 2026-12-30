@@ -426,6 +426,12 @@ async function resolveCliSyncSource(
       if (!dryRun) process.exit(1);
     }
   }
+  // A source with a folder isn't one of the lost ones, and its routing row is read already.
+  const routed = syncAll ? undefined : await (await import('../../core/sync-dispatch-read.ts')).syncDispatchRow(engine, sourceId);
+  if (!routed?.local_path && await readManagedMode(engine)) {
+    const released = await (await import('../../core/persistence/released-computer.ts')).releasedComputer(engine);
+    if (released) process.stderr.write(`[gbrain] ${released.message}\n`);
+  }
   return { sourceId, companyPolicy, noEmbed, embeddingCredentialError };
 }
 

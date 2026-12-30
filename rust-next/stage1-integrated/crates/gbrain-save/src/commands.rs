@@ -599,6 +599,15 @@ impl Ask<'_> {
             "Leave the visibility out, or save it in another source.",
         )
     }
+    pub fn is_ruled<T>(&self, slug: &str) -> Result<T> {
+        refuse(
+            "visibility_not_applied",
+            format!(
+                "A folder rule covers {slug}, so it's only for the brain's owner and can't be opened. The brain has that rule from the time before it moved to this engine. Nothing was saved."
+            ),
+            "Leave the visibility out, or save it under a name that no folder rule covers.",
+        )
+    }
     pub fn visibility(&self, source: &str, is_private: bool) -> &'static str {
         if is_private || self.is_whole_private(source) {
             "private"

@@ -42,20 +42,17 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await upload('signed, first');
     const copy = await erase(at);
     await at.put(PAGE, note('Another plan.'));
-    // Without a write owner the row stays behind with the copy, and the new page never gets the file.
-    expect(await message(upload('signed, first'))).toContain(managed ? 'done' : 'nothing was uploaded');
+    expect(await message(upload('signed, first'))).toContain('done');
     expect(await message(upload('another file'))).toContain('nothing was uploaded');
     expect(stored()).toBe('signed, first');
     // A machine with another storage folder can have put other bytes on record for the page: what the copy needs still decides.
-    if (managed) {
-      await at.raw(() => at.engine.executeRaw("UPDATE files SET content_hash = 'of-another-machine' WHERE page_slug = $1", [PAGE]));
-      expect(await message(upload('another file'))).toContain('nothing was uploaded');
-      expect(stored()).toBe('signed, first');
-      await at.raw(() => at.engine.executeRaw('UPDATE files SET content_hash = $2 WHERE page_slug = $1', [PAGE, copy.rows.files![0]!.content_hash]));
-    }
+    await at.raw(() => at.engine.executeRaw("UPDATE files SET content_hash = 'of-another-machine' WHERE page_slug = $1", [PAGE]));
+    expect(await message(upload('another file'))).toContain('nothing was uploaded');
+    expect(stored()).toBe('signed, first');
+    await at.raw(() => at.engine.executeRaw('UPDATE files SET content_hash = $2 WHERE page_slug = $1', [PAGE, copy.rows.files![0]!.content_hash]));
     const other = await inspectFileUploadOwnership(at.engine, { storagePath: `${PAGE}/plan.txt`, sourceId: 'default', pageSlug: PAGE, targetPageId: await at.id(PAGE), filename: 'plan.txt', hash: 'other', remote: true });
     expect(other.kind === 'conflict' ? other.error.message + other.error.suggestion : other.kind).toMatch(/nothing was uploaded(?!.*(kept|cop(y|ies)|deleted))/);
-    if (managed) expect(await upload('signed, first')).toMatchObject({ status: 'already_exists' });
+    expect(await upload('signed, first')).toMatchObject({ status: 'already_exists' });
     expect(copy.rows.files).toHaveLength(1);
   }));
 

@@ -603,6 +603,54 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect(existsSync(join(notes(home), 'notes/late.md'))).toBe(false);
   }, 300_000);
 
+  test('keeps a page for certain readers in its file, for the owner alone on the Rust engine, and gives it back with its list', async () => {
+    const home = await brain();
+    const listed = (says: string) => `---\ntitle: For Bob\nreadable_by: ["member:bob"]\n---\n\n${says}\n`;
+    for (const name of ['listed', 'listed-still', 'listed-by-hand']) write(home, `notes/${name}.md`, listed(`Only Bob reads ${name}.`));
+    for (const name of ['one', 'still', 'by-hand']) write(home, `ruled/${name}.md`, `# Ruled ${name}\n\nThe folder says who reads this.\n`);
+    commit(home, 'notes', 'ruled');
+    git(home, 'push', '-q');
+    await inOld(home, async e => {
+      await e.executeRaw("INSERT INTO access_members (id) VALUES ('bob') ON CONFLICT DO NOTHING");
+      await e.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('vault') ON CONFLICT DO NOTHING");
+      await e.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('vault', 'r1', 'ruled/', ARRAY['member:bob'], 1)");
+    });
+    await sync(home);
+    const limits = () => inOld(home, e => e.executeRaw<Row>("SELECT slug, compiled_truth AS text, frontmatter->'readable_by' AS list, page_readers AS readers, folder_rule_ids AS rules, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id = 'vault' AND (slug LIKE 'ruled/%' OR slug LIKE 'notes/listed%') ORDER BY slug"));
+    const before = repository(home), was = await limits();
+    expect(was.map(p => [p.slug, p.readers, p.rules])).toEqual([['notes/listed', ['member:bob'], null], ['notes/listed-by-hand', ['member:bob'], null], ['notes/listed-still', ['member:bob'], null], ['ruled/by-hand', null, ['vault:r1']], ['ruled/one', null, ['vault:r1']], ['ruled/still', null, ['vault:r1']]]);
+    expect((await over(home)).code).toBe(1);
+    const there = await over(home, '--limited-as-private');
+    expect([there.code, there.err]).toEqual([0, expect.any(String)]);
+    expect(repository(home)).toEqual(before);
+    await put(home, 'notes/listed', listed('Now Bob reads more.'));
+    await put(home, 'ruled/one', '# Ruled one\n\nNow it says more.\n');
+    await put(home, 'ruled/new', '# Ruled new\n\nIt is new.\n');
+    write(home, 'notes/listed-by-hand.md', listed('By hand, Bob reads more.'));
+    write(home, 'ruled/by-hand.md', '# Ruled by-hand\n\nBy hand it says more.\n');
+    commit(home, 'notes', 'ruled');
+    await sync(home);
+    for (const slug of ['notes/listed', 'notes/listed-by-hand', 'ruled/one', 'ruled/by-hand', 'ruled/new', 'ruled/still']) expect([slug, (await gbrain(home, ['get', slug, '--source', 'vault', '--as', 'bob'])).code]).toEqual([slug, 1]);
+    const during = repository(home);
+    const said = await back(home);
+    expect([said.code, said.err]).toEqual([0, expect.any(String)]);
+    const now = await limits();
+    const text: Row = { 'notes/listed': 'Now Bob reads more.', 'notes/listed-by-hand': 'By hand, Bob reads more.', 'ruled/one': 'Now it says more.', 'ruled/by-hand': 'By hand it says more.' };
+    expect(now).toEqual([...was.map((p): Row => ({ ...p, ...(text[p.slug] ? { text: expect.stringContaining(text[p.slug]) } : {}) })), { slug: 'ruled/new', text: expect.stringContaining('It is new.'), list: null, readers: null, rules: ['vault:r1'], visibility: 'private' }].sort((a, b) => (a.slug < b.slug ? -1 : 1)));
+    expect(said.err).toContain('vault/ruled/new: this page is new in a folder with a rule, and is private too');
+    // On the Rust engine nothing of theirs was committed but by the owner. What was changed there waits in its file for him, as after any save here.
+    const { status, ...rest } = repository(home), { status: _s, ...then } = during;
+    expect(rest).toEqual(then);
+    expect(status).toBe(' M notes/listed-by-hand.md\n M notes/listed.md\n M ruled/by-hand.md\n M ruled/one.md\n?? ruled/new.md\n');
+    expect(git(home, 'diff')).not.toContain('visibility: private');
+    await sync(home);
+    expect(await limits()).toEqual(now);
+    expect(repository(home)).toEqual({ status, ...rest });
+    commit(home, 'notes', 'ruled');
+    await sync(home);
+    expect(await limits()).toEqual(now);
+  }, 300_000);
+
   test('goes on after it was killed, on the way over and back', async () => {
     const home = await brain(), before = repository(home), pages = await pagesOf(home);
     for (const after of [900, 1500, 2100, 2700]) {

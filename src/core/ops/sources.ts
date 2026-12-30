@@ -278,7 +278,8 @@ const sources_remove: Operation = {
   idempotent: false,
   outputRedaction: 'no_stored_text',
   description:
-    'Hard-remove a source (cascades pages/chunks/embeddings). Refuses to ' +
+    'Hard-remove a source (cascades pages/chunks/embeddings; files attached to its ' +
+    'pages leave the file storage unless keep_storage is set). Refuses to ' +
     'delete the auto-managed clone dir unless its resolved path is confined ' +
     'under $GBRAIN_HOME/clones/ (realpath+lstat — symlink-safe). For most ' +
     'workflows prefer the soft-delete path (`gbrain sources archive`). ' +
@@ -297,7 +298,7 @@ const sources_remove: Operation = {
     dry_run: { type: 'boolean', description: 'Preview impact without side effects.' },
     keep_storage: {
       type: 'boolean',
-      description: 'Skip clone-dir cleanup even when the source is auto-managed.',
+      description: 'Keep the auto-managed clone folder and every stored file of the source.',
     },
   },
   mutating: true,

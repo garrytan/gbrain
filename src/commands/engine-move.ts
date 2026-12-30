@@ -15,6 +15,7 @@ import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
+import { aboutLimited, limitedIn } from '../core/brain-copy/limited.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -22,6 +23,8 @@ import { readSourceConfig } from '../core/sync-upstream-rewrite.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { LATEST_VERSION } from '../core/migrate.ts';
+import { noteSchemaVersion } from '../core/migrate-pending.ts';
+import { readHonorAliases } from '../core/search/private-visibility.ts';
 import { isPageOfItem, KEPT_CONTACT_PAGES, keptContactPage } from '../core/connectors/owner-labels.ts';
 import { markRendered } from '../core/google/own-text.ts';
 import { parseGoogleSourceConfig } from '../core/google/source-config.ts';
@@ -36,7 +39,7 @@ import { linesOf, reason, report } from './engine-copy.ts';
 
 const ABOUT = 'This brain is on the opt-in Rust engine now. The old one is still there, as it was, and takes no saves. To go back with all that you save from now on, run gbrain engine back.';
 const HELP = [
-  'Usage: gbrain engine move --to <folder> [--where-different page|file] [--leave-out <kinds>] [--json]',
+  'Usage: gbrain engine move --to <folder> [--where-different page|file] [--limited-as-private] [--leave-out <kinds>] [--json]',
   '       gbrain engine back [--only-if-same | --discard] [--json]',
   '',
   'move copies this brain into a new folder of the opt-in Rust engine, compares both row by row, and changes config.json so that gbrain uses the new one.',
@@ -44,6 +47,8 @@ const HELP = [
   'A source whose notes are in a Git repository of your own stays in it, on the same branch. The Rust engine commits each save there, and pushes only if this brain did.',
   'Every file of such a source has to be committed and synced first. Where a page and its file say different things, --where-different says for all of them whether the page counts or the file.',
   'It refuses what the Rust engine can\'t hold, and names it. To move the rest, name those kinds with --leave-out, separated by commas. The old brain keeps them.',
+  'The Rust engine knows open pages and private ones, nothing between. If pages, folders or members of this brain are limited to certain readers, it first says how many pages and which readers that is about, and moves nothing.',
+  'With --limited-as-private those pages, and what is saved in those folders, are private on the Rust engine, for you and your own agents. back gives them their readers and rules again.',
   '',
   'back brings what was saved on the Rust engine into the old brain: new, changed, moved, deleted and purged pages, private marks and facts. Then it compares, and gbrain uses the old brain again.',
   'What the old brain can\'t take, or has otherwise, is held: named line by line, with the text it has on the Rust engine in ~/.gbrain/moved-back. You decide what becomes of it.',
@@ -60,7 +65,7 @@ export interface EngineMoveDeps { open?: (config: GBrainConfig) => Promise<Brain
 /** What config.json said about the old brain, and about searching (rust-next/search-settings.ts), which the old brain has in its own table too. */
 type MovedFrom = Pick<GBrainConfig, 'engine' | 'database_url' | 'database_path'> & { settings?: Record<string, unknown>; /** Its Google sources. */ google?: string[] };
 type Moved = GBrainConfig & { rust_next_bin?: string; moved_from?: MovedFrom };
-interface Options { to?: string; different?: Rule; leaveOut: string[]; json: boolean; onlyIfSame: boolean; discard: boolean }
+interface Options { to?: string; limitedAsPrivate: boolean; different?: Rule; leaveOut: string[]; json: boolean; onlyIfSame: boolean; discard: boolean }
 
 async function openBrain(config: GBrainConfig): Promise<BrainEngine> {
   const engine = await constructEngine(toEngineConfig(config));
@@ -73,12 +78,13 @@ export async function runEngineMove(command: 'move' | 'back', args: string[], de
   const out = deps.out ?? ((l: string) => console.log(l));
   const err = deps.err ?? ((l: string) => console.error(l));
   if (args.includes('--help') || args.includes('-h')) { out(HELP); return 0; }
-  const asked: Options = { leaveOut: [], json: false, onlyIfSame: false, discard: false };
+  const asked: Options = { leaveOut: [], limitedAsPrivate: false, json: false, onlyIfSame: false, discard: false };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
     if (flag === '--json') asked.json = true;
     else if (command === 'move' && flag === '--to') asked.to = args[++i];
     else if (command === 'move' && flag === '--leave-out') asked.leaveOut = (args[++i] ?? '').split(',').map(k => k.trim()).filter(Boolean);
+    else if (command === 'move' && flag === '--limited-as-private') asked.limitedAsPrivate = true;
     else if (command === 'move' && flag === '--where-different' && ['page', 'file'].includes(args[i + 1] ?? '')) asked.different = args[++i] as Rule;
     else if (command === 'back' && flag === '--only-if-same') asked.onlyIfSame = true;
     else if (command === 'back' && flag === '--discard') asked.discard = true;
@@ -93,13 +99,13 @@ export async function runEngineMove(command: 'move' | 'back', args: string[], de
     return command === 'move' ? await over(file, resolve(asked.to!), asked, deps, say, out) : await back(file, asked, deps, say, out);
   } catch (e) {
     if (!(e instanceof OperationError)) throw e;
-    if (asked.json) out(JSON.stringify({ ok: false, error: e.toJSON() }));
+    if (asked.json) out(JSON.stringify({ ok: false, ...('limited' in e ? { limited: e.limited } : {}), error: e.toJSON() }));
     else { err(e.message); if (e.suggestion) err(e.suggestion); }
     return 1;
   }
 }
 
-async function over(file: Moved, dir: string, { leaveOut, different, json }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
+async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, different, json }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
   if (isUs(file, dir) && file.moved_from) {
     out(json ? JSON.stringify({ ok: true, about: ABOUT, moved_to: dir }) : `The brain was moved to ${dir} already. ${ABOUT}`);
     return 0;
@@ -123,10 +129,15 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
     if (closed?.state !== 'moved') {
+      const limited = await lookAtLimits(engine);
+      if (limited && !limitedAsPrivate) {
+        throw Object.assign(opError('invalid_params', `${aboutLimited(limited).join('\n')}\nNothing was moved, because that is for you to decide.`, 'To move the brain so, run the same command with --limited-as-private.'), { limited });
+      }
+      if (limited) aboutLimited(limited).forEach(l => say(l));
       // One that was closed when the command was stopped has another copy to wait for.
       if (closed) await openAgain(engine);
-      const rounds = new BringOver(engine, bin, dir, leaveOut, different, say);
-      const about = { moved_to: dir, ...(google.length ? { google_sources: google } : {}) };
+      const rounds = new BringOver(engine, bin, dir, leaveOut, different, say, limitedAsPrivate);
+      const about = { moved_to: dir, ...(limited ? { limited } : {}), ...(google.length ? { google_sources: google } : {}) };
       say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''}`);
       const other = await rounds.open();
       if (other) {
@@ -163,6 +174,15 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
     await engine.disconnect().catch(() => undefined);
   }
 }
+
+/** What only certain readers read in this brain. One with another schema version is refused later, by its own words. */
+const lookAtLimits = (engine: BrainEngine) => engine.transaction(tx => withEngineScope(tx, async () => {
+  await atOneMoment(tx);
+  if (Number(await tx.getConfig('version')) !== LATEST_VERSION) return null;
+  noteSchemaVersion(tx, LATEST_VERSION);
+  await readHonorAliases(tx);
+  return limitedIn(tx);
+}), { readOnly: true });
 
 /** The new brain searches as the old one does, with the reranker that was turned off still off. */
 async function takeSettings(engine: BrainEngine, next: Moved, say: (line: string) => void): Promise<Moved> {
@@ -322,7 +342,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   const kinds = [...Object.keys(LEFT_OUT), ...Object.keys(LEFT_OUT_COLUMNS)];
   const look = () => engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
-    const all = await survey(tx, columnOf, kinds);
+    const all = await survey(tx, columnOf, kinds, of.limited_as_private === true);
     return [all, await readAccess(tx, all)] as const;
   }), { readOnly: true });
   const [seen] = await look();
