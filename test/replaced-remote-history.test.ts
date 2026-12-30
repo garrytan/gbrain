@@ -97,7 +97,7 @@ describe('a save on a managed source', () => {
           throw new Error('effects still at work');
         };
         await fn({ ...f, idle, tip: () => git(f.remote, 'rev-parse', 'refs/heads/main'),
-          save: async slug => { await f.put(f.alpha, slug, page(slug, `Saved as ${slug}.`)); await settle(); },
+          save: async slug => { await f.put(f.alpha, slug, page(slug, `Saved as ${slug}.`)); await idle(); },
           effects: async () => (await engine.executeRaw<{ s: string }>(`SELECT state||':'||COALESCE(data->'parked'->0->>'error_code',error_code,'') AS s FROM persistence_effects
             WHERE worktree_id=$1::uuid AND kind='git' ORDER BY id`, [f.worktreeId])).map(r => r.s) });
       }));
@@ -143,8 +143,8 @@ describe('a save on a managed source', () => {
 
     const fact = await submitRememberMutation(f.ctx(f.alpha), { fact: 'Prefers tea.', kind: 'preference', request_id: crypto.randomUUID() });
     for (const write of [
-      (ctx: OperationContext) => submitForgetMutation(ctx, 'forget', { id: String(fact.id), request_id: crypto.randomUUID() }),
-      (ctx: OperationContext) => operationsByName.add_timeline_entry!.handler(ctx, { slug: 'second-note', date: '2026-01-02', summary: 'Met.', request_id: crypto.randomUUID() }),
+      (ctx: OperationContext) => submitForgetMutation(ctx, 'forget', { id: String(fact.id), request_id: crypto.randomUUID(), wait_ms: 30_000 }),
+      (ctx: OperationContext) => operationsByName.add_timeline_entry!.handler(ctx, { slug: 'second-note', date: '2026-01-02', summary: 'Met.', request_id: crypto.randomUUID(), wait_ms: 30_000 }),
     ]) {
       const notices: Notice[] = [];
       await write({ ...f.ctx(f.alpha), emitNotice: notice => { notices.push(notice); } });
