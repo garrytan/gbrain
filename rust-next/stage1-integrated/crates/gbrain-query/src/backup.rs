@@ -25,7 +25,7 @@ use std::io::{BufWriter, ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How many there are, unless the disk has no room for so many.
 pub const KEEP: usize = 7;
@@ -244,15 +244,28 @@ impl Drop for Begun {
         let _ = if self.0.join(RESTORING).exists() { clear(&self.0) } else { std::fs::remove_dir(&self.0) };
     }
 }
-/// The mark goes last. If this is cut short, the next one still knows what the rest is.
+/// The mark goes last. If this is cut short, the next one still knows what the rest is. A Git or `cp` of a restore that was killed can go on for a moment
+/// and write there, until its folder is gone.
 fn clear(at: &Path) -> std::io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        match clear_once(at) {
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty && Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+            done => return done,
+        }
+    }
+}
+fn clear_once(at: &Path) -> std::io::Result<()> {
     for f in std::fs::read_dir(at)? {
         let f = f?;
         if f.file_name() != RESTORING {
             if f.file_type()?.is_dir() { std::fs::remove_dir_all(f.path())? } else { std::fs::remove_file(f.path())? }
         }
     }
-    std::fs::remove_file(at.join(RESTORING))?;
+    match std::fs::remove_file(at.join(RESTORING)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     std::fs::remove_dir(at)
 }
 fn begin(dir: &Path) -> Result<(Begun, File)> {
@@ -479,9 +492,12 @@ fn places(about: &About, from: &Path, dir: &Path, living: Option<&Path>) -> Resu
     keep(dir, SOURCES, &serde_json::to_vec_pretty(&places)?)?;
     Ok(said.into())
 }
-/// All of it, also what somebody has changed and not committed.
+/// All of it, also what somebody has changed and not committed. It runs in the new folder, so once that one is removed it can't write into the next.
 fn copy(from: &Path, to: &Path) -> Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to.parent().unwrap_or(to))?;
-    let said = std::process::Command::new("cp").arg("-a").arg("--").args([from, to]).output()?;
+    let (Some(into), Some(name)) = (to.parent(), to.file_name()) else {
+        return Err(Error::Storage(format!("{} can't be copied to", to.display())));
+    };
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(into)?;
+    let said = std::process::Command::new("cp").current_dir(into).args(["-a", "--"]).args([from.as_os_str(), name]).output()?;
     if said.status.success() { Ok(()) } else { Err(Error::Storage(format!("cp: {}", String::from_utf8_lossy(&said.stderr)))) }
 }

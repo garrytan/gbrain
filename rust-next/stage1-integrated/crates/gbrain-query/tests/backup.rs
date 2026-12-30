@@ -587,6 +587,33 @@ fn a_backup_and_a_restore_can_be_cut_short_anywhere() {
     assert!(left.is_empty(), "{left:?} {whole}");
 }
 
+/// A Git of a restore that was killed goes on for a moment.
+#[test]
+fn what_a_killed_restore_left_is_removed_while_something_still_writes_there() {
+    let d = folder("still-writes");
+    repository(&d.0, "team");
+    brain(&d.0, &[("team", "team")]);
+    said(&d.0, &["backup", "brain", "--to", "kept"]);
+    let left = d.0.join(".again.restoring");
+    for _ in 0..3 {
+        std::fs::create_dir_all(left.join("files/team")).unwrap();
+        std::fs::write(left.join("restoring"), "").unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let write = format!("n=0; while [ $n -lt 1000 ] && : > {w}-$n; do n=$((n+1)); done");
+                Command::new("sh").args(["-c", &write]).current_dir(left.join("files/team")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(20));
+        said(&d.0, &["restore", "again", "--from", "kept"]);
+        for mut w in writers {
+            w.wait().unwrap();
+        }
+        assert!(!left.exists());
+        std::fs::remove_dir_all(d.0.join("again")).unwrap();
+    }
+}
+
 /// What a clone alone would lose: what the remotes were known to have, the branch it goes to, a history that begins in the middle, and the newer hashes.
 #[test]
 fn a_restored_repository_goes_on_with_its_remote() {
