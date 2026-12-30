@@ -93,4 +93,6 @@ test('only the owner gets it, and only with a file storage', async () => {
   expect(await doctor({ remote: true })).toBeNull();
   setStorage(null);
   expect(await doctor()).toBeNull();
+  put(join(home, '.gbrain', 'config.json'), '{ not json');
+  expect(await doctor()).toBeNull();
 });

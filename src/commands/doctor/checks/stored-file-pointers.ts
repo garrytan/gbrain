@@ -7,7 +7,7 @@
  */
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { mountStorageRefusal } from '../../../core/brain-storage.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { createStorage, type StorageConfig } from '../../../core/storage.ts';
@@ -19,7 +19,7 @@ import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry 
 const DOCS = 'docs/guides/memory-boundaries.md#purge-stored-files';
 const MAX_CHECKED = 500, MAX_MS = 5_000, AT_ONCE = 16, NAMED = 10;
 
-const storageConfig = () => loadConfig()?.storage as StorageConfig | undefined;
+const storageConfig = () => tryLoadConfig()?.storage as StorageConfig | undefined;
 
 interface Pointer { source: string; file: string; storedAs: string }
 
@@ -43,7 +43,7 @@ function findPointers(source: string, root: string, config: StorageConfig, found
   return true;
 }
 
-const applies = (ctx: DoctorContext) => !ctx.remote && !!storageConfig() && mountStorageRefusal('doctor') === null;
+const applies = (ctx: DoctorContext) => !ctx.remote && mountStorageRefusal('doctor') === null && !!storageConfig();
 
 async function runStoredFilePointers(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
