@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -125,6 +125,27 @@ for (const backend of testBackends()) {
       await sync({ workingTree: true });
       discard(); await sync();
       expect((await pages())['notes/plan']).toBe('Saved by an agent.');
+    }, 120_000);
+
+    test('a page that a rename only moved is not overwritten when an edit of the new file is discarded', async () => {
+      await engine.executeRaw("UPDATE pages SET compiled_truth='Saved by an agent.' WHERE source_id='notes' AND slug='notes/plan'");
+      git('mv', 'notes/plan.md', 'notes/roadmap.md'); git('commit', '-qm', 'rename');
+      const committed = readFileSync(file('roadmap'), 'utf8');
+      await engine.setConfig('sync.holds', 'fail');
+      writeFileSync(file('roadmap'), `---\ntitle: [broken\n---\n\n${committed}`);
+      await sync({ skipFailed: true });
+      expect((await pages())['notes/roadmap']).toBe('Saved by an agent.');
+      discard(); await sync();
+      expect((await pages())['notes/roadmap']).toBe('Saved by an agent.');
+    }, 120_000);
+
+    test('a page saved under the name of a file that was gone is not overwritten when the file comes back', async () => {
+      git('mv', 'notes/contacts.md', 'notes/people.md'); await sync({ workingTree: true });
+      await engine.putPage('notes/contacts', { type: 'note', title: 'contacts', compiled_truth: 'Saved by an agent.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'notes' });
+      git('reset', '-q', '--hard'); await sync();
+      expect((await pages())['notes/contacts']).toBe('Saved by an agent.');
+      expect(await sync()).toBe('up_to_date');
+      expect(await record()).toEqual({});
     }, 120_000);
 
     test('a discarded file whose committed text cannot be imported is tried until the sync moves past it, then left', async () => {

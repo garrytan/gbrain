@@ -14,7 +14,7 @@ import { serr } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { shellQuote } from '../../core/shell-quote.ts';
 import type { ConfirmedManifest } from '../../core/sync-rename-identity.ts';
-import { sanitizePathForDisplay } from '../../core/sync.ts';
+import { resolveSlugForPath, sanitizePathForDisplay } from '../../core/sync.ts';
 import { gitAsync } from '../../core/sync-git.ts';
 import type { SyncResult } from '../sync.ts';
 
@@ -29,7 +29,7 @@ export interface UncommittedImports {
   readonly restore: string[];
   /** Reads what the pages are before the run changes them. */
   begin(): Promise<void>;
-  /** Notes the page this sync just wrote from the file at source path `path`, before anything else can change it. */
+  /** Notes the page this sync just imported from the file at source path `path`, before anything else can change it. A page it only moved or left as it was isn't its own. */
   wrote(path: string): Promise<void>;
   /**
    * Writes the record for the next sync. `processed` answers by the page's source path; `finished` when the sync
@@ -79,9 +79,14 @@ export async function openUncommittedImports(engine: BrainEngine, input: {
   const gone = settled.filter(path => !tracked.has(path) && !onDisk(path));
   const ignored = settled.filter(path => !tracked.has(path) && onDisk(path));
   const pagesBack = await livePages(back);
+  // A page saved since under the name of a page that went may have no file path.
+  const slugOf = (path: string) => resolveSlugForPath(pagePath(path));
+  const missing = back.filter(path => known.get(path) === null);
+  const taken = new Set(missing.length === 0 ? [] : (await engine.executeRaw<{ slug: string }>(
+    'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, missing.map(slugOf)])).map(page => page.slug));
   const restore = back.filter(path => {
     const page = pagesBack.get(pagePath(path)), wrote = known.get(path);
-    return wrote === null ? !page : page?.revision === wrote;
+    return wrote === null ? !page && !taken.has(slugOf(path)) : page?.revision === wrote;
   });
   const waiting = new Set(restore);
 
