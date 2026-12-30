@@ -54,7 +54,7 @@ const PAGES_AT_ONCE = 500;
 
 export interface EngineMoveDeps { open?: (config: GBrainConfig) => Promise<BrainEngine>; out?: (line: string) => void; err?: (line: string) => void }
 /** What config.json said about the old brain, and about searching (rust-next/search-settings.ts), which the old brain has in its own table too. */
-type MovedFrom = Pick<GBrainConfig, 'engine' | 'database_url' | 'database_path'> & { settings?: Record<string, unknown> };
+type MovedFrom = Pick<GBrainConfig, 'engine' | 'database_url' | 'database_path'> & { settings?: Record<string, unknown>; /** Its Google sources. */ google?: string[] };
 type Moved = GBrainConfig & { rust_next_bin?: string; moved_from?: MovedFrom };
 interface Options { to?: string; leaveOut: string[]; json: boolean; onlyIfSame: boolean; discard: boolean }
 
@@ -113,6 +113,7 @@ async function over(file: Moved, dir: string, { leaveOut, json }: Options, deps:
   const engine = await (deps.open ?? openBrain)(config);
   try {
     const google = (await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id")).map(r => r.id);
+    if (google.length) next.moved_from!.google = google;
     let closed = await readClosed(engine);
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
@@ -220,7 +221,7 @@ async function talk(bin: string, dir: string): Promise<Talk> {
 
 async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: EngineMoveDeps, say: (line: string) => void, out: (line: string) => void): Promise<number> {
   const { moved_from: before, ...rest } = file;
-  const { settings, ...from } = before ?? {} as Partial<MovedFrom>;
+  const { settings, google: _google, ...from } = before ?? {} as Partial<MovedFrom>;
   if (isRustNext(file) && !before) throw opError('config_error', 'config.json doesn\'t say which brain this one was moved from.', 'Only a brain that gbrain engine move moved can go back.');
   const old: Moved = before ? { ...withSettings(rest, settings ?? {}), database_url: undefined, database_path: undefined, ...from } : file;
   const engine = await (deps.open ?? openBrain)(old);

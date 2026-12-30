@@ -8,7 +8,7 @@ import type { GBrainConfig } from '../../core/config.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
 import { opError } from '../../core/ops/contract.ts';
-import { googleSettings } from '../../core/rust-next/google-settings.ts';
+import { googleSettings, notAddedYet } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
@@ -299,6 +299,7 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
     for (const why of troubles({ ...s, not_pushed_because: s.not_pushed_because === s.not_pulled_because ? null : s.not_pushed_because })) note(`  ${why}`);
     if (s.uncommitted_pages) note(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
+  for (const { id, says } of notAddedYet(gbrain, config.dir, places)) note(`${id}: ${says}`);
   if (out.length === 0) note('No source to take in. Add one: gbrain sources add <id> --path <folder>.');
   if (failed > 0) setCliExitVerdict(1);
 }
