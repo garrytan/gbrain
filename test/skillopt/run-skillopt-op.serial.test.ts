@@ -118,6 +118,21 @@ describe('run_skillopt remote allowlist (default deny-all)', () => {
     expect(runSkillOptCalls.length).toBe(0);
   });
 
+  test('one name saved as text counts as that whole name, and a part of it is refused', async () => {
+    for (const saved of ['"test-skill"', 'test-skill']) {
+      await engine.setConfig('skillopt.allowed_skills', saved);
+      for (const part of ['test', 'skill', 'test-skill-two']) await expectCode(run_skillopt.handler(ctxOf(), { skill_name: part }), 'permission_denied');
+      expect(runSkillOptCalls.length).toBe(0);
+      expect(await run_skillopt.handler(ctxOf(), { skill_name: 'test-skill' })).toMatchObject({ outcome: 'stubbed-run' });
+      runSkillOptCalls = [];
+    }
+    for (const saved of ['null', '{"test-skill":true}', '7', '["other-skill"]', '']) {
+      await engine.setConfig('skillopt.allowed_skills', saved);
+      await expectCode(run_skillopt.handler(ctxOf(), { skill_name: 'test-skill' }), 'permission_denied');
+    }
+    expect(runSkillOptCalls.length).toBe(0);
+  });
+
   test('non-allowlisted name denied; allowlisted name reaches the (stubbed) optimizer', async () => {
     await engine.setConfig('skillopt.allowed_skills', JSON.stringify(['test-skill']));
     await expectCode(run_skillopt.handler(ctxOf(), { skill_name: 'other-skill' }), 'permission_denied');

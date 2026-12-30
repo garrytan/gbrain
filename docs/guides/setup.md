@@ -108,7 +108,8 @@ block nothing. `gskills more` lists further ones to add.
   and names the command that does.
 - **Usage counts** of GSkills start only on a really new gbrain install and
   follow the same rule as [gbrain's own](telemetry.md); its notice is shown
-  after gbrain's. Everybody else's stay off.
+  after gbrain's. Everybody else's stay off. With `DO_NOT_TRACK=1` the skills are
+  added and the counts stay off.
 
 `--json` reports it as `gskills`: `status` (`installed`, `current`, `skipped`,
 `failed`, `offered`, `planned`), `reason`, `message`, and `command` to add them.

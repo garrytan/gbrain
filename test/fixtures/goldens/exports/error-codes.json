@@ -755,6 +755,7 @@
     "rename_file_first",
     "rename_held",
     "rename_identity_unreadable",
+    "rename_readers_differ",
     "rename_reconcile_failed",
     "repair_preview_timeout",
     "repair_propose_dir_in_git",
