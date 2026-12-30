@@ -82,6 +82,8 @@ import { withoutRuleAllowed, type AllowlistProblem } from './secret-scan-allowli
 import { shellQuote } from './mcp-registration.ts';
 import { gitChildEnv } from './git-env.ts';
 import { recordCommit, recordIntent } from './git/commit-ledger.ts';
+import { askSync, assertUpstreamKept, clearUpstreamReplaced, noteUpstream, pushesElsewhere, upstreamHeld } from './git/upstream-history.ts';
+import { git as runGit } from './git/git-run.ts';
 import { commitHookRefusal, obeyPrePushSync, refusedBefore } from './git/user-hooks.ts';
 import { scanAllowProblems, stagedScanPublishRefusal } from './git/range-secret-scan.ts';
 
@@ -960,6 +962,16 @@ function pushScannedCommit(root: string, target: string, branch: string, log: (l
     return { status: 'blocked_history', code: refusal.code, reason: `${refusal.code}: ${refusal.message}`, suggestion: refusal.suggestion,
       ...(refusal.detail !== undefined ? { detail: String(refusal.detail) } : {}) };
   }
+  const upstream = { root, branch, remote: 'origin', mergeRef: `refs/heads/${branch}`, trackingRef: `refs/remotes/origin/${branch}` };
+  const ask = (args: string[]) => runGit(root, args);
+  try {
+    assertUpstreamKept(upstream, base || null, target, askSync(upstreamHeld(upstream.trackingRef, 'origin'), ask),
+      () => tryGit(root, [...pushSsrfFlags(), 'fetch', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-tags', '--unshallow', 'origin', upstream.mergeRef], { timeoutMs: 300_000, auth: true }));
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    log(`PUSH BLOCKED: ${e.code}: ${e.message}`);
+    return { status: 'push_failed', code: e.code, reason: e.message, ...(e.suggestion ? { suggestion: e.suggestion } : {}), ...(e.detail !== undefined ? { detail: String(e.detail) } : {}) };
+  }
   try {
     obeyPrePushSync(root, { remote: 'origin', branch, sha: target, ref: `refs/heads/${branch}`, tip: base }, target, unattended());
   } catch (e) {
@@ -969,6 +981,8 @@ function pushScannedCommit(root: string, target: string, branch: string, log: (l
     git(root, [...pushSsrfFlags(), 'push', ...GIT_SSRF_SUBCOMMAND_FLAGS, '--no-verify', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:${base}`, 'origin', `${target}:refs/heads/${branch}`], {
       timeoutMs: 120_000, auth: true,
     });
+    if (!askSync(pushesElsewhere('origin'), ask)) ask(noteUpstream(upstream.trackingRef, target));
+    clearUpstreamReplaced(root);
     return null;
   } catch (e) {
     return { status: 'push_failed', reason: `git push failed: ${(e as Error).message.slice(0, 200)}` };

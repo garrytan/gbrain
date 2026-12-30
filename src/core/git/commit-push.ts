@@ -46,6 +46,7 @@ import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { shellQuote, type Action, type Notice } from '../agent-output.ts';
+import { askSync, assertUpstreamKept, clearUpstreamReplaced, noteUpstream, pushesElsewhere, upstreamHeld } from './upstream-history.ts';
 import { onPushMode, redactUnpushed, spoolSealer, type RedactOutcome } from './redact-unpushed.ts';
 import { isSyncable } from '../sync.ts';
 import { untrackAdmitted, untrackTargets, type UntrackPageVerdict } from './untrack-admission.ts';
@@ -182,7 +183,7 @@ interface Ctx {
 
 /** Remote operations: transport hardening on every call, credentials allowed, no prompt. */
 function remoteGit(root: string, sub: 'fetch' | 'push', args: string[], timeoutMs = 120_000): GitRun {
-  return git(root, [...transportFlags(), sub, ...GIT_SSRF_SUBCOMMAND_FLAGS, ...args], { auth: true, timeoutMs, returnStopped: true });
+  return git(root, [...transportFlags(), ...(sub === 'fetch' ? ['-c', 'core.logAllRefUpdates=true'] : []), sub, ...GIT_SSRF_SUBCOMMAND_FLAGS, ...args], { auth: true, timeoutMs, returnStopped: true });
 }
 
 export function gitVersion(root: string): [number, number] {
@@ -1086,6 +1087,16 @@ function fetchTracking(ctx: Ctx): string | null {
   return git(ctx.root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim() || null;
 }
 
+/** The remote answered, and has no such branch. */
+const branchGone = (ctx: Ctx) => git(ctx.root, [...transportFlags(), 'ls-remote', '--exit-code', '--', ctx.remote, ctx.mergeRef], { auth: true, timeoutMs: 60_000, returnStopped: true }).code === 2;
+
+/** Refuses `upstream_rewritten` when sending `head` to the remote branch at `there` (null: a fetch found none), or merging both, would bring back what was taken out there. */
+function assertRemoteKept(ctx: Ctx, there: string | null, head: string): void {
+  const held = askSync(upstreamHeld(ctx.trackingRef, ctx.remote), args => git(ctx.root, args));
+  if (!held.length || (!there && !branchGone(ctx))) return;
+  assertUpstreamKept(ctx, there, head, held, () => remoteGit(ctx.root, 'fetch', ['--unshallow', ...fetchFlags(ctx.root), '--', ctx.remote, ctx.mergeRef], 300_000));
+}
+
 function isAncestor(root: string, a: string, b: string): boolean {
   return git(root, ['merge-base', '--is-ancestor', a, b]).code === 0;
 }
@@ -1180,7 +1191,20 @@ export function readQuarantine(repo: string): QuarantineEntry[] {
 function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> | undefined, expectRemote: string | undefined, cwd: string): Published {
   const bound = expectRemote && !resolutions?.size ? gitOk(ctx.root, ['rev-parse', '--verify', `${expectRemote}^{commit}`], 'rev-parse --expect-remote') : undefined;
   // #8896/GST-2650: scan <base>..<candidate> before every push and lease on that base; fetch missing/stale tracking refs first.
-  let scannedBase = pushBase(ctx, git(ctx.root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim() || (fetchTracking(ctx) ?? ''), start);
+  let there = git(ctx.root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim() || fetchTracking(ctx);
+  let scannedBase = pushBase(ctx, there ?? '', start);
+  // With push URLs of its own, a push moves the tracking ref too, so only a fetch says what the fetched repository has.
+  const pushedElsewhere = askSync(pushesElsewhere(ctx.remote), args => git(ctx.root, args));
+  if (pushedElsewhere) there = fetchTracking(ctx);
+  // The tip the commits to send were last checked against (assertRemoteKept); --expect-remote is the caller's word for the one it names.
+  let checked: string | null | undefined;
+  const assertKept = () => {
+    if (bound || checked === there || (there && resolutions?.size && expectRemote && there.startsWith(expectRemote.toLowerCase()))) return;
+    assertRemoteKept(ctx, there, start);
+    if (there && checked && !isAncestor(ctx.root, checked, there)) throw opError('push_unconfirmed', `The history of ${ctx.remote}/${ctx.mergeRef.replace(/^refs\/heads\//, '')} was replaced during this push, so nothing was pushed.`,
+      `Rerun gbrain git commit-push --push-only${ctx.keepCheckout ? ' --keep-checkout' : ''} --scan-secrets: it starts again from this checkout's own commits.`, { detail: start, retryable: true });
+    checked = there;
+  };
   let candidate = start;
   let integrated = 0;
   let lastError = '';
@@ -1202,6 +1226,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       const lease = bound ?? scannedBase;
       ctx.assertAllowedCommits?.(candidate, lease, ctx.remote);
       assertNoSecretsInRange({ ...ctx, trackingRef: lease }, candidate, cleanUnderAllowlist());
+      assertKept();
       const pushes = !lease || isAncestor(ctx.root, lease, candidate);
       if (pushes && asked !== `${lease}..${candidate}`) {
         obeyPrePushSync(ctx.root, { remote: ctx.remote, branch: ctx.branch, sha: candidate, ref: ctx.mergeRef, tip: lease }, start, false, ctx.keepCheckout);
@@ -1209,13 +1234,13 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       }
       const push = !pushes ? null
         : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', '--no-verify', `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
-      if (push?.code === 0) return { sha: candidate, integrated, confirmed: 'push', ...notes() };
+      if (push?.code === 0) { if (!pushedElsewhere) git(ctx.root, noteUpstream(ctx.trackingRef, candidate)); return { sha: candidate, integrated, confirmed: 'push', ...notes() }; }
       if (push) lastError = push.stderr.trim();
       if (remoteContains(ctx, candidate)) return onRemote();
       const refused = push ? credentialRefusal(push.stderr) : null;
       if (refused) throw pushCredentialRefusedError(ctx.root, ctx.remote, ctx.mergeRef.replace(/^refs\/heads\//, ''), refused, candidate);
-      remoteTip = fetchTracking(ctx);
-      if (!remoteTip) break;
+      remoteTip = there = fetchTracking(ctx);
+      if (!remoteTip) { assertKept(); break; }
       scannedBase = pushBase(ctx, remoteTip, candidate);
       if (bound && remoteTip !== bound) {
         throw opError('push_unconfirmed', `The remote moved to ${remoteTip.slice(0, 12)} after --expect-remote ${bound.slice(0, 12)} was checked, so nothing was pushed: publishing now could merge back commits a rewrite removed.`,
@@ -1228,6 +1253,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
     }
     ctx.assertAllowedCommits?.(candidate, remoteTip, ctx.remote);
     assertNoSecretsInRange({ ...ctx, trackingRef: remoteTip }, candidate, cleanUnderAllowlist());
+    assertKept();
     const raw = integrate(ctx.root, candidate, remoteTip);
     const kept = supersededPaths(ctx.root, candidate, remoteTip, raw, resolutions);
     const merged = kept.length
@@ -1551,6 +1577,8 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
         // GST-2988: with secrets.on_push redact (the default), the checked-out branch's unpushed commits are rebuilt with store markers and published.
         if ((e as { code?: string }).code !== 'publish_secret_found' || !fromHead || elsewhere || onPushMode() !== 'redact') throw e;
         const base = git(root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim();
+        // Rebuilt commits get new ids, so what the remote had is looked for before they are rebuilt.
+        if (!expectRemote) assertRemoteKept(ctx, base || null, target);
         const outcome = redactUnpushed(root, { base, sealer: spoolSealer(root, null), publishLockHeld: true, lockWaitMs: opts.lockWaitMs, deadline: ctx.deadline, ...(opts.scanTimeoutMs ? { budgetMs: opts.scanTimeoutMs } : {}) });
         if (!outcome || !('redacted' in outcome)) throw e;
         redaction = outcome;
@@ -1562,6 +1590,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
       }
       if (!elsewhere) rmSync(absGitPath(root, CONFLICT_STATE_NAME), { force: true });
       rmSync(absGitPath(root, CREDENTIAL_STATE_NAME), { force: true });
+      if (!elsewhere) clearUpstreamReplaced(root);
       const moved = published.sha === head || elsewhere || opts.keepCheckout ? { checkout: 'unchanged' as const } : advanceWithLock(root, published.sha, head, onlyWhenClean, opts.lockWaitMs);
       return { published, moved };
     } catch (e) {
@@ -1629,6 +1658,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
     let target = remoteTip;
     let merged = false;
     if (!isAncestor(root, head, remoteTip)) {
+      assertRemoteKept(ctx, remoteTip, head);
       const tree = integrate(root, head, remoteTip);
       if (tree.conflicts.length) throw conflictError(ctx, head, remoteTip, tree);
       target = buildMerge(ctx, head, remoteTip, tree.tree!, tree.skipped);

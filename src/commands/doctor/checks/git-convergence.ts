@@ -397,7 +397,7 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
     if (!report.branch || report.mirror_read_only) continue;
     const outcome = getLastPushOutcome(report.branch, report.root);
     if (outcome.status !== 'needs_attention') continue;
-    if (outcome.source !== 'integrate_conflict') {
+    if (outcome.source !== 'integrate_conflict' && outcome.source !== 'upstream_rewritten') {
       if (report.managed) continue;
       const atMs = outcome.at ? Date.parse(outcome.at) : NaN;
       if (Number.isFinite(atMs) && (now - atMs < -60_000 || now - atMs > PUSH_LOG_RECENCY_MS)) continue;
