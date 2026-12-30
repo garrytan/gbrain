@@ -967,10 +967,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (await choice.leavesOut(session.meta.cwd, outcomes, day => prior(day)?.slug)) continue;
     let secrets: KnownRedaction;
     try {
-      const { harness, conversationKey, scopeKey, channel } = conv;
+      const { harness, conversationKey } = conv;
       secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness, id: hash }, session, redact, {
         write: !dryRun, pages: () => turnsOfLostDays(engine, daysOf(entry.harness, hash), entry.harness, entry.conversationKey, session),
-        whole: redacted => holdsEverySavedMessage(engine, sourceId, daysOf(entry.harness, hash), session, { harness, conversationKey, scopeKey, channel, redacted, timezone: tz.timezone, ...(patterns.length ? { redactionPatterns: patterns } : {}) }),
+        whole: () => holdsEverySavedMessage(engine, sourceId, daysOf(entry.harness, hash), session, { harness, conversationKey, timezone: tz.timezone }),
       });
     } catch (err) {
       const message = 'Redaction failed for this session, so its days were held, not written: ' + (err instanceof Error ? err.message : String(err)).slice(0, 200);

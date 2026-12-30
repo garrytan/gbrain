@@ -106,9 +106,10 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   }
   let redacted = redact(session);
   const texts = new Map([...session.messages, ...filteredMessages(session)].map(m => [m, sanitizeForJsonb(m.text)]));
-  const hasAddress = [...texts.values()].some(text => addressShapes(text).length > 0);
   // `logins` too: an earlier version can have dropped it.
-  const complete = (row.complete === true && row.logins !== undefined) || ((hasAddress || row.messages.length > 0) && await opts.whole?.(redacted) === true);
+  const already = row.complete === true && row.logins !== undefined;
+  const hasAddress = !already && [...texts.values()].some(text => addressShapes(text).length > 0);
+  const complete = already || ((hasAddress || row.messages.length > 0) && await opts.whole?.(redacted) === true);
   const hashes = new Map<string, string>();
   const wholeOf = (role: string, text: string, weak?: true) => (weak ? saltedOf(`${role}\u0000${text}`) : hashOf(role, text));
   const saltedOf = (id: string) => {
@@ -270,7 +271,7 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   const logins = [...now.gone, ...now.said].sort((a, b) => (a.hash < b.hash ? -1 : 1));
   const next: KnownSecrets = { salt: row.salt, messages: [...messages.values(), ...added], logins, ...(complete ? { complete } : {}) };
   const value = JSON.stringify(next);
-  if (opts.write && (next.messages.length || logins.length || (complete && hasAddress)) && value !== stored) await engine.setConfig(rowKey(key), value);
+  if (opts.write && (next.messages.length || logins.length || (complete && (already || hasAddress))) && value !== stored) await engine.setConfig(rowKey(key), value);
   const shown = new Set(next.messages.flatMap(m => m.shown));
   // An address that an earlier version masked is in no span.
   const whole = new Map<string, number>();

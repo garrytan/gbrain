@@ -15,6 +15,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { DEFAULT_PRIVATE_PATTERNS, loadPatterns } from '../src/core/skillpack/harvest-lint.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { addScanOnlyTurn, LOGIN_RULE, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
 import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
@@ -986,6 +987,54 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
           const text = await says('default', ['Mail bob@widget-co.example and <REDACTED:user-pattern> today.', 'Tell carol@widget-co.example and <REDACTED:user-pattern> too.', 'Dan is dan@acme-example.test.']);
           expect(text).not.toContain('p@ss.co');
         }
+      }, 120_000);
+    });
+
+    describe('a chat of an earlier release that lost the message naming the login', () => {
+      const SAID: Turn[] = [['user', day(9, 0), 'Connect with smtp://sam:p@ss.co:587'], ['assistant', day(9, 1), 'Mail bob@widget-co.example and p@ss.co today.']];
+      const LATER: Turn[] = [['user', day(10, 0), 'Good morning.']];
+      const run = (from: number, to: number, said: Turn[], left: Turn[] = []) => {
+        const chat = conversation('codex', 'thread-said-again', said);
+        const filteredMessageIds = conversation('codex', 'thread-said-again', left).session.messages.map(archiveMessageId);
+        return local(() => runTranscriptArchive(engine, {
+          mode: 'backfill', from: `2026-12-${String(from).padStart(2, '0')}`, to: `2026-12-${to}`, now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+          readers: [staticReader('codex', [{ ...chat, session: { ...chat.session, ...(left.length ? { filteredMessageIds } : {}) } }])],
+        }));
+      };
+      const ledger = (change: string) => engine.executeRaw(`UPDATE config SET value = (${change})::text WHERE key LIKE 'transcripts.archive.ledger.conversations.codex.%2026-12-09'`);
+      const hidden = async () => {
+        await run(10, 10, [SAID[1]!, ...LATER]);
+        for (const more of [[], [['user', day(9, 2), 'Thanks.']]] as Turn[][]) {
+          await ledger(`value::jsonb || '{"redaction":"earlier"}'::jsonb`);
+          await run(9, 10, [SAID[1]!, ...more, ...LATER]);
+        }
+        const text = (await pages()).join('\n');
+        expect(text).toContain('Good morning.');
+        expect(text).not.toContain('p@ss.co');
+      };
+
+      test('does not count as whole in a brain built again from its pages', async () => {
+        await byRelease(9, SAID);
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+        await hidden();
+      }, 120_000);
+
+      test('does not count as whole when its row names fewer messages than the page has', async () => {
+        await byRelease(9, SAID);
+        await ledger("jsonb_set(value::jsonb - 'reread', '{ids}', (value::jsonb->'ids') - 0)");
+        await hidden();
+      }, 120_000);
+
+      test('does not count as whole when no write of its row is known to have gone through', async () => {
+        await byRelease(9, SAID);
+        await ledger(`jsonb_set(value::jsonb || '{"hash":"unknown","messages":1,"reread":true}'::jsonb, '{ids}', (value::jsonb->'ids') - 0)`);
+        await hidden();
+      }, 120_000);
+
+      test('does not count as whole when the message is one that is left out now', async () => {
+        await byRelease(9, SAID);
+        await run(10, 10, [SAID[1]!, ...LATER], [SAID[0]!]);
+        await hidden();
       }, 120_000);
     });
 

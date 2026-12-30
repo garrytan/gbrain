@@ -166,9 +166,8 @@ export interface ArchiveDayInput {
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
 
-type DayName = Pick<ArchiveDayInput, 'harness' | 'conversationKey' | 'scopeKey' | 'channel' | 'redactionPatterns' | 'redacted'>;
-const dayLabel = (input: DayName) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, input.redacted.echoValues);
-const daySlug = (input: DayName & { day: string }) => archiveDayBaseSlug(input.harness, input.day, dayLabel(input), input.conversationKey);
+const dayLabel = (input: ArchiveDayInput) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, input.redacted.echoValues);
+const daySlug = (input: ArchiveDayInput) => archiveDayBaseSlug(input.harness, input.day, dayLabel(input), input.conversationKey);
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
@@ -281,26 +280,20 @@ function lostFrom(rows: readonly ArchiveLedgerEntry[], session: ParsedSession): 
 }
 
 /**
- * Whether the chat still has every message that is on a page of it, so that what those pages hide can be told from the file:
- * a day saved before gbrain kept lists of messages, or one that only its page knows, can't say so. A brain that was built
- * again from its pages has no rows; then the pages are looked up, all of them only when the chat lost its beginning.
+ * Whether the chat still has every message that is on a page of it, so that what those pages hide can be told from the file.
+ * No, when a day's row can't say what its page has (one from before ids, one that names fewer messages than it counts, or one
+ * whose write isn't known to have gone through), when a page of the chat has no row (a brain built again from its pages), or
+ * when the file begins later than the chat did. A message left out now (`filteredMessageIds`) isn't read for logins.
  */
-export async function holdsEverySavedMessage(engine: BrainEngine, sourceId: string, rows: readonly ArchiveLedgerEntry[], session: ParsedSession, chat: DayName & { timezone: string }): Promise<boolean> {
-  if (rows.some(row => !row.ids && (row.hash || !row.pending?.ids)) || lostFrom(rows, session).length) return false;
-  const days = sliceSessionByDay(chat.redacted.session.messages, chat.timezone).map(slice => slice.day);
-  const unknown = days.filter(day => !rows.some(row => row.day === day)).map(day => daySlug({ ...chat, day }));
-  const startGone = lostStart(session, chat.timezone);
-  if (startGone && rows.length) return false;
-  if (!unknown.length) return true;
-  const [page] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${startGone ? "starts_with(slug, $2) AND slug LIKE $3" : 'slug = ANY($2::text[])'} LIMIT 1`,
-    startGone ? [sourceId, `conversations/${chat.harness}/`, `%-${transcriptSlugId(chat.conversationKey).slice(0, 8)}%`] : [sourceId, unknown]);
-  return !page;
-}
-
-/** Whether the file begins later than the chat did. */
-function lostStart(session: ParsedSession, timezone: string): boolean {
+export async function holdsEverySavedMessage(engine: BrainEngine, sourceId: string, rows: readonly ArchiveLedgerEntry[], session: ParsedSession, chat: { harness: string; conversationKey: string; timezone: string }): Promise<boolean> {
   const first = session.messages.find(m => m.timestamp)?.timestamp;
-  return !!first && !!session.meta.startedAt && localDay(session.meta.startedAt, timezone) < localDay(first, timezone);
+  const startGone = !!first && !!session.meta.startedAt && localDay(session.meta.startedAt, chat.timezone) < localDay(first, chat.timezone);
+  const says = (row: ArchiveLedgerEntry) => (row.ids ? row.hash !== 'unknown' && row.ids.length >= (row.messages ?? 0) : !row.hash && !!row.pending?.ids);
+  if ((startGone && rows.length) || !rows.every(says) || lostFrom(rows, { ...session, filteredMessageIds: [] }).length) return false;
+  const saved = await engine.executeRaw<{ day: string | null }>(`SELECT DISTINCT frontmatter->'transcript_archive'->>'day' AS day FROM pages
+    WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter @> jsonb_build_object('transcript_archive', jsonb_build_object('harness', $2::text, 'conversation_key_hash', $3::text))`,
+    [sourceId, chat.harness, transcriptFullId(chat.conversationKey)]);
+  return saved.every(page => rows.some(row => row.day === page.day));
 }
 
 /**

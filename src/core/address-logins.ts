@@ -250,6 +250,6 @@ export function loginSpans(text: string, sure: ReadonlySet<string> = sureLogins(
 }
 
 /** Every text in it with the shape of an address. */
-export const addressShapes = (text: string): string[] => text.match(ADDRESS_RE) ?? [];
+export const addressShapes = (text: string): string[] => text.split('\n').flatMap(line => (line.includes('@') ? line.match(ADDRESS_RE) ?? [] : []));
 /** Whether a text is an address shape and nothing else. */
 export const isAddressShape = (text: string) => text.includes('@') && text.replace(ADDRESS_RE, '') === '';
