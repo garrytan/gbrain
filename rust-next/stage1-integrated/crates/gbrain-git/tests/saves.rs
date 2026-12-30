@@ -501,6 +501,7 @@ fn two_checkouts_push_to_one_place() {
     let (hub, two) = (d.0.join("hub.git"), d.0.join("two/repo"));
     git(&d.0, &["clone", "-q", "--bare", "repo", "hub.git"]);
     git(&one, &["remote", "add", "origin", hub.to_str().unwrap()]);
+    git(&one, &["fetch", "-q"]);
     fs::create_dir_all(two.parent().unwrap()).unwrap();
     git(&d.0, &["clone", "-q", hub.to_str().unwrap(), "two/repo"]);
     let (mut q1, mut q2) = (
