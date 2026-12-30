@@ -571,10 +571,10 @@ export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: strin
   Promise<{ shas: string[]; removed: Record<string, number> }> {
   const { sourceId, slug, pageId } = input;
   const has = (store: SweptStore) => !input.present || input.present.has(store);
-  if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path } });
   // One that somebody writes at its address later is his own, whatever contact it names.
   await tx.executeRaw(`UPDATE sources s SET config = jsonb_set(s.config, '{${KEPT_CONTACT_PAGES}}', (s.config->'${KEPT_CONTACT_PAGES}') - ${keptMarkSql('p')})
     FROM pages p WHERE p.id = $1 AND s.id = p.source_id AND ${keptPageSql('p')}`, [pageId]);
+  if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path } });
   const { shas, ...removed } = await deletePageWithSegments(tx, sourceId, slug, pageId, input.claims, input.sharedFacts);
   if (has('retrieval_event_pages')) Object.assign(removed, await scrubPurgedSlugs(tx, sourceId, [slug]));
   if (has('mention_gazetteer_entries')) Object.assign(removed, await scrubPurgedNameStores(tx, sourceId, [slug]));
