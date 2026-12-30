@@ -13,7 +13,7 @@
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { agentFix, checkError, infoCheck } from '../check-fix.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { brainServes } from '../../../core/access/serves.ts';
 import { credentialReadSources, stdioReadSources } from '../../../core/grants/shared-exposure.ts';
 import { authSourcesFromGrant, grantFromClient, grantFromRow, grantFromTokenRow, type PrincipalGrant } from '../../../core/grants/model.ts';
@@ -110,7 +110,7 @@ async function disabledMemberCredentials(engine: BrainEngine, remote: boolean): 
 async function runAccessReach(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const remote = ctx.remote === true;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   checks.push({ name: 'access_shared_source_unread', ...await sharedSourceUnread(engine, remote).catch(e => checkError('access_shared_source_unread', 'run access_shared_source_unread', e)) });
   checks.push({ name: 'access_disabled_member_credentials', ...await disabledMemberCredentials(engine, remote).catch(e => checkError('access_disabled_member_credentials', 'run access_disabled_member_credentials', e)) });
   return checks;

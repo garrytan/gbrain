@@ -32,7 +32,7 @@
  * (`grammar_chosen`) is not a truncation and is not listed.
  */
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { EXTRACT_MAX_INPUT_CHARS_KEY } from '../../../core/cycle/extract-atoms-input.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../../../core/page-spend.ts';
@@ -70,7 +70,7 @@ const describe = (g: ReceiptGroup): string =>
   `${g.pipeline}/${g.kind}: ${g.pages} page(s) (e.g. ${g.samples.join(', ')}); ${remedy(g) ?? 'see the receipt in page_extraction_state'}`;
 
 async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   try {
     const held = await connectedEngine(ctx).executeRaw<{ page: string; grammars: Record<string, number> | string | null; total: number }>(
       `SELECT p.source_id || ':' || p.slug AS page, s.input_truncated->'grammars' AS grammars, count(*) OVER ()::int AS total

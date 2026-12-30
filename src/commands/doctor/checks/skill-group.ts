@@ -19,7 +19,7 @@ import {
 import { checkVolunteerChannels } from './core-health.ts';
 import { buildRetrievalReflexCheck, buildMemoryVerbsCheck } from './verbs-reflex.ts';
 import type { Check } from '../../doctor.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError, infoCheck } from '../check-fix.ts';
 import { isGbrainManagedSkillsDir } from '../../../core/skill-manifest.ts';
 
@@ -105,7 +105,7 @@ export const resolverHealthEntry: DoctorEntry = {
 
 async function runRetrievalReflex(ctx: DoctorContext): Promise<Check[]> {
   const { engine, fastMode, scope, skillsDir } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 1b. Retrieval Reflex health (#1981, SKILL group — gated). Truthful runtime
   // status: the deterministic pointer layer is on by default; the heartbeat file
@@ -143,7 +143,7 @@ export const retrievalReflexEntry: DoctorEntry = {
 
 async function runSkillConformance(ctx: DoctorContext): Promise<Check[]> {
   const { engine, scope, skillsDir } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 2. Skill conformance (SKILL group — gated)
   if (scope === 'all' && skillsDir) {
