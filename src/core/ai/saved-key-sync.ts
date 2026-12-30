@@ -1,12 +1,13 @@
 /**
  * Keeps a configured gateway on the saved keys the vault holds now, so saving, replacing or removing one needs no
  * restart. The gateway checks on every access (one stat). Only values that came from the vault are touched: a key the
- * gateway got from the environment, config.json or the brain's settings stays.
+ * gateway got from the environment, config.json or the brain's settings stays, unless the saved one goes first. Then it
+ * comes back (`server_keys`) once the saved one is stopped.
  */
 import { loadConfig, type GBrainConfig } from '../config.ts';
-import { mergedProviderEnv } from './provider-env.ts';
+import { mergedProviderEnv, serverProviderKeys } from './provider-env.ts';
 import { RECIPES } from './recipes/index.ts';
-import { SAVED_KEY_PROVIDERS, savedKeysRevision, savedProviderKeys, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
+import { firstSavedKeys, SAVED_KEY_PROVIDERS, savedKeysRevision, savedProviderKeys, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import type { AIGatewayConfig } from './types.ts';
 
 export interface SavedKeySnapshot {
@@ -43,9 +44,10 @@ export function withAllowedSavedKeys(config: AIGatewayConfig): AIGatewayConfig {
   const released = setRedirectedKeys(names);
   const seen = Object.values(seenSavedKeys());
   const fromVault = SAVED_KEY_PROVIDERS.map(p => p.env).filter(name => seen.includes(config.env?.[name] ?? ''));
-  if (fromVault.length + released.length === 0) return config;
-  const own = ownEnv(cfg);
-  const env = { ...config.env };
+  const first = config.server_keys ? firstSavedKeys() : {}; // one saved while the caller built `config` is not in it yet
+  if (fromVault.length + released.length + Object.keys(first).length === 0) return config;
+  const own = { ...ownEnv(cfg), ...config.server_keys, ...first };
+  const env = { ...config.env, ...first };
   for (const name of fromVault) {
     if (own[name]) env[name] = own[name];
     else delete env[name];
@@ -62,12 +64,15 @@ function fileConfig(): GBrainConfig | null {
 
 export function syncSavedProviderKeys<S extends SyncedGateway>(state: S): S {
   if (!state.config || !state.savedKeys || state.savedKeys.revision === savedKeysRevision()) return state;
-  const next = ownEnv(fileConfig());
+  const cfg = fileConfig();
+  const own = state.config.server_keys;
+  const first = own ? firstSavedKeys() : {};
+  const next = { ...ownEnv(cfg), ...own, ...(own ? serverProviderKeys(cfg) : {}), ...first };
   const env = { ...state.config.env };
   let changed = false;
   for (const { env: name } of SAVED_KEY_PROVIDERS) {
     const current = env[name];
-    if (current && current !== state.savedKeys.applied[name]) continue;
+    if (current && current !== state.savedKeys.applied[name] && !first[name]) continue;
     if (current === next[name]) continue;
     if (next[name]) env[name] = next[name];
     else delete env[name];
