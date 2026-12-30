@@ -143,7 +143,7 @@ export async function readUpstreamBaseline(engine: BrainEngine, sourceId: string
 export async function upstreamInDatabase(engine: BrainEngine, sourceId: string, trackingRef: string): Promise<{ baseline?: string; taken: string[] }> {
   const baseline = await readUpstreamBaseline(engine, sourceId);
   const taken = await engine.executeRaw<{ commit: string }>(`SELECT f.target_head AS commit FROM persistence_worktree_refreshes f
-    WHERE ($1 = ANY(f.source_ids) OR f.worktree_id = (SELECT worktree_id FROM persistence_source_bindings WHERE source_id = $1)) AND f.state = 'completed' AND 'refs/remotes/' || f.upstream_ref = $2 ORDER BY f.created_at DESC LIMIT 100`, [sourceId, trackingRef]);
+    WHERE ($1 = ANY(f.source_ids) OR f.worktree_id = (SELECT worktree_id FROM persistence_source_bindings WHERE source_id = $1)) AND f.state = 'completed' AND 'refs/remotes/' || f.upstream_ref = $2 ORDER BY f.created_at DESC LIMIT 1000`, [sourceId, trackingRef]);
   return { baseline: baseline?.tracking_ref === trackingRef ? baseline.sha : undefined, taken: taken.map(t => t.commit) };
 }
 

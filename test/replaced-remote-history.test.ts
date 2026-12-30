@@ -32,7 +32,7 @@ import { retrySourceParkedPushes } from '../src/core/persistence/git-durability-
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
-import { upstreamInDatabase } from '../src/core/sync-upstream-rewrite.ts';
+import { noteUpstreamFromDatabase, upstreamInDatabase } from '../src/core/sync-upstream-rewrite.ts';
 import { workspacePush } from '../src/core/workspace-push.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -273,6 +273,25 @@ describe('a save on a managed source', () => {
     await f.save('after');
     const [hold] = (await readSyncStatus(f.engine, f.alpha)).git_push_holds;
     expect([f.tip(), hold!.codes, hold!.fix.argv!.includes('rebase')]).toEqual([kept, ['upstream_rewritten'], false]);
+  }), 240_000);
+
+  test('a note from the database stays until a newer one contains it, whatever another source knows', managed(async f => {
+    await f.save('before');
+    const { kept, old } = takenOut(f, 'by-hand');
+    const notes = () => git(f.root, 'for-each-ref', '--format=%(objectname)', 'refs/worktree/gbrain/known-*/origin/main').split('\n').filter(Boolean);
+    const note = async (sha: string) => { await baseline(f, sha); await noteUpstreamFromDatabase(f.engine, f.alpha, f.root); return notes(); };
+    expect(await note(old)).toEqual([old]);
+    expect(await note(kept)).toEqual([old]);
+    const next = commitFile(f.root, 'alpha/next.md', page('Next', 'Taken out as well.'));
+    const lock = join(f.root, `.git/refs/worktree/gbrain/known-${next}/origin/main.lock`);
+    mkdirSync(join(lock, '..'), { recursive: true });
+    writeFileSync(lock, '');
+    expect(await note(next)).toEqual([old]);
+    rmSync(lock);
+    expect(await note(next)).toEqual([next]);
+    await baseline(f, kept);
+    await f.save('after');
+    expect([f.tip(), (await f.effects()).at(-1)]).toEqual([kept, 'failed:upstream_rewritten']);
   }), 240_000);
 
   test('the way back from the Rust engine keeps the later of two records, and tells every worktree', managed(async f => {

@@ -56,16 +56,18 @@ const noted = (trackingRef: string): string[] => ['refs/gbrain/*/', 'refs/worktr
 export function* notedTips(trackingRef: string): GitAsk<string[]> {
   return lines((yield ['for-each-ref', '--format', '%(objectname)', ...noted(trackingRef)]).stdout).filter(isSha);
 }
-/** Notes what the brain's database knows, before a push looks at the notes: each commit that no other one of them contains, and those of last time go. */
+/** Notes what the brain's database knows, before a push looks at the notes: each commit that no other one contains. Older notes go only when a newer one contains them. */
 export function* noteFromDatabase(trackingRef: string, known: readonly string[]): GitAsk<void> {
-  if (!known.length) return;
   const own = hadRefs(trackingRef)[1]!, quietly = ['-c', 'core.hooksPath=/dev/null', 'update-ref'];
-  const here = lines((yield ['rev-list', '--no-walk', '--ignore-missing', ...known]).stdout).filter(isSha);
+  const before = new Map(lines((yield ['for-each-ref', '--format', '%(refname) %(objectname)', own.replace('/had/', '/known-*/')]).stdout).filter(Boolean).map(line => line.split(' ') as [string, string]));
+  const all = [...new Set([...known, ...before.values()])];
+  if (!all.length) return;
+  const here = lines((yield ['rev-list', '--no-walk', '--ignore-missing', ...all]).stdout).filter(isSha);
   const newest = here.length > 1 ? lines((yield ['merge-base', '--independent', ...here]).stdout).filter(isSha) : here;
-  const refs = new Map(newest.map(sha => [own.replace('/had/', `/known-${sha.slice(0, 16)}/`), sha]));
-  for (const [ref, sha] of refs) yield [...quietly, ref, sha];
-  if (!refs.size) return;
-  for (const ref of lines((yield ['for-each-ref', '--format', '%(refname)', own.replace('/had/', '/known-*/')]).stdout)) if (ref && !refs.has(ref)) yield [...quietly, '-d', ref];
+  const refs = new Map(newest.map(sha => [own.replace('/had/', `/known-${sha}/`), sha]));
+  let areThere = refs.size > 0;
+  for (const [ref, sha] of refs) if (!before.has(ref)) areThere = (yield [...quietly, ref, sha]).code === 0 && areThere;
+  if (areThere) for (const [ref, sha] of before) if (!refs.has(ref) && here.includes(sha)) yield [...quietly, '-d', ref];
 }
 /** Before another engine takes over: every worktree of the repository can read what the Rust engine noted in this one, on every branch. */
 export function* shareNotes(): GitAsk<void> {
