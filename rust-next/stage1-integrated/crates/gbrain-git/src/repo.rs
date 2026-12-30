@@ -1775,6 +1775,26 @@ impl Repo {
         Ok(all)
     }
 
+    /// The source's files that a save took away after `since`, also one of another brain that came with a merge. If more than one commit took a file
+    /// away, the newest counts.
+    pub fn taken_by_saves(&self, since: &str, to: &str) -> Result<BTreeSet<String>> {
+        let format = format!("--format=%x01%(trailers:key={SAVE},valueonly,unfold)");
+        let mut c = self.git();
+        c.args(["log", "--topo-order", "-z", "--name-only", "--no-renames", "--diff-filter=D", &format, &format!("{since}..{to}"), "--", self.here()]);
+        let (mut seen, mut taken, mut is_save) = (BTreeSet::new(), BTreeSet::new(), false);
+        for part in text(&output(&mut c, b"")?).split('\0') {
+            let part = part.strip_prefix('\n').unwrap_or(part);
+            if let Some(saves) = part.strip_prefix('\u{1}') {
+                is_save = !saves.trim().is_empty();
+            } else if let Some(path) = part.strip_prefix(&self.files.prefix).filter(|p| !p.is_empty()) {
+                if seen.insert(path.to_string()) && is_save {
+                    taken.insert(path.to_string());
+                }
+            }
+        }
+        Ok(taken)
+    }
+
     /// Merges a commit into the branch and the checkout.
     fn take_in(&self, head: &str, there: &str, name: &str) -> Result<Option<Pushed>> {
         let _one = self.alone()?;

@@ -291,6 +291,10 @@ impl Inner {
             }
             self.settle(s, at.as_deref(), &folders)?;
             let ready = self.ready(s, at.as_deref());
+            // Somebody saved it in between.
+            if ready.iter().flat_map(|save| &save.files).any(|f| folders.keeps(f)) {
+                continue;
+            }
             let fits = |path: &str, text: &[u8]| {
                 self.pages.slug(path).is_none()
                     || self
@@ -711,13 +715,18 @@ impl Inner {
         h.odd = std::mem::take(&mut changed.odd);
         let source = &s.place.source;
         let folders = s.kept_out();
-        // A page that somebody took out of Git there stays, so it has to be clear which folders they are.
-        let is_clear = |mut gone: Box<dyn Iterator<Item = &String> + '_>| match folders.why_not() {
-            Some(why) if by != By::Gbrain && gone.any(|path| self.pages.slug(path).is_some()) => Err(Error::Refused(why.into())),
-            _ => Ok(()),
+        // A page that somebody took out of Git there stays, and so does one with a newer text here. So it has to be clear which folders they are.
+        let is_clear = |mut gone: Box<dyn Iterator<Item = &String> + '_>| {
+            let Some(why) = folders.why_not() else { return Ok(()) };
+            let newer: BTreeSet<String> = self.engine.look(|all| {
+                let all = all.values().filter(|w| w.held.is_none() && w.saving.source == *source && h.saves.iter().all(|i| i.id != w.saving.save.id));
+                all.flat_map(|w| w.saving.save.files.iter().map(|f| f.path.clone())).collect()
+            });
+            let stays = |path: &String| self.pages.slug(path).is_some() && (by != By::Gbrain || newer.contains(path));
+            if gone.any(stays) { Err(Error::Refused(why.into())) } else { Ok(()) }
         };
         if changed.anew {
-            if let Some(at) = at.filter(|_| by != By::Gbrain) {
+            if let Some(at) = at {
                 let went: BTreeSet<&String> = changed.moved.iter().map(|m| &m.0).collect();
                 let gone = s.repo.names_between(Some(at), to)?.into_iter();
                 let gone = gone.filter(|(path, was, is)| *was && !is && !went.contains(path));
@@ -752,6 +761,7 @@ impl Inner {
         if !facts.is_empty() {
             self.engine.text_went(source, &facts)?;
         }
+        self.keep_out(source, &folders)?;
         let apart = self.stay_where_saved(s, &changed.moved);
         let went: BTreeSet<String> = changed.moved.iter().map(|m| m.0.clone()).collect();
         let from: BTreeMap<String, String> = changed
@@ -775,7 +785,6 @@ impl Inner {
         if let Some(at) = since.filter(|_| by == By::Others) {
             self.keep_undone(s, at, to, &h.files)?;
         }
-        // What a save took away is gone: another brain can have deleted or purged it.
         if let Some(at) = since.filter(|_| by != By::Gbrain) {
             let gone = h.files.iter().filter(|f| f.bytes.is_none() && !went.contains(&f.path));
             self.keep_untracked(s, &folders, at, to, gone.map(|f| f.path.clone()))?;

@@ -331,7 +331,7 @@ fn nothing_there_is_lost_while_nobody_can_tell_which_folders() {
 
 #[test]
 fn a_file_that_cant_be_read_keeps_no_other_from_staying() {
-    let mut t = Test::new("cant-be-read");
+    let t = Test::new("cant-be-read");
     for path in ["raw/bad.md", "raw/good.md"] {
         t.by_hand(path, Some("a page\n"));
     }
@@ -344,4 +344,52 @@ fn a_file_that_cant_be_read_keeps_no_other_from_staying() {
     t.commits();
     assert_eq!(t.text("raw/good").as_deref(), Some("a page\n"));
     goes(&t, "s1", "b.md", "it goes on\n");
+}
+
+const ELSEWHERE: &str = "tidy up\n\nGbrain-Save: elsewhere-1 0123456789abcdef somebody";
+
+#[test]
+fn what_another_brain_took_away_there_is_gone_after_a_merge_or_a_rebase_too() {
+    for by_merge in [true, false] {
+        let mut t = Test::new(&format!("other-brain-{by_merge}"));
+        for path in ["raw/one.md", "raw/two.md", "raw/ünï.md"] {
+            t.by_hand(path, Some(&format!("{path} said this\n")));
+        }
+        t.commits();
+        says(&t, RAW);
+        let repo = t.repo();
+        git(&repo, &["checkout", "-q", "-b", "other"]);
+        git(&repo, &["rm", "-q", "raw/one.md", "raw/ünï.md"]);
+        git(&repo, &["commit", "-qm", ELSEWHERE]);
+        git(&repo, &["checkout", "-q", "main"]);
+        // Here somebody takes another one out of Git, and it stays.
+        git(&repo, &["rm", "-q", "raw/two.md"]);
+        git(&repo, &["commit", "-qm", "out"]);
+        t.commits();
+        let how: &[&str] = if by_merge { &["merge", "-q", "--no-edit", "other"] } else { &["rebase", "-q", "other"] };
+        git(&repo, how);
+        t.commits();
+        assert_eq!((t.text("raw/one"), t.text("raw/ünï")), (None, None), "{by_merge}");
+        assert_eq!(t.text("raw/two").as_deref(), Some("raw/two.md said this\n"));
+        t.same_again();
+    }
+}
+
+#[test]
+fn a_newer_text_isnt_lost_if_another_brain_moves_the_file_while_nobody_can_tell_which_folders() {
+    let mut t = Test::new("unclear-moved");
+    t.by_hand("raw/old.md", Some("one\ntwo\nthree\n"));
+    t.commits();
+    says(&t, "storage:\n  db_only: [raw/,\n    media/]\n");
+    t.put("s1", "raw/old.md", Some("one\ntwo\nonly here\n"));
+    std::fs::create_dir_all(t.repo().join("archive")).unwrap();
+    git(&t.repo(), &["mv", "raw/old.md", "archive/old.md"]);
+    git(&t.repo(), &["commit", "-qm", ELSEWHERE]);
+    let _ = t.round("s");
+    says(&t, RAW);
+    t.commits();
+    assert_eq!(t.text("raw/old").as_deref(), Some("one\ntwo\nonly here\n"));
+    assert_eq!(t.text("archive/old").as_deref(), Some("one\ntwo\nthree\n"));
+    assert!(!t.history().contains("only here"), "{}", t.history());
+    t.same_again();
 }

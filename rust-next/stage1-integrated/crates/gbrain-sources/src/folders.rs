@@ -87,7 +87,10 @@ impl Inner {
         let source = &s.place.source;
         let v = self.engine.store.snapshot()?;
         let mut pages = Vec::new();
-        for path in gone.filter(|path| folders.has(path)) {
+        let gone: Vec<String> = gone.filter(|path| folders.has(path)).collect();
+        // What a save took away is gone, also if it came from another brain with a merge.
+        let taken = if gone.is_empty() { BTreeSet::new() } else { s.repo.taken_by_saves(at, to)? };
+        for path in gone.into_iter().filter(|path| !taken.contains(path)) {
             let Some(slug) = self.pages.slug(&path) else { continue };
             let page = v.unchecked().page_from(source, &slug, &path)?;
             if let Some((_, page)) = page.filter(|p| p.1.deleted_at.is_none() && p.1.waits == 0 && p.1.path == path) {
