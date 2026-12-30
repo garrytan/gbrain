@@ -81,7 +81,7 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 
 import { rethrowIfAborted } from '../abort-check.ts';
-import { closedMark, closedRank, holdsUnmarkedSql, LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
+import { closedMark, closedRank, holdsClosedRowsSql, holdsUnmarkedSql, isBodyLink, LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
 import { closedMarkAt, closedRanges, closesTheRest } from '../closed-text.ts';
 import { ALIAS_DERIVATION_VERSION, MARKING_MENTION_VERSION, MENTION_EXTRACTOR_VERSION } from './versions.ts';
 
@@ -291,7 +291,7 @@ async function disableSource(engine: BrainEngine, managed: boolean, sourceId: st
 }
 
 interface DuePage { id: number; slug: string; source_id: string; revision: string; title: string | null; type: string | null;
-  compiled_truth: string | null; timeline: string | null; mention_ignore: unknown; frontmatter?: Record<string, unknown> | null; body_storage?: string; unmarked?: boolean; first_marking?: boolean }
+  compiled_truth: string | null; timeline: string | null; mention_ignore: unknown; frontmatter?: Record<string, unknown> | null; body_storage?: string; unmarked?: boolean; links_behind?: boolean; closed_rows?: boolean; first_marking?: boolean }
 
 /** Each target's mention among the blocks added so far: the first one, or the one from the most open text (closed-text.ts). */
 class PageMentionSet {
@@ -749,23 +749,24 @@ function sameGenerations(a: Map<string, SourceGeneration>, b: Map<string, Source
   return true;
 }
 
+/** The closed places of the text that pageMentions scans for an inline page. */
+const inlineClosedRanges = (p: DuePage) => closedRanges(`${p.title ?? ''}\n\n${p.compiled_truth ?? ''}\n\n${p.timeline ?? ''}`);
+
+/** Whether some of a page's text is closed; a segmented page tells by its rows and by the mentions found in it. */
+const holdsClosedText = (p: DuePage, found: readonly Mention[]) => p.body_storage === 'segmented'
+  ? p.closed_rows === true || found.some(m => closedRank(m.origin_field)) : inlineClosedRanges(p).length > 0;
+
 /**
  * Makes link extraction read a page again whose links were stored before they said which closed text states them
  * (closed-mark.ts), when it holds such text; a segmented page's is not looked for. All other pages keep their links.
- * Returns those pages: until their links are marked, nobody can tell which of them covers an open mention, so they stay due.
  */
-async function readAgainWhatIsClosed(engine: BrainEngine, managed: boolean, sourceId: string, pages: DuePage[]): Promise<Set<number>> {
-  const ids = pages.filter(p => p.unmarked && (p.body_storage === 'segmented' || closedRanges(`${p.compiled_truth ?? ''}\n\n${p.timeline ?? ''}`).length)).map(p => Number(p.id));
-  if (!ids.length) return new Set();
+async function readAgainWhatIsClosed(engine: BrainEngine, managed: boolean, sourceId: string, pages: DuePage[]): Promise<void> {
+  const ids = pages.filter(p => p.unmarked && (p.body_storage === 'segmented' || inlineClosedRanges(p).length)).map(p => Number(p.id));
+  if (!ids.length) return;
   await aliasWrite(engine, managed, sourceId, tx => tx.executeRaw(
     `WITH due AS (SELECT id FROM pages WHERE id = ANY($1::int[]) AND links_extracted_at < ${LINKS_MARKED_SINCE_SQL} ORDER BY id FOR NO KEY UPDATE)
      UPDATE pages SET links_extracted_at = NULL FROM due WHERE pages.id = due.id`, [ids]));
-  return new Set(ids);
 }
-
-/** A page from before the marks whose links an earlier pass left to link extraction, or that extraction hasn't read yet: no pass scans it again until they are marked. */
-const WAITS_FOR_ITS_LINKS = `(p.links_extracted_at IS NULL AND (s.mention_version IS NULL OR s.mention_version < ${MARKING_MENTION_VERSION})
-          AND p.created_at < ${LINKS_MARKED_SINCE_SQL} AND ${holdsUnmarkedSql('p')}) IS TRUE`;
 
 /** Marks (in place) those of a page's stored mentions whose first place is closed text, or that its text no longer names while it holds such text; returns them. */
 function markKept<T extends { from_page_id: number; to_slug: string; to_source_id: string; origin_field: string | null }>(rows: T[], pages: DuePage[], found: ReadonlyMap<number, Mention[]>): T[] {
@@ -773,11 +774,11 @@ function markKept<T extends { from_page_id: number; to_slug: string; to_source_i
   return pages.flatMap(p => {
     const own = byPage.get(Number(p.id));
     if (!own) return [];
-    const segmented = p.body_storage === 'segmented';
-    const closed = segmented ? [] : closedRanges(`${p.title ?? ''}\n\n${p.compiled_truth ?? ''}\n\n${p.timeline ?? ''}`);
-    if (!segmented && !closed.length) return [];
+    const mentions = found.get(Number(p.id))!;
+    if (!holdsClosedText(p, mentions)) return [];
+    const closed = p.body_storage === 'segmented' ? [] : inlineClosedRanges(p);
     return own.filter(r => {
-      const m = found.get(Number(p.id))!.find(m => m.source_id === r.to_source_id && m.slug === r.to_slug);
+      const m = mentions.find(m => m.source_id === r.to_source_id && m.slug === r.to_slug);
       const mark = m ? m.origin_field ?? closedMarkAt(closed, m.offset) : 'closed_text';
       if (mark) r.origin_field = mark;
       return mark !== undefined;
@@ -801,14 +802,15 @@ async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: 
     const pages = await engine.executeRaw<DuePage>(
       `SELECT p.id, p.slug, p.source_id, p.knowledge_revision::text AS revision, p.title, p.type, p.compiled_truth, p.timeline,
               p.frontmatter->'mention_ignore' AS mention_ignore, p.body_storage,
-              ${holdsUnmarkedSql('p')} AS unmarked, s.mention_version IS NULL OR s.mention_version < ${MARKING_MENTION_VERSION} AS first_marking
+              ${holdsUnmarkedSql('p')} AS unmarked, p.links_extracted_at IS NULL OR p.links_extracted_at < p.updated_at AS links_behind,
+              p.body_storage = 'segmented' AND ${holdsClosedRowsSql('p')} AS closed_rows, s.mention_version IS NULL OR s.mention_version < ${MARKING_MENTION_VERSION} AS first_marking
          FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
-        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $3 AND ${DUE_PREDICATE} AND NOT ${WAITS_FOR_ITS_LINKS}
+        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $3 AND ${DUE_PREDICATE}
         ORDER BY p.id LIMIT $4`, [sourceId, MENTION_EXTRACTOR_VERSION, after, Math.min(RECONCILE_BATCH, remainingBudget)]);
     if (!pages.length) return;
     after = pages[pages.length - 1]!.id;
     const found = new Map<number, Mention[]>();
-    let readable: DuePage[] = [];
+    const readable: DuePage[] = [];
     for (const p of pages) {
       try {
         found.set(Number(p.id), await pageMentions(engine, p, gazetteer,
@@ -824,12 +826,7 @@ async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: 
       }
     }
     if (!readable.length) continue;
-    const waiting = await readAgainWhatIsClosed(engine, managed, sourceId, readable);
-    if (waiting.size) {
-      result.skipped += waiting.size;
-      readable = readable.filter(p => !waiting.has(Number(p.id)));
-      if (!readable.length) continue;
-    }
+    await readAgainWhatIsClosed(engine, managed, sourceId, readable);
     await opts.beforePublish?.(readable.map(p => Number(p.id)));
     // #7031: on a belief-covered source the link changes are an unmanaged projection point, like derived links; the
     // page keys are locked first, as every publisher locks them before the page rows.
@@ -844,10 +841,10 @@ async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: 
         [readable.map(p => p.id)])).map(r => [Number(r.id), r.revision]));
       const fresh = readable.filter(p => current.get(Number(p.id)) === p.revision);
       if (!fresh.length) return { fresh: 0, created: 0, removed: 0 };
-      const every = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean; active: boolean; before_marks: boolean | null; origin_field: string | null }>(
+      const every = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean; active: boolean; before_marks: boolean | null; body: boolean; origin_field: string | null }>(
         `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id, l.origin_field, t.source_id = ANY($2::text[]) AS active,
                 (l.link_source = 'mentions' AND (l.link_kind IS NULL OR l.link_kind = 'plain')) AS plain,
-                l.link_source = 'mentions' AND l.created_at < ${LINKS_MARKED_SINCE_SQL} AS before_marks
+                ${isBodyLink('l')} AS body, l.link_source = 'mentions' AND l.created_at < ${LINKS_MARKED_SINCE_SQL} AS before_marks
            FROM links l JOIN pages t ON t.id = l.to_page_id
           WHERE l.from_page_id = ANY($1::int[])`,
         [fresh.map(p => p.id), active]);
@@ -857,10 +854,12 @@ async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: 
       const existing = rows.filter(r => r.plain);
       // One link per page pair: a pair another producer already links (markdown, frontmatter, typed_ner, manual) gets no plain mention.
       // A cross-source mention is also covered by an explicit link to the same slug in any source (the resolver may pick another twin).
-      // A link from closed text covers only a mention that isn't from more open text (closed-text.ts).
+      // A link from closed text covers only a mention that isn't from more open text (closed-text.ts). So does one that link extraction has yet to read on a page with such text.
+      const unsure = new Set(fresh.filter(p => (p.unmarked || p.links_behind) && holdsClosedText(p, found.get(Number(p.id)) ?? [])).map(p => Number(p.id)));
+      const rankOf = (r: (typeof rows)[number]) => r.body && unsure.has(Number(r.from_page_id)) ? closedRank('closed_text') : closedRank(r.origin_field);
       const coverRank = new Map<string, number>();
       for (const r of rows) if (!r.plain) for (const key of [`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`, `${r.from_page_id}\0*\0${r.to_slug}`]) {
-        coverRank.set(key, Math.min(coverRank.get(key) ?? Infinity, closedRank(r.origin_field)));
+        coverRank.set(key, Math.min(coverRank.get(key) ?? Infinity, rankOf(r)));
       }
       const covered = (key: string, m: Mention) => (coverRank.get(key) ?? Infinity) <= closedRank(m.origin_field);
       const wantKey = (pageId: number, m: Mention) => `${pageId}\0${m.source_id}\0${m.slug}\0${m.origin_field ?? ''}`;

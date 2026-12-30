@@ -1095,11 +1095,8 @@ function orOwnPrivateFacts(r: StoredReference, open: string): string {
 }
 export const closedLinkFilterForCaller = (linkAlias: string): string => closedReferenceFilterForCaller(storedLink(linkAlias));
 /** closedLinkFilterForCaller for a statement that goes over every link: what it reads links from, and the filter on them. */
-export function everyLinkForCaller(linkAlias: string): { from: string; open: string } {
-  if (callerIsOwner()) return { from: 'links', open: 'TRUE' };
-  const sources = privateFactSources();
-  return { from: linksBesideClosedRowsSql(sources), open: orOwnPrivateFacts(storedLink(linkAlias), openBesideClosedRowsSql(linkAlias, sources)) };
-}
+export const everyLinkSourceForCaller = (): string => callerIsOwner() ? 'links' : linksBesideClosedRowsSql(privateFactSources());
+export const everyLinkFilterForCaller = (linkAlias: string): string => callerIsOwner() ? 'TRUE' : orOwnPrivateFacts(storedLink(linkAlias), openBesideClosedRowsSql(linkAlias, privateFactSources()));
 export const closedWantedFilterForCaller = (alias: string): string => closedReferenceFilterForCaller(storedWanted(alias));
 
 /** Check the actual origin, independently of joins that redact its source. */

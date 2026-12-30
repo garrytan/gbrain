@@ -32,7 +32,7 @@ import { PageMissingError } from '../core/engine-errors.ts';
 import type { Page } from '../core/types.ts';
 import { extractCodeRefs, type CodeRef } from '../core/link-extraction.ts';
 import { closedRank, type ClosedMark } from '../core/closed-mark.ts';
-import { blankClosed, closedRanges, closesTheRest } from '../core/closed-text.ts';
+import { blankClosed, closedRanges, unclosedAt } from '../core/closed-text.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
 import { bodyLines } from '../core/page-body/segment-lines.ts';
@@ -59,19 +59,27 @@ export interface ReconcileLinksResult {
 async function pageCodeRefs(engine: BrainEngine, page: Page): Promise<PlacedCodeRef[]> {
   if (!isSegmentedPage(page)) return placedCodeRefs((page.compiled_truth || '') + '\n' + (page.timeline || ''));
   const refs = new Map<string, PlacedCodeRef>();
-  let at = 0;
-  let closed = false;
-  for await (const lines of bodyLines(engine, page)) {
-    const text = lines.join('\n');
+  let at = 0, held = '', rest = false;
+  const take = (text: string) => {
     for (const ref of placedCodeRefs(text)) {
-      const mark = closed ? 'closed_text' as const : ref.mark, prior = refs.get(ref.path);
+      const mark = rest ? 'closed_text' : ref.mark, prior = refs.get(ref.path);
       if (prior && closedRank(prior.mark) <= closedRank(mark)) continue;
       const path = Buffer.from(ref.path, 'utf8').toString('utf8');
       refs.set(path, { path, line: ref.line, index: ref.index + at, mark });
     }
-    closed ||= closesTheRest(text);
     at += text.length + 1;
+  };
+  // A block starts outside a table, so its last line, which comes with the next block, closes one; a marker that is still open then is never closed.
+  for await (const lines of bodyLines(engine, page)) {
+    const before = held.length;
+    held += lines.join('\n');
+    const unclosed: number = rest ? -1 : unclosedAt(held);
+    if (unclosed >= before) { held += '\n'; continue; }
+    take(held);
+    held = '';
+    rest ||= unclosed !== -1;
   }
+  if (held) take(held);
   return [...refs.values()];
 }
 
@@ -81,8 +89,8 @@ function placedCodeRefs(text: string): PlacedCodeRef[] {
   const refs = extractCodeRefs(text), closed = refs.length ? closedRanges(text) : [];
   if (!closed.length) return refs;
   const open = new Map(extractCodeRefs(blankClosed(text, closed)).map(ref => [ref.path, ref]));
-  const readable = new Set(extractCodeRefs(blankClosed(text, closed, 'closed_text')).map(ref => ref.path));
-  return refs.map(ref => open.get(ref.path) ?? { ...ref, mark: readable.has(ref.path) ? 'private_fact' : 'closed_text' });
+  const own = new Map(extractCodeRefs(blankClosed(text, closed, 'closed_text')).map(ref => [ref.path, ref]));
+  return refs.map(ref => open.get(ref.path) ?? (own.has(ref.path) ? { ...own.get(ref.path)!, mark: 'private_fact' } : { ...ref, mark: 'closed_text' }));
 }
 
 export interface ReconcileLinksOpts {

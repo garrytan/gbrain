@@ -46,10 +46,10 @@ const MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE ke
 
 /**
  * SQL expressions of one stored reference: its mark, the text beside it and the page that states it. `named`: that text is
- * only a name, so any closed row of its page counts. `earlier`: another place that tells the page held closed rows.
+ * only a name, so any closed row of its page counts. `before`: closed whatever the page holds now.
  */
 export interface StoredReference {
-  mark: string; context: string; page: string; unread: (page: string) => string; named: string; earlier?: (privateSources: readonly string[]) => string;
+  mark: string; context: string; page: string; unread: (page: string) => string; named: string; before?: (privateSources: readonly string[]) => string;
 }
 
 /**
@@ -60,12 +60,12 @@ export interface StoredReference {
 function unreadClosedSql(r: StoredReference, privateSources: readonly string[]): string {
   const beside = besideSql(r.context);
   const tells = (row: string) => `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
-  return `EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread('cp')}
+  return `(EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread('cp')}
     AND (EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = cp.source_id AND cf.source_markdown_slug = cp.slug AND ${closedFactSql(privateSources)} AND ${tells('cf.fact')})
-      OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells('ct.claim')})${r.earlier ? ` OR ${r.earlier(privateSources)}` : ''}))`;
+      OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells('ct.claim')})))${r.before ? ` OR ${r.before(privateSources)}` : ''})`;
 }
-/** A link read from a file stores its name in one of two phrases (commands/extract.ts). */
-const besideSql = (context: string) => `regexp_replace(lower(replace(${context}, '\\|', '|')), '^(markdown link|wikilink \\(basename match\\)): \\[(.*)\\]$', '\\2')`;
+/** A link read from a file stores its name in one of two phrases (commands/extract.ts), one to a code page its path in another (commands/reconcile-links.ts). */
+const besideSql = (context: string) => `regexp_replace(regexp_replace(lower(replace(${context}, '\\|', '|')), '^(markdown link|wikilink \\(basename match\\)): \\[(.*)\\]$', '\\2'), '^cited at ', '')`;
 const rowTextSql = (text: string) => `btrim(lower(regexp_replace(${text}, '\\s+', ' ', 'g')))`;
 /** The stored text is 120 characters to each side of a link, or only the name: it holds the row, lies in it, or holds one end of it. */
 const overlapsSql = (text: string, beside: string) => `(strpos(${text}, ${beside}) > 0 OR strpos(${beside}, left(${text}, 24)) > 0 OR strpos(${beside}, right(${text}, 24)) > 0)`;
@@ -111,7 +111,7 @@ export function openBesideClosedRowsSql(l: string, privateSources: readonly stri
 const bodyUnread = (page: string) => `(${page}.links_extracted_at < ${MARKED_SINCE_SQL} OR ${page}.links_extracted_at IS NULL AND ${MARKED_SINCE_SQL} IS NOT NULL)`;
 const mentionsUnread = (page: string) => `(${MARKED_SINCE_SQL} IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM page_mention_state cs WHERE cs.page_id = ${page}.id AND cs.mention_version >= ${MARKING_MENTION_VERSION}))`;
-const isBodyLink = (l: string) => `(${l}.link_source IS NULL OR ${l}.link_source IN ('markdown', 'wikilink-resolved'))`;
+export const isBodyLink = (l: string) => `(${l}.link_source IS NULL OR ${l}.link_source IN ('markdown', 'wikilink-resolved'))`;
 /** The mention pass writes the plain ones again and marks the others (mentions/pass.ts). */
 const isMention = (l: string) => `(${l}.link_source = 'mentions')`;
 /** Links that no pass reads again: only their own date tells whether they could be marked. */
@@ -125,22 +125,26 @@ export const storedLink = (l: string): StoredReference => ({
 export const storedWanted = (w: string): StoredReference => ({
   mark: wantedMarkSql(w), context: `${w}.context`, page: `${w}.origin_page_id`, unread: page => `(${w}.producer = 'body' AND ${bodyUnread(page)})`, named: 'false',
 });
-/** A link of the belief ledger: a link event or dated transition `e` on the page of its stream. What was recorded without marks is closed when that page holds or held a closed row. */
-export const recordedLink = (e: string): StoredReference => ({
-  mark: `(${e}.value->>'origin_field')`, context: `COALESCE(${e}.value->>'context', '')`,
-  page: `(SELECT ep.id FROM pages ep WHERE ep.source_id = ${e}.source_id AND ep.slug = ${e}.slug)`,
-  unread: () => `((${e}.subject_kind = 'link_transition' OR COALESCE(${e}.subject_key::jsonb->>4, 'markdown') IN ('markdown', 'wikilink-resolved', 'mentions', 'mcp-remote-mention')) AND ${e}.recorded_at < ${MARKED_SINCE_SQL})`,
-  named: 'true',
-  earlier: privateSources => `EXISTS (SELECT 1 FROM belief_events was WHERE was.source_id = ${e}.source_id AND was.slug = ${e}.slug AND (was.subject_kind = 'take' AND was.value->>'holder' <> 'world'
-        OR was.subject_kind = 'fact' AND was.visibility <> 'world'${privateSources.length ? ` AND was.source_id NOT IN (${privateSources.map(id => `'${id}'`).join(', ')})` : ''}))`,
-});
+/** A link of the belief ledger: a link event or dated transition `e`. What was recorded without marks is closed when the page of its stream holds or held a closed row, or has another name now. */
+export const recordedLink = (e: string): StoredReference => {
+  const page = `(SELECT ep.id FROM pages ep WHERE ep.source_id = ${e}.source_id AND ep.slug = ${e}.slug)`;
+  const unmarked = `((${e}.subject_kind = 'link_transition' OR COALESCE(${e}.subject_key::jsonb->>4, 'markdown') IN ('markdown', 'wikilink-resolved', 'mentions', 'mcp-remote-mention')) AND ${e}.recorded_at < ${MARKED_SINCE_SQL})`;
+  return {
+    mark: `(${e}.value->>'origin_field')`, context: `COALESCE(${e}.value->>'context', '')`, page, unread: () => unmarked, named: 'true',
+    before: privateSources => `(${unmarked} AND (${page} IS NULL OR EXISTS (SELECT 1 FROM belief_events was WHERE was.source_id = ${e}.source_id AND was.slug = ${e}.slug AND (was.subject_kind = 'take' AND was.value->>'holder' <> 'world'
+        OR was.subject_kind = 'fact' AND (was.event_type = 'fact.withdrawn' OR was.visibility <> 'world'${privateSources.length ? ` AND was.source_id NOT IN (${privateSources.map(id => `'${id}'`).join(', ')})` : ''})))))`,
+  };
+};
 /** Whether page `alias` still holds links or wanted references without marks from its own text. */
 export const holdsUnmarkedSql = (alias: string): string => `(${bodyUnread(alias)} AND (EXISTS (SELECT 1 FROM links ul WHERE (ul.origin_page_id = ${alias}.id OR ul.origin_page_id IS NULL AND ul.from_page_id = ${alias}.id)
     AND ${isBodyLink('ul')} AND ${markOpenSql(storedLink('ul'))}) OR EXISTS (SELECT 1 FROM wanted_links uw WHERE uw.origin_page_id = ${alias}.id AND uw.producer = 'body' AND ${wantedMarkSql('uw')} IS NULL)))`;
-/** Whether the links or mentions of page `alias` were read before they were marked. */
-export const unreadPageSql = (alias: string): string => `(${bodyUnread(alias)} OR ${mentionsUnread(alias)})`;
-/** Links read from text, by this program or by a remote caller's save. */
-export const readFromTextSql = (l: string): string => `(${isBodyLink(l)} OR ${isMention(l)} OR ${isDatedLink(l)})`;
+/**
+ * Marks the links page `$1` states that a read holds back for want of a mark, before they go over to page `$2`: what was
+ * open stays open there and what was closed stays closed. The page's facts and takes may have gone over already.
+ */
+export const SETTLE_LINKS_SQL = ((r: StoredReference) => `UPDATE links l SET origin_field = 'closed_text' FROM pages p
+  WHERE p.id = $1::bigint AND (l.origin_page_id = p.id OR l.origin_page_id IS NULL AND l.from_page_id = p.id) AND ${markOpenSql(r)}
+    AND (${unreadClosedSql(r, [])} OR ${unreadClosedSql({ ...r, page: '$2::bigint', unread: () => r.unread('p') }, [])})`)(storedLink('l'));
 /** Whether page `alias` holds a facts row or take that not everybody reads. */
 export const holdsClosedRowsSql = (alias: string): string => `(EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = ${alias}.source_id AND cf.source_markdown_slug = ${alias}.slug AND ${closedFactSql([])})
     OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = ${alias}.id AND ${CLOSED_TAKE_SQL}))`;

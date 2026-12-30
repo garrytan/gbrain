@@ -101,7 +101,7 @@ function linkIdentity(subjectKey: string): string {
   return JSON.stringify([link[1], link[2], link[3], link[5]]);
 }
 
-/** Which link events tell of a link that only closed text states (closed-mark.ts): the event says so, or the link's last recorded state does; a date of a link that no event states goes by its own. */
+/** Which link events tell of a link that only closed text states (closed-mark.ts): the event says so, or the link's last recorded state does; a date needs a link that open text states. */
 async function closedLinkEvents(engine: BrainEngine, sourceId: string, events: readonly BeliefHistoryRow[]): Promise<(event: BeliefHistoryRow) => boolean> {
   const links = events.filter(e => e.subject_kind === 'link' || e.subject_kind === 'link_transition');
   if (!links.length) return () => false;
@@ -110,9 +110,7 @@ async function closedLinkEvents(engine: BrainEngine, sourceId: string, events: r
     FROM belief_events e WHERE e.source_id = $1 AND e.slug = ANY($2::text[]) AND e.subject_kind IN ('link', 'link_transition') AND e.value IS NOT NULL`, [sourceId, [...new Set(links.map(e => e.slug))]]);
   const closed = new Set<string | number>(stated.filter(l => l.open !== true).flatMap(l => (l.last ? [Number(l.id), l.subject_key] : [Number(l.id)])));
   const last = stated.filter(l => l.last && !l.dated), open = new Set(last.filter(l => !closed.has(l.subject_key)).map(l => linkIdentity(l.subject_key)));
-  const known = new Set(last.map(l => linkIdentity(l.subject_key)));
-  const onlyClosed = (key: string) => (known.has(linkIdentity(key)) ? !open.has(linkIdentity(key)) : closed.has(key));
-  return e => (e.subject_kind === 'link_transition' ? onlyClosed(e.subject_key) : e.subject_kind === 'link' && (closed.has(e.id) || closed.has(e.subject_key)));
+  return e => (e.subject_kind === 'link_transition' ? !open.has(linkIdentity(e.subject_key)) || closed.has(Number(e.id)) : e.subject_kind === 'link' && (closed.has(Number(e.id)) || closed.has(e.subject_key)));
 }
 
 export async function readBeliefHistory(engine: BrainEngine, q: BeliefHistoryQuery): Promise<BeliefHistoryRow[]> {

@@ -59,7 +59,7 @@ import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown
 import { slugifySegment } from '../sync.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
-import { CLOSED_MARKS_SQL, holdsClosedRowsSql, readFromTextSql, unreadPageSql } from '../closed-mark.ts';
+import { CLOSED_MARKS_SQL, SETTLE_LINKS_SQL } from '../closed-mark.ts';
 import { keepFactReadersWithoutLinks } from '../facts/gone-page-readers.ts';
 import { logPhantomEvent, type PhantomOutcome } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
@@ -635,13 +635,7 @@ export async function movePhantomFacts(
  */
 export async function mergePhantomLinks(engine: BrainEngine, phantomId: number, canonicalId: number): Promise<void> {
   await keepFactReadersWithoutLinks(engine, phantomId);
-  // The phantom's text isn't read again: its links without marks are closed when a row not everybody reads came with them (closed-mark.ts).
-  await engine.executeRaw(
-    `UPDATE links l SET origin_field = 'closed_text' FROM pages p
-      WHERE p.id = $1 AND (l.origin_page_id = p.id OR l.origin_page_id IS NULL AND l.from_page_id = p.id) AND ${readFromTextSql('l')} AND COALESCE(l.origin_field, '') NOT IN (${CLOSED_MARKS_SQL})
-        AND ${unreadPageSql('p')} AND EXISTS (SELECT 1 FROM pages c WHERE c.id IN ($1, $2) AND ${holdsClosedRowsSql('c')})`,
-    [phantomId, canonicalId],
-  );
+  await engine.executeRaw(SETTLE_LINKS_SQL, [phantomId, canonicalId]);
   // Of two links that become one, the open one stays.
   await engine.executeRaw(
     `DELETE FROM links d USING links l

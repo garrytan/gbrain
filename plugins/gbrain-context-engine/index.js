@@ -6330,12 +6330,34 @@ var init_owner_only = __esm(() => {
 
 // src/core/search/meeting-timeline-access.ts
 var init_meeting_timeline_access = () => {};
+
+// src/core/mentions/versions.ts
+var MARKING_MENTION_VERSION = 9;
+
 // src/core/closed-mark.ts
-var LINKS_MARKED_SINCE_KEY = "_internal.links_marked_since", LINKS_MARKED_SINCE_SQL, MARKED_SINCE_SQL;
+function unreadClosedSql(r, privateSources) {
+  const beside = besideSql(r.context);
+  const tells = (row) => `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
+  return `(EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread("cp")}
+    AND (EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = cp.source_id AND cf.source_markdown_slug = cp.slug AND ${closedFactSql(privateSources)} AND ${tells("cf.fact")})
+      OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells("ct.claim")})))${r.before ? ` OR ${r.before(privateSources)}` : ""})`;
+}
+var CLOSED_MARKS_SQL = "'private_fact', 'closed_text'", LINKS_MARKED_SINCE_KEY = "_internal.links_marked_since", LINKS_MARKED_SINCE_SQL, MARKED_SINCE_SQL, besideSql = (context) => `regexp_replace(regexp_replace(lower(replace(${context}, '\\|', '|')), '^(markdown link|wikilink \\(basename match\\)): \\[(.*)\\]$', '\\2'), '^cited at ', '')`, rowTextSql = (text) => `btrim(lower(regexp_replace(${text}, '\\s+', ' ', 'g')))`, overlapsSql = (text, beside) => `(strpos(${text}, ${beside}) > 0 OR strpos(${beside}, left(${text}, 24)) > 0 OR strpos(${beside}, right(${text}, 24)) > 0)`, closedFactSql = (privateSources) => `cf.row_num IS NOT NULL AND (${privateSources.length ? `(cf.visibility <> 'world' AND cf.source_id NOT IN (${privateSources.map((id) => `'${id}'`).join(", ")}))` : `cf.visibility <> 'world'`} OR cf.expired_at IS NOT NULL)`, CLOSED_TAKE_SQL = `(ct.holder <> 'world' OR NOT ct.active)`, markOpenSql = (r) => `COALESCE(${r.mark}, '') NOT IN (${CLOSED_MARKS_SQL})`, bodyUnread = (page) => `(${page}.links_extracted_at < ${MARKED_SINCE_SQL} OR ${page}.links_extracted_at IS NULL AND ${MARKED_SINCE_SQL} IS NOT NULL)`, mentionsUnread = (page) => `(${MARKED_SINCE_SQL} IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM page_mention_state cs WHERE cs.page_id = ${page}.id AND cs.mention_version >= ${MARKING_MENTION_VERSION}))`, isBodyLink = (l) => `(${l}.link_source IS NULL OR ${l}.link_source IN ('markdown', 'wikilink-resolved'))`, isMention = (l) => `(${l}.link_source = 'mentions')`, isDatedLink = (l) => `(${l}.link_source = 'mcp-remote-mention')`, storedLink = (l) => ({
+  mark: `${l}.origin_field`,
+  context: `COALESCE(${l}.context, '')`,
+  page: `COALESCE(${l}.origin_page_id, ${l}.from_page_id)`,
+  unread: (page) => `CASE WHEN ${isBodyLink(l)} THEN ${bodyUnread(page)} WHEN ${isMention(l)} THEN ${mentionsUnread(page)}
+      WHEN ${isDatedLink(l)} THEN ${l}.created_at < ${MARKED_SINCE_SQL} ELSE false END`,
+  named: isMention(l)
+}), SETTLE_LINKS_SQL;
 var init_closed_mark = __esm(() => {
   LINKS_MARKED_SINCE_SQL = `(SELECT value::timestamptz FROM config WHERE key = '${LINKS_MARKED_SINCE_KEY}')`;
   MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE key = 'version'), '0')::integer < 365 THEN 'infinity'::timestamptz
   ELSE max(value) FILTER (WHERE key = '${LINKS_MARKED_SINCE_KEY}')::timestamptz END FROM config WHERE key IN ('version', '${LINKS_MARKED_SINCE_KEY}'))`;
+  SETTLE_LINKS_SQL = ((r) => `UPDATE links l SET origin_field = 'closed_text' FROM pages p
+  WHERE p.id = $1::bigint AND (l.origin_page_id = p.id OR l.origin_page_id IS NULL AND l.from_page_id = p.id) AND ${markOpenSql(r)}
+    AND (${unreadClosedSql(r, [])} OR ${unreadClosedSql({ ...r, page: "$2::bigint", unread: () => r.unread("p") }, [])})`)(storedLink("l"));
 });
 
 // src/core/search/private-visibility.ts

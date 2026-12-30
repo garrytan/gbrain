@@ -60,8 +60,10 @@ export function closedRanges(text: string): ClosedRange[] {
   return out;
 }
 
+/** Where a marker stands in `text` that nothing in it closes, or -1. */
+export const unclosedAt = (text: string): number => protectedRegions(text, PROTECTED_PAIRS).truncatedAt;
 /** Whether a marker in `text` is never closed, so all that follows it in the page's region is closed too. */
-export const closesTheRest = (text: string): boolean => protectedRegions(text, PROTECTED_PAIRS).truncatedAt !== -1;
+export const closesTheRest = (text: string): boolean => unclosedAt(text) !== -1;
 
 /** The mark of the place at `offset`, or undefined where the text is open. */
 export function closedMarkAt(ranges: readonly ClosedRange[], offset: number): ClosedMark | undefined {

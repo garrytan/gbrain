@@ -19,6 +19,8 @@ import { entityAnchoredPages } from '../src/core/search/entity-anchor.ts';
 import { namesHiddenLink } from '../src/core/trust/hidden-inputs.ts';
 import { runMentionPass } from '../src/core/mentions/pass.ts';
 import { v365 } from '../src/core/schema-migrations/v365-links-marked-since.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { conversationBody } from './helpers/conversation-page.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { beliefBrain, beliefEngineCase, beliefPage } from './helpers/belief-ledger.ts';
@@ -72,20 +74,27 @@ for (const kind of testBackends()) describe(`closed links beside the plain reads
     expect([await open(a, b), await open(a, c)]).toEqual([[false], [true]]);
   });
 
-  test('a page whose links are read again first keeps its mentions due until then', async () => {
+  test('an open name gets its own link beside a written one that is not marked yet, and the page is read again once', async () => {
     const [a, b] = [await page('people/alice-example', `${table(['Alice met [[people/bob-vetch]]', 'private'])}\n\nBob Vetch is a friend.`), await page('people/bob-vetch')];
     await privateFact('people/alice-example', 'Alice met [[people/bob-vetch]]');
     await link(a, b, { context: 'Alice met [[people/bob-vetch]]' });
     await upgraded();
-    expect(await runMentionPass(engine)).toMatchObject({ skipped: 1, remaining: 1, state: 'pending' });
-    expect(await open(a, b)).toEqual([false]);
-    // It waits without taking a place in the next pass, however small that is.
-    await page('people/dora-example', 'Bob Vetch called.');
-    expect(await runMentionPass(engine, { maxPages: 1 })).toMatchObject({ pages: 1, created: 1, skipped: 0, remaining: 1, state: 'pending' });
-    await engine.executeRaw(`UPDATE links SET origin_field = 'private_fact' WHERE link_source <> 'mentions'`);
-    await engine.markPagesExtractedBatch([{ slug: 'people/alice-example', source_id: 'default' }], new Date().toISOString());
-    expect(await runMentionPass(engine)).toMatchObject({ skipped: 0, remaining: 0, state: 'complete' });
-    expect(await open(a, b)).toEqual([false, true]);
+    // One page at a time: no page keeps its place in the next pass.
+    for (let i = 0; i < 2; i++) expect(await runMentionPass(engine, { maxPages: 1 })).toMatchObject({ pages: 1, skipped: 0 });
+    expect(await runMentionPass(engine)).toMatchObject({ pages: 0, skipped: 0, remaining: 0, state: 'complete' });
+    expect([await open(a, b), await field(a, b)]).toEqual([[false, true], [null, null]]);
+    expect((await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE links_extracted_at IS NULL')).map(r => r.slug)).toEqual(['people/alice-example']);
+  });
+
+  test('a name in the open gets its link when a save closed the written one and its links are not read yet', async () => {
+    const [a, b] = [await page('people/alice-example', 'Alice met [[people/bob-vetch]].'), await page('people/bob-vetch')];
+    await link(a, b, { context: 'Alice met [[people/bob-vetch]].' });
+    await engine.executeRaw(`UPDATE pages SET links_extracted_at = now() - interval '1 minute', updated_at = now() - interval '1 hour'`);
+    await runMentionPass(engine);
+    expect(await field(a, b)).toEqual([null]);
+    await page('people/alice-example', `${table(['Alice met [[people/bob-vetch]]', 'private'])}\n\nBob Vetch is a friend.`);
+    await runMentionPass(engine);
+    expect((await engine.executeRaw<{ s: string; f: string | null }>('SELECT link_source AS s, origin_field AS f FROM links WHERE from_page_id = $1 ORDER BY id', [a]))).toContainEqual({ s: 'mentions', f: null });
   });
 
   test('a code reference that only a private row names is marked, both ways', async () => {
@@ -98,29 +107,41 @@ for (const kind of testBackends()) describe(`closed links beside the plain reads
     expect(rows.find(r => r.to === 'src-core-both-ts')!.context).toBe('cited at src/core/both.ts:7');
   });
 
-  test('two pages become one: the open link stays, and what was never marked stays closed until the page is read again', async () => {
-    const [old, kept, b, c] = [await page('people/old-example'), await page('people/kept-example'), await page('people/bob-vetch'), await page('people/carl-thistle')];
+  test('a code reference of a page kept in segments is as open as its row, or the text after the table', async () => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    const slug = 'guides/long-example', names = ['dated', 'open', 'secret', 'world'];
+    await importFromContent(engine, slug, `---\ntype: guide\ntitle: Long Example\n---\n\nRead src/core/open.ts first.\n\n${conversationBody(2_600_000, { seed: 1 })}\n\n${table(['See src/core/world.ts', 'world'], ['See src/core/secret.ts', 'private'])}\n\n<!-- timeline -->\n\n- **2026-01-02** | Read src/core/dated.ts\n`, { noEmbed: true, sourceId: 'default' });
+    expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.body_storage).toBe('segmented');
+    for (const name of names) await engine.putPage(`src-core-${name}-ts`, { type: 'code', page_kind: 'code', title: name, compiled_truth: 'code', timeline: '' });
+    await runReconcileLinks(engine);
+    const rows = await engine.executeRaw<{ to: string; f: string }>(`SELECT t.slug AS "to", l.origin_field AS f FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE f.slug = $1 ORDER BY 1`, [slug]);
+    expect(rows.map(r => [r.to, r.f])).toEqual(names.map(name => [`src-core-${name}-ts`, name === 'secret' ? 'private_fact' : 'compiled_truth']));
+  }, 120_000);
+
+  test('two pages become one: the open link stays open, what was never marked stays closed, and neither waits for the kept page', async () => {
+    const [old, kept, b, c, d] = [await page('people/old-example'), await page('people/kept-example'), await page('people/bob-vetch'), await page('people/carl-thistle'), await page('people/dana-example')];
     await link(old, b, { context: 'rows with Bob on Sundays' }); await link(kept, b, { field: 'private_fact' });
-    await link(old, c, { context: 'met Carl in secret' });
+    await link(old, c, { context: 'met Carl in secret' }); await link(old, d, { context: 'plays chess with Dana' });
     await upgraded();
     await engine.markPagesExtractedBatch([{ slug: 'people/kept-example', source_id: 'default' }], new Date().toISOString());
+    // The page's facts went over before its links.
     await privateFact('people/kept-example', 'met Carl in secret');
     await engine.transaction(tx => movePageRows(tx, old, kept));
-    expect([await open(kept, b), await open(kept, c)]).toEqual([[true], [false]]);
-    expect((await engine.executeRaw<{ due: boolean }>('SELECT links_extracted_at IS NULL AS due FROM pages WHERE id = $1', [kept]))[0]!.due).toBe(true);
+    expect([await open(kept, b), await open(kept, c), await open(kept, d)]).toEqual([[true], [false], [true]]);
+    expect([await field(kept, c), await field(kept, d)]).toEqual([['closed_text'], [null]]);
+    expect((await engine.executeRaw<{ due: boolean }>('SELECT links_extracted_at IS NULL AS due FROM pages WHERE id = $1', [kept]))[0]!.due).toBe(false);
   });
 
   test('a stray page joins its real one the same way', async () => {
-    const [stray, real, b, c, d] = [await page('people/alice'), await page('people/alice-example'), await page('people/bob-vetch'), await page('people/carl-thistle'), await page('people/dana-example')];
-    await engine.executeRaw('UPDATE links SET origin_field = NULL');
+    const [stray, real, b, c, d, e] = [await page('people/alice'), await page('people/alice-example'), await page('people/bob-vetch'), await page('people/carl-thistle'), await page('people/dana-example'), await page('people/erin-example')];
     await link(b, stray, { origin: b }); await link(b, real, { origin: b, field: 'closed_text' });
     await link(c, stray, { origin: c, field: 'private_fact' }); await link(c, real, { origin: c });
-    await link(stray, d, { origin: stray, context: 'met Dana in secret' });
+    await link(stray, d, { origin: stray, context: 'met Dana in secret' }); await link(stray, e, { origin: stray, context: 'plays chess with Erin' });
     await upgraded();
     await engine.markPagesExtractedBatch(['people/bob-vetch', 'people/carl-thistle', 'people/alice-example'].map(slug => ({ slug, source_id: 'default' })), new Date().toISOString());
     await privateFact('people/alice-example', 'met Dana in secret');
     await engine.transaction(tx => mergePhantomLinks(tx, stray, real));
-    expect([await field(b, real), await field(c, real), await field(real, d)]).toEqual([[null], [null], ['closed_text']]);
+    expect([await field(b, real), await field(c, real), await field(real, d), await field(real, e)]).toEqual([[null], [null], ['closed_text'], [null]]);
   });
 
   test('an answer made with a closed link, relationship state and the pages around an entity leave it to those who read it', async () => {
@@ -149,5 +170,21 @@ for (const engineCase of testBackends().map(beliefEngineCase)) test(`the recorde
     await b.put('people/alice-example', beliefPage({ facts: ['Likes tea'], links: ['companies/widget-co'] }));
     expect(await history('people/alice-example', true)).toBe(0);
     expect(await history('people/alice-example', false)).toBeGreaterThan(0);
+
+    // A date recorded since the marks shows only beside a link that open text states.
+    const dated = async (slug: string, type: string) => {
+      await b.engine.executeRaw(`INSERT INTO belief_events (event_key, source_id, source_incarnation, page_lifetime, slug, subject_kind, subject_key, event_type, origin, trust_tier, tier_basis, visibility, publication_id, ord, value, value_hash, state_hash, cause)
+        SELECT decode(md5(e.id::text || $3), 'hex'), e.source_id, e.source_incarnation, e.page_lifetime, e.slug, 'link_transition',
+          jsonb_build_array('lt', jsonb_set(jsonb_set(e.subject_key::jsonb, '{3}', to_jsonb($3::text)), '{4}', 'null'), 'end', '2025-03-01', 'explicit')::text, 'link.transition_added', 'live', e.trust_tier, e.tier_basis, e.visibility, e.publication_id, e.ord + 1000, '{"line_hash": "x"}', 'x', e.state_hash, e.cause
+        FROM belief_events e WHERE e.source_id = $1 AND e.slug = $2 AND e.subject_kind = 'link' ORDER BY e.id DESC LIMIT 1`, [b.sourceId, slug, type]);
+      return (await readBeliefHistory(b.engine, { sourceId: b.sourceId, slug, remote: true })).filter(e => e.subject_kind === 'link_transition').length;
+    };
+    const [{ type }] = await b.engine.executeRaw<{ type: string }>(`SELECT subject_key::jsonb->>3 AS type FROM belief_events WHERE slug = 'people/bob-example' AND subject_kind = 'link' ORDER BY id DESC LIMIT 1`) as [{ type: string }];
+    expect(await dated('people/bob-example', type)).toBe(1);
+    expect(await dated('people/bob-example', 'invested_in')).toBe(1);
+
+    // A page that has another name now can't tell any more what it held: its rows went along.
+    for (const table of ['pages', 'belief_page_lifetimes']) await b.engine.executeRaw(`UPDATE ${table} SET slug = 'people/robert-example' WHERE slug = 'people/bob-example'`);
+    expect([await history('people/bob-example', true), await history('people/bob-example', false) > 0]).toEqual([0, true]);
   }, { databaseUrl: engineCase.databaseUrl });
 }, 180_000);
