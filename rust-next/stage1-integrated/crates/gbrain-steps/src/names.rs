@@ -17,6 +17,8 @@ pub fn name_key(name: &str) -> String {
             }
             gap = false;
             key.push(c.to_ascii_lowercase());
+        } else if c.is_ascii() {
+            gap |= !matches!(c, '\'' | '`');
         } else {
             add(&mut key, &mut gap, c);
         }
@@ -135,7 +137,8 @@ fn same_letters(a: &str, b: &str) -> bool {
 
 /// A number that two spellings of a name share if they have the same letters. Others nearly never do.
 pub fn spelling(name: &str) -> u32 {
-    letters(name).fold(0x811c_9dc5, |n, c| (n ^ u32::from(c)).wrapping_mul(0x0100_0193))
+    let add = |n: u32, c: char| (n ^ u32::from(c)).wrapping_mul(0x0100_0193);
+    if name.is_ascii() { name.trim().chars().map(|c| c.to_ascii_lowercase()).fold(0x811c_9dc5, add) } else { letters(name).fold(0x811c_9dc5, add) }
 }
 
 /// A title for comparing it with a question. Capitals, spaces and the marks around it don't count, accents and signs do: "C++" isn't "C". The same as
@@ -168,6 +171,7 @@ mod tests {
         assert_eq!(name_key("Алиса"), "алиса");
         assert_ne!(name_key("김서연"), name_key("김서현"));
         assert_eq!(name_key("...").as_str(), "");
+        assert_eq!(name_key(" Rock 'n' Roll_no.2 `x`"), "rock n roll no 2 x");
         // Plain letters go another way than the rest, also in the middle of a word.
         assert_eq!(name_key("Zoe\u{308} O\u{2019}Neil-Łuk, 2nd ﬁle 김X"), "zoe oneil luk 2nd file 김x");
     }

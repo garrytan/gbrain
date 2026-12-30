@@ -1,7 +1,7 @@
 /**
  * Asks a brain that `copied.ts` made with `named` many different questions, says how long each kind takes and which were slow, and writes the answers
  * down, so that two engines can be compared.
- * Usage: bun scripts/rust-next-scale/ask.ts <brain folder> <pages> <answers.jsonl> [--count 330] [--at-once 1] [--saves] [--cold] [--rerank] [--running] [--seed 1] [--rounds 1] [--kind long]
+ * Usage: bun scripts/rust-next-scale/ask.ts <brain folder> <pages> <answers.jsonl> [--count 330] [--at-once 1] [--saves] [--pause 200] [--cold] [--rerank] [--running] [--seed 1] [--rounds 1] [--kind long]
  * Then: bun scripts/rust-next-scale/ask.ts --compare <answers.jsonl> <answers.jsonl>
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -64,7 +64,7 @@ function compare(a: string, b: string) {
 if (import.meta.main) {
   if (has('compare')) compare(args[1]!, args[2]!);
   const [dir, pages, file] = args;
-  if (!dir || !(Number(pages) > 0) || !file) { console.error('usage: bun scripts/rust-next-scale/ask.ts <brain folder> <pages> <answers.jsonl> [--count n] [--at-once n] [--saves] [--cold] [--rerank] [--running] [--seed n] [--rounds n] [--kind name]'); process.exit(2); }
+  if (!dir || !(Number(pages) > 0) || !file) { console.error('usage: bun scripts/rust-next-scale/ask.ts <brain folder> <pages> <answers.jsonl> [--count n] [--at-once n] [--saves] [--pause 200] [--cold] [--rerank] [--running] [--seed n] [--rounds n] [--kind name]'); process.exit(2); }
   const brain = new Brain(Number(pages), 1, 1, true), all = questions(brain, number('count', 330), number('seed', 1)).filter(q => !has('kind') || q.kind === args[args.indexOf('--kind') + 1]), atOnce = number('at-once', 1);
   const cold = has('cold') && !has('running') ? forgetFiles() : false, engine = has('running') ? null : await start(dir);
   let saving = has('saves'), saved = 0;
@@ -72,9 +72,9 @@ if (import.meta.main) {
     if (!saving) return;
     const c = await Connection.open(dir);
     for (; saving; saved++) {
-      const r = await c.do('bob', 'team', 'put_page', { slug: `notes/said-${saved}`, content: `---\ntitle: Notes\ntype: note\n---\n# Notes\n\nSaved while others ask, ${saved}.\n` });
+      const r = await c.do('bob', 'team', 'put_page', { request_id: `said-${saved}`, slug: `notes/said-${saved}`, content: `---\ntitle: Notes\ntype: note\n---\n# Notes\n\nSaved while others ask, ${saved}.\n` });
       if (r.error || r.refused) throw new Error(JSON.stringify(r).slice(0, 400));
-      await Bun.sleep(200);
+      await Bun.sleep(number('pause', 200));
     }
     c.close();
   })();
