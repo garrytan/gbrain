@@ -16,6 +16,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
 import * as journal from '../src/core/persistence/journal.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { PAGE_BATCH_GROUP_MAX } from '../src/core/persistence/group-publish.ts';
 import { outstandingAdmissionWindow } from '../src/core/persistence/limits.ts';
 import { repairAdmissionWindow } from '../src/core/repair/settle.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
@@ -132,8 +133,8 @@ for (const backend of testBackends()) {
       expect(Math.max(...watch.sizes())).toBeLessThanOrEqual(CAP);
     }, { databaseUrl, setup }), 180_000);
 
-    test('repairs and maintenance batches share one window: half the cap, at least 1 and at most 64', () => managedBrain(async ({ engine }) => {
-      for (const [cap, window] of [[8, 4], [1, 1], [200, 64]]) {
+    test('repairs and maintenance batches share one window: half the cap, at least 1 and at most one publication group', () => managedBrain(async ({ engine }) => {
+      for (const [cap, window] of [[8, 4], [1, 1], [200, PAGE_BATCH_GROUP_MAX]]) {
         await engine.setConfig('persistence.limits.principal_outstanding', String(cap));
         expect(await outstandingAdmissionWindow(engine)).toBe(window);
         expect(await repairAdmissionWindow(engine)).toBe(window);

@@ -360,9 +360,11 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
 
   for (const ref of refs) {
     if (scanned >= limit) break;
-    scanned++;
     const page = await engine.getPage(ref.slug, { sourceId: ref.source_id });
     if (!page) continue;
+    // #13354: only Markdown passes the gate; written back as Markdown, a code page loses its symbols and an image its vector.
+    if ((await engine.readPageIndexingState(page.id))?.page_kind !== 'markdown') continue;
+    scanned++;
     // Skip pages already marked (idempotent re-runs) — quarantined OR flagged,
     // so --apply doesn't re-chunk/re-embed already-flagged pages every run.
     const pfm = page.frontmatter as Record<string, unknown> | null;
