@@ -61,7 +61,7 @@ export class BringOver {
   private kept: Kept | null = null;
   private have: Hashes | null = null;
 
-  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void) {
+  constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false) {
     const before = readKept(dir);
     if (before) ({ kept: this.kept, have: this.have } = before);
   }
@@ -96,7 +96,7 @@ export class BringOver {
   private look<T>(run: (tx: BrainEngine, seen: Survey, closed: string[]) => Promise<T>): Promise<T> {
     return this.engine.transaction(tx => withEngineScope(tx, async () => {
       await atOneMoment(tx);
-      const seen = await survey(tx, columnOf, this.leaveOut, false, Boolean(this.kept));
+      const seen = await survey(tx, columnOf, this.leaveOut, this.limitedAsPrivate, Boolean(this.kept));
       seen.factsAfter = this.kept?.facts_after ?? seen.highestPage + ROOM_FOR_PAGES;
       if (seen.highestPage > seen.factsAfter) throw opError('config_error', 'More pages were made since this copy was begun than there is room for in it.', 'Delete its folder and run the command again. Nothing was changed.');
       seen.from.facts_after = seen.factsAfter;
