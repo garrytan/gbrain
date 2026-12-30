@@ -1150,7 +1150,10 @@ fn a_fact_that_the_living_brain_only_seems_to_have_is_forgotten_too() {
     let _running = serve(d);
     check();
     let since = &back["forgotten_since"];
-    assert_eq!((&since["facts"], &since["facts_about"], &since["perhaps_forgotten"], &since["still_there"]), (&json!(4), &json!(["team/diary", "team/people/alice-smith", "team/places/harbour"]), &json!([]), &json!([])), "{back}");
+    assert_eq!((&since["facts"], &since["facts_about"], &since["still_there"]), (&json!(4), &json!(["team/diary", "team/people/alice-smith", "team/places/harbour"]), &json!([])), "{back}");
+    // The clock's own words are still there. Only a private copy was meant, which the answer says.
+    let perhaps = since["perhaps_forgotten"].as_array().unwrap();
+    assert!(perhaps.len() == 1 && perhaps[0].as_str().unwrap().ends_with(" about team/people/alice-smith"), "{back}");
 }
 
 /// A store that is made again from Git gives new numbers, so another fact with the same words can have the number that this one had.

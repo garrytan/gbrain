@@ -1407,6 +1407,48 @@ fn a_closed_fact_of_a_copy_that_was_forgotten_since_a_backup_stays_so() {
     assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["perhaps_forgotten"]), (&json!(0), &json!([])), "{back}");
 }
 
+/// While its page was private, a fact was forgotten that is open again with the page. The withdrawal was for those who could read it then.
+#[test]
+fn a_closed_fact_of_a_copy_that_was_forgotten_while_its_page_was_private_stays_so() {
+    let (dir, to) = (folder("shut"), folder("shut-backups"));
+    let said = |args: &[&str]| {
+        let out = Command::new(PROGRAM).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let text = format!("The plan.\n\n{HEAD}| 1 | ~~The deal is off~~ | fact | 1.0 | world | medium |  | 2026-01-05 | chat | superseded by #2 |\n{}<!--- gbrain:facts:end -->", row(2, "The deal is on", "world"));
+    let mut off = on_plan(12, 1, "The deal is off", "world");
+    off["fact"]["fact"].as_object_mut().unwrap().extend(json!({ "valid_until": "2026-01-05", "expired_at": "2026-01-05", "superseded_by": 13 }).as_object().unwrap().clone());
+    let all = with_tables(&text, &text, vec![off, on_plan(13, 2, "The deal is on", "world")], json!({}));
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let [old, to] = [&dir, &to].map(|f| f.0.to_str().unwrap());
+    said(&["backup", old, "--to", to]);
+    let row = |b: &Brain| {
+        let page = said_by(b, "alice", "get_page", json!({ "slug": "notes/plan", "include_content": true }));
+        let text = page["answer"]["content"].as_str().unwrap_or_else(|| panic!("{page}"));
+        text.lines().find(|l| l.starts_with("| 1 |")).unwrap().to_owned()
+    };
+    let b = Brain::open(&dir.0).unwrap();
+    assert!(!row(&b).contains("forgotten:"), "{}", row(&b));
+    // Git gets nothing of it before the brain is restored.
+    let lock = dir.0.join("files/s/.git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    changes(&b, |t| t.replacen("rating: 7\n", "rating: 7\nvisibility: private\n", 1));
+    let a = said_by(&b, "alice", "forget", json!({ "id": id_now(&b, 12), "request_id": "forget" }));
+    assert_eq!(a["answer"]["expired"], true, "{a}");
+    changes(&b, |t| t.replacen("visibility: private\n", "visibility: world\n", 1));
+    let was = row(&b);
+    assert!(was.contains("forgotten:"), "{was}");
+    drop(b);
+    std::fs::remove_file(lock).unwrap();
+    let back = said(&["restore", old, "--from", to, "--replace"]);
+    std::fs::remove_dir_all(back["was_there"].as_str().unwrap()).unwrap();
+    let b = Brain::open(&dir.0).unwrap();
+    assert!(row(&b).contains("forgotten:"), "{} {back}", row(&b));
+    assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["private"]), (&json!(1), &json!([])), "{back}");
+}
+
 /// Two open sources, one that is Alice's alone and one for the brain's owner only, who is Alice too. A page in `from` with something of each kind in its file and beside it.
 fn brain_with(from: &str) -> Vec<Value> {
     let text = format!("Zoe works at [[{COMPANY}]].");

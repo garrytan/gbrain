@@ -398,16 +398,24 @@ impl<A: Tables, B: Tables> Since<'_, A, B> {
         }
         Ok(all)
     }
-    /// Whether one that is closed in both was forgotten in between. Its row says so, or a withdrawal for those who could read it that is new.
-    fn was_forgotten_closed(&self, was: &Fact, now: &Fact, about_it: &[&Withdrawal]) -> Result<bool> {
-        let says = |f: &Fact| f.kept.to_string().contains("forgotten:");
+    /// Whether one that is closed in both was forgotten in between: its row says so, or a withdrawal that is new. If that was for others, nobody can say.
+    fn was_forgotten_closed(&self, was: &Fact, now: &Fact, about_it: &[&Withdrawal]) -> Result<Option<Gone>> {
+        match (was.says_forgotten(), now.says_forgotten()) {
+            (true, _) => return Ok(None),
+            (false, true) => return Ok(Some(Gone::Forgotten)),
+            (false, false) => {}
+        }
         let readers = if now.is_private() || self.now.is_on_private(now)? { "private" } else { &now.visibility };
-        for w in about_it.iter().filter(|w| w.source == now.source && w.visibility == readers) {
+        let mut how = None;
+        for w in about_it {
             if !self.was.is_withdrawn_in_file(w)? {
-                return Ok(true);
+                if w.source == now.source && w.visibility == readers {
+                    return Ok(Some(Gone::Forgotten));
+                }
+                how = Some(Gone::Perhaps);
             }
         }
-        Ok(says(now) && !says(was))
+        Ok(how)
     }
     /// The facts that the newer one doesn't have, and whose words somebody asked to forget, wherever they were then and whoever could read them.
     pub fn gone(&self) -> Result<Vec<(u64, Fact, Gone)>> {
@@ -432,14 +440,18 @@ impl<A: Tables, B: Tables> Since<'_, A, B> {
             }
             let mut there = Vec::new();
             for (n, now) in self.as_now(id, &f)? {
-                let is_as_it_was = now.expired_at.is_empty() || !f.expired_at.is_empty() && !self.was_forgotten_closed(&f, &now, &about_it)?;
-                if now.is_private() == f.is_private() && is_as_it_was {
-                    there.push((n, now));
+                let is_closed = !now.expired_at.is_empty();
+                if now.is_private() != f.is_private() || is_closed && f.expired_at.is_empty() {
+                    continue;
+                }
+                let how = if is_closed { self.was_forgotten_closed(&f, &now, &about_it)? } else { None };
+                if !matches!(how, Some(Gone::Forgotten)) {
+                    there.push((n, now, how.is_none()));
                 }
             }
             let name = self.was.called_now(&f)?;
-            for (n, now) in &there {
-                if *n == id && id <= self.same_to || self.now.called_now(now)? == name {
+            for (n, now, is_sure) in &there {
+                if *is_sure && (*n == id && id <= self.same_to || self.now.called_now(now)? == name) {
                     return Ok(true);
                 }
             }
