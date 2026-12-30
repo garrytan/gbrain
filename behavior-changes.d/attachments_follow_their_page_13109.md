@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+gbrain pages purge-deleted, gbrain maintain --purge, a submitted purge job, gbrain sources remove and gbrain sources purge now delete the files that were attached to the removed pages with gbrain files upload or the file_upload tool. Until now these files stayed in the file storage with nothing naming them. Files that gbrain files sync, upload-raw, mirror or redirect stored from your notes folder stay, and so does every file stored before GBrain recorded the difference; the command names them. To keep every stored file of a source you remove, run gbrain sources remove <id> --keep-storage (gbrain sources purge takes it too). A page whose kept copy can still be brought back keeps its files. Files left behind by earlier purges are not deleted by this change. If two brains share one bucket, give each its own, because one brain can't see which files the other needs.

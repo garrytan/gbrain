@@ -547,6 +547,7 @@ export async function purgeStaleCheckpoints(
            AND op<>'purge-deleted-park'
            AND op<>'derived-origin-park'
            AND op<>'owed-page-purge'
+           AND op<>'stored-file-delete'
            AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz))
            AND NOT (op='${OWNER_ENTITY_RECORD_OP}' AND EXISTS (

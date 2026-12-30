@@ -50,7 +50,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
         for (const sql of ['RESET ROLE', `DROP OWNED BY ${role}`, `DROP ROLE ${role}`, `UPDATE files SET page_slug = '${PAGE}'`]) await tx.executeRaw(sql);
         return kind;
       })));
-      expect([await kind(PAGE), await kind(null)]).toEqual(managed ? ['free', 'free'] : ['conflict', 'owned']);
+      expect([await kind(PAGE), await kind(null)]).toEqual(['free', 'free']);
       await at.cli('kept', 'restore', String(copy.id), '--to', 'notes/plan-old');
       expect(await at.engine.executeRaw('SELECT page_slug FROM files')).toEqual([{ page_slug: 'notes/plan-old' }]);
       expect(readFileSync(join(store, PAGE, 'plan.txt'), 'utf8')).toBe('signed, first');

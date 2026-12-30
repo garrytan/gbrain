@@ -4,12 +4,9 @@ import { consentGate } from '../core/consent-cli.ts';
 import { keptCopyRights } from '../core/engine-sql/file-upload-guard.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { opError } from '../core/ops/contract.ts';
+import { lockStoredFiles, namesOneSql } from '../core/persistence/stored-files.ts';
 import type { StorageBackend } from '../core/storage.ts';
 import { hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
-
-/** One disk file can answer to several spellings of its path: A for a, \ for /, and an accent as one character or two. */
-const spelledSql = (path: string) => `lower(normalize(replace(${path}, chr(92), '/'), NFC))`;
-const namesOneSql = (path: string) => `${spelledSql(path)} IN (SELECT ${spelledSql('p')} FROM unnest($1::text[]) p)`;
 
 /** Deletes stored files that no page and no kept copy has any more: what a purge kept because it may be the only copy. */
 export async function removeStoredFiles(engine: BrainEngine, args: string[], openStorage: (op: string) => Promise<{ storage: StorageBackend }>): Promise<void> {
@@ -20,13 +17,13 @@ export async function removeStoredFiles(engine: BrainEngine, args: string[], ope
   const { storage } = await openStorage('remove');
   const rights = await keptCopyRights(engine);
   if (rights && !rights.readable) throw opError('permission_denied', "This database login can't read the kept copies of deleted pages, and one of them may still need the file, so nothing was deleted.", 'Run the command with the database login that owns the brain.');
-  const refuseUsed = async () => {
-    const [row] = await engine.executeRaw<{ path: string; page: string | null }>(`SELECT storage_path AS path, page_slug AS page FROM files WHERE ${namesOneSql('storage_path')} ORDER BY 1 LIMIT 1`, [paths]);
+  const refuseUsed = async (exec: Pick<BrainEngine, 'executeRaw'>) => {
+    const [row] = await exec.executeRaw<{ path: string; page: string | null }>(`SELECT storage_path AS path, page_slug AS page FROM files WHERE ${namesOneSql('storage_path')} ORDER BY 1 LIMIT 1`, [paths]);
     if (row) throw opError('invalid_params', `${row.path} is still listed${row.page ? ` for the page ${row.page}` : ''}, so nothing was deleted.`, 'Only files that no page has any more can be removed this way.');
-    const [kept] = rights ? await engine.executeRaw<{ path: string }>(`SELECT data->>'storage_path' AS path FROM kept_page_rows WHERE tbl = 'files' AND ${namesOneSql("data->>'storage_path'")} ORDER BY 1 LIMIT 1`, [paths]) : [];
+    const [kept] = rights ? await exec.executeRaw<{ path: string }>(`SELECT data->>'storage_path' AS path FROM kept_page_rows WHERE tbl = 'files' AND ${namesOneSql("data->>'storage_path'")} ORDER BY 1 LIMIT 1`, [paths]) : [];
     if (kept) throw opError('invalid_params', `${kept.path} is still needed by the kept copy of a deleted page, so nothing was deleted.`, 'List the copies with gbrain pages kept. Erase that copy first if the file should go.');
   };
-  await refuseUsed();
+  await refuseUsed(engine);
   const there = await Promise.all(paths.map(path => storage.exists(path))), missing = paths.filter((_, i) => !there[i]), stored = paths.filter((_, i) => there[i]);
   if (hasExplicitDryRunOrPreviewFlag(args)) {
     console.log(`Dry run: ${stored.length ? `would delete ${stored.join(', ')} from the file storage` : 'none of these is in the file storage'}. (no side effects)`);
@@ -38,8 +35,11 @@ export async function removeStoredFiles(engine: BrainEngine, args: string[], ope
       why: 'A stored file that no page has any more may be the only copy of a file from the notes folder.', risk: 'GBrain cannot bring a deleted file back. A .redirect.yaml file in the notes folder that points to it then leads nowhere.',
       user_message: `Delete ${names} from the file storage for good? It may be the only copy.`, argv: [...argv, '--yes'], preview_argv: ['gbrain', 'files', 'signed-url', stored[0]!], args }, { json });
     if (!authorized) return;
-    await refuseUsed();
-    for (const path of stored) await storage.delete(path);
+    await engine.transaction(async tx => {
+      await lockStoredFiles(tx, stored);
+      await refuseUsed(tx);
+      for (const path of stored) await storage.delete(path);
+    });
   }
   if (missing.length) setCliExitVerdict(1);
   console.log(json ? JSON.stringify({ deleted: stored, ...(missing.length ? { not_in_storage: missing } : {}) }, null, 2)
