@@ -220,25 +220,28 @@ const hashOf = (brain: string, sources: string[], choice: string, pages: Numbers
 
 /** What `--class restore` takes back: the last number the ledger says it wrote, where the row still has it. */
 async function planRestore(engine: BrainEngine, ledger: LongNumbersFiles['ledger'], brainId: string, sources: string[]): Promise<{ pages: NumbersPage[]; left: string[][] }> {
-  const wrote = new Map<number, NumbersPage>(), begun = new Map<number, NumbersPage>(), place = (change: NumberChange) => change.path.join('\0');
+  const wrote = new Map<number, NumbersPage>(), unsure = new Set<number>(), place = (change: NumberChange) => change.path.join('\0');
+  let open: NumbersPage[] = [];
   const add = (page: NumbersPage) => {
     const news = new Set(page.changes.map(place));
     wrote.set(page.id, { ...page, changes: [...(wrote.get(page.id)?.changes ?? []).filter(change => !news.has(place(change))), ...page.changes] });
   };
+  // A batch that was cut off has no line of what it did: its rows say it.
+  const cutOff = () => { for (const page of open) { add(page); unsure.add(page.id); } open = []; };
   for (const line of ledger.lines as LongNumbersLine[]) {
     if (line?.brain_id !== brainId) continue;
+    if (line.pages) cutOff();
     if (line.mode === 'restore') { for (const id of line.done ?? []) wrote.delete(id); continue; }
-    // A batch that was cut off has no line of what it did: its rows say it.
-    for (const page of line.pages ?? []) { if (begun.has(page.id)) add(begun.get(page.id)!); begun.set(page.id, page); }
-    for (const id of line.done ?? []) { const page = begun.get(id); if (page) add(page); begun.delete(id); }
+    if (line.pages) open = line.pages;
+    if (line.done) { const done = new Set(line.done); open.filter(page => done.has(page.id)).forEach(add); open = []; }
   }
-  for (const page of begun.values()) add(page);
+  cutOff();
   const pages: NumbersPage[] = [], left: string[][] = [], wanted = [...wrote.values()].filter(page => sources.includes(page.source_id));
   for (let at = 0; at < wanted.length; at += READ) {
     const some = wanted.slice(at, at + READ), live = new Map((await readRows(engine, some.map(page => page.id))).map(row => [row.id, row]));
     for (const page of some) {
       const row = live.get(page.id), changes = page.changes.filter(change => row && valueAt(row.frontmatter, change.path) === change.to);
-      for (const change of page.changes) if (!changes.includes(change) && !begun.has(page.id)) left.push([page.source_id, page.slug, field(change.path), String(change.to), String(change.from), row ? 'changed_since' : 'page_gone', '']);
+      for (const change of page.changes) if (!changes.includes(change) && !unsure.has(page.id)) left.push([page.source_id, page.slug, field(change.path), String(change.to), String(change.from), row ? 'changed_since' : 'page_gone', '']);
       if (changes.length) pages.push({ ...page, revision: row!.revision, changes: changes.map(({ path, from, to, file }) => ({ path, from: to, to: from, file })) });
     }
   }
@@ -415,9 +418,16 @@ export const longNumbersRepair: RepairHandler = {
     const leave = (page: NumbersPage, why: string) => { count(left, why); if (kept.length < 20) kept.push(`${page.slug}: ${why}`); };
     const live = new Map<number, Row>();
     for (let at = 0; at < pages.length; at += ROWS) for (const row of await readRows(engine, pages.slice(at, at + ROWS).map(page => page.id))) live.set(row.id, row);
-    for (const page of pages) stateOf(page, live.get(page.id)) === 'changed_since_preview' ? leave(page, 'changed_since_preview') : fine.push(page);
+    // What this run changes: a sync that brings the row's digits after the file was corrected did it for this run.
+    const ours = new Set<number>();
+    for (const page of pages) {
+      const state = stateOf(page, live.get(page.id));
+      if (state === 'changed_since_preview') { leave(page, state); continue; }
+      if (state === 'write') ours.add(page.id);
+      fine.push(page);
+    }
     if (fine.length) ledger.record({ ...line, pages: fine });
-    let commits = 0, already = 0;
+    let commits = 0, already = 0, pagesDone = 0;
     const done: number[] = [];
     const putFiles = async (some: NumbersPage[]) => {
       const { left: refused, committed } = await writeNumbers(engine, files, some.filter(page => page.changes.some(change => change.file)).map(page => ({ ...page, changes: page.changes.filter(change => change.file), source_path: live.get(page.id)!.source_path })));
@@ -432,7 +442,8 @@ export const longNumbersRepair: RepairHandler = {
         for (const page of group) {
           const state = states.get(page.id)!;
           if (state === 'changed_since_preview') { leave(page, state); continue; }
-          if (state === 'write') done.push(page.id); else already++;
+          if (state === 'write') pagesDone++; else already++;
+          if (state === 'write' || ours.has(page.id)) done.push(page.id);
           right.push(page);
         }
       }
@@ -441,7 +452,7 @@ export const longNumbersRepair: RepairHandler = {
     // Between the two steps the file has the right digits and the row the rounded ones, which a sync takes as the same page.
     if (mode === 'restore') await putFiles(await putRows(fine)); else await putRows(await putFiles(fine));
     if (fine.length) ledger.record({ ...line, done });
-    return { applied: done.length > 0 || commits > 0, outcome: mode === 'restore' ? 'taken_back' : 'put_back', detail: { pages: done.length, already, commits, ...(kept.length ? { left, examples: kept } : {}) } };
+    return { applied: pagesDone > 0 || commits > 0, outcome: mode === 'restore' ? 'taken_back' : 'put_back', detail: { pages: pagesDone, already, commits, ...(kept.length ? { left, examples: kept } : {}) } };
   },
   async report(ctx, _scope, result, opts) {
     if (result.mode !== 'apply') return {};

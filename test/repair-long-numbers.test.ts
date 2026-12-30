@@ -211,6 +211,20 @@ for (const backend of testBackends()) {
       expect(outcomes(await repair({ driftClass: 'restore' }))).toEqual({});
     });
 
+    test('taking back leaves a page that the run found right or did not touch', async () => {
+      await brain({ 'posts/own.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/ours.md': page(`post_id: ${rounded(THREAD)}`, `See ${THREAD}.`) }, { config: '{"canonical": "git"}' });
+      const preview = await repair();
+      write({ 'posts/own.md': page(`post_id: ${ID}`, `See ${ID}.`) }, 'fixed by hand');
+      await managed(false);
+      await engine.executeRaw('UPDATE pages SET frontmatter = jsonb_set(frontmatter, $2::text[], to_jsonb($3::text)) WHERE source_id = $1 AND slug = $4', [source, ['post_id'], ID, 'posts/own']);
+      await managed(true);
+      expect(await repair({ apply: true, expect: preview.preview_hash })).toMatchObject({ repaired: 1 });
+      const back = await repair({ driftClass: 'restore' });
+      expect(list(back).map(line => line[1])).toEqual(['posts/ours']);
+      await repair({ driftClass: 'restore', apply: true, expect: back.preview_hash });
+      expect(await rows()).toEqual({ 'posts/ours': rounded(THREAD), 'posts/own': ID });
+    });
+
     test('two pages of one file, from before a file could have only one, are written one after the other', async () => {
       await brain({ 'posts/a.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`), 'posts/b.md': page(`post_id: ${rounded(ID)}`, `See ${ID}.`) }, { config: '{"canonical": "git"}' });
       const [index] = await engine.executeRaw<{ def: string }>("SELECT pg_get_indexdef('pages_live_origin_key'::regclass) AS def");
