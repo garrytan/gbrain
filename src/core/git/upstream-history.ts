@@ -14,6 +14,7 @@ import { shellQuote } from '../agent-output.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { git } from './git-run.ts';
 import { absGitPath } from './index-restore.ts';
+import { normalizeGitRemoteUrl } from './remote-origin.ts';
 
 /** Runs git in the checkout; a non-zero exit outside `expected` throws. */
 export type GitRead = (args: string[], ...expected: number[]) => Promise<{ stdout: string }>;
@@ -51,10 +52,12 @@ export function* noteUpstream(trackingRef: string, sha: string): GitAsk<void> {
   for (const ref of hadRefs(trackingRef)) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', ref, sha];
 }
 
-/** Whether `remote` is pushed to at another URL than it is fetched from: what a push put there says nothing about what the fetched repository has. */
+/** A repository by its host and path, whatever the scheme, user, port or ending of the URL. */
+const repositoryName = (url: string) => normalizeGitRemoteUrl(url).replace(/^([^/:]+):\d+\//, '$1/') || url;
+/** Whether no push to `remote` reaches the repository it is fetched from: what a push put elsewhere says nothing about what the fetched repository has. */
 export function* pushesElsewhere(remote: string): GitAsk<boolean> {
   const fetched = (yield ['remote', 'get-url', '--', remote]).stdout.trim();
-  return (yield ['remote', 'get-url', '--push', '--all', '--', remote]).stdout.trim() !== fetched;
+  return !(yield ['remote', 'get-url', '--push', '--all', '--', remote]).stdout.trim().split('\n').some(url => repositoryName(url.trim()) === repositoryName(fetched));
 }
 
 /** Every commit the remote branch behind `trackingRef` is recorded at: its reflog, the reflog file's first and last lines, and gbrain's own note. */

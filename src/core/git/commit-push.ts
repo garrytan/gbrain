@@ -1196,9 +1196,9 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
   // #8896/GST-2650: scan <base>..<candidate> before every push and lease on that base; fetch missing/stale tracking refs first.
   let there = git(ctx.root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim() || fetchTracking(ctx);
   let scannedBase = pushBase(ctx, there ?? '', start);
-  // With push URLs of its own, a push moves the tracking ref too, so only a fetch says what the fetched repository has.
+  // With push URLs of its own, a push moves the tracking ref too, so only a fetch says what the fetched repository has; so it does when the remote moved since.
   const pushedElsewhere = askSync(pushesElsewhere(ctx.remote), args => git(ctx.root, args));
-  if (pushedElsewhere) there = fetchTracking(ctx);
+  if (pushedElsewhere || scannedBase !== (there ?? '')) there = fetchTracking(ctx);
   // The tip the commits to send were last checked against (assertRemoteKept); --expect-remote is the caller's word for the one it names.
   let checked: string | null | undefined;
   const assertKept = () => {

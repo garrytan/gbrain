@@ -18,7 +18,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { getLastPushOutcome } from '../src/core/brain-repo-durability.ts';
 import { commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
 import { reconcileCheckout } from '../src/core/git/reconcile.ts';
-import { readUpstreamReplaced } from '../src/core/git/upstream-history.ts';
+import { askSync, pushesElsewhere, readUpstreamReplaced } from '../src/core/git/upstream-history.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -434,6 +434,25 @@ describe('a checkout gbrain does not manage', () => {
     expect(getLastPushOutcome('main', p.root)?.source).not.toBe('upstream_rewritten');
     run(printed(refused.suggestion, 'gbrain git commit-push'));
     expect(git(p.remote, 'rev-parse', 'refs/heads/backup')).toBe(git(p.root, 'rev-parse', 'HEAD'));
+  }), 60_000);
+
+  test('one repository fetched and pushed at two addresses, with a second push address too, does not get back what was taken out', at(async p => {
+    const mirror = join(p.home, 'mirror.git'), kept = p.tip();
+    git(p.home, 'clone', '-q', '--bare', p.remote, mirror);
+    git(p.root, 'config', 'remote.origin.pushurl', `file://${p.remote}`);
+    git(p.root, 'config', '--add', 'remote.origin.pushurl', mirror);
+    expect(save(p).outcome).toBe('pushed');
+    git(p.remote, 'update-ref', 'refs/heads/main', kept);
+    git(mirror, 'update-ref', 'refs/heads/main', kept);
+    expect((await code(() => save(p, 'more.md'))).code).toBe('upstream_rewritten');
+    expect(p.tip()).toBe(kept);
+  }), 60_000);
+
+  test('the same repository over HTTPS and SSH is one; another host or path is not', at(async p => {
+    const fetched = 'https://github.com/alice-example/brain';
+    const elsewhere = (...push: string[]) => askSync(pushesElsewhere('origin'), args => ({ code: 0, stdout: args.includes('--push') ? push.join('\n') : `${fetched}\n` }));
+    for (const url of [`${fetched}.git`, 'git@github.com:alice-example/brain.git', 'ssh://git@github.com:22/alice-example/brain']) expect(elsewhere(url)).toBe(false);
+    for (const url of ['git@gitlab.com:alice-example/brain.git', 'git@mirror:alice-example/brain.git', 'git@github.com:alice-example/other.git', join(p.home, 'mirror.git')]) expect(elsewhere(url)).toBe(true);
   }), 60_000);
 
   test('pushing to another repository than the one fetched from is not a replaced history', at(async p => {
