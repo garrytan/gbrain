@@ -46,11 +46,13 @@ export function savedItems<T extends SavedItem = SavedItem>(dir: string, source:
   for (const line of lines) try { const item = JSON.parse(line) as T; all.set(item.k, item); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
   return { all, lines: lines.length };
 }
-/** For the way back. `written`: the hash of the text that each page had when it was last written from Google, by its name; nobody has changed one that still has it. `marks`: what a purge of each item leaves in the old brain. */
-export function broughtByGoogle(dir: string, source: string): { written: Map<string, string>; marks: Array<{ slug: string; mark: string }> } {
+/** For the way back. `contacts`: the page of each contact. `written`: the hash of the text that each page had when it was last written from Google, by its name; nobody has changed one that still has it. `marks`: what a purge of each item leaves in the old brain. */
+export function broughtByGoogle(dir: string, source: string): { written: Map<string, string>; marks: Array<{ slug: string; mark: string }>; contacts: Array<{ slug: string; id: string }> } {
   const items = [...savedItems(dir, source).all.values()];
+  const there = items.filter(i => !i.gone && !i.left);
   return {
-    written: new Map(items.filter(i => i.revision && !i.gone && !i.left).map(i => [i.slug, i.revision])),
+    contacts: there.filter(i => i.slug && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2) })),
+    written: new Map(there.filter(i => i.revision).map(i => [i.slug, i.revision])),
     marks: items.map(({ k, slug }) => { const mark = purgedItem(ID_KEY[k[0] as 't'], k.slice(2), slug)[0]!; return { slug: slug || mark, mark }; }),
   };
 }

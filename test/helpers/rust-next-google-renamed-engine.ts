@@ -71,12 +71,13 @@ describe.skipIf(!PROGRAM)('contacts that Google renames while the brain is on th
   test('after the way back each has one page, what was purged stays away and what Google deletes goes', async () => {
     const purged = await gbrain(['delete', 'people/purged-example', '--source', 'people', '--purge', '--expected-revision', JSON.parse(await ok(['get', 'people/purged-example', '--source', 'people', '--json'])).revision]);
     expect([0, 19], purged.all).toContain(purged.code);
+    people.all = called('Third');
     people.changed = people.all.map((c, i) => (NAMES[i] === 'Deleted' ? { resourceName: c.resourceName, metadata: { deleted: true } } : c));
     await sync();
-    expect(await slugs()).toEqual(['people/about-noted', 'people/closed-sample', 'people/noted-sample', 'people/untouched-sample']);
-    const noted = await page('people/noted-sample');
-    expect([noted.split('My note on noted.').length, noted.includes('Noted Sample')], noted).toEqual([2, true]);
-    expect(await page('people/closed-sample')).toContain('visibility: private');
+    expect(await slugs()).toEqual(['people/about-noted', 'people/closed-third', 'people/noted-third', 'people/untouched-third']);
+    const noted = await page('people/noted-third');
+    expect([noted.split('My note on noted.').length, noted.includes('title: Noted Third')], noted).toEqual([2, true]);
+    expect(await page('people/closed-third')).toContain('visibility: private');
     expect(await page('people/about-noted')).toContain('My own page about them.');
   }, 120_000);
 });

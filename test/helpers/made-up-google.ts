@@ -13,7 +13,7 @@ export function madeUpGoogle(account: string) {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const gmail = gmailFetch(mail);
   const listed = (what: typeof people, name: string, url: URL) => {
-    if (!url.searchParams.get('syncToken')) { what.lists++; what.changed = []; return answer({ [name]: what.all, nextSyncToken: 'next' }); }
+    if (!url.searchParams.get('syncToken')) { what.lists++; if (url.searchParams.get('requestSyncToken')) what.changed = []; return answer({ [name]: what.all, nextSyncToken: 'next' }); }
     if (what.expired) { what.expired = false; return answer({ error: { code: 410, message: 'expired', status: 'FAILED_PRECONDITION' } }, 410); }
     const changed = what.changed;
     what.changed = [];
