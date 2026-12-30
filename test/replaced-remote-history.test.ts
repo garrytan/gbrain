@@ -246,10 +246,13 @@ describe('a save on a managed source', () => {
 
   test('a refresh of another source in the worktree, and one on another branch since, still say what the remote had', managed(async f => {
     f.push('alpha/taken-in.md', page('Taken in', 'Taken out of the remote later.'));
+    f.push('alpha/taken-in-too.md', page('Taken in too', 'Taken out as well.'));
     await refreshWorktree(f.engine, f.alpha);
-    const old = f.head(), kept = git(f.root, 'rev-parse', 'HEAD~1');
+    const old = git(f.root, 'rev-parse', 'HEAD~1'), kept = git(f.root, 'rev-parse', 'HEAD~2');
     // The rows as an older refresh of the other source, and a newer one of a branch that lacks the commit, leave them.
     await f.engine.executeRaw('UPDATE persistence_worktree_refreshes SET source_ids = $2::text[] WHERE worktree_id = $1::uuid', [f.worktreeId, [f.beta]]);
+    // The branch doesn't have the very commit any more, only what came with it.
+    git(f.root, 'commit', '-q', '--amend', '-m', 'Amended');
     await f.engine.executeRaw(`INSERT INTO persistence_worktree_refreshes SELECT (jsonb_populate_record(r, jsonb_build_object('id', gen_random_uuid(), 'target_head', $2::text, 'created_at', now() + interval '1 minute'))).*
       FROM persistence_worktree_refreshes r WHERE worktree_id = $1::uuid ORDER BY created_at DESC LIMIT 1`, [f.worktreeId, commitFile(f.upstream, 'alpha/elsewhere.md', page('Elsewhere', 'On another branch.'))]);
     await baseline(f, null);

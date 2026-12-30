@@ -31,6 +31,7 @@ describe.skipIf(!PROGRAM)('a brain is copied while everybody saves', () => {
   beforeAll(async () => {
     engine = url ? new PostgresEngine() : new PGLiteEngine();
     await engine.connect((url ? { engine: 'postgres', database_url: url } : { engine: 'pglite' }) as never);
+    if (url) { await engine.executeRaw('DROP SCHEMA public CASCADE'); await engine.executeRaw('CREATE SCHEMA public'); }
     await engine.initSchema();
     await fillBrain(engine);
     // Those can't be moved: test/helpers/rust-next-over-and-back-engine.ts.

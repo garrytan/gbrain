@@ -49,16 +49,23 @@ const hadRefs = (trackingRef: string): string[] => {
 };
 /**
  * Every note on the remote branch, whoever wrote it, as patterns for git for-each-ref. Beside the two above, each kind in a ref of its own, so that none
- * overwrites another: `baseline` and `refreshed` say what the brain's database knows; the Rust engine keeps `had`, `remotes` (what it fetched) and `unknown`
+ * overwrites another: `known-…` say what the brain's database knows; the Rust engine keeps `had`, `remotes` (what it fetched) and `unknown`
  * (where the local branch was when nobody knew what the remote had had). Once a history is settled, what they say does no harm.
  */
 const noted = (trackingRef: string): string[] => ['refs/gbrain/*/', 'refs/worktree/gbrain/*/'].map(kind => hadRefs(trackingRef)[0]!.replace('refs/gbrain/had/', kind));
 export function* notedTips(trackingRef: string): GitAsk<string[]> {
   return lines((yield ['for-each-ref', '--format', '%(objectname)', ...noted(trackingRef)]).stdout).filter(isSha);
 }
-/** Notes what the brain's database knows, before a push looks at the notes. */
-export function* noteFromDatabase(trackingRef: string, known: { baseline?: string; refreshed?: string }): GitAsk<void> {
-  for (const [kind, sha] of Object.entries(known)) if (sha) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', hadRefs(trackingRef)[1]!.replace('/had/', `/${kind}/`), sha];
+/** Notes what the brain's database knows, before a push looks at the notes: each commit that no other one of them contains, and those of last time go. */
+export function* noteFromDatabase(trackingRef: string, known: readonly string[]): GitAsk<void> {
+  if (!known.length) return;
+  const own = hadRefs(trackingRef)[1]!, quietly = ['-c', 'core.hooksPath=/dev/null', 'update-ref'];
+  const here = lines((yield ['rev-list', '--no-walk', '--ignore-missing', ...known]).stdout).filter(isSha);
+  const newest = here.length > 1 ? lines((yield ['merge-base', '--independent', ...here]).stdout).filter(isSha) : here;
+  const refs = new Map(newest.map(sha => [own.replace('/had/', `/known-${sha.slice(0, 16)}/`), sha]));
+  for (const [ref, sha] of refs) yield [...quietly, ref, sha];
+  if (!refs.size) return;
+  for (const ref of lines((yield ['for-each-ref', '--format', '%(refname)', own.replace('/had/', '/known-*/')]).stdout)) if (ref && !refs.has(ref)) yield [...quietly, '-d', ref];
 }
 /** Before another engine takes over: every worktree of the repository can read what the Rust engine noted in this one, on every branch. */
 export function* shareNotes(): GitAsk<void> {
