@@ -12,6 +12,7 @@ triggers:
   - "save this"
   - "think about this"
   - "put this in brain"
+  - "save this essay with your comments"
 tools:
   - search
   - query

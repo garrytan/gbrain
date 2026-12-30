@@ -1,13 +1,7 @@
 ---
 name: bulk-ingestion
 version: 1.0.0
-description: |
-  End-to-end discipline for turning any large data source (audio libraries,
-  email takeouts, document corpora, chat exports, API dumps) into brain pages
-  at scale. The lifecycle spine: SCHEMA → ACCESS → TRIAL → EVALUATE → IMPROVE
-  → CODIFY → TEST → SKILLIFY → BULK → MONITOR. State is tracked in a durable
-  JSON manifest (see MANIFEST-PATTERN.md) so any crash, session boundary, or
-  subagent fan-out resumes from ground truth instead of memory.
+description: 'Import a large archive (audio, email, documents, chats) into brain pages in batches that can resume after a crash. Use for hundreds of files or more: tries a sample first, then runs and tracks the rest.'
 triggers:
   - "bulk ingest"
   - "bulk import"
@@ -18,6 +12,8 @@ triggers:
   - "make a manifest"
   - "processing manifest"
   - "track a large ingest"
+  - "import this whole archive"
+  - "import thousands of files"
 mutating: true
 writes_pages: true
 writes_to:

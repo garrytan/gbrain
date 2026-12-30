@@ -9,11 +9,20 @@ triggers:
   - "create a skill"
   - "new skill"
   - "improve this skill"
+  - "build a skill for"
+  - "make a skill that"
+  - "scaffold a skill"
+  - "teach the agent a procedure"
+  - "whenever I do this, always"
+  - "every time this happens, do"
+  - "learn this routine"
+  - "set up a workflow so whenever"
+  - "create a routine"
 tools:
   - search
   - list_pages
 mutating: true
-when_to_use: "Use when the user asks: \"create a skill\", \"new skill\", \"improve this skill\"."
+when_to_use: "Use when the user asks: \"create a skill\", \"new skill\", \"improve this skill\", \"build a skill for\", \"make a skill that\"."
 ---
 
 If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).

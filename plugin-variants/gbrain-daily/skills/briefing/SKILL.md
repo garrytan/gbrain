@@ -9,6 +9,14 @@ triggers:
   - "what's happening today"
   - "brain pulse"
   - "pre-briefing pull"
+  - "brief me before the call"
+  - "quick read before the board call"
+  - "what should I know before I meet"
+  - "short briefing for"
+  - "prep me for the call"
+  - "catch me up on them before we meet"
+  - "quick rundown before my call"
+  - "morning rundown"
 tools:
   - search
   - query
@@ -284,8 +292,6 @@ Specific to this skill:
 - **`request_tools({ surface: "full" })` refused (`delegated_operation_unsupported`
   or `permission_denied`):** continue with starter-callable tools and state
   which pulse/health sections could not be read.
-- **`whois` returns `ambiguous: true`, `truncated: true`, or multiple matches:**
-  never fabricate or merge a brief; mark the attendee ambiguous.
 - **Degraded keyword-only search notice:** note degraded recall in Citations &
   Gaps rather than presenting silence as "nothing happened".
 
@@ -295,8 +301,6 @@ Specific to this skill:
   returns supersessions only and drops ordinary new facts).
 - Never claim `get_brain_health` reports connector sync freshness or queue
   backlog.
-- Never pass `slug_prefix` to `find_pages` (only `list_pages` accepts
-  `slug_prefix`; `find_pages` requires `pattern`).
-- Never pass a bare positional string to MCP `whois` or pick a candidate when
-  `ambiguous: true` or `matches.length > 1`.
+- Never pass `slug_prefix` to `find_pages`.
+- Never pick a `whois` candidate when `ambiguous: true` or `matches.length > 1`.
 - Never drop `source_id` when reading multi-source calendar or person pages.
