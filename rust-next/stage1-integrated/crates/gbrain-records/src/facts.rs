@@ -412,8 +412,8 @@ impl<A: Tables, B: Tables> Since<'_, A, B> {
                 return Ok(true);
             }
             let there = self.as_now(id, &f)?;
-            // One that is closed can have been forgotten too.
-            let is_as_it_was = |now: &Fact| now.is_private() == f.is_private() && (now.expired_at.is_empty() || !f.expired_at.is_empty());
+            // One that is closed there can have been forgotten too, also if it was closed before.
+            let is_as_it_was = |now: &Fact| now.is_private() == f.is_private() && (now.expired_at.is_empty() || (&now.expired_at, &now.kept) == (&f.expired_at, &f.kept));
             let there: Vec<_> = there.into_iter().filter(|now| is_as_it_was(&now.1)).collect();
             let name = self.was.called_now(&f)?;
             for (n, now) in &there {

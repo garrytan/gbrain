@@ -1093,6 +1093,9 @@ fn a_fact_that_the_living_brain_only_seems_to_have_is_forgotten_too() {
     let forget = |id: &str| done(ask(d, "olga", "team", "forget", &json!({ "id": id, "request_id": format!("forget {id}") })));
     put(d, "olga", "team", "diary", &format!("{PRIVATE}Dear diary.\n"));
     let sinks = fact("The ferry sinks.", "diary");
+    let red = fact("The boat is red.", "diary");
+    let now = json!({ "fact": "The boat is green.", "provenance": "chat", "entity": "diary", "visibility": "world", "source_id": "team", "replaces": red, "request_id": "green" });
+    done(ask(d, "olga", "team", "remember", &now));
     put(d, "olga", "team", "people/alice", "This is Alice, whom everybody in the town knows from the harbour.\n");
     in_git(d, "olga", "team", "put people/alice");
     run("git", &d.join("team"), &["mv", "people/alice.md", "people/alice-smith.md"]);
@@ -1108,12 +1111,16 @@ fn a_fact_that_the_living_brain_only_seems_to_have_is_forgotten_too() {
     std::fs::write(d.join("team/.git/index.lock"), "").unwrap();
     forget(&hers);
     forget(&sinks);
+    forget(&red);
     let check = || {
         for who in ["olga", "bob"] {
             let bergen = the(who, "Bergen");
             assert!(bergen.len() == 1 && bergen[0]["entity_slug"] == "people/alice", "{who}: {bergen:?}");
             assert_eq!(the(who, "ferry"), [] as [Value; 0], "{who}");
         }
+        let diary = done(ask(d, "olga", "team", "get_page", &json!({ "slug": "diary", "source_id": "team", "include_content": true })));
+        let row = diary["content"].as_str().unwrap().lines().find(|l| l.contains("The boat is red.")).unwrap().to_owned();
+        assert!(row.contains("forgotten:"), "{row}");
     };
     check();
     drop(running);
