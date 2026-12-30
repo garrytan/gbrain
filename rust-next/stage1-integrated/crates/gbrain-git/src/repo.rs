@@ -1778,18 +1778,22 @@ impl Repo {
     /// The source's files that a save took away after `since`, also one of another brain that came with a merge. If more than one commit took a file
     /// away, the newest counts.
     pub fn taken_by_saves(&self, since: &str, to: &str) -> Result<BTreeSet<String>> {
-        let format = format!("--format=%x01%(trailers:key={SAVE},valueonly,unfold)");
+        // No path starts with a slash.
+        let format = format!("--format=/%(trailers:key={SAVE},valueonly,unfold)");
         let mut c = self.git();
-        c.args(["log", "--topo-order", "-z", "--name-only", "--no-renames", "--diff-filter=D", &format, &format!("{since}..{to}"), "--", self.here()]);
+        c.args(["-c", "log.follow=false", "log", "--no-show-signature", "--no-diff-merges", "--topo-order", "-z", "--name-only", "--no-renames", "--diff-filter=D", &format, &format!("{since}..{to}"), "--", self.here()]);
         let (mut seen, mut taken, mut is_save) = (BTreeSet::new(), BTreeSet::new(), false);
+        let mut is_first = false;
         for part in text(&output(&mut c, b"")?).split('\0') {
-            let part = part.strip_prefix('\n').unwrap_or(part);
-            if let Some(saves) = part.strip_prefix('\u{1}') {
-                is_save = !saves.trim().is_empty();
-            } else if let Some(path) = part.strip_prefix(&self.files.prefix).filter(|p| !p.is_empty()) {
-                if seen.insert(path.to_string()) && is_save {
-                    taken.insert(path.to_string());
-                }
+            if let Some(saves) = part.strip_prefix('/') {
+                (is_save, is_first) = (!saves.trim().is_empty(), true);
+                continue;
+            }
+            // An empty line comes before the first one.
+            let part = if std::mem::take(&mut is_first) { part.strip_prefix('\n').unwrap_or(part) } else { part };
+            let path = part.strip_prefix(&self.files.prefix).filter(|p| !p.is_empty());
+            if path.is_some_and(|p| seen.insert(p.to_string()) && is_save) {
+                taken.extend(path.map(String::from));
             }
         }
         Ok(taken)

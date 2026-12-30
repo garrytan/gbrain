@@ -347,6 +347,13 @@ fn a_file_that_cant_be_read_keeps_no_other_from_staying() {
 }
 
 const ELSEWHERE: &str = "tidy up\n\nGbrain-Save: elsewhere-1 0123456789abcdef somebody";
+/// Signs everything, and finds every signature good.
+const SIGNS: &str = r#"#!/bin/sh
+case "$*" in
+  *--verify*) echo "gpg: Signature made today" >&2; echo "[GNUPG:] GOODSIG 1 somebody" ;;
+  *) cat >/dev/null; echo "[GNUPG:] SIG_CREATED D" >&2; printf -- '-----BEGIN PGP SIGNATURE-----\n\nyes\n-----END PGP SIGNATURE-----\n' ;;
+esac
+"#;
 
 #[test]
 fn what_another_brain_took_away_there_is_gone_after_a_merge_or_a_rebase_too() {
@@ -358,9 +365,15 @@ fn what_another_brain_took_away_there_is_gone_after_a_merge_or_a_rebase_too() {
         t.commits();
         says(&t, RAW);
         let repo = t.repo();
+        // What somebody likes to see in `git log` changes nothing.
+        let signs = t.dir.at("signs");
+        std::fs::write(&signs, SIGNS).unwrap();
+        std::fs::set_permissions(&signs, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        git(&repo, &["config", "gpg.program", signs.to_str().unwrap()]);
+        git(&repo, &["config", "log.showSignature", "true"]);
         git(&repo, &["checkout", "-q", "-b", "other"]);
         git(&repo, &["rm", "-q", "raw/one.md", "raw/ünï.md"]);
-        git(&repo, &["commit", "-qm", ELSEWHERE]);
+        git(&repo, &["commit", "-S", "-qm", ELSEWHERE]);
         git(&repo, &["checkout", "-q", "main"]);
         // Here somebody takes another one out of Git, and it stays.
         git(&repo, &["rm", "-q", "raw/two.md"]);

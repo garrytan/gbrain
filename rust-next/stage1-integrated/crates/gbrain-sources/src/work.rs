@@ -729,10 +729,9 @@ impl Inner {
             if let Some(at) = at {
                 let went: BTreeSet<&String> = changed.moved.iter().map(|m| &m.0).collect();
                 let gone = s.repo.names_between(Some(at), to)?.into_iter();
-                let gone = gone.filter(|(path, was, is)| *was && !is && !went.contains(path));
-                let gone: Vec<String> = gone.map(|n| n.0).collect();
+                let gone: Vec<String> = gone.filter(|(_, was, is)| *was && !is).map(|n| n.0).collect();
                 is_clear(Box::new(gone.iter()))?;
-                self.keep_untracked(s, &folders, at, to, gone.into_iter())?;
+                self.keep_untracked(s, &folders, at, to, gone.into_iter().filter(|path| !went.contains(path)))?;
             }
             let slugs = |(from, to): &(String, String)| {
                 Some((self.pages.slug(from)?, self.pages.slug(to)?)).filter(|(a, b)| a != b)
