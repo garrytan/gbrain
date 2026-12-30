@@ -100,6 +100,7 @@ import { provenanceRepair } from './provenance.ts';
 import { secretSpansRepair } from './secret-spans.ts';
 import { rowsBehindRepair } from './rows-behind.ts';
 import { factsHomeRepair } from './facts-home.ts';
+import { longNumbersRepair, type LongNumbersFiles } from './long-numbers.ts';
 import { privateLabelsRepair, type PrivateLabelsLedger } from './private-labels.ts';
 import { openFactsApplyArgs, openFactsRepair, type OpenFactsRequest } from './open-facts.ts';
 import { pruneNoisyMentionsRepair } from './prune-noisy-mentions.ts';
@@ -779,6 +780,14 @@ const SPECS: Record<RepairKind, Omit<RepairKindSpec, 'kind'>> = {
       + '(file_backed). Each change is recorded ahead of its write in ~/.gbrain/repair/private-labels/<brain>.jsonl (under $GBRAIN_HOME/.gbrain/ if set), '
       + 'and --class restore re-adds access and visibility: private from it. Runs only when named; never on upgrade.',
   },
+  'long-numbers': {
+    handler: longNumbersRepair, embeds: 'none', checks: [], explicit_only: true, preview_bound: true,
+    summary: 'Put the right digits back into long numbers in page fields, such as post IDs, that older versions rounded. The digits come from the same field in the page\'s '
+      + 'file, an older version of it in Git or the page\'s kept versions, or from the page\'s own name, fields and text, and only when they round to the stored number '
+      + 'and every place agrees. Everything else is listed and stays. The preview writes the whole list to a private file; --apply --expect <hash> writes exactly that, '
+      + 'files first in one commit per 1,000 pages, then the rows, and goes on where it stopped (--limit counts these batches). Nothing is embedded or extracted again. '
+      + '--class other-page takes numbers found only on another page of the source, and --class restore takes back what this repair wrote. Runs only when named.',
+  },
   'open-facts': {
     handler: openFactsRepair, embeds: 'none', checks: [], explicit_only: true, preview_bound: true, unlisted: true,
     summary: 'Open facts stamped private before facts.default_visibility world (#8194), which widens what remote callers that are not the brain owner can read. '
@@ -918,7 +927,7 @@ export async function repairRunner(engine: BrainEngine, opts: { apply: boolean; 
       slugs?: string[]; noLlm?: boolean; maxLlmUsd?: number; deadline?: number; stop?: AbortSignal; recordDatabaseStops?: boolean;
       prefer?: 'file' | 'database'; requests?: string[]; allDrifted?: boolean; driftClass?: string; since?: string; held?: boolean; side?: string; state?: string; provenance?: string; cursor?: string; progress?: ProgressReporter;
       keep?: 'prior' | 'disk' | 'withdrawn'; requestId?: string; olderThan?: string; includeFailures?: boolean; force?: boolean; from?: string; close?: boolean; afterPage?: number; generations?: GenerationsSelection; conversationRun?: ConversationRunSelection; day?: string; rules?: string[];
-      cwdPrefixes?: string[]; sessions?: string[]; principal?: string; privateLabelsLedger?: PrivateLabelsLedger; readers?: ReadersRequest; openFacts?: OpenFactsRequest; batchSize?: number } = {}): Promise<RepairResult> {
+      cwdPrefixes?: string[]; sessions?: string[]; principal?: string; privateLabelsLedger?: PrivateLabelsLedger; readers?: ReadersRequest; openFacts?: OpenFactsRequest; longNumbers?: LongNumbersFiles; batchSize?: number } = {}): Promise<RepairResult> {
       const ctx = { engine, config, logger, dryRun: !opts.apply, remote: false, sourceId: scope.source_ids[0], writeWaitMs } as OperationContext;
       const spec = repairSpec(kind, opts.registry);
       return runRepair(ctx, spec.handler, scope, { apply: opts.apply, limit: run.limit, embeddingModel, sourceFlag: run.sourceFlag, spec,
