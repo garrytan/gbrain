@@ -892,7 +892,8 @@ statements wait for it: through the first 2 seconds of an outage, so a quick
 restart is waited for, and after that only until the current dial fails, 2
 seconds at most. Within 500 ms of a failure a statement is refused at once.
 None of these was sent. The first dial that gets through ends the outage, with
-no restart of `gbrain serve`. A connection that goes silent without closing is
+no restart of `gbrain serve`. When the server dropped packets rather than
+refusing, that can take until the dial in progress times out (10 seconds). A connection that goes silent without closing is
 checked after 5 seconds: if the address answers no new connection in two tries
 of 4 seconds, the driver gives the connection up (`pg_connection_stuck
 reason=unreachable`). A slow statement on a server that still answers keeps its
