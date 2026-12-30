@@ -59,6 +59,10 @@ const VER_D = '0.60.903.0';
 const EXPECTED_ASSETS = [
   'gbrain-darwin-arm64',
   'gbrain-darwin-arm64.tar.xz',
+  'gbrain-engine-darwin-arm64.zst',
+  'gbrain-engine-darwin-x64.zst',
+  'gbrain-engine-linux-arm64.zst',
+  'gbrain-engine-linux-x64.zst',
   'gbrain-linux-x64',
   'gbrain-linux-x64.tar.xz',
   'gbrain-skill-resolver.mjs',

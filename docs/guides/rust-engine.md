@@ -41,7 +41,7 @@ It brings what you saved in the meantime into the old brain, checks that it's al
 
 ## The engine's program
 
-GBrain downloads the program when it first needs it, about 3 MB from the same GitHub release as your GBrain, and checks that our release workflow built it before
+GBrain downloads the program when it first needs it, 3 to 4 MB from the same GitHub release as your GBrain, and checks that our release workflow built it before
 starting it. You need no Rust and no compiler. `gbrain engine install rust-next` does only that, for example before you go offline. An upgrade of GBrain brings the program that goes with it.
 It never opens a brain whose format it doesn't know: it says so and leaves it alone. If you go back to an earlier GBrain after a later one changed the brain so, GBrain goes on with the later program, as long as that is still in `~/.gbrain/engines`.
 Only `gbrain engine back` needs the later GBrain then.

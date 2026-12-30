@@ -40,11 +40,11 @@ if (process.platform === 'darwin') {
   run('codesign', ['--verify', '--strict', '--verbose=2', program]);
 } else {
   const registry = join(process.env.CARGO_HOME ?? join(homedir(), '.cargo'), 'registry');
-  const env = { ...settings, HOME: '/tmp', CARGO_HOME: '/cargo', PATH: '/rust/bin:/opt/rh/gcc-toolset-14/root/usr/bin:/usr/local/bin:/usr/bin:/bin' };
+  const env = { ...settings, HOME: '/tmp', CARGO_HOME: '/cargo', PATH: '/toolchain/bin:/opt/rh/gcc-toolset-14/root/usr/bin:/usr/local/bin:/usr/bin:/bin' };
   const image = IMAGES[process.arch]!;
   run('docker', ['pull', '--quiet', image]);
   const inside = ['run', '--rm', '--network', 'none', '--entrypoint', '', '--user', `${process.getuid!()}:${process.getgid!()}`,
-    '-v', `${said('rustc', ['--print', 'sysroot'])}:/rust:ro`, '-v', `${registry}:/cargo/registry`, '-v', `${root}:${root}`, '-w', workspace, ...Object.entries(env).flatMap(([name, value]) => ['-e', `${name}=${value}`]), image];
+    '-v', `${said('rustc', ['--print', 'sysroot'])}:/toolchain:ro`, '-v', `${registry}:/cargo/registry`, '-v', `${root}:${root}`, '-w', workspace, ...Object.entries(env).flatMap(([name, value]) => ['-e', `${name}=${value}`]), image];
   run('docker', [...inside, 'cargo', ...build]);
   // There, with the oldest glibc it's for.
   run('docker', [...inside, program, 'version']);
