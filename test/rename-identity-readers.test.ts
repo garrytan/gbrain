@@ -78,7 +78,7 @@ for (const backend of testBackends()) describe(`rename-identity and who reads th
   /** `from` moved to `to` with an edit, so sync kept two pages, each with records of its own. */
   async function pair(from: string, to: string, opts: { front?: [string, string]; over?: boolean } = {}) {
     const source = `s${randomUUID().replace(/-/g, '').slice(0, 14)}`, root = join(home, source);
-    for (const dir of ['open', 'closed', 'free']) mkdirSync(join(root, dir), { recursive: true });
+    for (const dir of ['open', 'closed', 'free', 'memory/members']) mkdirSync(join(root, dir), { recursive: true });
     git(root, 'init', '-q', '-b', 'main');
     const [oldFront, newFront] = opts.front ?? ['', ''];
     writeFileSync(join(root, `${from}.md`), note(oldFront)); writeFileSync(join(root, 'open/peer.md'), '---\ntype: note\ntitle: Peer\n---\n\nA different page.\n');
@@ -158,6 +158,50 @@ for (const backend of testBackends()) describe(`rename-identity and who reads th
     await s.join();
     expect(await s.read()).toEqual(name === 'both open' ? ['Old fact', 'Old take', 'Old timeline entry', 'New fact', 'New take', 'New timeline entry', 'old_link', 'new_link'] : []);
     expect((await engine.executeRaw<Row>('SELECT claim FROM takes WHERE page_id=$1 ORDER BY claim', [s.old])).map(row => row.claim)).toEqual(['New take', 'Old take']);
+  }), 240_000);
+
+  const PRIVATE = 'visibility: private\n';
+  for (const [name, from, to, front] of [
+    ['a question kept from owner-level callers', 'open/plan', 'open/roadmap', [`${PRIVATE}pinned_question: true\n`, PRIVATE]],
+    ['a member\'s own page', 'open/plan', 'memory/members/alice-example', [PRIVATE, PRIVATE]],
+  ] as const) test(`two private pages that not the same people read (${name}): nothing is joined`, () => withEnv(env, async () => {
+    const s = await pair(from, to, { front: [...front] });
+    expect((await refusal(() => command(s.preview))).code).toBe('rename_readers_differ');
+  }), 240_000);
+
+  test('the old page was made from an owner-only source: its records stay with it', () => withEnv(env, async () => {
+    const s = await pair('open/plan', 'open/roadmap'), mail = `m${s.source.slice(1)}`;
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"owner_only": true}')`, [mail]);
+    try {
+      await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) VALUES ($1, 'mail/one', 'note', 'One', 'Text.', '', '{}')", [mail]);
+      await engine.executeRaw("UPDATE pages SET type = 'concept' WHERE id = $1", [s.old]);
+      await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, link_source) SELECT $1, id, 'synthesized_from', 'concept-provenance' FROM pages WHERE source_id = $2", [s.old, mail]);
+      expect((await refusal(() => command(s.preview))).code).toBe('rename_readers_differ');
+    } finally { await engine.executeRaw('DELETE FROM sources WHERE id = $1', [mail]); }
+  }), 240_000);
+
+  test('only what the new page was made from kept it private: its records are not opened by the join', () => withEnv(env, async () => {
+    const s = await pair('open/plan', 'open/roadmap');
+    await engine.executeRaw("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE source_id = $1 AND slug = 'open/peer'", [s.source]);
+    await engine.executeRaw("UPDATE pages SET type = 'concept', frontmatter = frontmatter || '{\"synthesized_by\": \"dream\", \"visibility\": \"world\"}' WHERE id = $1", [s.fresh]);
+    await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, link_source) SELECT $1, id, 'synthesized_from', 'concept-provenance' FROM pages WHERE source_id = $2 AND slug = 'open/peer'", [s.fresh, s.source]);
+    const before = await s.read();
+    for (const words of NEW) expect(before).not.toContain(words);
+    expect((await refusal(() => command(s.preview))).code).toBe('rename_readers_differ');
+    expect(await s.read()).toEqual(before);
+  }), 240_000);
+
+  test('a rule for the new page by its own name: the two pages join, and nobody else reads them', () => withEnv(env, async () => {
+    const s = await pair('open/plan', 'open/roadmap', { front: ['', PRIVATE] });
+    await proposeRevision(engine, s.source, [RULE, { id: 'road', prefix: 'open/roadmap', readable_by: ['member:owner-example'] }], { origin: 'cli', store: 'database' });
+    await s.join();
+    expect(await s.read()).toEqual([]);
+  }), 240_000);
+
+  test('the same readers written another way: the two pages join', () => withEnv(env, async () => {
+    const s = await pair('open/plan', 'open/roadmap', { front: ['readable_by: ["alice-example", "bob-example"]\n', 'readable_by: ["member:bob-example", "member:alice-example"]\n'] });
+    await s.join();
+    expect(await s.read()).toEqual([]);
   }), 240_000);
 
   test('a member who reads only what names him gets nothing more', () => withEnv(env, async () => {

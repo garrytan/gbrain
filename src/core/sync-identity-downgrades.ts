@@ -30,7 +30,7 @@ import { getWorktreeBinding } from './persistence/ownership.ts';
 import { readDatabaseOnlyActivatedSources } from './persistence/unbound-source.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 import { previewHash } from './persistence/preview-approval.ts';
-import { keepsReaders } from './persistence/same-readers.ts';
+import { keepsReaders, pageReaders } from './persistence/same-readers.ts';
 import { canonicalOriginPage, pickCanonicalOrigin } from './persistence/origin-guard.ts';
 import { resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason } from './sync.ts';
 export { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen, identityDowngradePurgeHold } from './engine-sql/identity-downgrade-purge-hold.ts';
@@ -221,11 +221,17 @@ export function renameIdentityPreviewArgv(record: Pick<IdentityDowngrade, 'sourc
     ...(opts.from || !record.new_slug ? ['--from', record.old_slug] : []), ...(opts.close ? ['--close'] : [])];
 }
 
+/** Whether the records of both pages may go onto one page with the new page's readers, with nobody reading more of them afterwards. */
+export async function joinKeepsReaders(engine: Pick<BrainEngine, 'executeRaw'>, oldId: number, newId: number): Promise<boolean> {
+  const [old, fresh] = await pageReaders(engine, oldId, newId);
+  return keepsReaders(old, fresh) && keepsReaders(fresh, fresh);
+}
+
 /** The remedy one pair names: its preview, the apply bound to the current plan hash, consent, and the hold release. */
 export async function identityRemedy(engine: Pick<BrainEngine, 'executeRaw'>, record: IdentityDowngrade, opts: { from?: boolean; managed?: boolean } = {}): Promise<IdentityRemedy> {
   const carry = await identityRemedyParts(engine, record, 'carry');
   const carry_unavailable = !record.new_slug ? null : opts.managed ? MANAGED_REMEDY_UNAVAILABLE
-    : carry.old && carry.new && !await keepsReaders(engine, carry.old.page_id, carry.new.page_id) ? RENAME_READERS_DIFFER : null;
+    : carry.old && carry.new && !await joinKeepsReaders(engine, carry.old.page_id, carry.new.page_id) ? RENAME_READERS_DIFFER : null;
   const close = !record.new_slug || !!carry_unavailable;
   const plan_hash = previewHash(close ? await identityRemedyParts(engine, record, 'close') : carry);
   const preview_argv = renameIdentityPreviewArgv(record, { from: opts.from, close });

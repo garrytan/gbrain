@@ -1,25 +1,43 @@
+import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
+import { ownerOnlyForm, ownerOnlyPageSql } from '../access/owner-only.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import type { BrainEngine } from '../engine.ts';
 import { openToEveryReaderSql } from '../facts/gone-page-readers.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { originAllowedSql, privacyPartSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
 
 /**
- * Whether two pages have the same readers, folder rules and privacy label, so what one holds may move to the other. Never
- * true for a page that only what it was made from keeps private or limits, or in a folder being closed: that can change
- * without the page.
+ * Who reads a page: what the page itself says (`key`: its readers, folder rules, privacy label, whether it is owner-only or a member's own),
+ * and whether that settles it. It doesn't for a page that only what it was made from keeps private or limits, or in a folder being closed:
+ * that can change without the page. `open`: every reader of the source reads it, and no labelled-only member exists, who reads only what names him.
  */
-export async function sameReaders(engine: Pick<BrainEngine, 'executeRaw'>, a: number, b: number): Promise<boolean> {
-  const access = await engine.executeRaw<{ settled: boolean; readers: unknown; folder: unknown; readable_by: unknown; world: boolean }>(`SELECT p.page_readers AS readers, p.folder_rule_ids AS folder,
-    p.frontmatter->'readable_by' AS readable_by, ${privateSnapshotFilterFragment('p')} AS world,
-    (${privacyPartSql('p')} OR NOT ${privateSnapshotFilterFragment('p')}) AND ${originAllowedSql('p')} AND NOT gbrain_access_pending_covers(p.source_id, p.slug) AS settled FROM pages p WHERE p.id=ANY($1::int[])`, [[a, b]]);
-  const [one, two] = access.map(page => JSON.stringify([page.readers, page.folder, page.readable_by, page.world]));
-  return access.length === 2 && access.every(page => page.settled) && one === two;
+export interface PageReaders { open: boolean; settled: boolean; key: string }
+
+async function read(engine: Pick<BrainEngine, 'executeRaw'>, ids: number[], openSql: () => string): Promise<Array<PageReaders | undefined>> {
+  if (schemaVersionSeen(engine) === undefined && 'getConfig' in engine) await recordSchemaVersionIfKnown(engine as Pick<BrainEngine, 'getConfig'>);
+  const form = ownerOnlyForm(schemaVersionSeen(engine));
+  const rows = await withEngineScope(engine, () => engine.executeRaw<{ id: number | string; open: boolean; settled: boolean } & Record<string, unknown>>(`SELECT p.id, p.page_readers AS readers, p.folder_rule_ids AS folder,
+    p.frontmatter ? 'readable_by' AS named, p.frontmatter ? 'pinned_question' AS pinned, ${privateSnapshotFilterFragment('p')} AS world, ${ownerOnlyPageSql('p', form)} AS owner_only,
+    CASE WHEN starts_with(p.slug, '${MEMBER_PAGE_PREFIX}') THEN p.slug END AS member_page, ${openSql()} AS open,
+    (${privacyPartSql('p')} OR NOT ${privateSnapshotFilterFragment('p')}) AND ${originAllowedSql('p')} AND NOT gbrain_access_pending_covers(p.source_id, p.slug) AS settled FROM pages p WHERE p.id=ANY($1::int[])`, [ids]));
+  return ids.map(id => {
+    const row = rows.find(page => Number(page.id) === id);
+    return row && { open: row.open === true && row.owner_only !== true, settled: row.settled === true && !(form === 'closed' && row.owner_only === true),
+      key: JSON.stringify([row.readers, row.folder, row.named, row.pinned, row.world, row.owner_only, row.member_page]) };
+  });
 }
 
-/**
- * Whether page `to` may take over what page `from` holds with nobody reading more of it afterwards: every reader of the source reads `from`
- * already, or the two have the same readers. A labelled-only member reads no page that doesn't name him, so with one only the second counts.
- */
-export async function keepsReaders(engine: Pick<BrainEngine, 'executeRaw'>, from: number, to: number): Promise<boolean> {
-  const [page] = await engine.executeRaw<{ open: boolean }>(`SELECT ${openToEveryReaderSql('p')} AND NOT EXISTS (SELECT 1 FROM access_members WHERE labelled_only) AS open FROM pages p WHERE p.id=$1::int`, [from]);
-  return page?.open === true || await sameReaders(engine, from, to);
+/** Who reads each page of `ids` now. */
+export const pageReaders = (engine: Pick<BrainEngine, 'executeRaw'>, ...ids: number[]) =>
+  read(engine, ids, () => `${openToEveryReaderSql('p')} AND NOT EXISTS (SELECT 1 FROM access_members WHERE labelled_only)`);
+
+const same = (a: PageReaders | undefined, b: PageReaders | undefined) => !!a?.settled && !!b?.settled && a.key === b.key;
+
+/** Whether what a page read as `from` holds may go onto one read as `to` with nobody reading more of it afterwards. */
+export const keepsReaders = (from: PageReaders | undefined, to: PageReaders | undefined) => !!to && from?.open === true || same(from, to);
+
+/** Whether two pages have the same readers, so what one holds may move to the other. */
+export async function sameReaders(engine: Pick<BrainEngine, 'executeRaw'>, a: number, b: number): Promise<boolean> {
+  const [one, two] = await read(engine, [a, b], () => 'false');
+  return same(one, two);
 }
