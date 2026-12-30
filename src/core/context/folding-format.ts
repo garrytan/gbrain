@@ -76,13 +76,13 @@ export interface FoldRunResult<T extends FoldableMessage = FoldableMessage> {
 
 export type UnfoldErrorCode = 'invalid_fold_id' | 'fold_not_found' | 'fold_evicted';
 export type UnfoldResult =
-  | { ok: true; id: string; toolName: string; text: string; totalChars: number; totalBytes: number; totalLines: number; truncated: boolean }
+  | { ok: true; id: string; toolName: string; text: string; totalChars: number; totalBytes: number; totalLines: number; truncated: boolean; offset: number; nextOffset: number | null }
   | { ok: false; code: UnfoldErrorCode; id: string; message: string };
 export interface UnfoldToolResult { content: Array<{ type: 'text'; text: string }>; details: Record<string, unknown>; }
 export interface UnfoldToolDefinition {
   name: 'unfold'; label: string; catalogMode: 'direct-only'; description: string;
-  parameters: { type: 'object'; properties: { id: { type: 'string'; description: string } }; required: ['id']; additionalProperties: false };
-  execute(toolCallId: string, params: { id?: unknown } | undefined): Promise<UnfoldToolResult>;
+  parameters: { type: 'object'; properties: { id: { type: 'string'; description: string }; offset: { type: 'integer'; minimum: 0; description: string } }; required: ['id']; additionalProperties: false };
+  execute(toolCallId: string, params: { id?: unknown; offset?: unknown } | undefined): Promise<UnfoldToolResult>;
 }
 export function unfoldErr(code: UnfoldErrorCode, id: string, message: string): Extract<UnfoldResult, { ok: false }> {
   return { ok: false, code, id, message };

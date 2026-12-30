@@ -737,7 +737,8 @@ record view, below):
   `complete` sets `degraded: true` and adds a `[gbrain notice mention_index]`
   block. Coverage means recognized names within the caller's source.
 - `open_threads` (best-effort in v1): active commitment-kind facts + timeline
-  entries from the last 90 days, capped at 3.
+  entries from the last 90 days, capped at 3. `recorded_at` (additive) is when the
+  fact or entry was saved; `date` is the day it happened.
 
 #### entity identity fields (additive)
 
@@ -1169,7 +1170,7 @@ calls an LLM.
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters
-open-thread events to those after the cursor. **Private notes go to the brain
+open-thread events to those dated or saved after the cursor. **Private notes go to the brain
 owner only**: a trusted-local caller (`remote === false`) gets them on every arm,
 a remote caller whose credential reads as the owner gets what that credential
 reads, and every other caller gets the world view. `include_private: false`, or
@@ -1312,7 +1313,7 @@ the off-by-default hook push ([push context](../guides/push-context.md)).
 
 "What changed since T" for heartbeats — pages updated after
 the cursor (oldest first) + facts recorded after the cursor + open-thread
-events after the cursor. Lets a periodic wake maintain warm state in
+events dated or saved after the cursor. Lets a periodic wake maintain warm state in
 O(changes) instead of re-deriving. Provide `since` (ISO 8601) OR a
 `session_id` whose cursor carries the last wake. Delivery is **at-least-once**:
 when a budget or the fetch limit drops pages, `has_more: true` is set and the
