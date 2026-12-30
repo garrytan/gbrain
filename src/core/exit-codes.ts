@@ -118,7 +118,7 @@ export const HOST_UPGRADE_REQUIRED_EXIT_CODE = 16;
  * says what a person can do. Distinct from 75, which asks for a retry, from 10, whose effects are still pending, and
  * from 1. `gbrain forget <id> --purge` and its `--status` (`text_removal_not_supported`, `search_cut_short`): the fact is deleted, and this
  * version cannot remove or rule out every other copy of its text. `gbrain delete <slug> --purge` (the first, `last_commit_not_updated`,
- * `page_file_present`, `page_folder_not_checked`, `attached_file_present`, `purge_held`): the page is deleted, and the same holds for its text, or
+ * `page_file_present`, `page_folder_not_checked`, `attached_file_present`, `stored_file_kept`, `purge_held`): the page is deleted, and the same holds for its text, or
  * the page was kept. `gbrain backup restore` and `gbrain beliefs
  * replay-purges --apply` (`purge_replay` `partial`, `unverified` or `incomplete`): the restore worked, but a purge made after the
  * backup could not be confirmed in it, or the record of purges is incomplete.

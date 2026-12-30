@@ -19,6 +19,7 @@ import './helpers/rust-next-over-and-back-engine.ts';
 import './helpers/rust-next-own-folder-engine.ts';
 import './helpers/rust-next-google-moved-engine.ts';
 import './helpers/rust-next-own-checkout-engine.ts';
+import './helpers/rust-next-open-rounds-engine.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');

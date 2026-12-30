@@ -51,6 +51,8 @@ triggers:
   - "schema mutate"
   - "schema sync"
   - "schema author"
+  - "suggest categories for my notes"
+  - "which properties should these pages have"
 brain_first: exempt
 writes_pages: false
 when_to_use: "Use when the user asks: \"add a page type\", \"add a type to my schema\", \"my brain has untyped pages\", \"schema isn't matching my notes\", \"propose new types from my corpus\"."

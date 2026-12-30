@@ -1,16 +1,15 @@
 ---
 name: ask-user
 version: 1.0.0
-description: |
-  Reusable pattern for presenting the user with explicit choices and gating
-  execution until they respond. Used by other skills when a decision point
-  requires human input before proceeding. Platform-agnostic — works on
-  Telegram (inline buttons), Discord, CLI, or any agent with a message tool.
+description: Give the user clear choices and wait for the answer before going on. Use when a decision needs a person, in chat apps or a terminal.
 triggers:
   - "present options"
   - "ask before proceeding"
   - "choice gate"
   - "user decision"
+  - "give me choices"
+  - "let me choose"
+  - "show me both options"
 mutating: false
 ---
 

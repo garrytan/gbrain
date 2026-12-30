@@ -18,6 +18,17 @@ triggers:
   - "bulk forget"
   - "remove the source"
   - "drop the table"
+  - "delete the old"
+  - "remove duplicate copies"
+  - "remove hundreds of notes"
+  - "before deleting anything"
+  - "can I get it back after deleting"
+  - "wipe my old"
+  - "purge every draft"
+  - "permanently remove"
+  - "get rid of all of them"
+  - "erase my old"
+  - "toss the ones we passed on"
 mutating: true
 writes_pages: true
 writes_to:

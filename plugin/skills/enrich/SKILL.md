@@ -11,6 +11,18 @@ triggers:
   - "update company page"
   - "who is this person"
   - "look up this company"
+  - "add what we learned about"
+  - "update their profile"
+  - "add job titles"
+  - "add names and roles"
+  - "merge two entries for the same person"
+  - "fill in the missing details"
+  - "add to their profile"
+  - "put it on the contact page"
+  - "update their contact details"
+  - "add to their card"
+  - "log it under the company"
+  - "new phone number for"
 tools:
   - get_page
   - put_page

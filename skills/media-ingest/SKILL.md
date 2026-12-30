@@ -19,6 +19,23 @@ triggers:
   - "ingest it into my brain"
   - "what's in this screenshot"
   - "check out this repo"
+  - "file these photos"
+  - "photo of the whiteboard"
+  - "transcribe this photo"
+  - "transcribe the label in the photo"
+  - "notes from the photos I uploaded"
+  - "keep these scans"
+  - "keep this recording"
+  - "add this video to my library"
+  - "add this documentary to my library"
+  - "I took a photo"
+  - "I snapped a photo of"
+  - "I scanned a document"
+  - "I recorded a clip"
+  - "photographed my handwriting"
+  - "keep the picture"
+  - "keep the PDF attached"
+  - "uploaded a video"
 tools:
   - search
   - query

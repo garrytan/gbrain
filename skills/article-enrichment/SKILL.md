@@ -1,7 +1,7 @@
 ---
 name: article-enrichment
 version: 0.1.0
-description: Transform raw article text dumps in the brain into structured pages with executive summary, verbatim quotes, key insights, why-it-matters, and cross-references. Replaces walls-of-text with quotable, actionable brain pages.
+description: 'Turn raw article text saved in the brain into a page worth rereading: summary, exact quotes, key insights and why it matters. Use to enrich one article or a batch.'
 triggers:
   - "enrich this article"
   - "enrich the article"
