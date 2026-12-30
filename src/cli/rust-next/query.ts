@@ -264,7 +264,7 @@ const NOT_ALL: Record<string, (p: { limit: number }) => string> = {
   no_such_type: () => 'no page has one of these types',
   not_finished: () => 'the search did not finish',
   other_parts: () => 'the others are in another part of this answer',
-  undated_pages: () => 'of some pages nobody knows a date, not even when they were made, so they could belong here',
+  undated_pages: () => 'some pages have no date, so they could belong here',
 };
 
 /** The answer with only these of its rows, when it goes out in parts. */
