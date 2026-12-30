@@ -12,6 +12,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { BringOver } from '../../src/commands/engine-bring-over.ts';
+import { isSame, type Copied } from '../../src/commands/engine-copy.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -383,5 +385,54 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect([last.code === 0 || last.err.includes('wasn\'t moved'), last.err]).toEqual([true, expect.any(String)]);
     expect(repository(home)).toEqual({ ...there, status: ' M notes/closes.md\n?? notes/opens.md\n?? notes/secret.md\n' });
     expect((await pagesOf(home)).map(p => p.slug)).toEqual([...pages.map(p => p.slug), 'notes/new'].sort());
+  }, 300_000);
+
+  test('takes along what is saved, committed, moved and left unfinished in the repository while it is copied', async () => {
+    const home = await brain(), dir = join(home, 'rust');
+    const round = (since: 'open' | 'again' | 'closed', during: (engine: BrainEngine) => Promise<void> = async () => undefined) => inOld(home, async engine => {
+      const all = new BringOver(engine, PROGRAM, dir, ['proposals'], undefined, () => undefined) as unknown as { round: (since: string) => Promise<{ all: Copied }>; files: (since: string) => Promise<unknown> };
+      const files = all.files.bind(all);
+      // Somebody saves after the files were looked at and before the pages are read.
+      all.files = async since => { const found = await files(since); await during(engine); return found; };
+      expect(isSame((await all.round(since)).all)).toBe(true);
+    });
+    // As another process of this brain would, which this one can't start while it has the database open.
+    const change = (engine: BrainEngine, sql: string) => engine.transaction(async tx => { await tx.executeRaw('SET LOCAL session_replication_role = replica'); await tx.executeRaw(sql); });
+    await round('open', async engine => {
+      await change(engine, "UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE slug = 'notes/closes'");
+      await change(engine, "UPDATE pages SET deleted_at = now() WHERE slug = 'notes/goes'");
+    });
+    await inOld(home, e => change(e, "UPDATE pages SET deleted_at = NULL WHERE slug = 'notes/goes'"));
+
+    write(home, 'notes/plain.md', '# Plain\n\nCommitted while it was copied. See [[people/alice-example]].\n');
+    write(home, 'notes/by-hand.md', '# By hand\n\nIt was made while the rest was copied.\n');
+    git(home, 'mv', 'notes/quoted.md', 'notes/moved.md');
+    git(home, 'add', '-A', 'notes/by-hand.md', 'notes/plain.md');
+    git(home, 'commit', '-qm', 'Meanwhile');
+    await sync(home);
+    await put(home, 'notes/saved', '# Saved\n\nThrough gbrain, while the rest was copied.\n');
+    write(home, 'people/alice-example.md', 'Not finished.\n');
+    await round('again', async () => { write(home, 'notes/later.md', '# Later\n\nNobody has read it.\n'); commit(home, 'notes/later.md'); });
+
+    await expect(round('closed')).rejects.toThrow(/commits that this brain hasn't read/);
+    git(home, 'stash', '-q', '--', 'people/alice-example.md');
+    await sync(home);
+    git(home, 'stash', 'pop', '-q');
+    await expect(round('closed')).rejects.toThrow(/people\/alice-example\.md/);
+    git(home, 'checkout', '--', 'people/alice-example.md');
+    await put(home, 'notes/again', '# Again\n\nThe brain takes saves as before.\n');
+    commit(home, 'notes/saved.md', 'notes/again.md');
+    await sync(home);
+    const before = repository(home), pages = await pagesOf(home);
+    expect(pages.map(p => p.slug)).toEqual(['notes/again', 'notes/by-hand', 'notes/closes', 'notes/goes', 'notes/later', 'notes/moved', 'notes/opens', 'notes/plain', 'notes/saved', 'notes/secret', 'people/alice-example'].filter(s => pages.some(p => p.slug === s)));
+    await moves(home);
+    expect(repository(home)).toEqual(before);
+    for (const { slug, text } of pages) expect(await get(home, slug)).toContain(String(text).trim().split('\n').at(-1)!);
+    expect(await get(home, 'notes/closes')).toContain('visibility: private');
+    await put(home, 'notes/after', '# After\n\nOn the Rust engine.\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/after.md'));
+    expect(git(home, 'ls-files')).not.toContain('secret');
+    await returns(home);
+    expect((await pagesOf(home)).map(p => p.slug)).toEqual([...pages.map(p => p.slug), 'notes/after'].sort());
   }, 300_000);
 });

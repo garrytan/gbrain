@@ -14,8 +14,8 @@ import { bringBack, type Difference, type There } from '../core/brain-copy/bring
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
-import { Committed, lookAtCheckouts, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
-import { atOneMoment, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
+import { Committed, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
+import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -29,7 +29,8 @@ import { spawn, spawnSync } from '../core/spawn.ts';
 import { broughtByGoogle, linkedGoogle } from '../core/rust-next/google-settings.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
-import { copyBrain, reason, report } from './engine-copy.ts';
+import { BringOver } from './engine-bring-over.ts';
+import { reason, report } from './engine-copy.ts';
 
 const ABOUT = 'This brain is on the opt-in Rust engine now. The old one is still there, as it was, and takes no saves. To go back with all that you save from now on, run gbrain engine back.';
 const HELP = [
@@ -37,7 +38,7 @@ const HELP = [
   '       gbrain engine back [--only-if-same | --discard] [--json]',
   '',
   'move copies this brain into a new folder of the opt-in Rust engine, compares both row by row, and changes config.json so that gbrain uses the new one.',
-  'Nothing can be saved while it runs. The old brain isn\'t changed. It stays closed for saves, so that nobody goes on writing into both.',
+  'Everybody can go on saving while it copies. At the end it closes the old brain for saves, brings over what was saved meanwhile, and leaves it closed, so that nobody goes on writing into both.',
   'A source whose notes are in a Git repository of your own stays in it, on the same branch. The Rust engine commits each save there, and pushes only if this brain did.',
   'Every file of such a source has to be committed and synced first. Where a page and its file say different things, --where-different says for all of them whether the page counts or the file.',
   'It refuses what the Rust engine can\'t hold, and names it. To move the rest, name those kinds with --leave-out, separated by commas. The old brain keeps them.',
@@ -120,18 +121,24 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
     if (closed?.state !== 'moved') {
-      await engine.transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); await survey(tx, columnOf, leaveOut); }), { readOnly: true });
-      const folders = await ownFolders(engine);
-      // Once while everybody may still save, so that what is in the way is known before the brain closes.
-      if (folders.size) await lookAtCheckouts(engine, folders, different, say);
+      // One that was closed when the command was stopped has another copy to wait for.
+      if (closed) await openAgain(engine);
+      const rounds = new BringOver(engine, bin, dir, leaveOut, different, say);
+      const about = { moved_to: dir, ...(google.length ? { google_sources: google } : {}) };
+      say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''}`);
+      const other = await rounds.open();
+      if (other) {
+        report(other, json, out, 'Comparison done.', about);
+        say('The brain wasn\'t moved. It takes saves, as before.');
+        return 1;
+      }
       say('Closing the brain for saves.');
       const began = Date.now();
       closed = await closeForMove(engine, dir, config);
       let same = false;
       try {
-        const own = folders.size ? await lookAtCheckouts(engine, await ownFolders(engine), different, say) : undefined;
-        const all = await copyBrain(engine, bin, dir, leaveOut, say, 'copy', false, own);
-        same = report(all, json, out, 'Comparison done.', { moved_to: dir, ...(google.length ? { google_sources: google } : {}) });
+        const all = await rounds.end();
+        same = report(all, json, out, 'Comparison done.', about);
         if (same) await markClosed(engine, closed = { ...closed, state: 'moved', of: all.seen.from });
       } finally {
         if (closed.state !== 'moved') await openAgain(engine);
@@ -143,6 +150,7 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
       saveConfig(await takeSettings(engine, next, say));
       say(`The brain was closed for saves for ${((Date.now() - began) / 1000).toFixed(1)} seconds.`);
     } else saveConfig(await takeSettings(engine, next, say));
+    BringOver.forget(dir);
     if (json) return 0;
     out(ABOUT);
     out('Restart every gbrain serve and every agent that has this brain open. Until then they read the old one, and it tells them why it saves nothing.');
@@ -315,7 +323,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
     return path;
   };
   const notes = await bringAccess(engine, session.first.access as Access, async () => (await look())[1]);
-  const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, highestPage: Number(of.pages), factsAfter: Number(of.pages) }, of, closed.since, there, await Committed.of(engine, session.first.git as ReadTo), keep, say);
+  const { differences: found, ...counts } = await bringBack(engine, config, { ...seen, ...numbersOf(of) }, of, closed.since, there, await Committed.of(engine, session.first.git as ReadTo), keep, say);
   const differences = [...notes, ...found];
   const stops = differences.filter(d => d.what === 'lost' || (d.what === 'held' && onlyIfSame));
   const lines = (some: Difference[]) => some.map(d => `  ${d.name}: ${d.how}`);

@@ -11,6 +11,7 @@ Never point them at a brain or a database that anybody uses.
 | `agents.ts <brain> <GBRAIN_HOME> <results file> [searches] [saves per second] [seconds]` | The same questions and saves through `gbrain serve`, for either engine. For Rust, `GBRAIN_HOME` is `<work folder>/home` |
 | `postgres.ts <brain> <new GBRAIN_HOME> <url of an empty database> [workers] [steps]` | The same brain in Postgres, by `gbrain import` and `gbrain embed` |
 | `hours.ts <brain> <work folder> <results folder> [minutes] [saves per second]` | Several save and search while the engine is killed, the disk gets full and somebody commits by hand. Then it checks that each confirmed save is there once and that private pages stay private. It fills the disk that the brain is on, so give it one of its own |
+| `move.ts <brain> <GBRAIN_HOME> <new folder> <results file> [pages to change] [seconds between saves]` | `gbrain engine move` for the Postgres brain of `postgres.ts`, while somebody saves, then changes on the Rust engine, and `gbrain engine back`: how long each part takes, how long nobody can save, and that no save is missing |
 | `restore.ts <brain> <work folder> <new folder>` | Loses the machine: makes the brain again from clones and the file of `gbrain-engine backup`, and compares what two people read and find |
 
 Build the engine with `cargo build --release --locked -p gbrain-query --bin gbrain-engine` in `rust-next/stage1-integrated`, or name another one in `GBRAIN_RUST_NEXT_BIN`.

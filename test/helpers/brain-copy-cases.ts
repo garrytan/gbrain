@@ -1,10 +1,12 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { differencesOf, hashesOf, toSend, type Hashes } from '../../src/core/brain-copy/changes.ts';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { fillBrain } from './brain-with-everything.ts';
+import { changesOfAnyRow } from './change-any-row.ts';
 
 type Line = Record<string, any>;
 const column = (model: string, dims: number) => `${model}_${dims}`;
@@ -349,4 +351,39 @@ export function brainCopyCases(get: () => BrainEngine): void {
       await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
     }
   });
+
+  test('whatever is changed in any row, each page and fact that would be sent otherwise is named', async () => {
+    const { change } = await changesOfAnyRow(get(), Number(process.env.GBRAIN_TEST_CHANGES_SEED ?? 1));
+    const kinds = [...Object.keys(LEFT_OUT), 'other-tables', 'image-embeddings', 'other-embeddings'];
+    const now = () => atOnce(async tx => {
+      const seen: Survey = { ...await survey(tx, column, kinds, true), factsAfter: 1_000_000 };
+      const units = new Map<number, string>(), closed: string[] = [];
+      for await (const line of readBrain(tx, seen, 0, nothingSent())) {
+        const { page, fact, source } = JSON.parse(line) as Line;
+        if (page ?? fact) units.set((page ?? fact).id, line);
+        if (source?.owner_only) closed.push(source.id);
+      }
+      return { units, hashes: await hashesOf(tx, seen, closed), send: async (then: Hashes, hashes: Hashes) => { const { changed, gone } = differencesOf(then, hashes); return { gone, only: await atOnce(tx => toSend(tx, seen, changed)) }; } };
+    });
+    let before = await now(), done = 0;
+    expect([...before.hashes.ids]).toEqual([...before.units.keys()].sort((a, b) => a - b));
+    expect(differencesOf(before.hashes, (await now()).hashes)).toEqual({ changed: [], gone: [] });
+    const rounds = Number(process.env.GBRAIN_TEST_CHANGES ?? 40);
+    for (let round = 0; done < rounds && round < rounds * 20; round++) {
+      const { table, what, undo } = await change();
+      let after: Awaited<ReturnType<typeof now>>;
+      try { after = await now(); } catch (e) {
+        if (!undo) throw e;
+        await undo();
+        before = await now();
+        continue;
+      }
+      done++;
+      const { gone, only } = await after.send(before.hashes, after.hashes), sent = new Set([...only.pages, ...only.facts.map(f => f + 1_000_000)]);
+      const missed = [...after.units].filter(([id, line]) => before.units.get(id) !== line && !sent.has(id)).map(([id]) => id);
+      expect({ round, table, what, missed, gone }).toEqual({ round, table, what, missed: [], gone: [...before.units.keys()].filter(id => !after.units.has(id)).sort((a, b) => a - b) });
+      before = after;
+    }
+    expect(done).toBe(rounds);
+  }, 300_000);
 }

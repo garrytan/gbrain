@@ -36,7 +36,10 @@ gbrain-engine waiting <dir>       how many pages and vectors are saved, indexed 
 gbrain-engine finish <dir>       returns once all of them are indexed, and fails with their names if any can't be
 gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine copy <dir>       makes a brain from the lines on its input, or goes on with one that was begun
+gbrain-engine change <dir>       brings a copy that nobody uses yet up to date with the lines on its input
 gbrain-engine compare <dir>       says in what the brain differs from the lines on its input
+gbrain-engine compare-some <dir>       the same for the pages and facts on its input alone
+gbrain-engine tidy-copy <dir>       makes a copy's own repositories forget what they had before it was brought up to date
 gbrain-engine back <dir>       says what isn't as it was copied, asked line by line, and closes the brain once the other one has it
 gbrain-engine backup <dir> --to <file>       all that the repositories don't have, also while the brain is served
 gbrain-engine restore <dir> --from <file> --columns <json> --sources <file>       makes the brain again from a backup and the repositories

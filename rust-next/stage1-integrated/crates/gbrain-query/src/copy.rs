@@ -368,6 +368,14 @@ pub fn change(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<(
         })?;
     }
     target.store.write(Durability::Immediate, |_| Ok(()))?;
+    // A page that comes back without a vector would keep the one it had. Its words go with the next text, or with the first opening.
+    let pages: Vec<u32> = all
+        .iter()
+        .filter_map(|id| u32::try_from(*id).ok())
+        .collect();
+    for column in target.columns.keys() {
+        target.indexes.column(column)?.purge(&pages)?;
+    }
     tell(out, &json!({ "taken_out": all.len() }))?;
 
     if let Some(line) = next.filter(|l| !matches!(l, Line::End {})) {

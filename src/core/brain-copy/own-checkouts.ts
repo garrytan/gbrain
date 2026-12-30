@@ -46,6 +46,8 @@ export interface OwnCheckouts {
   stillInGit: string[];
   /** Pages whose file says something else, and the rule for them. */
   different: string[];
+  /** What Git has under this name in the repository of a source. */
+  blobAt: (source: string, path: string) => TreeBlob | undefined;
 }
 interface Problem { what: string; names: string[]; todo: string }
 
@@ -191,19 +193,25 @@ async function areEqual<T extends { path: string; page: GitGapPage }>(engine: Br
   return true;
 }
 
-/** What the pages and their files are to each other. Refuses what has to be committed or decided first, all of it at once. */
-export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void): Promise<OwnCheckouts> {
-  const problems: Problem[] = [], behind = new Map<string, string | null>();
-  const found: OwnCheckouts = { checkouts: await repositories(engine, folders, problems, behind), pages: new Map(), notPages: [], neverInGit: [], stillInGit: [], different: [] };
+/**
+ * What the pages and their files are to each other. Refuses what has to be committed or decided first, all of it at once.
+ * `since` says who may save meanwhile. `closed`: nobody. `open`: everybody, so somebody may commit during it. `again`: the same, and what isn't settled right
+ * now is no reason to refuse, since the brain is looked at once more when it's closed: such a page counts for the time being, or is beside Git.
+ */
+export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void, since: 'closed' | 'open' | 'again' = 'closed'): Promise<OwnCheckouts> {
+  const problems: Problem[] = [], behind = new Map<string, string | null>(), trees = new Map<string, ReadonlyMap<string, TreeBlob>>();
+  const found: OwnCheckouts = { checkouts: await repositories(engine, folders, problems, behind), pages: new Map(), notPages: [], neverInGit: [], stillInGit: [], different: [], blobAt: (source, path) => trees.get(source)?.get(path) };
+  const inTheWay = problems.length;
   for (const checkout of found.checkouts) {
     const { source, root, commit } = checkout;
     const tree = await readHeadTree(root, commit);
     if (!tree) throw opError('storage_error', `Git couldn't list the files of ${commit} in ${root}.`, `Run git -C ${shellQuote([root])} fsck. Nothing was changed.`);
-    say(`Holding the pages of ${source} against ${tree.blobs.size} files in ${root}.`);
+    trees.set(source, tree.blobs);
+    if (since !== 'again') say(`Holding the pages of ${source} against ${tree.blobs.size} files in ${root}.`);
     const isForOne = await isPrivateSource(engine, source);
     const uncommitted: string[] = [], unnamed: string[] = [], unread: string[] = [], beside: string[] = [], taken = new Map<string, GitGapPage>(), left: Array<{ path: string; page: GitGapPage }> = [];
     const place = (p: GitGapPage): OwnPage | undefined => {
-      const name = `${source}/${p.slug}`, fits = p.path !== null && isMarkdownFilePath(p.path) && slugifyPath(p.path).toLowerCase() === p.slug;
+      const name = `${source}/${p.slug}`, fits = p.path !== null && isNameOf(p.path, p.slug);
       const blob = p.path === null ? undefined : tree.blobs.get(p.path);
       if (p.state === 'declared_database_only' || p.state === 'undeclared_database_only') {
         if (blob && !fits) { unnamed.push(`${name} (${p.path})`); return undefined; }
@@ -222,10 +230,11 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     };
     const census = await censusGitGap(engine, source, { sample: 0, collect: p => {
       if (p.path !== null) taken.set(p.path, p);
-      const own = place(p);
+      const own = place(p) ?? (since === 'again' ? forNow(found, source, p.slug, p.path) : undefined);
       if (own) found.pages.set(Number(p.id), own);
     } });
-    if (census.head !== commit || git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== commit) throw opError('source_changed', `Somebody committed to ${root} meanwhile.`, 'Run the command again. Nothing was changed.');
+    if (census.head !== commit || since === 'closed' && git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== commit) throw opError('source_changed', `Somebody committed to ${root} meanwhile.`, 'Run the command again. Nothing was changed.');
+    if (since === 'again') continue;
     if (behind.has(source) && !await isKnown(engine, source, root, behind.get(source)!, tree.blobs, taken)) {
       problems.push({ what: `${source}: ${behind.get(source) ? 'its repository has commits that this brain hasn\'t read yet, or lost some that it had read.' : 'this brain never read its repository.'}`, names: [], todo: `Run gbrain sync --source ${source} first.` });
       continue;
@@ -246,7 +255,8 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     if (unnamed.length) problems.push({ what: `${source}: pages that aren't called what their file is called, which the Rust engine can't do:`, names: unnamed, todo: 'Give the file the name of the page, commit that, and sync the source.' });
     if (beside.length) problems.push({ what: `${source} is for one person alone, and its repository doesn't have these pages, though the Rust engine would commit them:`, names: beside, todo: 'Commit them yourself if they may be there, or move them to another source.' });
   }
-  if (found.different.length && !rule) {
+  if (since === 'again') problems.length = inTheWay;
+  else if (found.different.length && !rule) {
     problems.push({ what: 'Pages that say something else than their committed file:', names: found.different,
       todo: 'Choose one rule for all of them. --where-different page: the pages count, and are committed to their files with the first save. --where-different file: the files count, and what only the pages say is no longer said, though the old brain keeps it.' });
   }
@@ -255,4 +265,19 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     throw opError('config_error', `This brain can't be moved as it is:\n${problems.map(named).join('\n')}`, `Nothing was changed. ${found.checkouts.map(c => `gbrain sources git-gap ${c.source}`).join(', ') || 'gbrain sources list'} says more about the pages.`);
   }
   return found;
+}
+
+const isNameOf = (path: string, slug: string) => isMarkdownFilePath(path) && slugifyPath(path).toLowerCase() === slug;
+const forNow = (own: OwnCheckouts, source: string, slug: string, was: string | null | undefined): OwnPage => {
+  const path = was != null && isNameOf(was, slug) ? was : `${slug}.md`, blob = own.blobAt(source, path);
+  return { path, how: blob && path === was ? 'page' : 'beside', blob };
+};
+/** These pages were saved after somebody looked at the files, so what was found is only their last place. */
+export async function placeForNow(tx: BrainEngine, own: OwnCheckouts, ids: number[]): Promise<void> {
+  for (let at = 0; at < ids.length; at += 10_000) {
+    for (const { id, source, slug } of await tx.executeRaw<{ id: number; source: string; slug: string }>('SELECT id, source_id AS source, slug FROM pages WHERE id = ANY($1::int[]) AND source_id = ANY($2::text[]) AND deleted_at IS NULL', [ids.slice(at, at + 10_000), own.checkouts.map(c => c.source)])) {
+      const was = own.pages.get(Number(id));
+      if (was?.how !== 'beside' || !isNameOf(was.path, slug)) own.pages.set(Number(id), forNow(own, source, slug, was?.path));
+    }
+  }
 }

@@ -124,9 +124,9 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     if (c.current) pageOf.set(nameOf(c.page), c.number);
     if (c.current && !c.private) openVersions.push(...c.open_versions ?? []);
   }
-  const isCopied = (id: number) => id <= seen.factsAfter;
+  const isCopied = (id: number) => id <= seen.highestPage;
   const pages = async function* () { for await (const c of changes()) if (c.page && c.current) yield c as Change & { page: NonNullable<Change['page']> }; };
-  const here = async (): Promise<Here[]> => (await engine.executeRaw<Raw>('SELECT id, source_id AS source, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::int[]) OR id > $2 ORDER BY id', [[...light.keys()].filter(isCopied), seen.factsAfter]))
+  const here = async (): Promise<Here[]> => (await engine.executeRaw<Raw>('SELECT id, source_id AS source, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::int[]) OR id > $2 ORDER BY id', [[...light.keys()].filter(isCopied), seen.highestPage]))
     .map(p => ({ id: n(p.id), source: s(p.source), slug: s(p.slug), deleted: p.deleted === true }));
 
   // A page of an earlier try is one that the other brain has given no number of here.
