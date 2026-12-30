@@ -719,7 +719,7 @@ export function renderRepairResult(result: RepairResult, opts: { diff: boolean }
   }
   for (const outcome of result.mode === 'apply' ? result.outcome_items ?? [] : []) {
     if (!outcome.detail) continue;
-    lines.push(`  ${outcome.outcome}: ${outcome.item} ${Object.entries(outcome.detail).filter(([key]) => key !== 'commit_step' && key !== 'fix').map(([k, v]) => `${k}=${v}`).join(', ')}${outcome.reason ? ` (${outcome.reason})` : ''}`);
+    lines.push(`  ${outcome.outcome}: ${outcome.item} ${Object.entries(outcome.detail).filter(([key]) => key !== 'commit_step' && key !== 'fix').map(([k, v]) => `${k}=${v && typeof v === 'object' && !Array.isArray(v) ? JSON.stringify(v) : v}`).join(', ')}${outcome.reason ? ` (${outcome.reason})` : ''}`);
     if (typeof outcome.detail.commit_step === 'string') lines.push(`    commit: ${outcome.detail.commit_step}`);
     fixLine('    ', outcome.detail.fix as { argv?: string[]; consent?: string[] } | undefined);
   }

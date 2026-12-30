@@ -18,9 +18,9 @@ import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { segmentedContentHash } from '../src/core/persistence/page-prepare.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { resolveRepairScope, runRepair, type RepairResult } from '../src/core/repair/core.ts';
+import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
 import { editNumbers } from '../src/core/repair/long-numbers-files.ts';
-import { longNumbersRepair } from '../src/core/repair/long-numbers.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import { contentHash } from '../src/core/utils.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -102,8 +102,8 @@ for (const backend of testBackends()) {
     };
     const repair = (more: Record<string, unknown> = {}): Promise<RepairResult> => inHome(async () => {
       const scope = await resolveRepairScope(engine, source);
-      return runRepair({ engine, config: { engine: backend, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: source } as never,
-        longNumbersRepair, scope, { apply: false, explicit: true, sourceFlag: source, longNumbers: longNumbersFiles(scope.brain_id), ...more } as never);
+      const runner = await repairRunner(engine, { apply: more.apply === true, noEmbed: true, logger: { info() {}, warn() {}, error() {} } });
+      return runner.run('long-numbers', scope, { explicit: true, sourceFlag: source, longNumbers: longNumbersFiles(scope.brain_id), ...more } as never);
     });
     const apply = async (more: Record<string, unknown> = {}) => { const preview = await repair(more); return repair({ ...more, apply: true, expect: preview.preview_hash }); };
     const outcomes = (result: RepairResult) => (result.details as any).outcomes;
@@ -327,6 +327,10 @@ for (const backend of testBackends()) {
       expect(await apply()).toMatchObject({ complete: true, repaired: 1 });
       expect(await rows()).toEqual({ 'posts/a': ID });
       expect(readFileSync(join(checkout, 'posts/a.md'), 'utf8')).toContain(`post_id: ${ID}`);
+      expect(git(checkout, 'status', '--porcelain').trim()).toBe('M posts/a.md');
+      expect(await apply({ driftClass: 'restore' })).toMatchObject({ complete: true, repaired: 1, remaining: {} });
+      expect(await rows()).toEqual({ 'posts/a': rounded(ID) });
+      expect(git(checkout, 'status', '--porcelain')).toBe('');
       await expect(repair({ longNumbers: undefined })).rejects.toThrow('local CLI');
       await expect(repair({ apply: true })).rejects.toThrow('preview listed');
       await expect(repair({ apply: true, expect: 'f'.repeat(64) })).rejects.toThrow();

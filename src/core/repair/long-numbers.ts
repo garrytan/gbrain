@@ -265,7 +265,7 @@ async function hashAfter(tx: BrainEngine, row: Row, changes: NumberChange[], fil
   const next = withNumbers(row.frontmatter, changes);
   if (row.body_storage === 'segmented') {
     const snapshot = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id });
-    if (!snapshot) throw new OperationError('page_not_found', `Page ${row.slug} went away while its numbers were written.`);
+    if (!snapshot) throw new OperationError('page_not_found', `Page ${row.slug} went away while its numbers were written.`, 'Run the same command again: it skips that page and goes on.');
     return segmentedContentHash(tx, snapshot, row.tags, next);
   }
   const hash = (frontmatter: Json) => contentHash({ title: row.title, type: row.type, compiled_truth: row.compiled_truth ?? '', timeline: row.timeline ?? '', frontmatter, tags: row.tags } as never);
@@ -430,7 +430,7 @@ export const longNumbersRepair: RepairHandler = {
     // Between the two steps the file has the right digits and the row the rounded ones, which a sync takes as the same page.
     if (mode === 'restore') await putFiles(await putRows(fine)); else await putRows(await putFiles(fine));
     if (fine.length) ledger.record({ ...line, done });
-    return { applied: done.length > 0 || commits > 0, outcome: mode === 'restore' ? 'taken_back' : 'put_back', detail: { pages: done.length, already, commits, left, ...(kept.length ? { examples: kept } : {}) } };
+    return { applied: done.length > 0 || commits > 0, outcome: mode === 'restore' ? 'taken_back' : 'put_back', detail: { pages: done.length, already, commits, ...(kept.length ? { left, examples: kept } : {}) } };
   },
   async report(ctx, _scope, result, opts) {
     if (result.mode !== 'apply') return {};

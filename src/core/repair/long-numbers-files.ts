@@ -149,17 +149,18 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
       left.set(page.id, 'no_file');
       return [];
     });
-    const heads = files.gitRoot ? await headBlobs(files.gitRoot, found.map(file => file.rel)) : new Map<string, TreeBlob>();
+    // Where a person commits the files, only the digits change in the file as it stands.
+    const heads = files.gitRoot && files.commits ? await headBlobs(files.gitRoot, found.map(file => file.rel)) : new Map<string, TreeBlob>();
     const blobs = files.gitRoot ? await readBlobs(files.gitRoot, [...heads.values()]) : new Map<string, Buffer>();
     if (!blobs) throw opError('git_unavailable', `Git could not read the committed files of source ${files.source_id}.`, 'Run git status there, then run the same command again.');
-    const staged = files.gitRoot && files.commits && heads.size ? await stagedPaths(files.gitRoot) : new Set<string>();
+    const staged = files.gitRoot && heads.size ? await stagedPaths(files.gitRoot) : new Set<string>();
     const commit: Array<{ path: string; planned: string }> = [];
     for (const { page, path, rel, bytes } of found) {
       const head = heads.has(rel) ? blobs.get(heads.get(rel)!.oid)! : null, next = editNumbers(head ?? bytes, page.changes);
       if (staged.has(rel) && !(head && next?.equals(head)) || head && !head.equals(bytes) && !next?.equals(bytes)) { left.set(page.id, 'uncommitted_edits'); continue; }
       if (!next) { left.set(page.id, 'file_says_otherwise'); continue; }
       if (!next.equals(bytes)) { written.push({ path, before: bytes }); replaceFile(path, next); }
-      if (files.commits && head && !next.equals(head)) commit.push({ path, planned: createHash('sha256').update(next).digest('hex') });
+      if (head && !next.equals(head)) commit.push({ path, planned: createHash('sha256').update(next).digest('hex') });
     }
     if (commit.length) {
       if (lock) await commitThroughDoor(files.root, commit, lock);
