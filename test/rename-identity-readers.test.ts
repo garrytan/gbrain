@@ -16,6 +16,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { sameReaders } from '../src/core/persistence/same-readers.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -211,6 +212,8 @@ for (const backend of testBackends()) describe(`rename-identity and who reads th
     try {
       const s = await pair('open/plan', 'open/roadmap', { front: [PRIVATE, 'access: confidential\n'] });
       expect((await refusal(() => command(s.preview))).code).toBe('rename_readers_differ');
+      const labelled = await pair('open/plan', 'open/roadmap', { front: ['access: confidential\n', ''] });
+      expect(await sameReaders(engine, labelled.old, labelled.fresh)).toBe(false);
     } finally { await engine.unsetConfig('visibility.honor_aliases'); __resetPrivateVisibilityCacheForTests(); }
   }), 240_000);
 

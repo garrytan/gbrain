@@ -4,7 +4,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import type { BrainEngine } from '../engine.ts';
 import { openToEveryReaderSql } from '../facts/gone-page-readers.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { originAllowedSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
+import { derivationPrivateSql, originAllowedSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 
 /**
  * Who reads a page: what the page itself says (`key`: its readers, folder rules, privacy label, whether it is owner-only or a member's own),
@@ -20,13 +20,14 @@ async function read(engine: Pick<BrainEngine, 'executeRaw'>, ids: number[], open
   }
   const form = ownerOnlyForm(schemaVersionSeen(engine));
   const rows = await withEngineScope(engine, () => engine.executeRaw<{ id: number | string; open: boolean; settled: boolean } & Record<string, unknown>>(`SELECT p.id, p.page_readers AS readers, p.folder_rule_ids AS folder,
-    p.frontmatter ? 'readable_by' AS named, p.frontmatter ? 'pinned_question' AS pinned, ${privateSnapshotFilterFragment('p')} AS world, ${ownerOnlyPageSql('p', form)} AS owner_only,
+    p.frontmatter ? 'readable_by' AS named, p.frontmatter ? 'pinned_question' AS pinned, ${privateSnapshotFilterFragment('p')} AS world, ${derivationPrivateSql('p')} AS derives_private,
+    ${ownerOnlyPageSql('p', form)} AS owner_only,
     CASE WHEN starts_with(p.slug, '${MEMBER_PAGE_PREFIX}') THEN p.slug END AS member_page, ${openSql()} AS open,
     (${privacyPartSql('p')} OR NOT ${privateSnapshotFilterFragment('p')}) AND ${originAllowedSql('p')} AND NOT gbrain_access_pending_covers(p.source_id, p.slug) AS settled FROM pages p WHERE p.id=ANY($1::int[])`, [ids]));
   return ids.map(id => {
     const row = rows.find(page => Number(page.id) === id);
     return row && { open: row.open === true && row.owner_only !== true, settled: row.settled === true && !(form === 'closed' && row.owner_only === true),
-      key: JSON.stringify([row.readers, row.folder, row.named, row.pinned, row.world, row.owner_only, row.member_page]) };
+      key: JSON.stringify([row.readers, row.folder, row.named, row.pinned, row.world, row.derives_private, row.owner_only, row.member_page]) };
   });
 }
 
