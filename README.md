@@ -225,7 +225,7 @@ flowchart LR
 GBrain runs on PostgreSQL or PGLite today. Both remain supported. We’re building a standalone Rust engine so you can embed memory in an app or run it as one executable. The goal is local keyword search without a database server, JavaScript runtime or API key.
 
 - **Why we shelved a PostgreSQL Rust accelerator:** Tuning native PostgreSQL 16 + `pgvector` (`halfvec`, date-filtered and streaming visibility-filtered vector queries, and a zero-Rust skinny `chunk_fts` keyword projection) beat adding a Postgres-attached Rust sidecar on operational complexity versus end-to-end benefit.
-- **Where the work happens:** The standalone engine is built in the isolated workspace [`rust-next/`](rust-next/README.md). No cutover date is set yet. The first Rust engine, an off-by-default Node-API addon, is retired: its source is kept under the tag `archive/legacy-rust-engine`, and [a script exports everything from a brain made on it](docs/guides/recover-old-rust-brain.md).
+- **Where the work happens:** The standalone engine is built in the isolated workspace [`rust-next/`](rust-next/README.md). You can [switch it on yourself](docs/guides/rust-engine.md) on Mac and Linux, as a preview; no cutover date is set. The first Rust engine, an off-by-default Node-API addon, is retired: its source is kept under the tag `archive/legacy-rust-engine`, and [a script exports everything from a brain made on it](docs/guides/recover-old-rust-brain.md).
 - **Full roadmap, merged milestones, reproducible benchmarks, and contributing:** Read the **[Rust Engine Roadmap](docs/architecture/rust-roadmap.md)**.
 
 ## Privacy

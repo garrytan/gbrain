@@ -160,6 +160,7 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
       const lacks = lacksHere(parseGoogleSourceConfig(configThere(there), ''));
       out(lacks ? `${id}: ${refusedHere(id, lacks)}.` : `${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
     }
+    out('New chats are saved once you run gbrain transcripts archive on.');
     return 0;
   } finally {
     await engine.disconnect().catch(() => undefined);

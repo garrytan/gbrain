@@ -19,7 +19,7 @@ The engine's program is fetched if it isn't here yet ([more](copy-to-rust-engine
 4. It brings over what was saved since it began, and compares that too.
 5. If all is the same, `config.json` names the new brain. The settings for searching, such as a reranker you turned off, go along. If they aren't, or if anything fails, the old one takes saves again.
 
-Then restart every `gbrain serve` and every agent. The end says how long the brain was closed.
+Then restart every `gbrain serve` and every agent, and run `gbrain transcripts archive on` if new chats should be saved. The end says how long the brain was closed.
 
 With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
 

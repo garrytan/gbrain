@@ -44,12 +44,12 @@ on:
     branches: [master]
     paths: [VERSION]
   # A dispatch with no input is the backfill of the current VERSION while master HEAD is its release commit.
-  # dry_run=true builds, smoke-tests and runs the gbrain binaries as a fresh install, from the dispatched branch, and publishes nothing: ci-gate is skipped, so every publishing job (each needs ci-gate's publish == 'true', and each also
+  # dry_run=true builds, smoke-tests and runs the gbrain binaries as a fresh install, and the Rust engine's programs, from the dispatched branch, and publishes nothing: ci-gate is skipped, so every publishing job (each needs ci-gate's publish == 'true', and each also
   # checks !inputs.dry_run) is skipped, no attestation is made, and the run has its own concurrency group.
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Build and check the gbrain binaries only; publish nothing (no release, tag, asset or attestation).
+        description: Build and check the gbrain binaries and the Rust engine only; publish nothing (no release, tag, asset or attestation).
         type: boolean
         default: false
 
@@ -107,7 +107,7 @@ jobs:
             esac
           fi
           # A subset check: a release may carry more assets, and an extra asset must not read as incomplete.
-          expected="gbrain-darwin-arm64,gbrain-darwin-arm64.tar.xz,gbrain-linux-x64,gbrain-linux-x64.tar.xz,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"
+          expected="gbrain-darwin-arm64,gbrain-darwin-arm64.tar.xz,gbrain-engine-darwin-arm64.zst,gbrain-engine-darwin-x64.zst,gbrain-engine-linux-arm64.zst,gbrain-engine-linux-x64.zst,gbrain-linux-x64,gbrain-linux-x64.tar.xz,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"
           complete=true
           IFS=, read -ra names <<< "$expected"
           for name in "${names[@]}"; do
@@ -356,6 +356,59 @@ jobs:
             bin/${{ matrix.artifact }}
             bin/${{ matrix.artifact }}.tar.xz
 
+  engine:
+    # The program of the opt-in Rust engine. It isn't in the gbrain download: src/core/rust-next/program.ts fetches it for whoever chooses that
+    # engine, and checks this attestation first. Each one is used on the platform it's for before it can be published.
+    needs: [version, ci-gate]
+    if: always() && needs.version.result == 'success' && (inputs.dry_run || (needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            program: gbrain-engine-darwin-arm64.zst
+          - os: macos-26-intel
+            program: gbrain-engine-darwin-x64.zst
+          - os: ubuntu-24.04-arm
+            program: gbrain-engine-linux-arm64.zst
+          - os: ubuntu-latest
+            program: gbrain-engine-linux-x64.zst
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write      # for attest-build-provenance (Sigstore OIDC)
+      attestations: write  # for attest-build-provenance
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ inputs.dry_run && github.sha || needs.ci-gate.outputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Build and pack the program
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-next/stage1-integrated/rust-toolchain.toml)" --profile minimal
+          bun scripts/release-engine-build.ts --out bin
+      - name: Make a brain with it, save and find a note, move over and back
+        timeout-minutes: 10
+        run: bun scripts/release-engine-smoke.ts --file "bin/${{ matrix.program }}"
+      - name: Attest build provenance
+        if: ${{ !inputs.dry_run }}
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373  # v4.1.1
+        with:
+          subject-path: bin/${{ matrix.program }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: ${{ matrix.program }}
+          path: bin/${{ matrix.program }}
+          if-no-files-found: error
+
   skill-resolver-bundle:
     # GBRA-377: the skill resolver library as one dependency-free ES module for
     # Node adapters (docs/guides/skill-resolver.md#library). Built from the gated
@@ -391,7 +444,7 @@ jobs:
   # node:crypto exclusively), and inside the master-restricted release-signing
   # environment so workflow_dispatch from arbitrary branches cannot read the secret.
   sign:
-    needs: [version, ci-gate, build, skill-resolver-bundle]
+    needs: [version, ci-gate, build, engine, skill-resolver-bundle]
     if: needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.dry_run && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -429,6 +482,10 @@ jobs:
             --github-output "$GITHUB_OUTPUT" \
             --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64 \
             --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz \
+            --file artifacts/gbrain-engine-darwin-arm64.zst/gbrain-engine-darwin-arm64.zst \
+            --file artifacts/gbrain-engine-darwin-x64.zst/gbrain-engine-darwin-x64.zst \
+            --file artifacts/gbrain-engine-linux-arm64.zst/gbrain-engine-linux-arm64.zst \
+            --file artifacts/gbrain-engine-linux-x64.zst/gbrain-engine-linux-x64.zst \
             --file artifacts/gbrain-linux-x64/gbrain-linux-x64 \
             --file artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz \
             --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs \
@@ -440,7 +497,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [version, ci-gate, build, skill-resolver-bundle, sign]
+    needs: [version, ci-gate, build, engine, skill-resolver-bundle, sign]
     if: needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -498,6 +555,10 @@ jobs:
             --out-dir artifacts/release-sums \
             --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64 \
             --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz \
+            --file artifacts/gbrain-engine-darwin-arm64.zst/gbrain-engine-darwin-arm64.zst \
+            --file artifacts/gbrain-engine-darwin-x64.zst/gbrain-engine-darwin-x64.zst \
+            --file artifacts/gbrain-engine-linux-arm64.zst/gbrain-engine-linux-arm64.zst \
+            --file artifacts/gbrain-engine-linux-x64.zst/gbrain-engine-linux-x64.zst \
             --file artifacts/gbrain-linux-x64/gbrain-linux-x64 \
             --file artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz \
             --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs \
@@ -539,6 +600,10 @@ jobs:
           files: |
             artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64
             artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz
+            artifacts/gbrain-engine-darwin-arm64.zst/gbrain-engine-darwin-arm64.zst
+            artifacts/gbrain-engine-darwin-x64.zst/gbrain-engine-darwin-x64.zst
+            artifacts/gbrain-engine-linux-arm64.zst/gbrain-engine-linux-arm64.zst
+            artifacts/gbrain-engine-linux-x64.zst/gbrain-engine-linux-x64.zst
             artifacts/gbrain-linux-x64/gbrain-linux-x64
             artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz
             artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs
