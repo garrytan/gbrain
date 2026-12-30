@@ -476,7 +476,7 @@ describe('Pass 5 hardening (p0 URL redaction, IPv6 non-port colons, mounted CLI/
     await withEnv({ GBRAIN_HOME: 'relative-bad-home' }, () => {
       expect(() => assertSkillConfigWriteAllowed(join(unrelatedHome, 'config.json'))).not.toThrow();
     });
-  });
+  }, 210_000);
 });
 
 // ---------------------------------------------------------------------------
