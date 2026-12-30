@@ -8,6 +8,7 @@
 // phase and `chronicle-backfill` all call it; time rules (recency, invite
 // end, settle window) apply only when the caller passes the policy for them.
 import type { PageType } from '../types.ts';
+import { isStructuredInvite } from './invite-projection.ts';
 import { isRetiredPageFrontmatter } from '../entities/resolve.ts';
 
 export type ChronicleEligibility =
@@ -28,6 +29,7 @@ const UNAUTHORED_DATE_SOURCES = new Set(['fallback']);
 export interface ChronicleEligibilityInput {
   type: PageType;
   slug: string;
+  title?: string | null;
   body?: string;
   dreamGenerated?: boolean;
   /** pages.effective_date and pages.effective_date_source (E11: only an authored source dates the page). */
@@ -87,7 +89,8 @@ export function isChronicleEligible(input: ChronicleEligibilityInput, policy?: C
   if (type === 'event' || slug.startsWith('life/events/')) return { ok: false, reason: 'event_self' };
   if (slug.startsWith('wiki/agents/')) return { ok: false, reason: 'subagent_scratch' };
   const bodyOk = (input.body?.length ?? MIN_BODY_CHARS) >= MIN_BODY_CHARS;
-  if (!bodyOk) return { ok: false, reason: 'too_short' };
+  // An invite's event is built from its header, so a short body hides nothing (#14717).
+  if (!bodyOk && !isStructuredInvite(input)) return { ok: false, reason: 'too_short' };
   const typeOk = ELIGIBLE_TYPES.includes(type);
   const slugOk = RESCUE_SLUG_PREFIXES.some((p) => slug.startsWith(p));
   if (!typeOk && !slugOk) return { ok: false, reason: `kind:${type}` };

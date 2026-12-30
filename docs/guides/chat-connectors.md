@@ -211,7 +211,9 @@ off until you enable it.
   installs the right OS tick (launchd / systemd / crontab / container start
   script) and runs the dispatch. It is credential-gated and auto_sync-gated, and
   a dead cookie stops it (and surfaces in `gbrain doctor`).
-- **Host cron (daemonless):** `0 6 * * * gbrain connectors sync --all` (daily).
+- **Host cron (daemonless):** `0 6 * * * gbrain connectors sync --all` (daily). It exits 1 when a
+  provider refused the run (`auth_required`, `forbidden`, `rate_limited`) or its conversation list
+  failed; a run that stopped at its own limit exits 0 and continues next time.
   Tune the floor with `gbrain config set connectors.sync_floor_min <minutes>`
   (default 1440).
 

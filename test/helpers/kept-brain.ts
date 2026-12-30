@@ -94,7 +94,7 @@ export const fill = async (at: KeptBrain, ...labels: string[]): Promise<number> 
     await engine.putRawData(PAGE, 'crm', { stage: 'raw canary' }, { sourceId: 'default' });
     const fact = await engine.insertFact({ fact: CLAIM, kind: 'fact', source: 'test', entity_slug: PERSON } as never, { source_id: 'default' });
     await engine.executeRaw('UPDATE facts SET source_markdown_slug = $2 WHERE id = $1', [fact.id, PAGE]);
-    await engine.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash) VALUES ('default', $1, $2, 'plan.pdf', 'default/plan.pdf', 'abc')`, [PAGE, id]);
+    await engine.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, metadata) VALUES ('default', $1, $2, 'plan.pdf', 'default/plan.pdf', 'abc', '{"storage":"local","attached_sha256":"abc"}')`, [PAGE, id]);
     await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context) VALUES ($1, $2, 'mentions', 'See the plan') ON CONFLICT DO NOTHING`, [other, id]);
   });
   return id;

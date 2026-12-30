@@ -82,8 +82,8 @@ describe('page purge', () => {
     await engine.executeRaw(`INSERT INTO open_loops(source_id,dedup_key,loop_type,summary,page_slug,status,detector,confidence)
       VALUES ('default','k1','commitment_owed_by_me','Rotate the key',$1,'open','manual',0.9)`, [SLUG]);
     await engine.executeRaw(`INSERT INTO core_edit_notices(source_id,slug,base_text,actor) VALUES ('default',$1,'old body','agent')`, [SLUG]);
-    await engine.executeRaw(`INSERT INTO files(source_id,page_slug,page_id,filename,storage_path,mime_type,size_bytes,content_hash)
-      VALUES ('default',$1,$2,'leaked.png','notes/leaked.png','image/png',10,'fh')`, [SLUG, page.id]);
+    await engine.executeRaw(`INSERT INTO files(source_id,page_slug,page_id,filename,storage_path,mime_type,size_bytes,content_hash,metadata)
+      VALUES ('default',$1,$2,'leaked.png','notes/leaked.png','image/png',10,'fh','{"storage":"local","attached_sha256":"fh"}')`, [SLUG, page.id]);
     const result = await purgePage();
     expect(result.status).toBe('purged');
     expect(result.purge.removed).toMatchObject({ facts: 1, take_proposals: 1, open_loops: 1, core_edit_notices: 1, files: 1, takes: 1, page_versions: 1 });

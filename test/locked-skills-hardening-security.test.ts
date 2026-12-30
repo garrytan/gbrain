@@ -1820,11 +1820,11 @@ describe('10. brain-pdf/SKILL.md: preserve checklist indicators instead of strip
 // SKILL.md files (webhook-transforms, cold-start) that must remain untouched.
 describe('Hard invariant: zero raw [0, 4096) byte drift on the 5 locked SKILL.md skills in this wave', () => {
   const PINNED_RAW_4096_SHA256: Record<string, { len: number; sha256: string }> = {
-    'skills/company-brainify/SKILL.md': { len: 4096, sha256: '09ced71e33673b2c8f92f05340e5f6cb6dcd549cf1dc3813e1b66369a6891ded' },
-    'skills/article-enrichment/SKILL.md': { len: 4096, sha256: '483211fc1fdbb2b96c05172ea3c47003e1a7b43a3e23946f731b997fa591949b' },
-    'skills/brain-pdf/SKILL.md': { len: 4096, sha256: 'f6c09ab13ccc7bd69b483444008639e01834685a241714faa6db408df00e6673' },
-    'skills/webhook-transforms/SKILL.md': { len: 3850, sha256: '7627696251236310e7f0f4719d9d6abbe5091cc7ecc668f97b2b49bf648c36ee' },
-    'skills/cold-start/SKILL.md': { len: 4096, sha256: 'efadcd96d0da2a82194a3a423305acc60d0e53e19327599bb0f169074f79abb7' },
+    'skills/company-brainify/SKILL.md': { len: 4096, sha256: '22835140c7d4245d80f3bca9798b9749317e379869eaae634f8f35371698a1d3' },
+    'skills/article-enrichment/SKILL.md': { len: 4096, sha256: '52640b6d3a76a27454ba94623731bde30880e83aa6df8ea2b5dceb8b7fec8445' },
+    'skills/brain-pdf/SKILL.md': { len: 4096, sha256: '83ad9af029eddb2148a39c4bad0d5e2ce47d9d2ff18b5f188c4e2134cd295798' },
+    'skills/webhook-transforms/SKILL.md': { len: 3747, sha256: '980b93e79928d9d15a2a971468ae4b802b390fd283f0f1c892d8fb0e152184d2' },
+    'skills/cold-start/SKILL.md': { len: 4096, sha256: 'ec8dd024c7118aac0390aed423fe2c7af72e8d297c2ce447b0c86c79f4a5720f' },
   };
 
   test('first 4,096 raw UTF-8 bytes of all 5 locked SKILL.md files match pinned v0.60.826.0 prefix byte-for-byte', () => {

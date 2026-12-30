@@ -21,6 +21,8 @@ triggers:
   - "audit my context stack"
   - "context is too big"
   - "token hygiene"
+  - "instructions that contradict each other"
+  - "conflicting instructions"
 tools:
   - shell
   - read

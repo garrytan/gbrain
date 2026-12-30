@@ -667,7 +667,7 @@ async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
     // OOM, disk full, etc.). Pre-v0.38.2.0 (PR #1287) had an unreachable
     // abort-classifier branch here; removed because timer-based aborts
     // in a sync walker can't surface as a thrown error anyway.
-    checks.push(checkError('frontmatter_integrity', 'scan frontmatter', e));
+    checks.push(checkError('frontmatter_integrity', 'scan frontmatter', e), checkError('frontmatter_repairable', 'scan frontmatter', e));
   } finally {
     fmHb();
   }

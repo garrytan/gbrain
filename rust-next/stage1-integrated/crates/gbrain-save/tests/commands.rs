@@ -1652,6 +1652,85 @@ fn a_forgotten_fact_is_gone_from_every_row_that_says_it() {
     }
 }
 
+/// Told first, and then told again as the correction of another: the row it has takes the other's place, and nothing is on the page twice.
+#[test]
+fn a_correction_in_two_calls_is_as_one_in_one() {
+    let b = Test::new("two-calls");
+    let bob = member("bob", "team");
+    let mut asked = 0;
+    let mut say = |fact: &str, on: &str, more: Value| {
+        asked += 1;
+        let p = json!({ "fact": fact, "entity": on, "provenance": "chat", "share": true, "request_id": format!("r{asked}") });
+        b.ok(&bob, "remember", with(&p, more))
+    };
+    let rows = |on: &str| {
+        let text = b.text("team", on).unwrap();
+        let all = text.lines().filter(|l| l.contains("Lives in "));
+        all.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (n, begins) in [json!({ "valid_from": "2026-03-01" }), json!({})]
+        .into_iter()
+        .enumerate()
+    {
+        for (again, more) in [("same", begins.clone()), ("bare", json!({}))] {
+            let on = format!("people/{again}-{n}");
+            b.write("team", &on, "text\n");
+            let old = say(
+                "Lives in Lisbon",
+                &on,
+                json!({ "valid_from": "2026-01-01" }),
+            );
+            let new = say("Lives in Porto", &on, begins.clone());
+            let told = say(
+                "Lives in Porto",
+                &on,
+                with(&more, json!({ "replaces": old["id"] })),
+            );
+            assert_eq!(
+                (&told["status"], &told["replaced"], &told["id"]),
+                (&json!("superseded"), &old["id"], &new["id"])
+            );
+            let all = rows(&on);
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert!(
+                all[0].contains("~~Lives in Lisbon~~") && all[0].contains("superseded by #2"),
+                "{all:?}"
+            );
+            assert_eq!(n == 0, all[0].contains("| 2026-01-01 | 2026-03-01 |"));
+            assert!(all[1].starts_with("| 2 | Lives in Porto |"), "{all:?}");
+            // Lisbon again ends Porto, and Porto with another day is a new row.
+            let back = say("Lives in Lisbon", &on, json!({ "replaces": new["id"] }));
+            assert_eq!(
+                (&back["status"], rows(&on).len()),
+                (&json!("superseded"), 3)
+            );
+        }
+    }
+    // The old one is on another page, and the same words with another day replace themselves.
+    b.write("team", "people/eve", "text\n");
+    let loose = say("Lives in Lisbon", "", json!({}));
+    let new = say("Lives in Porto", "people/eve", json!({}));
+    let told = say(
+        "Lives in Porto",
+        "people/eve",
+        json!({ "replaces": loose["id"] }),
+    );
+    assert_eq!(told["id"], new["id"]);
+    assert_eq!(rows("people/eve").len(), 1);
+    assert!(rows("memory/unattributed")[0].contains("superseded by a fact on people/eve"));
+    let dated = say(
+        "Lives in Porto",
+        "people/eve",
+        json!({ "replaces": new["id"], "valid_from": "2026-03-01" }),
+    );
+    assert_eq!(dated["status"], "superseded");
+    let all = rows("people/eve");
+    assert!(
+        all.len() == 2 && all[0].contains("superseded by #2") && all[1].contains("| 2026-03-01 |"),
+        "{all:?}"
+    );
+}
+
 /// A page got another name, and somebody else has the old one. A fact is forgotten where it is, and nobody else loses his.
 #[test]
 fn a_fact_is_forgotten_only_of_whom_it_is_about() {

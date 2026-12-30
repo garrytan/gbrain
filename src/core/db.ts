@@ -12,6 +12,7 @@ import { SCHEMA_SQL } from './schema-embedded.generated.ts';
 import { applyPostgresForwardReferenceBootstrap } from './engine-sql/bootstrap.ts';
 import { stripCanonicalChunkEmbeddingIndexIfHalfvecOnly } from './vector-halfvec-lifecycle.ts';
 import type { BrainEngine } from './engine.ts';
+import { EXACT_JSON } from './exact-json.ts';
 import { verifySchema } from './schema-verify.ts';
 import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
@@ -632,6 +633,7 @@ async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, direc
       types: {
         // Register pgvector type
         bigint: postgres.BigInt,
+        json: EXACT_JSON,
       },
       // Silence postgres NOTICE-level messages by default ("relation already
       // exists, skipping" floods stdout under idempotent CREATE statements

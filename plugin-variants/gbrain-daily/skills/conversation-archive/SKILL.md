@@ -2,14 +2,7 @@
 name: conversation-archive
 version: 1.0.0
 audience: owner
-description: >
-  Import AI-assistant chat exports (ChatGPT, Claude, Perplexity) and agent
-  session transcripts into the brain as one dated page per conversation under
-  conversations/, validate each page against the native conversation parser,
-  extract facts via the native conversation-facts flow, and keep the archive
-  gap-free with a detect-and-backfill loop. Then answer archive questions:
-  "when did I first discuss X", trace how an idea evolved across past
-  conversations, pull a specific thread.
+description: Import ChatGPT, Claude, Perplexity and agent conversations as one dated page each, and fill gaps. Use for chat exports, or to find when an idea first came up in a past chat.
 triggers:
   - "chatgpt export"
   - "claude export"
@@ -20,6 +13,8 @@ triggers:
   - "when did I first discuss"
   - "archive my session transcripts"
   - "backfill missing conversations"
+  - "find my chat about"
+  - "my earliest chat about"
 mutating: true
 writes_pages: true
 writes_to:

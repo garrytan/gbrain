@@ -294,12 +294,12 @@ async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, ther
   const kept = new Map<string, string[]>();
   for (const [source, { contacts }] of google) {
     const config = await readSourceConfig(engine, source), { contactsDir } = parseGoogleSourceConfig(config, '');
-    const of = new Map(contacts.map(c => [c.slug, c.id])), slugs = [...of.keys()], pagesThere = new Set((config[KEPT_CONTACT_PAGES] as string[] | undefined) ?? []), had = pagesThere.size;
+    const slugs = [...new Set(contacts.map(c => c.slug))], isWritten = new Map(contacts.map(c => [`${c.slug}\n${c.id}`, c.isWritten])), pagesThere = new Set((config[KEPT_CONTACT_PAGES] as string[] | undefined) ?? []), had = pagesThere.size;
     for (let at = 0; at < slugs.length; at += PAGES_AT_ONCE) {
-      const some = await engine.executeRaw<{ slug: string; type: string; title: string; frontmatter: Record<string, unknown> }>('SELECT slug, type, title, frontmatter FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [source, slugs.slice(at, at + PAGES_AT_ONCE)]);
+      const some = await engine.executeRaw<{ slug: string; type: string; title: string; frontmatter: Record<string, unknown>; deleted: boolean }>('SELECT slug, type, title, frontmatter, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [source, slugs.slice(at, at + PAGES_AT_ONCE)]);
       for (const page of some) {
-        const id = of.get(page.slug)!;
-        if (page.frontmatter.google_contact_id === id && !isPageOfItem({ ...page, text: false }, { google_contact_id: id }, contactsDir)) pagesThere.add(keptContactPage(page.slug, id));
+        const id = String(page.frontmatter.google_contact_id), written = isWritten.get(`${page.slug}\n${id}`);
+        if (written !== undefined && (written || page.deleted) && !isPageOfItem({ ...page, text: false }, { google_contact_id: id }, contactsDir)) pagesThere.add(keptContactPage(page.slug, id));
       }
     }
     if (pagesThere.size > had) kept.set(source, [...pagesThere]);

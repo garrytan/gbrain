@@ -19,7 +19,7 @@ const ME = 'olga@example.com';
 const { people, server } = madeUpGoogle(ME);
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, HOME: home, GBRAIN_HOME: home, TZ: 'UTC', GBRAIN_SEARCH_ARMS: 'keyword', FAKE_TOKEN: 'made-up', GBRAIN_GOOGLE_API_BASE_URL: `http://127.0.0.1:${server.port}`, GBRAIN_RUST_NEXT_BIN: PROGRAM };
-const NAMES = ['Noted', 'Closed', 'Purged', 'Deleted', 'Untouched'];
+const NAMES = ['Noted', 'Closed', 'Purged', 'Deleted', 'Untouched', 'Dropped'];
 const called = (last: string) => NAMES.map((name, i) => contact(`c${i + 1}`, `${name} ${last}`, `${name.toLowerCase()}@example.com`));
 
 async function gbrain(args: string[], stdin = '') {
@@ -29,6 +29,11 @@ async function gbrain(args: string[], stdin = '') {
 }
 const ok = async (args: string[], stdin = '') => { const r = await gbrain(args, stdin); expect(r.code, `gbrain ${args.join(' ')}\n${r.all}`).toBe(0); return r.out; };
 const page = (slug: string) => ok(['get', slug, '--source', 'people']);
+const revision = async (slug: string, ...more: string[]) => JSON.parse(await ok(['get', slug, '--source', 'people', '--json', ...more])).revision as string;
+async function purge(slug: string, ...more: string[]) {
+  const { code, all } = await gbrain(['delete', slug, '--source', 'people', '--purge', '--expected-revision', await revision(slug, ...more)]);
+  expect([0, 19], all).toContain(code);
+}
 const over = async (slug: string, change: (text: string) => string) => ok(['put', slug, '--source', 'people', '--force'], change(await page(slug)));
 const slugs = async () => (await ok(['list', '--source', 'people', '--limit', '50'])).split('\n').map(l => l.split('\t')[0]!).filter(Boolean).sort();
 const sync = () => ok(['sync', '--source', 'people', '--no-embed']);
@@ -59,25 +64,30 @@ describe.skipIf(!PROGRAM)('contacts that Google renames while the brain is on th
     for (const name of ['noted', 'purged', 'deleted']) await over(`people/${name}-example`, text => `${text.trim()}\n\nMy note on ${name}.\n`);
     await over('people/closed-example', text => text.replace(/^---\n/, '---\nvisibility: private\n'));
     expect(await slugs()).toEqual(THERE);
+    await ok(['delete', 'people/dropped-example', '--source', 'people', '--expected-revision', await revision('people/dropped-example')]);
+    const left = THERE.filter(slug => slug !== 'people/dropped-example');
     await ok(['engine', 'back']);
+    // One that was only deleted there, and is purged here.
+    await purge('people/dropped-example', '--include-deleted');
     await move();
     people.changed = people.all;
     await sync();
-    expect(await slugs()).toEqual(THERE);
+    expect(await slugs()).toEqual(left);
     expect((await page('people/noted-example')).split('My note on noted.')).toHaveLength(2);
     await ok(['engine', 'back']);
   }, 300_000);
 
   test('after the way back each has one page, what was purged stays away and what Google deletes goes', async () => {
-    const purged = await gbrain(['delete', 'people/purged-example', '--source', 'people', '--purge', '--expected-revision', JSON.parse(await ok(['get', 'people/purged-example', '--source', 'people', '--json'])).revision]);
-    expect([0, 19], purged.all).toContain(purged.code);
+    await purge('people/purged-example');
+    await ok(['put', 'people/purged-example', '--source', 'people'], '---\ntype: person\ntitle: Mine\ngoogle_contact_id: people/c3\n---\n\nMy own page after the purge.\n');
     people.all = called('Third');
     people.changed = people.all.map((c, i) => (NAMES[i] === 'Deleted' ? { resourceName: c.resourceName, metadata: { deleted: true } } : c));
     await sync();
-    expect(await slugs()).toEqual(['people/about-noted', 'people/closed-third', 'people/noted-third', 'people/untouched-third']);
+    expect(await slugs()).toEqual(['people/about-noted', 'people/closed-third', 'people/noted-third', 'people/purged-example', 'people/untouched-third']);
     const noted = await page('people/noted-third');
     expect([noted.split('My note on noted.').length, noted.includes('title: Noted Third')], noted).toEqual([2, true]);
     expect(await page('people/closed-third')).toContain('visibility: private');
     expect(await page('people/about-noted')).toContain('My own page about them.');
+    expect(await page('people/purged-example')).toContain('My own page after the purge.');
   }, 120_000);
 });
