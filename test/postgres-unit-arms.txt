@@ -705,6 +705,7 @@ test/hook-long-sessions.serial.test.ts
 test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
+test/image-import-keeps-other-files.test.ts
 test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
@@ -1265,6 +1266,7 @@ test/qm-personal-sources.test.ts
 test/qm-personal-tools.test.ts
 test/qm-scope-read.test.ts
 test/qm-scope-writes.test.ts
+test/quarantine-scan-page-kind.test.ts
 test/queued-rebuild-kept-13556.test.ts
 test/queued-rebuild-segmented-13556.test.ts
 test/rank-entities-plan-parity.test.ts
@@ -1347,6 +1349,7 @@ test/repair-generations-managed-release-preview-9842.test.ts
 test/repair-generations-restore-only-lost-14574.test.ts
 test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-import-originals-13398.test.ts
+test/repair-lets-saves-through.test.ts
 test/repair-lost-fence-rows.test.ts
 test/repair-open-facts-8194.test.ts
 test/repair-private-fact-cell.test.ts
