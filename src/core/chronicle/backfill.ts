@@ -33,6 +33,7 @@ import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND } from
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES, chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import { upsertChronicleRow } from './ledger.ts';
+import { droppedOverEarlierEventLimit } from './execute.ts';
 import { dateRefusal, readDateFilter } from '../date-filter.ts';
 import { isDatetimeInputError } from '../utils.ts';
 
@@ -171,10 +172,24 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       }
       if (!page.content_hash) { skip('no_content_hash'); continue; }
       result.eligible++;
-      if (page.done) { result.already_done++; continue; }
+      const row = { sourceId: page.source_id, pageId: Number(page.id), contentHash: page.content_hash, slug: page.slug };
+      // Reopen a completed page whose extracted row dropped events under a smaller event cap.
+      const reopen = page.done && await droppedOverEarlierEventLimit(engine, {
+        source_id: row.sourceId,
+        page_id: row.pageId,
+        slug: row.slug,
+        content_hash: row.contentHash,
+      });
+      if (page.done && !reopen) { result.already_done++; continue; }
       if (result.queued >= limit) { result.limit_reached = true; continue; }
       if (maxUsd !== null && worst + perPage! > maxUsd + 1e-9) { result.cap_reached = true; continue; }
-      const row = { sourceId: page.source_id, pageId: Number(page.id), contentHash: page.content_hash, slug: page.slug };
+      if (reopen && !dryRun && opts.yes) {
+        await engine.executeRaw(
+          `UPDATE chronicle_page_state SET state='skipped', reason='superseded', next_attempt_at=NULL, updated_at=now()
+            WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='extracted'`,
+          [row.sourceId, row.pageId, row.contentHash, CHRONICLE_EXTRACTOR_VERSION],
+        );
+      }
       if (stamp && !(await queueCampaignRow(engine, row, stamp))) { result.already_done++; continue; }
       if (!stamp && !dryRun && opts.yes) {
         await upsertChronicleRow(engine, { ...row, state: 'pending', reason: null, trigger: 'backfill', nextAttemptAt: null });

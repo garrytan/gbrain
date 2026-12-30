@@ -205,6 +205,38 @@ async function judgedOnSameInput(engine: BrainEngine, row: ChronicleLedgerRow, i
 }
 
 /**
+ * Whether a done chronicle extraction dropped proposals under a lower `chronicle.max_events_per_page`
+ * than is now configured, identified by matching the stored judge_input_hash against the written event count.
+ */
+export async function droppedOverEarlierEventLimit(
+  engine: BrainEngine,
+  row: { source_id: string; page_id: number | string; slug: string; content_hash: string },
+): Promise<boolean> {
+  const [done] = await engine.executeRaw<{ judge_input_hash: string | null; written: number | string }>(
+    `SELECT judge_input_hash, cardinality(event_hashes) AS written FROM chronicle_page_state
+      WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='extracted'`,
+    [row.source_id, Number(row.page_id), row.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+  );
+  const written = Number(done?.written ?? 0);
+  if (!done?.judge_input_hash || written < 1) return false;
+  const { maxEventsPerPage: maxEvents } = await chronicleSettings(engine);
+  if (written >= maxEvents) return false;
+  const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
+  if (!snapshot || Number(snapshot.page.id) !== Number(row.page_id) || String(snapshot.page.content_hash ?? '') !== row.content_hash) return false;
+  const pin = await pinDepth(engine, snapshot);
+  const tz = await chronicleTz(engine);
+  const { page, lastMessage } = await judgePage(engine, snapshot);
+  const context = chronicleJudgeContext(page, lastMessage);
+  const earlier = chronicleJudgedInput(context.input, {
+    visibility: pin.visibility,
+    incarnation: pin.incarnation,
+    tz,
+    maxEvents: written,
+  }).inputHash;
+  return done.judge_input_hash === earlier || done.judge_input_hash === cutoffInputHash(earlier, chronicleEventCutoff(context, tz, new Date()));
+}
+
+/**
  * A page that moved to another source (persistence/page-move.ts) took its ledger along, but what its judge read is
  * recorded together with the source it was in. Input that still is the page's own is recorded again for the new source,
  * so nobody pays to have it judged a second time.
