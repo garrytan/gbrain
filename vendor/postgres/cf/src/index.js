@@ -76,7 +76,7 @@ function Postgres(a, b) {
     , waitTimer = null
     , redial = null
 
-  const connections = [...Array(options.max)].map(() => Connection(options, queues, { onopen, onend, onclose, onstuck, ondesync, onunreachable, onunsent, onlive }))
+  const connections = [...Array(options.max)].map(() => Connection(options, queues, { onopen, onend, onclose, onstuck, ondesync, onunreachable, onunsent, onlive, onanswered }))
 
   const sql = Sql(handler)
 
@@ -647,26 +647,26 @@ function Postgres(a, b) {
   // statement a dial of its own, each waiting its full connect_timeout behind a pause that grew to 20 s, so one call of
   // several statements took minutes. Here one dial at a time looks for the server and the statements wait for it. In the
   // first OUTAGE_WAIT of an outage they stay through refused dials, so a server that restarts quickly is waited for. After
-  // that a failed dial refuses them with its error, as does OUTAGE_WAIT without an answer, and what comes within
-  // OUTAGE_PAUSE of a failure is refused at once. None of them was sent. The first dial that gets through serves whoever
+  // that a failed dial refuses them with its error, as does OUTAGE_WAIT without an answer, and when dials aren't answered
+  // at all, what comes within OUTAGE_PAUSE of one is refused at once. None of them was sent. The first dial that gets through serves whoever
   // waits and ends the outage.
   function awaitServer(query) {
-    const resting = !young() && performance.now() - outage.at < OUTAGE_PAUSE
+    const resting = outage.since === -Infinity && performance.now() - outage.at < OUTAGE_PAUSE
     if (connecting.length ? outwaited : !redial && (resting || !closed.length))
       return refuse(query)
     queries.push(query)
-    look()
+    look(!young())
   }
 
   // Whoever waits in `queries` while no connection is live has waitTimer running, and with it a dial or the timer of the
   // next one. Every place that could leave someone waiting without either comes through here.
-  function look() {
+  function look(atOnce) {
     if (ending || !queries.length || connected())
       return
     waitTimer = waitTimer || setTimeout(refuseWaiting, OUTAGE_WAIT)
     if (redial || connecting.length || !closed.length)
       return
-    const rest = outage.error ? outage.at + OUTAGE_REDIAL - performance.now() : 0
+    const rest = outage.error && !atOnce ? outage.at + OUTAGE_REDIAL - performance.now() : 0
     rest > 0
       ? redial = setTimeout(() => (redial = null, look()), rest)
       : dial()
@@ -867,6 +867,13 @@ function Postgres(a, b) {
       dial()
   }
 
+  // GBrain (#13838): the server is there and refused the connection for a reason of its own (a password, its connection
+  // limit). Whoever waits gets that reason from a dial of their own, not the outage's error.
+  function onanswered() {
+    stopLooking()
+    outage.error = null
+  }
+
   function onopen(c, released) {
     if (c.status && c.status !== 73 && (released || options.max !== 1)) // not I
       return poisoned(c)
@@ -969,7 +976,7 @@ function Postgres(a, b) {
 }
 
 // GBrain (#13838), all in ms: how long after a failed dial the next one starts for statements that wait, how long after one
-// a statement is refused without another, and how long a statement waits during an outage.
+// that got no answer a statement is refused without another, and how long a statement waits during an outage.
 const OUTAGE_REDIAL = 200
 const OUTAGE_PAUSE = 500
 const OUTAGE_WAIT = 2000

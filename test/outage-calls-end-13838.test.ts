@@ -6,6 +6,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
 import postgres from '#postgres';
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { tellingOutage } from '../src/commands/serve-http-mcp.ts';
@@ -200,6 +201,30 @@ if (testBackends().includes('postgres')) describe('postgres goes away', () => {
         expect(await within(3_000, one`SELECT 1`)).toBe('done');
       }
     }, 60_000);
+
+    test('with the reason of a server that is back and refuses, and by one that finishes starting', async () => {
+      const sql = await pool(2);
+      const answers = (code: string) => {
+        const fields = `SFATAL\0C${code}\0Mexample\0\0`, size = Buffer.alloc(4);
+        size.writeInt32BE(fields.length + 4);
+        const server = createServer(socket => { socket.on('error', () => {}); socket.once('data', () => socket.end(Buffer.concat([Buffer.from('E'), size, Buffer.from(fields)]))); });
+        return new Promise<typeof server>(ready => server.listen(proxy.port, '127.0.0.1', () => ready(server)));
+      };
+      await proxy.fail('refuse');
+      await Bun.sleep(50);
+      const codes = Promise.all([1, 2, 3].map(() => sql`SELECT 1`.then(() => 'done', e => e.code)));
+      await Bun.sleep(300);
+      let server = await answers('28P01');
+      expect(await codes).toEqual(['28P01', '28P01', '28P01']);
+      await new Promise(done => server.close(done));
+
+      const starting = sql`SELECT 1`.then(() => 'done', e => e.code);
+      server = await answers('57P03');
+      await Bun.sleep(700);
+      await new Promise(done => server.close(done));
+      await proxy.restore();
+      expect(await starting).toBe('done');
+    }, 30_000);
 
     test('when the pool is ended while another one finds the server', async () => {
       const [one, two] = [await pool(1), await pool(1)];

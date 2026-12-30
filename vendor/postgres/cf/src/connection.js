@@ -62,7 +62,7 @@ const errorFields = {
   82  : 'routine'            // R
 }
 
-function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop, onunreachable = noop, onunsent = noop, onlive = noop } = {}) {
+function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop, onunreachable = noop, onunsent = noop, onlive = noop, onanswered = noop } = {}) {
   const {
     sslnegotiation,
     ssl,
@@ -142,6 +142,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     , localBudget = undefined
     , sessionBudget = undefined
     , recovering = null
+    , recoveryTold = false
     , final = null
     , inTransactionAfterSent = false
 
@@ -681,14 +682,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     stream && (stream.destroy(err), stream = null)
     query && queryError(query, err)
     initial && recovering && recoveryFailed(err)
-    // GBrain (#13838): a dial that got no answer from a server; one that refuses (a PostgresError) was reached.
-    initial && !terminated && !(err instanceof PostgresError) && (unreachable = err)
+    // GBrain (#13838): a dial that got no answer, or that the server is still starting (57P03). A server that refuses it
+    // with another error was reached.
+    if (initial && !terminated)
+      err instanceof PostgresError && err.code !== '57P03' ? onanswered() : unreachable = err
     initial && (unreachable && onunsent(initial) || queryError(initial, err), initial = null)
   }
 
   // GBrain (#6543 A6): a connection retired by an incident (stuck, desync, closed under statements) that completes a
   // new startup is `recovered`; one whose reconnect fails is `recovery_failed` (it stays marked until one succeeds).
+  // GBrain (#13838): once per incident, as statements that wait through an outage dial again and again.
   function recoveryFailed(err) {
+    if (recoveryTold)
+      return
+    recoveryTold = true
     try {
       options.onrecoveryfailed && options.onrecoveryfailed({ connection: id, cause: recovering, code: String(err && err.code || 'CONNECTION_ERROR') })
     } catch (_) {}
@@ -981,6 +988,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
         options.array_types.rows.forEach(([oid, typarray]) => addArrayType(oid, typarray))
       }
 
+      if (recovering) {
+        const cause = recovering
+        recovering = null
+        recoveryTold = false
+        try {
+          options.onrecovered && options.onrecovered({ connection: id, cause })
+        } catch (_) {}
+      }
+
       if (needsTypes) {
         initial.reserve && (initial = null)
         return fetchArrayTypes()
@@ -990,13 +1006,6 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       initial && !reserving && execute(initial)
       options.shared.retries = retries = 0
       initial = null
-      if (recovering) {
-        const cause = recovering
-        recovering = null
-        try {
-          options.onrecovered && options.onrecovered({ connection: id, cause })
-        } catch (_) {}
-      }
       if (!reserving && (query || terminated))
         return
     }

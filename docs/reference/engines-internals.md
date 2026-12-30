@@ -890,7 +890,10 @@ driver keeps one state per address for every pool in the process. After a dial
 failed and with no connection left, one dial at a time looks for the server and
 statements wait for it: through the first 2 seconds of an outage, so a quick
 restart is waited for, and after that only until the current dial fails, 2
-seconds at most. Within 500 ms of a failure a statement is refused at once.
+seconds at most. When dials get no
+answer at all, a statement within 500 ms of one is refused at once. A server
+that is still starting counts as out of reach; one that refuses for another
+reason ends the outage, and callers get its reason.
 None of these was sent. The first dial that gets through ends the outage, with
 no restart of `gbrain serve`. When the server dropped packets rather than
 refusing, that can take until the dial in progress times out (10 seconds). A connection that goes silent without closing is

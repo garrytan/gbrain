@@ -20,6 +20,9 @@ import { classifyPgAccessError } from './pg-access-classify.ts';
 import { isMissingSchemaObject } from './utils.ts';
 import { redactDisplayDatabasePath } from './url-redact.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
+import { noteQuery } from './call-reach.ts';
+
+postgres.onquery = noteQuery;
 
 let sql: ReturnType<typeof postgres> | null = null;
 let connectedUrl: string | null = null;
