@@ -198,7 +198,7 @@ function stateHashOf(page: RawPage | null, lifetime: string | null, subjects: Su
 }
 
 function changeType(kind: Subject['kind'], before: Subject, after: Subject): string | null {
-  if (before.vhash === after.vhash) return null;
+  if (before.vhash === after.vhash && (before.label.mark ?? null) === (after.label.mark ?? null)) return null;
   if (kind === 'take') {
     const resolution = ['resolved_at', 'resolved_outcome', 'resolved_value', 'resolved_unit', 'resolved_source', 'resolved_by', 'resolved_quality']
       .some(f => canonicalJson(before.value[f]) !== canonicalJson(after.value[f]));

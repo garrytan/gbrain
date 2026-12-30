@@ -18,7 +18,7 @@ import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '.
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { addScanOnlyTurn, LOGIN_RULE, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
-import { keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
+import { asBefore, keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
@@ -1052,6 +1052,18 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         expect(text).toContain('Mail bob@widget-co.example and');
       }, 120_000);
 
+      test('does not count as whole when the word alone is said again later', async () => {
+        await run(9, 10, [['user', day(9, 0), 'pw:'], ['user', day(9, 1), 'p@ss.co']]);
+        await placesOnly();
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations'");
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
+        await run(9, 10, [['user', day(9, 5), 'p@ss.co'], ['assistant', day(9, 6), 'Hello.']]);
+        await run(9, 10, [['assistant', day(9, 6), 'Hello.'], ['assistant', day(9, 7), 'Mail bob@widget-co.example and p@ss.co today.']]);
+        const text = (await pages()).join('\n');
+        expect(text).toContain('Mail bob@widget-co.example and');
+        expect(text).not.toContain('p@ss.co');
+      }, 120_000);
+
       test('does not count as whole when the message is one that is left out now', async () => {
         await byRelease(9, SAID);
         await run(10, 10, [SAID[1]!, ...LATER], [SAID[0]!]);
@@ -1230,4 +1242,10 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
     expect(text).not.toContain('<REDACTED:user-pattern>');
     for (const i of [0, 2999, 5999]) expect(count(text, `Line ${i}: ask bob@widget-co.example about lot ${i}.`)).toBe(1);
   }, 180_000);
+});
+
+test('a last saved message that is only a mark hides no address of another message', () => {
+  const timestamp = '2026-12-09T10:00:00.000Z', text = 'bob@widget-co.example will send the invoice to carol@widget-co.example.';
+  const { session } = asBefore({ session: { meta: {}, messages: [{ role: 'assistant', timestamp, text }] } } as never, [{ label: 'user', timestamp, text: '<REDACTED:user-pattern>' }] as never, { dated: true });
+  expect(session.messages[0]!.text).toBe(text);
 });

@@ -6337,8 +6337,8 @@ var MARKING_MENTION_VERSION = 9;
 // src/core/closed-mark.ts
 function unreadClosedSql(r, privateSources) {
   const beside = besideSql(r.context);
-  const tells = (row) => `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
-  return `(EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread("cp")}
+  const tells = (row) => r.named === "true" ? "true" : `(${r.named} OR ${overlapsSql(rowTextSql(row), beside)})`;
+  return `(${r.before ? "" : `${MARKED_SINCE_SQL} IS NOT NULL AND `}EXISTS (SELECT 1 FROM pages cp WHERE cp.id = ${r.page} AND ${r.unread("cp")}
     AND (EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = cp.source_id AND cf.source_markdown_slug = cp.slug AND ${closedFactSql(privateSources)} AND ${tells("cf.fact")})
       OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = cp.id AND ${CLOSED_TAKE_SQL} AND ${tells("ct.claim")})))${r.before ? ` OR ${r.before(privateSources)}` : ""})`;
 }
@@ -12795,6 +12795,7 @@ var init_keys = __esm(() => {
 var COUNTED, WRITES, fingerprints, streamHashes;
 var init_state = __esm(() => {
   init_private_visibility();
+  init_closed_mark();
   init_page_size_policy();
   COUNTED = ["facts", "takes", "links", "link_transitions"];
   WRITES = COUNTED.map((table) => ["inserted", "updated", "deleted"].map((op) => `pg_stat_get_xact_tuples_${op}('${table}'::regclass)`).join(" + "));
@@ -12805,6 +12806,7 @@ var init_state = __esm(() => {
 // src/core/belief/subjects.ts
 var init_subjects = __esm(() => {
   init_keys();
+  init_closed_mark();
 });
 
 // src/core/belief/lifetimes.ts

@@ -737,7 +737,7 @@ export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[],
     const whole = keys.join('');
     // The page's last message can have grown since: it was saved with its text so far.
     const last = saved.at(-1);
-    const start = last?.text.includes(USER_MARK) && keys.at(-1)!.length >= TELLING_CHARS ? `${place.dated ? minuteOf(last.timestamp) : ''} ${keys.at(-1)}` : undefined;
+    const start = last?.text.includes(USER_MARK) && keys.at(-1)!.replaceAll(USER_MARK, '').length >= TELLING_CHARS ? `${place.dated ? minuteOf(last.timestamp) : ''} ${keys.at(-1)}` : undefined;
     const again = (m: TranscriptMessage) => {
       const text = masked(m.text);
       if (text === m.text) return m;
