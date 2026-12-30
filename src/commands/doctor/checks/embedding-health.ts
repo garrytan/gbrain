@@ -536,8 +536,9 @@ export function embeddingKeySource(fileCfg: GBrainConfig | null, env: Record<str
 function withSavedKeys(check: Pick<Check, 'status' | 'message' | 'details'>): typeof check {
   const saved = savedKeyStatuses().filter(s => s.state !== 'none');
   if (!saved.length) return check;
-  const lines = saved.map(s => s.state === 'usable'
-    ? `The saved ${s.name} key (${s.id}) is on, background jobs included, unless ${s.env} or config.json supplies one; stop it with \`gbrain creds use ${s.provider} off\`.`
+  const lines = saved.map(s => s.state === 'usable' && s.first
+    ? `The saved ${s.name} key (${s.id}) is on, background jobs included, and goes before ${s.env} and config.json; stop it with \`gbrain creds use ${s.provider} off\`.`
+    : s.state === 'usable' ? `The saved ${s.name} key (${s.id}) is on, background jobs included, unless ${s.env} or config.json supplies one; stop it with \`gbrain creds use ${s.provider} off\`.`
     : savedKeyReason(s));
   const unused = saved.some(s => s.state === 'waiting' || s.state === 'expired' || s.state === 'unreadable');
   return { ...check, status: unused && check.status === 'ok' ? 'warn' : check.status, message: `${check.message} ${lines.join(' ')}`,

@@ -716,7 +716,7 @@ async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       if (!consent) return 3;
     }
     if (mode === 'off' || !entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on', mode === 'on' ? grantGeneration(entry) : undefined);
-    const notice = otherKeyInUseNotice(provider.provider, rt.env);
+    const notice = otherKeyInUseNotice(provider.provider, rt.env, !!entry.meta.use_first_at);
     if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
     else rt.stdout(mode === 'on'
       ? `GBrain now uses the saved ${provider.name} key (${id}), background jobs included.${notice ? ` ${notice}` : ''}\n`
@@ -954,6 +954,7 @@ async function runImport(args: string[]): Promise<void> {
   // never prune a destination issuer validated during preflight.
   for (const e of payload.credentials) {
     delete e.meta.use_allowed_at;
+    delete e.meta.use_first_at;
     const matchingClient = resolvedClients.get(e.id);
     if (isGrantVault(vault)) {
       await vault.commitGrant({

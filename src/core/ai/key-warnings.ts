@@ -73,7 +73,7 @@ export function embeddingAuthFailedError(provider: AuthFailedProvider, status: n
   }
   if (source.kind === 'saved') {
     const saved = source.credential_id.split(':')[0];
-    return catalogueError('embedding_auth_failed', `${rejected}; the key in effect is the saved one (${source.credential_id}; ${source.variable} is not set).`,
+    return catalogueError('embedding_auth_failed', `${rejected}; the key in effect is the saved one (${source.credential_id}; ${source.first ? `it goes before ${source.variable} and config.json` : `${source.variable} is not set`}).`,
       `Save a valid key on the Connections page or with \`gbrain creds set ${saved} --replace --stdin\`; it applies without a restart. Then run \`gbrain embed --stale\`.`);
   }
   const differs = source.shadows_config && source.config_key ? `, which differs from ${source.config_key} in ${file}` : '';

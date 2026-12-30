@@ -1,7 +1,7 @@
 import type { GBrainConfig } from '../config.ts';
 import { loadConfig } from '../config.ts';
 import type { AIGatewayConfig } from './types.ts';
-import { mergedProviderEnv } from './provider-env.ts';
+import { mergedProviderEnv, serverProviderKeys } from './provider-env.ts';
 
 /**
  * #3350: fold FILE-plane `provider_base_urls.{anthropic,openai,google}` into the
@@ -93,5 +93,6 @@ export function buildGatewayConfig(c: GBrainConfig): AIGatewayConfig {
     // #1249 empty-string drop + GEMINI alias applied inside mergedProviderEnv.
     // #3350 file-plane native base-URL fold layered on top (env wins).
     env: foldNativeBaseUrlsFromFilePlane(fileCfg, mergedProviderEnv(c, process.env)),
+    server_keys: serverProviderKeys(c, process.env),
   };
 }
