@@ -411,20 +411,22 @@ impl<A: Tables, B: Tables> Since<'_, A, B> {
             if !is_meant && asked.is_empty() {
                 return Ok(true);
             }
-            let there = self.as_now(id, &f)?;
-            // One that is closed there can have been forgotten too, also if it was closed before.
-            let is_as_it_was = |now: &Fact| now.is_private() == f.is_private() && (now.expired_at.is_empty() || (&now.expired_at, &now.kept) == (&f.expired_at, &f.kept));
-            let there: Vec<_> = there.into_iter().filter(|now| is_as_it_was(&now.1)).collect();
+            let (subject, mut is_new) = (self.about(&f)?, false);
+            for w in asked {
+                let (now, was) = (self.now.subject(&w.source, &w.subject)?, self.was.subject(&w.source, &w.subject)?);
+                if w.subject == "*" || !subject.pages.is_disjoint(&now.pages) || [now, was].iter().any(|s| !s.names.is_disjoint(&subject.names)) {
+                    is_meant = true;
+                    is_new |= !self.was.is_withdrawn_in_file(w)?;
+                }
+            }
+            // One that is closed there can have been forgotten too, also if it was closed before. The row doesn't always say so.
+            let is_as_it_was = |now: &Fact| now.is_private() == f.is_private() && (now.expired_at.is_empty() || !f.expired_at.is_empty() && !is_new);
+            let there: Vec<_> = self.as_now(id, &f)?.into_iter().filter(|now| is_as_it_was(&now.1)).collect();
             let name = self.was.called_now(&f)?;
             for (n, now) in &there {
                 if *n == id && id <= self.same_to || self.now.called_now(now)? == name {
                     return Ok(true);
                 }
-            }
-            let subject = self.about(&f)?;
-            for w in asked {
-                let (now, was) = (self.now.subject(&w.source, &w.subject)?, self.was.subject(&w.source, &w.subject)?);
-                is_meant = is_meant || w.subject == "*" || !subject.pages.is_disjoint(&now.pages) || [now, was].iter().any(|s| !s.names.is_disjoint(&subject.names));
             }
             // Whoever has it there can also be somebody else who has that name now, or had it.
             all.push((id, f, if is_meant && there.is_empty() { Gone::Forgotten } else { Gone::Perhaps }));

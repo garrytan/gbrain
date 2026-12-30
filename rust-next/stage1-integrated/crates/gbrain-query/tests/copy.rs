@@ -1366,6 +1366,47 @@ const TABLE: &str = "\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | k
 const MOVED: &str = "people/zoe-example";
 const COMPANY: &str = "companies/widget-co";
 
+/// The row of a copied fact doesn't say that it was forgotten if it was closed before.
+#[test]
+fn a_closed_fact_of_a_copy_that_was_forgotten_since_a_backup_stays_so() {
+    let (dir, to) = (folder("closed"), folder("closed-backups"));
+    let said = |args: &[&str]| {
+        let out = Command::new(PROGRAM).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let end = "<!--- gbrain:facts:end -->";
+    let text = format!("The plan.\n\n{HEAD}| 1 | ~~The deal is off~~ | fact | 1.0 | world | medium |  | 2026-01-05 | chat | superseded by #2 |\n{}{end}", row(2, "The deal is on", "world"));
+    let mut off = on_plan(12, 1, "The deal is off", "world");
+    off["fact"]["fact"].as_object_mut().unwrap().extend(json!({ "valid_until": "2026-01-05", "expired_at": "2026-01-05", "superseded_by": 13 }).as_object().unwrap().clone());
+    let mut all = with_tables(&text, &text, vec![off, on_plan(13, 2, "The deal is on", "world")], json!({}));
+    let at = all.iter().position(|l| l["page"].is_object()).unwrap();
+    let mut one = page(3, "notes/plan", true, &text);
+    one["page"]["file"] = file("notes/plan", true, &text, "").into();
+    all[at] = one;
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let [old, to] = [&dir, &to].map(|f| f.0.to_str().unwrap());
+    said(&["backup", old, "--to", to]);
+    let b = Brain::open(&dir.0).unwrap();
+    let a = said_by(&b, "alice", "forget", json!({ "id": id_now(&b, 12), "request_id": "forget" }));
+    assert_eq!(a["answer"]["expired"], true, "{a}");
+    drop(b);
+    let back = said(&["restore", old, "--from", to, "--replace"]);
+    let was = PathBuf::from(back["was_there"].as_str().unwrap());
+    let b = Brain::open(&dir.0).unwrap();
+    let a = said_by(&b, "alice", "remember", json!({ "fact": "The deal is off", "entity": "notes/plan", "provenance": "chat", "visibility": "private", "request_id": "r" }));
+    assert!(a["refused"]["message"].as_str().is_some_and(|m| m.contains("fact_withdrawn")), "{a} {back}");
+    drop(b);
+    std::fs::remove_dir_all(was).unwrap();
+    assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["facts_about"]), (&json!(1), &json!(["s/notes/plan"])), "{back}");
+    // What was forgotten before the backup isn't forgotten once more.
+    said(&["backup", old, "--to", to]);
+    let back = said(&["restore", old, "--from", to, "--replace"]);
+    std::fs::remove_dir_all(back["was_there"].as_str().unwrap()).unwrap();
+    assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["perhaps_forgotten"]), (&json!(0), &json!([])), "{back}");
+}
+
 /// Two open sources, one that is Alice's alone and one for the brain's owner only, who is Alice too. A page in `from` with something of each kind in its file and beside it.
 fn brain_with(from: &str) -> Vec<Value> {
     let text = format!("Zoe works at [[{COMPANY}]].");
