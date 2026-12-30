@@ -13,7 +13,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { VERSION } from '../version.ts';
-import { nothingSent } from './call-reach.ts';
+import { isOfDatabase, nothingSent } from './call-reach.ts';
 import { OperationError, __registerOperationErrorRenderer, provesNotAdmitted, type WithdrawnDetail } from './ops/contract.ts';
 import { StructuredAgentError } from './errors.ts';
 import { canonicalCodeFor, codeEntry, codeClass, codeRetryable, exitCodeForCode } from './error-catalogue.ts';
@@ -814,10 +814,12 @@ const ROWS: Row[] = [
   // ── generic rows: the DB classifier runs before these ──
   {
     match: e => named('AIConfigError')(e) || named('AITransientError')(e),
-    map: (e: Error & { fix?: string }) => ({
-      error: 'unavailable', code: 'unavailable', message: e.message,
+    map: (e: Error & { fix?: string }, ctx) => ({
+      error: 'unavailable', code: 'unavailable',
+      message: ctx.mutating ? `${e.message.replace(/[\s.]+$/, '')}. This came from the AI service, not the database: what the call had already saved stays saved.` : e.message,
       reason: e.name === 'AIConfigError' ? 'ai_config' : 'ai_transient',
-      suggestion: e.fix, retryable: e.name === 'AITransientError',
+      suggestion: ctx.mutating ? `Before you repeat the call, read what it was to change.${e.fix ? ` ${e.fix}` : ''}` : e.fix,
+      retryable: e.name === 'AITransientError',
     }),
   },
   {
@@ -876,6 +878,7 @@ function saveDuringOutage(reason: string, ctx: AgentErrorContext): { message: st
 }
 
 function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined {
+  if (!isOfDatabase(e)) return undefined;
   const d = classifyPgAccessError(e, { url: ctx.db?.url ?? null, brainId: ctx.db?.brainId });
   if (d.reason === 'unknown') return undefined;
   const verb = isVerbOp(ctx);

@@ -22,7 +22,7 @@ import {
 import Connection from './connection.js'
 import { Query, CLOSE } from './query.js'
 import Queue from './queue.js'
-import { Errors, PostgresError } from './errors.js'
+import { Errors, PostgresError, markOfDatabase } from './errors.js'
 import Subscribe from './subscribe.js'
 import largeObject from './large.js'
 
@@ -699,7 +699,7 @@ function Postgres(a, b) {
 
   function refuse(query) {
     query.reject(outage.error
-      ? Object.assign(new Error(outage.error.message), outage.error)
+      ? markOfDatabase(Object.assign(new Error(outage.error.message), outage.error))
       : Errors.connection('CONNECTION_ENDED', options))
   }
 
