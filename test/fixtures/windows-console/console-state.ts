@@ -13,7 +13,7 @@
 import { dlopen, FFIType } from 'bun:ffi';
 import { writeFileSync } from 'node:fs';
 
-const WINDOW_SHOW_MS = 2_000;
+const WINDOW_SHOW_MS = 5_000;
 
 export function consoleState(): { console: boolean; visibleWindow: boolean } {
   const kernel32 = dlopen('kernel32.dll', {
