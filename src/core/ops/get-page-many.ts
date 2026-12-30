@@ -289,7 +289,10 @@ async function listTargets(ctx: OperationContext, p: Params, entries: string[], 
     const after = entry === at.i ? at.after : undefined;
     const rows = await list(slugPatterns, after);
     if (!rows.length && !after) unmatched.push(entries[entry]!);
-    const earlier = (slug: string) => entries.slice(0, entry).some((e, k) => asked[k]?.some(pattern => fits(slug, pattern)) || e === slug);
+    // A page named before the pattern is not read again, unless several sources hold the name: the read of the name gave one of them.
+    const copies = new Map<string, number>();
+    for (const row of rows) copies.set(row.slug, (copies.get(row.slug) ?? 0) + 1);
+    const earlier = (slug: string) => entries.slice(0, entry).some((e, k) => asked[k]?.some(pattern => fits(slug, pattern)) ?? (normalizeSlug(e) === slug && copies.get(slug) === 1));
     for (const row of rows.slice(0, MAX_PAGES)) if (!earlier(row.slug)) targets.push({ slug: row.slug, source_id: row.source_id, entry, listed: true });
     if (rows.length > MAX_PAGES) {
       const end = rows[MAX_PAGES - 1]!;

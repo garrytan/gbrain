@@ -218,6 +218,8 @@ for (const kind of testBackends()) {
       const grant = (allowedSources: string[]) => ctx({ sourceId: allowedSources[0], auth: { token: 't', clientId: 'c', scopes: ['read'], sourceId: allowedSources[0], allowedSources } as any });
       const both = await get({ slug: 'shared/*', grep: 'needle' }, grant(['team-a', 'team-b']));
       expect(both.pages.map((p: Answer) => [p.slug, p.source_id])).toEqual([['shared/one', 'team-a'], ['shared/one', 'team-b'], ['shared/two', 'team-a'], ['shared/two', 'team-b']]);
+      const named = await get({ slug: ['shared/one', 'shared/*'], grep: 'needle' }, grant(['team-a', 'team-b']));
+      expect(new Set(named.pages.map((p: Answer) => `${p.source_id}/${p.slug}`)).size).toBe(4);
       const one = await get({ slug: 'shared/*', grep: 'needle' }, grant(['team-b']));
       expect(one.covered).toBe('Pages 1-2 of 2, in order of name.');
       expect(JSON.stringify(one)).not.toContain('team-a');
