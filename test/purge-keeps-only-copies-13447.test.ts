@@ -204,6 +204,16 @@ for (const backend of testBackends()) describe(`${backend}: what decided the ear
     expect(await d.stored(FILE)).toBe(true);
   });
 
+  it('a file attached first belongs to the folder once files mirror finds it there', async d => {
+    const original = d.file('scan.mp4'), path = /Would upload: (\S+)/.exec((await d.files('mirror', d.folder, '--dry-run')).out)![1]!, slug = dirname(path);
+    await d.at.put(slug, note('The plan.'));
+    await d.files('upload', original, '--page', slug);
+    expect((await d.files('mirror', d.folder)).out).toContain('Mirrored 0 files');
+    rmSync(original);
+    expectKept(await d.purge(slug), path);
+    expect(await d.stored(path)).toBe(true);
+  });
+
   it('an upload that finds its bytes already in the storage does not claim them', async d => {
     await page(d);
     await (await createStorage(d.at.ctx.config.storage as never)).upload(FILE, Buffer.from(BYTES));

@@ -877,7 +877,7 @@ page (`purge_held`) exits 19 too.
 **Which files a page purge deletes.** It deletes the stored files that were
 attached to the page with `gbrain files upload` or the `file_upload` tool. It
 keeps a file that belongs to your notes folder: one stored with `gbrain files
-sync`, `files upload-raw` or `files redirect` may be the only copy. It also
+sync`, `upload-raw`, `mirror` or `redirect` may be the only copy. It also
 keeps a file when GBrain can't tell, which is so for every file stored before
 this rule existed. The answer names each file it kept in the storage
 (`purge.blobs_kept`) with the command that deletes it for good:

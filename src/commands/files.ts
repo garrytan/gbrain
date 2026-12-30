@@ -134,7 +134,7 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
       await verifyFiles(engine);
       break;
     case 'mirror':
-      await mirrorFiles(args.slice(1));
+      await mirrorFiles(engine, args.slice(1));
       break;
     case 'unmirror':
       await unmirrorFiles(args.slice(1));
@@ -967,7 +967,7 @@ function computeMirrorPrefix(dir: string): string {
   return `${safeBase}-${dirHash}/`;
 }
 
-async function mirrorFiles(args: string[]) {
+async function mirrorFiles(engine: BrainEngine, args: string[]) {
   const dir = firstPositionalArg(args, new Set(['--source']));
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files mirror <dir> [--dry-run]'); process.exit(1); }
@@ -1015,6 +1015,7 @@ async function mirrorFiles(args: string[]) {
       const remote = await hashStoredObject(storage, storagePath);
       if (remote.sha256 === localHash) {
         unchanged++;
+        await claimForFolder(engine, storagePath);
         plan.push({ filePath, storagePath, localHash, mime: null, action: 'unchanged' });
         continue;
       }
