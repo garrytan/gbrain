@@ -78,6 +78,8 @@ for (const backend of testBackends()) {
       await managed(false);
       mkdirSync(checkout);
       git(checkout, 'init', '-q');
+      git(checkout, 'config', 'user.name', 'Example');
+      git(checkout, 'config', 'user.email', 'example@example.invalid');
       if (opts.before) write(opts.before, 'before');
       write(files, 'files');
       await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [source, checkout]);
