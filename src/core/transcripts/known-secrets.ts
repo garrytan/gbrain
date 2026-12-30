@@ -169,10 +169,7 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   const already = row.complete === true && row.logins !== undefined;
   const hasAddress = !already && [...texts.values()].some(text => addressShapes(text).length > 0);
   // Nothing that gbrain ever noted of the chat may be missing: a message of this row, or one of the ledger or the pages (`whole`).
-  const holdsRow = () => {
-    const grown = new Set(session.messages.map(m => startOf(m.role, texts.get(m)!)));
-    return row.messages.every(m => !m.twin && ((m.logins && row.logins) || inChat.has(m) || grown.has(m)));
-  };
+  const holdsRow = () => row.messages.every(m => !m.twin && ((m.logins && row.logins) || inChat.has(m)));
   const complete = already || ((hasAddress || row.messages.length > 0) && holdsRow() && await opts.whole?.(redacted) === true);
   const lost = complete ? [] : row.messages.filter(m => !m.logins && !inChat.has(m));
   // The chat still has the message, but only the one above it named its login, and that one can be gone: the page has it.
