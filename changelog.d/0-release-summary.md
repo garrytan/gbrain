@@ -16,13 +16,15 @@
 
 **GBrain no longer judges your text.** A page that quotes an error page or a CAPTCHA notice stays in search. A household record with a phone or account number is saved. A skill isn't refused on your own machines because of what it says. A label GBrain doesn't know no longer brings a warning.
 
-**Your saves no longer wait for a repair.** Repairs and the nightly dream let a page you save go through much sooner.
+**Your saves no longer wait for a repair.** Repairs and the nightly dream let a page you save go through much sooner. `gbrain repair open-facts` now also works on pages with hundreds of facts, and the facts it opened stay open.
+
+**`gbrain doctor` warns about what's really wrong.** A working job is no longer called stalled, and two warnings nobody could clear are gone. `gbrain embed` stops when your provider doesn't answer, and `gbrain connectors sync` reports a refused run as a failure.
 
 **Calendar and timeline.** Short calendar entries reach your timeline once they are over, and pages dated in the future no longer upset what counts as recent.
 
 **Your agent is offered the right skill more often** for everyday requests such as "remind me to" or "did I ever reply to". In OpenClaw, the same question in a new conversation finds its skill again.
 
-**Security and privacy repairs. Upgrade soon if your brain is kept in a Git remote or other people use it.** When the history of a brain's Git remote was replaced, GBrain sends nothing there until you decide, and gives you the command for each way on. Folders you keep out of Git stay out, and a repository you took back from GBrain is no longer pushed. A fact you forgot stays out of answers, also in older pieces of a page. Many of these repairs, and many of those above, began with reports by @DaCal90. Reports or code also came from @Barack-zero-to-one, @warren-commits, @thebergerking91, @Masashi-Ono0611, @knicolov and others named below. Thank you.
+**Security and privacy repairs. Upgrade soon if your brain is kept in a Git remote or other people use it.** When the history of a brain's Git remote was replaced, GBrain sends nothing there until you decide, and gives you the command for each way on. Folders you keep out of Git stay out, and a repository you took back from GBrain is no longer pushed. A fact you forgot stays out of answers, also in older pieces of a page. Many of these repairs, and many of those above, began with reports by @DaCal90. Reports or code also came from @Barack-zero-to-one, @warren-commits, @thebergerking91, @Masashi-Ono0611, @ydobon88, @joelsartain, @Kkkkkuro, @knicolov and others named below. Thank you.
 
 **What ends on or after January 12, 2027. Nothing changes in this version.**
 - GBrain stops finding facts, promises and opinions in your text by itself. [Your agent saves them](https://github.com/garrytan/gbrain/blob/master/docs/guides/facts-from-your-agent.md); everything already saved stays.
@@ -39,6 +41,7 @@ The opt-in Rust engine can now take over a brain and give it back. PGLite and Po
 - **Did you publish a page about a trip or a booking with `gbrain publish`?** Open it and look for booking codes. The command promised to remove them and missed some. It now leaves the text as it is and says so.
 - `gbrain quarantine list` shows pages an older version hid because of what they quote. `gbrain quarantine clear <slug>` brings one back.
 - If `gbrain doctor` told you about lost facts and the preview of `gbrain repair generations` was empty, run it once more. It finds more of them now.
+- If you opened facts with `gbrain repair open-facts` and they closed again, preview and apply that repair once more.
 - `gbrain chronicle-backfill` brings in the short calendar entries that were skipped. It also queues older meetings, which a model reads, so run it with `--dry-run` first.
 
 ### Known issues
