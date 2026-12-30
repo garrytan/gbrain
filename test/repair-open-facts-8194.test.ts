@@ -818,6 +818,40 @@ describe('repair open-facts: a transcript lane\'s fact follows its page', () => 
       }
     }), 180_000);
 
+    test(`a run stopped after any of its writes leaves none out, opening or closing (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) for (const stop of [3, 4, 5]) {
+        const b = await brain(engine, managed), stated = Array.from({ length: 401 }, (_, i): Row => [i + 1, `${claim} ${i + 1}`, 'private']);
+        await run(b.local, 'put_page', { slug, content: lanePage(stated, lane) });
+        const loose = await dbOnly(b, 'Orchardline lane fact of no table', slug, { source: lane });
+        const visible = async () => (await engine.executeRaw<{ visibility: string; n: number }>('SELECT visibility, count(*)::int AS n FROM facts WHERE source_id=$1 AND expired_at IS NULL GROUP BY 1', [b.sourceId])).map(r => ({ ...r }));
+        const whole = async (args: string[]) => {
+          const first = await openFacts(b, [...args, '--limit', String(stop)]);
+          return first.complete ? first : openFacts(b, args);
+        };
+        const planned = await preview(b, cls);
+        expect(planned.affected).toBe(6);
+        const applied = await whole(['--created-before', CUT, ...cls, '--apply', '--expect', planned.preview_hash]);
+        expect([applied.failed, applied.complete, await visible()]).toEqual([[], true, [{ visibility: 'world', n: 402 }]]);
+        const undo = await openFacts(b, ['--undo', applied.details.ledger]);
+        expect(undo.details.listed).toBe(402);
+        const undone = await whole(['--undo', applied.details.ledger, '--apply', '--expect', undo.preview_hash]);
+        expect([undone.failed, undone.complete, await visible()]).toEqual([[], true, [{ visibility: 'private', n: 402 }]]);
+        expect((await facts(b, 'Orchardline lane fact of no table')).map(f => f.id)).toEqual([loose]);
+      }
+    }), 240_000);
+
+    test(`undo closes a fact whose page's table can no longer be read (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private']], lane) });
+        const { applied } = await previewAndApply(b, cls);
+        await coordinated(b, `UPDATE pages SET compiled_truth=replace(compiled_truth, '| 1 |', '| one |') WHERE source_id=$1 AND slug=$2`, [b.sourceId, slug]);
+        const undo = await openFacts(b, ['--undo', applied!.details.ledger as string]);
+        await openFacts(b, ['--undo', applied!.details.ledger as string, '--apply', '--expect', undo.preview_hash]);
+        expect((await facts(b, claim)).map(f => f.visibility)).toEqual(['private']);
+      }
+    }), 180_000);
+
     test(`undo closes a fact an older version opened in the database only (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
       for (const engine of engines) {
         const b = await brain(engine, managed);

@@ -37,9 +37,8 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { setFactRowVisibility } from '../facts/fence-in-place.ts';
+import { factsStatedIn, setFactRowVisibility } from '../facts/fence-in-place.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
-import { fenceRefKey, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { factOnMemberPageSql, factPageReasons, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
@@ -169,29 +168,32 @@ function groupRows(mode: Group['mode'], sel: Selection, rows: PlannedRow[], uppe
 }
 
 /**
- * The writes of the approved groups, in their order. The groups, and so the preview's hash, stay as they were approved; an
- * item's cursor lies above the group before its own and reaches its group's index with the group's last write.
+ * The writes of the approved groups, in their order. The groups, and so the preview's hash, stay as they were approved. A
+ * group is cut by its approved facts alone, and a cut has at most two writes, the database's before the table's, each at its
+ * own cursor: a resumed run reads tables its first part changed, and must find every write it left at the same place.
  */
 async function writesOf(engine: BrainEngine, groups: readonly Group[]): Promise<Array<{ group: Group; at: number }>> {
   const writes: Array<{ group: Group; at: number }> = [];
   for (const [index, group] of groups.entries()) {
-    const stated = group.fence ? group.facts : await factsInTable(engine, group);
-    const inTable = new Set(stated.map(f => f.id));
-    const alone = group.facts.filter(f => !inTable.has(f.id));
-    const parts: Group[] = alone.length ? [{ ...group, facts: alone }] : [];
-    for (let at = 0; at < stated.length; at += FENCE_GROUP_MAX) parts.push({ ...group, fence: true, facts: stated.slice(at, at + FENCE_GROUP_MAX) });
-    writes.push(...parts.map((part, i) => ({ group: part, at: index - 1 + (i + 1) / parts.length })));
+    const stated = group.fence ? new Set(group.facts) : await factsInTable(engine, group);
+    const size = group.facts.some(f => f.row_num !== null) ? FENCE_GROUP_MAX : GROUP_MAX, cuts = Math.ceil(group.facts.length / size);
+    for (let cut = 0; cut < cuts; cut++) {
+      const facts = group.facts.slice(cut * size, (cut + 1) * size), end = index - 1 + (cut + 1) / cuts;
+      const inTable = facts.filter(f => stated.has(f)), alone = facts.filter(f => !stated.has(f));
+      if (alone.length) writes.push({ group: { ...group, facts: alone }, at: inTable.length ? end - 0.5 / cuts : end });
+      if (inTable.length) writes.push({ group: { ...group, fence: true, facts: inTable }, at: end });
+    }
   }
   return writes;
 }
 
-/** The facts of a database-only group whose row the page's facts table still states at the visibility this run changes. */
-async function factsInTable(engine: BrainEngine, group: Group): Promise<FactRef[]> {
+/** The facts of a database-only group that the page's facts table states at the visibility this run changes, where applyFence can change it; any other is changed in the database. */
+async function factsInTable(engine: BrainEngine, group: Group): Promise<Set<FactRef>> {
   const numbered = group.facts.filter(f => f.row_num !== null && f.holder !== null);
-  const snapshot = numbered.length ? await engine.readPageSnapshot(group.slug, { sourceId: group.source_id }) : null;
-  if (!snapshot) return [];
-  const rows = await pageFenceRowKeys(engine, snapshot.page, group.slug, group.source_id);
-  return numbered.filter(f => rows.has(fenceRefKey({ ...f, visibility: group.mode === 'open' ? 'private' : 'world' })));
+  const page = numbered.length ? (await engine.readPageSnapshot(group.slug, { sourceId: group.source_id }))?.page : null;
+  if (!page || isSegmentedPage(page)) return new Set();
+  const from = group.mode === 'open' ? 'private' : 'world';
+  return new Set([page.compiled_truth, page.timeline].flatMap(body => factsStatedIn(body ?? '', numbered, from, { slug: group.slug })));
 }
 
 const md5 = (text: string) => createHash('md5').update(text).digest('hex');
