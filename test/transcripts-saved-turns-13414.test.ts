@@ -702,7 +702,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:again', list)])];
     await archive(13, reader(first));
     const later: Turn[] = [first[0]!, ['assistant', at(180), LONG], ['user', at(182), NEXT]];
-    for (const status of ['written', 'kept']) {
+    for (const status of ['written', 'kept'] as const) {
       expect((await archive(15, reader(later))).days.map(d => d.status)).toEqual([status]);
       expect(said(await archived())).toEqual([ASK, SHORT, LONG, NEXT]);
     }
