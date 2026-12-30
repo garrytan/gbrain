@@ -50,6 +50,8 @@ export const LEFT_OUT: Readonly<Record<string, { what: string; tables: readonly 
   'purged-takes': { what: 'notes that keep purged takes and purged history from coming back', tables: ['take_purges', 'reason_purge_tombstones'] },
   episodes: { what: 'engineering episodes', tables: ['episode_enrollments', 'episode_evidence', 'episode_replay_seals'] },
 };
+/** What of these comes in while a brain is copied to move it stops the move, though anything else that is left out may: they say what must not come back, or must not go. */
+export const STOP_A_MOVE: ReadonlySet<string> = new Set(['take_purges', 'reason_purge_tombstones', 'belief_redactions', 'kept_pages', 'kept_page_rows']);
 /** When a kind holds only what gbrain itself put into the brain and nobody has used. Then nobody has to name it. */
 export const ONLY_OURS: Readonly<Record<string, string>> = {
   skills: `NOT EXISTS (SELECT 1 FROM shared_skill_members) AND NOT EXISTS (SELECT 1 FROM shared_skill_packs WHERE pack_id <> '${DEFAULT_SHARED_PACK_ID}')

@@ -246,7 +246,7 @@ export function report(all: Copied, json: boolean, out: (line: string) => void, 
   if (sent.missing_version_texts) out(`${sent.missing_version_texts} older versions have no text in Postgres any more, so they have none here.`);
   if (sent.zero_embeddings) out(`${sent.zero_embeddings} embeddings are all zeros, which finds nothing, and were left out.`);
   for (const [what, there] of Object.entries(seen.notes)) if (there) out(`${there} ${what}.`);
-  for (const l of seen.leftOut) out(`Left out, as you said: ${l.kind} (${l.rows} rows): ${l.what}.`);
+  for (const l of seen.leftOut) out(`${l.late ? 'Left out, because it came in while the brain was copied, and the Rust engine has no place for it' : 'Left out, as you said'}: ${l.kind} (${l.rows} rows): ${l.what}.${l.late ? ' The old brain keeps it.' : ''}`);
   if (seen.notNeeded.length) out(`Not copied, because only Postgres needs them (logs, jobs and caches): ${seen.notNeeded.map(t => `${t.table} ${t.rows}`).join(', ')}.`);
   if (seen.settings.length) out(`Settings, not copied: ${seen.settings.join(', ')}.`);
   const search = Object.entries(seen.searchSettings);

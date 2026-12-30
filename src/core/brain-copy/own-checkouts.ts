@@ -15,6 +15,7 @@ import { isHostAbsolutePath } from '../path-confine.ts';
 import { opError } from '../ops/contract.ts';
 import { sha256 } from '../persistence/digest.ts';
 import { CONTENTION_CODES } from '../persistence/effects.ts';
+import { PAGE_REMOVAL_OPERATIONS } from '../persistence/terminal-constants.ts';
 import { gitDurabilityPolicy } from '../persistence/git-durability-policy.ts';
 import { compareInlineExportFile, readBlobs, readHeadTree, type TreeBlob } from '../persistence/git-gap.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
@@ -39,7 +40,9 @@ export interface Checkout { source: string; root: string; branch: string; commit
   /** Files of private pages that this brain wrote there without a commit, by their hash. Such a page can be opened later, and its file takes the place of this one. */
   left: Record<string, string>;
   /** Commits that this brain knows the remote to have had. If it doesn't have them any more, somebody took them out there, and nothing may bring them back. */
-  remote_had: string[] }
+  remote_had: string[];
+  /** Files that Git has and this brain deleted with their pages while it was copied. The Rust engine commits that. */
+  gone?: string[] }
 export interface OwnPage { path: string; how: How; blob?: TreeBlob }
 export interface OwnCheckouts {
   checkouts: Checkout[];
@@ -111,9 +114,10 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
     const problem = (what: string, todo: string) => { problems.push({ what: `${source}: ${what}`, names: [], todo }); };
     if (!isHostAbsolutePath(path) || !existsSync(path) || !statSync(path).isDirectory()) { problem(`its folder ${path} isn't on this machine.`, 'Run the move on the machine that has it.'); continue; }
     const root = realpathSync(path), top = git(root, ['rev-parse', '--show-toplevel']);
+    if (top === null && existsSync(join(root, '.git', 'reftable'))) { problem(`Git on this machine can't read its repository ${root}, which keeps its branches in a reftable.`, 'Install Git 2.45 or newer.'); continue; }
     if (top === null) { problem(`its folder ${root} isn't a Git repository.`, 'The Rust engine keeps such a folder in Git. If you want that, make it a repository, commit what is in it and sync the source.'); continue; }
     if (realpathSync(top) !== root) { problem(`its folder ${root} is only a part of the repository ${top}.`, 'The Rust engine can only take a whole repository for now.'); continue; }
-    const branch = /^ref: refs\/heads\/(.+)$/m.exec(readFileSync(join(git(root, ['rev-parse', '--absolute-git-dir'])!, 'HEAD'), 'utf8'))?.[1], commit = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+    const branch = /^refs\/heads\/(.+)$/.exec(git(root, ['symbolic-ref', '--quiet', 'HEAD']) ?? '')?.[1], commit = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
     if (!branch || !commit) { problem(commit ? `${root} isn't on a branch.` : `the branch of ${root} has no commit yet.`, !commit ? 'Commit its files first.' : `Go to the branch that has your notes: git -C ${shellQuote([root])} switch <branch>.`); continue; }
     if (await sourceMirrorReadOnly(engine, source)) { problem('its repository is only read here, never written.', 'The Rust engine can\'t do that yet. Move the brain where the notes are written.'); continue; }
     const [row] = await engine.executeRaw<{ config: unknown; last: string | null }>('SELECT config, last_commit AS last FROM sources WHERE id = $1', [source]);
@@ -231,9 +235,10 @@ async function areEqual<T extends { path: string; page: GitGapPage }>(engine: Br
  * What the pages and their files are to each other. Refuses what has to be committed or decided first, all of it at once.
  * `since` says who may save meanwhile. `closed`: nobody. `open`: everybody, so somebody may commit during it. `again`: the same, and what isn't settled right
  * now is no reason to refuse, since the brain is looked at once more when it's closed: such a page counts for the time being, or is beside Git. With `open`,
- * that goes for a page that this brain is about to commit.
+ * that goes for a page that this brain is about to commit, or that it saved since the move began (`begun`) where it commits nothing. When it's closed, the
+ * Rust engine gets such files to commit, if each says exactly what its page does.
  */
-export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void, since: 'closed' | 'open' | 'again' = 'closed'): Promise<OwnCheckouts> {
+export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void, since: 'closed' | 'open' | 'again' = 'closed', begun?: string): Promise<OwnCheckouts> {
   const problems: Problem[] = [], behind = new Map<string, string | null>(), trees = new Map<string, ReadonlyMap<string, TreeBlob>>();
   const found: OwnCheckouts = { checkouts: await repositories(engine, folders, problems, behind), pages: new Map(), notPages: [], neverInGit: [], stillInGit: [], different: [], blobAt: (source, path) => trees.get(source)?.get(path) };
   const inTheWay = problems.length;
@@ -271,27 +276,41 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     } });
     if (census.head !== commit || since === 'closed' && git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== commit) throw opError('source_changed', `Somebody committed to ${root} meanwhile.`, 'Run the command again. Nothing was changed.');
     if (since === 'again') continue;
-    const gone: string[] = [];
+    const gone: string[] = [], settled = new Set<string>();
     for (const path of tree.blobs.keys()) {
       if (taken.has(path) || !isMarkdownFilePath(path)) continue;
       if (existsSync(join(root, path))) found.notPages.push(`${source}/${path}`); else gone.push(path);
     }
-    const onTheirWay = since === 'open' && checkout.push === 'usual' ? await beingCommitted(engine, source, began) : new Set<string>();
+    const ours = begun !== undefined && checkout.push === 'never' ? await savedSince(engine, source, begun, staged(root)) : null;
+    const onTheirWay = since !== 'open' ? new Set<string>() : ours?.pages ?? await beingCommitted(engine, source, began);
     const isOnItsWay = (path: string) => onTheirWay.has(taken.get(path)?.slug ?? slugifyPath(path).toLowerCase());
+    const texts = new Map<string, Buffer>();
+    const filesOf = async (some: ReadonlyArray<{ path: string }>) => { texts.clear(); for (const { path } of some) texts.set(path, readFileSync(join(root, path))); return some.map(({ path }) => texts.get(path)!); };
+    const isOurs = (p: GitGapPage) => p.path !== null && ours!.pages.has(p.slug) && !ours!.isStaged(p.path) && isNameOf(p.path, p.slug) && !found.pages.has(Number(p.id)) && !!lstatSync(join(root, p.path), { throwIfNoEntry: false })?.isFile();
+    if (since === 'closed' && ours) {
+      await areEqual(engine, source, root, unsettled.filter(isOurs).map(page => ({ path: page.path!, page })), filesOf, ({ path, page }, isEqual) => {
+        if (!isEqual) return true;
+        checkout.left[path] = sha256(texts.get(path)!);
+        found.pages.set(Number(page.id), { path, how: 'page', blob: tree.blobs.get(path) });
+        settled.add(page.slug);
+        return true;
+      });
+      const deletions = gone.filter(path => ours.deleted.has(slugifyPath(path).toLowerCase()) && !ours.isStaged(path));
+      if (deletions.length) checkout.gone = deletions;
+    }
     for (const p of unsettled) {
+      if (settled.has(p.slug)) continue;
       if (onTheirWay.has(p.slug)) found.pages.set(Number(p.id), forNow(found, source, p.slug, p.path));
       else if (found.pages.has(Number(p.id))) found.different.push(`${source}/${p.slug}`);
       else uncommitted.push(p.path!);
     }
-    const deleted = gone.filter(path => !isOnItsWay(path));
+    const deleted = gone.filter(path => !isOnItsWay(path) && !checkout.gone?.includes(path));
     if (behind.has(source) && !await isKnown(engine, source, root, behind.get(source)!, tree.blobs, taken, isOnItsWay)) {
       problems.push({ what: `${source}: ${behind.get(source) ? 'its repository has commits that this brain hasn\'t read yet, or lost some that it had read.' : 'this brain never read its repository.'}`, names: [], todo: `Run gbrain sync --source ${source} first.` });
       continue;
     }
     // The Rust engine may write over what this brain wrote, but not over what somebody changed in it by hand.
-    const texts = new Map<string, Buffer>();
-    await areEqual(engine, source, root, left, async some => { texts.clear(); for (const { path } of some) texts.set(path, readFileSync(join(root, path))); return some.map(({ path }) => texts.get(path)!); },
-      ({ path }, isEqual) => { if (isEqual) checkout.left[path] = sha256(texts.get(path)!); return true; });
+    await areEqual(engine, source, root, left, filesOf, ({ path }, isEqual) => { if (isEqual) checkout.left[path] = sha256(texts.get(path)!); return true; });
     const at = `git -C ${shellQuote([root])}`;
     if (uncommitted.length) problems.push({ what: `${source}: files in ${root} that aren't committed as they are:`, names: uncommitted, todo: `Commit each of them by its name, or undo the change, and run gbrain sync --source ${source}: ${at} add -- <file>. Not all files at once: this brain writes private pages there too, and those belong in no commit. Facts that are marked private are in the file of their page.` });
     if (deleted.length) problems.push({ what: `${source}: files that are deleted in ${root}, and their deletion isn't committed:`, names: deleted, todo: `Commit the deletion, or bring them back with ${at} restore -- <file>, and run gbrain sync --source ${source}.` });
@@ -315,6 +334,18 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
 async function beingCommitted(engine: BrainEngine, source: string, since: string): Promise<Set<string>> {
   return new Set((await engine.executeRaw<{ slug: string }>(`SELECT data->>'slug' AS slug FROM persistence_effects WHERE kind = 'git' AND source_id = $1
     AND (state IN ('queued', 'running') AND (error_code IS NULL OR error_code = ANY($3::text[])) OR state = 'committed' AND updated_at >= $2::timestamptz)`, [source, since, CONTENTION_CODES])).map(r => r.slug));
+}
+
+/** Files that somebody staged: he is about to commit them himself. Nobody knows which if Git doesn't say. */
+function staged(root: string): (path: string) => boolean {
+  const said = git(root, ['diff-index', '--cached', '-z', 'HEAD', '--']), all = new Set(said?.split('\0').filter((_, i) => i % 2 === 1));
+  return path => said === null || all.has(path);
+}
+/** What this brain itself saved and deleted since then, by its own record, for a repository in which it writes files and commits none. `pages` has those that are being saved too. */
+async function savedSince(engine: BrainEngine, source: string, since: string, isStaged: (path: string) => boolean): Promise<{ pages: Set<string>; deleted: Set<string>; isStaged: (path: string) => boolean }> {
+  const rows = await engine.executeRaw<{ slug: string; deletes: boolean; done: boolean }>(`SELECT slug, operation = ANY($3::text[]) AS deletes, state = 'committed' AS done FROM persistence_requests WHERE source_id = $1 AND operation <> 'sync'
+    AND (state IN ('queued', 'running', 'recovering') OR state = 'committed' AND COALESCE(completed_at, updated_at) >= $2::timestamptz AND outcome->>'noop' IS DISTINCT FROM 'true')`, [source, since, PAGE_REMOVAL_OPERATIONS]);
+  return { pages: new Set(rows.map(r => r.slug)), deleted: new Set(rows.filter(r => r.deletes && r.done).map(r => r.slug)), isStaged };
 }
 
 const isNameOf = (path: string, slug: string) => isMarkdownFilePath(path) && slugifyPath(path).toLowerCase() === slug;

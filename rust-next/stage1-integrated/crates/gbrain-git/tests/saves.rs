@@ -225,6 +225,112 @@ fn nothing_is_written_through_a_link_or_over_a_folder() {
     clean(&repo);
 }
 
+/// Whoever Git names, and only for what is his.
+#[test]
+fn a_commit_of_the_owners_has_his_name_and_that_of_others_has_theirs() {
+    let (d, repo) = brain("by");
+    let mut q = Queue::open(&d.0, no_step());
+    q.repo.owned_by("alice");
+    let mut n = 0;
+    let mut by = |q: &mut Queue, all: &[&str]| {
+        for who in all {
+            n += 1;
+            let mut s = new(&format!("s{n}"), &format!("n{n}.md"), "x\n");
+            let at = if *who == "gbrain" {
+                "localhost"
+            } else {
+                "example.com"
+            };
+            s.who.name = (*who).into();
+            s.who.email = format!("{who}@{at}");
+            q.save(&s);
+        }
+        assert_eq!(q.pass(), []);
+        let log = git(&repo, &["log", "-1", "--format=%an <%ae>, %cn <%ce>"]);
+        log.trim().to_string()
+    };
+    let ours = "gbrain <gbrain@localhost>";
+    // Nobody is set, whatever this machine says.
+    git(&repo, &["config", "user.name", ""]);
+    git(&repo, &["config", "user.email", ""]);
+    let alone = format!("alice <alice@example.com>, {ours}");
+    assert_eq!(by(&mut q, &["alice"]), alone);
+    assert_eq!(by(&mut q, &["gbrain"]), format!("{ours}, {ours}"));
+    git(&repo, &["config", "user.name", "Alice Example"]);
+    git(&repo, &["config", "user.email", "al@example.com"]);
+    let his = "Alice Example <al@example.com>, Alice Example <al@example.com>";
+    for all in [&["alice"][..], &["gbrain"], &["bob", "alice", "carol"]] {
+        assert_eq!(by(&mut q, all), his, "{all:?}");
+    }
+    let bobs = format!("bob <bob@example.com>, {ours}");
+    assert_eq!(by(&mut q, &["bob"]), bobs);
+    assert_eq!(by(&mut q, &["bob", "carol"]), format!("{ours}, {ours}"));
+    // Who saved what is still in the message.
+    let log = git(&repo, &["log", "--format=%B"]);
+    assert!(
+        log.contains(" carol <carol@example.com>") && log.contains(" gbrain <gbrain@localhost>"),
+        "{log}"
+    );
+    clean(&repo);
+}
+
+/// A reftable has one lock for all branches, and nothing in it says whose it is.
+#[test]
+fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {
+    if !has_reftable() {
+        return;
+    }
+    let d = Dir::new("reftable-locks");
+    let repo = d.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    start_as(&repo, "reftable");
+    let lock = repo.join(".git/reftable/tables.list.lock");
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s1", "x.md", "x\n"));
+    // Somebody has it for a moment.
+    fs::write(&lock, "").unwrap();
+    let at = lock.clone();
+    let person = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(at.exists(), "taken from him");
+        fs::remove_file(at).unwrap();
+    });
+    assert_eq!(q.pass(), []);
+    person.join().unwrap();
+    clean(&repo);
+    // Killed with its Git before the branch was moved.
+    fs::write(repo.join(".git/gbrain/going"), "1".repeat(40)).unwrap();
+    fs::write(&lock, "").unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s2", "y.md", "y\n"));
+    assert_eq!(q.pass(), []);
+    assert!(!lock.exists());
+    clean(&repo);
+    // The branch is where the last pass took it, so this lock is somebody else's, until it's old.
+    fs::write(&lock, "").unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    q.save(&new("s3", "z.md", "z\n"));
+    let head = q.repo.head().unwrap();
+    let pass = q.repo.pass(
+        &q.waiting,
+        head.as_deref(),
+        |_| false,
+        |_, _| true,
+        Default::default(),
+    );
+    assert!(pass.is_err() && lock.exists());
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let f = fs::File::options().write(true).open(&lock).unwrap();
+    f.set_modified(long_ago).unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    assert_eq!(q.pass(), []);
+    clean(&repo);
+    // On another branch it waits.
+    git(&repo, &["switch", "-q", "-c", "other"]);
+    q.save(&new("s4", "w.md", "w\n"));
+    assert_eq!(q.pass()[0].why, "the checkout is on another branch");
+}
+
 #[test]
 fn it_waits_while_git_is_in_the_middle_of_something() {
     let (d, repo) = brain("middle");
@@ -935,8 +1041,17 @@ fn a_file_that_git_decrypts_is_left_to_the_person() {
 /// Git leaves the index free meanwhile, and refuses the commit if the branch has moved when he's done.
 #[test]
 fn somebody_who_writes_a_commit_message_can_finish_it() {
-    for commits in ["done", "given up"] {
-        let (d, repo) = brain(&format!("message-{}", &commits[..4]));
+    let all = [
+        ("files", "done"),
+        ("files", "given up"),
+        ("reftable", "done"),
+        ("reftable", "given up"),
+    ];
+    for (refs, commits) in all.into_iter().take(if has_reftable() { 4 } else { 2 }) {
+        let d = Dir::new(&format!("message-{refs}-{}", &commits[..4]));
+        let repo = d.0.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        start_as(&repo, refs);
         put(&repo.join(BOB), "by hand\n");
         git(&repo, &["add", BOB]);
         // A file system can give two files the same time for some milliseconds, and nobody writes a message that soon after a commit.

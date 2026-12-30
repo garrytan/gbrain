@@ -30,6 +30,8 @@ const COMPARED = 'as-of.compared';
 interface Kept {
   brain: unknown;
   facts_after: number;
+  /** The brain's time before the files were first looked at. What gbrain saved since then needn't be committed by hand. */
+  began?: string;
   whole: boolean;
   /** Pages and facts that may be there half: a round with them was begun. */
   sending: number[];
@@ -60,6 +62,9 @@ function readKept(dir: string): { kept: Kept; have: Hashes } | null {
 export class BringOver {
   private kept: Kept | null = null;
   private have: Hashes | null = null;
+  /** The owner was told what this copy leaves out. What comes in of such kinds from then on is no reason to stop. */
+  private isTold = false;
+  private began?: string;
 
   constructor(private engine: BrainEngine, private bin: string, private dir: string, private leaveOut: readonly string[], private different: Rule | undefined, private say: (line: string) => void, private limitedAsPrivate = false) {
     const before = readKept(dir);
@@ -96,7 +101,11 @@ export class BringOver {
   private look<T>(run: (tx: BrainEngine, seen: Survey, closed: string[]) => Promise<T>): Promise<T> {
     return this.engine.transaction(tx => withEngineScope(tx, async () => {
       await atOneMoment(tx);
-      const seen = await survey(tx, columnOf, this.leaveOut, this.limitedAsPrivate, Boolean(this.kept));
+      const seen = await survey(tx, columnOf, this.leaveOut, this.limitedAsPrivate, this.isTold || Boolean(this.kept));
+      if (!this.isTold) {
+        if (seen.waiting) this.say(`${seen.waiting} proposals or held saves wait for your decision, and the Rust engine has no place for them. They stay in the old brain. Once it has moved, a file has the text of each.`);
+        this.isTold = true;
+      }
       seen.factsAfter = this.kept?.facts_after ?? seen.highestPage + ROOM_FOR_PAGES;
       if (seen.highestPage > seen.factsAfter) throw opError('config_error', 'More pages were made since this copy was begun than there is room for in it.', 'Delete its folder and run the command again. Nothing was changed.');
       seen.from.facts_after = seen.factsAfter;
@@ -107,7 +116,7 @@ export class BringOver {
   private async files(since: 'closed' | 'open' | 'again'): Promise<OwnCheckouts | undefined> {
     const folders = await ownFolders(this.engine);
     for (let n = 1; folders.size; n++) {
-      try { return await lookAtCheckouts(this.engine, folders, this.different, this.say, since); } catch (e) {
+      try { return await lookAtCheckouts(this.engine, folders, this.different, this.say, since, this.kept ? this.kept.began : this.began); } catch (e) {
         if (since === 'closed' || n === TRIES || !(e instanceof OperationError) || e.code !== 'source_changed') throw e;
       }
     }
@@ -119,6 +128,7 @@ export class BringOver {
       if (was.of === this.kept.comparing) this.takeCompared(was);
     }
     // Somebody may save while the files are looked at. The hashes from before that say whose place isn't sure.
+    this.began ??= (await this.engine.executeRaw<{ now: string }>('SELECT now()::text AS now'))[0]!.now;
     const before = since !== 'closed' && (await ownFolders(this.engine)).size ? await this.look(hashesOf) : undefined;
     const own = await this.files(since);
     return this.look(async (tx, seen, closed) => {
@@ -196,7 +206,7 @@ export class BringOver {
       }
       if (after && !first.whole) this.say(`Going on after row ${after}.`);
       this.have = this.have ? joinedAt(this.have, now, after) : now;
-      this.kept ??= { brain, facts_after: seen.factsAfter, whole: false, sending: [], loose: false, found: null, counted: false, sent: null, again: 0 };
+      this.kept ??= { brain, facts_after: seen.factsAfter, began: this.began, whole: false, sending: [], loose: false, found: null, counted: false, sent: null, again: 0 };
       this.keep();
       return first.whole ? null : readBrain(tx, seen, after, nothingSent());
     }, said => { if (said.saved_to) this.say(`Saved to row ${String(said.saved_to)}.`); });

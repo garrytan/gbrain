@@ -23,11 +23,12 @@ Then restart every `gbrain serve` and every agent, and run `gbrain transcripts a
 
 With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
 
-If a source is your own Git folder and gbrain commits there by itself ([Git durability](git-canonical.md)), the move finishes those commits when it closes the brain. Otherwise commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
+If a source is your own Git folder and gbrain commits there by itself ([Git durability](git-canonical.md)), the move finishes those commits when it closes the brain. Without that, gbrain writes files there and leaves the committing to you. What it saved or deleted since the move began doesn't stop it: the Rust engine commits those pages, once you use the brain. A file that you changed, staged or deleted yourself meanwhile stops the move, which names it and takes saves again. Commit it, run `gbrain sync`, and run the same command once more: it goes on from what is copied.
 
 If the disk of the new folder has no room for what comes next, the move stops with `disk_full` while 256 MB are still free, and the old brain takes saves again. Make room and run the same command once more: it goes on from what is copied.
 
-Pages that an agent changes meanwhile can leave proposals in the old brain, which the new one has no place for. If the move names them at the end, run it again with `--leave-out proposals`: it goes on from what is copied.
+When an agent changes a page that you wrote, the page has the edit at once, and a proposal waits for your decision. The Rust engine has no place for proposals and held saves. If some are there when you start, the move asks you to say `--leave-out proposals`. Those that come in while it copies don't stop it. Either way they stay in the old brain, where you decide them with `gbrain trust review` after `gbrain engine back`,
+and all of them, with the text a page had before the edit, are in `~/.gbrain/moved-over/waiting.md`, which only you can read. The same goes for tasks and other kinds that the move leaves out: what comes in late stays in the old brain, and the end names it. Only a purge of takes or history, or a page that must be kept, still stops the move if it comes in meanwhile.
 
 **Gmail, contacts and calendar get nothing new until you run** `gbrain sources add <name> --kind google` **once for each such source.** The end of the move names them, and `gbrain sync` and `gbrain doctor` do until then. The source keeps its settings and goes on where the old brain stopped, on the same pages, with what you wrote there. What you purged stays out. A page that was only deleted
 in the old brain comes back with your notes when its mail thread, contact or event changes, as it did there. If it has a table of facts or takes, it comes back marked private. A source that sorts mail by sender (`--ingest-tiers`), keeps a list of private senders or gets its access through gbrain.io is refused, and its pages stay as they are.
@@ -76,6 +77,8 @@ Before it closes the brain, the move holds each page against its file in the las
 After that:
 
 - **Each save is committed** to your repository, on this machine. The old engine did that only with [Git durability](git-canonical.md) on.
+- **Those commits have your name,** the one that `git config user.name` and `user.email` say there. What only members of your brain saved has their names, and the message says who saved what. If Git has no name for you, it's the name that the brain has for its owner.
+- **It works with branches in a reftable** (`git init --ref-format=reftable`) as with those in files. That needs Git 2.45 or newer.
 - **It's pushed only if the old brain pushed.** Otherwise nothing leaves this machine. When somebody replaced the remote's history, pushing stops until you say which one counts, as before. `gbrain doctor` names the commands.
 - **Private pages aren't committed.** The old engine commits them too when Git durability is on. A file of theirs that is in Git already stays there as it is, and the move names it.
 - **Pages that were never in Git stay out of it,** such as those in folders that `gbrain.yml` lists under `db_only`. The move names the others.

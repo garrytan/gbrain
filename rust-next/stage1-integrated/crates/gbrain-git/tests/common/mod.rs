@@ -79,7 +79,19 @@ pub fn no_step() -> Step {
     Arc::new(|_| ())
 }
 pub fn start(dir: &Path) {
+    start_as(dir, "files");
+}
+/// Whether this machine's Git can keep branches in a reftable.
+pub fn has_reftable() -> bool {
+    let out = Command::new("git").args(["init", "-h"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).contains("--ref-format")
+}
+/// `refs`: how the repository keeps its branches.
+pub fn start_as(dir: &Path, refs: &str) {
     git(dir, &["init", "-q", "-b", "main", "."]);
+    if refs == "reftable" {
+        git(dir, &["refs", "migrate", "--ref-format=reftable"]);
+    }
     for (p, t) in [(ALICE, A), (BOB, B)] {
         put(&dir.join(p), t);
     }

@@ -17,6 +17,7 @@ import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '..
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { aboutLimited, limitedIn } from '../core/brain-copy/limited.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
+import { writeWaiting } from '../core/brain-copy/waiting.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readSourceConfig } from '../core/sync-upstream-rewrite.ts';
@@ -35,7 +36,7 @@ import { broughtByGoogle, linkedGoogle } from '../core/rust-next/google-settings
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
-import { linesOf, reason, report } from './engine-copy.ts';
+import { isSame, linesOf, reason, report } from './engine-copy.ts';
 
 const ABOUT = 'This brain is on the opt-in Rust engine now. The old one is still there, as it was, and takes no saves. To go back with all that you save from now on, run gbrain engine back.';
 const HELP = [
@@ -47,6 +48,7 @@ const HELP = [
   'A source whose notes are in a Git repository of your own stays in it, on the same branch. The Rust engine commits each save there, and pushes only if this brain did.',
   'Every file of such a source has to be committed and synced first. Where a page and its file say different things, --where-different says for all of them whether the page counts or the file.',
   'It refuses what the Rust engine can\'t hold, and names it. To move the rest, name those kinds with --leave-out, separated by commas. The old brain keeps them.',
+  'What comes in of such kinds while it copies doesn\'t stop it: the old brain keeps that too, and the end names it. What waits for your decision is written to ~/.gbrain/moved-over/waiting.md, for you alone.',
   'The Rust engine knows open pages and private ones, nothing between. If pages, folders or members of this brain are limited to certain readers, it first says how many pages and which readers that is about, and moves nothing.',
   'With --limited-as-private those pages, and what is saved in those folders, are private on the Rust engine, for you and your own agents. back gives them their readers and rules again.',
   '',
@@ -125,7 +127,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
   try {
     const google = (await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id")).map(r => r.id);
     if (google.length) next.moved_from!.google = google;
-    let closed = await readClosed(engine);
+    let closed = await readClosed(engine), waiting: Awaited<ReturnType<typeof writeWaiting>> = null;
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
     if (closed?.state !== 'moved') {
@@ -138,7 +140,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       if (closed) await openAgain(engine);
       const rounds = new BringOver(engine, bin, dir, leaveOut, different, say, limitedAsPrivate);
       const about = { moved_to: dir, ...(limited ? { limited } : {}), ...(google.length ? { google_sources: google } : {}) };
-      say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''}`);
+      say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''} If something comes in meanwhile that the Rust engine has no place for, such as a proposal that waits for your decision, the old brain keeps it, and the end of this names it.`);
       const other = await rounds.open();
       if (other) {
         report(other, json, out, 'Comparison done.', about);
@@ -151,7 +153,8 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       let same = false;
       try {
         const all = await rounds.end();
-        same = report(all, json, out, 'Comparison done.', about);
+        if (isSame(all)) waiting = await writeWaiting(engine);
+        same = report(all, json, out, 'Comparison done.', { ...about, ...(waiting ? { waiting } : {}) });
         if (same) await markClosed(engine, closed = { ...closed, state: 'moved', of: all.seen.from });
       } finally {
         if (closed.state !== 'moved') await openAgain(engine);
@@ -162,11 +165,15 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       }
       saveConfig(await takeSettings(engine, next, say));
       say(`The brain was closed for saves for ${((Date.now() - began) / 1000).toFixed(1)} seconds.`);
-    } else saveConfig(await takeSettings(engine, next, say));
+    } else {
+      waiting = await writeWaiting(engine);
+      saveConfig(await takeSettings(engine, next, say));
+    }
     BringOver.forget(dir);
     if (json) return 0;
     out(ABOUT);
     out('Restart every gbrain serve and every agent that has this brain open. Until then they read the old one, and it tells them why it saves nothing.');
+    if (waiting) out(`${waiting.count} proposals or held saves waited for your decision. They stay in the old brain, where you can decide them after gbrain engine back. All of them, with their texts, are in ${waiting.list}, which only you can read.`);
     for (const id of google) out(`${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
     out('New chats are saved once you run gbrain transcripts archive on.');
     return 0;

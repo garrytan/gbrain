@@ -39,7 +39,8 @@ import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
 import { chunkGenerationFilter, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
 import { purgedNames, type GoogleSoFar } from '../rust-next/google-settings.ts';
 import type { GoogleSourceState } from '../google/types.ts';
-import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, ONLY_OURS, REFUSED } from './tables.ts';
+import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, ONLY_OURS, REFUSED, STOP_A_MOVE } from './tables.ts';
+import { countWaiting } from './waiting.ts';
 
 type Raw = Record<string, unknown>;
 type Reader = BrainEngine;
@@ -52,13 +53,15 @@ export interface Survey {
   /** Rows by table, of every table that has any. */
   rows: ReadonlyMap<string, number>;
   /** What stays behind because its owner said so. */
-  leftOut: Array<{ kind: string; what: string; rows: number }>;
+  leftOut: Array<{ kind: string; what: string; rows: number; /** It came in while the brain was copied, and nobody named it. */ late?: true }>;
   /** Logs, jobs and caches with rows in them. */
   notNeeded: Array<{ table: string; rows: number }>;
   /** Settings by name. Their values can be keys, so nobody prints them. */
   settings: string[];
   /** Those that a rust-next brain has too, with their values. Yes or no is what Postgres makes of it: anything but `true` and `1` is no. */
   searchSettings: Record<string, string>;
+  /** How many proposals and held saves wait for the owner's decision. */
+  waiting: number;
   /** Things the owner should know, each with a count. */
   notes: Record<string, number>;
   highestPage: number;
@@ -109,7 +112,7 @@ export async function atOneMoment(tx: Reader): Promise<void> {
   for (const set of ["TIME ZONE 'UTC'", 'statement_timeout = 0', 'idle_in_transaction_session_timeout = 0', 'extra_float_digits = 1', 'jit = off']) await tx.executeRaw(`SET LOCAL ${set}`);
 }
 
-/** Everything that is there, before anything is copied. Refuses what the copy can't hold and nobody named. */
+/** Everything that is there, before anything is copied. Refuses what the copy can't hold and nobody named. `begun`: that was asked before this copy was begun, and what came in since is left out and said to be. */
 export async function survey(tx: Reader, columnName: (model: string, dims: number) => string, leaveOut: readonly string[], limitedAsPrivate = false, begun = false): Promise<Survey> {
   const kinds = [...Object.keys(LEFT_OUT), ...Object.keys(LEFT_OUT_COLUMNS)];
   const odd = leaveOut.find(k => !kinds.includes(k));
@@ -133,18 +136,21 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   const refusals: string[] = [];
   const left = new Map<string, number>();
   const notNeeded: Survey['notNeeded'] = [];
-  const unknown: string[] = [];
+  const unknown: string[] = [], stop = new Set<string>();
   for (const [table, there] of rows) {
     const fate = FATES.get(table);
     if (fate === undefined) {
       unknown.push(closed.has(table) ? `${table} (not counted, because gbrain may not read it)` : table);
       left.set('other-tables', (left.get('other-tables') ?? 0) + there);
-      if (!leaveOut.includes('other-tables')) refusals.push(closed.has(table) ? `${table}: gbrain may not read this table.` : `${table} (${there} rows): this version doesn't know what is in this table.`);
+      if (!leaveOut.includes('other-tables') && !begun) refusals.push(closed.has(table) ? `${table}: gbrain may not read this table.` : `${table} (${there} rows): this version doesn't know what is in this table.`);
     }
     else if (fate === 'refused' && limitedAsPrivate && table === FOLDER_RULES) continue;
     else if (fate === 'refused') refusals.push(`${table} (${there} rows): ${REFUSED[table]}. A copy without them would show pages to people who may not read them.`);
     else if (fate === 'not_needed') notNeeded.push({ table, rows: there });
-    else if (typeof fate === 'object') left.set(fate.leave_out, (left.get(fate.leave_out) ?? 0) + there);
+    else if (typeof fate === 'object') {
+      left.set(fate.leave_out, (left.get(fate.leave_out) ?? 0) + there);
+      if (STOP_A_MOVE.has(table)) stop.add(fate.leave_out);
+    }
   }
   for (const [kind, isOurs] of Object.entries(ONLY_OURS)) {
     if (!left.has(kind) || leaveOut.includes(kind) || (await tx.executeRaw<{ ours: boolean }>(`SELECT ${isOurs} AS ours`))[0]?.ours !== true) continue;
@@ -174,8 +180,10 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   // Without a model nobody can say what a question has to be embedded with, so none of them is of use.
   const others = await count(`content_chunks cc WHERE cc.${quoted(active.name)} IS NOT NULL${model ? ` AND cc.model IS NOT NULL AND ${short('cc.model')} <> ${short(`'${model.replaceAll("'", "''")}'`)}` : ''}`);
   if (others) left.set('other-embeddings', (left.get('other-embeddings') ?? 0) + others);
-  const what = (kind: string) => kind === 'other-tables' ? `${LEFT_OUT_COLUMNS[kind]}: ${unknown.join(', ')}` : LEFT_OUT[kind]?.what ?? LEFT_OUT_COLUMNS[kind as keyof typeof LEFT_OUT_COLUMNS];
-  const unnamed = [...left].filter(([kind]) => !leaveOut.includes(kind));
+  const waiting = left.has('proposals') ? await countWaiting(tx) : 0;
+  const what = (kind: string) => kind === 'proposals' ? `${LEFT_OUT[kind]!.what} (${waiting} do now)` : kind === 'other-tables' ? `${LEFT_OUT_COLUMNS[kind]}: ${unknown.join(', ')}` : LEFT_OUT[kind]?.what ?? LEFT_OUT_COLUMNS[kind as keyof typeof LEFT_OUT_COLUMNS];
+  const isLate = (kind: string) => begun && !stop.has(kind) && !leaveOut.includes(kind);
+  const unnamed = [...left].filter(([kind]) => !leaveOut.includes(kind) && !isLate(kind));
   refusals.push(...unnamed.filter(([kind]) => kind !== 'other-tables').map(([kind, there]) => `${kind} (${there} rows): ${what(kind)}. The copy has no place for them.`));
   if (refusals.length) {
     const limited = !limitedAsPrivate && (readers || labelled || rows.has(FOLDER_RULES)) ? ' To have what is limited private there, for the brain\'s owner alone, add --limited-as-private to the command.' : '';
@@ -190,9 +198,9 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     (SELECT max(id) FROM page_versions)::text AS versions, (SELECT max(id) FROM links)::text AS links, (SELECT max(id) FROM timeline_entries)::text AS entries, (SELECT max(id) FROM content_chunks)::text AS chunks`);
   const copied = Object.fromEntries([...rows].filter(([t]) => FATES.get(t) === 'copied' || FATES.get(t) === 'kept' || (limitedAsPrivate && t === FOLDER_RULES)));
   return {
-    from: { ...brain, rows: copied, leave_out: [...leaveOut].sort(), format: 3, ...(limitedAsPrivate ? { limited_as_private: true } : {}) }, limitedAsPrivate,
+    from: { ...brain, rows: copied, leave_out: [...leaveOut, ...[...left.keys()].filter(isLate)].sort(), format: 3, ...(limitedAsPrivate ? { limited_as_private: true } : {}) }, limitedAsPrivate,
     columns: model ? { [columnName(model, dims)]: dims } : {},
-    rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there })), notNeeded, settings: [...said.keys()],
+    rows, leftOut: [...left].map(([kind, there]) => ({ kind, what: what(kind), rows: there, ...(isLate(kind) ? { late: true as const } : {}) })), notNeeded, waiting, settings: [...said.keys()],
     searchSettings: searchSettingsOf(key => said.get(key)),
     notes: {
       'pages are limited to certain readers in Postgres, and only for the owner in the copy': readers,
