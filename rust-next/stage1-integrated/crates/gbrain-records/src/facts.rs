@@ -398,6 +398,17 @@ impl<A: Tables, B: Tables> Since<'_, A, B> {
         }
         Ok(all)
     }
+    /// Whether one that is closed in both was forgotten in between. Its row says so, or a withdrawal for those who could read it that is new.
+    fn was_forgotten_closed(&self, was: &Fact, now: &Fact, about_it: &[&Withdrawal]) -> Result<bool> {
+        let says = |f: &Fact| f.kept.to_string().contains("forgotten:");
+        let readers = if now.is_private() || self.now.is_on_private(now)? { "private" } else { &now.visibility };
+        for w in about_it.iter().filter(|w| w.source == now.source && w.visibility == readers) {
+            if !self.was.is_withdrawn_in_file(w)? {
+                return Ok(true);
+            }
+        }
+        Ok(says(now) && !says(was))
+    }
     /// The facts that the newer one doesn't have, and whose words somebody asked to forget, wherever they were then and whoever could read them.
     pub fn gone(&self) -> Result<Vec<(u64, Fact, Gone)>> {
         let mut withdrawn = BTreeMap::<_, Vec<_>>::new();
@@ -411,17 +422,21 @@ impl<A: Tables, B: Tables> Since<'_, A, B> {
             if !is_meant && asked.is_empty() {
                 return Ok(true);
             }
-            let (subject, mut is_new) = (self.about(&f)?, false);
+            let (subject, mut about_it) = (self.about(&f)?, Vec::new());
             for w in asked {
                 let (now, was) = (self.now.subject(&w.source, &w.subject)?, self.was.subject(&w.source, &w.subject)?);
                 if w.subject == "*" || !subject.pages.is_disjoint(&now.pages) || [now, was].iter().any(|s| !s.names.is_disjoint(&subject.names)) {
                     is_meant = true;
-                    is_new |= !self.was.is_withdrawn_in_file(w)?;
+                    about_it.push(w);
                 }
             }
-            // One that is closed there can have been forgotten too, also if it was closed before. The row doesn't always say so.
-            let is_as_it_was = |now: &Fact| now.is_private() == f.is_private() && (now.expired_at.is_empty() || !f.expired_at.is_empty() && !is_new);
-            let there: Vec<_> = self.as_now(id, &f)?.into_iter().filter(|now| is_as_it_was(&now.1)).collect();
+            let mut there = Vec::new();
+            for (n, now) in self.as_now(id, &f)? {
+                let is_as_it_was = now.expired_at.is_empty() || !f.expired_at.is_empty() && !self.was_forgotten_closed(&f, &now, &about_it)?;
+                if now.is_private() == f.is_private() && is_as_it_was {
+                    there.push((n, now));
+                }
+            }
             let name = self.was.called_now(&f)?;
             for (n, now) in &there {
                 if *n == id && id <= self.same_to || self.now.called_now(now)? == name {

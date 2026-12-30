@@ -1103,6 +1103,23 @@ fn a_fact_that_the_living_brain_only_seems_to_have_is_forgotten_too() {
     send(d, &json!({ "op": "sync", "source": "team", "pull": false }));
     let hers = fact("Lives in Bergen.", "people/alice-smith");
     in_git(d, "olga", "team", "Lives in Bergen. people/alice-smith");
+    // Closed ones, whose words somebody asked to forget in a private copy: of the first before the backup, of the second only since.
+    let closed = |page: &str, text: &str, now: &str| {
+        let id = fact(text, page);
+        let now = json!({ "fact": now, "provenance": "chat", "entity": page, "visibility": "world", "source_id": "team", "replaces": id, "request_id": now });
+        done(ask(d, "olga", "team", "remember", &now));
+        id
+    };
+    let forget_a_copy = |page: &str, text: &str| {
+        let copy = json!({ "fact": text, "provenance": "chat", "entity": page, "visibility": "private", "source_id": "team", "request_id": format!("copy {text}") });
+        forget(done(ask(d, "olga", "team", "remember", &copy))["id"].as_str().unwrap());
+    };
+    let text_of = |slug: &str| done(ask(d, "olga", "team", "get_page", &json!({ "slug": slug, "source_id": "team", "include_content": true })))["content"].as_str().unwrap().to_owned();
+    put(d, "olga", "team", "places/harbour", "What happened in the harbour.\n");
+    let slow = closed("places/harbour", "The crane is slow.", "The crane is quick.");
+    forget_a_copy("places/harbour", "The crane is slow.");
+    done(ask(d, "olga", "team", "put_page", &json!({ "slug": "places/harbour", "content": format!("{PRIVATE}{}", text_of("places/harbour").split_once("---\n\n").map_or(text_of("places/harbour"), |t| t.1.to_owned())), "source_id": "team", "request_id": "hide", "force": true })));
+    closed("people/alice-smith", "The clock is slow.", "The clock is quick.");
     said(d, &["backup", "brain", "--to", "kept"]);
 
     done(ask(d, "olga", "team", "put_page", &json!({ "slug": "people/alice", "content": "Another Alice, who came here a week ago.\n", "source_id": "team", "request_id": "another", "force": true })));
@@ -1112,15 +1129,19 @@ fn a_fact_that_the_living_brain_only_seems_to_have_is_forgotten_too() {
     forget(&hers);
     forget(&sinks);
     forget(&red);
+    forget(&slow);
+    forget_a_copy("people/alice-smith", "The clock is slow.");
     let check = || {
         for who in ["olga", "bob"] {
             let bergen = the(who, "Bergen");
             assert!(bergen.len() == 1 && bergen[0]["entity_slug"] == "people/alice", "{who}: {bergen:?}");
             assert_eq!(the(who, "ferry"), [] as [Value; 0], "{who}");
         }
-        let diary = done(ask(d, "olga", "team", "get_page", &json!({ "slug": "diary", "source_id": "team", "include_content": true })));
-        let row = diary["content"].as_str().unwrap().lines().find(|l| l.contains("The boat is red.")).unwrap().to_owned();
-        assert!(row.contains("forgotten:"), "{row}");
+        for (page, words, is) in [("diary", "The boat is red.", true), ("places/harbour", "The crane is slow.", true), ("people/alice-smith", "The clock is slow.", false)] {
+            let text = text_of(page);
+            let row = text.lines().find(|l| l.contains(words)).unwrap();
+            assert_eq!(row.contains("forgotten:"), is, "{row}");
+        }
     };
     check();
     drop(running);
@@ -1129,7 +1150,7 @@ fn a_fact_that_the_living_brain_only_seems_to_have_is_forgotten_too() {
     let _running = serve(d);
     check();
     let since = &back["forgotten_since"];
-    assert_eq!((&since["facts_about"], &since["perhaps_forgotten"], &since["still_there"]), (&json!(["team/diary", "team/people/alice-smith"]), &json!([]), &json!([])), "{back}");
+    assert_eq!((&since["facts"], &since["facts_about"], &since["perhaps_forgotten"], &since["still_there"]), (&json!(4), &json!(["team/diary", "team/people/alice-smith", "team/places/harbour"]), &json!([]), &json!([])), "{back}");
 }
 
 /// A store that is made again from Git gives new numbers, so another fact with the same words can have the number that this one had.
