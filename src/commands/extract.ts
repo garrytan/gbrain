@@ -293,6 +293,10 @@ interface ExtractResult {
   skipped_segmented?: number;
   /** #13596: typed links the table refused or a failed write left out; the command exits non-zero. */
   links_lost?: number;
+  /** Managed brains: pages whose extraction failed and stay stale, the first of them, and the sources stopped because most of their pages failed. */
+  pages_failed?: number;
+  failures?: LinkExtractionFailure[];
+  systemic?: LinkExtractionSystemic[];
 }
 
 // --- Shared walker ---
@@ -781,7 +785,8 @@ export async function runExtractCore(engine: BrainEngine, opts: ExtractOpts): Pr
     const { extractManagedStaleLinks } = await import('../core/persistence/links-maintenance.ts');
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions())); progress.start('extract.links_fs', opts.slugs?.length);
     const r = await extractManagedStaleLinks(engine, { sourceId: opts.sourceId, slugs: opts.slugs, signal: opts.signal, maxPages: opts.slugs?.length, timeBudgetMs: opts.timeBudgetMs });
-    progress.finish(); return { links_created: r.created, timeline_entries_created: r.timeline, pages_processed: r.pages };
+    progress.finish(); return { links_created: r.created, timeline_entries_created: r.timeline, pages_processed: r.pages,
+      ...(r.failed ? { pages_failed: r.failed, failures: r.failures } : {}), ...(r.systemic?.length ? { systemic: r.systemic } : {}) };
   }
   // #5904: a timeline-only pass on a managed brain publishes each page's canonical timeline through the coordinator.
   if (!dryRun && opts.mode === 'timeline' && opts.slugs?.length !== 0 && await managedPersistenceEnabled(engine)) {
@@ -987,7 +992,7 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
     await assertStaleSourceModeUnambiguous(engine, args);
     const sidIdx = args.indexOf('--source-id');
     const staleSourceId = (sidIdx >= 0 && sidIdx + 1 < args.length) ? args[sidIdx + 1] : undefined;
-    await extractStaleFromDB(engine, {
+    const stale = await extractStaleFromDB(engine, {
       maxPages: parseStaleLimitArg(args),
       dryRun: args.includes('--dry-run'),
       jsonMode: args.includes('--json'),
@@ -998,6 +1003,7 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
       catchUp: args.includes('--catch-up'),
       retryHeld: args.includes('--retry-held'),
     });
+    if (stale.linkSystemic?.length) setCliExitVerdict(1); // a stopped source; a single failed page is named and stays stale (#7357)
     return;
   }
 
@@ -1328,7 +1334,11 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
         workers,
       });
     }
-    if (result.timeline_refused) setCliExitVerdict(1);
+    if (result.timeline_refused || result.systemic?.length) setCliExitVerdict(1);
+    if (!jsonMode && (result.pages_failed || result.systemic?.length)) {
+      const { formatLinkFailures } = await import('../core/persistence/links-maintenance.ts');
+      console.error(formatLinkFailures({ failed: result.pages_failed, failures: result.failures, systemic: result.systemic }).trimStart());
+    }
   } catch (e) {
     if ((await import('../core/engine-capability-refusal.ts')).isEngineCapabilityRefusal(e)) (await import('../cli/cli-error.ts')).exitCliError(e, 'extract', { json: jsonMode }); // keeps its code under --json
     console.error(e instanceof Error ? e.message : String(e));

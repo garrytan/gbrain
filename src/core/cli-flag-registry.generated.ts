@@ -77,6 +77,7 @@ sources --mode
 config --items-out
 doctor --budget-tokens
 bootstrap --http
+integrity --manifest
 repos --scan-timeout
 book-mirror --from-index
 doctor --path
@@ -608,6 +609,7 @@ access --limit
 doctor --channel
 relay --yes
 takes --help
+integrity --expected-state
 calibration --project
 profile --detail
 repos --expect-local
@@ -858,6 +860,7 @@ bootstrap --auto
 jobs --non-interactive
 anomalies --help
 projections --json
+integrity --self-transfer
 smoke-test --json
 hook --path
 pages --version
@@ -5082,6 +5085,7 @@ connect --env
 capture --to
 access --read-shared
 doctor --aggressive
+integrity --path
 config --privacy-url
 household --window
 book-mirror --surface
@@ -6378,6 +6382,7 @@ onboard --expect
 auth --bound-source
 sources --error-unmatch
 embeddings --status
+integrity --expected-epoch
 diag --max-usd
 doctor --git-common-dir
 creds --passphrase-env
@@ -7272,6 +7277,7 @@ eval --autocut
 capture --body
 files --timings
 claw-test --concurrency
+integrity --admin-intent
 recall --status
 init --explain
 relay --absolute-git-dir
@@ -7307,6 +7313,7 @@ status --interval
 skill-resolver --skills-dir
 edge-proposals --http
 sync --no-capture
+integrity --confirm-relocated-root
 repos --detect
 relay --config
 maintain --skills-dir
@@ -7554,6 +7561,7 @@ access --transcripts
 embed --all
 custody --write-files
 upgrade --all
+integrity --show-toplevel
 @append --source
 @code-def --source
 git --src-prefix
@@ -8331,6 +8339,7 @@ capture --refresh-operations
 capture --where
 extract --id
 setup --surface
+integrity --verify
 access --client
 doctor --max-usd
 maintain --cwd

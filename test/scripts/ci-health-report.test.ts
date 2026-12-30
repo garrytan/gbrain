@@ -116,6 +116,24 @@ describe('ci-health-report', () => {
     expect(body).toContain('Docs: docs/ci-red-runbook.md#ci-health-report');
   });
 
+  // #14728: a week has hundreds of failed first attempts, and reading their jobs one at a time outran the job's limit.
+  test('the jobs of failed first attempts are read several at a time, and every one is classified', async () => {
+    const failed = Array.from({ length: 40 }, (_, i) => run(3000 + i, 'failure'));
+    const { client } = fakeApi({ pr: (p, path) => ({ workflow_runs: p === 1 && path.includes('test.yml') ? failed : [], total_count: path.includes('test.yml') ? 40 : 0 }) });
+    let open = 0;
+    let most = 0;
+    const slow: GitHubClient = { ...client, request: async <T>(m: 'GET' | 'POST' | 'PATCH', path: string) => {
+      if (!path.includes('/attempts/1/jobs')) return client.request<T>(m, path);
+      most = Math.max(most, ++open);
+      await Bun.sleep(5);
+      open--;
+      return client.request<T>(m, path);
+    } };
+    const unit = (await collectHealth(slow, W)).workflows.find(w => w.workflow === 'test.yml')!;
+    expect(most).toBe(8);
+    expect(Object.values(unit.classification).reduce((a, b) => a + b, 0)).toBe(40);
+  });
+
   test('unit shard spread reads the packed jobs test.yml runs two shards in (`test (1, 2)`)', async () => {
     const { client } = fakeApi({ unitJobs: ['test (1, 2)', 'test (3, 4)'], pr: p => ({ workflow_runs: p === 1 ? [run(2, 'success')] : [], total_count: 1 }) });
     const unit = (await collectHealth(client, W)).workflows.find(w => w.workflow === 'test.yml')!;

@@ -875,6 +875,7 @@ impl Inner {
         let v = self.engine.store.snapshot()?;
         let at = self.followed(&it.source)?;
         let all_go = self.for_private().contains(&it.source);
+        let access = self.engine.store.newest().access.clone();
         let mut withdrawn = Vec::new();
         for f in &mut it.save.files {
             let was = f.from.as_ref().unwrap_or(&f.path);
@@ -931,6 +932,8 @@ impl Inner {
             let page =
                 (was_slug.as_ref()).map(|slug| v.unchecked().page_from(&it.source, slug, was));
             let page = page.transpose()?.flatten();
+            let slug = self.pages.slug(&f.path).filter(|_| f.bytes.is_some());
+            let is_closed = slug.is_some_and(|slug| access.is_closed(&it.source, &slug));
             // The store knows nothing of a file that is no page.
             let other = was_slug.is_none() && waits == Some(true);
             let is_there = page.is_some() || other;
@@ -946,9 +949,9 @@ impl Inner {
                     None => false,
                 };
             }
-            if says == Some(true) || is_private && says.is_none() {
+            if says == Some(true) || is_private && says.is_none() || is_closed {
                 // A store that is made again knows it only from the file.
-                if says.is_none() && f.bytes.is_some() {
+                if says != Some(true) && f.bytes.is_some() {
                     return refuse(format!(
                         "mark_missing: {} is private, and its text has to say so",
                         f.path

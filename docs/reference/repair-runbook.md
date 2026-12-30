@@ -1161,14 +1161,27 @@ process dies mid-publication, the owner's recovery pass restores the prior
 bytes or finishes the write. When the file matches neither the recorded prior
 nor the published bytes (usually a hand edit made while the write was
 publishing), recovery refuses to overwrite it: the request stays `recovering`
-with `unexpected_file_bytes`, no write on that worktree is claimed, and the
-resident writer re-checks it every 30 seconds without progress. A sync queued
-behind it stops at once with
+with `unexpected_file_bytes` and no write on that worktree is claimed. A sync
+queued behind it stops at once with
 [`drain_stalled`, `cause: head_blocked`](../guides/write-refusals.md#head-blocked),
 naming the file and this command. Do not delete the file to unblock it.
 
-`gbrain repair stuck-recovery` is the sanctioned exit. Run it on the host that
-owns the source.
+A write of one page settles without anyone. The writer re-checks it every 30
+seconds and gives it back: at once when Git's HEAD holds the file exactly as it
+is on disk (or its deletion), otherwise when the file has not changed for two
+minutes. Giving back is the `--keep disk` choice below: the file stays as it
+is, both versions and the write's own text go to the backup directory, and the
+request ends `conflict` with `source_changed`. The next sync imports a
+committed file. Put the file back as it was within those two minutes and the
+write is finished instead. On a brain with managed writing off, `gbrain sync` does
+this, and waits the two minutes after a commit too. A staging file beside the page that a crash cut
+short is removed after the same two minutes, and the write runs again.
+
+`gbrain repair stuck-recovery` is the exit for everything else (a write of
+several pages, a shared-skill bundle, a withdrawal mirror), and for choosing
+`--keep prior` sooner. Doctor's `persistence_write_stall` names a write that is
+unfinished for more than five minutes. Run the command on the host that owns
+the source.
 
 ```bash
 gbrain repair stuck-recovery --source notes                    # preview: each blocked file, its diff, the choices
@@ -1219,7 +1232,7 @@ prior` refuses with
 `--keep disk` keeps a damaged copy in the backup directory (`0.prior-stage`)
 and removes it from the checkout.
 
-The choice is the user's: there is no default `--keep`, the kind never runs
+The choice in this command is the user's: there is no default `--keep`, the kind never runs
 from `--all`, `gbrain doctor --remediate` or a remediation step, and a
 non-interactive apply without `--yes` exits 3 with the consent payload and
 changes nothing. The backups never authorize an apply by themselves.

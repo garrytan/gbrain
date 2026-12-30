@@ -265,7 +265,7 @@ Every run has a hard ceiling, whatever the flags say:
 |---|---|---|
 | Requests per run (every request: probe, list pages, conversations, token refreshes, retries) | 10,000 (`MAX_CONNECTOR_REQUESTS_PER_RUN`, about 2 hours at the 700 ms spacing) | `partial`, `stopReason: max_requests` |
 | Requests per Claude organization per run | 5,000 (`CLAUDE_MAX_REQUESTS_PER_ORG`) | `partial`, `stopReason: max_requests` |
-| Claude organizations listed per run | 10 (`CLAUDE_MAX_ORGS`) | the first 10 are synced; the listing counts as incomplete, so the run is `partial` and the watermark holds |
+| Claude organizations listed per run | 100 (`CLAUDE_MAX_ORGS`) | the first 100 are synced; the listing counts as incomplete, so the run is `partial` and the watermark holds |
 | List pages per pass (per organization for Claude) | 500 | the listing counts as incomplete (`partial`) |
 | Items taken from one list page | the page size asked for (ChatGPT 28, Claude 100) | the rest of an over-long page is fetched on the next page; a page that also ignores `offset` is drift (`partial`), never a silently shortened list |
 
