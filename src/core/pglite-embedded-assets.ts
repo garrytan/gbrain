@@ -45,6 +45,7 @@ import { createRequire } from 'node:module';
 import { join, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { Extension } from '@electric-sql/pglite';
+import { readJson } from './exact-json.ts';
 
 /** The five on-disk asset paths PGLite's runtime needs, however they were found. */
 export interface PgliteAssetPaths {
@@ -154,6 +155,8 @@ export interface EmbeddedPgliteOptions {
   fsBundle: Blob;
   extensions: { vector: Extension; pg_trgm: Extension };
   startParams: string[];
+  /** By type: json and jsonb. */
+  parsers: Record<number, (text: string) => unknown>;
 }
 
 /**
@@ -254,7 +257,7 @@ async function build(): Promise<EmbeddedPgliteOptions> {
   // bundler embedding intact (scripts/check-pglite-embedded.sh).
   const { PGlite } = await import('@electric-sql/pglite'); // engine-dynamic-import-ok (module must load without the package, #6512)
   return {
-    pgliteWasmModule, initdbWasmModule, fsBundle, extensions: { vector, pg_trgm },
+    pgliteWasmModule, initdbWasmModule, fsBundle, extensions: { vector, pg_trgm }, parsers: { 114: readJson, 3802: readJson },
     startParams: [...PGlite.defaultStartParams, ...PGLITE_START_PARAM_OVERRIDES],
   };
 }

@@ -122,6 +122,20 @@ for (const kind of ENGINES) describe(kind, () => {
     });
   }
 
+  for (const [name, { marker, write }] of Object.entries(WRITES)) run(`${name} keeps the file's long number when an earlier gbrain rounded the stored one`, async engine => {
+    const n = await note(engine, `${HEAD('Alice Example')}\nAlice works at Acme Example.\n${FACTS}`, false);
+    // As that version left it: the page still counts as imported from exactly this file.
+    await engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL session_replication_role = replica');
+      await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"account_id": 1234567890123456800}'::jsonb WHERE source_id=$1`, [n.id]);
+    });
+    await write(n, engine);
+    expect(n.read()).toContain(marker);
+    expect(withoutStamp(n.head())).toBe(HEAD('Alice Example'));
+    await n.op('append_page', { slug: n.slug, text: 'One more line.', request_id: randomUUID() });
+    expect(withoutStamp(n.head())).toBe(HEAD('Alice Example'));
+  });
+
   const TOKEN = 'ghp_' + 'Zt4q'.repeat(9);
   const backup = async (engine: BrainEngine) => {
     const n = await note(engine, `${HEAD('Alice Example')}\nAlice works at Acme Example.\n${FACTS}`, false), remote = `${n.root}.git`, path = join(n.root, `${n.slug}.md`);
