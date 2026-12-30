@@ -849,7 +849,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
         const rows = await tx.executeRaw<{ n: string }>(`SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`, [id]);
         if (Number(rows[0]?.n ?? 0) > 0) throw new SourceReferencedError();
       }
-      deleted = await deleteSourceRow(tx, id);
+      deleted = await deleteSourceRow(tx, id, { keepStorage });
     }));
   } catch (e) {
     const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);

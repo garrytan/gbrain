@@ -21,7 +21,7 @@ import {
   storagePathExistsError,
 } from '../core/engine-sql/file-upload-guard.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
-import { attachedMark, claimForFolder, removeCommand } from '../core/persistence/stored-files.ts';
+import { attachedMark, claimForFolder, recordUpload, removeCommand, takeBackUpload } from '../core/persistence/stored-files.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -236,20 +236,15 @@ async function uploadAndRecordGuarded(
   }
   let written: boolean;
   try {
-    written = await upsertGuardedFileRow(engine, {
+    written = await recordUpload(engine, storage, { path: p.storagePath, hash: p.hash, replaces: !p.exclusive }, tx => upsertGuardedFileRow(tx, {
       pageSlug: p.pageSlug, filename: p.filename, storagePath: p.storagePath, mimeType: p.mimeType,
       sizeBytes: p.sizeBytes, contentHash: p.contentHash, sourceId: p.sourceId, targetPageId: p.targetPageId,
       metadata: { ...p.metadata, ...(p.attach ? attachedMark(p.attach.over, p.hash, uploadedNewObject) : {}) },
-    });
+    }));
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, p.claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject && !p.keepObjectOnDbError && await isStoragePathUnrecorded(engine, p.storagePath)) {
-      try {
-        await storage.delete(p.storagePath);
-      } catch { // silent-read-ok: best-effort cleanup of a newly uploaded object after DB error
-      }
-    }
+    if (uploadedNewObject && !p.keepObjectOnDbError) await takeBackUpload(engine, storage, p.storagePath);
     throw dbErr;
   }
   if (!written) {

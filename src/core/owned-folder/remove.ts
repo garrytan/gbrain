@@ -61,7 +61,9 @@ export async function removeOwnedFolderThen<T>(
       const work = async () => {
         await (await import('../apple-contacts/person-facts.ts')).retirePersonFactsBeforeRemove(engine, sourceId);
         await removeOwnedFolder(engine, sourceId, opts);
-        return deleteRow(claim);
+        const deleted = await deleteRow(claim);
+        await (await import('../persistence/stored-files.ts')).settleOwedFiles(engine);
+        return deleted;
       };
       if (!(await ownedSource(engine, sourceId))) return work();
       const { syncLockId, tryAcquireDbLock } = await import('../db-lock.ts');

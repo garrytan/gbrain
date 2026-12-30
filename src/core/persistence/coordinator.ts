@@ -69,8 +69,8 @@ import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit,
 import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
-import { deleteSettledFiles, hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
-import type { DroppedFile } from './stored-files.ts';
+import { hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
+import { settleOwedFiles } from './stored-files.ts';
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
 import { retireAliasUnderLivePage } from '../engine-sql/links-fence-targets.ts';
 import { refreshRelationshipsForPages } from '../link-relationships.ts';
@@ -455,12 +455,11 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     return (await getWriteRequestById(engine, row.id))!;
   }
   await hideDerivedOfErased(engine, row, failure.code);
-  let files: DroppedFile[] = [];
   const done = await engine.transaction(async tx => {
-    files = await settleOrderedRequest(tx, row, failure.code);
+    await settleOrderedRequest(tx, row, failure.code);
     return completeWrite(tx, row, failureState(failure.code), {}, failure);
   });
-  await deleteSettledFiles(engine, row.source_id, files);
+  if (row.operation === 'delete_page') await settleOwedFiles(engine);
   return done;
 }
 

@@ -15,6 +15,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { redactKeptClaims } from './kept-claims.ts';
 import { closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
 import { noteErased, settleChosenPages } from './kept-orders.ts';
+import { dropPageFiles, onlyTheirs, pageFileIds, recordDroppedFiles, settleOwedFiles } from './stored-files.ts';
 import { linkStreamSlugs, PURGE_SWEEP_BATCH_MEMBERS, redactExpiredPageJournal } from './page-purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
 import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
@@ -368,6 +369,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               return false;
             }
             if (!byOrder) await keepPages(tx, [row.id]);
+            const fileIds = await pageFileIds(tx, [row.id]);
             const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
             const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...refInputs.inputs];
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
@@ -426,7 +428,9 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             await scrubPurgedSlugStores(tx, row.source_id, [row.slug], { secretOccurrences: secrets.map(o => o.id) });
             await discardAnswersOfPages(tx, row.source_id, [row.id]);
             await redactExpiredPageJournal(tx, row.source_id, [row.slug]);
-            if (byOrder) await dropKeptPages(tx, row.source_id, { slugs: [row.slug], pageIds: [row.id] });
+            const files = await dropPageFiles(tx, fileIds);
+            if (byOrder) files.push(...(await dropKeptPages(tx, row.source_id, { slugs: [row.slug], pageIds: [row.id] })).files.map(file => ({ ...file, source_id: row.source_id })));
+            await recordDroppedFiles(tx, row.source_id, await onlyTheirs(tx, files));
             return true;
           });
         if (!erased) await returnContextFacts(tx, claimed);
@@ -758,6 +762,7 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
     const left = new Set(result.blocked.map(b => `${b.source_id}/${b.slug}`));
     await settleChosenPages(engine, chosen.filter(p => !left.has(`${p.source_id}/${p.slug}`)));
   }
+  await settleOwedFiles(engine);
   const parked = origins.length + (result.origin_parked ?? 0);
   return parked ? { ...result, blocked: [...origins, ...result.blocked], origin_parked: parked } : result;
 }
@@ -1255,15 +1260,18 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         await (noteCopies ? noteCopies(withdrawn) : redactKeptClaims(tx, sourceId, withdrawn));
       }
       await closeFactsOfClosedPages(tx, eligibleIds);
+      const fileIds = await pageFileIds(tx, eligibleIds);
       const purged = eligibleIds.length
         ? await tx.purgeDeletedPages(olderThanHours, { onlyIds: eligibleIds })
         : { slugs: [], count: 0, pages: [] };
       for (const { pages, facts } of claimed) await returnContextFacts(tx, facts.filter(fact => !eligibleIds.includes(pages.get(fact.new_slug)!)));
       const bySource = new Map<string, string[]>();
       for (const page of purged.pages ?? []) bySource.set(page.source_id, [...bySource.get(page.source_id) ?? [], page.slug]);
+      const files = await dropPageFiles(tx, fileIds);
       for (const [sourceId, slugs] of bySource) {
         await redactExpiredPageJournal(tx, sourceId, slugs);
-        if (opts.byOrder) await dropKeptPages(tx, sourceId, { slugs, pageIds: eligibleIds });
+        const copied = opts.byOrder ? (await dropKeptPages(tx, sourceId, { slugs, pageIds: eligibleIds })).files : [];
+        await recordDroppedFiles(tx, sourceId, await onlyTheirs(tx, [...files.filter(file => file.source_id === sourceId), ...copied]));
       }
       return purged;
     });

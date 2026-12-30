@@ -3,16 +3,20 @@
  * `gbrain files upload` and `file_upload` put the hash of the bytes they stored on the row (`attached_sha256`). Every other
  * stored file may be the only copy of a file from the notes folder, or be older than this mark, so it stays and is named
  * with the command that deletes it. The one rule is `sortDroppedFiles`.
+ *
+ * The transaction that takes the rows out records their files (`recordDroppedFiles`, one `op_checkpoints` row per path); the
+ * files are settled after it commits, and what is still recorded then (a crash, a storage that did not answer) is settled
+ * by the next purge or source removal. An upload records its row, and a delete happens, only under the lock of the path.
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { isEmbeddedEngine } from '../embedded-engine.ts';
+import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
 import { listFilesInUse } from '../engine-sql/facts-purge.ts';
-import { keptCopyRights, normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
+import { isStoragePathUnrecorded, keptCopyRights, normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote } from '../shell-quote.ts';
-import type { StorageBackend } from '../storage.ts';
+import { hashStoredObject, type StorageBackend } from '../storage.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
 type StorageContext = Pick<OperationContext, 'engine' | 'config'>;
@@ -70,6 +74,114 @@ export async function passOn(tx: Sql, rows: readonly DroppedFile[]): Promise<voi
   for (const path of new Set(rows.filter(row => kindOf(row) === 'blobs_kept').map(row => row.path))) await claimForFolder(tx, path);
 }
 
+/** What GBrain knew about an attached file when it stored it. A file can be named by several rows, each with its own. */
+interface Mark { hash: string; storage?: unknown; prefix?: unknown }
+interface OwedFile { path: string; source_id: string; kinds: Array<keyof SortedFiles>; marks: Mark[]; keep?: true }
+const OWED_OP = 'stored-file-delete', KINDS = ['blobs', 'blobs_kept', 'folder_files'] as const;
+
+const marksOf = (rows: readonly DroppedFile[]): Mark[] => rows.filter(row => kindOf(row) === 'blobs').map(row => {
+  const { storage, prefix } = row.metadata as Record<string, unknown>;
+  return { hash: normalizeFileHash(row.content_hash!), storage, prefix };
+});
+
+/** In the transaction that took `rows` out and after which nothing else names their paths: what `settleOwedFiles` does with the files. */
+export async function recordDroppedFiles(tx: Sql, sourceId: string, rows: readonly DroppedFile[], opts: { keep?: boolean } = {}): Promise<void> {
+  const owed: OwedFile[] = [...Map.groupBy(rows, row => row.path)].filter(([path]) => path).map(([path, named]) => {
+    const sorted = sortDroppedFiles(named);
+    return { path, source_id: sourceId, kinds: KINDS.filter(kind => sorted[kind].length), marks: marksOf(named), ...(opts.keep ? { keep: true } : {}) };
+  });
+  if (owed.length) await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+    SELECT '${OWED_OP}', encode(sha256(convert_to(f->>'path', 'UTF8')), 'hex'), jsonb_build_array(f), clock_timestamp() FROM jsonb_array_elements($1::text::jsonb) f ORDER BY 2
+    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`, [JSON.stringify(owed)]);
+}
+
+/** The rows whose file nothing names any more. The others hand their mark on (`passOn`). */
+export async function onlyTheirs(tx: Sql, rows: readonly DroppedFile[]): Promise<DroppedFile[]> {
+  const needed = await stillNeeded(tx, rows.map(row => row.path));
+  await passOn(tx, rows.filter(row => needed.has(row.path)));
+  return rows.filter(row => !needed.has(row.path));
+}
+
+/** The `files` rows of those pages, also ones from before a row carried its page's id. Read them before the pages go, then `dropPageFiles`. */
+export async function pageFileIds(tx: Sql, pageIds: readonly number[]): Promise<number[]> {
+  return pageIds.length ? (await tx.executeRaw<{ id: number }>(`SELECT DISTINCT f.id FROM pages p JOIN files f ON f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND f.source_id = p.source_id)
+    WHERE p.id = ANY($1::bigint[])`, [[...pageIds]])).map(row => Number(row.id)) : [];
+}
+/** Takes out those of the rows whose page is gone. */
+export async function dropPageFiles(tx: Sql, ids: readonly number[]): Promise<Array<DroppedFile & { source_id: string }>> {
+  return ids.length ? tx.executeRaw(`DELETE FROM files f WHERE f.id = ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = f.page_id)
+    AND NOT EXISTS (SELECT 1 FROM pages p WHERE f.page_id IS NULL AND p.source_id = f.source_id AND p.slug = f.page_slug)
+    RETURNING f.source_id, f.storage_path AS path, f.metadata, f.content_hash`, [[...ids]]) : [];
+}
+
+/**
+ * Before a source's row goes and takes its `files` rows and kept copies along: records the stored files that only they name.
+ * Files in the notes folder are not named, since the folder stays as a whole. `keep` (`--keep-storage`) leaves every file.
+ */
+export async function recordSourceFiles(tx: Sql, sourceId: string, keep = false): Promise<void> {
+  const rows = await tx.executeRaw<DroppedFile & { needed: boolean }>(`WITH mine AS (
+      SELECT storage_path AS path, metadata, content_hash FROM files WHERE source_id = $1
+      UNION ALL SELECT r.data->>'storage_path', r.data->'metadata', r.data->>'content_hash' FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE k.source_id = $1 AND r.tbl = 'files')
+    SELECT m.*, EXISTS (SELECT 1 FROM files f WHERE f.storage_path = m.path AND f.source_id <> $1)
+      OR EXISTS (SELECT 1 FROM kept_page_rows r JOIN kept_pages k ON k.id = r.kept_id WHERE r.tbl = 'files' AND r.data->>'storage_path' = m.path AND k.source_id <> $1) AS needed
+    FROM mine m WHERE m.path <> ''`, [sourceId]);
+  await passOn(tx, rows.filter(row => row.needed));
+  await recordDroppedFiles(tx, sourceId, rows.filter(row => !row.needed && kindOf(row) !== 'folder_files'), { keep });
+}
+
+/** One disk file can answer to several spellings of its path: A for a, \\ for /, and an accent as one character or two. */
+const spelledSql = (path: string) => `lower(normalize(replace(${path}, chr(92), '/'), NFC))`;
+export const namesOneSql = (path: string) => `${spelledSql(path)} IN (SELECT ${spelledSql('p')} FROM unnest($1::text[]) p)`;
+
+/** Which of the paths a `files` row or a kept copy names. `spelled`: also under another spelling, which a file on disk answers to. */
+async function stillNeeded(tx: Sql, paths: readonly string[], spelled = false): Promise<Set<string>> {
+  if (!paths.length) return new Set();
+  const { blobsNoCopyNeeds } = await import('./kept-pages.ts');
+  const used = new Set(await listFilesInUse(tx.executeRaw.bind(tx), paths)), free = new Set(await blobsNoCopyNeeds(tx, paths));
+  const needed = new Set(paths.filter(path => used.has(path) || !free.has(path)));
+  if (spelled) {
+    const key = (path: string) => path.replaceAll('\\', '/').normalize('NFC').toLowerCase();
+    const named = new Set((await tx.executeRaw<{ path: string }>(`SELECT storage_path AS path FROM files WHERE ${namesOneSql('storage_path')}
+      UNION SELECT data->>'storage_path' FROM kept_page_rows WHERE tbl = 'files' AND ${namesOneSql("data->>'storage_path'")}`, [[...paths]])).map(row => key(row.path)));
+    for (const path of paths) if (named.has(key(path))) needed.add(path);
+  }
+  return needed;
+}
+
+/** Until the transaction ends, no upload records these paths and no purge deletes their files. */
+export async function lockStoredFiles(tx: Sql, paths: readonly string[]): Promise<void> {
+  const keys = [...new Set(paths.map(path => path.replaceAll('\\', '/').normalize('NFC').toLowerCase()))].sort();
+  for (const key of keys) await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`gbrain:stored-file:${key}`]);
+}
+
+/**
+ * Records an upload (`record`) once its object is certain to stay: a purge may have deleted an object this upload found
+ * there, and of two uploads that replace a file at once only the one whose bytes are stored may write the row.
+ */
+export async function recordUpload<T>(engine: Pick<BrainEngine, 'transaction'>, storage: StorageBackend, upload: { path: string; hash: string; replaces: boolean }, record: (tx: BrainEngine) => Promise<T>): Promise<T> {
+  const { path, hash, replaces } = upload;
+  const version = async () => { const head = await storage.headMeta?.(path); return head ? JSON.stringify(head) : null; };
+  const ours = async () => await storage.exists(path) && (await hashStoredObject(storage, path)).sha256 === hash;
+  const before = replaces ? await version() : null, checked = before !== null && await ours();
+  return engine.transaction(async tx => {
+    await lockStoredFiles(tx, [path]);
+    if (!(replaces ? checked ? await version() === before : await ours() : await storage.exists(path))) throw opError('storage_error',
+      `Another upload replaced ${path}, or a purge deleted it, before this upload was recorded, so this one recorded nothing.`, 'Upload the file again.');
+    return record(tx);
+  });
+}
+
+/** Takes back an object an upload stored but could not record, unless another upload has recorded it since. */
+export async function takeBackUpload(engine: Pick<BrainEngine, 'transaction'>, storage: StorageBackend, path: string): Promise<void> {
+  try {
+    await engine.transaction(async tx => {
+      await lockStoredFiles(tx, [path]);
+      if (await isStoragePathUnrecorded(tx, path)) await storage.delete(path);
+    });
+  } catch { // silent-read-ok: best-effort cleanup while the caller throws the error that stopped the upload
+  }
+}
+
 async function openStorage(ctx: StorageContext): Promise<StorageBackend> {
   const { createStorage, settingsStorage } = await import('../storage.ts');
   const embedded = isEmbeddedEngine(ctx.engine);
@@ -81,23 +193,47 @@ async function openStorage(ctx: StorageContext): Promise<StorageBackend> {
   return storage;
 }
 
-/** Deletes stored files after the rows that named them are gone; returns the paths it could not delete. */
-async function deleteStoredFiles(ctx: StorageContext, paths: readonly string[]): Promise<string[]> {
-  const remaining: string[] = [];
-  if (!paths.length) return remaining;
-  try {
-    const storage = await openStorage(ctx), embedded = isEmbeddedEngine(ctx.engine);
-    for (const path of paths) {
-      try {
-        if (embedded && !(await storage.exists(path))) { remaining.push(path); continue; }
-        await storage.delete(path);
-      } catch { remaining.push(path); }
-    }
-  } catch { return [...paths]; }
-  return remaining;
+const ASKED_AT_ONCE = 16;
+/** Where this brain stores files now. A file it stored elsewhere is not the one at that path here. */
+function storedHere(ctx: StorageContext, mark: Mark): boolean {
+  const now = (isEmbeddedEngine(ctx.engine) ? embeddedSettingsRecord(ctx.engine)?.storage : (ctx.config as { storage?: unknown } | undefined)?.storage) as { backend?: string; prefix?: string } | undefined;
+  return mark.storage === now?.backend && (mark.prefix ?? '') === (now?.prefix ?? '');
 }
 
-const ASKED_AT_ONCE = 16;
+/**
+ * Deletes attached files after the rows that named them are gone. `left`: it could not. `unsure`: the file at the path is not
+ * known to be the attached one (other bytes, another storage, nothing recorded), so it stays.
+ */
+async function deleteStoredFiles(ctx: StorageContext, paths: readonly string[], owed: ReadonlyMap<string, { file: OwedFile }>): Promise<{ left: string[]; unsure: string[] }> {
+  const left: string[] = [], unsure: string[] = [];
+  if (!paths.length) return { left, unsure };
+  let storage: StorageBackend;
+  try { storage = await openStorage(ctx); } catch { return { left: [...paths], unsure }; }
+  const embedded = isEmbeddedEngine(ctx.engine);
+  for (let at = 0; at < paths.length; at += ASKED_AT_ONCE) {
+    const sure: string[] = [];
+    await Promise.all(paths.slice(at, at + ASKED_AT_ONCE).map(async path => {
+      try {
+        if (!await storage.exists(path)) { if (embedded) left.push(path); return; }
+        const marks = (owed.get(path)?.file.marks ?? []).filter(mark => storedHere(ctx, mark));
+        const hash = marks.length ? (await hashStoredObject(storage, path)).sha256 : null;
+        (marks.some(mark => mark.hash === hash) ? sure : unsure).push(path);
+      } catch { left.push(path); }
+    }));
+    if (!sure.length) continue;
+    const failed: string[] = [];
+    try {
+      await ctx.engine.transaction(async tx => {
+        await lockStoredFiles(tx, sure);
+        const needed = await stillNeeded(tx, sure, true);
+        await Promise.all(sure.filter(path => !needed.has(path)).map(path => storage.delete(path).catch(() => { failed.push(path); })));
+      });
+      left.push(...failed);
+    } catch { left.push(...sure); }
+  }
+  return { left, unsure };
+}
+
 /** Kept files that are really still there. If the storage doesn't answer, all of them are named. */
 async function stillStored(ctx: StorageContext, paths: readonly string[]): Promise<Pick<KeptFiles, 'stored' | 'unchecked'>> {
   if (!paths.length) return { stored: [] };
@@ -111,17 +247,58 @@ async function stillStored(ctx: StorageContext, paths: readonly string[]): Promi
   } catch { return { stored: [...paths], unchecked: true }; }
 }
 
-/** After the transaction that took the rows out: deletes the attached files, except one another page has attached or a kept copy needs since, and looks which of the others are still there. */
+type Owed = Map<string, { file: OwedFile; at: string }>;
+/** What the transactions that dropped these paths recorded; without `paths`, everything still recorded. */
+async function readOwed(engine: Sql, paths?: readonly string[]): Promise<Owed> {
+  const rows = await engine.executeRaw<{ file: OwedFile; at: string }>(`SELECT completed_keys->0 AS file, updated_at::text AS at FROM op_checkpoints
+    WHERE op = '${OWED_OP}' AND ($1::text[] IS NULL OR fingerprint IN (SELECT encode(sha256(convert_to(p, 'UTF8')), 'hex') FROM unnest($1::text[]) p)) ORDER BY fingerprint`, [paths ? [...paths] : null]);
+  return new Map(rows.map(row => [row.file.path, row]));
+}
+async function forgetOwed(engine: Sql, owed: Owed, left: readonly string[]): Promise<void> {
+  const done = [...owed.values()].filter(({ file }) => !left.includes(file.path));
+  if (done.length) await engine.executeRaw(`DELETE FROM op_checkpoints o USING unnest($1::text[], $2::text[]) AS d(path, at)
+    WHERE o.op = '${OWED_OP}' AND o.fingerprint = encode(sha256(convert_to(d.path, 'UTF8')), 'hex') AND o.updated_at::text = d.at`, [done.map(({ file }) => file.path), done.map(({ at }) => at)]);
+}
+
+/** After the transaction that took the rows out and recorded them: deletes the attached files, except one another page has attached or a kept copy needs since, and looks which of the others are still there. */
 export async function settleDroppedFiles(ctx: StorageContext, sourceId: string, files: SortedFiles): Promise<{ left: string[]; kept: KeptFiles }> {
   const paths = [...files.blobs, ...files.blobs_kept, ...files.folder_files];
   if (!paths.length) return { left: [], kept: { stored: [], folder: [] } };
-  const { blobsNoCopyNeeds } = await import('./kept-pages.ts');
-  const used = await listFilesInUse(ctx.engine.executeRaw.bind(ctx.engine), paths);
-  const free = new Set(await blobsNoCopyNeeds(ctx.engine, paths.filter(path => !used.includes(path))));
+  const needed = await stillNeeded(ctx.engine, paths), free = (some: readonly string[]) => some.filter(path => !needed.has(path));
   const root = files.folder_files.length ? await ctx.engine.readPurgeReceiptSourcePath(sourceId) : null;
-  const left = await deleteStoredFiles(ctx, files.blobs.filter(path => free.has(path)));
-  return { left, kept: { ...await stillStored(ctx, files.blobs_kept.filter(path => free.has(path))),
-    folder: files.folder_files.filter(path => free.has(path) && (!root || existsSync(join(root, path)))) } };
+  const owed = await readOwed(ctx.engine, paths);
+  const { left, unsure } = await deleteStoredFiles(ctx, free(files.blobs), owed);
+  const kept = { ...await stillStored(ctx, [...free(files.blobs_kept), ...unsure]), folder: free(files.folder_files).filter(path => !root || existsSync(join(root, path))) };
+  await forgetOwed(ctx.engine, owed, left);
+  return { left, kept };
+}
+
+/** Settles every file still recorded, says on stderr which stayed, and returns them. Call it after a commit that dropped files. */
+export async function settleOwedFiles(engine: BrainEngine): Promise<{ left: string[]; kept: string[] }> {
+  const all = { left: [] as string[], kept: [] as string[] }, owed = await readOwed(engine);
+  if (!owed.size) return all;
+  const { loadConfig } = await import('../config.ts');
+  const ctx = { engine, config: loadConfig() ?? { engine: engine.kind } } as StorageContext, say = (text: string) => console.error(`[gbrain] ${text}`);
+  for (const [sourceId, files] of Map.groupBy([...owed.values()].map(({ file }) => file), file => file.source_id)) {
+    const asked = files.filter(file => file.keep).map(file => file.path), rest = files.filter(file => !file.keep);
+    if (asked.length) {
+      const { stored } = await stillStored(ctx, asked);
+      if (stored.length) say(`--keep-storage left ${stored.length === 1 ? 'a file' : `${stored.length} files`} of source ${sourceId} in the file storage: ${named(stored)}. To delete ${stored.length === 1 ? 'it' : 'them'} later, run ${removeCommand(stored)}.`);
+      all.kept.push(...stored);
+      await forgetOwed(engine, new Map(asked.map(path => [path, owed.get(path)!])), []);
+    }
+    const of = (kind: keyof SortedFiles) => rest.filter(file => file.kinds.includes(kind)).map(file => file.path);
+    const { left, kept } = await settleDroppedFiles(ctx, sourceId, { blobs: of('blobs'), blobs_kept: of('blobs_kept'), folder_files: of('folder_files') });
+    if (left.length) say(`Not deleted from storage: ${named(left)}. The next purge tries again.`);
+    const { said, next } = describeKeptFiles(kept);
+    if (said.length) say([...said, ...next].join(' '));
+    // `delete_page --status` names what its purge could not delete, until a later one did.
+    const settled = of('blobs').filter(path => !left.includes(path));
+    if (settled.length) await engine.executeRaw(`UPDATE config SET value = COALESCE((SELECT jsonb_agg(p) FROM jsonb_array_elements_text(value::jsonb) p WHERE p <> ALL($1::text[])), '[]')::text
+      WHERE CASE WHEN starts_with(key, 'purge_page.files_left.') THEN value::jsonb ?| $1::text[] ELSE false END`, [settled]);
+    all.left.push(...left); all.kept.push(...kept.stored);
+  }
+  return all;
 }
 
 const NAMED_MAX = 20;
