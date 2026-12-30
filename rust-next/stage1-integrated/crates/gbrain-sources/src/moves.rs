@@ -247,7 +247,8 @@ impl Inner {
         if m.opens && has_lost_it {
             return refuse("changed_meanwhile");
         }
-        if !is_marked && !m.opens && (has_lost_it || leaves) {
+        let closes = access.is_closed(&m.to, &new_slug);
+        if !is_marked && (closes || !m.opens && (has_lost_it || leaves)) {
             let marked = self.pages.marked_private(&bytes);
             bytes = marked.or_else(|why| refuse(format!("mark_missing: {}: {why}", m.path)))?;
             (is_marked, text) = is_private(&bytes)?;
