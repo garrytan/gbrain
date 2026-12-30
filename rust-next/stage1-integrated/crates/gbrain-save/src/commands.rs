@@ -4,10 +4,10 @@ use crate::facts::{as_the_store, shown_to_others};
 use crate::host::{Check, Host};
 use crate::page::{Edit, Section, is_open, revision};
 use crate::{Result, refuse};
-use gbrain_git::{File, Save};
+use gbrain_git::{Base, File, Save};
 use gbrain_records::access::{Access, Caller, Rights};
 use gbrain_records::beside::Held;
-use gbrain_records::rows::{Page, Source};
+use gbrain_records::rows::{Body, Page, Source};
 use gbrain_sources::{Known, Newest, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -326,7 +326,7 @@ pub(crate) struct Shown {
 impl Shown {
     /// What the store knows, and what the file says that it may not have been able to read.
     pub fn is_private(&self) -> bool {
-        self.page.is_private() || !is_open(&self.file)
+        self.page.is_private() || !self.path.is_empty() && !is_open(&self.file)
     }
 }
 
@@ -661,17 +661,48 @@ impl Ask<'_> {
     }
     /// A copy of another brain has pages whose names no file can have, such as `people/müller`. Whoever names one doesn't mean `people/muller`.
     fn is_not_without_a_file(&self, source: &str, given: &str) -> Result<()> {
+        let found = self.without_a_file_at(source, given)?;
+        found.map_or(Ok(()), |(_, page)| without_a_file(source, &page))
+    }
+    fn without_a_file_at(&self, source: &str, given: &str) -> Result<Option<(u64, Page)>> {
         let given: String = given.trim().nfc().collect();
-        let now = self.host.store().snapshot()?;
         for name in BTreeSet::from([given.to_lowercase(), given]) {
-            if let Some(number) = now.unchecked().page_at(source, &name)?
-                && let Some(page) = now.read_page(&self.who.caller, number)?
-                && page.path.is_empty()
-            {
-                return without_a_file(source, &page);
+            let found = self.number_of(&name, source, false)?;
+            if let Some(found) = found.filter(|f| f.1.path.is_empty()) {
+                return Ok(Some(found));
             }
         }
-        Ok(())
+        Ok(None)
+    }
+    /// A page without a file, as the store has it for him. It has the text and the rights of every other page, so it's read like one.
+    fn in_store(&self, source: &str, given: &str) -> Result<Option<(Shown, Body)>> {
+        let mut found = self.without_a_file_at(source, given)?;
+        if let (None, Ok(name)) = (&found, normal(given)) {
+            found = (self.number_of(&name, source, true)?).filter(|f| f.1.path.is_empty());
+        }
+        let Some((number, page)) = found else {
+            return Ok(None);
+        };
+        let now = self.host.store().snapshot()?;
+        let Some(body) = now.read_body(&self.who.caller, number)? else {
+            return Ok(None);
+        };
+        let kept = now.unchecked().get::<Page>(number, 0)?;
+        let file = text_of_row(&page, &kept.unwrap_or_default().kept, &body);
+        let shown = Shown {
+            source: source.into(),
+            number,
+            page,
+            path: String::new(),
+            seen: file.clone(),
+            file,
+            newest: Newest {
+                bytes: None,
+                base: Base::Nothing,
+                state: State::Over,
+            },
+        };
+        Ok(Some((shown, body)))
     }
     fn number_of(&self, name: &str, source: &str, also: bool) -> Result<Option<(u64, Page)>> {
         let now = self.host.store().snapshot()?;
@@ -745,18 +776,21 @@ impl Ask<'_> {
         )
     }
     /// The page in the named source, or in the first that has it, his own first.
-    pub fn find(&self, name: &str) -> Result<Option<Shown>> {
-        for source in self
-            .p
-            .source_id
-            .clone()
-            .map_or_else(|| self.in_order(), |s| vec![s])
-        {
-            if let Some(found) = self.page_called(&source, name)? {
-                return Ok(Some(found));
+    /// With it comes its text, if it has no file.
+    pub fn find(&self, given: &str) -> Result<Option<(Shown, Option<Body>)>> {
+        let name = normal(given);
+        let only = self.p.source_id.clone();
+        for source in only.map_or_else(|| self.in_order(), |s| vec![s]) {
+            if let Some((page, body)) = self.in_store(&source, given)? {
+                return Ok(Some((page, Some(body))));
+            }
+            if let Ok(name) = &name
+                && let Some(page) = self.page_called(&source, name)?
+            {
+                return Ok(Some((page, None)));
             }
         }
-        Ok(None)
+        name.map(|_| None)
     }
     fn in_order(&self) -> Vec<String> {
         let access = self.access();
@@ -1105,11 +1139,43 @@ fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
     refuse(
         "engine_capability_missing",
         format!(
-            "{} in the source {source} came into this copy without a file, so it can be found, but not opened or changed. Nothing was changed.",
+            "{} in the source {source} came into this copy without a file, so it can be found and read, but not changed. Nothing was changed.",
             page.slug
         ),
-        "gbrain engine compare says why. Open it in the brain that this is a copy of.",
+        "gbrain engine compare says why. Change it in the brain that this is a copy of.",
     )
+}
+
+/// The row of a page without a file, written like one. Each field is one line that is JSON and YAML too.
+fn text_of_row(page: &Page, kept: &Value, body: &Body) -> String {
+    let mut fields = page.frontmatter.as_object().cloned().unwrap_or_default();
+    let tags = tags_of_row(page, kept);
+    if !tags.is_empty() {
+        fields.insert("tags".into(), tags.into());
+    }
+    for (name, value) in [("type", &page.kind), ("title", &page.title)] {
+        fields.insert(name.into(), value.as_str().into());
+    }
+    let head = fields.iter().fold(String::new(), |all, (name, value)| {
+        format!("{all}{}: {value}\n", Value::from(name.as_str()))
+    });
+    let timeline = match &*body.timeline {
+        "" => String::new(),
+        t => format!("\n\n<!-- timeline -->\n\n{t}"),
+    };
+    format!("---\n{head}---\n\n{}{timeline}\n", body.truth)
+}
+/// Such a page has its tags in the rows that came with it.
+pub(crate) fn tags_of_row(page: &Page, kept: &Value) -> Vec<String> {
+    if let Some(all) = page.frontmatter["tags"].as_array() {
+        return all.iter().filter_map(|t| t.as_str().map(Into::into)).collect();
+    }
+    let rows = kept["rows"]["tags"].as_array();
+    let tag = |row: &Value| {
+        let row: Value = serde_json::from_str(row.as_str()?).ok()?;
+        row["tag"].as_str().map(Into::into)
+    };
+    rows.into_iter().flatten().filter_map(tag).collect()
 }
 
 /// A page's name as the brain reads it from its file: `Café` is `cafe`.

@@ -4,6 +4,7 @@ use gbrain_query::brain::Brain;
 use gbrain_query::links;
 use gbrain_query::records::Records;
 use gbrain_records::access::Caller;
+use gbrain_records::files::Pages;
 use gbrain_records::rows::{Change, Fact, Link, Page, Source, Take, TimelineEntry, Version};
 use gbrain_records::store::Way;
 use gbrain_save::memory::fact_id;
@@ -546,6 +547,75 @@ fn a_page_whose_file_would_say_less_or_more_has_none_and_is_named() {
     }
 }
 type Tamper1 = fn(&mut Value);
+
+#[test]
+fn a_page_without_a_file_is_read_by_whoever_may_and_not_changed() {
+    let (dir, mut all) = (folder("unfiled"), brain());
+    all.insert(3, json!({ "member": { "id": "bob" } }));
+    let whole = format!("---\nA plan.\n\n{HEAD}{}{FOOT}", row(1, "A walrus", "private"));
+    let mut open = page(20, "people/müller--x", false, &whole);
+    open["page"]["body"] = json!({ "truth": whole, "timeline": "Met.", "open": ["---\nA plan.", "Met."] });
+    open["page"]["page"]["kept"]["rows"] = json!({ "tags": ["{\"tag\": \"friend\"}"] });
+    open["page"]["page"]["other_names"] = json!([{ "slug": "people/before", "moved": true }]);
+    let mut shut = page(21, "notes/What?", true, "Nobody else.");
+    shut["page"]["page"]["title"] = "What: \"a\"\nb".into();
+    let mut plain = page(22, "notes/plain", false, "It is plain.");
+    plain["page"]["page"]["frontmatter"] = "{\"visibility\": \"internal\", \"id\": 12345678901234567890}".into();
+    for one in [open, shut, plain] {
+        let at = all.iter().position(|l| l.get("fact").is_some()).unwrap();
+        all.insert(at, one);
+    }
+    for l in &mut all {
+        if let Some(id) = l["fact"]["id"].as_u64() {
+            l["fact"]["id"] = (id + 100).into();
+        }
+    }
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let ask = |who: Option<&str>, name: &str, more: Value| {
+        let caller = who.map_or_else(Caller::local, |m| Caller { member: Some(m.into()), ..Caller::default() });
+        let mut ask = json!({ "source_id": "s" });
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        b.command(caller, serde_json::from_value(json!({})).unwrap(), name, &ask).unwrap()
+    };
+    let read = |who, slug: &str| ask(who, "get_page", json!({ "slug": slug, "include_content": true }));
+
+    let his = &read(None, "people/müller--x")["answer"];
+    assert_eq!(his["compiled_truth"], whole, "{his}");
+    assert_eq!((&his["timeline"], &his["tags"], &his["frontmatter"]), (&json!("Met."), &json!(["friend"]), &json!({ "rating": 7 })));
+    assert_eq!((&his["visibility"], &his["persistence"]["file_written"], &his["resolved_slug"]), (&json!("world"), &json!(false), &Value::Null));
+    assert_eq!(his["notices"][0]["code"], "no_file", "{his}");
+    for name in ["People/Müller--x", "people/before"] {
+        assert_eq!(read(None, name)["answer"]["slug"], "people/müller--x", "{name}");
+    }
+    let lines = ask(None, "get_page", json!({ "slug": "people/müller--x", "lines": { "from": 2, "count": 1 } }));
+    assert_eq!(lines["answer"]["window"]["text"], "A plan.\n", "{lines}");
+
+    let bobs = &read(Some("bob"), "people/müller--x");
+    assert_eq!(bobs["answer"]["compiled_truth"], "---\nA plan.", "{bobs}");
+    assert!(!bobs.to_string().contains("walrus"), "{bobs}");
+    let secret = read(None, "notes/What?");
+    assert_eq!((&secret["answer"]["compiled_truth"], &secret["answer"]["visibility"]), (&json!("Nobody else."), &json!("private")), "{secret}");
+    let said = [read(Some("bob"), "notes/What?"), read(Some("bob"), "notes/Who?")].map(|a| a["refused"].to_string().replace("What", "Who"));
+    assert_eq!(said[0], said[1]);
+    let plain = read(Some("bob"), "notes/plain");
+    assert_eq!((&plain["answer"]["compiled_truth"], &plain["answer"]["visibility"]), (&json!("It is plain."), &json!("world")), "{plain}");
+
+    // What was read is one text with its fields, as in a file.
+    let whole = secret["answer"]["content"].as_str().unwrap();
+    let file = gbrain_pages::Files.read("s", "notes/what.md", whole.as_bytes()).unwrap().unwrap().content;
+    assert_eq!((&*file.page.title, file.page.is_private(), file.body.truth.trim()), ("What: \"a\"\nb", true, "Nobody else."));
+
+    for (name, more) in [("put_page", json!({ "content": "x", "force": true })), ("delete_page", json!({ "force": true }))] {
+        for slug in ["people/müller--x", "notes/plain"] {
+            let mut more = more.clone();
+            more["slug"] = slug.into();
+            more["request_id"] = format!("{name} {slug}").into();
+            assert_eq!(ask(None, name, more)["refused"]["code"], "engine_capability_missing", "{name} {slug}");
+        }
+    }
+}
 
 #[test]
 fn a_copy_killed_while_its_files_are_made_ends_whole() {
