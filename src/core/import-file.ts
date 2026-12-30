@@ -22,6 +22,7 @@ import { throughConnectionLoss } from './settled-transaction.ts';
 import { paidSaveLost, settledPaidSave } from './import-paid-save.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
+import { trimBody } from './trim-body.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
 import { importSizeLimit, MAX_FILE_SIZE, screenImportContent, settleContentDisposition, stripGateOwnedMarkers, type ContentRefusal, type FenceScreen } from './import-screen.ts';
 import type { WriteGateAssessment, WriteGateInput } from './write-gate.ts';
@@ -480,7 +481,7 @@ export async function importFromContent(
     if (opts.sourcePath !== undefined || opts.remote === true) await keepWithheldRows(engine, slug, parsed, existing);
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     let purgedRows: PurgedRows = { facts: [], takes: [] };
-    for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug, purgedRows)).trim();
+    for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = trimBody(await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug, purgedRows));
     if (purgedRows.facts.length || purgedRows.takes.length) purgedRows = await purgedRowsAsSent(engine, sourceId ?? 'default', slug, [sent.compiled_truth, sent.timeline], purgedRows);
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}), ...(purgedRows.facts.length || purgedRows.takes.length ? { purgedRows } : {}) };
 
@@ -793,7 +794,7 @@ export async function importFromContent(
             compiled_truth: parsed.compiled_truth,
             timeline: parsed.timeline || '',
             frontmatter: parsed.frontmatter,
-            content_hash: hash,
+            content_hash: hash, tags: parsed.tags,
             effective_date: effectiveDate,
             effective_date_source: effectiveDateSource,
             import_filename: filenameForChain,

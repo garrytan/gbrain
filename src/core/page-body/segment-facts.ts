@@ -289,8 +289,11 @@ export async function incrementalFactsFence(engine: BrainEngine, page: { id?: nu
 
 const FILE_READ_BYTES = 1024 * 1024;
 
-/** Each region's [bytes, SHA-256] as the file splits it (parseMarkdown's compiled_truth and timeline), streamed from the file. */
-async function fileRegionDigests(path: string): Promise<Record<BodyRegion, [number, string]> | null> {
+/**
+ * Each region's [bytes, SHA-256] as the file splits it (parseMarkdown's compiled_truth and timeline), streamed from the file:
+ * as written and, for a region that starts indented, without that indentation too (trim-body.ts `keepStoredFlushStart`).
+ */
+async function fileRegionDigests(path: string): Promise<Record<BodyRegion, [number, string][]> | null> {
   const file = await open(path, 'r');
   try {
     const { size } = await file.stat();
@@ -307,27 +310,32 @@ async function fileRegionDigests(path: string): Promise<Record<BodyRegion, [numb
     }
     const scan = scanner.finish();
     if (scan.kind !== 'ok') return null;
-    const digest = async (pieces: typeof scan.truth): Promise<[number, string]> => {
-      const sha = createHash('sha256');
-      let bytes = 0;
+    const digest = async (pieces: typeof scan.truth): Promise<[number, string][]> => {
+      const sha = createHash('sha256'), flush = createHash('sha256');
+      let bytes = 0, lead = 0, started = false;
+      const add = (part: Buffer) => {
+        const content = started ? 0 : part.findIndex(byte => byte !== 32 && byte !== 9);
+        started ||= content !== -1;
+        lead += content === -1 ? part.length : content;
+        sha.update(part);
+        if (lead && started) flush.update(part.subarray(content));
+        bytes += part.length;
+      };
       for (const piece of pieces) {
         if ('text' in piece) {
-          const text = Buffer.from(piece.text, 'utf8');
-          sha.update(text);
-          bytes += text.length;
+          add(Buffer.from(piece.text, 'utf8'));
           continue;
         }
         for (let at = piece.start; at < piece.end;) {
           const { bytesRead } = await file.read(buffer, 0, Math.min(FILE_READ_BYTES, piece.end - at), at);
           if (!bytesRead) break;
-          sha.update(buffer.subarray(0, bytesRead));
+          add(buffer.subarray(0, bytesRead));
           segmentedPassWork.bytes += bytesRead;
           collect(bytesRead);
-          bytes += bytesRead;
           at += bytesRead;
         }
       }
-      return [bytes, sha.digest('hex')];
+      return [[bytes, sha.digest('hex')], ...(lead ? [[bytes - lead, flush.digest('hex')] as [number, string]] : [])];
     };
     return { truth: await digest(scan.truth), timeline: await digest(scan.timeline) };
   } finally {
@@ -358,7 +366,7 @@ export async function segmentedBodyMatchesFile(engine: BrainEngine, page: { id: 
   if (!file) return 'stale';
   for (const region of ['truth', 'timeline'] as const) {
     const stored = await storedRegionDigest(engine, Number(page.id), region);
-    if (stored[0] !== file[region][0] || stored[1] !== file[region][1]) return 'stale';
+    if (!file[region].some(([bytes, sha]) => stored[0] === bytes && stored[1] === sha)) return 'stale';
   }
   return 'fresh';
 }

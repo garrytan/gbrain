@@ -29,6 +29,7 @@ import { TAG_MAX_BYTES } from './tag-limit.ts';
 import { classifyImportHold, contentSizeHold, parseMarkdown, type ContentHold, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { isCodeFilePath } from './sync.ts';
 import { contentHash } from './utils.ts';
+import { flushContentHash } from './facts/purged-indentation.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import type { Action } from './agent-output.ts';
 import { fenceFixText, fenceLocationFromMessage, fenceRefusal } from './fence-repair/refusal.ts';
@@ -447,7 +448,7 @@ export function screenImportContent(input: ImportScreenInput): ImportScreenResul
   const hold = classifyImportHold(parsed, { expectedSlug: input.expectedSlug, slugExempt: input.slugExempt, slugConflictMessage: input.slugConflictMessage, createsPage: input.createsPage })
     ?? (input.holdNoncanonicalPrivate ? noncanonicalPrivateHold(input.content, parsed.frontmatter) ?? noncanonicalReadersHold(input.content, parsed.frontmatter) : null);
   if (hold) return { status: 'refused', refusal: hold };
-  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) : undefined;
+  const purgedAs = input.purgedPages?.size ? input.purgedPages.get(contentHash(parsed)) ?? input.purgedPages.get(flushContentHash(parsed) ?? '') : undefined;
   if (purgedAs !== undefined) return { status: 'refused', refusal: { code: 'purged_content',
     message: `${input.path} carries the content of page ${purgedAs}, which the owner purged; it was not imported.` } };
   let fences: FenceScreen | undefined;

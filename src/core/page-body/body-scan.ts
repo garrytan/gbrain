@@ -26,8 +26,8 @@
  * each candidate region. At EOF the split is final and is reported as byte
  * ranges of the file: concatenating `truth` reproduces exactly
  * `parseMarkdown(content).compiled_truth`, and `timeline` its `.timeline`.
- * splitBody's `.trim()` becomes range endpoints (the first and last
- * non-whitespace code point of each region). The bare section's truth is two
+ * parseMarkdown's `trimBody` becomes range endpoints (the first line's
+ * indentation and the last non-whitespace code point of each region). The bare section's truth is two
  * ranges (before the section, and from the next H2 on). One rewrite is not a
  * range: when the pre-quote pass rewrites body lines inside `P` (a fence that
  * closes on a later bare `---` line), that part of the body is a `{ text }`
@@ -102,7 +102,7 @@ interface Line {
   /** The line, or for a long line its compressed head (`LongLine.head`). */
   text: string;
   hasNewline: boolean;
-  /** First non-whitespace code point, or null for a blank line. */
+  /** Where a region that starts at this line starts: the indentation (`trimBody`) before its first content, or null for a blank line. */
   contentStart: Pos | null;
   /** End of the last non-whitespace code point. */
   contentEnd: Pos | null;
@@ -169,6 +169,13 @@ function stepToken(walk: RunWalk, token: Token): void {
 /** One nonblank CR sub-line of a long line, as each trim of the region text could leave it. */
 interface SubLine { raw: Token; start: Token; end: Token; both: Token }
 
+/** Units of leading whitespace a region starting at this line drops: all but the spaces and tabs right before its content. */
+function droppedLead(text: string): number {
+  let at = text.length - text.trimStart().length;
+  while (at > 0 && (text[at - 1] === ' ' || text[at - 1] === '\t')) at--;
+  return at;
+}
+
 /**
  * scanMarkdownCode's fence pairing over a region's text, fed line by line
  * (or a long line's sub-lines) with the region's trim applied. The region's
@@ -186,7 +193,7 @@ class RegionFenceWalk {
   push(line: Line): void {
     bodyScanWork.walks++;
     if (!line.contentStart) return;
-    const text = this.started ? line.text : line.text.trimStart();
+    const text = this.started ? line.text : line.text.slice(droppedLead(line.text));
     this.stepHeld(this.walk, false);
     this.text = text;
     this.sub = null;
@@ -277,6 +284,8 @@ class LongLine {
   private wsLastB = -1;
   /** Line byte offset past the last non-whitespace code point. */
   contentEnd = -1;
+  /** Line byte offset past the leading whitespace `droppedLead` drops, while the line has no content yet. */
+  private dropped = 0;
   /** Completed nonblank sub-lines not yet given to the region walks. */
   readonly subs: SubLine[] = [];
   targets: RegionFenceWalk[] | null = null;
@@ -285,7 +294,7 @@ class LongLine {
   /** A CR followed by more text: stepFenceWalk then rejects the line. */
   innerCr = false;
   lastUnit = -1;
-  private readonly sub = { phase: SUB_LEAD, spaces: 0, onlySpaces: true, c: 0, n: 0, restBad: false, restSpTab: true, restNonWs: false, wsBad: false, endBad: false };
+  private readonly sub = { phase: SUB_LEAD, spaces: 0, onlySpaces: true, indent: 0, indentTab: false, c: 0, n: 0, restBad: false, restSpTab: true, restNonWs: false, wsBad: false, endBad: false };
   private quote: { phase: number; gap: number; colonSpace: boolean; last: number } | null;
   /** 'pending' until seven units decide whether the line may be the title. */
   private valueKind: 'pending' | 'h1' | 'embedded' | null;
@@ -308,16 +317,18 @@ class LongLine {
     let last = text.length - 1;
     while (last >= 0 && isWs(text.charCodeAt(last))) last--;
     bodyScanWork.chars += 2 * (text.length - last);
-    if (last >= 0) {
-      const line = this.line;
-      if (!line.contentStart) {
-        let first = 0;
-        while (isWs(text.charCodeAt(first))) first++;
-        bodyScanWork.chars += 2 * first;
-        line.contentStart = { byte: line.start + before + utf8(text.slice(0, first)), line: line.index };
+    const line = this.line;
+    if (!line.contentStart) {
+      let first = 0, indent = 0;
+      for (; first < text.length && isWs(text.charCodeAt(first)); first++) {
+        const c = text.charCodeAt(first);
+        if (c !== 32 && c !== 9) indent = first + 1;
       }
-      this.contentEnd = this.bytes - utf8(text.slice(last + 1));
+      bodyScanWork.chars += 2 * first;
+      if (indent > 0) this.dropped = before + utf8(text.slice(0, indent));
+      if (last >= 0) line.contentStart = { byte: line.start + this.dropped, line: line.index };
     }
+    if (last >= 0) this.contentEnd = this.bytes - utf8(text.slice(last + 1));
     if (this.quote && this.quote.phase !== QUOTE_NO) this.stepQuote(text);
     if (this.lastUnit === 13) this.innerCr = true;
     bodyScanWork.chars += 2 * text.length;
@@ -408,8 +419,14 @@ class LongLine {
       const c = text.charCodeAt(i);
       if (s.phase === SUB_LEAD) {
         if (isWs(c)) {
-          if (c === 32) s.spaces++;
-          else s.onlySpaces = false;
+          if (c === 32) {
+            s.spaces++;
+            s.indent++;
+          } else {
+            s.onlySpaces = false;
+            s.indentTab = c === 9;
+            if (c !== 9) s.indent = 0;
+          }
           continue;
         }
         if (c === 96 || c === 126) {
@@ -448,12 +465,14 @@ class LongLine {
       const open = fence && !s.restBad ? { c: s.c, n: s.n, blank: s.restSpTab } : null;
       const close = !fence || s.endBad ? null : open && open.blank === !s.restNonWs ? open : { c: s.c, n: s.n, blank: !s.restNonWs };
       const indented = !s.onlySpaces || s.spaces > 3;
+      const firstIndented = s.indentTab || s.indent > 3;
       raw = indented ? null : open;
-      this.subs.push({ raw, start: open, end: indented ? null : close, both: close });
+      this.subs.push({ raw, start: firstIndented ? null : open, end: indented ? null : close, both: firstIndented ? null : close });
     }
     if (this.firstRaw === undefined) this.firstRaw = raw;
     s.phase = SUB_LEAD;
-    s.spaces = s.c = s.n = 0;
+    s.spaces = s.indent = s.c = s.n = 0;
+    s.indentTab = false;
     s.onlySpaces = s.restSpTab = true;
     s.restBad = s.restNonWs = s.wsBad = s.endBad = false;
   }
@@ -820,7 +839,7 @@ export class BodyScanner {
     let contentEnd: Pos | null = null;
     if (lead !== -1) {
       const trailing = text.length - text.trimEnd().length;
-      contentStart = { byte: start + utf8(text.slice(0, lead)), line: index };
+      contentStart = { byte: start + utf8(text.slice(0, droppedLead(text))), line: index };
       contentEnd = { byte: start + bytes.length - utf8(text.slice(text.length - trailing)), line: index };
     }
     const line = { index, start, text, hasNewline, contentStart, contentEnd };
