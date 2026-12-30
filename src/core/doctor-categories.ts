@@ -444,6 +444,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'rust_files',
   'rust_embeddings',
   'rust_upkeep',
+  'rust_backup',
   'db_only_collector_collision',
   'federation_health',
   'google_file_modes',
