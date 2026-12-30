@@ -249,7 +249,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect((await pagesOf(home)).find(p => p.slug === 'notes/plain')!.text).toContain('Saved on the Rust engine.');
   }, 300_000);
 
-  test('a page that the old brain is about to commit doesn\'t keep it from moving, and is committed and pushed before it does', async () => {
+  test('a page that the old brain is about to commit doesn\'t keep it from moving, and is committed before it does and pushed after it', async () => {
     const home = await brain();
     const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
@@ -264,10 +264,15 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await put(home, 'notes/early', '# Early\n\nIt was changed, and waits too.\n');
     expect(git(home, 'status', '--short', 'notes')).toBe(' M notes/early.md\n?? notes/late.md\n');
     await done(home, ['delete', 'notes/goes', '--source', 'vault', '--expected-revision', JSON.parse(await done(home, ['get', 'notes/goes', '--source', 'vault', '--json'])).revision]);
+    const remote = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0], had = remote();
     await moves(home);
+    // The Rust engine looks first whether somebody took anything out of the remote.
+    expect(remote()).toBe(had);
     expect([git(home, 'show', 'HEAD:notes/early.md'), git(home, 'show', 'HEAD:notes/late.md')]).toEqual([expect.stringContaining('waits too'), expect.stringContaining('waits for its commit')]);
-    expect([git(home, 'ls-remote', 'origin', 'main').split('\t')[0], await get(home, 'notes/late'), await get(home, 'notes/early')]).toEqual([git(home, 'rev-parse', 'HEAD').trim(), expect.stringContaining('waits for its commit'), expect.stringContaining('waits too')]);
+    expect([await get(home, 'notes/late'), await get(home, 'notes/early')]).toEqual([expect.stringContaining('waits for its commit'), expect.stringContaining('waits too')]);
     expect(git(home, 'ls-files')).not.toContain('notes/goes.md');
+    await put(home, 'notes/there', '# There\n\nSaved on the Rust engine.\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/there.md') && remote() === git(home, 'rev-parse', 'HEAD').trim(), 90);
     // What nobody is going to commit keeps it from moving, as before.
     await returns(home);
     write(home, 'notes/early.md', '# Early\n\nBy hand.\n');

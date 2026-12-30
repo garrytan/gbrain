@@ -13,7 +13,10 @@ on:
       - 'rust-next/Cargo.toml'
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
+      - 'src/core/brain-copy/**'
+      - 'src/commands/engine-*.ts'
       - 'test/rust-next-*.test.ts'
+      - 'test/helpers/rust-next-*.ts'
       - '.github/workflows/rust-next.yml'
   push:
     branches: [master]
@@ -22,7 +25,10 @@ on:
       - 'rust-next/Cargo.toml'
       - 'src/cli/rust-next/**'
       - 'src/core/rust-next/**'
+      - 'src/core/brain-copy/**'
+      - 'src/commands/engine-*.ts'
       - 'test/rust-next-*.test.ts'
+      - 'test/helpers/rust-next-*.ts'
       - '.github/workflows/rust-next.yml'
   workflow_dispatch:
 
@@ -144,10 +150,29 @@ jobs:
 
   # Moves whole brains there and back, which takes as long as everything else together.
   linux-move:
-    name: Linux x86_64 brains moved to the engine and back
+    name: Linux x86_64 brains moved to the engine and back (${{ matrix.database }})
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [pglite, postgres]
     # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
     runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -198,6 +223,8 @@ jobs:
           bash scripts/run-with-receipt.sh rust-next move-engine -- bun test --timeout=600000 test/rust-next-move-engine.test.ts
           bun scripts/require-executed-tests.ts "$GBRAIN_TEST_RECEIPT_DIR" rust-next
         env:
+          # Empty is PGLite.
+          GBRAIN_TEST_COPY_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql://postgres:postgres@localhost:5432/gbrain_test' || '' }}
           GBRAIN_TEST_REQUIRE_RUST_NEXT: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
 

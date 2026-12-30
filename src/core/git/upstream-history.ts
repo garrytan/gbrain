@@ -42,7 +42,7 @@ const lines = (out: string) => out.split('\n').map(sha => sha.trim());
  * the first one; the second is the ref the Rust engine keeps. A tracking name that is no remote-tracking ref (a remote
  * named by its URL) can't be part of a ref, so its hash is.
  */
-const hadRefs = (trackingRef: string): string[] => {
+export const hadRefs = (trackingRef: string): string[] => {
   const name = /:|\/\/|\/\./.test(trackingRef) || !trackingRef.startsWith('refs/remotes/') ? `url-${createHash('sha256').update(trackingRef).digest('hex').slice(0, 32)}` : trackingRef.slice('refs/remotes/'.length);
   return [`refs/gbrain/had/${name}`, `refs/worktree/gbrain/had/${name}`];
 };

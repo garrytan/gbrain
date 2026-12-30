@@ -95,11 +95,12 @@ export async function openAgain(engine: BrainEngine): Promise<void> {
 
 const activeJobs = (engine: BrainEngine) => engine.executeRaw<{ id: number; name: string }>("SELECT id, name FROM minion_jobs WHERE status = 'active' AND lock_until > now() ORDER BY id LIMIT 20");
 
-/** Where this brain commits what it saves, it does so a little later, and the other brain needs the files committed. What Git refuses is named when the files are looked at. */
+/** Where this brain commits what it saves, it does so a little later, and the other brain needs the files committed. It pushes them itself, once it knows that
+ * nobody took anything out of the remote. What Git refuses is named when the files are looked at. */
 async function commitWhatIsOwed(engine: BrainEngine, config: GBrainConfig): Promise<void> {
   const signal = AbortSignal.timeout(WAIT_FOR_SAVES_MS);
   while (!signal.aborted) {
-    if (await runPersistenceEffects(engine, config, { hostId: hostIdFor(engine), checkoutOnly: true, limit: 20, signal })) continue;
+    if (await runPersistenceEffects(engine, config, { hostId: hostIdFor(engine), checkoutOnly: true, commitOnly: true, limit: 20, signal })) continue;
     // Another process may be at it, or in the way for a moment.
     if (!(await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind = 'git' AND state IN ('queued', 'running') AND (error_code IS NULL OR error_code = ANY($1::text[])) LIMIT 1", [CONTENTION_CODES])).length) return;
     await new Promise(r => setTimeout(r, 250));

@@ -1644,6 +1644,7 @@ onboard --federated-read
 setup --prefix
 book-mirror --wait
 repos --remote
+engine --is-ancestor
 import --admin-intent
 doctor --dbname
 repos --force-with-lease
@@ -7199,6 +7200,7 @@ connect --oauth-client-secret
 code-def --force
 onboard --fuzzy
 upgrade --scope
+engine --format
 watch --min-confidence
 bootstrap --active
 reinit-pglite --local-postgres
