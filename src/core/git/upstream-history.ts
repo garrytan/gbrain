@@ -168,7 +168,7 @@ export function refuseReplaced(at: UpstreamBranch, r: UpstreamReplaced): Operati
 }
 
 /** A replaced remote history nobody has settled yet, with the refusal that names the ways on; null once the local branch lacks what was taken out, or the remote has it again. */
-export function readUpstreamReplaced(root: string): { since: string; branch: string; refusal: OperationError } | null {
+export function readUpstreamReplaced(root: string): { since: string; branch: string; refusal: OperationError; settle?: string } | null {
   try {
     const path = absGitPath(root, REPLACED_STATE_NAME);
     if (!existsSync(path)) return null;
@@ -176,7 +176,10 @@ export function readUpstreamReplaced(root: string): { since: string; branch: str
     const has = (sha: string, tip: string) => git(root, ['merge-base', '--is-ancestor', sha, tip]).code === 0;
     const now = git(root, ['rev-parse', '--verify', '-q', at.trackingRef]).stdout.trim();
     if (!has(r.last, at.branch) || (now !== tracking && has(r.last, now))) return null;
-    return { since, branch: at.branch, refusal: upstreamReplacedError({ ...at, root }, r) };
+    // Pushing a deleted branch back leaves no trace here when nothing was saved since; gbrain's own push asks the remote.
+    const unseen = !r.there && git(root, ['rev-parse', '--verify', '-q', `refs/heads/${at.branch}`]).stdout.trim() === now;
+    return { since, branch: at.branch, refusal: upstreamReplacedError({ ...at, root }, r),
+      ...(unseen ? { settle: `If the branch is there again already, run ${shellQuote(['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--path', root])}: it checks and ends this message.` } : {}) };
   } catch { return null; } // silent-read-ok: the parked effect's own code still says it, and the next push refuses and writes the file again
 }
 export function clearUpstreamReplaced(root: string): void { rmSync(absGitPath(root, REPLACED_STATE_NAME), { force: true }); }

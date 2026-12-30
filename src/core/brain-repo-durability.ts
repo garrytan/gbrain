@@ -642,7 +642,7 @@ export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcom
   }
   const replaced = repo ? readUpstreamReplaced(repo) : null;
   if (replaced && replaced.branch === branch) {
-    return { status: 'needs_attention', at: replaced.since, source: 'upstream_rewritten', detail: `upstream_rewritten: ${replaced.refusal.message} ${replaced.refusal.suggestion}` };
+    return { status: 'needs_attention', at: replaced.since, source: 'upstream_rewritten', detail: `upstream_rewritten: ${[replaced.refusal.message, replaced.refusal.suggestion, replaced.settle].filter(Boolean).join(' ')}` };
   }
   const refused = repo ? readCredentialRefusal(repo) : null;
   if (refused) {
