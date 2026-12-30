@@ -17,11 +17,11 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { CHILD_ENV, resolveChildCliInvocation } from '../minions/job-isolation.ts';
 import { type BlockedFiles } from './fast-forward.ts';
 import { refusedBefore } from './user-hooks.ts';
-import { upstreamBeforeFetch, upstreamRewriteReason, type GitRead } from './upstream-history.ts';
+import { upstreamBeforeFetch, upstreamRewrite, type GitRead } from './upstream-history.ts';
 
 export type CheckoutReconcileStatus = 'in_sync' | 'published' | 'fast_forwarded' | 'lagging' | 'unpublished' | 'no_repo' | 'no_upstream';
 
-export interface CheckoutLevel { branch: string; upstream: string; head: string; target: string; ahead: number; behind: number }
+export interface CheckoutLevel { branch: string; upstream: string; remote: string; mergeRef: string; head: string; target: string; ahead: number; behind: number }
 
 export interface CheckoutReconcile {
   root: string; status: CheckoutReconcileStatus; ahead: number; behind: number;
@@ -69,7 +69,7 @@ export async function fetchLevel(root: string, read: GitRead, fetchTimeoutMs = 1
   const head = (await read(['rev-parse', 'HEAD'])).stdout.trim();
   const target = (await read(['rev-parse', '@{upstream}'])).stdout.trim();
   const [behind, ahead] = (await read(['rev-list', '--left-right', '--count', `${target}...${head}`])).stdout.trim().split(/\s+/).map(Number);
-  return { branch, upstream, head, target, ahead, behind };
+  return { branch, upstream, remote, mergeRef: merge || `refs/heads/${branch}`, head, target, ahead, behind };
 }
 
 /** One reconcile of a checkout at a time: concurrent callers wait (up to `waitMs`), then find it level. Only reconcile takes this lock, and it takes it outermost, so it never waits on a lock held by a publish that waits on it. */
@@ -138,7 +138,7 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
     const before = await upstreamBeforeFetch(read);
     const level = await fetchLevel(root, read, opts.fetchTimeoutMs);
     if (!level) return { root, status: 'no_upstream', ahead: 0, behind: 0 };
-    const { ahead, behind, target, head, upstream } = level;
+    const { ahead, behind, target, head, upstream, branch, remote, mergeRef } = level;
     if (!ahead && !behind) return { root, status: 'in_sync', ahead, behind, sha: target };
     if (ahead && opts.publish === false) return { root, status: 'unpublished', ahead, behind, sha: target, reason: opts.unpublishedReason ?? 'automatic publishing is off (sources.refresh_publish_diverged false)' };
     if (ahead && opts.unattended) assertNotRefused(root, head);
@@ -148,9 +148,9 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
       if (pulled.status === 'lagging') return { root, status: 'lagging', ahead, behind, sha: target, ...(typeof pulled.reason === 'string' ? { reason: pulled.reason } : {}), ...blockedOf(pulled) };
       return { root, status: pulled.status === 'advanced' ? 'fast_forwarded' : 'in_sync', ahead, behind, sha: typeof pulled.to === 'string' ? pulled.to : target };
     }
-    const rewrite = await upstreamRewriteReason(read, before, upstream, target, head);
-    if (rewrite) throw opError('upstream_rewritten', `${rewrite} Nothing was pushed from ${root}.`,
-      `Ask the user: git -C ${root} log --stat ${upstream}..HEAD lists the local commits; publishing them anyway is gbrain git commit-push --push-only --scan-secrets --path ${root}.`);
+    const rewrite = await upstreamRewrite(read, before, { root, branch, remote, mergeRef }, target, head);
+    if (rewrite) throw opError('upstream_rewritten', `${rewrite.reason} Nothing was pushed from ${root}.`,
+      `${rewrite.ways?.suggestion ?? 'Ask the user.'} git -C ${root} log --stat ${upstream}..HEAD lists the local commits${rewrite.ways ? '' : `; publishing them anyway is gbrain git commit-push --push-only --scan-secrets --path ${root} --expect-remote ${target}`}.`);
     try {
       const pushed = await commitPushChild(root, ['--push-only', '--scan-secrets', '--expect-remote', target], opts.childTimeoutMs);
       return { root, status: pushed.checkout === 'lagging' ? 'lagging' : 'published', ahead, behind, ...(typeof pushed.sha === 'string' ? { sha: pushed.sha } : {}),
