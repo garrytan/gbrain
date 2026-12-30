@@ -1,11 +1,13 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { differencesOf, hashesOf, toSend, type Hashes } from '../../src/core/brain-copy/changes.ts';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { fillBrain, LONG_NUMBERS_SAID } from './brain-with-everything.ts';
+import { changesOfAnyRow } from './change-any-row.ts';
 
 type Line = Record<string, any>;
 const column = (model: string, dims: number) => `${model}_${dims}`;
@@ -128,7 +130,7 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(alice.page.kept.rows.timeline_entries[0]).toContain('lighthouse');
     expect(alice.page.other_names).toEqual([{ slug: 'ally', moved: false }, { slug: 'people/ally', moved: false }, { slug: 'people/a', moved: true }, { slug: 'people/b', moved: true }]);
     const facts = lines.filter(l => l.fact).map(l => l.fact);
-    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody owns a zeppelin', 'private'], ['Somebody owned a kite', 'private'], ['Somebody sank', 'private'], ['Somebody swam', 'world'], ['Somebody mailed a harpoon', 'private']]);
+    expect(facts.map((f: Line) => [f.fact.text, f.fact.visibility])).toEqual([['Alice works at Acme', 'world'], ['Alice wants to leave quietly', 'private'], ['Acme owns the lighthouse', 'private'], ['The meeting was at noon', 'private'], ['Alice works at Widget', 'world'], ['Zed works at Acme', 'world'], ['Zed wants to leave quietly', 'private'], ['Somebody sails', 'world'], ['Somebody owns a zeppelin', 'private'], ['Somebody owned a kite', 'private'], ['Somebody sank', 'private'], ['Somebody swam', 'world'], ['Somebody mailed a harpoon', 'private'], ['It is cut\u2028in\u2029three', 'world']]);
     expect(facts[0].fact.superseded_by).toBe(facts[4].id);
     expect(facts[0].id).toBeGreaterThan(Math.max(...Object.values(ids)));
     expect([facts[0].fact.valid_from, facts[0].fact.valid_until]).toEqual(['2026-01-01', '2026-05-01T10:30:00.000Z']);
@@ -386,4 +388,89 @@ export function brainCopyCases(get: () => BrainEngine): void {
       await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
     }
   });
+
+  /** Each page and fact as it would be sent now, and what a round after `then` sends. */
+  const asSent = () => atOnce(async tx => {
+    const kinds = [...Object.keys(LEFT_OUT), 'other-tables', 'image-embeddings', 'other-embeddings'];
+    const seen: Survey = { ...await survey(tx, column, kinds, true), factsAfter: 1_000_000 };
+    const units = new Map<number, string>(), closed: string[] = [];
+    for await (const line of readBrain(tx, seen, 0, nothingSent())) {
+      const { page, fact, source } = JSON.parse(line) as Line;
+      if (page ?? fact) units.set((page ?? fact).id, line);
+      if (source?.owner_only) closed.push(source.id);
+    }
+    return { units, hashes: await hashesOf(tx, seen, closed), send: async (then: Hashes, hashes: Hashes) => { const { changed, gone } = differencesOf(then, hashes); return { gone, only: await atOnce(tx => toSend(tx, seen, changed)) }; } };
+  });
+  type AsSent = Awaited<ReturnType<typeof asSent>>;
+  const missedSince = async (before: AsSent, after: AsSent) => {
+    const { gone, only } = await after.send(before.hashes, after.hashes), sent = new Set([...only.pages, ...only.facts.map(f => f + 1_000_000)]);
+    const other = [...after.units].filter(([id, line]) => before.units.get(id) !== line).map(([id]) => id);
+    return { gone, other, missed: other.filter(id => !sent.has(id)) };
+  };
+
+  test('a text that Postgres begins to hold back without a change to its page is sent again', async () => {
+    const run = (sql: string, params: unknown[] = []) => get().executeRaw<{ id: number }>(sql, params);
+    const page = async (slug: string, text: string) => (await run("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, content_hash, chunker_version) VALUES ('default', $1, 'note', 'Shed', $2, '', 'h', 4) RETURNING id", [slug, text]))[0]!.id;
+    const row = (claim: string) => `# Shed\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | ${claim} | fact | 1.0 | world | medium |  |  | a talk |  |\n<!--- gbrain:facts:end -->\n`;
+    const fact = async (on: string, n: number, text: string, visibility: string, ended: string, until: string) => (await run(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, expired_at, valid_until) VALUES ('default', $1, $3, 'fact', $4, 'talk', $1, $2, ${ended}, ${until}) RETURNING id`, [on, n, text, visibility]))[0]!.id;
+    const made: number[] = [];
+    try {
+      const origin = await page('sheds/talk', 'We talked.');
+      const [ended, until, from, to] = [await page('sheds/ended', row('The door is crimson')), await page('sheds/until', row('The roof is indigo')), await page('sheds/from', 'See the amber lamp there.'), await page('sheds/to', 'A lamp.')];
+      made.push(origin, ended, until, from, to);
+      const f = await fact('sheds/ended', 1, 'The door is crimson', 'private', 'now()', 'NULL');
+      await run("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', $2)", [String(f), String(origin)]);
+      await fact('sheds/until', 1, 'The roof is indigo', 'world', 'NULL', "now() + interval '20 seconds'");
+      await fact('sheds/until', 2, 'The roof is indigo', 'private', 'NULL', 'NULL');
+      await run("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'mentions', 'See the amber lamp there.', 'markdown')", [from, to]);
+      const shown = (at: AsSent, id: number) => { const p = JSON.parse(at.units.get(id)!).page as Line; return `${p.body.open?.join('') ?? p.body.truth} ${JSON.stringify(p.links.map((l: Line) => l[1].context))}`; };
+
+      const first = await asSent();
+      expect([shown(first, ended), shown(first, until)].map(t => /crimson|indigo/.test(t))).toEqual([true, true]);
+      await run('DELETE FROM pages WHERE id = $1', [origin]);
+      const second = await asSent();
+      expect(shown(second, ended)).not.toContain('crimson');
+      expect(await missedSince(first, second)).toMatchObject({ gone: [origin], missed: [] });
+
+      await run("INSERT INTO needs_rederive (derived_table, derived_id, reason) VALUES ('pages', $1, 'test')", [String(to)]);
+      const third = await asSent();
+      expect([second, third].map(at => shown(at, from))).toEqual(['See the amber lamp there. ["See the amber lamp there."]', 'See the amber lamp there. [null]']);
+      expect(await missedSince(second, third)).toMatchObject({ gone: [], missed: [] });
+
+      const [left] = await get().executeRaw<{ ms: string }>("SELECT (extract(epoch FROM max(valid_until) - now()) * 1000)::int::text AS ms FROM facts WHERE source_markdown_slug = 'sheds/until'");
+      expect(Number(left!.ms)).toBeGreaterThan(0);
+      await Bun.sleep(Number(left!.ms) + 50);
+      const last = await asSent();
+      expect(shown(last, until)).not.toContain('indigo');
+      expect(await missedSince(third, last)).toMatchObject({ gone: [], missed: [] });
+    } finally {
+      await run("DELETE FROM facts WHERE source_markdown_slug LIKE 'sheds/%'");
+      await run("DELETE FROM needs_rederive WHERE reason = 'test'");
+      await run('DELETE FROM pages WHERE id = ANY($1::int[])', [made]);
+      await run("DELETE FROM derivation_inputs WHERE input_table = 'pages' AND input_id = $1", [String(made[0])]);
+    }
+  }, 60_000);
+
+  test('whatever is changed in any row, each page and fact that would be sent otherwise is named', async () => {
+    const { change } = await changesOfAnyRow(get(), Number(process.env.GBRAIN_TEST_CHANGES_SEED ?? 1));
+    let before = await asSent(), done = 0;
+    expect([...before.hashes.ids]).toEqual([...before.units.keys()].sort((a, b) => a - b));
+    expect(differencesOf(before.hashes, (await asSent()).hashes)).toEqual({ changed: [], gone: [] });
+    const rounds = Number(process.env.GBRAIN_TEST_CHANGES ?? 40);
+    for (let round = 0; done < rounds && round < rounds * 20; round++) {
+      const { table, what, undo } = await change();
+      let after: AsSent;
+      try { after = await asSent(); } catch (e) {
+        if (!undo) throw e;
+        await undo();
+        before = await asSent();
+        continue;
+      }
+      done++;
+      const { gone, missed } = await missedSince(before, after);
+      expect({ round, table, what, missed, gone }).toEqual({ round, table, what, missed: [], gone: [...before.units.keys()].filter(id => !after.units.has(id)).sort((a, b) => a - b) });
+      before = after;
+    }
+    expect(done).toBe(rounds);
+  }, 300_000);
 }
