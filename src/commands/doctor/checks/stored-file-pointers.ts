@@ -9,6 +9,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { mountStorageRefusal } from '../../../core/brain-storage.ts';
+import { localStorageFolder } from '../../../core/storage/default-folder.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { createStorage, type StorageConfig } from '../../../core/storage.ts';
 import type { Check } from '../../doctor.ts';
@@ -50,8 +51,8 @@ async function runStoredFilePointers(ctx: DoctorContext): Promise<Check[]> {
   if (!applies(ctx)) return checks;
   try {
     const config = storageConfig()!, until = Math.min(Date.now() + MAX_MS, ctx.entryDeadlineAt ?? Infinity);
-    if (config.backend === 'local' && !existsSync(config.localPath || '/tmp/gbrain-storage')) {
-      checks.push(infoCheck('stored_file_pointers', `The folder of the file storage is not there (${config.localPath || '/tmp/gbrain-storage'}), so GBrain can't tell whether stored files are missing.`, 'unknown', undefined, { docs: DOCS }));
+    if (config.backend === 'local' && !existsSync(localStorageFolder(config))) {
+      checks.push(infoCheck('stored_file_pointers', `The folder of the file storage is not there (${localStorageFolder(config)}), so GBrain can't tell whether stored files are missing.`, 'unknown', undefined, { docs: DOCS }));
       return checks;
     }
     const sources = await connectedEngine(ctx).executeRaw<{ id: string; local_path: string }>(`SELECT id, local_path FROM sources

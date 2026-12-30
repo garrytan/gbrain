@@ -295,22 +295,25 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   return { installed: null, foreign };
 }
 
+/** Any word that makes `gbrain autopilot` check, pause or install instead of run. A line with one anywhere after the call is left to its owner: nothing here reads shell. */
+const NOT_THE_DAEMON = /gbrain autopilot\b.*[\s'"](?:(?:--)?(?:install|uninstall|status|pause|resume|retry-global|help)|-h)(?![\w./-])/;
+
 /**
  * Does this crontab contain an autopilot INSTALL line? The installed line
  * invokes the generated wrapper (autopilot-run.sh); older installs called
- * `gbrain autopilot` directly — match either. But the docs also recommend
- * cron-ing `gbrain autopilot --status` as a health monitor, and counting THAT
- * line as an install makes a monitor-only machine report installed/never_run
- * with exit 1 forever. Comments never count. Pure and exported for tests.
+ * `gbrain autopilot` directly, so either matches. A call that only checks,
+ * pauses or resumes autopilot is the user's own line (#12798): the docs
+ * recommend `gbrain autopilot --status` as a health monitor, and counting it
+ * makes a monitor-only machine report installed/never_run forever and
+ * `--uninstall` delete it. Comments never count. Pure and exported for tests.
  */
 export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
   return crontab.split('\n').some((line) => {
     if (line.trimStart().startsWith('#')) return false;
     if (line.includes('autopilot-run.sh')) return true;
-    return line.includes('gbrain autopilot') && !line.includes('--status');
+    return line.includes('gbrain autopilot') && !NOT_THE_DAEMON.test(line);
   });
 }
-
 
 /**
  * DX-O12: this brain's job for `autopilot --status`: the names it resolves to,

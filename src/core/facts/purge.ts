@@ -9,8 +9,8 @@
  * resident owner's 0600 socket. Its journaled intent holds the fact id, the
  * claim fingerprint and the reason, never the claim text.
  *
- * One transaction, in the global lock order (source -> counters -> requests ->
- * page keys -> facts): a text-free tombstone (fact_purges, take_purges), the
+ * One transaction, locking source -> counters -> requests -> page keys -> facts
+ * (counters before pages, unlike a publication: persistence/protocol.ts): a text-free tombstone (fact_purges, take_purges), the
  * hidden derived rows (derivation_inputs -> needs_rederive), the deleted fact
  * and verbatim take rows, fence rows dropped from the stored page bodies and
  * from every page_versions snapshot, chunks deleted for rebuild, carried

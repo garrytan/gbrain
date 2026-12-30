@@ -35,15 +35,28 @@ import { isMissingSchemaObject } from './utils.ts';
 // either module (#1712).
 export { ALL_SOURCES };
 
+const DOTFILE = '.gbrain-source';
+
 /** A caller-selected source id is invalid, missing, or archived. */
 export class SourceTargetError extends Error {
-  constructor(message: string) {
+  /** #13509: set when a setting, not the caller, named the source: what the user can do about that setting. */
+  constructor(message: string, readonly pinned?: string) {
     super(message);
     this.name = 'SourceTargetError';
   }
 }
 
-const DOTFILE = '.gbrain-source';
+/** What names an unavailable source when the caller didn't, and both ways out. */
+function pinnedSourceAdvice(id: string, tier: 'dotfile' | 'local_path' | 'brain_default'): string {
+  const restore = `If it was archived, \`gbrain sources restore ${id}\` brings it back.`;
+  if (tier === 'brain_default') {
+    return `It is this brain's default source, set as sources.default. ${restore} Otherwise choose another with \`gbrain sources default\` and an id from \`gbrain sources list\`, or clear the setting with \`gbrain config unset sources.default\`.`;
+  }
+  return tier === 'dotfile'
+    ? `A ${DOTFILE} file in this folder or above it names it. ${restore} Otherwise change or delete that file.`
+    : `This folder belongs to it. ${restore} Otherwise work from another folder.`;
+}
+
 // Canonical SOURCE_ID_RE imported from `source-id.ts` (single source of truth).
 // Re-exported below as `__testing.SOURCE_ID_RE` for legacy test imports.
 // Two validator shapes per codex r2 P1-F:
@@ -218,7 +231,7 @@ async function resolveSourceIdChain(
   // 3. .gbrain-source dotfile walk-up.
   const dotfile = opts.skipLocalSignals ? null : readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, 'dotfile');
     return dotfile;
   }
 
@@ -236,7 +249,7 @@ async function resolveSourceIdChain(
     // A local_path registration can outlive source archival. Treat landing in
     // that tree as an explicit unavailable target, never as permission to
     // continue writing through an archived source id.
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, 'local_path');
     return best.id;
   }
 
@@ -246,7 +259,7 @@ async function resolveSourceIdChain(
   // to tier 6 rather than throwing. Resolver stays robust to bad config.
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, 'brain_default');
     return globalDefault;
   }
 
@@ -743,7 +756,7 @@ export async function assessUnscopedDefaultWrite(
   return { warning: assessment.shouldGuard ? formatDefaultWriteWarning(assessment) : null, assessed: true };
 }
 
-async function assertSourceExists(engine: BrainEngine, id: string): Promise<void> {
+async function assertSourceExists(engine: BrainEngine, id: string, tier?: Parameters<typeof pinnedSourceAdvice>[1]): Promise<void> {
   // GBRA-133: inside a CLI sync's routing scope the source's routing row answers this (sync-dispatch-read.ts).
   const routing = await syncDispatchRow(engine, id);
   // GBRA-156: inside a request snapshot the request's source rows answer it.
@@ -753,6 +766,7 @@ async function assertSourceExists(engine: BrainEngine, id: string): Promise<void
     : request ? request.filter(row => row.id === id && row.archived === false)
     : await engine.readSourceRow(id).then(row => (row && !row.archived ? [row] : []));
   if (rows.length === 0) {
+    if (tier) { const advice = pinnedSourceAdvice(id, tier); throw new SourceTargetError(`Source "${id}" not found or is archived. ${advice}`, advice); }
     const nearest = await nearestSourceId(engine, id);
     throw new SourceTargetError(
       `Source "${id}" not found or is archived. Available active sources: ` +
@@ -979,7 +993,7 @@ async function resolveSourceWithTierChain(
   // 3. .gbrain-source dotfile walk-up.
   const dotfile = readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, 'dotfile');
     return { source_id: dotfile, tier: 'dotfile', detail: `.gbrain-source` };
   }
 
@@ -991,14 +1005,14 @@ async function resolveSourceWithTierChain(
   defaultRead.catch(() => {});
   const best = await resolveRegisteredPathMatch(await listRegisteredLocalPathSources(engine), cwd);
   if (best) {
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, 'local_path');
     return { source_id: best.id, tier: 'local_path', detail: best.path };
   }
 
   // 5. Brain-level default. Silent-fallback (P1-F) like tier 5 in resolveSourceId.
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, 'brain_default');
     return { source_id: globalDefault, tier: 'brain_default', detail: 'sources.default config' };
   }
 

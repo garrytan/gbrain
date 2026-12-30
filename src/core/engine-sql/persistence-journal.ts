@@ -53,6 +53,27 @@ export const ADMIT_WRITE_SQL = `WITH reserved AS (UPDATE persistence_counters SE
       VALUES($1,$2,$3::uuid,$4,$5,$6::uuid,$7,$8,$9::uuid,$10,$11,$12::text::jsonb,$13::text::jsonb,$14,$15,$16,$17,$18,$19::uuid,$21,true,$22,$23::uuid)
       RETURNING *`;
 
+/**
+ * The two halves of a large admission: the row goes in before the counters are locked, so no other save waits while its
+ * intent is sent and stored, and once they are locked the row takes its place in the queue. Sequences are then handed out
+ * under the lock as in `ADMIT_WRITE_SQL`, so a reader that sees one has seen every earlier one.
+ * This and the completions below return every column but `intent`, which can be megabytes (a page of facts with vectors):
+ * every save waits for the counters a completion holds, and the caller has the intent already (#11880).
+ */
+export const ADMIT_WRITE_EARLY_SQL = `INSERT INTO persistence_requests
+      (principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,
+       worktree_id,topology_generation,digest,intent,authority,intent_bytes,terminal_reservation,target_kind,protocol_version,
+       admitter_version,admitter_host_id,client_request_id,admitter_segment_reader,state,deferred_refresh_id)
+      VALUES($1,$2,$3::uuid,$4,$5,$6::uuid,$7,$8,$9::uuid,$10,$11,$12::text::jsonb,$13::text::jsonb,$14,$15,$16,$17,$18,$19::uuid,$20,true,$21,$22::uuid)
+      ON CONFLICT (principal_kind,principal_id,request_id) DO NOTHING RETURNING id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,worktree_id,topology_generation,digest,authority,
+  sequence,state,execution_token,claim_expires_at,recovery,recovery_bytes,intent_bytes,terminal_reservation,outcome,error_code,error_message,
+  blocked_reason,compacted,publication_started,created_at,updated_at,completed_at,target_kind,protocol_version,admitter_version,admitter_host_id,
+  consumer_version,consumer_host_id,published_at,error_detail,claim_phase,preparation_attempts,client_request_id,admitter_segment_reader,
+  consumer_segment_reader,transient_interruptions,next_attempt_at,deferred_refresh_id,deferred_import_from`;
+export const ADMIT_WRITE_PLACE_SQL = `WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
+      intent_bytes=intent_bytes+$2,lifetime_ids=lifetime_ids+1,terminal_bytes=terminal_bytes+$3 WHERE key=ANY($4::text[]))
+      UPDATE persistence_requests SET sequence=nextval('persistence_requests_sequence_seq') WHERE id=$1::uuid RETURNING sequence`;
+
 /** The claim of one request row, with whether it went ahead of a queued sync row of its root and, for a sync row, the newest sequence. */
 export const CLAIM_STAMP_SQL = `UPDATE persistence_requests SET state='running',
       execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),
@@ -82,7 +103,11 @@ export const COMPLETE_WRITE_SQL = `WITH effects AS (SELECT COALESCE(SUM(octet_le
       FROM done WHERE c.key=ANY($10::text[])),
     clamped AS (INSERT INTO config(key,value) SELECT 'persistence.true_up.clamped',k.n::text FROM (SELECT count(*) FROM persistence_counters c, done WHERE c.key=ANY($10::text[]) AND $13::bigint-done.terminal_reservation>c.terminal_bytes) AS k(n) WHERE k.n>0
       ON CONFLICT (key) DO UPDATE SET value=(CASE WHEN config.value ~ '^[0-9]+$' THEN config.value::bigint ELSE 0 END+EXCLUDED.value::bigint)::text)
-    SELECT done.* FROM done`;
+    SELECT id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,worktree_id,topology_generation,digest,authority,
+  sequence,state,execution_token,claim_expires_at,recovery,recovery_bytes,intent_bytes,terminal_reservation,outcome,error_code,error_message,
+  blocked_reason,compacted,publication_started,created_at,updated_at,completed_at,target_kind,protocol_version,admitter_version,admitter_host_id,
+  consumer_version,consumer_host_id,published_at,error_detail,claim_phase,preparation_attempts,client_request_id,admitter_segment_reader,
+  consumer_segment_reader,transient_interruptions,next_attempt_at,deferred_refresh_id,deferred_import_from FROM done`;
 
 /** The completion that also reports whether the source has fact or page purges (an intent that carries content). */
 export const COMPLETE_WRITE_PURGE_PROBE_SQL = `WITH effects AS (SELECT COALESCE(SUM(octet_length(data::text)+octet_length(kind)+1024),0) AS bytes,
@@ -102,7 +127,11 @@ export const COMPLETE_WRITE_PURGE_PROBE_SQL = `WITH effects AS (SELECT COALESCE(
       FROM done WHERE c.key=ANY($10::text[])),
     clamped AS (INSERT INTO config(key,value) SELECT 'persistence.true_up.clamped',k.n::text FROM (SELECT count(*) FROM persistence_counters c, done WHERE c.key=ANY($10::text[]) AND $13::bigint-done.terminal_reservation>c.terminal_bytes) AS k(n) WHERE k.n>0
       ON CONFLICT (key) DO UPDATE SET value=(CASE WHEN config.value ~ '^[0-9]+$' THEN config.value::bigint ELSE 0 END+EXCLUDED.value::bigint)::text)
-    SELECT done.*, EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
+    SELECT id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,worktree_id,topology_generation,digest,authority,
+  sequence,state,execution_token,claim_expires_at,recovery,recovery_bytes,intent_bytes,terminal_reservation,outcome,error_code,error_message,
+  blocked_reason,compacted,publication_started,created_at,updated_at,completed_at,target_kind,protocol_version,admitter_version,admitter_host_id,
+  consumer_version,consumer_host_id,published_at,error_detail,claim_phase,preparation_attempts,client_request_id,admitter_segment_reader,
+  consumer_segment_reader,transient_interruptions,next_attempt_at,deferred_refresh_id,deferred_import_from, EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages FROM done`;
 
 /** One counter row as the admission checks read it. */
@@ -145,12 +174,12 @@ export interface WriteCancellation extends Omit<WriteCompletion, 'state'> { stat
  * `cancelled`: the completed row. `kept`: the row was terminal, publishing, in recovery, or no longer the row the
  * caller read, and nothing changed. `too_large`: the result exceeds the reservation, and nothing changed.
  */
-export type WriteCancelResult = { status: 'cancelled'; row: CompletedWriteRow } | { status: 'kept' | 'too_large'; row: WriteRequest };
+export type WriteCancelResult = { status: 'cancelled'; row: CompletedWriteRow & Pick<WriteRequest, 'intent'> } | { status: 'kept' | 'too_large'; row: WriteRequest };
 
 /** The claimed row: the request as stamped, whether it passed a queued sync row, and the newest sequence for a sync row. */
 export type ClaimedWriteRow = WriteRequest & { passed_sync: boolean; seen_sequence: string | null };
 /** A completed row; the purge columns are present only when the completion probed purges. */
-export type CompletedWriteRow = WriteRequest & { purge_has_facts?: boolean; purge_has_pages?: boolean };
+export type CompletedWriteRow = Omit<WriteRequest, 'intent'> & { purge_has_facts?: boolean; purge_has_pages?: boolean };
 
 /** The journal's config rows (key, value) and its last row (key null): the largest page stored in segments, or 'unindexed'. */
 export function readJournalLimitRows(exec: LegacyUnscopedRead): Promise<Array<{ key: string | null; value: string | null }>> {
@@ -389,7 +418,7 @@ export async function compactTerminalIntent(exec: SqlExecutor, c: TerminalIntent
   return redacted ?? null;
 }
 
-/** Records a request's terminal state and releases its counters; null when the result exceeds the reservation (nothing changed). */
+/** Records a request's terminal state and releases its counters, and returns the row without its intent; null when the result exceeds the reservation (nothing changed). */
 export async function completeWriteRow(exec: SqlExecutor, c: WriteCompletion): Promise<CompletedWriteRow | null> {
   const [done] = await exec.executeRaw<CompletedWriteRow>(c.probePurges ? COMPLETE_WRITE_PURGE_PROBE_SQL : COMPLETE_WRITE_SQL, [c.id, c.state,
     JSON.stringify(c.outcome), c.errorCode, c.errorMessage, c.consumerVersion, c.consumerHostId,
@@ -413,7 +442,7 @@ export async function cancelWriteRow(exec: SqlExecutor, c: WriteCancellation): P
   if (!cancellable(current, c)) return { status: 'kept', row: current };
   await exec.executeRaw("SELECT set_config('synchronous_commit','on',true)");
   const done = await completeWriteRow(exec, c);
-  return done ? { status: 'cancelled', row: done } : { status: 'too_large', row: current };
+  return done ? { status: 'cancelled', row: { ...done, intent: current.intent } } : { status: 'too_large', row: current };
 }
 
 /** The config key that turns a remote write's mention links off (effect-model.ts `REMOTE_AUTO_LINKS_KEY`; the statement test pins the two). */

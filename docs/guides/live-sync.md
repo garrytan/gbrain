@@ -670,6 +670,12 @@ vars — incident-time escape hatches, not everyday knobs.
    untracked — unignored scratch files and secrets included — so review
    `git status` first. Gitignored files stay excluded either way (use
    `--include-gitignored` for those).
+   If you later discard uncommitted text a sync has read (`git checkout`,
+   `git reset`), the next sync brings that page back to the committed text,
+   unless the page was changed in the brain since. The page of a file that was
+   never committed stays when the file is gone; sync names it once, and
+   `gbrain delete <slug>` removes it. A sync that was killed before it could
+   note what it read is the exception: run `gbrain sync --full` once.
 
 8. **A managed brain pulls only through `gbrain sources refresh`.** Managed
    sync never pulls (the CLI implies `--no-pull`) and a cycle asked to
