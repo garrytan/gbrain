@@ -47,7 +47,7 @@ export function noteDatabaseWasEmpty(empty: boolean): void {
 export const usageCountsState = (): NewInstall => (decided ??= newInstall({ emptyDatabase: emptyDatabase === true }));
 
 export function usageCounts(state = usageCountsState()): UsageCounts | null {
-  if (!state) return null;
+  if (!state || state === 'no_counts') return null;
   return { state: state === 'on' ? 'on' : 'off_until_yes', text: state === 'on' ? USAGE_NOTICE : USAGE_QUESTION, agent: AGENT_LINE[state] };
 }
 
