@@ -12,6 +12,7 @@ import { hardenedGitSync } from '../hardened-git.ts';
 import { isHostAbsolutePath } from '../path-confine.ts';
 import { opError } from '../ops/contract.ts';
 import { sha256 } from '../persistence/digest.ts';
+import { CONTENTION_CODES } from '../persistence/effects.ts';
 import { gitDurabilityPolicy } from '../persistence/git-durability-policy.ts';
 import { compareInlineExportFile, readBlobs, readHeadTree, type TreeBlob } from '../persistence/git-gap.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
@@ -192,13 +193,13 @@ export class Committed {
 }
 
 /** Whether the pages already say what was committed since the brain last read the repository, as after its own commits. Its own ones have private pages too. */
-async function isKnown(engine: BrainEngine, source: string, root: string, last: string | null, now: ReadonlyMap<string, TreeBlob>, taken: ReadonlyMap<string, GitGapPage>): Promise<boolean> {
+async function isKnown(engine: BrainEngine, source: string, root: string, last: string | null, now: ReadonlyMap<string, TreeBlob>, taken: ReadonlyMap<string, GitGapPage>, isOnItsWay: (path: string) => boolean): Promise<boolean> {
   const then = last === null ? null : (await readHeadTree(root, last))?.blobs;
   if (!then) return false;
   const privately: Array<{ path: string; page: GitGapPage; blob: TreeBlob }> = [];
   for (const path of new Set([...then.keys(), ...now.keys()])) {
     const blob = now.get(path), page = taken.get(path);
-    if (!isMarkdownFilePath(path) || then.get(path)?.oid === blob?.oid || page?.state === 'equal') continue;
+    if (!isMarkdownFilePath(path) || then.get(path)?.oid === blob?.oid || page?.state === 'equal' || isOnItsWay(path)) continue;
     if (!blob && !page) continue;
     if (!blob || page?.state !== 'declared_database_only') return false;
     privately.push({ path, page, blob });
@@ -224,7 +225,8 @@ async function areEqual<T extends { path: string; page: GitGapPage }>(engine: Br
 /**
  * What the pages and their files are to each other. Refuses what has to be committed or decided first, all of it at once.
  * `since` says who may save meanwhile. `closed`: nobody. `open`: everybody, so somebody may commit during it. `again`: the same, and what isn't settled right
- * now is no reason to refuse, since the brain is looked at once more when it's closed: such a page counts for the time being, or is beside Git.
+ * now is no reason to refuse, since the brain is looked at once more when it's closed: such a page counts for the time being, or is beside Git. With `open`,
+ * that goes for a page that this brain is about to commit.
  */
 export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<string, string>, rule: Rule | undefined, say: (line: string) => void, since: 'closed' | 'open' | 'again' = 'closed'): Promise<OwnCheckouts> {
   const problems: Problem[] = [], behind = new Map<string, string | null>(), trees = new Map<string, ReadonlyMap<string, TreeBlob>>();
@@ -237,6 +239,7 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     trees.set(source, tree.blobs);
     if (since !== 'again') say(`Holding the pages of ${source} against ${tree.blobs.size} files in ${root}.`);
     const isForOne = await isPrivateSource(engine, source);
+    const [{ now: began }] = await engine.executeRaw<{ now: string }>('SELECT now()::text AS now') as [{ now: string }], unsettled: GitGapPage[] = [];
     const uncommitted: string[] = [], unnamed: string[] = [], unread: string[] = [], beside: string[] = [], taken = new Map<string, GitGapPage>(), left: Array<{ path: string; page: GitGapPage }> = [];
     const place = (p: GitGapPage): OwnPage | undefined => {
       const name = `${source}/${p.slug}`, fits = p.path !== null && isNameOf(p.path, p.slug);
@@ -250,10 +253,10 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
         if (!there && lstatSync(file, { throwIfNoEntry: false })?.isFile()) left.push({ path, page: p });
         return { path, how: 'beside', blob: there };
       }
-      if (p.state === 'worktree_only' || (blob && p.worktree !== 'clean')) { uncommitted.push(p.path!); return undefined; }
+      if (p.state === 'worktree_only' || (blob && p.worktree !== 'clean')) { unsettled.push(p); return undefined; }
       if (p.state === 'unsafe_path' || p.state === 'unparseable' || !blob) { unread.push(`${name}${p.path ? ` (${p.path})` : ''}`); return undefined; }
       if (!fits) { unnamed.push(`${name} (${p.path})`); return undefined; }
-      if (p.state !== 'equal') found.different.push(name);
+      if (p.state !== 'equal') unsettled.push(p);
       return { path: p.path!, how: p.state === 'equal' ? 'in_git' : rule ?? 'page', blob };
     };
     const census = await censusGitGap(engine, source, { sample: 0, collect: p => {
@@ -263,7 +266,20 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     } });
     if (census.head !== commit || since === 'closed' && git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) !== commit) throw opError('source_changed', `Somebody committed to ${root} meanwhile.`, 'Run the command again. Nothing was changed.');
     if (since === 'again') continue;
-    if (behind.has(source) && !await isKnown(engine, source, root, behind.get(source)!, tree.blobs, taken)) {
+    const gone: string[] = [];
+    for (const path of tree.blobs.keys()) {
+      if (taken.has(path) || !isMarkdownFilePath(path)) continue;
+      if (existsSync(join(root, path))) found.notPages.push(`${source}/${path}`); else gone.push(path);
+    }
+    const onTheirWay = since === 'open' && checkout.push === 'usual' ? await beingCommitted(engine, source, began) : new Set<string>();
+    const isOnItsWay = (path: string) => onTheirWay.has(taken.get(path)?.slug ?? slugifyPath(path).toLowerCase());
+    for (const p of unsettled) {
+      if (onTheirWay.has(p.slug)) found.pages.set(Number(p.id), forNow(found, source, p.slug, p.path));
+      else if (found.pages.has(Number(p.id))) found.different.push(`${source}/${p.slug}`);
+      else uncommitted.push(p.path!);
+    }
+    const deleted = gone.filter(path => !isOnItsWay(path));
+    if (behind.has(source) && !await isKnown(engine, source, root, behind.get(source)!, tree.blobs, taken, isOnItsWay)) {
       problems.push({ what: `${source}: ${behind.get(source) ? 'its repository has commits that this brain hasn\'t read yet, or lost some that it had read.' : 'this brain never read its repository.'}`, names: [], todo: `Run gbrain sync --source ${source} first.` });
       continue;
     }
@@ -271,14 +287,9 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     const texts = new Map<string, Buffer>();
     await areEqual(engine, source, root, left, async some => { texts.clear(); for (const { path } of some) texts.set(path, readFileSync(join(root, path))); return some.map(({ path }) => texts.get(path)!); },
       ({ path }, isEqual) => { if (isEqual) checkout.left[path] = sha256(texts.get(path)!); return true; });
-    const gone: string[] = [];
-    for (const path of tree.blobs.keys()) {
-      if (taken.has(path) || !isMarkdownFilePath(path)) continue;
-      if (existsSync(join(root, path))) found.notPages.push(`${source}/${path}`); else gone.push(path);
-    }
     const at = `git -C ${shellQuote([root])}`;
     if (uncommitted.length) problems.push({ what: `${source}: files in ${root} that aren't committed as they are:`, names: uncommitted, todo: `Commit each of them by its name, or undo the change, and run gbrain sync --source ${source}: ${at} add -- <file>. Not all files at once: this brain writes private pages there too, and those belong in no commit. Facts that are marked private are in the file of their page.` });
-    if (gone.length) problems.push({ what: `${source}: files that are deleted in ${root}, and their deletion isn't committed:`, names: gone, todo: `Commit the deletion, or bring them back with ${at} restore -- <file>, and run gbrain sync --source ${source}.` });
+    if (deleted.length) problems.push({ what: `${source}: files that are deleted in ${root}, and their deletion isn't committed:`, names: deleted, todo: `Commit the deletion, or bring them back with ${at} restore -- <file>, and run gbrain sync --source ${source}.` });
     if (unread.length) problems.push({ what: `${source}: pages whose file can't be read or has no safe name:`, names: unread, todo: 'Correct the file or the name, commit it, and sync the source.' });
     if (unnamed.length) problems.push({ what: `${source}: pages that aren't called what their file is called, which the Rust engine can't do:`, names: unnamed, todo: 'Give the file the name of the page, commit that, and sync the source.' });
     if (beside.length) problems.push({ what: `${source} is for one person alone, and its repository doesn't have these pages, though the Rust engine would commit them:`, names: beside, todo: 'Commit them yourself if they may be there, or move them to another source.' });
@@ -293,6 +304,12 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     throw opError('config_error', `This brain can't be moved as it is:\n${problems.map(named).join('\n')}`, `Nothing was changed. ${found.checkouts.map(c => `gbrain sources git-gap ${c.source}`).join(', ') || 'gbrain sources list'} says more about the pages.`);
   }
   return found;
+}
+
+/** This brain commits what it saves a little later. Such a page, changed or deleted, is no reason to refuse while everybody saves: it's looked at again when the brain is closed. */
+async function beingCommitted(engine: BrainEngine, source: string, since: string): Promise<Set<string>> {
+  return new Set((await engine.executeRaw<{ slug: string }>(`SELECT data->>'slug' AS slug FROM persistence_effects WHERE kind = 'git' AND source_id = $1
+    AND (state IN ('queued', 'running') AND (error_code IS NULL OR error_code = ANY($3::text[])) OR state = 'committed' AND updated_at >= $2::timestamptz)`, [source, since, CONTENTION_CODES])).map(r => r.slug));
 }
 
 const isNameOf = (path: string, slug: string) => isMarkdownFilePath(path) && slugifyPath(path).toLowerCase() === slug;
