@@ -17,6 +17,8 @@ import { decodeDeepResearchAnchor, decodeDeepResearchId, deepResearchPageUrl } f
 import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
+import { withNormalizedSlugParams } from './slug-params.ts';
+import { namesManyPages, partOfMany } from './get-page-slice.ts';
 import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, hasVisibleSoftDeletedPage, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -107,9 +109,9 @@ const get_page: Operation = {
   name: 'get_page',
   idempotent: true,
   outputRedaction: { exempt: 'explicit page read by slug/id; governed by page visibility, not output redaction (CEO-17 raw-read exception)' },
-  description: 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.',
+  description: 'Read a page, or many in one call; `section`/`grep` reads one part of each. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.',
   params: {
-    slug: { type: 'string', description: 'Page slug.', required: true },
+    slug: { type: 'string', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], description: 'Slug; many: [slugs] or "chats/*".', required: true },
     fuzzy: { type: 'boolean', description: 'Fuzzy match.', fullSurfaceOnly: true },
     include_content: { type: 'boolean', description: 'Markdown + revision.' },
     content_only: { type: 'boolean', description: 'Round-trip fields.', fullSurfaceOnly: true },
@@ -124,6 +126,7 @@ const get_page: Operation = {
     as_of: AS_OF_PARAM,
   },
   handler: async (ctx, p) => {
+    if (namesManyPages(p)) return (await import('./get-page-many.ts')).readManyPages(ctx, p, withNormalizedSlugParams(get_page, readPage), readPage);
     const rawSlug = p.slug as string;
     const anchorInfo = typeof rawSlug === 'string' ? inspectSlugLineAnchor(rawSlug) : { kind: 'none' as const };
     if (p.as_of !== undefined) return anchorInfo.kind === 'none' ? getPageAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, anchorInfo, getPageAsOf);
@@ -200,7 +203,8 @@ const get_page: Operation = {
     // (sync, migrations, dream cycle) bypass this op handler so the signal
     // stays clean. Throttled to ~1 write / 5 min per page via the SQL clause
     // inside bumpLastRetrievedAt (D2).
-    bumpLastRetrievedAt(ctx.engine, [page.id]);
+    const part = partOfMany(p);
+    if (part) part.pageId = page.id; else bumpLastRetrievedAt(ctx.engine, [page.id]);
 
     // #2200: tags come from the concrete page's source: federated `sourceOpts` has no
     // scalar sourceId, and getTags would fall back to 'default' (the wrong source).
@@ -265,6 +269,8 @@ const get_page: Operation = {
   scope: 'read', mutating: false,
   cliHints: { name: 'get', positional: ['slug'] },
 };
+/** The read of one page, before the wrappers every operation gets: a many-page read runs it for each page, and its answer passes them once. */
+const readPage = get_page.handler;
 
 const fetch_page: Operation = {
   name: 'fetch',

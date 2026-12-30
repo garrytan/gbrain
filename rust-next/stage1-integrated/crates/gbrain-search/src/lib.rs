@@ -124,8 +124,14 @@ impl Indexes {
     /// The `count` best chunks for `query` among the pages in `within`, which the caller always has to name: an access rule that couldn't be
     /// read must never turn into "every page".
     pub fn search_text(&self, query: &str, within: &Pages, count: usize) -> io::Result<Found> {
-        let hits = self.text.search(query, Some(within), count)?;
-        Ok(Found { hits, complete: self.checked.load(SeqCst) && self.text.whole() })
+        Ok(self.search_texts(&[query], within, count)?.remove(0))
+    }
+
+    /// The same for each of these queries. Those that share most of their words take little longer than one.
+    pub fn search_texts<Q: AsRef<str>>(&self, queries: &[Q], within: &Pages, count: usize) -> io::Result<Vec<Found>> {
+        let hits = self.text.search_each(queries, Some(within), count)?;
+        let complete = self.checked.load(SeqCst) && self.text.whole();
+        Ok(hits.into_iter().map(|hits| Found { hits, complete }).collect())
     }
 
     pub fn search_vectors(&self, column: &str, query: &[f32], within: &Pages, count: usize) -> io::Result<Found> {

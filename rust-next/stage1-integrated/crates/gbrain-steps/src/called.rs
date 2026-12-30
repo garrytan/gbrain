@@ -48,28 +48,32 @@ pub fn others(view: &dyn View, question: &str) -> io::Result<Vec<Called>> {
     Ok(out)
 }
 
-/// The pages whose other name is the whole question, in any spelling of capitals.
-pub fn alone(view: &dyn View, question: &str) -> io::Result<Vec<u32>> {
+/// The pages whose other name is the whole question, in any spelling of capitals. Of very many, the first `most`.
+pub fn alone(view: &dyn View, question: &str, most: usize) -> io::Result<Vec<u32>> {
     let words = split(question);
     let ([first, .., last] | [first @ last]) = &words[..] else { return Ok(vec![]) };
-    let all = match names::resolve(view, &question[first.from..last.to])? {
-        Meant::One(name) => vec![name],
-        Meant::Unclear(all) => all,
-        Meant::Unknown => vec![],
-    };
-    Ok(all.into_iter().filter(|n| n.alias).map(|n| n.page).collect())
+    match names::resolve(view, &question[first.from..last.to])? {
+        Meant::One(name) if name.alias => Ok(vec![name.page]),
+        Meant::Unclear(all, true) => view.first(all, most),
+        _ => Ok(vec![]),
+    }
 }
 
-/// The pages whose title is the whole question.
-pub fn titled(view: &dyn View, question: &str) -> io::Result<Vec<u32>> {
+/// The pages whose title is the whole question and that count. Empty if they are more than `most`: then it says nothing about which of them is meant.
+pub fn titled(view: &dyn View, question: &str, most: usize, counts: impl Fn(u32) -> io::Result<bool>) -> io::Result<Vec<u32>> {
     let (key, asked) = (name_key(question), plain_title(question));
     let mut out = Vec::new();
     if key.is_empty() {
         return Ok(out);
     }
-    for name in view.named(&key)? {
-        if !out.contains(&name.page) && view.page(name.page)?.is_some_and(|p| plain_title(&p.title) == asked) {
-            out.push(name.page);
+    let mut has = view.having(&key)?;
+    has.dedup_by_key(|h| h.page);
+    for page in has.into_iter().map(|h| h.page) {
+        if view.page(page)?.is_some_and(|p| plain_title(&p.title) == asked) && counts(page)? {
+            if out.len() == most {
+                return Ok(vec![]);
+            }
+            out.push(page);
         }
     }
     Ok(out)
@@ -113,7 +117,7 @@ fn named(view: &dyn View, question: &str) -> io::Result<Vec<(Range<usize>, Page)
                 Meant::Unknown => continue,
                 // A word in small letters is a name only if a page has it as a handle: "ask alice2" for `@alice2`.
                 Meant::One(found) if !like_a_name && (part[0].address || !found.text.starts_with('@')) => continue,
-                Meant::Unclear(_) => {}
+                Meant::Unclear(..) => {}
                 Meant::One(found) => out.extend(view.page(found.page)?.map(|page| (at, page))),
             }
             i += n;

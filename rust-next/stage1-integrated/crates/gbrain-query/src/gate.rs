@@ -121,17 +121,19 @@ impl<'a> Gate<'a> {
     pub fn unchanged(&self) -> Result<Option<u64>> {
         let now = self.store.snapshot()?;
         let given = self.given.borrow();
-        for (page, saved) in &given.pages {
+        // Without a save since, everything reads as it did.
+        let since = now.applied != self.snapshot.applied;
+        for (page, saved) in given.pages.iter().filter(|_| since) {
             if now.text_saved_at(self.caller, u64::from(*page))? != *saved {
                 return Ok(None);
             }
         }
-        for (page, max, found) in &given.replaced {
+        for (page, max, found) in given.replaced.iter().filter(|_| since) {
             if now.read_replaced(self.caller, u64::from(*page), *max)? != *found {
                 return Ok(None);
             }
         }
-        for (page, found) in &given.superseded {
+        for (page, found) in given.superseded.iter().filter(|_| since) {
             if is_superseded(&now, self.caller, *page)? != *found {
                 return Ok(None);
             }

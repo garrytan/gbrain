@@ -85,7 +85,14 @@ fn matches_a_full_scan_through_edits_purges_joins_and_restarts() {
                         let on = |p: u32| words == "the" || model.get(&p).is_some_and(|(_, c)| all.iter().all(|(h, _)| has(c, *h)));
                         assert_eq!(index.with_all(words, &within).unwrap(), within.iter().filter(|p| on(*p)).collect(), "seed {seed}, step {step}, {words}");
                     }
-                    for query in ["w1 w2 w3", "w1024", "w5 w600 w1030 w1030", "w64 w65 w9999", "nothing"] {
+                    let queries = ["w1 w2 w3", "w1024", "w5 w600 w1030 w1030", "w64 w65 w9999", "nothing"];
+                    for w in [None, Some(&within), Some(&few)] {
+                        for count in [1, 10, 1000] {
+                            let each: Vec<_> = queries.iter().map(|q| scan(&model, q, w, count)).collect();
+                            assert_eq!(index.search_each(&queries, w, count).unwrap(), each, "seed {seed}, step {step}");
+                        }
+                    }
+                    for query in queries {
                         for w in [None, Some(&within), Some(&few)] {
                             for count in [1, 10, 1000] {
                                 assert_eq!(index.search(query, w, count).unwrap(), scan(&model, query, w, count), "seed {seed}, step {step}, {query}");
