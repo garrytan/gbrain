@@ -24,6 +24,7 @@ import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { labelledOnlyForSql, readHonorAliases, readPolicyFragment } from '../../src/core/search/private-visibility.ts';
+import { emptyDatabase } from './empty-database.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -126,7 +127,7 @@ async function brain(more?: (e: BrainEngine) => Promise<void>): Promise<string> 
   const home = join(root, `h${++homes}`);
   mkdirSync(join(home, '.gbrain'), { recursive: true });
   if (url) {
-    await inOld(home, async e => { await e.executeRaw('DROP SCHEMA public CASCADE'); await e.executeRaw('CREATE SCHEMA public'); });
+    await emptyDatabase(url);
     await inOld(home, async e => { await e.initSchema(); await fill(e); });
   } else cpSync(filled, join(home, 'old'), { recursive: true });
   if (more) await inOld(home, more);
