@@ -33,7 +33,7 @@ import { VERSION } from '../../../version.ts';
 import { consumerOverlap, hostIdentityMismatches, ownersWithoutHeartbeat, OVERLAP_MIN_AGE_MS } from '../../../core/persistence/consumer-diagnostics.ts';
 import { isEmbeddedIdentityValue, localHostIdentity } from '../../../core/persistence/identity.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 const DOCS = 'docs/guides/troubleshooting.md#two-consumers-on-host';
 const IDENTITY_DOCS = 'docs/guides/troubleshooting.md#host-identity-mismatch';
@@ -144,7 +144,7 @@ export async function serveBuildDriftCheck(engine: BrainEngine, hostId: string,
 
 async function runPersistenceConsumers(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const hostId = localHostIdentity().id;
   checks.push(await twoConsumersOnHostCheck(engine, hostId));
   checks.push(await consumersWithoutHeartbeatCheck(engine, hostId));
