@@ -1486,6 +1486,7 @@ test/stats-archived-sources-14127.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
 test/stdio-member-status.test.ts
+test/stdio-refuses-an-archived-default-source-13509.test.ts
 test/stored-page-rewrites-keep-newer-save.test.ts
 test/stored-secrets-kept-on-save-13053.test.ts
 test/strict-background-writers-gst2492.test.ts
@@ -1504,6 +1505,7 @@ test/sync-classic-drift-7199.test.ts
 test/sync-concurrent-write-deleted-hold-8751.test.ts
 test/sync-db-only-folder-spellings.test.ts
 test/sync-disabled-cycle-window.test.ts
+test/sync-discarded-uncommitted-text-12483.test.ts
 test/sync-discovery-legacy-origin-7130.test.ts
 test/sync-drain-claims.test.ts
 test/sync-drain-effect-recovery-blocked.test.ts

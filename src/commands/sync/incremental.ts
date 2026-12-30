@@ -22,6 +22,7 @@ import { skippedForSlug } from './slug-collisions.ts';
 import type { SyncSlugCollision } from '../../core/persistence/sync-discovery.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
+import { NOTHING_RAN, settleUncommittedImports } from './uncommitted-imports.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
 
 export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult & UpstreamResultField> {
@@ -79,7 +80,10 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   const swept = await sweepUnsyncableModified(engine, plan);
 
   const unchanged = await finishWithoutChanges(engine, plan, swept);
-  if (unchanged) return unchanged;
+  if (unchanged) {
+    await settleUncommittedImports(plan.uncommitted, NOTHING_RAN);
+    return unchanged;
+  }
 
   const combinedChanges = totalChanges + (plan.upgradeRechunk?.pagesAffected.length ?? 0);
   const noEmbed = opts.noEmbed || opts.embedDeferred === true || combinedChanges > 100;
@@ -117,10 +121,16 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   // NOTE: none of the phase calls below may run inside engine.transaction().
   // importFromContent opens its own per-file transaction and PGLite
   // transactions are not reentrant (#132 — see imports.ts).
-  return (await runDeletesPhase(run, plan, progress))
-    ?? (await runRenamesPhase(run, plan, progress, noEmbed))
-    ?? (await runImportsPhase(run, plan, progress, noEmbed))
-    ?? (await finalizeIncrementalSync(run, plan, { noEmbed, typeWarningsEnabled, start }));
+  await plan.uncommitted?.begin();
+  try {
+    return (await runDeletesPhase(run, plan, progress))
+      ?? (await runRenamesPhase(run, plan, progress, noEmbed))
+      ?? (await runImportsPhase(run, plan, progress, noEmbed))
+      ?? (await finalizeIncrementalSync(run, plan, { noEmbed, typeWarningsEnabled, start }));
+  } finally {
+    const changed = new Set(run.pagesAffected);
+    await settleUncommittedImports(plan.uncommitted, { processed: path => run.completed.has(path), imported: (_path, slug) => changed.has(slug) });
+  }
 }
 
 async function readTypeWarningsEnabled(engine: BrainEngine): Promise<boolean> {
