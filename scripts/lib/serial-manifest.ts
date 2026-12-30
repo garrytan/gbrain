@@ -1,9 +1,13 @@
 /**
  * scripts/serial-files.tsv is the single list of *.serial.test.ts files
  * (outside test/e2e) and why each one cannot share a bun process.
- * test/scripts/serial-files.test.ts runs checkSerialManifest against the
- * repository; the function is pure so fixtures can exercise every failure.
+ * `bun run verify` (check:test-lists) and test/scripts/serial-files.test.ts
+ * run checkRepoSerialManifest; checkSerialManifest is pure so fixtures can
+ * exercise every failure.
  */
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 export const SERIAL_CLASSES = ['R1', 'R2', 'global-state', 'exclusive'] as const;
 export type SerialClass = typeof SERIAL_CLASSES[number];
@@ -93,4 +97,13 @@ export function checkSerialManifest(input: {
     }
   }
   return errors;
+}
+
+/** checkSerialManifest over the checkout at `root`, counting new files that are not committed yet. */
+export function checkRepoSerialManifest(root: string): string[] {
+  const read = (path: string) => readFileSync(resolve(root, path), 'utf-8');
+  const serialFiles = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'test'], { cwd: root, encoding: 'utf-8' })
+    .split('\n').map(f => f.trim()).filter(f => /\.serial\.test\.ts$/.test(f) && !f.startsWith('test/e2e/') && existsSync(resolve(root, f)));
+  const exclusiveFiles = [...read('scripts/run-serial-tests.sh').matchAll(/^\s*"(test\/[^"]+\.serial\.test\.ts)"\s*$/gm)].map(m => m[1]);
+  return checkSerialManifest({ manifest: read('scripts/serial-files.tsv'), serialFiles, exclusiveFiles, read });
 }

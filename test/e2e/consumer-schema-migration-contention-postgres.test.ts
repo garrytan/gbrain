@@ -53,9 +53,13 @@ async function holder(migrating: boolean, tables: string[] = [LATE_TABLE]) {
   const [{ pid }] = await session.unsafe('SELECT pg_backend_pid() AS pid');
   return {
     pid: Number(pid),
-    /** Waits until another backend is parked on a lock this session holds, then asks for `EARLY_TABLE`, which that backend holds. */
+    /**
+     * Waits until the backend that holds `EARLY_TABLE` is parked on `LATE_TABLE`, then asks for the former. Another
+     * statement of the consumer can wait on `LATE_TABLE` holding nothing; asking then would close no cycle.
+     */
     async closeTheCycle(): Promise<string> {
-      await waitFor(async () => (await admin!.unsafe('SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = \'relation\' AND relation = $1::regclass AND pid <> $2', [LATE_TABLE, pid])).length > 0,
+      await waitFor(async () => (await admin!.unsafe(`SELECT 1 FROM pg_locks w JOIN pg_locks h ON h.pid = w.pid AND h.granted AND h.relation = $3::regclass
+        WHERE NOT w.granted AND w.locktype = 'relation' AND w.relation = $1::regclass AND w.pid <> $2`, [LATE_TABLE, pid, EARLY_TABLE])).length > 0,
         { timeoutMs: 10_000, intervalMs: 20, label: 'the probe waits on the locked table' });
       try { await session.unsafe(`LOCK TABLE ${EARLY_TABLE} IN ACCESS EXCLUSIVE MODE`); return 'locked'; }
       catch (error) { return String((error as { code?: unknown }).code); }
