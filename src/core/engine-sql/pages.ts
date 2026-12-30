@@ -605,7 +605,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`)
       : sqlFragment``;
     const trustCondition = filters?.minTrust && filters.minTrust !== 'external_untrusted'
-      ? trustedSql(`AND ${trustFloorSql('p', filters.minTrust)} AND NOT EXISTS (SELECT 1 FROM sources guest_src WHERE guest_src.id = p.source_id AND ${guestSourceSql('guest_src.config', 'guest_src.id')})`)
+      ? trustedSql(` AND ${trustFloorSql('p', filters.minTrust)} AND NOT EXISTS (SELECT 1 FROM sources guest_src WHERE guest_src.id = p.source_id AND ${guestSourceSql('guest_src.config', 'guest_src.id')})`)
       : sqlFragment``;
     const effectiveAfterCondition = filters?.effective_after
       ? sqlFragment`AND p.effective_date >= ${filters.effective_after}::timestamptz`
@@ -629,7 +629,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       const { rows } = await exec.run(sqlFragment`
         SELECT ${columns}, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso FROM pages p
         ${tagJoin}
-        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${trustCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
+        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition}${trustCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
         ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}
       `);
       if (!filters?.listColumnsOnly && !filters?.omitBodies) {
