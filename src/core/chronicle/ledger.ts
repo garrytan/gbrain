@@ -25,6 +25,7 @@ export const SUPERSEDED_EXTRACTION_SQL = `(newer.state='extracted' OR (newer.sta
 export interface ChronicleDecisionPage {
   type: string;
   slug: string;
+  title?: string | null;
   /** For a segmented page, its `truth_lead` (the page row has no `compiled_truth`). */
   compiled_truth?: string | null;
   body_storage?: BodyStorage | null;
@@ -58,7 +59,7 @@ export function decideChronicle(input: {
   if (confined) return skip(confined);
   const { page } = input;
   const eligible = isChronicleEligible({
-    type: page.type as never, slug: page.slug, body: page.compiled_truth ?? '',
+    type: page.type as never, slug: page.slug, title: page.title, body: page.compiled_truth ?? '',
     dreamGenerated: page.frontmatter?.dream_generated === true,
     effectiveDate: page.effective_date ?? null, effectiveDateSource: page.effective_date_source ?? null,
     frontmatter: page.frontmatter ?? null,
@@ -187,15 +188,25 @@ async function carryWaitingChronicleRow(tx: BrainEngine, sourceId: string, page:
     [sourceId, Number(page.id), String(page.content_hash), CHRONICLE_EXTRACTOR_VERSION, page.slug, CHRONICLE_DEFAULTS.maxAttempts]);
 }
 
-/** Does an extracted generation with events exist for this page (so an ineligible revision must retire it)? */
-function hasExtractedEvents(engine: BrainEngine, sourceId: string, pageId: number): Promise<boolean> {
-  return engine.hasExtractedEvents(sourceId, pageId);
+/** Does an extracted generation with events exist for this page, reopened ones included (so an ineligible revision must retire it)? */
+async function hasExtractedEvents(engine: BrainEngine, sourceId: string, pageId: number): Promise<boolean> {
+  return await engine.hasExtractedEvents(sourceId, pageId) || (await engine.executeRaw(
+    "SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND state IN ('pending','failed') AND cardinality(event_hashes) > 0 LIMIT 1",
+    [sourceId, pageId])).length > 0;
 }
 
 /** Record a skipped decision and schedule retirement of the page's earlier automatic events when it has any. */
 async function recordSkip(engine: BrainEngine, base: Omit<ChronicleRowWrite, 'state' | 'reason' | 'nextAttemptAt'>, reason: string): Promise<void> {
   const retire = (RETIRE_REASONS as readonly string[]).includes(reason) && await hasExtractedEvents(engine, base.sourceId, base.pageId);
   await upsertChronicleRow(engine, { ...base, state: 'skipped', reason, nextAttemptAt: retire ? new Date() : null });
+}
+
+/** #14952: let the next decision replace an extracted row; its events stay live, and recorded on it, until the page is extracted again. */
+export async function reopenExtractedRow(engine: BrainEngine, page: { sourceId: string; pageId: number; contentHash: string }): Promise<void> {
+  await engine.executeRaw(
+    `UPDATE chronicle_page_state SET state='skipped', reason='superseded', next_attempt_at=NULL, updated_at=now()
+      WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='extracted'`,
+    [page.sourceId, page.pageId, page.contentHash, CHRONICLE_EXTRACTOR_VERSION]);
 }
 
 type DecidingRequest = Pick<WriteRequest, 'id' | 'source_id' | 'slug'> & Partial<Pick<WriteRequest, 'operation' | 'intent' | 'authority' | 'principal_kind' | 'principal_id'>>;
@@ -229,7 +240,7 @@ export async function recordChronicleDecision(tx: BrainEngine, row: DecidingRequ
   }
   const now = new Date();
   const setting = autoChronicleSetting(enabledRaw);
-  const decisionPage: ChronicleDecisionPage = isSegmentedPage(page) ? { type: page.type, slug: page.slug, frontmatter: page.frontmatter,
+  const decisionPage: ChronicleDecisionPage = isSegmentedPage(page) ? { type: page.type, slug: page.slug, title: page.title, frontmatter: page.frontmatter,
     effective_date: page.effective_date, effective_date_source: page.effective_date_source, body_storage: page.body_storage, body_bytes: page.body_bytes,
     compiled_truth: (await tx.executeRaw<{ truth_lead: string | null }>('SELECT truth_lead FROM pages WHERE id=$1', [page.id]))[0]?.truth_lead } : page;
   const decision = decideChronicle({ page: decisionPage, authority: row.authority ?? null, noExtract,
