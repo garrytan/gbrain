@@ -130,12 +130,14 @@ for (const backend of testBackends()) describe(`gbrain repair generations --sinc
     for (const [fact, from] of [[LISBON, '2024-01-01'], ['Lives in Porto', '2025-01-01'], [LISBON, '2026-01-01']] as const) {
       last = (await call(b, 'remember', { fact, entity: ALICE, provenance: 'chat', ...(dated ? { valid_from: from } : {}), ...(last ? { replaces: last } : {}) }) as { id: string }).id;
     }
+    // Another fact that the edit keeps shows that its writer read the table; without one the save puts row 3 back itself.
+    await remember(b, ALICE, 'Runs the yard');
     await edit(b, ALICE, text => text.split('\n').filter(line => !line.startsWith('| 3 |')).join('\n'));
-    expect(await facts(b, ALICE)).toEqual([]);
+    expect(await facts(b, ALICE)).toEqual(['Runs the yard']);
     expect((await retirements(b)).details).toMatchObject({ items: 1, keys: 1 });
     const preview = await repair(b, { since: SINCE });
     expect((await repair(b, { since: SINCE }, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
-    expect(await facts(b, ALICE)).toEqual([LISBON]);
+    expect(await facts(b, ALICE)).toEqual([LISBON, 'Runs the yard']);
     expect((await repair(b, { since: SINCE })).listing).toEqual([]);
   });
 
