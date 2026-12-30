@@ -10,13 +10,13 @@
  * real op throws on a keyless brain; the servers, dispatch, envelope
  * serialization and client parsing stay production code.
  */
-import type { Server } from 'node:http';
 import express from 'express';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { GBrainConfig } from '../../src/core/config.ts';
 import type { Operation } from '../../src/core/ops/contract.ts';
 import { operations } from '../../src/core/operations.ts';
 import { buildServeHttpApp } from '../../src/commands/serve-http.ts';
+import { listenOrRefuse } from '../../src/commands/serve-http-listen.ts';
 import { startHttpTransport } from '../../src/mcp/http-transport.ts';
 import { RateLimiter } from '../../src/mcp/rate-limit.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
@@ -37,9 +37,7 @@ export interface LiveServeHttp {
 /** The production serve-http app on 127.0.0.1:<ephemeral>. */
 export async function startServeHttp(engine: BrainEngine, opts: { surface?: 'verbs' | 'starter' | 'full' } = {}): Promise<LiveServeHttp> {
   const app = express();
-  const server: Server = await new Promise(resolve => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
+  const server = await listenOrRefuse(app, 0, '127.0.0.1');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('expected a TCP address');
   const base = `http://127.0.0.1:${address.port}`;
