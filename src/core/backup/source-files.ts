@@ -16,6 +16,7 @@ import { isHostAbsolutePath } from '../path-confine.ts';
 import { isPhysicalRootMetadata } from '../persistence/root-metadata.ts';
 import { BACKUP_ARCHIVE_MAX_BYTES, BACKUP_ARCHIVE_MAX_FILES, BACKUP_ARCHIVE_MAX_MANIFEST, isBackupArchiveFile, type ArchiveInput } from './archive.ts';
 import { relativeBackupPath } from './quarantine.ts';
+import { localStorageFolder } from '../storage/default-folder.ts';
 
 const RESTORED_SOURCES = 'restored-sources';
 const RESTORED_ATTACHMENTS = 'restored-attachments';
@@ -126,7 +127,7 @@ export function collectOutsideFiles(options: {
   }
   const left = wanted.filter(s => skip.includes(s.id)).map(s => ({ ...s, real: existsSync(s.path) ? realpathSync(s.path) : s.path }));
   const storage = config.storage as { backend?: string; localPath?: string } | undefined;
-  const storagePath = storage?.backend === 'local' ? storage.localPath || '/tmp/gbrain-storage' : null;
+  const storagePath = storage?.backend === 'local' ? localStorageFolder(storage) : null;
   const store = storagePath && existsSync(storagePath) ? realpathSync(storagePath) : null;
   // A folder in the attachment store stays in: pages of other sources can have their files there.
   for (const { real } of left) if (!store || (real !== store && !real.startsWith(store + sep))) skipped.add(real);
