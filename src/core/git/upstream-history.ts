@@ -69,7 +69,7 @@ function* loggedTips(trackingRef: string, onlyFetched = false): GitAsk<string[]>
       readSync(fd, tail, 0, tail.length, size - tail.length);
       reflog = `${first.toString('utf8').split('\n')[0]}\n${tail.toString('utf8')}`;
     } finally { closeSync(fd); }
-  } catch { /* no reflog file: a reftable repository, or no reflog */ }
+  } catch { /* silent-read-ok: no reflog file (a reftable repository, or no reflog); git log -g and the note above still answer */ }
   const columns = reflog.split('\n').flatMap(line => line.split(' ').slice(0, 2));
   return [...logged, ...columns, had].filter(isSha);
 }
@@ -162,7 +162,7 @@ export function readUpstreamReplaced(root: string): { since: string; branch: str
     const now = git(root, ['rev-parse', '--verify', '-q', at.trackingRef]).stdout.trim();
     if (!has(r.last, at.branch) || (now !== tracking && has(r.last, now))) return null;
     return { since, branch: at.branch, refusal: upstreamReplacedError({ ...at, root }, r) };
-  } catch { return null; }
+  } catch { return null; } // silent-read-ok: the parked effect's own code still says it, and the next push refuses and writes the file again
 }
 export function clearUpstreamReplaced(root: string): void { rmSync(absGitPath(root, REPLACED_STATE_NAME), { force: true }); }
 

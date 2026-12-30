@@ -55,7 +55,6 @@ import {
 } from './format.ts';
 import { BootstrapError } from './lock.ts';
 import { recordCommitAsync, recordIntentAsync } from '../git/commit-ledger.ts';
-import { askAsync, upstreamHeld, upstreamReplaced, upstreamReplacedError } from '../git/upstream-history.ts';
 
 // ---------------------------------------------------------------------------
 // Exec seam (shared by uninstall.ts; the dispatcher passes the real runner)
@@ -551,15 +550,6 @@ async function ensureRemoteHasWorkspace(
   const ls = await runner(['git', '-C', workspaceDir, 'ls-remote', '--heads', 'origin', branch]);
   const remoteHasBranch = ls.code === 0 && ls.stdout.trim().length > 0;
   if (remoteHasBranch) return; // genuinely pushed — reused success is honest
-  if (ls.code === 0) {
-    const ask = (args: string[]) => runner(['git', '-C', workspaceDir, ...args]);
-    const head = (await ask(['rev-parse', '--verify', '-q', 'HEAD'])).stdout.trim();
-    const gone = head ? await askAsync(upstreamReplaced(null, head, await askAsync(upstreamHeld(`refs/remotes/origin/${branch}`, 'origin'), ask)), ask) : null;
-    if (gone) {
-      const refusal = upstreamReplacedError({ root: workspaceDir, branch, remote: 'origin', mergeRef: `refs/heads/${branch}` }, gone);
-      throw new BootstrapError('REPO_CREATE_FAILED', `${refusal.message} ${refusal.suggestion}`, { details: { branch } });
-    }
-  }
 
   await ensureWorkspaceCommit(runner, workspaceDir);
   const pushBranch = await currentBranch(runner, workspaceDir);
