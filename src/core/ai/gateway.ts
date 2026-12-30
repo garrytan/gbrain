@@ -79,7 +79,7 @@ import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv, serverProviderKeys } from './provider-env.ts';
-import { savedKeySnapshot, seenGatewayKeys, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
+import { forgetGatewayKeys, savedKeySnapshot, seenGatewayKeys, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
 import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
@@ -778,7 +778,7 @@ export function __setGatewayResetBaselineForTests(
 /** Clear every piece of module state. Shared by both reset flavors. */
 function clearGatewayState(): void {
   processState.config = null;
-  processState.savedKeys = null; setRedirectedKeys([]);
+  processState.savedKeys = null; setRedirectedKeys([]); forgetGatewayKeys();
   setThinkingOffBaseUrls(undefined);
   _discoverySettings = null;
   _discovery = null;
