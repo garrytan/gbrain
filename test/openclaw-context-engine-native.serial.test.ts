@@ -12,6 +12,20 @@ import { pumpText, waitForText } from './helpers/stream-text.ts';
 const host = process.env.GBRAIN_TEST_OPENCLAW_BIN;
 const root = resolve(import.meta.dir, '..');
 
+async function freePortBelowEphemeralRange(): Promise<number> {
+  for (;;) {
+    const port = 20_000 + Math.floor(Math.random() * 12_000);
+    const probe = createServer();
+    const free = await new Promise<boolean>((resolve) => {
+      probe.once('error', () => resolve(false));
+      probe.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (!free) continue;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    return port;
+  }
+}
+
 describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
   test('loads the committed slim bundle from plugins.load.paths, as docs/mcp/OPENCLAW.md sets it up', async () => {
     const slim = join(root, 'plugins', 'gbrain-context-engine');
@@ -196,7 +210,7 @@ describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
       expect(otherMessages).not.toContain('main-source-saved-page-canary');
 
       // #6316: a real host compaction (2026.9.x passes sessionTarget, no sessionFile) banks a segment.
-      const gatewayPort = 20_000 + Math.floor(Math.random() * 20_000);
+      const gatewayPort = await freePortBelowEphemeralRange();
       const config = JSON.parse(readFileSync(configPath, 'utf8'));
       writeFileSync(configPath, JSON.stringify({ ...config, gateway: { mode: 'local', port: gatewayPort, bind: 'loopback', auth: { mode: 'none' } } }));
       const gateway = Bun.spawn([host!, 'gateway', 'run'], { env, cwd: otherWorkspace, stdout: 'pipe', stderr: 'pipe' });
