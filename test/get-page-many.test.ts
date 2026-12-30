@@ -6,7 +6,7 @@
  *    as one that does not exist, in the text and in the counts; one page reads as before.
  * 2. Fails when: a page or a match is lost between two parts, an answer outgrows its size, a hidden page changes a byte.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, OperationError, type OperationContext } from '../src/core/operations.ts';
@@ -16,6 +16,7 @@ import { addGroup, addMember, bindCredential } from '../src/core/access/members.
 import { setOwner } from '../src/core/access/owner.ts';
 import { flushAccessReadLog } from '../src/core/access/read-log.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { runAccessRules } from '../src/commands/access-rules.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { buildQuarantineMarker, QUARANTINE_KEY } from '../src/core/quarantine.ts';
@@ -203,6 +204,33 @@ for (const kind of testBackends()) {
       expect(r.pages.some((p: Answer) => p.slug === day(7))).toBe(single);
       expect(r.covered).toBe(`Pages 1-${single ? 21 : 20} of ${single ? 21 : 20}, in order of name.`);
     });
+
+    test('the floor of a connection holds, and a guest note says what it is', async () => {
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('visitors', 'visitors', '{}'::jsonb)`);
+      await put(engine, 'visit/one', 'needle left by a visitor', { sourceId: 'visitors' });
+      await put(engine, 'visit/two', 'needle of the owner');
+      await engine.executeRaw(`INSERT INTO guest_sources (source_id, writers) VALUES ('visitors', ARRAY[]::text[])`);
+      for (const minTrust of [undefined, 'unknown', 'agent_written', 'operator_curated']) {
+        const c = ctx({ auth: { token: 't', clientId: 'c', scopes: ['read'], sourceId: 'default', allowedSources: ['default', 'visitors'], ...(minTrust ? { minTrust } : {}) } as any });
+        const single: Answer[] = [];
+        for (const [slug, source_id] of [['visit/one', 'visitors'], ['visit/two', 'default']]) {
+          const r = await get({ slug, source_id, grep: 'needle' }, c).catch(e => { if (e instanceof OperationError) return null; throw e; });
+          if (r) single.push(r);
+        }
+        const many = await get({ slug: ['visit/*'], grep: 'needle' }, c);
+        const said = (r: Answer, all: Answer = {}) => ['slug', 'source_id', 'trust_tier', 'quoted', 'unconfirmed', 'guest'].map(k => r[k] ?? all[k]);
+        expect(many.pages.map((p: Answer) => said(p, many))).toEqual(single.map(r => said(r)));
+        expect(many.from_outside !== undefined).toBe(single.some(r => r.from_outside !== undefined));
+      }
+    });
+
+    test('more pages than one call lists are read on through next, each once', async () => {
+      await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth) SELECT 'default', 'bulk/' || lpad(n::text, 5, '0'), 'note', 'n', CASE WHEN n % 500 = 0 THEN 'needle ' || n ELSE 'hay' END FROM generate_series(1, 2100) n`);
+      const parts = await all({ slug: 'bulk/*', grep: 'needle' }, 45_000);
+      expect(parts[0]!.covered).toContain('of more than 1000');
+      expect(parts.at(-1)!.covered).toEndWith('-2100 of 2100, in order of name.');
+      expect(parts.flatMap(r => r.pages.map((p: Answer) => p.slug))).toEqual(['bulk/00500', 'bulk/01000', 'bulk/01500', 'bulk/02000']);
+    }, 120_000);
   });
 }
 
@@ -258,6 +286,25 @@ for (const kind of testBackends()) {
       }
       expect((await call('bob', { slug: 'logs/*' })).json.pages.map((p: Answer) => p.slug)).toEqual(['logs/1', 'logs/5', 'logs/6']);
       expect((await call('alice', { slug: 'logs/*' })).json.pages.length).toBe(4);
+    });
+
+    test('a page under a folder rule is there for its readers only, and is not counted for others', async () => {
+      await put(engine, 'plans/hr/one', 'needle of hr', { sourceId: 'team' });
+      await put(engine, 'plans/open', 'needle for all', { sourceId: 'team' });
+      const spy = spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const args = ['add', '--source', 'team', '--prefix', 'plans/hr/', '--readers', 'alice-example,owner-example'];
+        await runAccessRules(engine, 'rule', [...args, '--json'], true);
+        const { expect: count } = JSON.parse(String(spy.mock.calls.at(-1)![0]));
+        await runAccessRules(engine, 'rule', [...args, '--yes', '--expect', String(count), '--json'], true);
+      } finally { spy.mockRestore(); }
+      expect((await call('alice', { slug: 'plans/*' })).json.pages.map((p: Answer) => p.slug)).toEqual(['plans/hr/one', 'plans/open']);
+      const bob = await call('bob', { slug: 'plans/*' });
+      expect(bob.json.covered).toBe('Pages 1-1 of 1, in order of name.');
+      expect(bob.text).not.toContain('hr');
+      const [hidden, none] = [await call('bob', { slug: 'plans/hr/*' }), await call('bob', { slug: 'plans/xx/*' })];
+      expect(hidden.json.error).toBe('page_not_found');
+      expect(JSON.stringify(hidden.json).replaceAll('plans/hr', 'plans/xx')).toBe(JSON.stringify(none.json));
     });
 
     test('text a single read strips or holds back is stripped and held back here', async () => {
