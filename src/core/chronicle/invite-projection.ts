@@ -31,15 +31,21 @@ function instant(value: unknown): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/** A calendar page whose header says what happens and when: its event needs no body. `title` undefined: not read by the caller. */
+export function isStructuredInvite(page: { slug: string; type: string; title?: string | null; frontmatter?: Record<string, unknown> | null }): boolean {
+  const invite = page.type === 'calendar-event' || INVITE_SLUG_PREFIXES.some((p) => page.slug.startsWith(p));
+  return invite && instant(page.frontmatter?.start) !== null && instant(page.frontmatter?.end) !== null
+    && (page.title === undefined || !!page.title?.trim());
+}
+
 /** The one event an ended invite projects to; null when the page is not a structured, ended invite. */
 export function endedInviteProposal(page: { slug: string; type: string; title: string; frontmatter?: Record<string, unknown> | null },
   attendees: string[], now: Date): ChronicleEventProposal | null {
   const fm = page.frontmatter ?? {};
-  const invite = page.type === 'calendar-event' || INVITE_SLUG_PREFIXES.some((p) => page.slug.startsWith(p));
   const start = instant(fm.start);
   const end = instant(fm.end);
   const title = (page.title ?? '').trim();
-  if (!invite || !start || !end || !title || end.getTime() > now.getTime()) return null;
+  if (!isStructuredInvite(page) || !start || !end || !title || end.getTime() > now.getTime()) return null;
   const location = typeof fm.location === 'string' && fm.location.trim() ? fm.location.trim() : null;
   return { when: typeof fm.start === 'string' ? fm.start.trim() : start.toISOString(), who: attendees,
     what: `${SCHEDULED_PREFIX}${title}`, where: location, kind: 'meeting' };

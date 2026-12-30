@@ -97,6 +97,7 @@ test/carbon-en-us-sql-collation.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/chronicle-pre-upgrade-renames.test.ts
+test/chronicle-raised-event-limit-14952.test.ts
 test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
@@ -1382,6 +1383,7 @@ test/rules-retire-ends-the-saved-fact-13562.test.ts
 test/run-child-engine-scope.test.ts
 test/said-facts-both-stay.test.ts
 test/salience-enrich-parity.test.ts
+test/salience-future-dates.test.ts
 test/save-names-purged-rows.test.ts
 test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
