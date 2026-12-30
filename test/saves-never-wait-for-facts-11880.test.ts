@@ -11,7 +11,7 @@ import postgres from '#postgres';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { REQUEST_COLUMNS_BUT_INTENT } from '../src/core/engine-sql/persistence-journal.ts';
+import { ADMIT_WRITE_EARLY_SQL, COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL } from '../src/core/engine-sql/persistence-journal.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
@@ -79,7 +79,9 @@ for (const backend of testBackends()) {
 
   test(`[${backend}] a completed request is read back whole, without fetching its intent`, () => twoSources(databaseUrl, async ({ engine, put }) => {
     const columns = await engine.executeRaw<{ name: string }>("SELECT column_name AS name FROM information_schema.columns WHERE table_name='persistence_requests' AND table_schema=current_schema() AND column_name<>'intent' ORDER BY 1");
-    expect(REQUEST_COLUMNS_BUT_INTENT.split(',').map(c => c.trim()).sort()).toEqual(columns.map(c => c.name).sort());
+    for (const sql of [ADMIT_WRITE_EARLY_SQL, COMPLETE_WRITE_SQL, COMPLETE_WRITE_PURGE_PROBE_SQL]) {
+      expect(sql.slice(sql.lastIndexOf('id,principal_kind,')).match(/^[a-z_]+(?:,\s*[a-z_]+)*/)![0].split(',').map(c => c.trim()).sort()).toEqual(columns.map(c => c.name).sort());
+    }
     await put('default', 'notes/large', page('Large', 'A long page. '.repeat(20_000)));
     const [row] = await engine.executeRaw<{ state: string; sequence: string; bytes: string }>("SELECT state, sequence::text, intent_bytes::text AS bytes FROM persistence_requests WHERE slug='notes/large'");
     expect(row!.state).toBe('committed');

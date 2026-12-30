@@ -43,16 +43,6 @@ export const ENSURE_COUNTERS_BOUNDED_SQL = `INSERT INTO persistence_counters(key
     THEN $2::text ELSE current_setting('idle_in_transaction_session_timeout') END,true) AS bound) b
   WHERE b.bound IS NOT NULL ORDER BY n ON CONFLICT DO NOTHING`;
 
-/**
- * Every column of a request row but its intent, which can be megabytes (a page of facts with vectors). A completion reads
- * these back: every save waits for the counters it holds, and the caller has the intent already (#11880).
- */
-export const REQUEST_COLUMNS_BUT_INTENT = `id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,worktree_id,topology_generation,digest,authority,
-  sequence,state,execution_token,claim_expires_at,recovery,recovery_bytes,intent_bytes,terminal_reservation,outcome,error_code,error_message,
-  blocked_reason,compacted,publication_started,created_at,updated_at,completed_at,target_kind,protocol_version,admitter_version,admitter_host_id,
-  consumer_version,consumer_host_id,published_at,error_detail,claim_phase,preparation_attempts,client_request_id,admitter_segment_reader,
-  consumer_segment_reader,transient_interruptions,next_attempt_at,deferred_refresh_id,deferred_import_from`;
-
 /** The request row and its counter reservation in one statement; the counters are already locked. */
 export const ADMIT_WRITE_SQL = `WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
       intent_bytes=intent_bytes+$14,lifetime_ids=lifetime_ids+1,terminal_bytes=terminal_bytes+$15 WHERE key=ANY($20::text[]))
@@ -67,13 +57,19 @@ export const ADMIT_WRITE_SQL = `WITH reserved AS (UPDATE persistence_counters SE
  * The two halves of a large admission: the row goes in before the counters are locked, so no other save waits while its
  * intent is sent and stored, and once they are locked the row takes its place in the queue. Sequences are then handed out
  * under the lock as in `ADMIT_WRITE_SQL`, so a reader that sees one has seen every earlier one.
+ * This and the completions below return every column but `intent`, which can be megabytes (a page of facts with vectors):
+ * every save waits for the counters a completion holds, and the caller has the intent already (#11880).
  */
 export const ADMIT_WRITE_EARLY_SQL = `INSERT INTO persistence_requests
       (principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,
        worktree_id,topology_generation,digest,intent,authority,intent_bytes,terminal_reservation,target_kind,protocol_version,
        admitter_version,admitter_host_id,client_request_id,admitter_segment_reader,state,deferred_refresh_id)
       VALUES($1,$2,$3::uuid,$4,$5,$6::uuid,$7,$8,$9::uuid,$10,$11,$12::text::jsonb,$13::text::jsonb,$14,$15,$16,$17,$18,$19::uuid,$20,true,$21,$22::uuid)
-      ON CONFLICT (principal_kind,principal_id,request_id) DO NOTHING RETURNING ${REQUEST_COLUMNS_BUT_INTENT}`;
+      ON CONFLICT (principal_kind,principal_id,request_id) DO NOTHING RETURNING id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,worktree_id,topology_generation,digest,authority,
+  sequence,state,execution_token,claim_expires_at,recovery,recovery_bytes,intent_bytes,terminal_reservation,outcome,error_code,error_message,
+  blocked_reason,compacted,publication_started,created_at,updated_at,completed_at,target_kind,protocol_version,admitter_version,admitter_host_id,
+  consumer_version,consumer_host_id,published_at,error_detail,claim_phase,preparation_attempts,client_request_id,admitter_segment_reader,
+  consumer_segment_reader,transient_interruptions,next_attempt_at,deferred_refresh_id,deferred_import_from`;
 export const ADMIT_WRITE_PLACE_SQL = `WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
       intent_bytes=intent_bytes+$2,lifetime_ids=lifetime_ids+1,terminal_bytes=terminal_bytes+$3 WHERE key=ANY($4::text[]))
       UPDATE persistence_requests SET sequence=nextval('persistence_requests_sequence_seq') WHERE id=$1::uuid RETURNING sequence`;
@@ -107,7 +103,11 @@ export const COMPLETE_WRITE_SQL = `WITH effects AS (SELECT COALESCE(SUM(octet_le
       FROM done WHERE c.key=ANY($10::text[])),
     clamped AS (INSERT INTO config(key,value) SELECT 'persistence.true_up.clamped',k.n::text FROM (SELECT count(*) FROM persistence_counters c, done WHERE c.key=ANY($10::text[]) AND $13::bigint-done.terminal_reservation>c.terminal_bytes) AS k(n) WHERE k.n>0
       ON CONFLICT (key) DO UPDATE SET value=(CASE WHEN config.value ~ '^[0-9]+$' THEN config.value::bigint ELSE 0 END+EXCLUDED.value::bigint)::text)
-    SELECT ${REQUEST_COLUMNS_BUT_INTENT} FROM done`;
+    SELECT id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,worktree_id,topology_generation,digest,authority,
+  sequence,state,execution_token,claim_expires_at,recovery,recovery_bytes,intent_bytes,terminal_reservation,outcome,error_code,error_message,
+  blocked_reason,compacted,publication_started,created_at,updated_at,completed_at,target_kind,protocol_version,admitter_version,admitter_host_id,
+  consumer_version,consumer_host_id,published_at,error_detail,claim_phase,preparation_attempts,client_request_id,admitter_segment_reader,
+  consumer_segment_reader,transient_interruptions,next_attempt_at,deferred_refresh_id,deferred_import_from FROM done`;
 
 /** The completion that also reports whether the source has fact or page purges (an intent that carries content). */
 export const COMPLETE_WRITE_PURGE_PROBE_SQL = `WITH effects AS (SELECT COALESCE(SUM(octet_length(data::text)+octet_length(kind)+1024),0) AS bytes,
@@ -127,7 +127,11 @@ export const COMPLETE_WRITE_PURGE_PROBE_SQL = `WITH effects AS (SELECT COALESCE(
       FROM done WHERE c.key=ANY($10::text[])),
     clamped AS (INSERT INTO config(key,value) SELECT 'persistence.true_up.clamped',k.n::text FROM (SELECT count(*) FROM persistence_counters c, done WHERE c.key=ANY($10::text[]) AND $13::bigint-done.terminal_reservation>c.terminal_bytes) AS k(n) WHERE k.n>0
       ON CONFLICT (key) DO UPDATE SET value=(CASE WHEN config.value ~ '^[0-9]+$' THEN config.value::bigint ELSE 0 END+EXCLUDED.value::bigint)::text)
-    SELECT ${REQUEST_COLUMNS_BUT_INTENT}, EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
+    SELECT id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,worktree_id,topology_generation,digest,authority,
+  sequence,state,execution_token,claim_expires_at,recovery,recovery_bytes,intent_bytes,terminal_reservation,outcome,error_code,error_message,
+  blocked_reason,compacted,publication_started,created_at,updated_at,completed_at,target_kind,protocol_version,admitter_version,admitter_host_id,
+  consumer_version,consumer_host_id,published_at,error_detail,claim_phase,preparation_attempts,client_request_id,admitter_segment_reader,
+  consumer_segment_reader,transient_interruptions,next_attempt_at,deferred_refresh_id,deferred_import_from, EXISTS (SELECT 1 FROM fact_purges WHERE source_id=done.source_id) AS purge_has_facts,
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages FROM done`;
 
 /** One counter row as the admission checks read it. */
