@@ -106,10 +106,6 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   }
   let redacted = redact(session);
   const texts = new Map([...session.messages, ...filteredMessages(session)].map(m => [m, sanitizeForJsonb(m.text)]));
-  // `logins` too: an earlier version can have dropped it.
-  const already = row.complete === true && row.logins !== undefined;
-  const hasAddress = !already && [...texts.values()].some(text => addressShapes(text).length > 0);
-  const complete = already || ((hasAddress || row.messages.length > 0) && await opts.whole?.(redacted) === true);
   const hashes = new Map<string, string>();
   const wholeOf = (role: string, text: string, weak?: true) => (weak ? saltedOf(`${role}\u0000${text}`) : hashOf(role, text));
   const saltedOf = (id: string) => {
@@ -169,6 +165,15 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   };
   const { gone } = saidNow();
   const inChat = new Set(session.messages.map(m => find(m.role, texts.get(m)!)));
+  // `logins` too: an earlier version can have dropped it.
+  const already = row.complete === true && row.logins !== undefined;
+  const hasAddress = !already && [...texts.values()].some(text => addressShapes(text).length > 0);
+  // Nothing that gbrain ever noted of the chat may be missing: a message of this row, or one of the ledger or the pages (`whole`).
+  const holdsRow = () => {
+    const grown = new Set(session.messages.map(m => startOf(m.role, texts.get(m)!)));
+    return row.messages.every(m => !m.twin && ((m.logins && row.logins) || inChat.has(m) || grown.has(m)));
+  };
+  const complete = already || ((hasAddress || row.messages.length > 0) && holdsRow() && await opts.whole?.(redacted) === true);
   const lost = complete ? [] : row.messages.filter(m => !m.logins && !inChat.has(m));
   // The chat still has the message, but only the one above it named its login, and that one can be gone: the page has it.
   const unsure = complete ? [] : session.messages.filter(m => {

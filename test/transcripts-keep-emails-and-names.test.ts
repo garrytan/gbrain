@@ -1031,6 +1031,16 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         await hidden();
       }, 120_000);
 
+      test('does not count as whole when only the note of the message is left', async () => {
+        await run(9, 10, [SAID[0]!]);
+        await placesOnly();
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations'");
+        await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
+        await run(9, 10, [SAID[1]!, ...LATER]);
+        const text = (await pages()).join('\n');
+        once(text, 'Good morning.', 'Mail bob@widget-co.example and <REDACTED:user-pattern> today.');
+      }, 120_000);
+
       test('does not count as whole when the message is one that is left out now', async () => {
         await byRelease(9, SAID);
         await run(10, 10, [SAID[1]!, ...LATER], [SAID[0]!]);
