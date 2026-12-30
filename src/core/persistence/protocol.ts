@@ -52,7 +52,7 @@ export async function declarePersistenceProtocol(tx: DeclaringEngine): Promise<v
  * Returns the brain id read under that lock (null when the row is missing). JIT is off: Postgres prices the
  * checks a write makes high enough to compile them, which on a large brain took seconds of the five a statement has, for no row. `idleInTransaction` also sets a
  * transaction-local idle bound in the same statement, first (a publication's, publication-deadline.ts), and marks it as
- * the transaction's own, so the counter lock does not shorten it (`BOUND_COUNTER_HOLD_SQL`).
+ * the transaction's own, so the counter lock does not shorten it (`ENSURE_COUNTERS_BOUNDED_SQL`).
  */
 export async function declareDurablePersistence(tx: SqlEngine, lockTimeout = '1s', statementTimeout = '5s', idleInTransaction?: string): Promise<string | null> {
   const idle = idleInTransaction === undefined ? '' : "set_config('idle_in_transaction_session_timeout',$3,true),set_config('gbrain.idle_bound','own',true),";

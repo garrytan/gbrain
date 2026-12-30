@@ -45,7 +45,7 @@ import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwners
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
 import { awaitLaneBegin, awaitLaneTurn, isConfirmedCallerAbort, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes, type LaneState } from './sync-lanes.ts';
 import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
-import { BOUND_FINAL_COUNTER_HOLD_SQL } from '../engine-sql/persistence-journal.ts';
+import { ENSURE_FINAL_COUNTERS_SQL } from '../engine-sql/persistence-journal.ts';
 import { clearResolvedRecoveries, ENSURE_COUNTERS_SQL, getWriteRequestById, LOCK_COUNTERS_SQL, markDispatched, markRecovering, prepareRecoveries,
   foregroundPriority, independentGroup, publicationGroupKey, reclaimReleasedWrite, releaseUnpublishedClaim, renewGroupClaims, syncGroup } from './journal.ts';
 import { principalKey, requestPrincipal, type FileRecoveryRecord, type WriteRequest } from './model.ts';
@@ -642,11 +642,11 @@ async function settleCulprit(engine: BrainEngine, rows: WriteRequest[], culprit:
 
 /**
  * #5984: completes every member's request row in one statement. Missing
- * counter rows are created, then the counter lock (`brain`, each principal,
+ * counter rows are created (on Postgres that also bounds how long the lock may be held), then the counter lock (`brain`, each principal,
  * `worktree:<id>`, the order every completion uses) and one UPDATE that sizes
  * each member's queued effects, checks its claim (`execution_token`,
  * `state='running'`) and terminal reservation, completes the rows and
- * decrements the counters: sent together with the bound on how long the lock may be held, one round trip.
+ * decrements the counters: sent together, one round trip.
  * If the UPDATE returns fewer rows than the group, this throws so the
  * transaction rolls back; the group then takes the single path, where
  * completeWrite reports each member's exact error code. JSON binds as text.
@@ -655,9 +655,8 @@ export async function completeGroup(tx: BrainEngine, rows: WriteRequest[], outco
   const ids = rows.map(row => row.id);
   const keys = [...new Set(['brain', ...rows.map(row => principalKey(requestPrincipal(row))), `worktree:${rows[0]!.worktree_id}`])].sort();
   const stamp = writerStamp({ engine: tx });
-  const [, , , completed] = await pipelined(tx, [
-    () => tx.kind === 'postgres' ? tx.executeRaw(BOUND_FINAL_COUNTER_HOLD_SQL) : Promise.resolve([]),
-    () => tx.executeRaw(ENSURE_COUNTERS_SQL, [keys]),
+  const [, , completed] = await pipelined(tx, [
+    () => tx.executeRaw(tx.kind === 'postgres' ? ENSURE_FINAL_COUNTERS_SQL : ENSURE_COUNTERS_SQL, [keys]),
     () => tx.executeRaw(LOCK_COUNTERS_SQL, [keys]),
     () => tx.executeRaw<WriteRequest & { principal_key: string }>(`WITH m AS (
         SELECT * FROM unnest($1::uuid[],$2::uuid[],$3::text[],$4::bigint[],$5::text[],$8::bigint[]) AS m(id,token,outcome,need,principal_key,retained)
@@ -688,7 +687,7 @@ export async function completeGroup(tx: BrainEngine, rows: WriteRequest[], outco
       // #6696 (A1): each member's true-up target, sized down at commit once none of its effects is unfinished.
       rows.map((row, i) => retainedReceiptBytes({ intent: row.intent, authority: row.authority, outcome: outcomes[i], error_detail: row.error_detail,
         client_request_id: row.client_request_id }, { stage: 'terminal' }))]),
-  ]) as [unknown, unknown, unknown, Array<WriteRequest & { principal_key: string }>];
+  ]) as [unknown, unknown, Array<WriteRequest & { principal_key: string }>];
   if (completed.length !== rows.length) throw new OperationError('write_claim_lost', 'A group member failed its claim or terminal-reservation check before publication.',
     'The group rolls back and its members publish one at a time, where each member reports its own outcome; inspect the requests rather than resubmitting.');
   const byId = new Map(completed.map(({ principal_key: _key, ...row }) => [row.id, row as WriteRequest]));
