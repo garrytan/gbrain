@@ -21,6 +21,13 @@
  *    regression against the last release that passed this gate (REGRESSION).
  *    An arm that fails is measured once more on a fresh server and keeps the
  *    better of its two readings, so one noisy reading cannot fail a release.
+ * 4. With --mode block, a missed bar is checked against the machine: the last
+ *    release that passed is checked out and measured on the same brain (old,
+ *    new, new, old). The gate passes marked slow_machine when that release
+ *    misses the bar here too and this one is at most 15% slower
+ *    (SLOW_MACHINE). With a migration between the two it fails instead: the
+ *    old release would search the migrated brain, and a migration that slows
+ *    every search would look like a slow machine. Such a run never becomes a baseline.
  *
  * Writes <out>/search-gate.json, search-gate.md and search-gate-calls.jsonl,
  * and adds search_gate_jit_on / search_gate_jit_off to <out>/scoreboard.json,
@@ -40,15 +47,20 @@ import { childEnv, gb, pct, REPO, startTopology, writeConfig } from './lib.ts';
 export const BAR_MS = { p50: 2000, p95: 3000 } as const;
 /** A metric regresses only when it is both REGRESSION.ratio times the baseline and min_ms above it. */
 export const REGRESSION = { ratio: 1.5, p50_min_ms: 250, p95_min_ms: 400 } as const;
+/** A missed bar passes as a slow machine only when the last release misses it on this machine too and this release is at most `slower_pct` slower; above `max_p95_ms` it always fails. */
+export const SLOW_MACHINE = { slower_pct: 15, max_p95_ms: 4500 } as const;
 export const GATE_IDS = { on: 'search_gate_jit_on', off: 'search_gate_jit_off' } as const;
 export const DOCS = 'docs/RELEASING.md#search-speed-gate';
 /** The fixture size a release soak runs (SOAK_SHAPE.pages in scripts/stable-daily.ts); the regression check compares only soaks of this size. */
 export const RELEASE_PAGES = 600_000;
 
 export type Jit = 'on' | 'off';
-export interface Call { ms: number; error?: string; timings?: { stages_ms?: Record<string, number>; parts_ms?: Record<string, Record<string, number>> } }
+export interface Call { ms: number; error?: string; degraded?: boolean; timings?: { stages_ms?: Record<string, number>; parts_ms?: Record<string, Record<string, number>> } }
 export interface Reading { n: number; errors: number; p50_ms: number | null; p95_ms: number | null; slowest: { part: string; p50_ms: number } | null; server_jit: string }
 export interface Arm extends Reading { jit: Jit; readings: Reading[] }
+export interface Measured { reading: Reading; calls: Call[] }
+/** One arm measured with the last release and this one on the same machine; slower_pct is null when the comparison could not be made. */
+export interface SameMachine { arm: Jit; version: string; pass: boolean; why: string; slower_pct: { searches: number; p50: number; p95: number } | null; old: Reading[]; now: Reading[] }
 export interface Config { fixture_pages: number; rtt_ms: number; n: number; warmup: number; embed_ms: number; rerank_ms: number; parked: number }
 export interface Baseline { version: string; run_url: string | null; arms: Array<Pick<Arm, 'jit' | 'p50_ms' | 'p95_ms'>> }
 export interface Check { arm: Jit; id: string; value: number | null; limit: number | null; pass: boolean; why: string }
@@ -66,10 +78,10 @@ export function summarize(calls: Call[], serverJit: string): Reading {
   return { n: calls.length, errors: calls.length - ok.length, p50_ms: pct(ok, 50), p95_ms: pct(ok, 95), slowest, server_jit: serverJit };
 }
 
-/** The better of an arm's readings, kept whole: the first that passes every check, else the one with the fewest failing checks. */
+/** The better of an arm's readings, kept whole: the one with the fewest failing checks, then the lower p95. */
 export function combine(jit: Jit, readings: Reading[], baseline: Baseline | null): Arm {
   const failing = (r: Reading) => checkArm({ jit, ...r }, baseline).filter(c => !c.pass).length;
-  const best = readings.reduce((a, b) => (failing(b) < failing(a) ? b : a));
+  const best = readings.reduce((a, b) => ((failing(b) - failing(a) || (b.p95_ms ?? Infinity) - (a.p95_ms ?? Infinity)) < 0 ? b : a));
   return { jit, ...best, readings };
 }
 
@@ -91,10 +103,40 @@ export function checkArm(arm: Pick<Arm, 'jit' | 'n' | 'errors' | 'p50_ms' | 'p95
   return checks;
 }
 
+const BARS = ['p50', 'p95'] as const;
+const missedBars = (r: Pick<Reading, 'p50_ms' | 'p95_ms'>) => BARS.filter(id => (r[`${id}_ms`] ?? Infinity) >= BAR_MS[id]);
+
+/** The failing arms, when a slow machine could explain every failure: each missed a bar, none is above SLOW_MACHINE.max_p95_ms, and nothing but speed failed. Else none. */
+export function armsToCompare(arms: Arm[], checks: Check[]): Arm[] {
+  const failed = checks.filter(c => !c.pass);
+  const slow = arms.filter(a => failed.some(c => c.arm === a.jit));
+  return failed.every(c => /^p(50|95)(_vs_last_release)?$/.test(c.id)) && slow.every(a => missedBars(a).length > 0 && a.p95_ms! <= SLOW_MACHINE.max_p95_ms) ? slow : [];
+}
+
+/** Whether the machine explains an arm's missed bar. Each search counts with the better of its two times, so one hiccup decides nothing; nine in ten searches, p50 and p95 must each stay within SLOW_MACHINE.slower_pct. */
+export function judgeSameMachine(arm: Arm, version: string, old: Measured[], now: Measured[]): SameMachine {
+  const result = (pass: boolean, why: string, slower_pct: SameMachine['slower_pct'] = null): SameMachine => ({ arm: arm.jit, version, pass, why, slower_pct, old: old.map(m => m.reading), now: now.map(m => m.reading) });
+  const unusable = (runs: Measured[]) => runs.length < 2 || runs.some(m => m.reading.errors > 0 || m.reading.server_jit !== arm.jit || m.calls.length !== arm.n);
+  if (unusable(old) || unusable(now)) return result(false, 'the comparison with v' + version + ' on this machine has a failed or missing search');
+  if (old[0]!.calls.some((_, i) => old.every(m => m.calls[i]!.degraded) && !now.some(m => m.calls[i]!.degraded))) return result(false, 'v' + version + ' gives only partial results on this brain, so it says nothing about the machine');
+  const best = (runs: Measured[]) => runs[0]!.calls.map((c, i) => Math.min(c.ms, runs[1]!.calls[i]!.ms));
+  const was = best(old), is = best(now);
+  const slower = (a: number, b: number) => Math.round((b / a - 1) * 1000) / 10;
+  const slower_pct = { searches: pct(is.map((x, i) => slower(was[i]!, x)), 90)!, p50: slower(pct(was, 50)!, pct(is, 50)!), p95: slower(pct(was, 95)!, pct(is, 95)!) };
+  const missed = missedBars(arm);
+  const numbers = missed.map(id => id + ' ' + old.map(m => ms(m.reading[`${id}_ms`])).join(' and ') + ' for v' + version + ', ' + now.map(m => ms(m.reading[`${id}_ms`])).join(' and ') + ' for this release').join('; ');
+  const met = missed.filter(id => old.some(m => m.reading[`${id}_ms`]! < BAR_MS[id]));
+  if (met.length) return result(false, 'v' + version + ' meets the ' + met.join(' and ') + ' bar on this machine (' + numbers + ')', slower_pct);
+  if (now.every(m => m.reading.p95_ms! > SLOW_MACHINE.max_p95_ms)) return result(false, 'p95 is above ' + ms(SLOW_MACHINE.max_p95_ms) + ', which no machine excuses (' + numbers + ')', slower_pct);
+  const most = Math.max(...Object.values(slower_pct));
+  if (most > SLOW_MACHINE.slower_pct) return result(false, 'this release is up to ' + most + '% slower than v' + version + ' on this machine, ' + SLOW_MACHINE.slower_pct + '% allowed (' + numbers + ')', slower_pct);
+  return result(true, 'v' + version + ' misses the ' + missed.join(' and ') + ' bar on this machine too, and this release is ' + (most > 0 ? 'at most ' + most + '% slower' : 'no slower') + ' (' + numbers + ')', slower_pct);
+}
+
 export function ms(x: number | null | undefined): string { return x === null || x === undefined ? 'no data' : Math.round(x).toLocaleString('en-US') + ' ms'; }
 
 /** One plain failure message per failing arm, naming the numbers, the slowest part and what to do. */
-export function failureMessage(arm: Arm, checks: Check[], rtt: number, pages: number | null, baseline: Baseline | null, held = true): string {
+export function failureMessage(arm: Arm, checks: Check[], rtt: number, pages: number | null, baseline: Baseline | null, held = true, same?: SameMachine): string {
   const failed = checks.filter(c => c.arm === arm.jit && !c.pass);
   const slow = failed.filter(c => c.id !== 'baseline');
   const unread = failed.find(c => c.id === 'baseline');
@@ -104,6 +146,7 @@ export function failureMessage(arm: Arm, checks: Check[], rtt: number, pages: nu
     + (unread ? ' The regression check could not run: ' + unread.why.replace(/^no regression check: /, '') + '.' : '')
     + (prior && !failed.some(c => c.id.endsWith('_vs_last_release')) ? ' Last passing release v' + baseline!.version + ': p50 ' + ms(prior.p50_ms) + ', p95 ' + ms(prior.p95_ms) + '.' : '')
     + (arm.slowest ? ' Slowest timed part: ' + arm.slowest.part + ' at ' + ms(arm.slowest.p50_ms) + ' p50.' : '')
+    + (same ? ' Compared on the same machine: ' + same.why + '.' : '')
     + (!held ? ' Not blocking this run (record-only cell or overridden); details in search-gate.md.'
       : unread && !slow.length ? ' This release is held from stable until the check runs. If GitHub was down or rate-limited, re-dispatch the soak on this tag once it recovers; to release on the fixed bars alone, re-dispatch it with search_gate_override set to the reason (' + DOCS + ').'
       : ' This release is held from stable. Measured twice on fresh servers; details in search-gate.md. Known-noisy run: re-dispatch the soak on this tag with search_gate_override (' + DOCS + ').');
@@ -111,9 +154,9 @@ export function failureMessage(arm: Arm, checks: Check[], rtt: number, pages: nu
 
 const cmpVersion = (a: string, b: string) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; } return 0; };
 
-/** A release's search-gate.json serves as a baseline only when it passed without an override, on the same fixture size and probe shape. */
-export function acceptBaseline(g: { pass?: unknown; override?: unknown; config?: unknown; arms?: Baseline['arms'] }, tag: string, url: string | null, config: Config): Baseline | null {
-  if (g.pass !== true || g.override || JSON.stringify(g.config) !== JSON.stringify(config) || !Array.isArray(g.arms)) return null;
+/** A release's search-gate.json serves as a baseline only when it passed without an override and not as a slow machine, on the same fixture size and probe shape. */
+export function acceptBaseline(g: { pass?: unknown; override?: unknown; slow_machine?: unknown; config?: unknown; arms?: Baseline['arms'] }, tag: string, url: string | null, config: Config): Baseline | null {
+  if (g.pass !== true || g.override || g.slow_machine || JSON.stringify(g.config) !== JSON.stringify(config) || !Array.isArray(g.arms)) return null;
   return { version: tag.replace(/^v/, ''), run_url: url, arms: g.arms };
 }
 
@@ -148,6 +191,27 @@ export function missingBaseline(unreadable: string[], config: Config): BaselineL
   if (unreadable.length) return { baseline: null, lookup: 'failed', detail: 'the result of ' + unreadable.length + ' earlier release(s) could not be read: ' + unreadable.join('; ') };
   if (config.fixture_pages !== RELEASE_PAGES) return { baseline: null, lookup: 'failed', detail: 'no earlier release passed this gate on a ' + config.fixture_pages.toLocaleString('en-US') + '-page fixture, and releases are compared on ' + RELEASE_PAGES.toLocaleString('en-US') + ' pages' };
   return { baseline: null, lookup: 'none' };
+}
+
+/** Why a release that knows migrations up to `knows` can't be compared on a brain at schema `brain`: it would still search, so a migration that slows every search would pass as a slow machine. Null when it can. */
+export function migratedPast(brain: number, knows: number): string | null {
+  return brain <= knows ? null : 'the brain is at schema v' + brain + ' and that release knows ' + (knows ? 'v' + knows : 'no version') + ', so a slow migration would look like a slow machine';
+}
+
+/** Checks out a release beside this checkout, with its own dependencies; refuses one older than the brain's schema. */
+function checkoutRelease(version: string, dir: string, brainSchema: number): void {
+  const run = (cmd: string, args: string[], cwd: string) => {
+    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 600_000 });
+    if (r.status !== 0) throw new Error([cmd, ...args].join(' ') + ' failed: ' + (r.stderr?.trim().split('\n').at(-1) || r.error?.message || 'exit ' + r.status));
+    return r.stdout.trim();
+  };
+  if (!/^\d+(\.\d+){3}$/.test(version)) throw new Error('v' + version + ' is not a release');
+  const tag = 'refs/tags/v' + version;
+  if (spawnSync('git', ['rev-parse', '-q', '--verify', tag], { cwd: REPO }).status !== 0) run('git', ['fetch', '-q', '--no-tags', ...(run('git', ['rev-parse', '--is-shallow-repository'], REPO) === 'true' ? ['--depth', '1'] : []), 'origin', tag + ':' + tag], REPO);
+  run('git', ['worktree', 'add', '-q', '--detach', dir, tag], REPO);
+  const newer = migratedPast(brainSchema, Number(/LATEST_SCHEMA_VERSION\s*=\s*(\d+)/.exec(readFileSync(join(dir, 'src/core/schema-migrations/latest.generated.ts'), 'utf8'))?.[1] ?? 0));
+  if (newer) throw new Error(newer);
+  run(process.execPath, ['scripts/ci-bun-install.ts', '--frozen-lockfile', '--ignore-scripts'], dir);
 }
 
 async function main() {
@@ -195,12 +259,12 @@ async function main() {
   const callsFile = join(OUT, 'search-gate-calls.jsonl');
   rmSync(callsFile, { force: true });
 
-  const measure = async (jit: Jit, attempt: number): Promise<Reading> => {
+  const measure = async (jit: Jit, attempt: number, of = { version, cli: CLI }, stopAtError = false): Promise<Measured> => {
     await admin.unsafe('ALTER SYSTEM SET jit = ' + jit);
     await admin.unsafe('SELECT pg_reload_conf()');
     await new Promise(r => setTimeout(r, 1500));
     const [{ jit: serverJit }] = await txn.unsafe('SHOW jit') as Array<{ jit: string }>;
-    const child = spawnChild([process.execPath, CLI, 'serve'], { cwd: HOME, env, logFile: join(OUT, 'search-gate-serve.log'), stdin: true });
+    const child = spawnChild([process.execPath, of.cli, 'serve'], { cwd: HOME, env, logFile: join(OUT, 'search-gate-serve.log'), stdin: true });
     const client = new McpClient(child);
     const calls: Call[] = [];
     try {
@@ -209,13 +273,24 @@ async function main() {
         const query = queries[i % queries.length]!;
         const t0 = performance.now();
         const r = await client.request('tools/call', { name: 'search', arguments: { query } }, 120_000).catch(e => ({ error: String(e) } as { result?: any; error?: any }));
-        const call: Call = { ms: Math.round(performance.now() - t0), error: r.error || r.result?.isError ? String(JSON.stringify(r.error ?? r.result?.content)).slice(0, 300) : undefined, timings: r.result?._meta?.retrieval?.timings };
+        const call: Call = { ms: Math.round(performance.now() - t0), error: r.error || r.result?.isError ? String(JSON.stringify(r.error ?? r.result?.content)).slice(0, 300) : undefined, timings: r.result?._meta?.retrieval?.timings, ...(r.result?._meta?.degraded ? { degraded: true } : {}) };
+        if (stopAtError && call.error) throw new Error('v' + of.version + ' failed a search: ' + call.error);
         if (i < config.warmup) continue;
         calls.push(call);
-        appendFileSync(callsFile, JSON.stringify({ jit, attempt, i, query_words: query.split(' ').length, ...call }) + '\n');
+        appendFileSync(callsFile, JSON.stringify({ version: of.version, jit, attempt, i, query_words: query.split(' ').length, ...call }) + '\n');
       }
     } finally { child.kill(); }
-    return summarize(calls, serverJit);
+    return { reading: summarize(calls, serverJit), calls };
+  };
+  /** Old, new, new, old for one arm, so a machine that speeds up or slows down meanwhile favors neither. */
+  const compare = async (arm: Arm, old: { version: string; cli: string }): Promise<SameMachine> => {
+    const runs: Record<'old' | 'now', Measured[]> = { old: [], now: [] };
+    for (const who of ['old', 'now', 'now', 'old'] as const) {
+      const m = await measure(arm.jit, arm.readings.length + runs.old.length + runs.now.length + 1, who === 'old' ? old : undefined, true);
+      runs[who].push(m);
+      console.error('[search-gate] same machine, JIT ' + arm.jit + ', v' + (who === 'old' ? old.version : version) + ': p50 ' + ms(m.reading.p50_ms) + ', p95 ' + ms(m.reading.p95_ms));
+    }
+    return judgeSameMachine(arm, old.version, runs.old, runs.now);
   };
 
   const lookup: BaselineLookup = flag('baseline') ? (() => { const g = JSON.parse(readFileSync(resolve(flag('baseline')), 'utf8')); return { baseline: { version: String(g.version), run_url: g.run_url ?? null, arms: g.arms }, lookup: 'given' as const }; })()
@@ -223,14 +298,29 @@ async function main() {
   const baseline = lookup.baseline;
   const arms: Arm[] = [];
   const checks: Check[] = [];
+  const same: SameMachine[] = [];
   try {
     for (const jit of ['on', 'off'] as const) {
-      const first = await measure(jit, 1);
-      const readings = checkArm({ jit, ...first }, baseline).every(c => c.pass) ? [first] : [first, await measure(jit, 2)];
+      const first = (await measure(jit, 1)).reading;
+      const readings = checkArm({ jit, ...first }, baseline).every(c => c.pass) ? [first] : [first, (await measure(jit, 2)).reading];
       const arm = combine(jit, readings, baseline);
       arms.push(arm);
       checks.push(...checkArm(arm, baseline, lookup.lookup === 'failed' ? lookup.detail : undefined));
       console.error('[search-gate] JIT ' + jit + ': p50 ' + ms(arm.p50_ms) + ', p95 ' + ms(arm.p95_ms) + ', errors ' + arm.errors + ' over ' + readings.length + ' reading(s)');
+    }
+    const slow = mode === 'block' && !override && baseline ? armsToCompare(arms, checks) : [];
+    if (slow.length) {
+      const old = { version: baseline!.version, dir: mkdtempSync(join(tmpdir(), 'search-gate-release-')) };
+      try {
+        const [schema] = await admin.unsafe("SELECT value FROM config WHERE key = 'version'") as Array<{ value: string }>;
+        checkoutRelease(old.version, old.dir, parseInt(schema!.value, 10));
+        for (const arm of slow) { same.push(await compare(arm, { version: old.version, cli: join(old.dir, 'src', 'cli.ts') })); if (!same.at(-1)!.pass) break; }
+      } catch (e) {
+        same.push({ arm: slow[same.length]!.jit, version: old.version, pass: false, why: 'v' + old.version + ' could not be compared on this machine (' + (e instanceof Error ? e.message : String(e)).slice(0, 300) + ')', slower_pct: null, old: [], now: [] });
+      } finally {
+        spawnSync('git', ['worktree', 'remove', '--force', old.dir], { cwd: REPO });
+        rmSync(old.dir, { recursive: true, force: true });
+      }
     }
   } finally {
     await admin.unsafe('ALTER SYSTEM RESET jit');
@@ -240,29 +330,32 @@ async function main() {
     mock.stop();
   }
 
-  const pass = checks.every(c => c.pass);
+  const slowMachine = same.length > 0 && same.every(s => s.pass);
+  const pass = checks.every(c => c.pass) || slowMachine;
   const pages = ready.counts?.pages ?? null;
   const result = { schema: 'gbrain-production-soak-search-gate/1', version, gbrain_version: gbrainVersion, rev: spawnSync('git', ['-C', CHECKOUT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || null,
-    pages, config, parked_rows: parked, bar_ms: BAR_MS, regression: REGRESSION, baseline, baseline_lookup: lookup.lookup, arms, checks, mode, override: override ? { reason: override, actor: process.env.GITHUB_ACTOR ?? null } : null, pass };
+    pages, config, parked_rows: parked, bar_ms: BAR_MS, regression: REGRESSION, slow_machine_rule: SLOW_MACHINE, baseline, baseline_lookup: lookup.lookup, arms, checks, same_machine: same, slow_machine: slowMachine, mode, override: override ? { reason: override, actor: process.env.GITHUB_ACTOR ?? null } : null, pass };
   writeFileSync(join(OUT, 'search-gate.json'), JSON.stringify(result, null, 2) + '\n');
   const md = ['## Search speed gate (' + config.rtt_ms + ' ms RTT, ' + mode + ')', '',
     'v' + version + ' on ' + (pages ?? '?') + ' pages with ' + parked + ' upgrade rows parked on image pages; ' + config.n + ' warm MCP searches per reading (mock embed ' + config.embed_ms + ' ms, rerank ' + config.rerank_ms + ' ms). Bars: p50 under ' + ms(BAR_MS.p50) + ', p95 under ' + ms(BAR_MS.p95) + (baseline ? '; against v' + baseline.version : (lookup.lookup === 'failed' ? '; the last release\'s result could not be read (' + lookup.detail + '), so no regression check' : '; no earlier release passed this gate with this fixture and probe, so no regression check')) + '.', '',
     '| JIT | p50 | p95 | errors | readings | slowest part |', '|---|---|---|---|---|---|',
     ...arms.map(a => '| ' + a.jit + ' | ' + ms(a.p50_ms) + ' | ' + ms(a.p95_ms) + ' | ' + a.errors + ' | ' + a.readings.length + ' | ' + (a.slowest ? a.slowest.part + ' ' + ms(a.slowest.p50_ms) : '-') + ' |'), '',
-    pass ? '**Pass.**' : '**Fail**: ' + checks.filter(c => !c.pass).map(c => 'JIT ' + c.arm + ' ' + c.why).join('; ') + '.', ...(override ? ['', 'Overridden by ' + (process.env.GITHUB_ACTOR ?? 'an operator') + ': ' + override] : []), ''].join('\n');
+    slowMachine ? '**Pass, slow machine.** This run is never the comparison for a later release.' : pass ? '**Pass.**' : '**Fail**: ' + checks.filter(c => !c.pass).map(c => 'JIT ' + c.arm + ' ' + c.why).join('; ') + '.',
+    ...same.flatMap(s => ['', 'Same machine, JIT ' + s.arm + ': ' + s.why + '.']), ...(override ? ['', 'Overridden by ' + (process.env.GITHUB_ACTOR ?? 'an operator') + ': ' + override] : []), ''].join('\n');
   writeFileSync(join(OUT, 'search-gate.md'), md);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
   const boardFile = join(OUT, 'scoreboard.json');
   if (existsSync(boardFile)) {
     const board = JSON.parse(readFileSync(boardFile, 'utf8'));
     board.gates = [...(board.gates ?? []).filter((g: { id: string }) => !Object.values(GATE_IDS).includes(g.id as never)),
-      ...arms.map(a => { const ok = checks.filter(c => c.arm === a.jit).every(c => c.pass); return { id: GATE_IDS[a.jit], metric: 'search_gate.jit_' + a.jit, op: '==', threshold: true, mode, why: 'warm search p50 under 2 s and p95 under 3 s with JIT ' + a.jit + ', and no regression against the last release', value: ok, pass: ok || !!override, ...(override && !ok ? { overridden: override } : {}) }; })];
+      ...arms.map(a => { const ok = checks.filter(c => c.arm === a.jit).every(c => c.pass); return { id: GATE_IDS[a.jit], metric: 'search_gate.jit_' + a.jit, op: '==', threshold: true, mode, why: 'warm search p50 under 2 s and p95 under 3 s with JIT ' + a.jit + ', and no regression against the last release', value: ok, pass: ok || !!override || slowMachine, ...(override && !ok ? { overridden: override } : {}), ...(slowMachine && !ok ? { slow_machine: true } : {}) }; })];
     board.search_gate = result;
     writeFileSync(boardFile, JSON.stringify(board, null, 2));
   }
   console.log(md);
+  if (slowMachine) for (const s of same) console.log('::warning title=Search speed gate (slow machine)::Passed with JIT ' + s.arm + ': ' + s.why + '.');
   if (pass) return 0;
-  for (const a of arms) if (checks.some(c => c.arm === a.jit && !c.pass)) console.log((mode === 'block' && !override ? '::error title=Search speed gate::' : '::warning title=Search speed gate (' + (override ? 'overridden' : 'record only') + ')::') + failureMessage(a, checks, config.rtt_ms, pages, baseline, mode === 'block' && !override));
+  for (const a of arms) if (checks.some(c => c.arm === a.jit && !c.pass)) console.log((mode === 'block' && !override ? '::error title=Search speed gate::' : '::warning title=Search speed gate (' + (override ? 'overridden' : 'record only') + ')::') + failureMessage(a, checks, config.rtt_ms, pages, baseline, mode === 'block' && !override, same.find(s => s.arm === a.jit)));
   if (override) console.log('::warning title=Search speed gate overridden::' + (process.env.GITHUB_ACTOR ?? 'An operator') + ' overrode a failing gate: ' + override);
   return mode === 'block' && !override ? 1 : 0;
 }
