@@ -77,6 +77,11 @@ const HELD_FILE = /^(?:The canonical file is held by sync|A file held by sync) \
 /** #6693: the refusal of a page write whose file holds a committed Git change sync has not imported yet (pending-import.ts). */
 /** #6858: the receipt prefix of a write `gbrain repair stuck-recovery --keep disk` abandoned: its canonical file was kept as edited on disk. */
 export const KEEP_DISK_ABANDONED_PREFIX = 'Publication abandoned by gbrain repair stuck-recovery --keep disk';
+/** #6841: the receipt prefix of a write recovery gave back on its own (recovery-resolve.ts `giveBackCutOffWrite`), with the same outcome. */
+export const CUT_OFF_GIVEN_BACK_PREFIX = 'This save was interrupted, and its file changed before the save could be finished';
+/** Whether a receipt says the write ended because its canonical file was kept as someone left it. */
+export const keptDiskMessage = (message: string | null | undefined): boolean =>
+  [KEEP_DISK_ABANDONED_PREFIX, CUT_OFF_GIVEN_BACK_PREFIX].some(prefix => (message ?? '').startsWith(prefix));
 export const PENDING_IMPORT_MESSAGE = 'The canonical file holds a committed Git change that sync has not imported yet.';
 /**
  * GBRA-133: who imports a pending commit. Every pending-import refusal says this instead of naming a sync to run: an agent
@@ -136,7 +141,7 @@ export function writeFailureDiagnostic(code: string, message?: string | null): {
       suggestion: 'Inspect the exact working-tree bytes and pinned Git version, including CRLF/LF differences. Preserve local edits; do not normalize or discard them automatically. If the file and database disagree, preview gbrain sources reconcile <source> <slug> --brain <brain> --preview on the source host.',
     };
     if (['The imported file changed after sync admission.', 'The canonical file changed after preparation.',
-      'The canonical file changed during preparation.'].includes(message ?? '') || (message ?? '').startsWith(KEEP_DISK_ABANDONED_PREFIX)) return {
+      'The canonical file changed during preparation.'].includes(message ?? '') || keptDiskMessage(message)) return {
       reason: 'raw_file_changed', message: 'The source file bytes changed after this request was accepted.',
       suggestion: 'Review the changed file before starting a corrected attempt. Exact byte checks remain required even when Git reports a clean file.',
     };
