@@ -759,10 +759,16 @@ export async function consolidateFact(exec: SqlExecutor, id: number, takeId: num
     (await exec.run(sqlFragment`UPDATE facts SET consolidated_at = now(), consolidated_into = ${takeId} WHERE id = ${id}`)).rows;
   }
 
+/** `TrajectoryOpts.until` as an instant. The bound is inclusive, so a bare day (YYYY-MM-DD) runs to the end of that UTC day. */
+export function trajectoryUntil(until: string | Date): Date {
+  const at = new Date(until);
+  return typeof until === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? new Date(at.getTime() + 86_400_000 - 1) : at;
+}
+
 export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../engine.ts').TrajectoryOpts): Promise<import('../engine.ts').TrajectoryPoint[]> {
     const limit = clampSearchLimit(opts.limit, 100, 500);
     const sinceDate = opts.since ? new Date(opts.since) : null;
-    const untilDate = opts.until ? new Date(opts.until) : null;
+    const untilDate = opts.until ? trajectoryUntil(opts.until) : null;
     const metric = opts.metric ?? null;
     const kind = opts.kind ?? 'all';
     const useArray = Array.isArray(opts.sourceIds) && opts.sourceIds.length > 0;
