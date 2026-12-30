@@ -22,6 +22,7 @@ import {
   isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
+  readRecordedFile,
   releaseUnboundOwnerClaim,
   storagePathConcurrentClaimError,
   storagePathExistsError,
@@ -353,7 +354,7 @@ const file_register: Operation = {
     if (owned[0]!.n > 0) throw opError('invalid_params', `${storagePath} is already registered to a different page, filename or source.`,
       'A registration never moves an existing row. Register under a path no other row uses. Nothing was recorded.');
     if (ctx.dryRun) return { dry_run: true, action: 'file_register', storage_path: storagePath };
-    const [registered] = await ctx.engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM files WHERE storage_path = $1', [storagePath]);
+    const registered = await readRecordedFile(ctx.engine, storagePath);
     const { hashStoredObject } = await import('../storage.ts');
     let stored: { size: number; sha256: string } | null;
     try { stored = await storage.exists(storagePath) ? await hashStoredObject(storage, storagePath) : null; }
@@ -374,7 +375,7 @@ const file_register: Operation = {
          AND files.source_id IS NOT DISTINCT FROM EXCLUDED.source_id AND files.page_id IS NOT DISTINCT FROM EXCLUDED.page_id
        RETURNING 1`,
       [pageSlug, filename, storagePath, (p.mime_type as string | undefined) ?? null, size, hash, sourceId, pageId],
-      [{ ...metadata, ...attachedMark(registered ?? null, hash, true) }]);
+      [{ ...metadata, ...attachedMark(registered, hash, true) }]);
     if (!written.length) throw opError('invalid_params', `${storagePath} was registered to a different page, filename or source meanwhile.`, 'Nothing was recorded.');
     return { status: 'registered', storage_path: storagePath, size_bytes: size };
   },

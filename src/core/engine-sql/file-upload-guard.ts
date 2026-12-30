@@ -142,6 +142,11 @@ export function normalizeFileHash(hash: string): string {
   return hash.replace(/^sha256:/, '');
 }
 
+/** The row recorded for a storage path, whichever page has it. */
+export async function readRecordedFile(engine: Pick<BrainEngine, 'executeRaw'>, storagePath: string): Promise<{ content_hash: string } | null> {
+  return (await engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM files WHERE storage_path = $1', [storagePath]))[0] ?? null;
+}
+
 export function storagePathExistsError(storagePath: string, removeCommand?: string): OperationError {
   return opError(
     'invalid_params',
