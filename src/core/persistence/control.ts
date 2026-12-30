@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { authorizeStoredRequest } from './authority.ts';
-import { completeWrite, getWriteRequest, lockCounters } from './journal.ts';
+import { completeWrite, getWriteRequest, getWriteRequestById, lockCounters } from './journal.ts';
 import { isTerminal, principalKey, type Principal, type WriteRequest } from './model.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 
@@ -44,22 +44,34 @@ export async function listWriteRequests(engine: BrainEngine, principal: Principa
     if (rows.length < limit + 1) return { requests: visible, next: null };
   }
 }
+/** How long a cancel tries again while the request's row is held: a claim renewal lets go at once, a publication when it ends. */
+const CANCEL_WAIT_MS = 30_000;
+/**
+ * Cancels a request nothing published yet; otherwise its row as it stands. A publication holds its request row before it
+ * locks the counters (protocol.ts), so this never waits for that row while it holds them: it lets go and tries again.
+ */
 export async function cancelWriteRequest(engine: BrainEngine, principal: Principal, requestId: string,
   opts: { authorize?: (tx: BrainEngine, row: WriteRequest) => Promise<void> } = {}): Promise<WriteRequest | null> {
   const row = await getWriteRequest(engine, principal, requestId);
   if (!row) return null;
-  return engine.transaction(async tx => {
-    await declarePersistenceProtocol(tx);
-    await authorizeStoredRequest(tx, row, true);
-    await lockCounters(tx, ['brain', principalKey(principal), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
-    const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [row.id]);
-    if (!current) return null;
-    await opts.authorize?.(tx, current);
-    if (isTerminal(current)) return current;
-    // A persisted recovery record means publication may have begun even when
-    // the final transaction's publication_started flag was rolled back.
-    if (current.publication_started || current.recovery) return current;
-    return completeWrite(tx, current, 'cancelled', {}, { code: 'cancelled', message: 'Cancelled before publication.' });
-  });
+  for (const deadline = Date.now() + CANCEL_WAIT_MS;;) {
+    const { current, held } = await engine.transaction(async tx => {
+      await tx.requireSynchronousCommit();
+      await declarePersistenceProtocol(tx);
+      await authorizeStoredRequest(tx, row, true);
+      await lockCounters(tx, ['brain', principalKey(principal), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
+      const [locked] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR NO KEY UPDATE SKIP LOCKED', [row.id]);
+      const current = locked ?? await getWriteRequestById(tx, row.id);
+      if (!current) return { current: null, held: false };
+      await opts.authorize?.(tx, current);
+      // A persisted recovery record means publication may have begun even when
+      // the final transaction's publication_started flag was rolled back.
+      if (isTerminal(current) || current.publication_started || current.recovery) return { current, held: false };
+      if (!locked) return { current, held: true };
+      return { current: await completeWrite(tx, current, 'cancelled', {}, { code: 'cancelled', message: 'Cancelled before publication.' }, current), held: false };
+    });
+    if (!held || Date.now() > deadline) return current;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
 }
 export { readWriterDiagnostics as writerDiagnostics } from './diagnostics.ts';

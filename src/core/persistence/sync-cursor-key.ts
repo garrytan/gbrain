@@ -32,6 +32,7 @@ import { isTerminal, principalKey, requestPrincipal, type WriteRequest } from '.
 import { clearManagedSyncFailureAfterSuccess } from './sync-failures.ts';
 import { assertDrainLease } from './sync-lease.ts';
 import { faultPoint } from './fault-points.ts';
+import { declarePersistenceProtocol } from './protocol.ts';
 import { SYNC_SLICE_OP } from './sync-slices.ts';
 import { passFingerprint } from './sync-pass-row.ts';
 
@@ -182,13 +183,16 @@ async function supersede(engine: BrainEngine, row: CursorRow, input: { sourceId:
   const busy = open.find(request => request.state !== 'queued' || request.recovery || request.publication_started);
   if (busy) return busy;
   // One row per transaction, as `cancelRows` does: holding several request rows at once deadlocks against claim renewals.
+  // A row somebody holds is claimed or publishing: it is left alone, never waited for with the counters held (protocol.ts).
   for (const request of open) {
     await engine.transaction(async tx => {
+      await tx.requireSynchronousCommit();
+      await declarePersistenceProtocol(tx);
       await lockCounters(tx, ['brain', principalKey(requestPrincipal(request)), ...(request.worktree_id ? [`worktree:${request.worktree_id}`] : [])]);
       await input.fence(tx);
-      const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [request.id]);
+      const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR NO KEY UPDATE SKIP LOCKED', [request.id]);
       if (!current || isTerminal(current) || current.execution_token !== request.execution_token || current.publication_started || current.recovery) return;
-      await completeWrite(tx, current, 'cancelled', {}, { code: 'cancelled', message: SUPERSEDED_BY_ADOPTION_MESSAGE, detail: { superseded_cursor: row.key } });
+      await completeWrite(tx, current, 'cancelled', {}, { code: 'cancelled', message: SUPERSEDED_BY_ADOPTION_MESSAGE, detail: { superseded_cursor: row.key } }, current);
     });
   }
   const retired = await retireManagedSyncOrphan(engine, { kind: 'unfinished_cursor', cursor_key: row.key, run_id: row.run_id, source_id: input.sourceId,

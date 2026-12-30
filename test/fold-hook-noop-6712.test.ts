@@ -42,6 +42,8 @@
  * that statement changed in both entries; same position, same order.
  * #14793: on Postgres the publication's opening statement marks its idle bound as its own, and the statement that creates missing counter rows also
  * bounds how long the rows may be held. Only those two statements changed in both Postgres entries; same positions, same order.
+ * #11880: the publication locks the counters after the page and its file, right before its effects, so the two statements that create and
+ * lock the counter rows moved there; the completion names the columns it returns, without the intent. No other statement changed or moved.
  * CAPTURE_FOLD_NOOP=1 rewrites the fixture for the engine under test (only ever from the pre-hook commit).
  */
 import { describe, expect, test } from 'bun:test';
