@@ -906,7 +906,7 @@ function committedAsOnDisk(path: string, disk: Bytes, deleted: boolean): boolean
     const head = readTreeBlobs(gitRoot, 'HEAD', [gitPath]).get(gitPath);
     if (deleted) return !head;
     return !!head && disk !== null && 'bytes' in disk && gitBlobOid(disk.bytes, head.oid.length === 64 ? 'sha256' : 'sha1') === head.oid;
-  } catch { return false; }
+  } catch { return false; } // silent-read-ok: when Git can't answer, the caller waits for a quiet file instead
 }
 
 /**

@@ -107,6 +107,14 @@ function removeCutOffStage(stage: RecoveryStagingFile): boolean {
   return true;
 }
 
+/** Removes a stage that holds its recorded bytes, or one that was cut off when `mayBeCutOff`. */
+function removeVerifiedStage(stage: RecoveryStagingFile, mayBeCutOff: boolean): void {
+  try { withVerifiedStage(stage, () => unlinkSync(stage.path)); }
+  catch (error) {
+    if (!mayBeCutOff || !(error instanceof OperationError) || error.code !== 'unexpected_staging_bytes' || !removeCutOffStage(stage)) throw error;
+  }
+}
+
 /**
  * Called under the owner lock. Partial/unknown stages are preserved, never guessed, until they are quiet
  * (`removeCutOffStage`), with two exceptions that hold no bytes recovery needs: a before stage's copy still under its temporary name (`beforeStageCopyPath`: the copy was never
@@ -124,10 +132,7 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
       if (opts.keepBefore) continue;
       if (opts.priorIntact) { removeUnread(stage.path); continue; }
     }
-    try { withVerifiedStage(stage, () => unlinkSync(stage.path)); }
-    catch (error) {
-      if (stage === before || !(error instanceof OperationError) || error.code !== 'unexpected_staging_bytes' || !removeCutOffStage(stage)) throw error;
-    }
+    removeVerifiedStage(stage, stage !== before);
     flushParent(stage.path);
   }
 }
