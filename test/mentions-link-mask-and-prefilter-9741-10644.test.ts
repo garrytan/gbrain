@@ -99,8 +99,8 @@ describe('mention link-syntax & balanced-paren URL masking (#9741)', () => {
     expect(performance.now() - t0).toBeLessThan(1_000);
   });
 
-  test('MENTION_EXTRACTOR_VERSION is bumped to 8 in versions.ts and re-exported without shadowing', () => {
-    expect(CANONICAL_VERSION).toBe(8);
+  test('MENTION_EXTRACTOR_VERSION is bumped to 9 in versions.ts and re-exported without shadowing', () => {
+    expect(CANONICAL_VERSION).toBe(9);
     expect(PASS_VERSION).toBe(CANONICAL_VERSION);
   });
 });

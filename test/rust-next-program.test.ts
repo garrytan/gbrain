@@ -2,7 +2,7 @@
  * Where the program of the opt-in Rust engine comes from: fetched from gbrain's own release at first use, checked, and kept.
  *
  * 1. Protects: nobody runs a program that wasn't built by our release, or one of another release; a brain keeps working when there is no network;
- *    and after an upgrade the engine of the new release takes over from one that still runs.
+ *    after an upgrade the engine of the new release takes over from one that still runs; and who goes back a release can still use his brain.
  * 2. Fails when: a file with another digest, builder or name is unpacked or started, a failed fetch leaves something behind, a program that a person
  *    chose is replaced, or an older engine goes on answering although the newer one is here.
  * 3. No engine and no network: the "programs" are shell scripts that say what the real one says, and the release is a stand-in.
@@ -173,6 +173,26 @@ describe('a brain whose engine still runs from before an upgrade', () => {
       rmSync(join(dir(), 'engine.sock'), { force: true });
     }
     expect(existsSync(started)).toBe(false);
+  });
+
+  test('that a later release raised is opened by the later program that is still here, once its owner went back', async () => {
+    mkdirSync(dir());
+    const put = (release: string, program: string) => { mkdirSync(join(home, 'engines', release), { recursive: true }); writeFileSync(join(home, 'engines', release, 'gbrain-engine'), program, { mode: 0o700 }); };
+    /** Answers like the real one, for five seconds. */
+    const answers = (its: string) => `#!${process.execPath}
+      const answer = JSON.stringify({ engine: { release: '${its}' }, status: { pages_indexed: 3, sources: {} } }) + '\\n';
+      require('node:net').createServer(s => s.on('data', () => s.write(answer))).listen(process.argv[3] + '/engine.sock');
+      setTimeout(() => process.exit(), 5000);\n`;
+    const tooOld = '#!/bin/sh\nexit 76\n';
+    put(VERSION, tooOld);
+    put('0.1.0.0', answers('0.1.0.0'));
+    expect(await doctor()).toMatchObject({ status: 'fail', message: expect.stringContaining('update gbrain to that release or a later one') });
+    put('9999.0.0.0', answers('9999.0.0.0'));
+    expect(await doctor({ rust_next_bin: join(home, 'engines', VERSION, 'gbrain-engine') })).toMatchObject({ status: 'fail', message: expect.stringContaining('If a later gbrain used it, use the program of that release') });
+    put(VERSION, '#!/bin/sh\nexit 1\n');
+    expect(await doctor()).toMatchObject({ status: 'fail', message: expect.stringContaining('didn\'t start') });
+    put(VERSION, tooOld);
+    expect(await doctor()).toMatchObject({ status: 'ok', message: expect.stringContaining('of release 9999.0.0.0') });
   });
 
   test('doctor, engine status, init and post-upgrade know what it is and change nothing', async () => {

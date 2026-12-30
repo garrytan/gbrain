@@ -14,7 +14,7 @@ import { isDue } from '../../core/rust-next/backup-settings.ts';
 import { isRustNext } from '../../core/rust-next/kind.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { spawn } from '../../core/spawn.ts';
-import { archiveState } from './archive.ts';
+import { archiveState, savesByItself } from './archive.ts';
 import { keeper, rustNextConfig } from './client.ts';
 import { onlyTheHost, read, usage } from './sources.ts';
 
@@ -27,7 +27,7 @@ const STEPS: Step[] = [
   // Once a day. One that failed is tried again later that day, not each hour: a disk without room stays so.
   { name: 'backup', args: ['engine', 'backup'], everyMs: 6 * HOUR, when: (dir, config) => isDue(config, dir) },
   // Once it's turned on or was run by hand.
-  { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => { const { off, timezone } = archiveState(dir); return off === false || off === undefined && timezone !== undefined; } },
+  { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => savesByItself(archiveState(dir)) },
 ];
 export interface Went { at: string; ok: boolean; seconds: number; /** What it said when it failed. */ said?: string }
 const file = (dir: string) => join(dir, 'autopilot.json');

@@ -179,7 +179,7 @@ export class BringOver {
       const all: Copied = { counted: since === 'closed' ? await countAgain(tx) : {}, seen, sent: kept.sent!, found: kept.found, again: kept.again };
       if (since === 'closed') {
         const beside = await countBeside(tx, closed);
-        all.sent = { ...all.sent, hidden_entries: beside.entries, hidden_takes: beside.takes };
+        all.sent = { ...all.sent, hidden_entries: beside.entries, hidden_takes: beside.takes, hidden_links: beside.links };
       }
       // Whoever runs it again after a difference has all of it compared again.
       if (!isSame(all)) kept.found = null;

@@ -2,7 +2,7 @@ import type { PageReadScope, PageReadPolicy, AdjacencyRow, RelationalFanoutOpts,
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { chunkGenerationProbe, currentTextProjectionFilter, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
 import { hasReadPolicy, originBackedLinkCutoffSql, originlessLinkVisibleAtCutoffSql, pageReadFilter, takeActiveAtCutoffSql, takeEffectiveTimestampSql } from './read-policy-sql.ts';
-import { ownerWidened } from './private-visibility.ts';
+import { closedLinkFilterForCaller, ownerWidened } from './private-visibility.ts';
 import { relationshipFilterSql } from '../link-validity.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
@@ -39,7 +39,7 @@ function originFilter(scope: PageReadScope | undefined, params: unknown[], fromA
     ? originlessLinkCutoffSql('l', fromAlias, toAlias, scope, params)
     : 'l.origin_page_id IS NULL';
   const originBacked = originBackedCutoffSql('l', scope, params);
-  return `(${originless} OR (EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${filter})${originBacked}))`;
+  return `(${originless} OR (EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${filter})${originBacked}))${scope?.excludePrivate ? ` AND ${closedLinkFilterForCaller('l')}` : ''}`;
 }
 
 /** Authorize graph seeds, hops and edge origins before ranking or emitting paths. */
@@ -150,13 +150,14 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   const byId = (idExpr: string) => `(SELECT * FROM pages WHERE id = ${idExpr} OFFSET 0)`;
   const policy: PageReadPolicy = opts;
   const params: unknown[] = [opts.linkTypes, opts.subjectTypes, opts.objectTypes, opts.degreeLinkTypes, Math.max(1, Math.min(opts.neighborCap, 1000))];
+  const closed = (alias: string) => policy.excludePrivate ? ` AND ${closedLinkFilterForCaller(alias)}` : '';
   const branch = (frontierCol: 'from_page_id' | 'to_page_id', a: string) => {
     const pf = pageReadFilter(`${a}f`, policy, params, true);
     const pt = pageReadFilter(`${a}t`, policy, params, true);
     const og = pageReadFilter(`${a}g`, policy, params, true);
     const originless = originlessLinkCutoffSql(`${a}l`, `${a}f`, `${a}t`, policy, params);
     const originBacked = originBackedCutoffSql(`${a}l`, policy, params);
-    const origin = `(${originless} OR (EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og})${originBacked}))`;
+    const origin = `(${originless} OR (EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og})${originBacked}))${closed(`${a}l`)}`;
     const live = opts.temporal ? `AND ${relationshipFilterSql(`${a}l`, { ...opts.temporal, excludePrivate: opts.excludePrivate }, params)}` : '';
     return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
         ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
@@ -177,7 +178,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   const dg = pageReadFilter('dg', policy, params, true);
   const degOriginless = originlessLinkCutoffSql('dn', 'f', 'nb', policy, params);
   const degOriginBacked = originBackedCutoffSql('dn', policy, params);
-  const degreeLive = opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate }, params)}` : '';
+  const degreeLive = `${opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate }, params)}` : ''}${closed('dl')}`;
   const ev = pageReadFilter('ev', policy, params, true);
   // GST-3058: the owner's own direct remote call reads the stored context (ownerWidened); one whose credential names a holders list still skips takes-bearing evidence.
   const textGate = !requiresSafeChunks(policy) ? ''

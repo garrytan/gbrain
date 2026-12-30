@@ -20,7 +20,7 @@ import { claimKeySql } from './questions/contradictions.ts';
 import { CONVERSATION_SLOT_SQL } from './chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from './facts/gone-page-facts.ts';
 import { quarantineFilterFragment } from './quarantine.ts';
-import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
+import { closedLinkFilterForCaller, privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
 import { ENDED_FACT_SQL } from './search/fact-relevance.ts';
 import { projectionEligibleSql } from './eligibility/sql.ts';
 
@@ -114,7 +114,7 @@ async function entityPages(engine: BrainEngine, e: EntityRow, o: ViewReadOpts): 
      WHERE p.source_id = $1 AND p.body_storage = 'inline' AND ${readablePage('p')} ${pageGate('p', o)}
        AND ($5::text[] IS NULL OR p.slug LIKE ANY($5::text[]))
        AND (p.slug = $2 OR p.compiled_truth ~* $3
-         OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)))
+         OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer${o.excludePrivate ? ` AND ${closedLinkFilterForCaller('l')}` : ''})))
      ORDER BY (p.slug = $2) DESC, COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${VIEWS_MAX_PAGES}`,
     [e.source_id, e.slug, pattern, e.id, o.allowedSlugLike ?? null]);
   return rows.filter(r => !o.pageAllowed || o.pageAllowed(r.slug));

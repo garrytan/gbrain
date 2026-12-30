@@ -575,7 +575,9 @@ CREATE INDEX IF NOT EXISTS idx_code_edges_symbol_from_symbol
 --                       them because internal writers use them. See operations.ts.
 --   origin_page_id    — for link_source='frontmatter', the page whose YAML
 --                       frontmatter created this edge; scopes reconciliation
---   origin_field      — the frontmatter field name (e.g. 'key_people')
+--   origin_field      — the frontmatter field name (e.g. 'key_people'), or, for a link
+--                       that only text not everybody reads states, 'private_fact' or
+--                       'closed_text' (src/core/closed-mark.ts)
 --
 -- The unique constraint includes link_source + origin_page_id so a manual edge
 -- and a frontmatter-derived edge with the same (from, to, type) tuple coexist.

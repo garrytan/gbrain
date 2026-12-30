@@ -31,6 +31,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import { PageMissingError } from '../core/engine-errors.ts';
 import type { Page } from '../core/types.ts';
 import { extractCodeRefs, type CodeRef } from '../core/link-extraction.ts';
+import { closedRank, type ClosedMark } from '../core/closed-mark.ts';
+import { blankClosed, closedRanges, unclosedAt } from '../core/closed-text.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
 import { bodyLines } from '../core/page-body/segment-lines.ts';
@@ -54,21 +56,41 @@ export interface ReconcileLinksResult {
  * Code refs of a page's `${compiled_truth}\n${timeline}`, first occurrence of each path, in text order. A segmented
  * page is read a block of lines at a time; `index` stays an offset into the joined text.
  */
-async function pageCodeRefs(engine: BrainEngine, page: Page): Promise<CodeRef[]> {
-  if (!isSegmentedPage(page)) return extractCodeRefs((page.compiled_truth || '') + '\n' + (page.timeline || ''));
-  const seen = new Set<string>();
-  const refs: CodeRef[] = [];
-  let at = 0;
-  for await (const lines of bodyLines(engine, page)) {
-    const text = lines.join('\n');
-    for (const ref of extractCodeRefs(text)) {
-      if (seen.has(ref.path)) continue;
-      seen.add(ref.path);
-      refs.push({ path: Buffer.from(ref.path, 'utf8').toString('utf8'), line: ref.line, index: ref.index + at });
+async function pageCodeRefs(engine: BrainEngine, page: Page): Promise<PlacedCodeRef[]> {
+  if (!isSegmentedPage(page)) return placedCodeRefs((page.compiled_truth || '') + '\n' + (page.timeline || ''));
+  const refs = new Map<string, PlacedCodeRef>();
+  let at = 0, held = '', rest = false;
+  const take = (text: string) => {
+    for (const ref of placedCodeRefs(text)) {
+      const mark = rest ? 'closed_text' : ref.mark, prior = refs.get(ref.path);
+      if (prior && closedRank(prior.mark) <= closedRank(mark)) continue;
+      const path = Buffer.from(ref.path, 'utf8').toString('utf8');
+      refs.set(path, { path, line: ref.line, index: ref.index + at, mark });
     }
     at += text.length + 1;
+  };
+  // A block starts outside a table, so its last line, which comes with the next block, closes one; a marker that is still open then is never closed.
+  for await (const lines of bodyLines(engine, page)) {
+    const before = held.length;
+    held += lines.join('\n');
+    const unclosed: number = rest ? -1 : unclosedAt(held);
+    if (unclosed >= before) { held += '\n'; continue; }
+    take(held);
+    held = '';
+    rest ||= unclosed !== -1;
   }
-  return refs;
+  if (held) take(held);
+  return [...refs.values()];
+}
+
+type PlacedCodeRef = CodeRef & { mark?: ClosedMark };
+/** `text`'s code refs, each from the most open place that names it, with the mark of a closed one (closed-text.ts). */
+function placedCodeRefs(text: string): PlacedCodeRef[] {
+  const refs = extractCodeRefs(text), closed = refs.length ? closedRanges(text) : [];
+  if (!closed.length) return refs;
+  const open = new Map(extractCodeRefs(blankClosed(text, closed)).map(ref => [ref.path, ref]));
+  const own = new Map(extractCodeRefs(blankClosed(text, closed, 'closed_text')).map(ref => [ref.path, ref]));
+  return refs.map(ref => open.get(ref.path) ?? (own.has(ref.path) ? { ...own.get(ref.path)!, mark: 'private_fact' } : { ...ref, mark: 'closed_text' }));
 }
 
 export interface ReconcileLinksOpts {
@@ -144,7 +166,7 @@ export async function runReconcileLinks(
       progress.tick(1, mdSlug);
       continue;
     }
-    let refs: CodeRef[];
+    let refs: PlacedCodeRef[];
     try {
       refs = await pageCodeRefs(engine, page);
     } catch (e: unknown) {
@@ -173,8 +195,8 @@ export async function runReconcileLinks(
         // if codeSlug isn't a page yet (benign — counted below). Source-
         // qualified per opts.sourceId; same-source assumption mirrors the
         // import-file.ts:303 doc↔impl auto-link.
-        await engine.addLink(mdSlug, codeSlug, ctx, 'documents', 'markdown', mdSlug, 'compiled_truth', linkOpts); // gbrain-allow-direct-insert: gbrain reconcile-links command — code-graph reconciliation from markdown references
-        await engine.addLink(codeSlug, mdSlug, ref.path, 'documented_by', 'markdown', mdSlug, 'compiled_truth', linkOpts); // gbrain-allow-direct-insert: gbrain reconcile-links command — reverse documented_by edge
+        await engine.addLink(mdSlug, codeSlug, ctx, 'documents', 'markdown', mdSlug, ref.mark ?? 'compiled_truth', linkOpts); // gbrain-allow-direct-insert: gbrain reconcile-links command — code-graph reconciliation from markdown references
+        await engine.addLink(codeSlug, mdSlug, ref.path, 'documented_by', 'markdown', mdSlug, ref.mark ?? 'compiled_truth', linkOpts); // gbrain-allow-direct-insert: gbrain reconcile-links command — reverse documented_by edge
       } catch (e: unknown) {
         // A missing code page is expected and counted; any other write failure fails the run.
         if (!(e instanceof PageMissingError)) {

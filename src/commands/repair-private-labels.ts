@@ -31,13 +31,16 @@ export function ledgerAt<Line>(path: string, ownDir: boolean): { path: string; l
     try { lines.push(JSON.parse(text)); } catch { unreadable++; }
   }
   return { path, lines, unreadable, record(line) {
-    if (ownDir) {
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      chmodSync(dirname(path), 0o700);
-    }
+    if (ownDir) privateDir(path);
     appendFileSync(path, `${tornTail(path) ? '\n' : ''}${JSON.stringify(line)}\n`, { mode: 0o600 });
     chmodSync(path, 0o600);
   } };
+}
+
+/** The folder of a file of gbrain's own, 0700. */
+export function privateDir(path: string): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  chmodSync(dirname(path), 0o700);
 }
 
 /** A ledger whose last line a crash cut off: the next line starts on a fresh one, so it stays readable. */

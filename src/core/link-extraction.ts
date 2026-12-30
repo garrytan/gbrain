@@ -16,6 +16,8 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
+import { closedMarkAt, closedRanges, closesTheRest } from './closed-text.ts';
+import { keepMostOpen } from './closed-mark.ts';
 import { ENTITY_REF_RE, barePathMatches, entityRefMatches, fileLinkMatches, fileWikilinkMatches, genericWikilinkMatches,
   labelWikilinkMatches, qualifiedWikilinkMatches, sameDirMatches, wikilinkMatches, wikilinkSpanMatches } from './link-patterns.ts';
 import { datedLines, hasExplicit, narrativeRefs } from './link-temporal-evidence.ts';
@@ -570,7 +572,7 @@ export interface LinkCandidate {
    * created (never touching edges other pages authored).
    */
   originSlug?: string;
-  /** Frontmatter field name (e.g. 'key_people'), for debug + unresolved report. */
+  /** Frontmatter field name (e.g. 'key_people'), for debug + unresolved report; for a body link, the mark of closed text (closed-text.ts). */
   originField?: string;
   /**
    * The authored reference this candidate came from (a markdown link or a
@@ -764,20 +766,27 @@ export interface BodyLinkCandidate { pass: number; index: number; candidate: Lin
  * (`index`, authored-ref keys) are shifted by `offset` into the page's coordinates.
  */
 export async function extractBodyLinks(slug: string, content: string, pageType: PageType, resolver: SlugResolver,
-  opts: ExtractPageLinksOptions = {}): Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean }> {
+  opts: ExtractPageLinksOptions = {}): Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean; closesTheRest?: boolean }> {
   let resumedAt = performance.now();
   const pause = async () => {
     if (performance.now() - resumedAt < PAUSE_AFTER_MS) return;
     await new Promise<void>(resolve => setTimeout(resolve, 0));
     resumedAt = performance.now();
   };
+  // Read from the block alone: a table never crosses a cut, and a window can cut one in the text around its block.
+  const ownText = opts.window ? content.slice(opts.window.start, opts.window.end) : content;
+  const closed = closedRanges(ownText);
+  const ownStart = opts.window?.start ?? 0;
   // The links fence is projected as its own edges (links-fence-projection.ts); its cells are not body references.
   content = withScanLimit(() => maskLinksFence(content));
   const links: BodyLinkCandidate[] = [];
   const shift = opts.window?.offset ?? 0;
   const inWindow = (idx: number) => !opts.window || (idx >= opts.window.start && idx < opts.window.end);
   let pass = 0;
-  const candidates = { push: (candidate: LinkCandidate, idx: number) => links.push({ pass, index: idx + shift, candidate }) };
+  const candidates = { push: (candidate: LinkCandidate, idx: number) => {
+    const originField = closedMarkAt(closed, idx - ownStart);
+    links.push({ pass, index: idx + shift, candidate: originField ? { ...candidate, originField } : candidate });
+  } };
 
   const isAttendancePage = !isRetiredPageFrontmatter(opts.frontmatter) && isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const attendancePending = new Set<number>();
@@ -1007,7 +1016,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       }, item.index);
     }
   }
-  return { links, attendanceComplete: [...attendancePending].every(index => attendanceResolved.has(index) && !attendanceAmbiguous.has(index)) };
+  return { links, ...(opts.window && closed.length && closesTheRest(ownText) ? { closesTheRest: true } : {}), attendanceComplete: [...attendancePending].every(index => attendanceResolved.has(index) && !attendanceAmbiguous.has(index)) };
 }
 
 /** extractPageLinks' frontmatter-derived candidates; none with `skipFrontmatter`. */
@@ -1034,22 +1043,14 @@ export function candidateKey(c: LinkCandidate): string {
 
 export function dedupeCandidates(candidates: LinkCandidate[]): LinkCandidate[] {
   // Within-page dedup: same (fromSlug, targetSlug, linkType, linkSource)
-  // collapses to one entry. First occurrence wins.
+  // collapses to one entry. First occurrence wins, unless a later one stands in more open text (closed-text.ts).
   // Issue #972 (codex P2d, decided): a qualified `[[companies/acme]]` (typed
   // markdown edge) and a bare `[[acme]]` (wikilink-resolved edge) to the SAME
   // target are KEPT as separate rows — they carry different provenance
   // (link_source) and link_type, and the audit trail (which kind of reference
   // created the edge) is worth more than collapsing them. graph-query callers
   // that want a unique target set dedup on to_slug themselves.
-  const seen = new Set<string>();
-  const result: LinkCandidate[] = [];
-  for (const c of candidates) {
-    const key = candidateKey(c);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(c);
-  }
-  return result;
+  return keepMostOpen(candidates, candidateKey, c => c.originField);
 }
 
 export function resolvedLinkCandidate(candidate: LinkCandidate, originSlug: string, originSourceId: string,

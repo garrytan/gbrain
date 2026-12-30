@@ -9,7 +9,7 @@ import { endedWithoutInputSql } from '../facts/private-fact-pages.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { buildVisibilityClause } from '../search/sql-ranking.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
-import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { closedWantedFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { BrainEngine } from '../engine.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -298,7 +298,7 @@ interface WantedPageRawRow {
 export async function listWantedPages(raw: EngineRawRead, opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }> {
   const scope = opts.sourceIds?.length ? sqlFragment` AND o.source_id = ANY(${opts.sourceIds}::text[])`
     : opts.sourceId ? sqlFragment` AND o.source_id = ${opts.sourceId}` : sqlFragment``;
-  const originPrivacy = trustedSql(opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('o')}` : '');
+  const originPrivacy = trustedSql(opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('o')} AND ${closedWantedFilterForCaller('w')}` : '');
   const matchPrivacy = trustedSql(opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('m')}` : '');
   const base = sqlFragment`WITH wanted AS (
       SELECT w.target_source_id, w.target_ref, w.ref_kind, w.link_type, w.first_seen_at, w.checked_at,
