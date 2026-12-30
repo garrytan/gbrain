@@ -4,7 +4,8 @@
  * reads while preserving the exact canonical `operations` order and behavior.
  */
 import type { Operation, OperationContext, ParamDef } from './contract.ts';
-import { localFederatedScope, sourceScopeOpts } from './context.ts';
+import { federatedSearchScope } from './context.ts';
+import { ALL_SOURCES, NO_SOURCES } from '../source-id.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 
 export const STATS_BY_PARAMS: Record<string, ParamDef> = {
@@ -23,13 +24,20 @@ export function wantsStatsBy(p: Record<string, unknown>): boolean {
 /**
  * #4592: the #4433 ladder, shared by the three diagnostic aggregates
  * (get_stats / get_health / get_brain_identity). Trusted local CLI keeps the
- * brain-wide view; every remote caller is confined to sourceScopeOpts(ctx)
- * (federated array > scalar > the unmatchable __all__ sentinel, which
- * fail-closes to zeros). Aggregates leak by subtraction, so they scope like
- * reads.
+ * brain-wide view; every other caller counts the sources its reads without a
+ * source_id span (federatedSearchScope, #14949: grant > federated set of a
+ * connection with no grant > bound source > the unmatchable __all__ sentinel,
+ * which fail-closes to zeros). Aggregates leak by subtraction, so they scope
+ * like reads.
  */
 export function diagnosticScope(ctx: OperationContext): { sourceId?: string; sourceIds?: string[] } {
-  return !appliesRemoteReadPolicy(ctx.remote) ? {} : ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
+  return appliesRemoteReadPolicy(ctx.remote) ? federatedSearchScope(ctx) : {};
+}
+
+/** #14949: the sources a confined answer's counters cover; nothing for the brain-wide view. */
+export function countedSources(scope: { sourceId?: string; sourceIds?: string[] }): { counted_sources?: string[] } {
+  const ids = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
+  return ids === undefined ? {} : { counted_sources: ids.filter(id => id !== ALL_SOURCES && id !== NO_SOURCES) };
 }
 
 const get_stats: Operation = {
@@ -37,12 +45,13 @@ const get_stats: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. ' +
+  description: 'Brain statistics (page count, chunk count, etc.) — remote callers see counters over the sources they can read, listed in counted_sources. ' +
     'Pass by (source, type or source,type), since or collapse_aliases for live page counts per group instead, with distinct-slug totals so cross-source twins are not double counted.',
   params: STATS_BY_PARAMS,
   handler: async (ctx, p) => {
-    if (wantsStatsBy(p)) return (await import('./stats-by.ts')).statsBy(ctx, p, diagnosticScope(ctx));
-    return ctx.engine.getStats(diagnosticScope(ctx));
+    const scope = diagnosticScope(ctx);
+    const stats = wantsStatsBy(p) ? await (await import('./stats-by.ts')).statsBy(ctx, p, scope) : await ctx.engine.getStats(scope);
+    return { ...stats, ...countedSources(scope) };
   },
   scope: 'admin',
   cliHints: { name: 'stats' },
