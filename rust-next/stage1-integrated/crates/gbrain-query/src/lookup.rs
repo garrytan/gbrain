@@ -5,7 +5,8 @@
 use gbrain_records::rows::Page;
 use gbrain_search::Pages;
 use gbrain_steps::day::{Day, Span, Zone};
-use gbrain_steps::name_key;
+use gbrain_steps::names::{name_key, spelling};
+use gbrain_steps::Has;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -29,7 +30,7 @@ struct Held {
 }
 
 struct Of {
-    names: Vec<String>,
+    names: Vec<Called>,
     /// Its day, with the date as written.
     day: Option<Dated>,
     slug: Box<str>,
@@ -37,6 +38,13 @@ struct Of {
     /// When it was made and last changed, in microseconds since 1970. `UNKNOWN` if nobody knows.
     made: i64,
     changed: i64,
+}
+/// One name of a page.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Called {
+    key: Box<str>,
+    spelling: u32,
+    alias: bool,
 }
 /// The pages of one name. Nearly always that's one, and in a big brain there are millions of names.
 enum Few {
@@ -103,13 +111,14 @@ pub struct Entry {
 }
 impl Entry {
     pub fn new(page: &Page) -> Self {
-        let mut names: Vec<String> = names(page).iter().map(|(n, _)| name_key(n)).filter(|k| !k.is_empty()).collect();
+        let called = |(n, alias): (String, bool)| Called { key: name_key(&n).into(), spelling: spelling(&n), alias };
+        let mut names: Vec<Called> = names(page).into_iter().map(called).filter(|n| !n.key.is_empty()).collect();
         names.sort_unstable();
         names.dedup();
         let [made, changed] = [&page.created_at, &page.updated_at].map(|t| micros(t).unwrap_or(UNKNOWN));
         let day = date(page).and_then(|d| Some((Day::parse(d)?, d.to_owned())));
         Self {
-            hashes: names.iter().map(|n| hash(n)).collect(),
+            hashes: names.iter().map(|n| hash(&n.key)).collect(),
             of: Of { names, day, slug: page.slug.as_str().into(), source: Arc::default(), made, changed },
             source: page.source.clone(),
             words_only: never_embedded(page),
@@ -285,8 +294,28 @@ impl Lookup {
 
     pub fn named(&self, key: &str, within: &Pages) -> Pages {
         let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let is_named = |p: &u32| held.of.get(p).is_some_and(|of| of.names.iter().any(|n| n == key));
+        let is_named = |p: &u32| held.of.get(p).is_some_and(|of| of.names.iter().any(|n| *n.key == *key));
         held.names.get(&hash(key)).map_or_else(Pages::new, |p| p.within(within)).iter().filter(is_named).collect()
+    }
+
+    /// The names with this key, by page, without the pages that are never searched.
+    pub fn having(&self, key: &str, within: &Pages) -> Vec<Has> {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let pages = held.names.get(&hash(key)).map_or_else(Pages::new, |p| p.within(within)) - &held.never_searched;
+        let mut out = Vec::new();
+        for page in pages {
+            let names = held.of.get(&page).into_iter().flat_map(|of| &of.names).filter(|n| *n.key == *key);
+            out.extend(names.map(|n| Has { page, alias: n.alias, spelling: n.spelling }));
+        }
+        out
+    }
+
+    /// The first `most` of these pages, by source, slug and number.
+    pub fn first(&self, mut pages: Vec<u32>, most: usize) -> Vec<u32> {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        pages.sort_by_cached_key(|p| (held.of.get(p).map(|of| (&of.source, &of.slug)), *p));
+        pages.truncate(most);
+        pages
     }
 
     /// The `count` pages with the names most like this one, or that have it in them, and how much alike they are. Of those that are as much alike as the
@@ -297,7 +326,7 @@ impl Lookup {
             return Vec::new();
         }
         let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let best = |page: u32| held.of.get(&page)?.names.iter().filter_map(|name| asked.like(name)).reduce(f32::max);
+        let best = |page: u32| held.of.get(&page)?.names.iter().filter_map(|name| asked.like(&name.key)).reduce(f32::max);
         let mut all: Vec<(u32, f32)> = within.iter().filter_map(|p| Some((p, best(p)?))).collect();
         all.sort_by(|a, b| b.1.total_cmp(&a.1));
         let last = all.get(count.saturating_sub(1)).map_or(0.0, |a| a.1);
@@ -378,7 +407,7 @@ impl Held {
             set.remove(number);
         }
         let Some(Of { names, day, .. }) = self.of.remove(&number) else { return };
-        for name in names.iter().map(|n| hash(n)) {
+        for name in names.iter().map(|n| hash(&n.key)) {
             if self.names.get_mut(&name).is_some_and(|pages| pages.remove(number)) {
                 self.names.remove(&name);
             }

@@ -586,7 +586,8 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     // GST-6435 (GBEV-267 P0): added Clause 5 simple-lookup stop rule to GBRAIN_MCP_INSTRUCTIONS.
     // #11606: the put_page writing clause now asks for request_id and wait_ms on every save.
     // #14184: the clause on the one private mark.
-    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('80536959e1430aba9f68784bbb3d2025c66a327a4dcf50953a1ae9f2d99d4a8d');
+    // GBRA-2403: one line on reading many pages in one call.
+    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('82a8606a9972d73c024d9cd445de6c06a5d8f0d7b07b2758b22e95625634399a');
   });
 });
 

@@ -142,6 +142,14 @@ impl Postings {
         self.bytes.len() + self.blocks.len() * size_of::<Block>() + 96
     }
 
+    /// The first block from `block` on that ends at or after `chunk`.
+    pub fn after(&self, block: usize, chunk: u32) -> usize {
+        let rest = &self.blocks[block.min(self.blocks.len())..];
+        // Mostly this one or the next.
+        let near = rest.iter().take(4).position(|b| b.last >= chunk);
+        self.blocks.len() - rest.len() + near.unwrap_or_else(|| rest.partition_point(|b| b.last < chunk))
+    }
+
     /// Reads one block and returns how many chunks it has.
     pub fn block(&self, block: usize, chunks: &mut [u32; BLOCK], often: &mut [u32; BLOCK]) -> usize {
         let (mut before, mut at) = if block == 0 { (u32::MAX, 0) } else { (self.blocks[block - 1].last, self.blocks[block - 1].end as usize) };
@@ -185,8 +193,8 @@ impl Buffer {
     }
 
     /// A copy of the chunks that hold any of these words, and each word's postings among them.
-    pub fn holding(&self, words: &[(u64, u32)]) -> (Table, Vec<Arc<Postings>>) {
-        let lists: Vec<&[(u32, u32)]> = words.iter().map(|(hash, _)| self.terms.get(hash).map_or(&[][..], |l| l)).collect();
+    pub fn holding(&self, words: &[u64]) -> (Table, Vec<Arc<Postings>>) {
+        let lists: Vec<&[(u32, u32)]> = words.iter().map(|hash| self.terms.get(hash).map_or(&[][..], |l| l)).collect();
         let mut old: Vec<u32> = lists.iter().flat_map(|l| l.iter().map(|p| p.0)).collect();
         old.sort_unstable();
         old.dedup();

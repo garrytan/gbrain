@@ -49,9 +49,13 @@ there until you turn them on yourself.
 Anything an earlier gbrain left means the install isn't new, and so does anything
 gbrain can't read: a `~/.gbrain`, a brain in the database, `GBRAIN_DATABASE_URL`, an
 agent already connected to a gbrain, a gbrain service, a brain in a folder of your home
-folder (`~/work/.gbrain`), a shell profile that names a `GBRAIN_` setting or says
-`DO_NOT_TRACK=1`. Nothing turns on there. CI, `DO_NOT_TRACK` and
-`GBRAIN_TELEMETRY=off` also keep it off.
+folder (`~/work/.gbrain`), a shell profile that names a `GBRAIN_` setting. Nothing
+turns on there, and nothing does in CI.
+
+`DO_NOT_TRACK=1` (in the environment or a shell profile) and `GBRAIN_TELEMETRY=off` in
+the environment keep the counts off on a new install, without a notice or a question.
+They change nothing else: setup still adds [GSkills](setup.md#gskills), whose counts
+stay off too.
 
 The shell profiles gbrain reads are `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` in
 your home folder, in `~/.config/zsh` and in the folder `ZDOTDIR` names (in the
