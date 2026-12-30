@@ -108,7 +108,7 @@ export async function readBeforeReset(o: {
         stretches.push(rows);
         if (isRead(entry)) break;
       }
-    } catch (err) {
+    } catch (err) { // silent-read-ok: a message that is not read is counted below, and `unread` reports the session
       rethrowConnection(err);
     }
     if (!isRead(entry)) failed++;
