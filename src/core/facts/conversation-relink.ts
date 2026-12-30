@@ -226,7 +226,10 @@ export async function runConversationRelink(engine: BrainEngine, config: GBrainC
     }
     if (memo) for (const miss of page.misses) await engine.executeRaw(
       `INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
-       VALUES ($1, $2, $3, $4, 'mention', NULL, NULL, NULL, now())
+       SELECT f.source_id, f.id, $3, $4, 'mention', NULL, NULL, NULL, now()
+       FROM facts f
+       WHERE f.source_id = $1 AND f.id = $2 AND ${ACTIVE}
+       FOR UPDATE OF f
        ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = 'mention',
          model = NULL, target_slug = NULL, run_id = NULL, attempted_at = EXCLUDED.attempted_at`, [opts.sourceId, miss.id, CONVERSATION_UNRESOLVED, miss.reason]);
     const changed = page.link.length - linked;
