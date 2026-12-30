@@ -30,6 +30,7 @@ import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { isPrivateSource } from '../access/private-source.ts';
 import { VERSION } from '../../version.ts';
 import { writeRows } from './bring-close.ts';
+import { openPage } from './read-postgres.ts';
 import { censusGitGap, type GitGapPage } from '../../commands/sources-git-gap.ts';
 
 /** What counts where a page and its committed file say different things. */
@@ -288,10 +289,12 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     const filesOf = async (some: ReadonlyArray<{ path: string }>) => { texts.clear(); for (const { path } of some) texts.set(path, readFileSync(join(root, path))); return some.map(({ path }) => texts.get(path)!); };
     const isOurs = (p: GitGapPage) => p.path !== null && ours!.pages.has(p.slug) && !ours!.isStaged(p.path) && isNameOf(p.path, p.slug) && !found.pages.has(Number(p.id)) && !!lstatSync(join(root, p.path), { throwIfNoEntry: false })?.isFile();
     if (since === 'closed' && ours) {
-      await areEqual(engine, source, root, unsettled.filter(isOurs).map(page => ({ path: page.path!, page })), filesOf, ({ path, page }, isEqual) => {
+      const candidates = unsettled.filter(isOurs), limited = isForOne ? new Set<number>() : await limitedOf(engine, candidates.map(p => Number(p.id)));
+      await areEqual(engine, source, root, candidates.map(page => ({ path: page.path!, page })), filesOf, ({ path, page }, isEqual) => {
         if (!isEqual) return true;
         checkout.left[path] = sha256(texts.get(path)!);
-        found.pages.set(Number(page.id), { path, how: 'page', blob: tree.blobs.get(path) });
+        // One that only certain readers get is private on the other side, so it stays in its file. Its owner commits it, if anybody does.
+        found.pages.set(Number(page.id), { path, how: limited.has(Number(page.id)) ? 'beside' : 'page', blob: tree.blobs.get(path) });
         settled.add(page.slug);
         return true;
       });
@@ -346,6 +349,11 @@ async function savedSince(engine: BrainEngine, source: string, since: string, is
   const rows = await engine.executeRaw<{ slug: string; deletes: boolean; done: boolean }>(`SELECT slug, operation = ANY($3::text[]) AS deletes, state = 'committed' AS done FROM persistence_requests WHERE source_id = $1 AND operation <> 'sync'
     AND (state IN ('queued', 'running', 'recovering') OR state = 'committed' AND COALESCE(completed_at, updated_at) >= $2::timestamptz AND outcome->>'noop' IS DISTINCT FROM 'true')`, [source, since, PAGE_REMOVAL_OPERATIONS]);
   return { pages: new Set(rows.map(r => r.slug)), deleted: new Set(rows.filter(r => r.deletes && r.done).map(r => r.slug)), isStaged };
+}
+
+/** Those of these pages that not everybody gets who may read their source. */
+async function limitedOf(engine: BrainEngine, ids: number[]): Promise<Set<number>> {
+  return new Set((await engine.executeRaw<{ id: number }>(`SELECT p.id FROM pages p WHERE p.id = ANY($1::int[]) AND ${openPage('p')} IS NOT TRUE`, [ids])).map(r => Number(r.id)));
 }
 
 const isNameOf = (path: string, slug: string) => isMarkdownFilePath(path) && slugifyPath(path).toLowerCase() === slug;

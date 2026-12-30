@@ -75,16 +75,16 @@ const proposals = (home: string) => inOld(home, e => e.executeRaw<Row>("SELECT i
  * Moves the brain, and saves these while it's copied: another process does, when all rows are in and before they are compared. PGLite has room for one process,
  * so there the move is stopped at that moment, and goes on after the saves.
  */
-async function overWhile(home: string, saves: Save[]) {
+async function overWhile(home: string, saves: Save[], ...more: string[]) {
   const bin = join(home, 'program'), hook = join(home, 'saves.sh'), log = join(home, 'saves.log');
   const lines = saves.map((it, i) => { const from = join(home, `save-${i}`); writeFileSync(from, it.text ?? ''); return `bun --no-env-file src/cli.ts ${argsOf(it).map(a => `'${a}'`).join(' ')} < '${from}' >> '${log}' 2>&1 || echo FAILED >> '${log}'`; });
   writeFileSync(hook, `${lines.join('\n')}\n`);
   writeFileSync(bin, `#!/bin/sh\nif [ "$1" = compare ] && [ ! -e '${hook}.done' ]; then touch '${hook}.done'; ${url ? `sh '${hook}' < /dev/null` : 'exit 1'}; fi\nexec '${PROGRAM}' "$@"\n`, { mode: 0o755 });
   if (!url) {
-    expect((await over(home, bin)).err).toContain('compare stopped');
+    expect((await over(home, bin, ...more)).err).toContain('compare stopped');
     for (const it of saves) await save(home, it);
   }
-  const it = await over(home, bin);
+  const it = await over(home, bin, ...more);
   expect(existsSync(`${hook}.done`)).toBe(true);
   if (url) expect(readFileSync(log, 'utf8')).not.toContain('FAILED');
   return it;
@@ -161,6 +161,44 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     expect([returned.code, returned.err]).toEqual([0, expect.any(String)]);
     expect(await proposals(home)).toEqual([{ id: expect.anything(), action: 'lower_page', status: 'pending', slug: 'people/one-example' }]);
     expect([await get(home, 'notes/after'), await get(home, 'notes/new')]).toEqual([expect.stringContaining('On the Rust engine'), expect.stringContaining('while the brain was copied')]);
+  }, 300_000);
+
+  test('and leaves what it saved for certain readers in its file, uncommitted', async () => {
+    const home = await brain();
+    const listed = (says: string) => `---\ntitle: For Bob\nreadable_by: ["member:bob"]\n---\n\n${says}\n`;
+    for (const name of ['listed', 'listed-still']) write(home, `notes/${name}.md`, listed(`Only Bob reads ${name}.`));
+    write(home, 'ruled/one.md', '# Ruled\n\nThe folder says who reads this.\n');
+    commit(home, 'notes/listed.md', 'notes/listed-still.md', 'ruled/one.md');
+    await inOld(home, async e => {
+      await e.executeRaw("INSERT INTO access_members (id) VALUES ('bob') ON CONFLICT DO NOTHING");
+      await e.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('vault') ON CONFLICT DO NOTHING");
+      await e.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('vault', 'r1', 'ruled/', ARRAY['member:bob'], 1)");
+    });
+    await done(home, ['sync', '--source', 'vault']);
+    const before = git(home, 'rev-parse', 'HEAD').trim();
+    const it = await overWhile(home, [
+      { slug: 'notes/listed', text: listed('Now Bob reads more, in confidence.') },
+      { slug: 'notes/listed-new', text: listed('Bob reads something new, in confidence.') },
+      { slug: 'ruled/one', text: '# Ruled\n\nNow it says more, in confidence.\n' },
+      { slug: 'ruled/new', text: '# Ruled new\n\nIt is new, in confidence.\n' },
+      { slug: 'notes/new', text: '# New\n\nEverybody reads this.\n' },
+    ], '--limited-as-private');
+    expect([it.code, it.err]).toEqual([0, expect.any(String)]);
+    await save(home, { slug: 'notes/after', text: '# After\n\nOn the Rust engine.\n' });
+    await soon(home, () => !!inHead(home, 'notes/new.md'));
+    await soon(home, () => !!inHead(home, 'notes/after.md'));
+    expect(git(home, 'log', '-p', '--format=%B', `${before}..HEAD`)).not.toMatch(/in confidence|visibility: private/);
+    expect(git(home, 'status', '--short')).toBe(' M notes/listed.md\n M ruled/one.md\n?? notes/listed-new.md\n?? notes/secret.md\n?? ruled/new.md\n');
+    for (const slug of ['notes/listed', 'notes/listed-new', 'ruled/one', 'ruled/new']) expect([await get(home, slug), readFileSync(join(notes(home), `${slug}.md`), 'utf8')]).toEqual([expect.stringContaining('in confidence'), expect.stringContaining('in confidence')]);
+    expect(readFileSync(join(notes(home), 'notes/listed.md'), 'utf8')).toContain('member:bob');
+    // He goes on with one of them there, and it comes back with its readers.
+    await save(home, { slug: 'notes/listed', text: listed('And more, in confidence.') });
+    const returned = await back(home);
+    expect([returned.code, returned.err]).toEqual([0, expect.any(String)]);
+    expect(await inOld(home, e => e.executeRaw<Row>("SELECT slug, page_readers AS readers, folder_rule_ids AS rules FROM pages WHERE slug IN ('notes/listed', 'notes/listed-new', 'ruled/one', 'ruled/new') ORDER BY slug")))
+      .toEqual([{ slug: 'notes/listed', readers: ['member:bob'], rules: null }, { slug: 'notes/listed-new', readers: ['member:bob'], rules: null }, { slug: 'ruled/new', readers: null, rules: ['vault:r1'] }, { slug: 'ruled/one', readers: null, rules: ['vault:r1'] }]);
+    expect(await get(home, 'notes/listed')).toContain('And more, in confidence.');
+    expect(git(home, 'log', '-p', '--all', '--format=%B')).not.toContain('in confidence');
   }, 300_000);
 
   test('in a repository whose branches are in a reftable', async () => {

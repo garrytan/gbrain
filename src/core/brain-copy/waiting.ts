@@ -37,7 +37,7 @@ async function textBefore(engine: BrainEngine, row: Raw): Promise<string | null>
   const [page] = await engine.executeRaw<{ slug: string; source: string; type: string; title: string }>('SELECT slug, source_id AS source, type, title FROM pages WHERE id = $1', [row.target_id]);
   if (id == null || !page) return null;
   const was = (await engine.getVersions(page.slug, { sourceId: page.source })).find(v => Number(v.id) === Number(id));
-  return was?.compiled_truth == null ? null : serializeMarkdown(was.frontmatter ?? {}, was.compiled_truth, '', { type: page.type, title: page.title, tags: [] }).trimEnd();
+  return was?.compiled_truth == null || was.body_storage === 'segmented' ? null : serializeMarkdown(was.frontmatter ?? {}, was.compiled_truth, '', { type: page.type, title: page.title, tags: [] }).trimEnd();
 }
 
 /** Writes the list, and says how many it has and where it is. Without anything that waits there is none. */

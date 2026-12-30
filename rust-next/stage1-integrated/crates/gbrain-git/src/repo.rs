@@ -850,6 +850,20 @@ impl Repo {
         new: String,
         ours: Option<&BTreeMap<String, Option<Vec<u8>>>>,
     ) -> Result<String> {
+        let done = self.swap_it(entries, from, new, ours);
+        if self.has_reftable()? {
+            // Our Git has let go of its lock by now. Whoever has it from here on isn't us.
+            let _ = fs::remove_file(self.files.own.join("going"));
+        }
+        done
+    }
+    fn swap_it(
+        &self,
+        entries: &[u8],
+        from: Option<&str>,
+        new: String,
+        ours: Option<&BTreeMap<String, Option<Vec<u8>>>>,
+    ) -> Result<String> {
         const TRIES: usize = 100;
         // Whoever commits all the time is quicker again and again. Then he has to wait once.
         const POLITE: usize = 5;
@@ -1069,14 +1083,17 @@ impl Repo {
             Ok(())
         }
     }
-    /// A reftable has one lock for all branches, and it's empty whoever took it. Ours is one that was left when the branch hadn't got to `going` yet, and that
-    /// nobody lets go of. Others go when they're old.
+    /// A reftable has one lock for all branches, and it's empty whoever took it. Ours is one from the moment in which a pass that didn't end wrote down where the
+    /// branch is `going`, if the branch never got there and nobody lets go of the lock. Others go when they're old.
     fn left_in_reftable(&self, going: &str) -> Result<()> {
         let at = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let when = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        let began = when(&self.files.own.join("going"));
         for folder in self.reftables() {
             let lock = folder.join("tables.list.lock");
             let there = at(&lock);
-            if there.is_some()
+            let after = (began.zip(when(&lock))).and_then(|(b, l)| l.duration_since(b).ok());
+            if after.is_some_and(|t| t < MOMENT)
                 && !going.is_empty()
                 && !self
                     .head()?

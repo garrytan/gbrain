@@ -311,17 +311,33 @@ fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {
     let mut q = Queue::open(&d.0, no_step());
     q.save(&new("s3", "z.md", "z\n"));
     let head = q.repo.head().unwrap();
-    let pass = q.repo.pass(
-        &q.waiting,
-        head.as_deref(),
-        |_| false,
-        |_, _| true,
-        Default::default(),
-    );
-    assert!(pass.is_err() && lock.exists());
-    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    let f = fs::File::options().write(true).open(&lock).unwrap();
-    f.set_modified(long_ago).unwrap();
+    let is_refused = |q: &Queue, head: Option<String>| {
+        let pass = q.repo.pass(
+            &q.waiting,
+            head.as_deref(),
+            |_| false,
+            |_, _| true,
+            Default::default(),
+        );
+        pass.is_err() && lock.exists()
+    };
+    assert!(is_refused(&q, head));
+    // Also if he took our last commit off the branch before, or if a pass was killed some time before he locked it.
+    fs::remove_file(&lock).unwrap();
+    git(&repo, &["commit", "-q", "--amend", "-m", "by hand"]);
+    fs::write(&lock, "").unwrap();
+    let head = q.repo.head().unwrap();
+    assert!(is_refused(&q, head.clone()));
+    let aged = |path: &std::path::Path, secs| {
+        let f = fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
+            .unwrap();
+    };
+    let going = repo.join(".git/gbrain/going");
+    fs::write(&going, "1".repeat(40)).unwrap();
+    aged(&going, 5);
+    assert!(is_refused(&q, head));
+    aged(&lock, 3600);
     let mut q = Queue::open(&d.0, no_step());
     assert_eq!(q.pass(), []);
     clean(&repo);
