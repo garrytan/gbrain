@@ -570,7 +570,7 @@ async function resolveInScope(
     const row = rowByKey.get(keyOf(source_id, slug));
     if (!row || !trust.has(pageKey({ source_id, slug }))) continue;
     if (priorLc) {
-      if (priorLc.includes(slug.toLowerCase())) continue;
+      if (priorNamesSlug(priorLc, slug.toLowerCase())) continue;
       if (suppression === 'slug-and-title') {
         const titleLc = (row.title ?? '').toLowerCase();
         if (titleLc && wholeWordIncludes(priorLc, titleLc)) continue;
@@ -692,6 +692,23 @@ function wholeWordIncludes(haystack: string, needle: string): boolean {
   if (!needle) return false;
   const esc = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|\\W)${esc}(\\W|$)`).test(haystack);
+}
+
+/**
+ * Whether earlier context (lowercased) names this slug, and not only a longer one that contains it:
+ * `companies/acme` is not in `companies/acme-labs` or `companies/acme/notes`, and is in `companies/acme.md`. The
+ * `n` of an escaped line break (JSON tool output) is not part of the slug that follows it. The `[slug] (0.90)` at the
+ * end of a fact line says whom the fact is about; the page itself was not shown there.
+ */
+export function priorNamesSlug(priorLc: string, slugLc: string): boolean {
+  if (!slugLc) return false;
+  for (let at = priorLc.indexOf(slugLc); at !== -1; at = priorLc.indexOf(slugLc, at + 1)) {
+    const end = at + slugLc.length;
+    if (!/(?<!\\)[\p{L}\p{N}\p{M}_-]$/u.test(priorLc.slice(Math.max(0, at - 2), at))
+      && !/^(?:\.(?!md\b))?[\p{L}\p{N}\p{M}_/-]/u.test(priorLc.slice(end, end + 4))
+      && !(priorLc[at - 1] === '[' && /^\] \([01]\.\d\d\)/.test(priorLc.slice(end, end + 8)))) return true;
+  }
+  return false;
 }
 
 /** How an agent on the starter tool list (which does not list get_page) reaches the call a pointer names. */

@@ -1,8 +1,8 @@
 //! The store and its search indexes, kept together: every save reaches both. The engine that will own this isn't there yet. Until it is,
 //! embeddings live only in the index, and a crash can lose those of the last saves. Search then says that it isn't complete.
 
-use crate::lookup::{Lookup, never_embedded};
-use crate::recall::Facts;
+use crate::lookup::{Entry, Lookup, never_embedded};
+use crate::recall::{Facts, Item};
 use crate::records::{Now, Records, put_back};
 use crate::{Search, TITLE};
 use gbrain_records::LOGS;
@@ -120,6 +120,22 @@ pub(crate) fn listed<T: serde::de::DeserializeOwned>(name: &str, kept: &[u8]) ->
     })
 }
 
+/// Puts every page and fact into the lookups, and says which text each page has.
+fn read(records: &Records, lookup: &Lookup, facts: &Facts) -> Result<Vec<(u32, u64)>> {
+    let now = records.now()?;
+    now.from_facts(Item::new)?.into_iter().for_each(|some| facts.fill(some));
+    let mut versions = Vec::new();
+    // Nothing brings one back whose words came from a page that was purged.
+    for some in now.from_pages(|p| (!p.words_purged).then(|| (p.text_lsn, Entry::new(p))))? {
+        lookup.fill(some.into_iter().filter_map(|(page, it)| {
+            let (text_lsn, entry) = it?;
+            versions.push((page, text_lsn));
+            Some((page, entry))
+        }));
+    }
+    Ok(versions)
+}
+
 impl Brain {
     /// Starts a new brain, in a folder only its owner can open. An index has to be opened with all of its columns, so a brain
     /// keeps the ones it is started with.
@@ -215,32 +231,39 @@ impl Brain {
                 p.root = dir.join(&p.root);
             }
         }
-        let records = Records::open(dir, places.as_deref(), follows)?;
+        let records = Records::open(dir, places.as_deref(), follows, is_copy)?;
         let named: Vec<(&str, usize)> = columns
             .iter()
             .map(|(name, dims)| (name.as_str(), *dims))
             .collect();
-        let indexes = Indexes::open(&dir.join("search"), records.of(), &named).map_err(|e| match e.kind() {
+        let (lookup, facts) = (Lookup::default(), Facts::default());
+        let (indexes, versions) = std::thread::scope(|s| {
+            let indexes = s.spawn(|| Indexes::open(&dir.join("search"), records.of(), &named));
+            let versions = read(&records, &lookup, &facts);
+            (indexes.join().expect("opening the indexes"), versions)
+        });
+        let indexes = indexes.map_err(|e| match e.kind() {
             std::io::ErrorKind::ResourceBusy => Error::Refused(format!("brain_in_use: {e}")),
             _ => e.into(),
         })?;
         let brain = Self {
             records,
             indexes,
-            lookup: Lookup::default(),
-            facts: Facts::default(),
+            lookup,
+            facts,
             columns,
             saving: Mutex::default(),
             embedding: Mutex::default(),
             is_copy,
             unflushed: AtomicU64::new(0),
         };
-        brain.compare()?;
+        brain.compare(&versions?)?;
+        brain.records.go();
         Ok(brain)
     }
 
-    /// Fills the lookup, puts what the indexes lack, and removes what the store no longer has.
-    fn compare(&self) -> Result<()> {
+    /// Puts what the indexes lack, and removes what the store no longer has. `versions` is from `read`.
+    fn compare(&self, versions: &[(u32, u64)]) -> Result<()> {
         let now = self.records.now()?;
         let mut gone = self.indexes.text().pages();
         let mut from_before = Vec::new();
@@ -249,26 +272,19 @@ impl Brain {
             gone |= column.pages();
             from_before.extend(column.has_old().then_some(name));
         }
-        now.each_fact(|id, fact| self.facts.put(id, fact))?;
         let mut behind = Vec::new();
-        now.each_page(|page, row| {
-            // Nothing brings it back, and its words came from a page that was purged.
-            if row.words_purged {
-                return Ok(());
-            }
+        for &(page, text_lsn) in versions {
             gone.remove(page);
-            self.lookup.put(page, &row);
             let is_behind = self
                 .indexes
                 .text()
                 .version(page)
-                .is_none_or(|(lsn, _)| lsn != row.text_lsn);
+                .is_none_or(|(lsn, _)| lsn != text_lsn);
             // A crash can have left the words on the disk without the vectors.
             if is_behind || !from_before.is_empty() {
                 behind.push((page, is_behind));
             }
-            Ok(())
-        })?;
+        }
         let mut held = 0;
         for (page, is_behind) in behind {
             let Some(row) = now.page(page.into())? else { continue };
@@ -491,7 +507,7 @@ impl Brain {
     /// wasn't saved with its page can't be made here.
     pub fn finish(&self) -> Result<Waiting> {
         let _one = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        self.compare()?;
+        self.compare(&read(&self.records, &self.lookup, &self.facts)?)?;
         self.flush()?;
         let left = self.count()?;
         if left.unfinished == 0 && !left.files_read {

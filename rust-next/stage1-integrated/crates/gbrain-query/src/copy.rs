@@ -234,9 +234,9 @@ pub(crate) fn copy_of(dir: &Path) -> Result<Option<Begin>> {
     }
 }
 fn is_whole(dir: &Path) -> Result<bool> {
-    Ok(dir.join(RECORDS).exists() && !Store::is_begun(dir, CACHE_BYTES)?)
+    Store::is_whole(dir, CACHE_BYTES)
 }
-/// A copy isn't made again from its files alone: its older versions and the rows that no file says are only in its store.
+/// Whether there is something to open, if it's a copy. That it's whole shows when it's opened.
 pub(crate) fn is_ready(dir: &Path) -> Result<()> {
     if !dir.join(COPY_OF).exists() {
         return Ok(());
@@ -250,13 +250,6 @@ pub(crate) fn is_ready(dir: &Path) -> Result<()> {
         return Err(Error::Refused(format!(
             "copy_damaged: {RECORDS} is missing from this copy, and its files don't have everything that was in it. Put it back, or copy the brain again into an empty folder"
         )));
-    }
-    let whole = is_whole(dir).map_err(crate::records::in_use)?;
-    if !whole {
-        return Err(Error::Refused(
-            "copy_not_finished: this copy was stopped before its end. Run the copy again to go on"
-                .into(),
-        ));
     }
     Ok(())
 }

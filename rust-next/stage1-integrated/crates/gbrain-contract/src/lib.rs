@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 // ============================================================================
 // 1. Format Fence, WAL Framing, Retention & Admission Constants
@@ -100,8 +101,9 @@ pub const MAX_SAFE_INT: u64 = (1_u64 << 53) - 1;
 // 2. Pure-Safe Castagnoli CRC32C (Polynomial 0x82F6_3B78)
 // ============================================================================
 
-const CRC32C_TABLE: [u32; 256] = {
-    let (mut t, mut i) = ([0_u32; 256], 0);
+/// The first row is for one byte, and row `n` for one with `n` more after it, so eight bytes are done in one step.
+const CRC32C_TABLE: [[u32; 256]; 8] = {
+    let (mut t, mut i) = ([[0_u32; 256]; 8], 0);
     while i < 256 {
         let (mut c, mut j) = (i as u32, 0);
         while j < 8 {
@@ -112,8 +114,17 @@ const CRC32C_TABLE: [u32; 256] = {
             };
             j += 1;
         }
-        t[i] = c;
+        t[0][i] = c;
         i += 1;
+    }
+    let mut n = 1;
+    while n < 8 {
+        i = 0;
+        while i < 256 {
+            t[n][i] = (t[n - 1][i] >> 8) ^ t[0][(t[n - 1][i] & 0xff) as usize];
+            i += 1;
+        }
+        n += 1;
     }
     t
 };
@@ -127,9 +138,40 @@ pub fn crc32c(bytes: &[u8]) -> u32 {
 /// Extends an existing Castagnoli CRC32C checksum with `bytes`.
 #[inline]
 pub fn crc32c_update(seed: u32, bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(!seed, |c, &b| {
-        CRC32C_TABLE[((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8)
+    let (eights, rest) = bytes.as_chunks::<8>();
+    let c = eights.iter().fold(!seed, |c, b| {
+        let n = u64::from_le_bytes(*b) ^ u64::from(c);
+        (0..8).fold(0, |c, i| c ^ CRC32C_TABLE[7 - i][(n >> (8 * i)) as usize & 0xff])
+    });
+    !rest.iter().fold(c, |c, &b| {
+        CRC32C_TABLE[0][((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8)
     })
+}
+
+/// More than there are processors, because most of them wait for the disk.
+const READERS: usize = 32;
+
+/// Does `work` for each number below `count`, many at a time, and gives what came of it in their order. After an error nothing new is begun.
+pub fn side_by_side<T: Send, E: Send>(count: usize, work: impl Fn(usize) -> Result<T, E> + Sync) -> Result<Vec<T>, E> {
+    let next = AtomicUsize::new(0);
+    let some = || {
+        let mut done = Vec::new();
+        loop {
+            let n = next.fetch_add(1, Relaxed);
+            if n >= count {
+                return Ok(done);
+            }
+            done.push((n, work(n).inspect_err(|_| next.store(count, Relaxed))?));
+        }
+    };
+    let mut all = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..READERS.min(count)).map(|_| s.spawn(some)).collect();
+        let done = threads.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        done.collect::<Result<Vec<_>, E>>()
+    })?;
+    let mut all: Vec<_> = all.drain(..).flatten().collect();
+    all.sort_unstable_by_key(|d| d.0);
+    Ok(all.into_iter().map(|d| d.1).collect())
 }
 
 // ============================================================================
@@ -2262,6 +2304,27 @@ mod tests {
             WalBatchHeader::decode(&[0_u8; WAL_BATCH_HEADER_BYTES]).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn a_checksum_is_the_same_whatever_the_parts_it_was_made_of() {
+        let bytes: Vec<u8> = (0..999_u32).map(|n| ((n * n) >> 3) as u8).collect();
+        assert_eq!(crc32c(b"123456789"), 0xe306_9283);
+        for cut in 0..40 {
+            let one_by_one = bytes[cut..].iter().fold(0, |c, b| crc32c_update(c, &[*b]));
+            assert_eq!(crc32c(&bytes[cut..]), one_by_one, "from {cut}");
+        }
+    }
+
+    #[test]
+    fn what_is_done_side_by_side_comes_back_in_order_and_an_error_ends_it() {
+        let all = side_by_side(1000, |n| Ok::<_, ()>(n * 2)).unwrap();
+        assert_eq!(all, (0..1000).map(|n| n * 2).collect::<Vec<_>>());
+        assert_eq!(side_by_side(0, Ok::<_, ()>), Ok(Vec::new()));
+        let done = AtomicUsize::new(0);
+        let failed = side_by_side(1_000_000, |n| if n == 3 { Err("no") } else { Ok(done.fetch_add(1, Relaxed)) });
+        assert_eq!(failed, Err("no"));
+        assert!(done.load(Relaxed) < 1_000_000);
     }
 
     #[test]
