@@ -24,6 +24,8 @@ triggers:
   - "what does the canonical taxonomy look like"
   - "consolidate page types"
   - "retype pages to canonical"
+  - "too many categories"
+  - "one layout for all categories"
 when_to_use: "Use when the user asks: \"unify my types\", \"migrate to gbrain-base-v2\", \"94 types to 14\", \"apply canonical taxonomy\", \"clean up my page types\"."
 ---
 

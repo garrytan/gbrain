@@ -31,7 +31,7 @@ import type { OperationContext } from '../operations.ts';
 import type { GBrainConfig } from '../config.ts';
 import { extractCandidatesFromWindow, type WindowTurn } from './entity-salience.ts';
 import {
-  renderPointerLine,
+  renderPointerLine, versionNote,
   GET_PAGE_REACH,
   resolveEntitiesToPointers,
   DEFAULT_MAX_POINTERS,
@@ -744,7 +744,7 @@ function render(
     lines.push('', '## Brain pages the brain volunteers');
     for (const v of volunteered) {
       const syn = v.trust_tier ? ` — ${renderTrustedInline(v.synopsis, labelOf(v))}` : v.synopsis ? ` — ${v.synopsis}` : '';
-      lines.push(`- **${v.display}** → \`${v.slug}\` (${v.confidence.toFixed(2)}, ${v.rationale})${syn}`);
+      lines.push(`- **${v.display}** → \`${v.slug}\` (${v.confidence.toFixed(2)}, ${v.rationale})${syn}${versionNote(v)}`);
     }
   }
   if (facts.length) lines.push('', '## Hot memory (recent facts)', ...facts.map(renderFactLine));

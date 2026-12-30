@@ -56,7 +56,7 @@ import {
   requestTurnContext, requestContextPack, hookResolveSocketForConfig,
   type TurnContextResponse, type ContextPackResponse,
 } from '../core/context/resolve-ipc.ts';
-import { PACK_UNANSWERED_LINE } from '../core/context/pack-headings.ts';
+import { PACK_UNANSWERED_LINE, SEEN_REVISIONS } from '../core/context/pack-headings.ts';
 import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, sessionStartPackUnanswered, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
@@ -1265,10 +1265,10 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
         // sessions the oldest injections roll out and their pages become
         // volunteerable again (documented, preferable to a state file).
         if (parsed.injectedContextBlocks.length) {
-          const unique = [...new Set(parsed.injectedContextBlocks)];
+          const unique = new Set([...parsed.injectedContextBlocks].reverse()); // newest first, each where it was last shown
           const kept: string[] = [];
           let bytes = 0;
-          for (const block of unique.reverse()) { // newest first
+          for (const block of unique) {
             const b = Buffer.byteLength(block, 'utf8') + 2;
             // Skip (not break): one oversized block must not evict every
             // older, smaller block — that would disable ALL dedupe at once.
@@ -1276,7 +1276,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
             kept.unshift(block); // restore oldest → newest order
             bytes += b;
           }
-          if (kept.length) priorContextText = kept.join('\n\n');
+          if (kept.length) priorContextText = [...kept, ...(parsed.seenRevisions.length ? [`${SEEN_REVISIONS} ${parsed.seenRevisions.slice(-500).join(' ')}`] : [])].join('\n\n');
         }
       } catch {
         turns = []; // unreadable-mid-flight — the prompt alone still works

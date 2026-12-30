@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { __setChatTransportForTests, __setEmbedTransportForTests, resetGateway } from '../src/core/ai/gateway.ts';
+import { SEEN_REVISIONS } from '../src/core/context/pack-headings.ts';
 import { assembleTurnContext } from '../src/core/context/turn-context.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -68,7 +69,7 @@ async function ask(session: string[], prompt: string) {
   return assembleTurnContext(engine, {
     sourceId: 'default',
     window: [...parsed.turns.slice(-4), { role: 'user', text: prompt }],
-    priorContextText: parsed.injectedContextBlocks.join('\n\n'),
+    priorContextText: [...parsed.injectedContextBlocks, `${SEEN_REVISIONS} ${parsed.seenRevisions.join(' ')}`].join('\n\n'),
   });
 }
 
@@ -86,6 +87,22 @@ describe('the prompt hook in Codex', () => {
     expect(first.pointers.map((p) => p.slug)).toEqual(['people/bob-example']);
     const next = await ask([said(prompt), developer(first.text)], 'make the agenda shorter');
     expect(next.pointers.map((p) => p.slug)).toEqual([]);
+  });
+
+  test('points at it again when somebody else changed it, and not after its own save', async () => {
+    const prompt = 'help me prepare the call with Bob Example';
+    const change = async (text: string) => (await engine.executeRaw<{ revision: string }>(
+      `UPDATE pages SET compiled_truth = $1 WHERE slug = 'people/bob-example' RETURNING knowledge_revision::text AS revision`, [text]))[0]!.revision;
+    const session = [said(prompt), developer((await ask([], prompt)).text)];
+
+    const receipt = JSON.stringify({ slug: 'people/bob-example', revision: await change('Bob runs the sample project.') });
+    session.push(row('response_item', { type: 'function_call_output', call_id: 'c-1', output: receipt }));
+    expect((await ask(session, 'and what does Bob Example do now?')).pointers).toEqual([]);
+
+    await change('Bob left the sample project.');
+    const [again] = (await ask(session, 'and what does Bob Example do now?')).pointers;
+    expect(again).toMatchObject({ slug: 'people/bob-example', changed: true });
+    expect(again!.synopsis).toContain('left the sample project');
   });
 
   test('does not repeat the facts of the session-start block, and core memory before it hides no page', async () => {

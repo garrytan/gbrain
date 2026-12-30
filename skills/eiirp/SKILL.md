@@ -34,6 +34,18 @@ triggers:
   - "analyze this document"
   - "deep analysis"
   - "review this report"
+  - "organize my notes"
+  - "group my notes by"
+  - "sort my saved files into groups"
+  - "put these with the other records"
+  - "move the notes into another folder"
+  - "archive the old ones"
+  - "move them into an older folder"
+  - "put away the finished ones"
+  - "sort them by"
+  - "gather the loose notes"
+  - "cluster these together"
+  - "file them under"
 tools:
   - search
   - query

@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { codexArchivedSessionsDir, codexSessionsDir } from '../bootstrap/host-specs.ts';
 import { isPathContained } from '../path-confine.ts';
 import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from './claude-code-jsonl.ts';
-import { capToolCallInput, gbrainBlockFrom, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
+import { capToolCallInput, gbrainBlockFrom, revisionsIn, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isOtherCodexClient, isRepeatedCodexUserTurn, mapCodexLine, type CodexUserLine } from './codex.ts';
 import { LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
@@ -160,6 +160,7 @@ export function parseCodexHookTranscript(
   const toolCallTurnIndexes: number[] = [];
   const boundaryTurnIndexes: number[] = [];
   const injectedContextBlocks: string[] = [];
+  const seenRevisions = new Set<string>();
   let sessionId = '';
   let cwd: string | undefined;
   let parsedLines = 0;
@@ -191,6 +192,7 @@ export function parseCodexHookTranscript(
     library.observe(entry);
     const injected = codexInjectedBlock(entry);
     if (injected) injectedContextBlocks.push(injected);
+    if (t.includes('_output"')) for (const r of revisionsIn(t)) seenRevisions.add(r);
     const mapped = mapCodexLine(entry);
     switch (mapped.kind) {
       case 'session':
@@ -227,6 +229,7 @@ export function parseCodexHookTranscript(
       case 'boundary':
         boundaryTurnIndexes.push(turns.length);
         injectedContextBlocks.length = 0; // the model no longer holds them
+        seenRevisions.clear();
         break;
       case 'skip':
         if (isCodexBookkeeping(entry)) headerLines++; // #8016: recognized, carries no turn
@@ -238,6 +241,7 @@ export function parseCodexHookTranscript(
     turns,
     genuineUserTurnIndexes,
     injectedContextBlocks,
+    seenRevisions: [...seenRevisions],
     bytesRead,
     parsedLines,
     skippedLines,

@@ -22,6 +22,7 @@ mod names;
 mod private_texts;
 pub mod reads;
 pub mod rebuild;
+pub mod reload;
 pub mod rows;
 mod saved;
 pub mod store;
