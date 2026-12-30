@@ -1624,9 +1624,9 @@ becomes Stable. The plugin installs the stable GBrain, so no other version goes 
   the older Stable; withdraw it on ClawHub if the plugin itself is the problem.
 - **Stable never waits.** It starts only after the promotion has ended, so
   a failure can't stop, delay or undo one.
-- **Try again.** The next stable check does it by itself. At once: rerun all jobs
-  of the failed run (`gh run rerun <id>`; rerunning only the failed job publishes
-  nothing), or `gh workflow run publish-openclaw.yml --ref v<version> -f dry_run=false`.
+- **Try again.** The next stable check does it by itself. At once:
+  `gh workflow run publish-openclaw.yml --ref v<version> -f dry_run=false`.
+  GitHub's "Re-run failed jobs" publishes nothing, because it skips the second look.
 - **Stop it.** Set the repository variable `OPENCLAW_AUTO_PUBLISH=off`. Taking away
   the connection on ClawHub stops it from that side too.
 - **Try it without publishing.** `gh workflow run publish-openclaw.yml --ref <branch or tag>`

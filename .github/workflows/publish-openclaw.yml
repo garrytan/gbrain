@@ -12,7 +12,7 @@ name: Publish OpenClaw plugin
 #
 # The promotion has ended before any of this starts, so nothing here can stop,
 # delay or fail it. The next stable check tries a failed version again; to do
-# it at once, rerun all jobs of the failed run. The repository variable
+# it at once, start this workflow on the release tag with dry_run off. The repository variable
 # OPENCLAW_AUTO_PUBLISH=off stops every publish. A dry run still works then.
 
 on:
@@ -113,7 +113,7 @@ jobs:
   publish:
     needs: pack
     # Rerunning only this job would trust an old answer about Stable, so the check has to be from the same attempt.
-    if: inputs.dry_run || (needs.pack.outputs.publish == 'true' && needs.pack.outputs.attempt == github.run_attempt)
+    if: inputs.dry_run || (vars.OPENCLAW_AUTO_PUBLISH != 'off' && needs.pack.outputs.publish == 'true' && needs.pack.outputs.attempt == github.run_attempt)
     permissions:
       contents: read
       actions: read

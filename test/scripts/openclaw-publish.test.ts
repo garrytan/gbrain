@@ -130,7 +130,7 @@ describe('publish-openclaw.yml', () => {
 
   test('a dispatch is a dry run unless it says otherwise, and a live one needs the check and the switch', () => {
     expect(wf.on.workflow_dispatch.inputs.dry_run).toMatchObject({ type: 'boolean', default: true });
-    expect(wf.jobs.publish).toMatchObject({ needs: 'pack', if: "inputs.dry_run || (needs.pack.outputs.publish == 'true' && needs.pack.outputs.attempt == github.run_attempt)" });
+    expect(wf.jobs.publish).toMatchObject({ needs: 'pack', if: "inputs.dry_run || (vars.OPENCLAW_AUTO_PUBLISH != 'off' && needs.pack.outputs.publish == 'true' && needs.pack.outputs.attempt == github.run_attempt)" });
     expect(wf.jobs.pack.outputs).toEqual({ publish: '${{ steps.check.outputs.publish }}', attempt: '${{ github.run_attempt }}' });
     expect(wf.jobs.pack.if).toBe("github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.OPENCLAW_AUTO_PUBLISH != 'off')");
     expect(wf.jobs.next.if).toContain("vars.OPENCLAW_AUTO_PUBLISH != 'off'");
