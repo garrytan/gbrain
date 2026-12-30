@@ -3,7 +3,7 @@
 //! A file with a name of its own is a page. Of two files with one name, the one that was there first has it, and the other is noted as `Unread` until
 //! it can have it. So is a file whose text can't be read. Its page, if there was one, stays as it was.
 
-use crate::beside::{self, Held};
+use crate::beside::{self, AllWaiting, Held};
 use crate::change::{date_and_time, purged_text, stay_private};
 use crate::follow::{Commit, Content, File, Followed, Outcome, Since};
 use crate::goes_along::Place;
@@ -16,8 +16,9 @@ use crate::store::{
 };
 use crate::withdrawals::FOLDER;
 use gbrain_git::{InGit, Save};
+use redb::ReadableTable;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Reads files. The store doesn't know what they look like.
 pub trait Pages: Send + Sync {
@@ -255,9 +256,22 @@ impl<T: Tables> Reader<T> {
         let row = page.map_or(Ok(None), |p| self.get::<Page>(p, 0))?;
         Ok(page.zip(row).filter(|(_, r)| r.path == path))
     }
-    /// Whether this save isn't in Git yet, and if so, whether it's held.
-    pub(crate) fn waits_for_git(&self, id: &str) -> Result<Option<Option<Held>>> {
-        Ok(self.found(&self.waits_key(id))?.map(Held::of))
+    /// Takes out those that Git has by now, and says of the others whether they are held. Every private page is one of them, so all that the store knows of
+    /// is read in one go and not one by one.
+    pub(crate) fn still_wait(&self, all: &mut AllWaiting) -> Result<()> {
+        let mut known = HashMap::new();
+        for item in self.t.lookup().range(&[WAITS][..]..&[WAITS + 1][..])? {
+            let (k, held) = item?;
+            known.insert(k.value().to_vec(), Held::of(held.value()));
+        }
+        all.retain(|_, w| match known.get(&self.waits_key(&w.saving.save.id)) {
+            Some(held) => {
+                w.held = *held;
+                true
+            }
+            None => false,
+        });
+        Ok(())
     }
     fn waits_key(&self, id: &str) -> Vec<u8> {
         key(WAITS, &[&self.names.hash(&["waits", id])])

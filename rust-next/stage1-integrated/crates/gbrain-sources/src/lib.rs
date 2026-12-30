@@ -10,6 +10,7 @@ mod work;
 pub use moves::Move;
 pub use work::Synced;
 
+use gbrain_contract::side_by_side;
 use gbrain_git::{Base, Bytes, File, Remote, Repo, Save, Step, Who};
 use gbrain_records::access::Access;
 use gbrain_records::beside::{self, AllWaiting, Held, Waiting};
@@ -314,18 +315,35 @@ impl Source {
 impl Brain {
     /// Opens the brain in `dir`, or makes its store first if there is none: the first time, or because it was deleted.
     pub fn open(dir: &Path, places: &[Place], o: &Options) -> Result<Self> {
+        let brain = Self::on(dir, Engine::if_whole(dir, &o.engine)?, places, o)?;
+        brain.go();
+        Ok(brain)
+    }
+    /// The same with a store that is open already, or `None` if it has to be made. Nothing looks what others commit until `go`, so whoever still reads the
+    /// whole store has the disk for himself.
+    pub fn on(
+        dir: &Path,
+        engine: Option<Engine>,
+        places: &[Place],
+        o: &Options,
+    ) -> Result<Self> {
         let Some(pages) = o.engine.pages.clone() else {
             return refuse(
                 "no_pages: a brain that follows Git needs something that reads its files",
             );
         };
         let (mut sources, mut gone, mut first) = (BTreeMap::new(), BTreeMap::new(), None);
-        for p in places {
+        let mut names = BTreeSet::new();
+        if let Some(p) = places.iter().find(|p| !names.insert(&p.source)) {
+            return refuse(format!("same_source_twice: {}", p.source));
+        }
+        // Git is asked a few things about each, which takes a while.
+        let opened = side_by_side(places.len(), |n| {
+            Ok::<_, Error>(Source::at(&places[n], &o.step))
+        })?;
+        for (p, opened) in places.iter().zip(opened) {
             let name = p.source.clone();
-            if sources.contains_key(&name) || gone.contains_key(&name) {
-                return refuse(format!("same_source_twice: {name}"));
-            }
-            match Source::at(p, &o.step) {
+            match opened {
                 Ok(source) => drop(sources.insert(name, Arc::new(source))),
                 Err(e) => {
                     gone.insert(name, (p.clone(), e.to_string()));
@@ -334,15 +352,14 @@ impl Brain {
             }
         }
         // Without all repositories a store that is made again would lack pages, and nobody would know.
-        if !Rebuild::has_store(dir)
+        if engine.is_none()
             && let Some(why) = first
         {
             return Err(why);
         }
-        if let Some(mut r) = Rebuild::begin(dir, &o.engine)? {
-            if let Some(why) = first {
-                return Err(why);
-            }
+        if engine.is_none()
+            && let Some(mut r) = Rebuild::begin(dir, &o.engine)?
+        {
             for s in sources.values() {
                 if let Some(head) = s.repo.head()? {
                     let changed = s.repo.changed(None, &head)?;
@@ -363,7 +380,7 @@ impl Brain {
             r.finish()?;
         }
         let inner = Arc::new(Inner {
-            engine: Engine::with(dir, &o.engine)?,
+            engine: engine.map_or_else(|| Engine::with(dir, &o.engine), Ok)?,
             pages,
             sources: sources.into(),
             gone: gone.into(),
@@ -372,17 +389,19 @@ impl Brain {
             news: Mutex::default(),
             wake: Condvar::new(),
         });
-        let brain = Self {
+        Ok(Self {
             inner,
             threads: Mutex::default(),
             every: o.every,
             push: o.push,
             step: o.step.clone(),
-        };
-        for name in brain.sources() {
-            brain.start(&name);
+        })
+    }
+    /// From now on it looks what others commit, and commits what waits. Once, after `on`.
+    pub fn go(&self) {
+        for name in self.sources() {
+            self.start(&name);
         }
-        Ok(brain)
     }
     /// Whether the repository of this source is there. One that was gone is looked for again.
     pub fn is_there(&self, name: &str) -> Result<()> {

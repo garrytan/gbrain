@@ -9,6 +9,7 @@ use gbrain_steps::name_key;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, PoisonError, RwLock};
 
 #[derive(Default)]
@@ -16,7 +17,8 @@ pub struct Lookup(RwLock<Held>);
 
 #[derive(Default)]
 struct Held {
-    names: HashMap<String, Pages>,
+    /// By a hash of each name. `Of` has the name itself.
+    names: HashMap<u64, Few, BuildHasherDefault<AsItIs>>,
     days: BTreeMap<Day, Pages>,
     /// Pages that are never to be embedded.
     words_only: Pages,
@@ -36,10 +38,85 @@ struct Of {
     made: i64,
     changed: i64,
 }
+/// The pages of one name. Nearly always that's one, and in a big brain there are millions of names.
+enum Few {
+    One(u32),
+    More(Pages),
+}
+impl Few {
+    fn insert(&mut self, page: u32) {
+        match self {
+            Self::One(it) if *it == page => {}
+            Self::One(it) => *self = Self::More([*it, page].into_iter().collect()),
+            Self::More(all) => drop(all.insert(page)),
+        }
+    }
+    /// Whether that was the last one.
+    fn remove(&mut self, page: u32) -> bool {
+        match self {
+            Self::One(it) => *it == page,
+            Self::More(all) => {
+                all.remove(page);
+                all.is_empty()
+            }
+        }
+    }
+    fn within(&self, within: &Pages) -> Pages {
+        match self {
+            Self::One(it) => within.contains(*it).then_some(*it).into_iter().collect(),
+            Self::More(all) => all & within,
+        }
+    }
+}
+fn hash(name: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish()
+}
+/// For a key that is a hash already.
+#[derive(Default)]
+struct AsItIs(u64);
+impl Hasher for AsItIs {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only for numbers")
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// Before every other moment, so such a page is the oldest.
 pub const UNKNOWN: i64 = i64::MIN;
 
 type Dated = (Day, String);
+
+/// What is held of a page. Making it takes most of the time, and nobody has to wait for it.
+pub struct Entry {
+    of: Of,
+    hashes: Vec<u64>,
+    source: String,
+    words_only: bool,
+    never_searched: bool,
+}
+impl Entry {
+    pub fn new(page: &Page) -> Self {
+        let mut names: Vec<String> = names(page).iter().map(|(n, _)| name_key(n)).filter(|k| !k.is_empty()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let [made, changed] = [&page.created_at, &page.updated_at].map(|t| micros(t).unwrap_or(UNKNOWN));
+        let day = date(page).and_then(|d| Some((Day::parse(d)?, d.to_owned())));
+        Self {
+            hashes: names.iter().map(|n| hash(n)).collect(),
+            of: Of { names, day, slug: page.slug.as_str().into(), source: Arc::default(), made, changed },
+            source: page.source.clone(),
+            words_only: never_embedded(page),
+            never_searched: crate::never_searched(page),
+        }
+    }
+}
 
 /// Every way to call a page: its title, slug and slug ending, and then its aliases and the slugs it had before.
 pub fn names(page: &Page) -> Vec<(String, bool)> {
@@ -171,28 +248,11 @@ impl Partial {
 
 impl Lookup {
     pub fn put(&self, number: u32, page: &Page) {
-        let mut keys: Vec<String> = names(page).iter().map(|(n, _)| name_key(n)).filter(|k| !k.is_empty()).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let day = date(page).and_then(|d| Some((Day::parse(d)?, d.to_owned())));
+        self.fill([(number, Entry::new(page))]);
+    }
+    pub fn fill(&self, pages: impl IntoIterator<Item = (u32, Entry)>) {
         let mut held = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        held.forget(number);
-        for key in &keys {
-            held.names.entry(key.clone()).or_default().insert(number);
-        }
-        if let Some((day, _)) = &day {
-            held.days.entry(*day).or_default().insert(number);
-        }
-        if never_embedded(page) {
-            held.words_only.insert(number);
-        }
-        let source: Arc<str> = held.sources.get(&*page.source).cloned().unwrap_or_else(|| page.source.as_str().into());
-        held.sources.insert(source.clone());
-        if crate::never_searched(page) {
-            held.never_searched.insert(number);
-        }
-        let [made, changed] = [&page.created_at, &page.updated_at].map(|t| micros(t).unwrap_or(UNKNOWN));
-        held.of.insert(number, Of { names: keys, day, slug: page.slug.as_str().into(), source, made, changed });
+        pages.into_iter().for_each(|(number, page)| held.put(number, page));
     }
 
     pub fn forget(&self, number: u32) {
@@ -224,7 +284,9 @@ impl Lookup {
     }
 
     pub fn named(&self, key: &str, within: &Pages) -> Pages {
-        self.0.read().unwrap_or_else(PoisonError::into_inner).names.get(key).map_or_else(Pages::new, |p| p & within)
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let is_named = |p: &u32| held.of.get(p).is_some_and(|of| of.names.iter().any(|n| n == key));
+        held.names.get(&hash(key)).map_or_else(Pages::new, |p| p.within(within)).iter().filter(is_named).collect()
     }
 
     /// The `count` pages with the names most like this one, or that have it in them, and how much alike they are. Of those that are as much alike as the
@@ -293,17 +355,32 @@ impl Lookup {
 }
 
 impl Held {
+    fn put(&mut self, number: u32, Entry { mut of, hashes, source, words_only, never_searched }: Entry) {
+        self.forget(number);
+        for name in hashes {
+            self.names.entry(name).or_insert(Few::One(number)).insert(number);
+        }
+        if let Some((day, _)) = &of.day {
+            self.days.entry(*day).or_default().insert(number);
+        }
+        for (set, is_in) in [(&mut self.words_only, words_only), (&mut self.never_searched, never_searched)] {
+            if is_in {
+                set.insert(number);
+            }
+        }
+        of.source = self.sources.get(&*source).cloned().unwrap_or_else(|| source.into());
+        self.sources.insert(of.source.clone());
+        self.of.insert(number, of);
+    }
+
     fn forget(&mut self, number: u32) {
         for set in [&mut self.words_only, &mut self.never_searched] {
             set.remove(number);
         }
         let Some(Of { names, day, .. }) = self.of.remove(&number) else { return };
-        for key in names {
-            if let Some(pages) = self.names.get_mut(&key) {
-                pages.remove(number);
-                if pages.is_empty() {
-                    self.names.remove(&key);
-                }
+        for name in names.iter().map(|n| hash(n)) {
+            if self.names.get_mut(&name).is_some_and(|pages| pages.remove(number)) {
+                self.names.remove(&name);
             }
         }
         if let Some((day, _)) = day

@@ -7,9 +7,18 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 /// The key a name is stored and looked up under. Two spellings of one name share a key; names that share a key can still be different.
 pub fn name_key(name: &str) -> String {
-    let mut key = String::with_capacity(name.len());
+    // Unicode leaves plain letters as they are, and most names have nothing else.
+    if name.is_ascii() {
+        return spelled(name.chars());
+    }
+    // Korean is written in blocks that the split takes apart.
+    spelled(name.nfkd().filter(|c| !is_combining_mark(*c))).nfc().collect()
+}
+
+fn spelled(name: impl Iterator<Item = char>) -> String {
+    let mut key = String::with_capacity(name.size_hint().0);
     let mut gap = false;
-    for c in name.nfkd().filter(|c| !is_combining_mark(*c)) {
+    for c in name {
         // Apostrophes sit inside a name: O'Neil and ONeil are one spelling, Smith-Jones and Smith Jones are another.
         if matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{2bc}' | '`' | '\u{ff07}') {
             continue;
@@ -29,8 +38,7 @@ pub fn name_key(name: &str) -> String {
             }
         }
     }
-    // Korean is written in blocks that the split above took apart.
-    key.nfc().collect()
+    key
 }
 
 /// Letters that Unicode gives no plain form.
