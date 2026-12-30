@@ -67,9 +67,9 @@ fn brain() -> Vec<Value> {
                         [5, { "to_slug": "nobody/yet", "kind": "mentions" }]]);
     p["entries"] = json!([[2, { "date": "2026-01-02", "summary": "Met.", "event_page": 11 }]]);
     p["takes"] = json!([[6, { "claim": "Good.", "kind": "opinion", "holder": "world", "weight": 0.7, "active": true }]]);
-    // No file can say a number like that.
+    // Its file says something else.
     let mut second = page(8, "companies/acme-example", false, "Acme makes widgets.");
-    second["page"]["page"]["frontmatter"] = "{\"rating\": 12345678901234567890}".into();
+    second["page"]["page"]["frontmatter"] = "{\"rating\": 8}".into();
     let fact = |id: u64, text: &str, visibility: &str, open: bool| {
         json!({ "fact": { "id": id, "open": open, "fact": { "source": "s", "page": 3, "about": 3, "subject": "people/alice-example", "on": "people/alice-example",
             "text": text, "kind": "fact", "visibility": visibility, "confidence": 0.9, "kept": { "postgres": "{}" } } } })
@@ -196,7 +196,7 @@ fn every_row_that_differs_is_told() {
             l[7]["page"]["body"]["truth"] = "Acme makes gadgets.".into()
         }),
         ("a field", |l| {
-            l[7]["page"]["page"]["frontmatter"] = "{\"rating\": 12345678901234567891}".into()
+            l[7]["page"]["page"]["frontmatter"] = "{\"rating\": 9}".into()
         }),
         ("what the store has no field for", |l| {
             l[7]["page"]["page"]["kept"]["postgres"] = "{}".into()
@@ -605,6 +605,44 @@ fn a_page_whose_file_would_say_less_or_more_has_none_and_is_named() {
     }
 }
 type Tamper1 = fn(&mut Value);
+
+#[test]
+fn a_very_long_number_keeps_its_digits_and_its_page_has_a_file() {
+    let (dir, mut all) = (folder("long"), brain());
+    let mut one = page(20, "notes/long", false, "It was counted.");
+    one["page"]["file"] = file("notes/long", false, "It was counted.", "id: 1234567890123456789\nof: [-9223372036854775807, 9007199254740991]\n").into();
+    let fields = |id: &str, of: &str| format!("{{\"rating\": 7, \"id\": {id}, \"of\": [{of}, 9007199254740991]}}");
+    let as_text = fields("\"1234567890123456789\"", "\"-9223372036854775807\"");
+    one["page"]["page"]["frontmatter"] = as_text.clone().into();
+    one["page"]["versions"] = json!([[30, false, { "title": "Long", "frontmatter": as_text, "truth": "Once.", "kept": { "postgres": "{}" } }]]);
+    all.retain(|l| l.get("fact").is_none());
+    let at = all.len() - 3;
+    all.insert(at, one);
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    {
+        let b = Brain::open(&dir.0).unwrap();
+        let ask = json!({ "source_id": "s", "slug": "notes/long" });
+        let page = b.command(Caller::local(), serde_json::from_value(json!({})).unwrap(), "get_page", &ask).unwrap();
+        let fields = &page["answer"]["frontmatter"];
+        assert_eq!((&fields["id"], &fields["of"]), (&json!("1234567890123456789"), &json!(["-9223372036854775807", 9_007_199_254_740_991_i64])), "{page}");
+        assert!(page["answer"]["notices"].as_array().is_none_or(|n| n.iter().all(|n| n["code"] != "no_file")), "{page}");
+    }
+    // Whoever holds it against the brain it's from gets the same from a number and from the text of its digits.
+    let differences = |all: &[Value]| differ(&compared(&dir.0, all)).1;
+    assert_eq!(differences(&all), 0);
+    let changed = |l: &mut Value, id: &str| {
+        l["page"]["page"]["frontmatter"] = fields(id, "-9223372036854775807").into();
+        l["page"]["versions"][0][2]["frontmatter"] = l["page"]["page"]["frontmatter"].clone();
+    };
+    changed(&mut all[at], "1234567890123456789");
+    assert_eq!(differences(&all), 0);
+    changed(&mut all[at], "1234567890123456788");
+    assert_eq!(differences(&all), 3);
+    // A number that isn't long is no text.
+    changed(&mut all[at], "1234567890123456789, \"rating\": \"7\"");
+    assert_eq!(differences(&all), 3);
+}
 
 #[test]
 fn a_page_without_a_file_is_read_by_whoever_may_and_not_changed() {

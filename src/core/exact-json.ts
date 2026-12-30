@@ -21,7 +21,7 @@ export const EXACT_JSON = { to: 114, from: [114, 3802], serialize: (value: unkno
 export const isKept = (number: string): boolean => valueOf(number) === valueOf(String(Number(number)));
 
 /** The same for every way to write the same number. */
-function valueOf(number: string): string {
+export function valueOf(number: string): string {
   const [, minus, whole = '', part = '', power = '0'] = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(number) ?? [];
   const digits = `${whole}${part}`.replace(/^0+/, '');
   let end = digits.length;

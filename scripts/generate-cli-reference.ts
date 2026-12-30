@@ -6,10 +6,11 @@
  *   bun scripts/generate-cli-reference.ts --check   read-only: exit 1 when committed doc is stale
  *
  * Deterministic and config-independent: no timestamps, stable ASCII sorting.
- * Every command, flag, contracted --json field, config-key namespace count, and
+ * Every command, flag, contracted --json field, config-key namespace, and
  * exit-code group comes directly from docs/contracts/public-surface.json,
  * enriched with one-line summaries from OPERATION_MANIFEST, curated CLI help
- * specs, and src/cli/top-help.ts.
+ * specs, and src/cli/top-help.ts. It states no totals: two pull requests that
+ * each add an entry would collide on a total, or merge into a wrong one.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -250,8 +251,7 @@ export function renderCliReferenceMarkdown(
   lines.push('');
   lines.push(
     `Contracted CLI surface generated from [${codeSpan(MANIFEST)}](contracts/public-surface.json): ` +
-    `**${commands.length} commands**, **${surface['cli-flag'].length} flags**, **${jsonFields.length} ${codeSpan('--json')} fields**, ` +
-    `**${configKeys.length} config keys**, and **${exitEntries.length} registered error exit codes** ` +
+    `commands, flags, ${codeSpan('--json')} fields, config keys and registered error exit codes ` +
     '(see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).',
   );
   lines.push('');
@@ -310,24 +310,19 @@ export function renderCliReferenceMarkdown(
   }
   lines.push('');
 
-  const byNamespace = new Map<string, number>();
-  for (const key of configKeys) {
-    const ns = key.includes('.') ? key.slice(0, key.indexOf('.')) : '(top-level)';
-    byNamespace.set(ns, (byNamespace.get(ns) ?? 0) + 1);
-  }
-  const namespaces = [...byNamespace.entries()].sort(([a], [b]) => asciiCompare(a, b));
+  const namespaces = [...new Set(configKeys.map((key) => key.includes('.') ? key.slice(0, key.indexOf('.')) : '(top-level)'))].sort(asciiCompare);
 
   lines.push('## Config key namespaces');
   lines.push('');
   lines.push(
-    `All ${configKeys.length} contracted configuration keys grouped by namespace (read/write via ${codeSpan("gbrain config get <key>")} and ${codeSpan("gbrain config set <key> <value>")}; full list in [${codeSpan(MANIFEST)}](contracts/public-surface.json)).`,
+    `Namespaces of the contracted configuration keys (read/write via ${codeSpan("gbrain config get <key>")} and ${codeSpan("gbrain config set <key> <value>")}; full list in [${codeSpan(MANIFEST)}](contracts/public-surface.json)).`,
   );
   lines.push('');
-  lines.push('| Namespace | Keys |');
-  lines.push('| --- | ---: |');
-  for (const [ns, count] of namespaces) {
+  lines.push('| Namespace |');
+  lines.push('| --- |');
+  for (const ns of namespaces) {
     const label = ns === '(top-level)' ? '(top-level)' : codeSpan(`${ns}.*`);
-    lines.push(`| ${label} | ${count} |`);
+    lines.push(`| ${label} |`);
   }
   lines.push('');
 
@@ -342,17 +337,17 @@ export function renderCliReferenceMarkdown(
   lines.push('## Exit codes');
   lines.push('');
   lines.push(
-    `Summary of all ${exitEntries.length} registered error codes in [${codeSpan(MANIFEST)}](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.`,
+    `Summary of the registered error codes in [${codeSpan(MANIFEST)}](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.`,
   );
   lines.push('');
-  lines.push('| Exit code | Count | Registered codes |');
-  lines.push('| ---: | ---: | --- |');
+  lines.push('| Exit code | Registered codes |');
+  lines.push('| ---: | --- |');
   for (const num of exitNumbers) {
     const codes = byExit.get(num)!;
     const preview = codes.length <= 6
       ? codes.map((c) => codeSpan(c)).join(', ')
-      : `${codes.slice(0, 5).map((c) => codeSpan(c)).join(', ')}, +${codes.length - 5} more`;
-    lines.push(`| ${num} | ${codes.length} | ${preview} |`);
+      : `${codes.slice(0, 5).map((c) => codeSpan(c)).join(', ')} and more`;
+    lines.push(`| ${num} | ${preview} |`);
   }
   lines.push('');
 
