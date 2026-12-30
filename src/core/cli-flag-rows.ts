@@ -20,7 +20,7 @@ export function flagTable(rows: string, mark: '' | '@'): Record<string, readonly
   return new Proxy<Record<string, readonly string[]>>({}, {
     get: (target, key) => flagsOf(key) ?? Reflect.get(target, key),
     has: (target, key) => flagsOf(key) !== undefined || Reflect.has(target, key),
-    ownKeys: () => commands ??= [...new Set([...rows.matchAll(new RegExp(`\n${mark}([a-z0-9-]+) `, 'g'))].map(m => m[1]!))].sort(),
+    ownKeys: () => commands ??= [...new Set([...rows.matchAll(mark ? /\n@([a-z0-9-]+) /g : /\n([a-z0-9-]+) /g)].map(m => m[1]!))].sort(),
     getOwnPropertyDescriptor: (_target, key) => flagsOf(key) && { value: flagsOf(key), enumerable: true, configurable: true, writable: false },
   });
 }
