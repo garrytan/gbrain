@@ -779,6 +779,7 @@ const context_pack: Operation = {
     counterparty: { type: 'string', description: 'Person or company (name or slug): adds a pulled brief of dated items about them.', fullSurfaceOnly: true },
     intent: { type: 'string', enum: [...BRIEF_INTENTS], description: 'With counterparty: the task the brief is for.', fullSurfaceOnly: true },
     source_id: { type: 'string', description: 'Resolve entities in this source only. Default: your source first, then every source you can read.', fullSurfaceOnly: true },
+    source_ids: { ...SOURCE_IDS_PARAM, description: 'Resolve entities in these sources only.', fullSurfaceOnly: true },
     entity_refs: { type: 'array', items: { type: 'object', properties: { source_id: { type: 'string' }, slug: { type: 'string' } } },
       description: 'Source-qualified entities: [{"source_id":"wiki","slug":"people/alice-example"}].', fullSurfaceOnly: true },
     prefer_source_id: { type: 'string', description: 'Source to try first (thin clients send .gbrain-source here); never narrows.', fullSurfaceOnly: true },
@@ -812,7 +813,7 @@ const context_pack: Operation = {
     // bundled that produced no cards.
     const allNames = parseEntityList(p.entities);
     const names = allNames.slice(0, PACK_DEFAULT_MAX_ENTITIES);
-    // #6723: names resolve across the readable sources (home first) unless source_id pins one; entity_refs name their source.
+    // #6723: names resolve across the readable sources (home first) unless source_id or source_ids names them; entity_refs name their source.
     const { ambientMissNotice, entityRefs, entitySources } = await import('../verbs/entity-source.ts');
     const walk = await entitySources(ctx, p, 'context_pack');
     const named = (await import('../access/scope-read.ts')).currentReadMode() !== undefined;

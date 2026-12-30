@@ -759,5 +759,7 @@ export async function handleToolCall(
   });
 
   if (opts?.emitNotice) ctx.emitNotice = opts.emitNotice;
-  return op.handler(ctx, safeParams);
+  // A read answers from one read of the settings, as dispatch gives it (#14919); a write reads them live.
+  const run = () => op.handler(ctx, safeParams);
+  return op.mutating === false ? withRequestConfigSnapshot(engine, run) : run();
 }

@@ -455,7 +455,7 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   find_conflicts: { source_id: THIN_SOURCE, limit: 'Caps conflicts returned at 100; it only narrows the view the caller can already read.' },
   entity_timeline: { source_id: THIN_SOURCE, limit: 'Caps events returned at 200; it only narrows the view the caller can already read.' },
   context_pack: {
-    source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE,
+    source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE, source_ids: NARROW,
     profile: 'The brain-ops skill names it and gbrain profile on a thin client sends it; it adds only the caller\'s own profile, read at the caller\'s scope.',
   },
   request_tools: {

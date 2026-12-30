@@ -22929,6 +22929,7 @@ __export(exports_fts_language, {
   chunkSearchVectorSql: () => chunkSearchVectorSql,
   chunkSearchVectorTriggerFnSql: () => chunkSearchVectorTriggerFnSql,
   factsFtsDocument: () => factsFtsDocument,
+  factsFtsDocumentOnce: () => factsFtsDocumentOnce,
   factsFtsIndexSql: () => factsFtsIndexSql,
   ftsLanguageIsPinned: () => ftsLanguageIsPinned,
   getFtsLanguage: () => getFtsLanguage,
@@ -22988,12 +22989,21 @@ function headStemsSql(lang = getFtsLanguage()) {
      FROM unnest($1::text[]) AS h`;
 }
 function factsFtsDocument(alias, lang = getFtsLanguage()) {
+  const { base, leafHead } = factsFtsParts(alias, lang);
+  return factsFtsJoin(base, leafHead);
+}
+function factsFtsDocumentOnce(alias, lang = getFtsLanguage()) {
+  const { base, leafHead } = factsFtsParts(alias, lang);
+  return `(SELECT ${factsFtsJoin("v.base", "v.leaf")} FROM (SELECT ${base} AS base, ${leafHead} AS leaf OFFSET 0) v)`;
+}
+function factsFtsParts(alias, lang) {
   const col = (c) => alias ? `${alias}.${c}` : c;
   const vector = (text) => `to_tsvector('${lang}'::regconfig, ${text})`;
   const slug = col("entity_slug");
-  const base = vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
-  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
-  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
+  return {
+    base: vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`),
+    leafHead: vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`)
+  };
 }
 function factsFtsIndexSql(name, lang) {
   return `CREATE INDEX IF NOT EXISTS ${name} ON facts USING gin (${factsFtsDocument(null, lang)}) WHERE expired_at IS NULL`;
@@ -23042,7 +23052,7 @@ BEGIN
 END;
 $fn$ LANGUAGE plpgsql;`;
 }
-var VALID_CONFIG_NAME, DEFAULT_LANGUAGE = "english", FTS_REINDEX_MARKER_KEY = "fts.reindex_in_progress", FTS_REINDEX_CHECKPOINT, cachedLanguage = null, brainLanguage = null, pinnedLanguage = null, CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX, PAGE_TIMELINE_FTS_MAX_CHARS = 65536, PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS = 32768;
+var VALID_CONFIG_NAME, DEFAULT_LANGUAGE = "english", FTS_REINDEX_MARKER_KEY = "fts.reindex_in_progress", FTS_REINDEX_CHECKPOINT, cachedLanguage = null, brainLanguage = null, pinnedLanguage = null, factsFtsJoin = (base, leafHead) => `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`, CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX, PAGE_TIMELINE_FTS_MAX_CHARS = 65536, PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS = 32768;
 var init_fts_language = __esm(() => {
   init_cjk();
   init_derived_state_maintainers();
