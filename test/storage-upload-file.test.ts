@@ -371,6 +371,21 @@ describe('upload callers hash and upload from disk (#7427)', () => {
   });
 });
 
+test('gbrain files sync leaves the pointer of a file already in storage alone (#12648)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gb-12648-'));
+  const [storageDir, dir] = [join(home, 'store'), join(home, 'media')];
+  for (const d of [join(home, '.gbrain'), storageDir, dir]) mkdirSync(d);
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', storage: { backend: 'local', bucket: 'b', localPath: storageDir } }));
+  writeFileSync(join(dir, 'clip.mp4.redirect.yaml'), 'storage_path: elsewhere/clip.mp4\n');
+  writeFileSync(join(dir, 'new.txt'), 'new');
+  try {
+    await withEnv({ GBRAIN_HOME: home }, () => runFiles(engine, ['sync', dir]));
+    expect(fs.readdirSync(storageDir, { recursive: true }).filter(f => /clip|new/.test(String(f)))).toEqual(['new.txt']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 describe('a refused upload never replaces stored bytes (#7427 review)', () => {
   test('local: re-uploading a stored object onto its own key keeps its bytes', async () => {
     const storageDir = mkdtempSync(join(tmpdir(), 'gb-7427-self-'));

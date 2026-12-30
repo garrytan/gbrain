@@ -37,7 +37,7 @@ import { fileHistory } from './reasons.ts';
 import type { SyncPlan, SyncProgress, SyncRun } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 
-type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'uncommitted'>;
 
 type ImportContext = {
   opts: SyncOpts;
@@ -51,6 +51,7 @@ type ImportContext = {
   progress: SyncProgress;
   holds: LegacyHolds | null;
   reasons: SyncPlan['reasons'];
+  uncommitted: SyncPlan['uncommitted'];
 };
 
 /** The add/modify drain. Returns a partial result when the run aborts. */
@@ -120,7 +121,7 @@ export async function runImportsPhase(
     opts = watchdog.opts;
     const { stallTimer, progressAt } = watchdog;
 
-    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons };
+    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, uncommitted: plan.uncommitted };
     const aborted = await drainImports(run, plan, ctx, importsToDo, effectiveConcurrency, runParallel, stallTimer);
     if (aborted) return aborted;
 
@@ -372,6 +373,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     } else if (result.status === 'imported') {
       run.chunksCreated += result.chunks;
       pagesAffected.push(result.slug);
+      await ctx.uncommitted?.wrote(path);
       deletedSlugs.delete(result.slug); // #1284: deleted-then-re-added in the same run → embeddable again
       // issue #1939: record the file path (not slug) so the gate clears any
       // prior failure-ledger row — success resets the auto-skip attempt streak.

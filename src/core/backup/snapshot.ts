@@ -21,6 +21,7 @@ import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, sav
 import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
 import { checkedSchemaPacks, collectSchemaPacks, restoreSchemaPacks, secretStoreLeftOut, type ArchivedSchemaPack } from './beside-the-database.ts';
+import { bringOverOldFolder } from '../storage/default-folder.ts';
 import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
 import { hasUnfinishedRecovery, holdsSharedSkillAuthority, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
@@ -241,7 +242,10 @@ export async function createPgliteBackup(options: { output: string; root?: strin
       throw new AgentInstallError('writers_active', 'Managed files or configuration changed during backup. Pause writers and retry.');
     }
     const kept = await countKeptPages(engine);
+    const storage = state.config.storage as { backend?: string; localPath?: string } | undefined;
+    const notCopied = options.skipSources !== 'all' && storage?.backend === 'local' && !storage.localPath ? await bringOverOldFolder() : [];
     const outside = collectOutsideFiles({ root, work, sources, managedPaths, config: state.config, syncRepoPath: await engine.getConfig('sync.repo_path'), used: [{ path: 'database.tar', size: dump.size }, ...inventoryBefore], skip: options.skipSources, onSize: options.onSize });
+    outside.omitted.push(...notCopied.map(file => `Local attachment storage: ${file} (this file of the old folder in /tmp is not in this backup).`));
     const schemaPacks = collectSchemaPacks(join(root, '.gbrain')), secretStore = await secretStoreLeftOut(engine, join(root, '.gbrain'));
     const savedKeys = savedKeysIn(root); // one read of a file that is only ever replaced whole
     const manifest = await publishWithOutside(outside, work, state.config, async outside => {
