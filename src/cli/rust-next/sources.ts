@@ -290,16 +290,22 @@ export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Pro
     };
   });
   if (json) await writeJsonDocument(JSON.stringify({ schema_version: 1, sources: out, ok_count: out.length - failed, error_count: failed, skipped_count: 0 }));
+  // First, and each with its source: the timer keeps how it begins, and `gbrain doctor` shows that.
+  const wrong = out.flatMap(s => [
+    ...(s.error ? [`failed: ${s.error}`] : []), ...(s.not_pulled_because ? [`nothing taken in from its remote: ${s.not_pulled_because}`] : []),
+    ...Object.entries(s.google?.errors ?? {}).map(([what, why]) => `${what} failed: ${why}`),
+  ].map(why => `${s.name}: ${why}`));
+  for (const why of wrong) note(why);
   for (const s of out) {
     const line = json ? note : say;
-    if (s.error) { note(`${s.name}: failed: ${s.error}`); continue; }
+    if (s.error) continue;
     line(`${s.name}: ${s.sync_status === 'up_to_date' ? 'nothing new' : `${s.added} added, ${s.modified} changed, ${s.deleted} deleted`}`);
-    if (s.google) for (const text of googleLines(s.google)) line(`  ${text}`);
-    if (s.not_pulled_because) note(`  nothing taken in from its remote: ${s.not_pulled_because}`);
+    if (s.google) for (const text of googleLines({ ...s.google, errors: {} })) line(`  ${text}`);
     for (const why of troubles({ ...s, not_pushed_because: s.not_pushed_because === s.not_pulled_because ? null : s.not_pushed_because })) note(`  ${why}`);
     if (s.uncommitted_pages) note(`  not committed, so not read: ${plural(s.uncommitted_pages, 'page')}`);
   }
   for (const { id, says } of notAddedYet(gbrain, config.dir, places)) note(`${id}: ${says}`);
   if (out.length === 0) note('No source to take in. Add one: gbrain sources add <id> --path <folder>.');
-  if (failed > 0) setCliExitVerdict(1);
+  // A remote that can't be read counts too, as on the other engines: what is new there isn't here.
+  if (wrong.length > 0) setCliExitVerdict(1);
 }
