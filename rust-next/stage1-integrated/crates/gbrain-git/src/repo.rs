@@ -1548,16 +1548,17 @@ impl Repo {
         let theirs = format!("refs/remotes/{}/{short}", remote.name);
         let log = format!("logs/{theirs}");
         let log = line(self.git().args(["rev-parse", "--path-format=absolute", "--git-path", &log]))?;
-        let log = text(&fs::read(log).unwrap_or_default());
-        let log: Vec<&str> = log.lines().collect();
-        let newest = log.len().saturating_sub(1000).max(1).min(log.len());
-        let logged = log.iter().take(1).chain(&log[newest..]);
-        let logged = logged.flat_map(|l| l.split(' ').take(2)).map(String::from);
-        let mut all: BTreeSet<String> = logged.collect();
-        // Where refs aren't files.
-        let mut c = self.git();
-        let (_, more, _) = run(c.args(["log", "-g", "-n", "1000", "--format=%H", &theirs, "--"]), b"")?;
-        all.extend(text(&more).lines().map(String::from));
+        // All of it: a page can be taken out of a remote years after it came there.
+        let logged = match fs::read(log) {
+            Ok(log) => text(&log).lines().flat_map(|l| l.split(' ').take(2).map(String::from)).collect(),
+            // Where refs aren't files.
+            Err(_) => {
+                let mut c = self.git();
+                let (_, all, _) = run(c.args(["log", "-g", "--format=%H", &theirs, "--"]), b"")?;
+                text(&all).lines().map(String::from).collect::<Vec<_>>()
+            }
+        };
+        let mut all: BTreeSet<String> = logged.into_iter().collect();
         all.extend([had, seen, self.at(&theirs)?].into_iter().flatten());
         all.extend(self.also.iter().cloned());
         let is_commit = |c: &String| {
@@ -1584,12 +1585,14 @@ impl Repo {
         let commits = |out: Vec<u8>| -> Vec<String> { text(&out).lines().map(String::from).collect() };
         let unknown = self.at(&remote.unknown())?;
         let Some(there) = there else {
-            let shared = |c: &&String| {
-                let mut git = self.git();
-                run(git.args(["merge-base", c, head]), b"").is_ok_and(|r| r.0)
+            let count = |without: String| -> Result<String> {
+                let mut c = self.git();
+                let n = output(c.args(["rev-list", "--count", "--ignore-missing", "--stdin"]), format!("{head}\n{without}").as_bytes())?;
+                Ok(text(&n).trim().to_string())
             };
-            let any = held.iter().chain(&unknown).find(shared);
-            return Ok(any.map(|_| format!(
+            let without = held.iter().chain(&unknown).map(|c| format!("^{c}\n")).collect();
+            let any = count(String::new())? != count(without)?;
+            return Ok(any.then(|| format!(
                 "remote_replaced: {name} was there and is gone, so nothing is sent: that could bring back what somebody took out. Saves go on in {at}. If the branch should be there again, run this once in {at}: git push {} {head}:{}",
                 remote.name, remote.branch
             )));
