@@ -8726,7 +8726,7 @@ More: [docs/guides/troubleshooting.md#upstream-rewritten](../../docs/guides/trou
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A classic source's upstream was force-pushed: the upstream commit the checkout last contained is not in the new upstream history, so the pull cannot fast-forward; local HEAD keeps syncing. | Merging would bring back the commits the force-push removed, so the fix resets the checkout to the new upstream after the user agrees, keeping the old history under a backup ref. | Ask the user, then run the gbrain sources reset-upstream <id> --expect-local <sha> --expect-upstream <sha> command doctor sync_failures prints (preview with --dry-run), then gbrain sync --source <id>. | user | `repeat the read that failed` | 1 | no |
+| The remote's history was replaced: it no longer has a commit it had before, and the checkout still does. A classic source's pull cannot fast-forward (local HEAD keeps syncing); a push or a save's Git backup sends nothing and waits, and saves go on. | Merging or pushing would bring back the commits taken out there, so the user decides which history goes on. | Ask the user. For a refused push or a waiting Git backup, run the command the message (or gbrain sync status --source <id>) gives for the way they choose. For a classic pull, run the gbrain sources reset-upstream <id> --expect-local <sha> --expect-upstream <sha> command doctor sync_failures prints (preview with --dry-run), then gbrain sync --source <id>. | user | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/troubleshooting.md#upstream-rewritten](../../docs/guides/troubleshooting.md#upstream-rewritten)
 
