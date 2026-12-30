@@ -627,9 +627,11 @@ gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived
                                except sources still referenced by a registered OAuth client
                                (reported as `Blocked:`, sweep continues); revoke or rescope
                                the client (`gbrain auth revoke-client <id>`) and re-run.
-gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview]
+gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview] [--keep-storage]
                                Permanently cascade-delete a source (pages, chunks,
-                               timeline). Shows an impact preview first.
+                               timeline, attached files in the file storage). Shows
+                               an impact preview first. --keep-storage leaves the
+                               stored files and a clone gbrain made.
 gbrain sources rename <id> <new-name>
                                Change display name only; id is immutable.
 gbrain sources default <id>    Set the brain-level default.

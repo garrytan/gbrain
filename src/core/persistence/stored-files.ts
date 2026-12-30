@@ -273,8 +273,14 @@ export async function settleDroppedFiles(ctx: StorageContext, sourceId: string, 
   return { left, kept };
 }
 
-/** Settles every file still recorded, says on stderr which stayed, and returns them. Call it after a commit that dropped files. */
-export async function settleOwedFiles(engine: BrainEngine): Promise<{ left: string[]; kept: string[] }> {
+/** Settles every file still recorded and says on stderr which stayed. Call it after a commit that dropped files: what is gone stays gone, so it never throws. */
+export async function settleOwedFiles(engine: BrainEngine): Promise<void> {
+  try { await settleOwed(engine); } catch (error) {
+    console.error(`[gbrain] The stored files of what was removed could not all be checked (${error instanceof Error ? error.message : String(error)}). The next purge tries again.`);
+  }
+}
+
+async function settleOwed(engine: BrainEngine): Promise<{ left: string[]; kept: string[] }> {
   const all = { left: [] as string[], kept: [] as string[] }, owed = await readOwed(engine);
   if (!owed.size) return all;
   const { loadConfig } = await import('../config.ts');
