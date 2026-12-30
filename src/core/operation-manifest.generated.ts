@@ -8322,6 +8322,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
         "fullSurfaceOnly": true
       },
+      "source_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Resolve entities in these sources only.",
+        "fullSurfaceOnly": true
+      },
       "entity_refs": {
         "type": "array",
         "items": {

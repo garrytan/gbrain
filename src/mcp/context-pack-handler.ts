@@ -295,6 +295,17 @@ export function makeContextPackIpcHandler(
       // missed this pack surface on the next boundary — at-least-once).
       ...(checkpointLinks !== undefined ? { checkpointLinks } : {}),
     };
+    // The pack as any other reader gets it: what differs is a private note, and the session is then kept private. It is read
+    // beside the owner's own, so a session start waits for one pack and not for two; on a single connection it comes after
+    // the owner's reads, so that it never uses up their time.
+    const readOpenPack = () => withStrictWorldAccess(async () => {
+      const notes = new OpenNotes(engine);
+      await notes.check((checkpointLinks ?? []).map((link) => ({ source_id: sessionSource, slug: link.slug })));
+      const links = checkpointLinks?.filter((link) => notes.isOpen({ source_id: sessionSource, slug: link.slug }));
+      return assembleContextPack(engine, { ...packOpts, ownSession: false, ...(links ? { checkpointLinks: links } : {}) });
+    }).catch(() => null); // silent-read-ok: without this answer the notes count as private
+    const besides = own && !engine.capabilities?.has('single_owner');
+    const openPackEarly = besides ? readOpenPack() : null;
     const result = await assembleContextPack(engine, packOpts);
     // An answer that is cut short, or whose check below fails, counts as one with private notes.
     if (own) result.privateNotes = true;
@@ -357,20 +368,13 @@ export function makeContextPackIpcHandler(
           .catch(() => null)
       : Promise.resolve(null);
 
-    // The same reads as any other reader gets them: what differs is a private note, and the session is then kept private.
-    // They come after the owner's own on a single connection, so that they never use up its time.
-    const openLinks = async () => {
-      const notes = new OpenNotes(engine);
-      await notes.check((checkpointLinks ?? []).map((link) => ({ source_id: sessionSource, slug: link.slug })));
-      return checkpointLinks?.filter((link) => notes.isOpen({ source_id: sessionSource, slug: link.slug }));
-    };
     const readOpen = () => withStrictWorldAccess(() => Promise.all([
-      openLinks().then((links) => assembleContextPack(engine, { ...packOpts, ownSession: false, ...(links ? { checkpointLinks: links } : {}) })),
+      openPackEarly ?? readOpenPack(),
       isSessionStart ? coreForSession(engine, sessionSource, true) : null,
       wantsSections ? atRiskPromise.then((mine) => (mine ? atRiskSessionSection(engine, sessionSource, true) : null)) : null,
       rulesPromise.then(async (mine) => (mine ? (await import('../core/rules/section.ts')).rulesSectionFor(engine, { remote: true, sourceId: sessionSource }) : null)),
     ])).catch(() => null); // silent-read-ok: without this answer the notes count as private
-    const openEarly = own && !engine.capabilities?.has('single_owner') ? readOpen() : null;
+    const openEarly = besides ? readOpen() : null;
 
     const [core, , learned, atRisk, rules] = await Promise.all([
       corePromise,
@@ -400,7 +404,7 @@ export function makeContextPackIpcHandler(
     if (own) {
       const open = await withTimeout(openEarly ?? readOpen(), deadlineAt - OPEN_CHECK_MARGIN_MS - Date.now(), 'context_pack open notes')
         .catch(() => null); // silent-read-ok: not answered in time, the notes count as private and the pack goes out whole
-      if (open && !open[0].degradedReason) result.privateNotes = open[0].text !== packText || open[1]?.text !== core?.text || open[2]?.text !== atRisk?.text || open[3]?.text !== rules?.text;
+      if (open?.[0] && !open[0].degradedReason) result.privateNotes = open[0].text !== packText || open[1]?.text !== core?.text || open[2]?.text !== atRisk?.text || open[3]?.text !== rules?.text;
       if (progress?.timedOut) return result;
     }
     // Wave 5 D5 "Before you start" (default off): SessionStart only, after the

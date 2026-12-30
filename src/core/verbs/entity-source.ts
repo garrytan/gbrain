@@ -6,7 +6,9 @@
  *   (federatedSearchScope + assertExplicitSourceLive), and their refusals
  *   come back as recall's selector errors: `scope_denied`, `not_found`,
  *   `invalid_params`.
- * - Without a pin the lookup walks the caller's read scope: the home source
+ * - `source_ids` (context_pack) names several: each is checked like a pin, and
+ *   the walk reads only those, in the order below.
+ * - Without either the lookup walks the caller's read scope: the home source
  *   first (the ambient binding when one is in force, else the connection's
  *   source), then every other readable source sorted by id, so the same
  *   brain always resolves a name the same way. A stdio connection bound by
@@ -21,6 +23,8 @@ import type { Notice } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { OperationError, verbError } from '../ops/contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam } from '../ops/context.ts';
+import { invalidParam } from '../ops/op-fix.ts';
+import { parseSourceIdsParam, requestSourceScope } from '../ops/search-source-scope.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 
@@ -58,8 +62,24 @@ export async function explicitEntitySource(ctx: OperationContext, raw: unknown, 
   }
 }
 
-export async function entitySources(ctx: OperationContext, p: { source_id?: unknown; prefer_source_id?: unknown }, opName: string): Promise<EntitySources> {
-  if (p.source_id !== undefined && p.source_id !== null) {
+/** context_pack's `source_ids`, each checked like a pin; undefined when the call names none. */
+async function namedPackSources(ctx: OperationContext, p: { source_id?: unknown; source_ids?: unknown }): Promise<string[] | undefined> {
+  try {
+    const ids = parseSourceIdsParam(ctx, 'context_pack', p.source_ids);
+    if (ids === undefined) return undefined;
+    const pin = parseSourceIdParam(p.source_id, 'context_pack');
+    if (pin !== undefined && !ids.includes(pin)) {
+      throw invalidParam(ctx, 'context_pack', 'source_ids', `\`source_ids\` does not include source_id '${pin}', so no source is left to read.`, { example: ctx.remote === false ? pin : [pin] });
+    }
+    return (await requestSourceScope(ctx, pin, ids)).sourceIds?.sort();
+  } catch (error) {
+    throw selectorError(error);
+  }
+}
+
+export async function entitySources(ctx: OperationContext, p: { source_id?: unknown; source_ids?: unknown; prefer_source_id?: unknown }, opName: 'entity' | 'context_pack'): Promise<EntitySources> {
+  const named = opName === 'context_pack' ? await namedPackSources(ctx, p) : undefined;
+  if (named === undefined && p.source_id !== undefined && p.source_id !== null) {
     const sourceId = await explicitEntitySource(ctx, p.source_id, opName);
     return { sources: [sourceId], home: sourceId };
   }
@@ -69,13 +89,13 @@ export async function entitySources(ctx: OperationContext, p: { source_id?: unkn
   } catch (error) {
     throw selectorError(error);
   }
-  const scope = federatedSearchScope(ctx, undefined);
+  const scope = named ? { sourceIds: named } : federatedSearchScope(ctx, undefined);
   let readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : [ctx.sourceId ?? 'default']);
   if (ctx.remote === false && readable.length === 1 && readable[0] === ALL_SOURCES) {
     const hidden = new Set(appliesRemoteReadPolicy(ctx.remote) ? (currentCallerAccess().hiddenSources ?? []) : []);
     readable = (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(r => r.id).filter(id => !hidden.has(id));
   }
-  const binding = ctx.auth?.allowedSources === undefined ? ctx.explicitReadBinding : undefined;
+  const binding = !named && ctx.auth?.allowedSources === undefined ? ctx.explicitReadBinding : undefined;
   if (binding && readable.length === 1 && readable[0] === binding.sourceId) readable = binding.sourceIds;
   const ambient = prefer !== undefined ? { sourceId: prefer, via: 'the client\'s GBRAIN_SOURCE or .gbrain-source' }
     : binding ? { sourceId: binding.sourceId, via: binding.via } : undefined;

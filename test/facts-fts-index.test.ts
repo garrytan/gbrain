@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { factsFtsDocument, factsFtsIndexSql, getFtsLanguage } from '../src/core/fts-language.ts';
+import { factsFtsDocument, factsFtsDocumentOnce, factsFtsIndexSql, getFtsLanguage } from '../src/core/fts-language.ts';
 import { ensureFactsFtsIndex, type FactsFtsSwapStep } from '../src/core/facts/fts-index.ts';
 import { v237 } from '../src/core/schema-migrations/v237-facts-question-recall-indexes.ts';
 import { v352 } from '../src/core/schema-migrations/v352-facts-keyword-leaf.ts';
@@ -65,8 +65,9 @@ for (const kind of testBackends()) {
 
     test('a folder adds only the missing first leaf word to the keyword document', async () => {
       const document = async (slug: string | null, lang = 'english', fact = 'Dry.') => {
-        const [row] = await engine.executeRaw<{ doc: string }>(
-          `SELECT ${factsFtsDocument('f', lang)}::text AS doc FROM (VALUES ($1::text, $2::text)) AS f(entity_slug, fact)`, [slug, fact]);
+        const [row] = await engine.executeRaw<{ doc: string; once: string }>(
+          `SELECT ${factsFtsDocument('f', lang)}::text AS doc, ${factsFtsDocumentOnce('f', lang)}::text AS once FROM (VALUES ($1::text, $2::text)) AS f(entity_slug, fact)`, [slug, fact]);
+        expect(row!.once).toBe(row!.doc); // #12304: a row's words are counted on this one
         return row!.doc;
       };
       expect(await document('catalog/quartz-beacon')).toBe("'beacon':3 'catalog/quartz':2 'dri':1 'quartz':4");
