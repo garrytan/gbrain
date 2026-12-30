@@ -240,6 +240,51 @@ test('a key GBrain cannot use right now has no switch, because the page cannot t
   }
 });
 
+test('a key typed while the server has its own asks to go first, and the page shows a refusal and what the key replaces', async ({ page, brain }) => {
+  let row: Record<string, unknown> = { key_in_use: 'environment', env_var_name: 'OPENAI_API_KEY', saved_key_can_go_first: true };
+  let refuse = true;
+  const sent: Array<Record<string, unknown>> = [];
+  await page.route('**/admin/api/v1/connections?store=vault', async route => {
+    const body = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...body, providers: body.providers.map((provider: { provider: string }) => provider.provider === 'openai' ? { ...provider, ...row } : provider) } });
+  });
+  await page.route('**/admin/api/v1/connections/openai*default/secret', async route => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    sent.push(body);
+    if (refuse) { await route.fulfill({ status: 422, json: { code: 'PROBE_FAILED', detail: 'OpenAI refused this key. Nothing was saved.' } }); return; }
+    const { use_first: _asked, ...plain } = body;
+    await route.continue({ postData: JSON.stringify(plain) });
+  });
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#credentials`);
+  await page.getByRole('button', { name: 'Add a credential', exact: true }).click();
+  await form(page).getByLabel('Name', { exact: true }).fill('OpenAI');
+  await form(page).getByLabel('Key', { exact: true }).last().fill(FIRST);
+  await form(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form(page).getByRole('alert')).toHaveText('OpenAI refused this key. Nothing was saved.');
+  refuse = false;
+  await form(page).getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form(page)).toBeHidden();
+  row = { key_in_use: 'saved', saved_key: 'on', saved_key_can_go_first: true, saved_key_first: true, fallback_key: 'environment', fallback_env_var_name: 'OPENAI_API_KEY' };
+  await page.reload();
+  await expect(page.getByRole('row', { name: /openai:default/ })).toContainText('GBrain uses it before OPENAI_API_KEY.');
+  const replace = page.getByRole('dialog', { name: 'Replace the key for OpenAI', exact: true });
+  const change = async () => {
+    await page.getByRole('button', { name: 'Replace OpenAI', exact: true }).click();
+    await replace.getByLabel('New key', { exact: true }).fill(SECOND);
+    await replace.getByRole('button', { name: 'Replace key', exact: true }).click();
+    await expect(replace).toBeHidden();
+  };
+  await change();
+  row = { ...row, key_in_use: 'environment', saved_key: 'off' };
+  await page.reload();
+  await change();
+  row = { key_in_use: 'none', saved_key: 'on', saved_key_can_go_first: true, saved_key_first: false };
+  await page.reload();
+  await change();
+  expect(sent.map(body => body.use_first)).toEqual([true, true, true, undefined, undefined]);
+});
+
 test('replacing a key keeps what was saved about it', async ({ page, brain }) => {
   await page.goto(await brain.loginLink());
   await page.goto(`${brain.url}/admin/#credentials`);

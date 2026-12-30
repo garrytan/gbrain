@@ -15,7 +15,8 @@ GBrain keeps outbound provider credentials in one provider-agnostic vault at `~/
 | `gbrain creds list [--provider <p>] [--json]` | Redacted vault inventory (never prints secrets) |
 | `gbrain creds set <provider> [options] (--from-env <VAR> \| --stdin) [--json]` | Store an `api_key` or `bearer` credential with fail-closed input rules and CAS generation protection |
 | `gbrain creds status [--provider <p> \| --ids <csv>] [--json]` | Secret-free authoritative readiness snapshot (`ready`, `expired`, or `missing`) |
-| `gbrain creds use <openai\|anthropic\|gemini\|voyage> on\|off [--yes] [--json]` | Let GBrain call that provider with its saved key, or stop it and keep the key |
+| `gbrain creds use <openai\|anthropic\|gemini\|voyage\|exa\|github> on\|off [--yes] [--json]` | Let GBrain call that provider with its saved key, or stop it and keep the key |
+| `gbrain creds use github on\|off --source <id> [--expect <code> --yes] [--json]` | Let one GitHub source read with the saved GitHub key, after showing its repositories, or stop it |
 | `gbrain creds encrypt \| decrypt [--json]` | [Encrypt the vault file](#encryption), or write it back as an older GBrain reads it |
 | `gbrain creds remove <id> [--json]` | Remove a credential (records a generation tombstone so stale refreshes cannot write back) |
 | `gbrain creds export --out <file> [--ids a,b] [--passphrase-env VAR] [--json]` | Write a passphrase-encrypted transfer bundle (`0600`) |
@@ -53,17 +54,29 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 
 ### Keys GBrain itself uses
 
-GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved for each. Saving one, on the Connections page or with `creds set`, switches it on for every call, background jobs included. The usual spending limits and approvals still apply. Other providers and accounts in the vault are stored for you and not used for AI calls. Saved Exa and GitHub keys are stored but not used yet.
+GBrain calls OpenAI, Anthropic, Gemini and Voyage with the `default` key saved for each. Saving one, on the Connections page or with `creds set`, switches it on for every call, background jobs included. The usual spending limits and approvals still apply. It also uses a saved Exa key for `gbrain dedupe --exa`, and a saved GitHub key for GitHub sources you allow, as described under [Exa and GitHub](#exa-and-github). Other providers and accounts in the vault are stored for you and not used.
 
-- **An environment variable or `config.json` wins.** The save says so, for example `Saved, but OPENAI_API_KEY is in use.`
+- **An environment variable or `config.json` wins,** unless you typed the key on the server's Credentials page. A save with `creds set` says so, for example `Saved, but OPENAI_API_KEY is in use.`
+- **A key you type on the Credentials page goes first.** While the server has a key of its own, GBrain asks the provider about yours before it saves it. Once the provider accepts it, every call uses it, background jobs included. A key the provider refuses, or doesn't clearly accept, isn't saved, and the one in use stays. Remove your key, switch it off or let it expire, and the server's own key is used again from the next call. A key from an earlier version, from `creds set` or from an import never goes first by itself; type it again to change that.
 - **Changes apply at once.** A running server or worker uses a saved, replaced, switched-off or removed key from its next call, with no restart.
 - **To stop the spending and keep the key,** run `gbrain creds use openai off`. To switch it on again, run `gbrain creds use openai on`; it asks first, or takes `--yes`. A key you replace while it is off stays off, on the Connections page and with `creds set --replace`.
-- **A stopped key stops its provider.** After you remove a key or switch it off, calls to that provider fail with the reason. GBrain doesn't move the work to another key or provider, not even to a model in `chat_fallback_chain`. To change provider, choose another model. A key past the expiry date saved with it stops too. GBrain notes which providers it used a saved key for in `~/.gbrain/used-provider-keys.json`, which holds no key.
+- **A stopped key stops its provider,** unless the server has a key of its own for it. After you remove a key or switch it off, calls to that provider fail with the reason. GBrain doesn't move the work to another key or provider, not even to a model in `chat_fallback_chain`. To change provider, choose another model. A key past the expiry date saved with it stops too. GBrain notes which providers it used a saved key for in `~/.gbrain/used-provider-keys.json`, which holds no key.
 - **Keys saved before this feature stay off,** and so do imported ones, until you run `gbrain creds use <provider> on` or save the key again. `gbrain doctor --only embedding_key_source` lists each saved key and whether it is on.
 - **Other people who use your brain can spend with your key, but not see or change it.** A saved key works for the whole brain, as a key from an environment variable does, so a teammate's search can call Voyage at your cost. Only someone with the admin login, or access to your account on this computer, can list, save, switch or remove keys.
 - **A damaged `config.json` stops saved keys too,** because a key or an address in it would come first. Repair the file and they work again.
 - **Saved keys belong to this computer's main brain.** With `--brain`, `GBRAIN_BRAIN_ID` or a `.gbrain-mount` file they aren't used, and the error says so. Set the environment variable there instead.
 - **A saved key goes only to an address you set on this computer.** If the brain's own settings hold `provider_base_urls.voyage`, the saved Voyage key isn't used, because other people may be able to change the settings of a shared brain. Put the address in `config.json`, or set `VOYAGE_API_KEY`.
+
+#### Exa and GitHub
+
+The points above also hold for these two keys, with these differences:
+
+- **`EXA_API_KEY` and `GH_TOKEN` always win** over the saved key, also over one you typed on the Credentials page.
+- **Exa** is only called by `gbrain dedupe classes --exa` and `gbrain dedupe sample --exa`, after you turn on `dedupe.exa` and within its two caps ([web search](duplicate-people.md#web-search-exa)). If you stop the key during a run, no further search is sent.
+- **GitHub** needs one more yes, for each source. Saving the key or switching it on lets no source read anything. `gbrain creds use github on --source <id>` asks GitHub which repositories the source would read, shows them, and asks you. Your yes counts for exactly that list.
+- **A private repository that wasn't on the list isn't read,** also when it is added later, a public one turns private, another one takes over an allowed name, or you replace the key with one that sees more. Run the command again to see it and decide. Public repositories the source covers are read without asking again.
+- **Only sources on the default `GH_TOKEN` can use the saved key,** and only while that variable is empty. A source with a GitHub App or its own `--token-env` keeps it.
+- **To stop one source,** run `gbrain creds use github off --source <id>`. What it read before stays in the brain. If you switch off or remove the key itself, every source needs your yes again, and so does a new source with the name of one you removed.
 
 ### Fail-closed custody rules
 

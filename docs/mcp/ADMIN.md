@@ -581,7 +581,7 @@ The **Credentials** page lists the API keys and website logins in the [credentia
 - **Add** a key or a website login under any name, with a website or host, a username and a note. A second one with the same name is saved beside the first, so nothing is replaced by accident.
 - **Edit** the name, website, username or note without typing the key or password again.
 - **Replace** or **remove** one. The old value is gone for good.
-- **Switch** a key GBrain uses itself on or off. Those are the ones named OpenAI, Anthropic, Gemini and Voyage; adding one asks whether GBrain may use it.
+- **Switch** a key GBrain uses itself on or off. Those are the ones named OpenAI, Anthropic, Gemini, Voyage, Exa and GitHub; adding one asks whether GBrain may use it. A GitHub source reads with the saved key only after you [allow that source](../guides/github-source.md). If the server has its own key for that provider, the one you type is checked with the provider and then [used first](../guides/credential-vault.md#keys-gbrain-itself-uses).
 - **Show** one. It hides again after 30 seconds. Google and chat sign-ins are never shown.
 
 Below them, the page lists the logins your agents use to reach this GBrain: name, created, last used, sign-in type and scope. A login's own key can't be shown, because GBrain keeps only a fingerprint of it. Add, change or revoke logins on the **Agents** page.

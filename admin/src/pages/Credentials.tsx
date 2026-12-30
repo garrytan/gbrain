@@ -13,11 +13,16 @@ interface Saved {
   title: string | null; url: string | null; username: string | null; saved_as: string | null;
   connected_at: string | null; expires_at: string | null; grant_generation: number; status: string; scopes: string[]; mutating: boolean; offline_capable: boolean;
 }
-interface Provider { provider: string; display_name: string; saved_key: string; saved_key_note: string | null; saved_key_used: boolean }
+interface Provider {
+  provider: string; display_name: string; saved_key: string; saved_key_note: string | null; saved_key_used: boolean;
+  key_in_use: string; saved_key_can_go_first: boolean; saved_key_first: boolean; fallback_key: string; fallback_env_var_name: string | null;
+}
 interface SavedList { connections: Saved[]; providers: Provider[]; can_show_keys: boolean; csrf_token: string }
 
 const message = (cause: unknown, fallback: string) => cause instanceof Error && cause.message ? cause.message : fallback;
 const day = (iso: string | null) => iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
+/** A key typed here replaces the server's own from the next call, so GBrain asks the provider about it before it saves. */
+const goesFirst = (provider: Provider) => provider.saved_key_can_go_first && (provider.key_in_use === 'environment' || provider.key_in_use === 'config_file' || provider.saved_key_first);
 /** The providers whose saved key GBrain itself can use. */
 const usable = (list: SavedList) => list.providers.filter(row => row.saved_key_used && !sharesSignInName(`${row.provider}:default`));
 
@@ -96,7 +101,8 @@ export function CredentialsPage() {
             {switchable && <div style={{ marginTop: 6 }}>GBrain uses it: <button type="button" role="switch" aria-checked={on} aria-label={`GBrain uses ${name}`} className="btn btn-secondary" disabled={busy !== ''}
               onClick={() => void act(row.credential_id, () => api.useSavedKey(row.credential_id, !on, row.grant_generation, list!.csrf_token), on ? `GBrain stopped using ${name}. The key is still saved.` : `GBrain may use ${name}.`)}>{on ? 'On' : 'Off'}</button></div>}
             {provider?.saved_key_used && !switchable && <div style={{ color: 'var(--text-secondary)' }}>GBrain isn’t using it.</div>}
-            {provider?.saved_key_used && provider.saved_key_note && <div className="grant-help" style={{ margin: '4px 0 0' }}>{provider.saved_key_note}</div>}</td>
+            {provider?.saved_key_used && provider.saved_key_note && <div className="grant-help" style={{ margin: '4px 0 0' }}>{provider.saved_key_note}</div>}
+            {provider?.key_in_use === 'saved' && provider.fallback_key !== 'none' && <div className="grant-help" style={{ margin: '4px 0 0' }}>GBrain uses it before {provider.fallback_env_var_name ?? 'the key in config.json'}.</div>}</td>
           <td data-label="Username" style={{ overflowWrap: 'anywhere' }}>{row.username ?? '—'}</td>
           {buttons ? <><td data-label={isLogin(row) ? 'Password' : 'Key'}><ShownSecret key={`${row.credential_id}:${row.grant_generation}`} id={row.credential_id} name={name} allowed={list!.can_show_keys && busy === ''} csrf={list!.csrf_token} /></td>
             <td data-label="Saved">{day(row.connected_at)}{row.status === 'expired' && <div><span className="badge badge-error">Expired</span></div>}</td>
@@ -114,7 +120,7 @@ export function CredentialsPage() {
     <AgentLogins />
     {list && adding !== null && <AddCredential key={`new:${adding}`} suggested={adding} list={list} onClose={closeForm} onSaved={saved} />}
     {list && editing && <EditDetails row={editing} name={nameOf(editing)} csrf={list.csrf_token} onClose={closeForm} onSaved={saved} />}
-    {list && replacing && <ReplaceSecret row={replacing} name={nameOf(replacing)} csrf={list.csrf_token} onClose={closeForm} onSaved={saved} />}
+    {list && replacing && <ReplaceSecret row={replacing} provider={providerOf(replacing)} name={nameOf(replacing)} csrf={list.csrf_token} onClose={closeForm} onSaved={saved} />}
     {removing && list && <Dialog title={`Remove ${nameOf(removing)}?`} titleId="remove-title" onClose={() => setRemoving(undefined)}>
       <p style={{ marginBottom: 16 }}>It will be gone for good. GBrain keeps no copy. {isLogin(removing) ? 'Your account at the website stays as it is.' : 'The key also keeps working at its provider until you cancel it there.'}</p>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -204,7 +210,7 @@ function AddCredential({ suggested, list, onClose, onSaved }: { suggested: strin
     event.preventDefault(); setSaving(true); setError('');
     try {
       const result = await api.saveKey(id, { secret, save_mode: 'save_unverified', expected_generation: null, title: name, saved_as: login ? 'login' : 'key', url: details.url, username: details.username,
-        ...(details.note.trim() ? { label: details.note } : {}), ...(usedByGBrain ? { enabled: use } : {}) }, list.csrf_token) as { notice: string | null };
+        ...(details.note.trim() ? { label: details.note } : {}), ...(usedByGBrain ? { enabled: use, ...(use && goesFirst(provider) ? { use_first: true } : {}) } : {}) }, list.csrf_token) as { notice: string | null };
       setSecret('');
       onSaved(`${name} is saved.${usedByGBrain && use && result.notice ? ` ${result.notice}` : ''}`);
     } catch (cause) { setError(failure(cause)); setSaving(false); }
@@ -252,7 +258,7 @@ function EditDetails({ row, name, csrf, onClose, onSaved }: { row: Saved; name: 
   </Dialog>;
 }
 
-function ReplaceSecret({ row, name, csrf, onClose, onSaved }: { row: Saved; name: string; csrf: string; onClose: () => void; onSaved: (text: string) => void }) {
+function ReplaceSecret({ row, provider, name, csrf, onClose, onSaved }: { row: Saved; provider: Provider | undefined; name: string; csrf: string; onClose: () => void; onSaved: (text: string) => void }) {
   const [secret, setSecret] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -260,7 +266,7 @@ function ReplaceSecret({ row, name, csrf, onClose, onSaved }: { row: Saved; name
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setSaving(true); setError('');
     try {
-      const result = await api.saveKey(row.credential_id, { secret, save_mode: 'save_unverified', expected_generation: row.grant_generation, kind: row.kind, ...(row.scopes.length ? { scopes: row.scopes } : {}), mutating: row.mutating, offline_capable: row.offline_capable, ...(row.label ? { label: row.label } : {}) }, csrf) as { notice: string | null };
+      const result = await api.saveKey(row.credential_id, { secret, save_mode: 'save_unverified', expected_generation: row.grant_generation, kind: row.kind, ...(row.scopes.length ? { scopes: row.scopes } : {}), mutating: row.mutating, offline_capable: row.offline_capable, ...(row.label ? { label: row.label } : {}), ...(provider && provider.saved_key !== 'off' && goesFirst(provider) ? { use_first: true } : {}) }, csrf) as { notice: string | null };
       setSecret('');
       onSaved(`The new ${what} for ${name} is saved.${result.notice ? ` ${result.notice}` : ''}`);
     } catch (cause) { setError(failure(cause)); setSaving(false); }
