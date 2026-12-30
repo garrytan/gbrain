@@ -154,9 +154,9 @@ function converge(doc: HookFile, event: PolicyHookEvent, want: Group): { changed
 
 const trustPath = (key: string) => ['hooks', 'state', key];
 const trustKey = (hooksPath: string, event: PolicyHookEvent, index: number) => `${hooksPath}:${EVENTS[event].state}:${index}:0`;
-const handlerOf = (g: Group | undefined) => g?.hooks?.find(h => typeof h.command === 'string') as { command: string; timeout?: unknown } | undefined;
-const trustHashOf = (event: PolicyHookEvent, g: Group | undefined) => {
-  const h = handlerOf(g);
+type Handler = { command: string; timeout?: unknown };
+const handlerOf = (g: Group | undefined) => g?.hooks?.find(h => typeof h.command === 'string') as Handler | undefined;
+const trustHashOf = (event: PolicyHookEvent, g: Group | undefined, h = handlerOf(g)) => {
   return h ? codexHookTrustHash(EVENTS[event].state, h.command, typeof h.timeout === 'number' ? Math.max(1, h.timeout) : 600) : null;
 };
 
@@ -271,7 +271,7 @@ export function removePolicyHook(opts: { harness: PolicyHookHarness; paths?: Pol
       if (first < 0) continue;
       const next = groups.flatMap((g, i) => {
         if (!mine[i]) return [g];
-        dropped.push({ event, hash: trustHashOf(event, g) });
+        dropped.push({ event, hash: trustHashOf(event, g, g.hooks!.find(h => runsPrefilterOf(h, event, dir)) as Handler) });
         const rest = g.hooks!.filter(h => !runsPrefilterOf(h, event, dir));
         return rest.length ? [{ ...g, hooks: rest }] : [];
       });

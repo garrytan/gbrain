@@ -104,7 +104,8 @@ describe('crontabIndicatesAutopilotInstall', () => {
     expect(crontabIndicatesAutopilotInstall('*/10 * * * * gbrain autopilot --status --json >> health.log')).toBe(false);
   });
 
-  test.each(['pause', 'resume', 'status', '--pause --reason nightly', '--resume', '--retry-global --phase embed', '--install', '--uninstall', '--repo /data/brain --status', 'pause >> log 2>&1 # gbrain'])(
+  test.each(['pause', 'resume', 'status', '--pause --reason nightly', '--resume', '--retry-global --phase embed', '--install', '--uninstall', '--repo /data/brain --status', 'pause >> log 2>&1 # gbrain',
+    '2>/dev/null --status', '>> log 2>&1 pause', 'pause --reason "weekly gbrain autopilot maintenance"', '--repo "/srv/gbrain autopilot" --status'])(
     'a line that runs `gbrain autopilot %s` belongs to the user, not to an install (#12798)', (words) => {
       expect(crontabIndicatesAutopilotInstall(`0 2 * * * gbrain autopilot ${words}`)).toBe(false);
     });
@@ -114,6 +115,8 @@ describe('crontabIndicatesAutopilotInstall', () => {
       expect(crontabIndicatesAutopilotInstall(`@reboot gbrain autopilot ${words}`)).toBe(true);
     }
     expect(crontabIndicatesAutopilotInstall('@reboot gbrain autopilot --status || gbrain autopilot')).toBe(true);
+    expect(crontabIndicatesAutopilotInstall('@reboot bash -lc "gbrain autopilot --status" ; gbrain autopilot 2>/dev/null --repo /data/brain')).toBe(true);
+    expect(crontabIndicatesAutopilotInstall('@reboot bash -lc "gbrain autopilot --repo /data/brain"')).toBe(true);
   });
 
   test('comments and unrelated lines never count', () => {

@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { runBootstrap } from '../src/commands/bootstrap.ts';
 import { writeServedSnapshot } from '../src/core/policy/served.ts';
 import { DEFAULT_TOOL_MAP } from '../src/core/policy/tool-map.ts';
+import { codexHookTrustHash } from '../src/core/bootstrap/codex-hooks.ts';
 import { inspectPolicyHook, removePolicyHook, syncPolicyHook, type PolicyHookHarness } from '../src/core/setup/policy-hook.ts';
 import { createSetupFixture, setup, type Box } from './helpers/setup-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -103,6 +104,18 @@ test('another gbrain folder\'s hook stays, and so does a user hook that shares t
     expect(removePolicyHook({ harness, paths: theirs }).action).toBe('remove');
     expect(read(fileOf(harness, theirs)).hooks).toEqual({ PreToolUse: [{ hooks: [{ type: 'command', command: 'my-own-check' }] }] });
   }
+});
+
+test('the trust Codex keeps for a user hook that stands before gbrain\'s in one group stays', () => {
+  const paths = pathsOf(box());
+  install('codex', paths);
+  const doc = read(paths.codexHooks);
+  doc.hooks.PreToolUse[0].hooks.unshift({ type: 'command', command: 'my-own-check' });
+  writeFileSync(paths.codexHooks, JSON.stringify(doc));
+  const trust = `[hooks.state."${paths.codexHooks}:pre_tool_use:0:0"]\ntrusted_hash = "${codexHookTrustHash('pre_tool_use', 'my-own-check', 600)}"\n`;
+  writeFileSync(paths.codexConfig, trust);
+  expect(removePolicyHook({ harness: 'codex', paths }).action).toBe('remove');
+  expect(readFileSync(paths.codexConfig, 'utf8')).toBe(trust);
 });
 
 test('gbrain bootstrap uninstall takes the hooks of its brain out of both harnesses', async () => {
