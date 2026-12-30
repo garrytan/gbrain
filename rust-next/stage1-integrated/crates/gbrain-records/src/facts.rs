@@ -334,6 +334,16 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
+    /// By what `stays_private` finds the facts that are private now, but for words that another fact says openly. Their rows say so, and nothing is noted.
+    pub fn private_facts(&self) -> Result<BTreeSet<Vec<u8>>> {
+        let (mut private, mut open) = (BTreeSet::new(), BTreeSet::new());
+        self.scan::<Fact>((0, 0), None, |_, _, f| {
+            let words = self.private_words(&f.source, &self.subject_of(&f)?, &f.text);
+            if f.is_private() { &mut private } else { &mut open }.extend(words);
+            Ok(true)
+        })?;
+        Ok(&private - &open)
+    }
     /// Facts with these words about this, whatever their punctuation. `*` is everything.
     fn facts_saying(
         &self,

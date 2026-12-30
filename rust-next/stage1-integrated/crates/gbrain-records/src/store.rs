@@ -844,6 +844,8 @@ pub struct Writer<'t> {
     /// The change was confirmed before, so it can't be refused.
     pub(crate) again: bool,
     pub(crate) pages: Option<Arc<dyn Pages>>,
+    /// `Store::made`.
+    pub(crate) made: u128,
 }
 
 impl Writer<'_> {
@@ -1239,6 +1241,7 @@ impl Store {
             saving: false,
             again: false,
             pages: self.pages.clone(),
+            made: self.made,
         };
         let out = change(&mut w)?;
         w.note_touched()?;

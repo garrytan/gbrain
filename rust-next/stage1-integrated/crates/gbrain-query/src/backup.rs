@@ -5,11 +5,15 @@ use crate::brain::{Brain, SOURCES, keep, listed};
 use crate::records::Records;
 use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, size_of};
 use gbrain_records::LOGS;
-use gbrain_records::backup::{Living, put_back};
+use gbrain_records::access::Caller;
+use gbrain_records::backup::{Forgotten, Living, put_back};
 use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_no_room};
 use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
 use gbrain_records::disk::{Io, open_private, sync_dir};
+use gbrain_records::rows::{Fact, Page, Withdrawal};
 use gbrain_records::store::{Error, Result};
+use gbrain_save::commands::Key;
+use gbrain_save::memory::fact_id;
 use gbrain_sources::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -231,11 +235,11 @@ fn chosen<'a>(all: &'a Backups, from: &Path, name: Option<&str>) -> Result<&'a K
     Ok(found)
 }
 
-/// Removes a folder that was begun, unless it became the brain.
+/// Removes a folder that was begun. Without its mark it's something else: the brain that was there, if it couldn't get its other name.
 struct Begun(PathBuf);
 impl Drop for Begun {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = if self.0.join(RESTORING).exists() { std::fs::remove_dir_all(&self.0) } else { std::fs::remove_dir(&self.0) };
     }
 }
 fn begin(dir: &Path) -> Result<(Begun, File)> {
@@ -294,13 +298,16 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
     let all = Backups::read(from)?;
     let kept = chosen(&all, from, name)?;
     let about: About = serde_json::from_value(kept.about().clone())?;
+    let mut withdrawn = Vec::new();
     let living = match &old {
         Some(Ok(old)) => {
             if format!("{:032x}", old.records.store().id()) != kept.brain() {
                 return refuse(format!("another_brain: the backup is of another brain than the one in {}. Nothing was changed. Restore it into a new folder", dir.display()));
             }
-            let refused = old.records.store().snapshot()?.unchecked().refused(0)?;
-            Some(Living { line: line_of(dir)?, refused })
+            let now = old.records.store().snapshot()?;
+            let refused = now.unchecked().refused(0)?;
+            withdrawn = now.unchecked().all_withdrawals()?;
+            Some(Living { line: line_of(dir)?, refused, private: now.unchecked().private_facts()? })
         }
         _ => None,
     };
@@ -322,11 +329,14 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
         file.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()?;
     }
     let follows = at.join(SOURCES).exists();
-    let forgotten = put_back(&all, kept, at, living.as_ref(), &crate::records::options(follows))?;
+    let mut forgotten = put_back(&all, kept, at, living.as_ref(), &crate::records::options(follows))?;
     let repositories = if follows { places(&about, from, at, old.is_some().then_some(dir))? } else { json!([]) };
 
     // It neither commits nor pushes yet: nobody has looked at it.
     let brain = Brain::open_still(at)?;
+    if living.is_some() {
+        forget_again(&brain, &withdrawn, &mut forgotten)?;
+    }
     brain.flush()?;
     drop(brain);
     let mut said = json!({ "restored": dir, "from": kept.name, "made_at": kept.at(), "repositories": repositories });
@@ -345,6 +355,47 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
     std::fs::remove_file(dir.join(RESTORING))?;
     let brain = Brain::open_still(dir)?;
     Ok((brain, said))
+}
+/// The facts that this withdraws and that are there. On a private page it's for its owner alone, whatever the fact's row says.
+fn said_still(brain: &Brain, w: &Withdrawal) -> Result<Vec<(u64, Fact)>> {
+    let now = brain.records.store().snapshot()?;
+    let r = now.unchecked();
+    let mut all = r.facts_withdrawn_by(w)?;
+    if w.visibility == "private" {
+        for (id, f) in r.facts_withdrawn_by(&Withdrawal { visibility: "world".into(), ..w.clone() })? {
+            if r.get::<Page>(f.page, 0)?.is_some_and(|p| p.is_private()) {
+                all.push((id, f));
+            }
+        }
+    }
+    all.retain(|(_, f)| f.expired_at.is_empty());
+    Ok(all)
+}
+/// What was forgotten since the backup. What Git has of that comes with its newest commit. The rest is forgotten as it was then, so that its page's text
+/// doesn't have it either.
+fn forget_again(brain: &Brain, withdrawn: &[Withdrawal], forgotten: &mut Forgotten) -> Result<()> {
+    let mut there = BTreeSet::new();
+    for w in withdrawn {
+        there.extend(said_still(brain, w)?.into_iter().map(|f| f.0));
+    }
+    forgotten.facts += there.len();
+    if let Records::Followed(files) = &brain.records {
+        for source in files.sources() {
+            // What is wrong with one is said by the next `sync`.
+            let _ = files.read_on(&source);
+        }
+        brain.index_changed()?;
+    }
+    for w in withdrawn {
+        for (id, fact) in said_still(brain, w)? {
+            let id = fact_id(brain.records.store(), id, &fact);
+            let said = brain.command(Caller::local(), Key::default(), "forget", &json!({ "id": id, "reason": "forgotten before the brain was restored", "request_id": format!("restored {id}") }))?;
+            if !said["refused"].is_null() {
+                forgotten.still_there.push(format!("{id}: {}", said["refused"]["message"].as_str().unwrap_or_default()));
+            }
+        }
+    }
+    Ok(())
 }
 /// Whose backups these are. See `RESTORED_AS`.
 fn line_of(dir: &Path) -> Result<String> {
@@ -365,7 +416,9 @@ fn free_name(dir: &Path, at: u64) -> PathBuf {
 fn swap(new: &Path, dir: &Path, beside: &Path) -> Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     if renameat_with(CWD, new, CWD, dir, RenameFlags::EXCHANGE).is_ok() {
-        return Ok(std::fs::rename(new, beside)?);
+        return Ok(std::fs::rename(new, beside).inspect_err(|_| {
+            let _ = renameat_with(CWD, new, CWD, dir, RenameFlags::EXCHANGE);
+        })?);
     }
     // A disk that can't do both in one step.
     std::fs::rename(dir, beside)?;

@@ -19,11 +19,15 @@ impl Drop for Folder {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-struct Running(Child);
+struct Running(Child, PathBuf);
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        // A Git that it was just starting has its socket for a moment longer.
+        while UnixStream::connect(&self.1).is_ok() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -49,7 +53,7 @@ fn serve(dir: &Path) -> Running {
     let mut ready = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
     assert!(ready.contains("ready"), "{ready}");
-    Running(child)
+    Running(child, dir.join("brain/engine.sock"))
 }
 fn send(dir: &Path, request: &Value) -> Value {
     let mut socket = UnixStream::connect(dir.join("brain/engine.sock")).unwrap();
@@ -391,7 +395,8 @@ fn a_folder_of_backups_is_enough_to_make_the_brain_again() {
     embed(old);
     let first = said(old, &["backup", "brain", "--to", "../kept"]);
     assert!(first["repositories_not_in_it"].is_null() && first["removed"] == json!([]), "{first}");
-    // Not in a commit yet.
+    // Not in a commit yet: somebody else's Git is at work.
+    std::fs::write(old.join("team/.git/index.lock"), "").unwrap();
     put(old, "bob", "team", "ferry", "The ferry is blue.\n");
     let second = said(old, &["backup", "brain", "--to", "../kept"]);
     assert_eq!(second["kept"], 2, "{second}");
@@ -514,6 +519,8 @@ fn saves_go_on_while_backups_are_made() {
     });
     let saved = saved.into_inner();
     assert!(before > 0 && saved > before, "{before} {saved}");
+    // No Git is at work any more when its folder goes away.
+    in_git(&d.0, "olga", "team", &format!("put page-{}", saved - 1));
     drop(running);
     std::fs::remove_dir_all(d.0.join("brain")).unwrap();
     std::fs::remove_dir_all(d.0.join("team")).unwrap();
@@ -750,4 +757,134 @@ fn a_restore_over_a_living_brain_brings_back_nothing_that_was_forgotten_since() 
     assert!(back["forgotten_since"].is_null() && back["not_known_what_was_forgotten_since"].is_string(), "{back}");
     let _running = serve(d);
     assert!(reads("olga", "pay").contains("The salary."));
+}
+
+/// What Git never had, or doesn't have yet, is in no commit that could take it away again.
+#[test]
+fn what_was_forgotten_outside_of_git_doesnt_come_back_with_a_living_brain() {
+    let d = folder("forgotten");
+    let d = &d.0;
+    repository(d, "team");
+    repository(d, "vault");
+    brain(d, &[("team", "team"), ("vault", "vault")]);
+    let running = serve(d);
+    let private = |title: &str, text: &str| format!("---\ntitle: {title}\nvisibility: private\n---\n\n{text}\n");
+    let fact = |text: &str, visibility: &str| {
+        let params = json!({ "fact": text, "provenance": "chat", "visibility": visibility, "source_id": "team", "request_id": text });
+        done(ask(d, "olga", "team", "remember", &params))["id"].as_str().unwrap().to_owned()
+    };
+    put(d, "olga", "team", "town", "The market is in the north.\n");
+    put(d, "olga", "team", "titled", &private("First title", "This text stays."));
+    put(d, "olga", "team", "goes", &private("It goes away", "It goes to another source."));
+    put(d, "olga", "team", "stays", &private("It stays", "Nobody forgets this."));
+    let hidden = fact("The ferry sinks.", "private");
+    fact("The bridge is old.", "private");
+    let open = fact("The tower leans.", "world");
+    fact("The tower is high.", "world");
+    in_git(d, "olga", "team", "The tower is high.");
+    said(d, &["backup", "brain", "--to", "kept"]);
+
+    let local = |name: &str, params: Value| done(send(d, &json!({ "op": "do", "caller": { "local": true }, "key": { "program": "gbrain" }, "name": name, "params": params })));
+    let purge = |source: &str, slug: &str| local("delete_page", json!({ "slug": slug, "source_id": source, "force": true, "purge": true, "request_id": format!("purge {slug}") }));
+    done(ask(d, "olga", "team", "put_page", &json!({ "slug": "titled", "content": private("Second title", "This text stays."), "source_id": "team", "request_id": "title", "force": true })));
+    purge("team", "titled");
+    let seen = local("move_page", json!({ "slug": "goes", "source_id": "team", "to": "vault", "preview": true }));
+    local("move_page", json!({ "slug": "goes", "source_id": "team", "to": "vault", "expected_revision": seen["was"]["revision"], "request_id": "move" }));
+    purge("vault", "goes");
+    done(ask(d, "olga", "team", "forget", &json!({ "id": hidden, "request_id": "forget it" })));
+    // Somebody has the file open, so this one isn't committed.
+    let page = d.join("team/memory/unattributed.md");
+    let was = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, format!("{was}\nNot done yet.\n")).unwrap();
+    done(ask(d, "olga", "team", "forget", &json!({ "id": open, "request_id": "forget this too" })));
+    std::fs::write(&page, was).unwrap();
+    drop(running);
+
+    let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
+    assert_eq!(back["forgotten_since"], json!({ "pages": ["team/titled", "team/goes"], "facts": 2, "private": [], "still_there": [] }), "{back}");
+    let running = serve(d);
+    let check = || {
+        for who in ["olga", "bob"] {
+            let said = send(d, &json!({ "op": "recall", "caller": { "member": who }, "ask": { "grep": "the", "limit": 20 } }))["recalled"].to_string();
+            for (word, is_there) in [("sinks", false), ("leans", false), ("old", who == "olga"), ("high", true)] {
+                assert_eq!(said.contains(word), is_there, "{who} {word}: {said}");
+            }
+            for (source, slug) in [("team", "titled"), ("team", "goes"), ("vault", "goes")] {
+                assert!(ask(d, who, "team", "get_page", &json!({ "slug": slug, "source_id": source }))["refused"].is_object(), "{who} {source}/{slug}");
+            }
+            let found = send(d, &json!({ "op": "query", "caller": { "member": who }, "ask": { "text": "ferry sinks tower leans", "limit": 9 } })).to_string();
+            assert!(!found.contains("The ferry sinks") && !found.contains("The tower leans"), "{who}: {found}");
+        }
+        assert!(ask(d, "olga", "team", "get_page", &json!({ "slug": "stays", "source_id": "team" }))["answer"].is_object());
+    };
+    check();
+    send(d, &json!({ "op": "sync", "source": "team", "pull": false }));
+    put(d, "olga", "team", "crane", "The crane is new.\n");
+    in_git(d, "olga", "team", "put crane");
+    check();
+    assert!(!run("git", &d.join("team"), &["show", "main:memory/unattributed.md"]).lines().any(|l| l.contains("leans") && !l.contains("~~")));
+    drop(running);
+    std::fs::remove_file(d.join("brain/records.redb")).unwrap();
+    let _running = serve(d);
+    check();
+}
+
+/// What was made private since is that before anybody asks for the first time, also if the commit that says so is lost.
+#[test]
+fn a_fact_made_private_since_the_backup_isnt_open_for_a_moment() {
+    let d = folder("closed");
+    let d = &d.0;
+    repository(d, "team");
+    brain(d, &[("team", "team")]);
+    let running = serve(d);
+    done(ask(d, "olga", "team", "remember", &json!({ "fact": "The ferry sinks.", "provenance": "chat", "visibility": "world", "request_id": "it" })));
+    put(d, "olga", "team", "plan", "What is planned.\n");
+    in_git(d, "olga", "team", "put plan");
+    said(d, &["backup", "brain", "--to", "kept"]);
+    let page = d.join("team/memory/unattributed.md");
+    let text = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, text.replace("| world |", "| private |")).unwrap();
+    let page = d.join("team/plan.md");
+    std::fs::write(&page, format!("{PRIVATE}{}", "What is planned.\n")).unwrap();
+    run("git", &d.join("team"), &["-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qam", "closed"]);
+    send(d, &json!({ "op": "sync", "source": "team", "pull": false }));
+    drop(running);
+    for is in ["as_it_was", "from_the_backup"] {
+        let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
+        assert_eq!(back["repositories"][0]["is"], is, "{back}");
+        let brain = gbrain_query::brain::Brain::open(&d.join("brain")).unwrap();
+        let all = brain.records.now().unwrap().from_facts(|f| f.visibility.clone()).unwrap();
+        assert_eq!(all.into_iter().flatten().map(|f| f.1).collect::<Vec<_>>(), ["private"], "{is}");
+        drop(brain);
+        if is == "as_it_was" {
+            std::fs::rename(d.join("team"), d.join("unplugged")).unwrap();
+        }
+    }
+    let _running = serve(d);
+    for _ in 0..2 {
+        let facts = send(d, &json!({ "op": "recall", "caller": { "member": "bob" }, "ask": { "grep": "ferry", "limit": 9 } }))["recalled"].to_string();
+        assert!(facts != "null" && !facts.contains("sinks"), "{facts}");
+        let plan = ask(d, "bob", "team", "get_page", &json!({ "slug": "plan", "source_id": "team" }));
+        assert!(plan["refused"].is_object(), "{plan}");
+        send(d, &json!({ "op": "sync", "source": "team", "pull": false }));
+    }
+}
+
+/// The brain that was there is somewhere, also if it can't get the name that it should.
+#[test]
+fn a_restore_that_ends_halfway_leaves_the_brain_that_was_there() {
+    let d = folder("halfway");
+    let d = &d.0;
+    repository(d, "team");
+    brain(d, &[("team", "team")]);
+    said(d, &["backup", "brain", "--to", "kept"]);
+    // There is room for the name of the folder that is being made, and none for that of the one to be kept.
+    let long = "b".repeat(235);
+    std::fs::rename(d.join("brain"), d.join(&long)).unwrap();
+    std::fs::write(d.join(&long).join("mine"), "mine").unwrap();
+    assert!(!tried(PROGRAM, d, &["restore", &long, "--from", "kept", "--replace"]).status.success());
+    assert_eq!(std::fs::read_to_string(d.join(&long).join("mine")).unwrap(), "mine");
+    assert!(!d.join(format!(".{long}.restoring")).exists());
+    std::fs::rename(d.join(&long), d.join("brain")).unwrap();
+    let _running = serve(d);
 }

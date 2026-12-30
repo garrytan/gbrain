@@ -183,6 +183,16 @@ fn a_folder_that_isnt_ours_stays_as_it_is() {
     refused(&of(7, ""), "not_a_backup_folder");
     assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 1);
     std::fs::remove_file(d.0.join("holiday.jpg")).unwrap();
+    // Hidden files are somebody's too.
+    for (name, text) in [(".gitignore", "node_modules/\n"), (".env", "KEY=1")] {
+        std::fs::write(d.0.join(name), text).unwrap();
+        refused(&of(7, ""), "not_a_backup_folder");
+        assert!(std::fs::read_to_string(d.0.join(name)).unwrap() == text && std::fs::read_dir(&d.0).unwrap().count() == 1);
+        std::fs::remove_file(d.0.join(name)).unwrap();
+    }
+    // One that was begun when the machine stopped is ours.
+    std::fs::write(d.0.join(".gitignore"), "*\n").unwrap();
+    std::fs::write(d.0.join("README.txt"), "").unwrap();
     std::fs::create_dir(d.0.join("lost+found")).unwrap();
 
     let folder = open(&d.0, &of(7, ""), Room::Bytes(0)).unwrap();

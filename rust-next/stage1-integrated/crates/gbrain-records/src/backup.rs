@@ -90,6 +90,8 @@ pub struct Living {
     pub line: String,
     /// From `Reader::refused`.
     pub refused: Vec<Vec<u8>>,
+    /// From `Reader::private_facts`.
+    pub private: BTreeSet<Vec<u8>>,
 }
 /// What was in the backup and had been forgotten since.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -99,6 +101,8 @@ pub struct Forgotten {
     pub facts: usize,
     /// Pages that were made private since. They have the older text, and are private.
     pub private: Vec<String>,
+    /// Facts that couldn't be forgotten again, and why.
+    pub still_there: Vec<String>,
 }
 
 /// Makes the store again in a folder that has none, and what goes with it but for the files that the host keeps there. `living`: `None` for a brain that
@@ -203,7 +207,7 @@ fn write_beside(dir: &Path, mut waiting: AllWaiting, living: Option<&Living>, o:
     let store = Store::open_with(dir, o.cache_bytes, io.clone())?;
     let mut forgotten = Forgotten::default();
     if let Some(l) = living {
-        forgotten = store.write(Durability::Immediate, |w| w.forget_again(&l.refused, &mut waiting, o))?;
+        forgotten = store.write(Durability::Immediate, |w| w.forget_again(l, &mut waiting, o))?;
     }
     let applied = store.snapshot()?.applied;
     drop(Log::open(dir, store.id(), applied, o.log_bytes, io.clone())?);
@@ -213,26 +217,27 @@ fn write_beside(dir: &Path, mut waiting: AllWaiting, living: Option<&Living>, o:
     Ok(forgotten)
 }
 impl Writer<'_> {
-    /// Notes what `Reader::refused` of the same brain gave later, and takes out what it's about, before anybody has read it here.
-    fn forget_again(&mut self, refused: &[Vec<u8>], waiting: &mut AllWaiting, o: &Options) -> Result<Forgotten> {
+    /// Notes what the same brain refuses since and what is private there now, and takes out what it's about, before anybody has read it here.
+    fn forget_again(&mut self, living: &Living, waiting: &mut AllWaiting, o: &Options) -> Result<Forgotten> {
         let mut out = Forgotten::default();
         let mut new = Vec::new();
-        for k in refused {
+        for k in &living.refused {
             if self.r.found(k)?.is_none() {
                 new.push(k.clone());
             }
         }
-        if new.is_empty() {
+        if new.is_empty() && living.private.is_empty() {
             return Ok(out);
         }
         self.refuse_again(&new)?;
         let lsn = self.applied()?.max(1);
-        let (mut purged, mut private) = (BTreeSet::new(), BTreeSet::new());
+        let (mut purged, mut private, mut hides) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for id in 1..=self.counter("number")? {
             if let Some(page) = self.r.get::<Page>(id, 0)? {
                 let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
                 let names = || names_of(&page).map(|n| (page.source.clone(), n.clone()));
-                if !self.r.purged_as(&page, &body)?.is_empty() {
+                let itself = self.purged_itself(id, &page).map_or(Ok(None), |k| self.r.found(&k))?;
+                if itself.is_some() || !self.r.purged_as(&page, &body)?.is_empty() {
                     purged.extend(names());
                     out.pages.push(format!("{}/{}", page.source, page.slug));
                     self.purge_page(id, lsn, 0)?;
@@ -243,12 +248,26 @@ impl Writer<'_> {
                     stay_private(&mut new);
                     self.save_page(id, Some(&page), &new)?;
                 }
-            } else if let Some(fact) = self.r.get::<Fact>(id, 0)?
-                && self.r.is_withdrawn(&fact)?
-            {
-                self.drop_fact(id)?;
-                out.facts += 1;
+            } else if let Some(fact) = self.r.get::<Fact>(id, 0)? {
+                if self.r.is_withdrawn(&fact)? {
+                    self.drop_fact(id)?;
+                    out.facts += 1;
+                } else if !fact.is_private() {
+                    let subject = self.r.subject_of(&fact)?;
+                    let words = self.r.private_words(&fact.source, &subject, &fact.text);
+                    if !words.iter().any(|k| living.private.contains(k)) && !self.r.stays_private(&fact, &subject)? {
+                        continue;
+                    }
+                    for k in words {
+                        self.note_once(&k, lsn)?;
+                    }
+                    hides.insert(fact.page);
+                    self.put(id, 0, &Fact { visibility: "private".into(), updated_lsn: lsn, ..fact })?;
+                }
             }
+        }
+        for page in hides.into_iter().filter(|p| *p != 0) {
+            self.hide_kept(page, lsn)?;
         }
         // Neither may go to Git with a save that still waited then.
         let Some(files) = &o.pages else {

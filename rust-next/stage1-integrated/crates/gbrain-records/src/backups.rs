@@ -27,6 +27,11 @@ use std::sync::Arc;
 const FORMAT: u64 = 1;
 const LIST: &str = "backup";
 const PIECES: &str = "pieces";
+/// So that no repository takes the folder in.
+const IGNORE: &str = "*\n";
+/// What a new disk has by itself.
+const OF_A_DISK: [&str; 10] =
+    ["lost+found", ".DS_Store", ".Spotlight-V100", ".Trashes", ".fseventsd", ".TemporaryItems", ".DocumentRevisions-V100", ".VolumeIcon.icns", "System Volume Information", "$RECYCLE.BIN"];
 const README: &str = "README.txt";
 const ABOUT: &str = "Backups of a GBrain brain.\n\nThey hold its private pages too. Whoever can read this folder can read everything in the brain.\nTo get the brain back, also on another machine: gbrain engine restore <new folder> --from <this folder>\nEach backup is whole, and needs only files in this folder. Copy or move the folder as one piece.\n";
 /// One place in a list: hash, file, offset and length.
@@ -281,13 +286,19 @@ impl Folder {
             f.take(first.len() as u64).read_to_string(&mut start).is_ok() && start == first
         });
         if !ours {
-            // What a new disk has by itself.
-            let is_other = |f: std::io::Result<std::fs::DirEntry>| f.is_ok_and(|f| f.file_name() != "lost+found" && !f.file_name().to_string_lossy().starts_with('.'));
-            if std::fs::read_dir(dir)?.any(is_other) {
+            // A folder that was begun has the start of these.
+            let is_begun = |name: &str, text: &str| std::fs::read_to_string(dir.join(name)).is_ok_and(|s| text.starts_with(&s));
+            let mut is_other = false;
+            for f in std::fs::read_dir(dir)? {
+                let name = f?.file_name();
+                let name = name.to_string_lossy();
+                is_other |= !(OF_A_DISK.contains(&&*name) || name.starts_with(".Trash-") || name == ".gitignore" && is_begun(".gitignore", IGNORE) || name == README && is_begun(README, ABOUT));
+            }
+            if is_other {
                 return refuse(format!("not_a_backup_folder: {} has other files in it. Nothing was written. Give a folder of its own", dir.display()));
             }
             // It may be in somebody's repository.
-            for (name, text) in [(".gitignore", "*\n"), (README, ABOUT)] {
+            for (name, text) in [(".gitignore", IGNORE), (README, ABOUT)] {
                 let f = open_private(&dir.join(name))?;
                 io.write(&f, 0, text.as_bytes())?;
                 io.sync_all(&f)?;
