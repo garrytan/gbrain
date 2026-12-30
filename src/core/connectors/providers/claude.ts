@@ -71,7 +71,7 @@ const memoConversationOrg = new WeakMap<ConnectorClient, Map<string, string>>();
 const LIST_PAGE_LIMIT = 100;
 const MAX_LIST_PAGES = 500; // per org; never treat a truncated list as complete
 /** #7515: organizations listed per run; more makes the listing incomplete (partial run). */
-export const CLAUDE_MAX_ORGS = 10;
+export const CLAUDE_MAX_ORGS = 100;
 /** #7515: requests (list pages and conversation fetches) sent to one organization per run. */
 export const CLAUDE_MAX_REQUESTS_PER_ORG = 5_000;
 
