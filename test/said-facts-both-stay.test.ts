@@ -90,6 +90,52 @@ for (const backend of testBackends()) describe(`[${backend}] two facts the user 
     expect(await current()).toEqual([meeting('Tuesday')]);
   }, 60_000);
 
+  /** Corrects one named fact after another, as an agent that does what each reply says, until none is named. */
+  async function endEach(fact: string, origin: Record<string, unknown>, first: string) {
+    const ended: string[] = [];
+    for (let next: string | undefined = first; next !== undefined && ended.length < 5;) {
+      ended.push(next);
+      const reply: Record<string, any> = await remember(fact, { ...origin, replaces: next });
+      expect(reply).toMatchObject({ status: 'superseded', superseded_fact_id: next });
+      next = reply.similar_fact_ids?.[0];
+      if (next !== undefined) expect(reply.status_text).toContain(`#${next}`);
+    }
+    return ended;
+  }
+
+  for (const [name, origin] of [['the user\'s word', SAID], ['a call that names no origin', {}]] as const) test(`one claim in three wordings, corrected by ${name}: the reply names each that stays current, until none is left`, async () => {
+    const olds: string[] = [];
+    for (const fact of [meeting('Tuesday'), 'Every Tuesday, Alice Example leads the planning meeting.', 'The planning meeting every Tuesday is led by Alice Example.']) olds.push(String((await remember(fact)).id));
+    const next = await remember(meeting('Thursday'), origin);
+    expect(next.status).toBe('inserted');
+    expect(olds.filter(id => !next.status_text.includes(`#${id}`))).toEqual([]);
+    expect((await endEach(meeting('Thursday'), origin, olds[0]!)).sort()).toEqual(olds);
+    expect(await current()).toEqual([meeting('Thursday')]);
+  }, 60_000);
+
+  test('corrected in one call, another wording of the replaced fact is named, also when only the replaced one is close to the new words', async () => {
+    everythingAlike = false;
+    const other = String((await remember(meeting('Tuesday'))).id), named = String((await remember(meeting('Wednesday'))).id);
+    const fixed = await remember(meeting('Thursday'), { ...SAID, replaces: named });
+    expect({ status: fixed.status, similar: fixed.similar_fact_ids }).toEqual({ status: 'superseded', similar: [other] });
+    expect(await current()).toEqual([meeting('Tuesday'), meeting('Thursday')]);
+  }, 60_000);
+
+  test('a private wording is never named to a save everyone may read', async () => {
+    const hidden = String((await remember('Every Tuesday, Alice Example leads the planning meeting.')).id), named = String((await remember(meeting('Tuesday'))).id);
+    await engine.executeRaw(`UPDATE facts SET visibility = 'private' WHERE id = ${Number(hidden)}`);
+    for (const reply of [await remember(meeting('Thursday')), await remember(meeting('Thursday'), { ...SAID, replaces: named })]) expect(JSON.stringify(reply)).not.toContain(`#${hidden}`);
+  }, 60_000);
+
+  test('a private save by a remote caller names no private fact it did not already name', async () => {
+    const hidden: string[] = [];
+    for (const fact of [meeting('Tuesday'), meeting('Wednesday')]) hidden.push(String((await remember(fact)).id));
+    await engine.executeRaw(`UPDATE facts SET visibility = 'private'`);
+    const reply = await remember(meeting('Thursday'), { ...SAID, visibility: 'private', kind: 'preference' });
+    expect(reply.status).toBe('inserted');
+    expect({ similar: reply.similar_fact_ids, named: hidden.filter(id => reply.status_text.includes(`#${id}`)) }).toEqual({ similar: undefined, named: [] });
+  }, 60_000);
+
   test('a guess that names the older fact still ends nothing the user said, and adds no second copy', async () => {
     const old = await remember(meeting('Tuesday'));
     await remember(meeting('Thursday'));
