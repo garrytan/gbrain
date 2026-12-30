@@ -1,0 +1,6 @@
+**`gbrain engine move` no longer refuses a brain that commits by itself while somebody keeps saving.**
+
+### Fixed
+- With Git durability on, gbrain commits a saved page a little later. A move that started in that moment stopped with "files that aren't committed as they are", and with an agent that saves all the time it did so again and again. Now such a page counts as on its way while the brain is copied. When the brain is closed, the move first makes the commits that are still due and then looks at every file once more, as before. The Rust engine pushes them with the next save.
+- The known issue of 0.60.896.0 with `gbrain engine back` is repaired: the first save after the way back could push a commit again that somebody had taken out of your Git remote. Now the old brain reads what the Rust engine noted about the remote from its first save on, also where Git's own record of it is gone, and its pushes wait for you when the remote's history was replaced. From this version on you can move back.
+- Before gbrain pushes a saved page, it also looks at what the brain's own database recorded about the remote, not only at Git's records. So the push waits for you too when the remote's history was replaced and Git's records of it are gone.
