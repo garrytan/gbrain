@@ -1131,6 +1131,9 @@ so the cases are told apart:
   preview `gbrain sources reset-upstream <id> --expect-local <sha> --expect-upstream <sha> --dry-run`
   (doctor prints the exact command), then run it without `--dry-run` and
   `gbrain sync --source <id>`.
+  The same code on a push or a save's Git backup means gbrain sent nothing,
+  for the same reason; its message gives the command for each way on
+  ([upstream_rewritten](shared-checkout-git.md#upstream_rewritten)).
 - `upstream_unknown`: the checkout and upstream diverged and nothing usable was
   recorded (the first pull after an upgrade, after an earlier fetch already
   brought the rewrite in). Same fix; the preview names any local commit that

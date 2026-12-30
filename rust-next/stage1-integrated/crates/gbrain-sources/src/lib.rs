@@ -16,7 +16,7 @@ use gbrain_records::beside::{self, AllWaiting, Held, Waiting};
 use gbrain_records::engine::{self, Check, Engine};
 use gbrain_records::files::{OnDisk, Pages};
 use gbrain_records::rebuild::Rebuild;
-use gbrain_records::rows::{Page, Saving, Withdrawal};
+use gbrain_records::rows::{Loose, Page, Saving, Withdrawal};
 use gbrain_records::store::{Called, Error, Result};
 use gbrain_records::withdrawals::FOLDER;
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,9 @@ pub struct Place {
     /// Files of pages that stay out of Git which another program wrote into the folder, by their hash. A page that goes to Git takes the place of its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub left: BTreeMap<String, String>,
+    /// Commits that the program that had this source before knows its remote to have had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_had: Vec<String>,
 }
 /// Where a source's commits are sent. That's the user's choice, also if the repository has a remote.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,7 +293,7 @@ impl Source {
         ))
     }
     fn at(p: &Place, step: &Step) -> Result<Self> {
-        let repo = Repo::open(&p.root, &p.branch, step.clone())?.with_left(p.left.clone());
+        let repo = Repo::open(&p.root, &p.branch, step.clone())?.with_left(p.left.clone()).with_had(p.remote_had.clone());
         let now = Now {
             pushes: p.push != Push::Never,
             skipped_hooks: repo.skipped_hooks()?,
@@ -307,7 +310,10 @@ impl Source {
             older: Mutex::default(),
             deleted: Mutex::default(),
         };
-        source.now.lock().unwrap().push = source.find_remote().err();
+        source.now.lock().unwrap().push = match source.find_remote() {
+            Ok(Some(remote)) => source.repo.was_replaced(&remote).unwrap_or_else(|e| Some(e.to_string())),
+            other => other.err(),
+        };
         Ok(source)
     }
 }
@@ -738,7 +744,19 @@ impl Inner {
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
-        self.save_or_restore(source, save, answer, check, false)
+        self.save_and_end(source, save, None, answer, check)
+    }
+    /// The same, with what it does to facts that no file has.
+    pub fn save_and_end(
+        &self,
+        source: &str,
+        save: Save,
+        loose: Option<Loose>,
+        answer: Value,
+        check: &dyn Fn(&Access) -> Result<()>,
+    ) -> Result<Known> {
+        let it = Saving { answer, loose, ..Saving::new(source, save) };
+        self.save_or_restore(it, check)
     }
     /// The same, for files that are deleted now: what they last said may be in Git's history alone, and may be there again.
     pub fn restore(
@@ -748,24 +766,24 @@ impl Inner {
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
-        self.save_or_restore(source, save, answer, check, true)
+        let it = Saving { answer, restores: true, ..Saving::new(source, save) };
+        self.save_or_restore(it, check)
     }
     fn save_or_restore(
         &self,
-        source: &str,
-        mut save: Save,
-        answer: Value,
+        mut it: Saving,
         check: &dyn Fn(&Access) -> Result<()>,
-        restores: bool,
     ) -> Result<Known> {
+        let (source, restores) = (&*it.source.clone(), it.restores);
+        let save = &mut it.save;
         save.check().or_else(refuse)?;
         self.ask(check)?;
         let s = &*self.source(source)?;
         self.has_its_own(s)?;
         let mut round = None;
         let _locks = loop {
-            let locks = self.lock(files_of(source, &save));
-            if round.is_some() || !self.may_open(source, &save) {
+            let locks = self.lock(files_of(source, save));
+            if round.is_some() || !self.may_open(source, save) {
                 break locks;
             }
             // An older save of the file can be on its way to Git, and this one is made on what Git has.
@@ -773,7 +791,7 @@ impl Inner {
             round = Some(s.one.lock().unwrap());
             self.catch_up(s)?;
         };
-        if let Some(known) = self.asked_before(source, &save)? {
+        if let Some(known) = self.asked_before(source, save)? {
             return Ok(known);
         }
         self.free(s)?;
@@ -812,11 +830,6 @@ impl Inner {
             let all = v.unchecked().withdrawals_about(source, &from)?;
             self.go_along(all, &from, (source, &to), &mut save.files)?;
         }
-        let mut it = Saving {
-            answer,
-            restores,
-            ..Saving::new(source, save)
-        };
         let apart = self.mark(s, &mut it, &old)?;
         self.write(&it, apart.as_slice(), check)
     }

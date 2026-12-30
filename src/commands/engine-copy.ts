@@ -212,7 +212,7 @@ export function report({ counted, seen, sent, found }: Copied, json: boolean, ou
   }
   out(ok ? 'Everything is there.' : 'The copy is NOT the same as the Postgres brain.');
   if (files.none.length) {
-    out(`${files.none.length} pages have no file. A search finds them, and they can't be opened or changed in the copy:`);
+    out(`${files.none.length} pages have no file. They can be found and read in the copy, and not changed:`);
     for (const { name, why } of files.none.slice(0, NAMED_WITHOUT_FILE)) out(`  ${name}: ${why}`);
     if (files.none.length > NAMED_WITHOUT_FILE) out(`  and ${files.none.length - NAMED_WITHOUT_FILE} more: --json names them all.`);
   }

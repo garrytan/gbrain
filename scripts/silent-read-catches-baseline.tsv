@@ -1061,7 +1061,6 @@ src/core/git/redact-finish.ts#sourceRoots	capability_refusal_swallowed	1
 src/core/git/redact-finish.ts#sourceRoots	catch_empty	1
 src/core/git/skipped-paths.ts#validGitDir	catch_empty	1
 src/core/git/untrack-admission.ts#untrackAdmitted	catch_empty	1
-src/core/git/upstream-history.ts#upstreamBeforeFetch	catch_empty	1
 src/core/github-source.ts#fetchChecks	catch_empty	1
 src/core/github-source.ts#readStoredUpdatedAt	catch_empty	1
 src/core/github-source.ts#runGitHubSyncInner	catch_empty	1

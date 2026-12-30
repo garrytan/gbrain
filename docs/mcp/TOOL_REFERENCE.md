@@ -113,6 +113,7 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 | `counterparty` | string | full only | Person or company (name or slug): adds a pulled brief of dated items about them. |
 | `intent` | string (`meeting`, `reply`) | full only | With counterparty: the task the brief is for. |
 | `source_id` | string | starter (callable) | Resolve entities in this source only. Default: your source first, then every source you can read. |
+| `source_ids` | string[] | starter (callable) | Resolve entities in these sources only. |
 | `entity_refs` | `Array<object { source_id, slug }>` | full only | Source-qualified entities: [{"source_id":"wiki","slug":"people/alice-example"}]. |
 | `prefer_source_id` | string | starter (callable) | Source to try first (thin clients send .gbrain-source here); never narrows. |
 | `profile` | boolean | starter (callable) | true: add your own profile (facets, constraints, relationships, preferences). |

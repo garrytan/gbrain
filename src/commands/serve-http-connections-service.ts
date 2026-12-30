@@ -9,8 +9,11 @@
 
 import { createHmac, randomBytes } from 'node:crypto';
 import { settleSavedKeyModels } from '../core/ai/gateway.ts';
+import { checkProviderKey } from '../core/ai/provider-key-check.ts';
 import { otherKeyInUseNotice, providerKeyReport, savedKeyWarning } from '../core/ai/saved-key-report.ts';
-import { isProviderKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { ALL_SAVED_KEY_PROVIDERS, isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
+import { DEFAULT_GITHUB_TOKEN_ENV, type RepoAccess } from '../core/github-saved-key.ts';
+import { setGitHubSource, withGitHubSources } from './serve-http-connections-github.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/connectors/client.ts';
 import {
@@ -121,9 +124,8 @@ export {
 };
 
 const PROVIDER_NAMES: ReadonlyArray<readonly [string, string]> = [
-  ...SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
+  ...ALL_SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
   ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
-  ['exa', 'Exa'], ['github', 'GitHub'],
 ];
 
 /** The source setting that names a source's own token variable. */
@@ -200,6 +202,13 @@ export class ConnectionsService {
       if (oldest === undefined) break;
       this.pendingTickets.delete(oldest);
     }
+  }
+
+  /** The check a key must pass to go first. */
+  private async runProviderKeyProbe(provider: string, secret: string): Promise<SecretProbeOutcome> {
+    const check = await checkProviderKey(provider, secret, this.fetchImpl);
+    if (check.ok) return check;
+    return { ok: false, detail: check.detail, notConfirmed: check.why === 'unclear', rateLimited: check.why === 'busy', retryable: check.why === 'busy' || check.why === 'unreachable', retryAfter: check.retryAfter };
   }
 
   private async runBuiltInSecretProbe(
@@ -343,7 +352,10 @@ export class ConnectionsService {
     const name = PROVIDER_NAMES.find(([p]) => p === provider)?.[1];
     if (!name) return null;
     const ai = await providerKeyReport(provider, this.env, this.engine);
-    if (ai) return { ...ai, input: 'api_key', saved_key_used: true, can_test: false, sources_using_other_keys: [] };
+    if (ai) {
+      const row: ProviderRow = { ...ai, input: 'api_key', saved_key_used: true, can_test: false, sources_using_other_keys: await this.sourcesWithOwnKey(provider) };
+      return provider === 'github' ? withGitHubSources(row, this.engine, this.env) : row;
+    }
     const shadow = detectEnvShadow(provider, this.env);
     const connector = isConnectorStoreProvider(provider);
     const used = connector || provider === GOOGLE_PROVIDER;
@@ -360,6 +372,7 @@ export class ConnectionsService {
       saved_key_note: !saved ? null
         : !used ? `Saved, but GBrain doesn't use saved ${name} keys yet.`
           : shadow.shadowed ? `Saved, but ${shadow.envVarName} is in use.` : null,
+      saved_key_can_go_first: false, saved_key_first: false, fallback_key: 'none', fallback_env_var_name: null,
       used_for: [], background_jobs: [], sources: null, spending_limits: [],
       sources_using_other_keys: await this.sourcesWithOwnKey(provider),
     };
@@ -372,7 +385,7 @@ export class ConnectionsService {
       return (await loadAllSources(this.engine)).flatMap((s) => {
         const cfg = parseSourceConfig(s.config);
         const name = cfg[field.key];
-        return !s.archived && typeof name === 'string' && name.trim() && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
+        return !s.archived && typeof name === 'string' && name.trim() && !(provider === 'github' && name === DEFAULT_GITHUB_TOKEN_ENV) && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
       });
     } catch (err) { // silent-read-ok: null is the answer for "could not check", never an empty list
       rethrowCapabilityRefusal(err);
@@ -392,16 +405,22 @@ export class ConnectionsService {
     grant_generation: number;
     provider_row: ProviderRow | null;
     notice: string | null;
+    needs_confirmation?: true;
+    repositories?: RepoAccess[];
+    confirm?: string;
   }> {
     const parsed = parseConnectionId(rawId, correlationId);
     if (!isProviderKeyId(parsed.credentialId) || !(this.vault instanceof FileVaultBackend) || typeof body.enabled !== 'boolean') {
       throw new ConnectionProblemError(buildProblemDetails({
         code: 'INVALID_REQUEST',
-        detail: `This switch needs { "enabled": true } or { "enabled": false } and one of: ${SAVED_KEY_PROVIDERS.map((p) => `${p.provider}:default`).join(', ')}.`,
+        detail: `This switch needs { "enabled": true } or { "enabled": false } and one of: ${ALL_SAVED_KEY_PROVIDERS.map((p) => `${p.provider}:default`).join(', ')}.`,
         correlationId,
       }));
     }
-    const entry = await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, body.enabled ? parseExpectedGeneration(body, correlationId) : undefined);
+    const expected = body.enabled ? parseExpectedGeneration(body, correlationId) : undefined;
+    const { entry, shown } = body.source_id === undefined
+      ? { entry: await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, expected), shown: null }
+      : await setGitHubSource(this.vault, this.engine, this.fetchImpl, { ...parsed, sourceId: body.source_id, enabled: body.enabled, confirm: body.confirm, expected, correlationId });
     if (!entry) {
       throw new ConnectionProblemError(buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: `No saved key for ${parsed.credentialId}.`, upstream: parsed.provider, correlationId }));
     }
@@ -411,7 +430,8 @@ export class ConnectionsService {
       credential_id: parsed.credentialId,
       grant_generation: entry.meta.grant_generation ?? 0,
       provider_row: await this.providerRow(parsed.provider),
-      notice: otherKeyInUseNotice(parsed.provider, this.env),
+      notice: otherKeyInUseNotice(parsed.provider, this.env, !!entry.meta.use_first_at),
+      ...(shown ? { needs_confirmation: true as const, repositories: shown.repositories, confirm: shown.confirm } : {}),
     };
   }
 
@@ -472,6 +492,24 @@ export class ConnectionsService {
     if (body.enabled !== undefined && typeof body.enabled !== 'boolean') {
       throw new ConnectionProblemError(
         buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'enabled must be true or false.', correlationId, secrets: secretsOut }),
+      );
+    }
+    if (body.use_first !== undefined && typeof body.use_first !== 'boolean') {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'use_first must be true or false.', correlationId, secrets: secretsOut }),
+      );
+    }
+    const useFirst = body.use_first === true;
+    if (useFirst && (!SAVED_KEY_PROVIDERS.some((p) => savedKeyId(p.provider) === parsed.credentialId) || !(this.vault instanceof FileVaultBackend) || body.enabled === false)) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({
+          code: 'INVALID_REQUEST',
+          detail: body.enabled === false
+            ? 'use_first can\'t be combined with "enabled": false.'
+            : `use_first needs one of: ${SAVED_KEY_PROVIDERS.map((p) => savedKeyId(p.provider)).join(', ')}.`,
+          correlationId,
+          secrets: secretsOut,
+        }),
       );
     }
     const label = typeof body.label === 'string' && body.label.trim().length > 0 ? body.label.trim().slice(0, 128) : undefined;
@@ -547,7 +585,7 @@ export class ConnectionsService {
     let verified = false;
     let probedAccountId: string | undefined;
     let probedAccountLabel: string | undefined;
-    if (saveMode === 'verify_first') {
+    if (saveMode === 'verify_first' || useFirst) {
       try {
         const probeOutcome = this.probeSecretHook
           ? await this.probeSecretHook({
@@ -556,7 +594,9 @@ export class ConnectionsService {
               kind,
               secret: validatedSecret,
             })
-          : await this.runBuiltInSecretProbe(parsed.provider, kind, validatedSecret);
+          : useFirst
+            ? await this.runProviderKeyProbe(parsed.provider, validatedSecret)
+            : await this.runBuiltInSecretProbe(parsed.provider, kind, validatedSecret);
         if (probeOutcome === null) {
           throw new ConnectionProblemError(
             buildProblemDetails({
@@ -572,8 +612,9 @@ export class ConnectionsService {
         if (!probeOutcome.ok) {
           throw new ConnectionProblemError(
             buildProblemDetails({
-              code: probeOutcome.rateLimited ? 'UPSTREAM_RATE_LIMITED' : 'PROBE_FAILED',
+              code: probeOutcome.rateLimited ? 'UPSTREAM_RATE_LIMITED' : probeOutcome.notConfirmed ? 'KEY_NOT_CONFIRMED' : 'PROBE_FAILED',
               detail: probeOutcome.detail ?? `Verification probe rejected the credential for ${parsed.credentialId}.`,
+              ...(useFirst && !probeOutcome.notConfirmed ? { fix: probeOutcome.retryable ? 'Try again in a moment.' : 'Check the key and try again.' } : {}),
               upstream: parsed.provider,
               correlationId,
               retryable: probeOutcome.retryable ?? Boolean(probeOutcome.rateLimited),
@@ -644,6 +685,7 @@ export class ConnectionsService {
         connected_at: nowIso,
         ...(isProviderKeyId(parsed.credentialId) && body.enabled !== false ? { use_allowed_at: nowIso } : {}),
         ...(isProviderKeyId(parsed.credentialId) && body.enabled === false ? { use_declined_at: nowIso } : {}),
+        ...(useFirst ? { use_first_at: nowIso } : {}),
         ...(scopes ? { scopes } : {}),
         ...(label ? { label } : {}),
         ...parseOwnerDetails(body, correlationId),
@@ -657,7 +699,7 @@ export class ConnectionsService {
     if (this.vault instanceof FileVaultBackend) {
       savedEntry = await this.vault.upsertGrant({
         entry,
-        keepSwitchedOff: body.enabled === undefined,
+        keepSwitchedOff: body.enabled === undefined && !useFirst,
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
     } else if (isGrantVault(this.vault)) {
@@ -684,7 +726,8 @@ export class ConnectionsService {
   private async savedAnswer(provider: string, envVarName: string | null): Promise<{ provider_row: ProviderRow | null; notice: string | null }> {
     await this.settleModels();
     const row = await this.providerRow(provider);
-    return { provider_row: row, notice: savedKeyWarning(provider, this.env) ?? (envVarName ? `Saved, but ${envVarName} is in use.` : row?.saved_key_note ?? null) };
+    const aiKey = SAVED_KEY_PROVIDERS.some((p) => p.provider === provider); // savedKeyWarning already knows which key wins
+    return { provider_row: row, notice: savedKeyWarning(provider, this.env) ?? (envVarName && !aiKey ? `Saved, but ${envVarName} is in use.` : row?.saved_key_note ?? null) };
   }
 
   async startOAuth(
@@ -1320,6 +1363,7 @@ export class ConnectionsService {
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);
 
     const nowMs = this.now();
+    let wentFirst = false;
     let fileDeleted = false;
     let providerRevocation: {
       supported: boolean;
@@ -1388,6 +1432,7 @@ export class ConnectionsService {
       }
 
       collectVaultEntrySecrets(removedEntry, secretsOut);
+      wentFirst = !!removedEntry?.meta.use_first_at && !!removedEntry.meta.use_allowed_at;
       if (body.purge_client === true) this.clientFiles.drop(parsed.credentialId);
       if (parsed.provider === GOOGLE_PROVIDER && removedEntry?.kind === 'oauth2') {
         const tokenToRevoke = removedEntry.secret.refresh_token ?? removedEntry.secret.access_token;
@@ -1492,7 +1537,7 @@ export class ConnectionsService {
       warning,
       connection,
       provider_row: await this.providerRow(parsed.provider),
-      notice: otherKeyInUseNotice(parsed.provider, this.env) ?? (envStillActive ? `GBrain still uses ${shadow.envVarName}.` : null),
+      notice: otherKeyInUseNotice(parsed.provider, this.env, wentFirst) ?? (envStillActive ? `GBrain still uses ${shadow.envVarName}.` : null),
     };
   }
 }

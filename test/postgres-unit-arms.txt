@@ -705,6 +705,7 @@ test/hook-long-sessions.serial.test.ts
 test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
+test/image-import-keeps-other-files.test.ts
 test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
@@ -1265,6 +1266,7 @@ test/qm-personal-sources.test.ts
 test/qm-personal-tools.test.ts
 test/qm-scope-read.test.ts
 test/qm-scope-writes.test.ts
+test/quarantine-scan-page-kind.test.ts
 test/queued-rebuild-kept-13556.test.ts
 test/queued-rebuild-segmented-13556.test.ts
 test/rank-entities-plan-parity.test.ts
@@ -1347,6 +1349,7 @@ test/repair-generations-managed-release-preview-9842.test.ts
 test/repair-generations-restore-only-lost-14574.test.ts
 test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-import-originals-13398.test.ts
+test/repair-lets-saves-through.test.ts
 test/repair-lost-fence-rows.test.ts
 test/repair-open-facts-8194.test.ts
 test/repair-private-fact-cell.test.ts
@@ -1361,6 +1364,7 @@ test/repair-slug-spelling-postgres.test.ts
 test/repair-unwithdrawn-facts-8819.test.ts
 test/repair-visibility-propose-gst2670.test.ts
 test/repair4-scoped-status-trust.test.ts
+test/replaced-remote-history.test.ts
 test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
@@ -1379,6 +1383,7 @@ test/run-child-engine-scope.test.ts
 test/said-facts-both-stay.test.ts
 test/salience-enrich-parity.test.ts
 test/save-names-purged-rows.test.ts
+test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
@@ -1549,6 +1554,7 @@ test/sync-prescreen-both-delta-6712.test.ts
 test/sync-prescreen-drift-6712.test.ts
 test/sync-proof-reads.test.ts
 test/sync-rename-entering-source-12406.test.ts
+test/sync-rename-page-lookup.test.ts
 test/sync-restored-deleted-file-lc1.test.ts
 test/sync-restored-file-purge.test.ts
 test/sync-sigint-ends-by-signal-12712.test.ts

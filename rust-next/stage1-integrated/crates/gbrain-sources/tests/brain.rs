@@ -957,3 +957,214 @@ fn a_save_is_read_at_once_while_somebody_writes_the_message_of_a_commit() {
     assert!(matches!(t.state("s1"), State::InGit { .. }));
     assert_eq!(t.text("b").unwrap(), "by hand");
 }
+
+/// Somebody took a file out of the remote's history. The folder here still has it, and neither a push nor a merge brings it back.
+#[test]
+fn what_was_taken_out_of_the_remote_stays_out() {
+    let cases = ["the last commit", "one in the middle", "pushed by hand", "noted before", "known from elsewhere", "the whole branch"];
+    for (n, case) in cases.into_iter().enumerate() {
+        let mut t = Test::new(&format!("replaced {n}"));
+        let (bare, two) = (t.dir.at("bare"), t.dir.at("two"));
+        t.places = vec![Place { push: Push::Usual, ..place("s", &t.repo()) }];
+        git(&t.dir.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        git(&t.repo(), &["remote", "add", "origin", bare.to_str().unwrap()]);
+        for (name, value) in [("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main")] {
+            git(&t.repo(), &["config", name, value]);
+        }
+        t.open();
+        t.put("s1", "a.md", Some("a\n"));
+        t.commits();
+        t.push("s").unwrap();
+        let by_hand = case == "pushed by hand";
+        if by_hand {
+            t.b = None;
+            edit(&t.repo().join("gone.md"), "taken out\n");
+            git(&t.repo(), &["add", "gone.md"]);
+            git(&t.repo(), &["commit", "-qm", "by hand"]);
+            git(&t.repo(), &["push", "-q"]);
+        } else {
+            t.put("s2", "gone.md", Some("taken out\n"));
+            t.commits();
+            t.push("s").unwrap();
+        }
+        let taken_out = git(&bare, &["rev-parse", "main"]).trim().to_string();
+        if case == "one in the middle" {
+            t.put("s3", "b.md", Some("b\n"));
+            t.commits();
+            t.push("s").unwrap();
+        }
+        t.b = None;
+        // What an earlier version kept, or another program.
+        let forget = |name: &str| drop(git(&t.repo(), &["update-ref", "-d", name]));
+        let own = "refs/worktree/gbrain";
+        if ["noted before", "known from elsewhere"].contains(&case) {
+            forget(&format!("{own}/had/origin/main"));
+            forget("refs/remotes/origin/main");
+            let _ = std::fs::remove_file(t.repo().join(".git/logs/refs/remotes/origin/main"));
+        }
+        if case == "known from elsewhere" {
+            forget(&format!("{own}/remotes/origin/main"));
+            t.places[0].remote_had = vec![taken_out.clone()];
+        }
+        git(&t.dir.0, &["clone", "-q", bare.to_str().unwrap(), "two"]);
+        if case == "the whole branch" {
+            git(&bare, &["update-ref", "-d", "refs/heads/main"]);
+        } else {
+            git(&two, &["reset", "-q", "--hard", &format!("{taken_out}~1")]);
+            if n % 2 == 1 {
+                edit(&two.join("theirs.md"), "theirs\n");
+                git(&two, &["add", "-A"]);
+                git(&two, &["commit", "-qm", "theirs"]);
+            }
+            git(&two, &["push", "-q", "--force"]);
+        }
+        let there = || git(&bare, &["for-each-ref"]);
+        let was = there();
+        t.open();
+        for again in 0..3 {
+            t.put(&format!("later-{again}"), &format!("later-{again}.md"), Some("later\n"));
+            t.commits();
+            let _ = t.push("s");
+            assert_eq!(there(), was, "{case}");
+            let why = t.now("s").unwrap().push.unwrap();
+            assert!(why.starts_with("remote_replaced"), "{case}: {why}");
+            t.sync("s", true).unwrap();
+            assert_eq!(there(), was, "{case}");
+            assert_eq!(t.text("gone").unwrap(), "taken out\n");
+            assert!(!t.repo().join("theirs.md").exists());
+            assert!(matches!(t.state(&format!("later-{again}")), State::InGit { pushed: false, .. }));
+            if again == 1 {
+                t.b = None;
+                t.open();
+                let at_once = t.now("s").unwrap().push.unwrap_or_default();
+                assert!(case == "the whole branch" || at_once == why, "{case}: {at_once}");
+            }
+        }
+        // Both ways out that it names.
+        let why = t.now("s").unwrap().push.unwrap();
+        let repo = t.repo();
+        let run = |after: &str| {
+            let all = why.split(after).nth(1).unwrap().split(". It keeps").next().unwrap();
+            let all = &all[all.find("git ").unwrap()..];
+            let all = all.replace("git ", "git -c user.name=a -c user.email=a@localhost ");
+            let done = std::process::Command::new("sh").arg("-c").arg(all).current_dir(&repo).output().unwrap();
+            assert!(done.status.success(), "{case}: {done:?}");
+        };
+        let back = by_hand || case == "the whole branch";
+        // They name the branch: another one may be checked out.
+        t.b = None;
+        let before = git(&t.repo(), &["rev-parse", "main"]).trim().to_string();
+        git(&t.repo(), &["switch", "-q", "-c", "other", "main~1"]);
+        run(if case == "the whole branch" { "once in " } else if back { "again, run this in " } else { "run this in " });
+        git(&t.repo(), &["switch", "-q", "main"]);
+        assert_eq!(git(&t.repo(), &["rev-parse", "other"]), git(&t.repo(), &["rev-parse", &format!("{before}~1")]));
+        t.open();
+        t.commits();
+        t.push("s").unwrap();
+        assert_eq!(t.now("s").unwrap().push, None, "{case}");
+        assert_eq!(git(&bare, &["rev-parse", "main"]), git(&t.repo(), &["rev-parse", "main"]));
+        let has = git(&bare, &["log", "--all", "--format=%H", "--", "gone.md"]);
+        assert_eq!(!has.is_empty(), back, "{case}");
+        assert_eq!(t.text("gone").is_some(), back, "{case}");
+        assert_eq!(git(&bare, &["show", "main:later-2.md"]), "later\n");
+        assert_eq!(t.text("theirs").is_some(), n % 2 == 1 && !back, "{case}");
+        assert_eq!(git(&t.repo(), &["status", "--porcelain"]), "");
+    }
+}
+
+/// Nobody knows what the remote had, or only Git's own log of it does, or the folder here is behind it. It waits, however often it looks.
+#[test]
+fn what_the_remote_had_is_not_forgotten() {
+    let cases = ["other commits", "an older commit", "only in the log", "gone, and behind here"];
+    for (n, case) in cases.into_iter().enumerate() {
+        let mut t = Test::new(&format!("had {n}"));
+        let bare = t.dir.at("bare");
+        t.places = vec![Place { push: Push::Usual, ..place("s", &t.repo()) }];
+        git(&t.dir.0, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        if case == "only in the log" {
+            git(&t.repo(), &["refs", "migrate", "--ref-format=reftable"]);
+        }
+        git(&t.repo(), &["remote", "add", "origin", bare.to_str().unwrap()]);
+        for (name, value) in [("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main")] {
+            git(&t.repo(), &["config", name, value]);
+        }
+        t.open();
+        for name in ["a", "b", "gone"] {
+            if case == "only in the log" {
+                edit(&t.repo().join(format!("{name}.md")), "text\n");
+                git(&t.repo(), &["add", "-A"]);
+                git(&t.repo(), &["commit", "-qm", name]);
+                git(&t.repo(), &["push", "-q"]);
+                continue;
+            }
+            t.put(name, &format!("{name}.md"), Some("text\n"));
+            t.commits();
+            t.push("s").unwrap();
+            assert_eq!(t.now("s").unwrap().push, None, "{case} {name}");
+        }
+        t.b = None;
+        let old = git(&bare, &["rev-parse", "main~1"]).trim().to_string();
+        let forget = |name: &str| drop(git(&t.repo(), &["update-ref", "-d", name]));
+        forget("refs/worktree/gbrain/remotes/origin/main");
+        let no_log = || {
+            forget("refs/remotes/origin/main");
+            let _ = std::fs::remove_file(t.repo().join(".git/logs/refs/remotes/origin/main"));
+        };
+        if case == "gone, and behind here" {
+            no_log();
+            git(&t.repo(), &["reset", "-q", "--hard", "main~1"]);
+            git(&bare, &["update-ref", "-d", "refs/heads/main"]);
+        } else {
+            forget("refs/worktree/gbrain/had/origin/main");
+            if case == "only in the log" {
+                // As a `git fetch` by hand leaves it.
+                git(&bare, &["update-ref", "refs/heads/main", &old]);
+                git(&t.repo(), &["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+            } else {
+                no_log();
+                git(&bare, &["update-ref", "refs/heads/main", &old]);
+            }
+            if case == "other commits" {
+                git(&t.dir.0, &["clone", "-q", bare.to_str().unwrap(), "two"]);
+                let two = t.dir.at("two");
+                edit(&two.join("theirs.md"), "theirs\n");
+                git(&two, &["add", "-A"]);
+                git(&two, &["commit", "-qm", "theirs"]);
+                git(&two, &["push", "-q"]);
+            }
+        }
+        let there = || git(&bare, &["for-each-ref"]);
+        let was = there();
+        t.open();
+        let kind = if n < 2 { "remote_unknown" } else { "remote_replaced" };
+        for again in 0..4 {
+            t.put(&format!("later-{again}"), &format!("later-{again}.md"), Some("later\n"));
+            t.commits();
+            let _ = t.push("s");
+            t.sync("s", true).unwrap();
+            assert_eq!(there(), was, "{case}");
+            let why = t.now("s").unwrap().push.unwrap();
+            assert!(why.starts_with(kind), "{case}: {why}");
+            assert!(!t.repo().join("theirs.md").exists());
+            if again == 1 {
+                t.b = None;
+                t.open();
+            }
+        }
+        if n < 2 {
+            let why = t.now("s").unwrap().push.unwrap();
+            t.b = None;
+            let all = why.split("run this in ").nth(1).unwrap();
+            let all = all[all.find("git ").unwrap()..].replace("git ", "git -c user.name=a -c user.email=a@localhost ");
+            let done = std::process::Command::new("sh").arg("-c").arg(all).current_dir(t.repo()).output().unwrap();
+            assert!(done.status.success(), "{case}: {done:?}");
+            t.open();
+            t.put("last", "last.md", Some("last\n"));
+            t.commits();
+            t.push("s").unwrap();
+            assert_eq!(t.now("s").unwrap().push, None, "{case}");
+            assert_eq!(git(&bare, &["show", "main:last.md"]), "last\n");
+            assert_eq!(git(&bare, &["show", "main:gone.md"]), "text\n");
+        }
+    }
+}

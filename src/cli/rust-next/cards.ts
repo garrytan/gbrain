@@ -10,6 +10,7 @@ import { RECENT_FACTS_CAP, type EntityCard, type ReferenceGroupView } from '../.
 import type { OperationContext } from '../../core/ops/contract.ts';
 import type { ReferenceRow } from '../../core/mentions/referrers.ts';
 import type { Link } from '../../core/types.ts';
+import { howManyFit, MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
 import { isPlace, text, type Call } from './links.ts';
 import { iso } from './recall.ts';
 import { invalid } from './query.ts';
@@ -20,6 +21,8 @@ const REFERRERS = 50;
 const EVENTS = 50;
 const EVENTS_MOST = 200;
 const QUOTE_CHARS = 300;
+/** Room for who it is, beside the events. */
+const AROUND_BYTES = 1_500;
 
 /** Nothing here looks for pages that name one without a link. */
 export const NO_MENTIONS = { state: 'disabled' as const, pending_pages: 0, last_pass_at: null, degraded: true as const };
@@ -120,21 +123,25 @@ function day(name: string, value: unknown): string | undefined {
 }
 
 export async function timeline(c: Call): Promise<void> {
-  const { params: p, out } = c;
+  const { ctx, params: p, out } = c;
   const slug = text('slug', p.slug).trim();
   if (p.limit !== undefined && (!Number.isInteger(p.limit) || (p.limit as number) < 1)) throw invalid(`entity_timeline: limit ${String(p.limit)} is not a whole number of 1 or more.`, `Pass limit as a whole number from 1 to ${EVENTS_MOST}, or omit it.`);
   const [from, to] = [day('after', p.after), day('before', p.before)];
   const told = await c.tell({ history: { slug, limit: Math.min(p.limit as number ?? EVENTS, EVENTS_MOST), ...(from ? { from } : {}), ...(to ? { to } : {}), ...(c.home ? { first: c.home } : {}) } });
   const [who, ...events] = told.rows as [Told | undefined, ...Event[]];
-  out.answer = {
-    protocol_version: 1, slug, found: who !== undefined, entity: who ?? null,
-    events: events.map(e => {
-      const [event_ts, quote] = [iso(e.at), e.text.slice(0, QUOTE_CHARS)];
-      const citation = { source_id: e.source_id, page_slug: e.page_slug, paragraph_id: null, anchor: null, fact_id: e.fact_id ?? null, timeline_id: null, event_ts, quote };
-      return { event_ts, kind: e.kind, text: quote, status: e.status, citation };
-    }),
-    truncated: told.cut === true,
-  };
+  const rows = events.map(e => {
+    const [event_ts, quote] = [iso(e.at), e.text.slice(0, QUOTE_CHARS)];
+    const citation = { source_id: e.source_id, page_slug: e.page_slug, paragraph_id: null, anchor: null, fact_id: e.fact_id ?? null, timeline_id: null, event_ts, quote };
+    return { event_ts, kind: e.kind, text: quote, status: e.status, citation };
+  });
+  // The newest are kept, as with a limit.
+  const shown = ctx.remote === false ? rows : rows.slice(rows.length - howManyFit(rows.toReversed(), MAX_ANSWER_BYTES - AROUND_BYTES));
+  if (shown.length < rows.length) {
+    const before = shown[0]!.event_ts?.slice(0, 10);
+    const why = `The newest ${shown.length} of these ${rows.length} events are here; the earlier ones did not fit in one answer. They come with before, which has its own day in it too.`;
+    ctx.emitNotice?.({ code: 'listing_truncated', kind: 'info', why, ...(before && before !== p.before ? { fix: { mcp: { tool: 'entity_timeline', arguments: { ...p, slug, before } }, consent: [], actor: 'agent', requires_exclusive: false, why } } : {}) });
+  }
+  out.answer = { protocol_version: 1, slug, found: who !== undefined, entity: who ?? null, events: shown, truncated: told.cut === true || shown.length < rows.length };
 }
 
 export async function salience(c: Call): Promise<void> {

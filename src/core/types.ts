@@ -338,6 +338,8 @@ export interface PageFilters {
    * (column precision); a millisecond-rounded value re-selects same-millisecond rows.
    */
   updatedAfterKeyset?: { updatedAt: string; slug: string; sourceId?: string };
+  /** Only pages at or above this tier. A page in a guest source counts as external, whatever its row says. */
+  minTrust?: import('./trust/tier.ts').TrustTier;
   /**
    * Slug keyset cursor: `WHERE p.slug > slugAfter`, paired with `sort: 'slug'`.
    * Single-source contract (#6500): slug is a total order only inside one

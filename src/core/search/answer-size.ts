@@ -21,6 +21,8 @@ export const ANSWER_BYTES_KEY = 'mcp.answer_bytes';
 export const DEFAULT_ANSWER_BYTES = 24_000;
 /** The most any answer holds, whatever sizes the caller passed; the rest up to 48,000 is room for notices. */
 export const MAX_ANSWER_BYTES = 45_000;
+/** What Claude Code shows of a tool that says so in `tools/list` (`anthropic/maxResultSizeChars`): the most it accepts, for the tools that return the text the caller named, whole. */
+export const WHOLE_TEXT_RESULT_CHARS = 500_000;
 /** Below this the saved-facts notice (up to 4,000 characters) and the first row would not both fit. */
 export const MIN_ANSWER_BYTES = 10_000;
 
@@ -61,4 +63,24 @@ export async function answerBytes(ctx: Pick<OperationContext, 'remote' | 'thinCl
 export async function fittedBudget(ctx: Parameters<typeof answerBytes>[0], p: Record<string, unknown>): Promise<{ conversation: number; asked: number; answer: number; blockBytes: number } | undefined> {
   const bytes = await answerBytes(ctx, p);
   return bytes === null ? undefined : { conversation: Math.floor(bytes / 7), asked: Math.floor(bytes / 5), answer: Math.floor(bytes / 4.5), blockBytes: Math.min(60_000, Math.floor(bytes * 0.8)) };
+}
+
+/** The byte size of one part of a listing (links, a graph walk, `delta`), which names its own next part: the most any answer holds, or null when it is never cut. */
+export async function listingBytes(ctx: Parameters<typeof answerBytes>[0]): Promise<number | null> {
+  return answerBytes(ctx, { limit: 1 });
+}
+
+/** Room in such a listing for its cursor, and for the headings, times and notices beside the rows. */
+export const LISTING_AROUND_BYTES = 3_000;
+
+export const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8');
+
+/** As many of the first ones as have room, and at least one. */
+export function howManyFit(items: readonly unknown[], room = MAX_ANSWER_BYTES, cost: (item: never) => number = bytesOf): number {
+  let [n, used] = [0, 2];
+  for (; n < items.length; n++) {
+    used += cost(items[n] as never) + 1;
+    if (used > room && n > 0) break;
+  }
+  return n;
 }

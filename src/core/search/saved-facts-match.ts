@@ -13,7 +13,7 @@ import { rowToFact, type FactRowSqlShape } from '../engine-sql/facts.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { withNewerValuesFirst } from '../facts/newer-value.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
+import { factsFtsDocument, factsFtsDocumentOnce, getFtsLanguage } from '../fts-language.ts';
 import { hasCJK } from '../cjk.ts';
 import { privateFactFilterForReader, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { grantedPrivateFactSql } from '../access/member-facts.ts';
@@ -171,7 +171,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
        )
        SELECT * FROM (SELECT m.*, row_number() OVER (PARTITION BY m.cue AND cardinality(m.matched) < m.need ORDER BY cardinality(m.matched) DESC, m.at DESC, m.id DESC) AS pool_rank FROM (
          SELECT f.id, f.fact, f.entity_slug, f.kind, f.valid_from::text AS valid_from, f.source, COALESCE(f.valid_from, f.created_at) AS at, f.dimension, ${SAVED_FACT_COLLAPSE_COLUMNS},
-           ARRAY(SELECT w.i FROM w, (SELECT ${doc} AS d OFFSET 0) x WHERE CASE WHEN w.pat IS NOT NULL THEN lower(f.fact || ' ' || COALESCE(f.entity_slug, '')) LIKE w.pat
+           ARRAY(SELECT w.i FROM w, (SELECT ${factsFtsDocumentOnce('f')} AS d OFFSET 0) x WHERE CASE WHEN w.pat IS NOT NULL THEN lower(f.fact || ' ' || COALESCE(f.entity_slug, '')) LIKE w.pat
              ELSE x.d @@ w.tq END ORDER BY w.i) AS matched,
            LEAST(4, GREATEST(LEAST(2, k.n), ceil(k.n * 0.75)::int)) AS need,
            ($6::boolean AND f.fact ~* $5) AS cue, f.trust_tier, f.write_origin,

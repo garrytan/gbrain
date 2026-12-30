@@ -8806,6 +8806,8 @@ function extractCandidatesFromWindow(turns) {
         existing.inNewestTurn = existing.inNewestTurn || i === lastIdx;
         if (existing.weak && !c.weak) {
           delete existing.weak;
+          delete existing.multiToken;
+          existing.query = c.query;
           if (!existing.userMention || turn.role === "user")
             existing.display = c.display;
         }
@@ -8818,6 +8820,7 @@ function extractCandidatesFromWindow(turns) {
           display: c.display,
           query: c.query,
           ...c.weak ? { weak: true } : {},
+          ...c.multiToken ? { multiToken: true } : {},
           occurrences: 1,
           lastTurnIdx: i,
           inNewestTurn: i === lastIdx,
@@ -8830,8 +8833,9 @@ function extractCandidatesFromWindow(turns) {
   const weight = (c) => (c.lastTurnIdx + 1) / turns.length + Math.min(c.occurrences, 4) * 0.1 + (c.userMention ? 0.15 : 0);
   const sorted = Array.from(acc.values()).sort((a, b) => (a.weak ? 1 : 0) - (b.weak ? 1 : 0) || weight(b) - weight(a) || a.order - b.order);
   const strong = sorted.filter((c) => !c.weak).slice(0, MAX_CANDIDATES);
-  const weak = sorted.filter((c) => c.weak).slice(0, MAX_WEAK_CANDIDATES);
-  return [...strong, ...weak].map(({ lastTurnIdx: _l, order: _o, ...rest }) => rest);
+  const weak = sorted.filter((c) => c.weak && !c.multiToken).slice(0, MAX_WEAK_CANDIDATES);
+  const weakNames = sorted.filter((c) => c.weak && c.multiToken).slice(0, MAX_WEAK_NGRAM_CANDIDATES);
+  return [...strong, ...weak, ...weakNames].map(({ lastTurnIdx: _l, order: _o, ...rest }) => rest);
 }
 var MAX_CANDIDATES = 12, MAX_WEAK_CANDIDATES = 32, MAX_CJK_WEAK_CANDIDATES = 24, MAX_WEAK_NGRAM_CANDIDATES = 16, STOPWORDS, COMMON_WORDS, HANDLE_RE, CAP_TOKEN = `\\p{Lu}[\\p{L}0-9'’\\-]*(?:\\.\\p{L}[\\p{L}0-9'’\\-]*)*`, CAP_RUN_RE, WEAK_TOKEN_RE, CJK_RUN_RE, PURE_HIRAGANA_RE;
 var init_entity_salience = __esm(() => {
@@ -15916,6 +15920,7 @@ __export(exports_retrieval_reflex, {
   PROACTIVE_CANONICAL_COMPLETENESS_CUE: () => PROACTIVE_CANONICAL_COMPLETENESS_CUE,
   SURNAME_PUSH_CONFIDENCE: () => SURNAME_PUSH_CONFIDENCE,
   logDeliveredReflexPointers: () => logDeliveredReflexPointers,
+  priorNamesSlug: () => priorNamesSlug,
   reflexPointerRationale: () => reflexPointerRationale,
   renderPointerBlock: () => renderPointerBlock,
   renderPointerLine: () => renderPointerLine,
@@ -16188,7 +16193,7 @@ async function resolveInScope(engine, sourceId, candidates, opts) {
     if (!row || !trust.has(pageKey({ source_id, slug })))
       continue;
     if (priorLc) {
-      if (priorLc.includes(slug.toLowerCase()))
+      if (priorNamesSlug(priorLc, slug.toLowerCase()))
         continue;
       if (suppression === "slug-and-title") {
         const titleLc = (row.title ?? "").toLowerCase();
@@ -16281,6 +16286,16 @@ function wholeWordIncludes(haystack, needle) {
   const esc = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|\\W)${esc}(\\W|$)`).test(haystack);
 }
+function priorNamesSlug(priorLc, slugLc) {
+  if (!slugLc)
+    return false;
+  for (let at = priorLc.indexOf(slugLc);at !== -1; at = priorLc.indexOf(slugLc, at + 1)) {
+    const end = at + slugLc.length;
+    if (!/(?<!\\)[\p{L}\p{N}\p{M}_-]$/u.test(priorLc.slice(Math.max(0, at - 2), at)) && !/^(?:\.(?!md\b))?[\p{L}\p{N}\p{M}_/-]/u.test(priorLc.slice(end, end + 4)) && !(priorLc[at - 1] === "[" && /^\] \([01]\.\d\d\)/.test(priorLc.slice(end, end + 8))))
+      return true;
+  }
+  return false;
+}
 function renderPointerBlock(pointers) {
   const lines = [
     "## Brain pages mentioned this turn",
@@ -16349,7 +16364,7 @@ function effectiveMinConfidence(n) {
   return typeof n === "number" && n >= 0 && n <= 1 ? n : VOLUNTEER_DEFAULT_MIN_CONFIDENCE;
 }
 function rationaleFor(arm, display, c, windowSize) {
-  const armText = arm === "alias" ? `alias match "${display}"` : arm === "title" ? `exact title match "${display}"` : arm === "title-surname" ? `surname match "${display}"` : arm === "cjk-title" ? `exact CJK title/slug match "${display}"` : `slug match "${display}"`;
+  const armText = arm === "alias" ? `alias match "${display}"` : arm === "title" || arm === "weak-title" ? `exact title match "${display}"` : arm === "title-surname" ? `surname match "${display}"` : arm === "cjk-title" ? `exact CJK title/slug match "${display}"` : `slug match "${display}"`;
   if (!c)
     return armText;
   const parts = [armText];
@@ -22929,6 +22944,7 @@ __export(exports_fts_language, {
   chunkSearchVectorSql: () => chunkSearchVectorSql,
   chunkSearchVectorTriggerFnSql: () => chunkSearchVectorTriggerFnSql,
   factsFtsDocument: () => factsFtsDocument,
+  factsFtsDocumentOnce: () => factsFtsDocumentOnce,
   factsFtsIndexSql: () => factsFtsIndexSql,
   ftsLanguageIsPinned: () => ftsLanguageIsPinned,
   getFtsLanguage: () => getFtsLanguage,
@@ -22988,12 +23004,21 @@ function headStemsSql(lang = getFtsLanguage()) {
      FROM unnest($1::text[]) AS h`;
 }
 function factsFtsDocument(alias, lang = getFtsLanguage()) {
+  const { base, leafHead } = factsFtsParts(alias, lang);
+  return factsFtsJoin(base, leafHead);
+}
+function factsFtsDocumentOnce(alias, lang = getFtsLanguage()) {
+  const { base, leafHead } = factsFtsParts(alias, lang);
+  return `(SELECT ${factsFtsJoin("v.base", "v.leaf")} FROM (SELECT ${base} AS base, ${leafHead} AS leaf OFFSET 0) v)`;
+}
+function factsFtsParts(alias, lang) {
   const col = (c) => alias ? `${alias}.${c}` : c;
   const vector = (text) => `to_tsvector('${lang}'::regconfig, ${text})`;
   const slug = col("entity_slug");
-  const base = vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
-  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
-  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
+  return {
+    base: vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`),
+    leafHead: vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`)
+  };
 }
 function factsFtsIndexSql(name, lang) {
   return `CREATE INDEX IF NOT EXISTS ${name} ON facts USING gin (${factsFtsDocument(null, lang)}) WHERE expired_at IS NULL`;
@@ -23042,7 +23067,7 @@ BEGIN
 END;
 $fn$ LANGUAGE plpgsql;`;
 }
-var VALID_CONFIG_NAME, DEFAULT_LANGUAGE = "english", FTS_REINDEX_MARKER_KEY = "fts.reindex_in_progress", FTS_REINDEX_CHECKPOINT, cachedLanguage = null, brainLanguage = null, pinnedLanguage = null, CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX, PAGE_TIMELINE_FTS_MAX_CHARS = 65536, PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS = 32768;
+var VALID_CONFIG_NAME, DEFAULT_LANGUAGE = "english", FTS_REINDEX_MARKER_KEY = "fts.reindex_in_progress", FTS_REINDEX_CHECKPOINT, cachedLanguage = null, brainLanguage = null, pinnedLanguage = null, factsFtsJoin = (base, leafHead) => `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`, CJK_CLASS, FTS_INPUT_FUNCTION_SQL, FTS_CJK_BOUNDARY_REGEX, PAGE_TIMELINE_FTS_MAX_CHARS = 65536, PAGE_TIMELINE_ENTRIES_FTS_MAX_CHARS = 32768;
 var init_fts_language = __esm(() => {
   init_cjk();
   init_derived_state_maintainers();
@@ -32366,9 +32391,12 @@ class ContextFoldStore {
     }
     this.touchSessionOnDisk(state);
     const cap = typeof params.maxChars === "number" && Number.isFinite(params.maxChars) && params.maxChars > 0 ? Math.floor(params.maxChars) : DEFAULT_FOLD_UNFOLD_CAP;
-    const truncated = body.length > cap;
-    const text = truncated ? `${body.slice(0, cap)}
-[unfold cut this output at ${cap} of ${body.length} chars]` : body;
+    const offset = typeof params.offset === "number" && Number.isFinite(params.offset) && params.offset > 0 ? Math.min(Math.floor(params.offset), body.length) : 0;
+    const cut = Math.min(body.length, offset + cap);
+    const end = cut < body.length && cut - 1 > offset && /[\uD800-\uDBFF]/.test(body[cut - 1]) ? cut - 1 : cut;
+    const truncated = end < body.length;
+    const text = truncated ? `${body.slice(offset, end)}
+[unfold cut this output at ${end} of ${body.length} chars] Call unfold with id "${rawId}" and offset ${end} to read on.` : offset > 0 && offset >= body.length ? `[unfold: this output ends at ${body.length} chars]` : body.slice(offset);
     return {
       ok: true,
       id: rawId,
@@ -32377,7 +32405,9 @@ class ContextFoldStore {
       totalChars: body.length,
       totalBytes: Buffer.byteLength(body, "utf8"),
       totalLines: countLogicalLines(body),
-      truncated
+      truncated,
+      offset,
+      nextOffset: truncated ? end : null
     };
   }
 }
@@ -32399,13 +32429,13 @@ function getSharedFoldStore(config) {
   return store;
 }
 function unfoldWithConfig(params) {
-  const { store, config, sessionId, sessionKey, id, maxChars } = params;
+  const { store, config, sessionId, sessionKey, id, maxChars, offset } = params;
   const rawId = typeof id === "string" ? id.trim() : "";
   if (!store) {
     return FOLD_ID_RE.test(rawId) ? unfoldErr("fold_not_found", rawId, `[unfold error: fold_not_found] No folded output exists with id "${rawId}".`) : unfoldErr("invalid_fold_id", rawId, `[unfold error: invalid_fold_id] Invalid fold id ${JSON.stringify(rawId)}. Expected an id from a [folded <id>: ...] note, such as "f1".`);
   }
   try {
-    return store.unfold({ sessionId, sessionKey, id, maxChars: maxChars ?? config.unfoldCap });
+    return store.unfold({ sessionId, sessionKey, id, maxChars: maxChars ?? config.unfoldCap, offset });
   } catch {
     return unfoldErr("fold_not_found", rawId, `[unfold error: fold_not_found] Folded output "${rawId}" is unavailable.`);
   }
@@ -32505,7 +32535,8 @@ function createUnfoldTool(params) {
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "The id from the [folded <id>: ...] note, for example f1" }
+        id: { type: "string", description: "The id from the [folded <id>: ...] note, for example f1" },
+        offset: { type: "integer", minimum: 0, description: "Character to start from (default 0); a cut output names the offset that reads on" }
       },
       required: ["id"],
       additionalProperties: false
@@ -32513,7 +32544,8 @@ function createUnfoldTool(params) {
     async execute(_toolCallId, args) {
       const id = typeof args?.id === "string" ? args.id : String(args?.id ?? "");
       const dirKeyOverride = store.resolveFrozenToolDirKey(binding);
-      const res = store.unfold({ dirKeyOverride, id, maxChars: unfoldCap });
+      const offset = typeof args?.offset === "number" ? args.offset : undefined;
+      const res = store.unfold({ dirKeyOverride, id, maxChars: unfoldCap, offset });
       if (!res.ok) {
         return {
           content: [{ type: "text", text: res.message }],
@@ -32529,7 +32561,9 @@ function createUnfoldTool(params) {
           chars: res.totalChars,
           bytes: res.totalBytes,
           lines: res.totalLines,
-          truncated: res.truncated
+          truncated: res.truncated,
+          offset: res.offset,
+          next_offset: res.nextOffset
         }
       };
     }
@@ -35801,20 +35835,17 @@ function getTimeInTz(tz) {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
-    hour12: false
+    minute: "2-digit",
+    hourCycle: "h23"
   });
   const parts = fmt.formatToParts(now);
   const get = (t) => parts.find((p) => p.type === t)?.value ?? "00";
-  const utcH = now.getUTCHours();
   const localH = parseInt(get("hour"));
-  let offset = localH - utcH;
-  if (offset > 12)
-    offset -= 24;
-  if (offset < -12)
-    offset += 24;
+  const wallMs = Date.UTC(Number(get("year")), Number(get("month")) - 1, Number(get("day")), localH, Number(get("minute")));
+  const offset = Math.round((wallMs - Math.floor(now.getTime() / 60000) * 60000) / 60000);
   const sign = offset >= 0 ? "+" : "-";
   const abs = Math.abs(offset);
-  const offsetStr = `${sign}${String(abs).padStart(2, "0")}:00`;
+  const offsetStr = `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
   const iso = `${get("year")}-${get("month")}-${get("day")}, between ${get("hour")}:00 and ${get("hour")}:59 UTC${offsetStr}`;
   const dayOfWeek = now.toLocaleDateString("en-US", { timeZone: tz, weekday: "long" });
   return { iso, dayOfWeek, hour: localH };

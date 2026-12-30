@@ -1086,7 +1086,7 @@ async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, err
   if (current?.recovering) { await retryEffect(engine, effect, code, 30_000); return; }
   // GBRA-133: a target a .gitignore rule excludes fails the same way on every attempt; it parks at once, naming the rule.
   // #295631: so does one the user's own Git hook refused, naming the hook and what it said.
-  if (code === 'git_target_ignored' || code === 'git_hook_refused' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail, tried.deletedTarget); return; }
+  if (code === 'git_target_ignored' || code === 'git_hook_refused' || code === 'upstream_rewritten' || code === 'git_target_changed') { await parkEffectTarget(engine, effect, code, target, (error as OperationError).detail, tried.deletedTarget); return; }
   // A retried parked target has exactly one authorized attempt; otherwise the
   // counter only accumulates while the same target keeps failing.
   const prior = target !== undefined && effect.data.retry_slugs?.includes(target) ? PARK_AFTER_FAILURES - 1

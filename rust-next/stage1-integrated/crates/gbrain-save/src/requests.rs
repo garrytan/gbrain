@@ -112,6 +112,7 @@ impl Ask<'_> {
                 source: known.source.clone(),
                 files: Vec::new(),
                 is_private: false,
+                loose: None,
                 answer: answer.clone(),
             })
         })

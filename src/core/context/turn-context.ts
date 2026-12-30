@@ -48,6 +48,7 @@ import { filterRuleMetaCardFacts, isRuleMetaFact, shouldSuppressRuleMetaInHotMem
 import { mergeDraftOnlyCorrectionsIntoTurnText, reserveDraftOnlyCorrectionBytes, resolveDraftOnlyCorrectionLines, type OwnerTurnSessionContext } from '../memory-moment/draft-only-citation.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
+import { packReads } from './pack-read-ahead.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread, type OmitPage } from '../verbs/entity-card.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
@@ -75,7 +76,7 @@ import { packGapLine, type PackGaps } from './pack-gaps.ts';
 import { raceDeadline } from './race-deadline.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-quote.ts';
-import type { DegradedStageEntry } from '../types.ts';
+import type { DegradedStageEntry, SearchResult } from '../types.ts';
 import type {
   BoundedMemoryBudgetsInput,
   BoundedMemoryCoverageFailure,
@@ -774,6 +775,14 @@ export function isAfter(value: string | null | undefined, since: string): boolea
 }
 
 /**
+ * An open thread is new after the cursor when its event is, or when it was saved after the cursor: a timeline entry is
+ * dated by its day (midnight UTC), which is before any cursor taken later the same day.
+ */
+export function isThreadAfter(thread: Pick<EntityOpenThread, 'date' | 'recorded_at'>, since: string): boolean {
+  return isAfter(thread.date, since) || isAfter(thread.recorded_at, since);
+}
+
+/**
  * Hot-facts arm shared by pack/delta. World-only unless `remote === false`
  * (include_private). Fail-soft: any error empties the arm, never throws.
  */
@@ -852,6 +861,19 @@ function fallbackCandidates(shown: ReadonlySet<string>) {
   return { candidates, pushCand };
 }
 
+type FallbackCandidates = ReturnType<typeof fallbackCandidates>;
+const byRank = (a: FallbackCandidates['candidates'][number], b: FallbackCandidates['candidates'][number]) => a.rank - b.rank || b.score - a.score;
+
+/** The strict hits of one search arm, as candidates of its rank. */
+function pushHits(hits: SearchResult[] | undefined, rank: number, nameSources: readonly string[], pushCand: FallbackCandidates['pushCand']): void {
+  for (const h of hits ?? []) if (!h.keyword_relaxed) pushCand(h.source_id ?? nameSources[0]!, h.slug, rank, Number(h.score ?? 0));
+}
+
+/** A read's value or its error, for one whose failure is told where its answer is used. */
+async function settled<T>(read: () => Promise<T>): Promise<{ value?: T; failed?: { error: unknown } }> {
+  try { return { value: await read() }; } catch (error) { return { failed: { error } }; } // silent-read-ok: the caller tells the failure
+}
+
 /** The asked names, each once: the same name in the same sources is one lookup, one card and one count. */
 function distinctNames<T extends { name: string; sources: readonly string[] }>(names: T[]): T[] {
   const seen = new Set<string>();
@@ -868,10 +890,13 @@ function distinctNames<T extends { name: string; sources: readonly string[] }>(n
  */
 function pageOmitter(engine: BrainEngine, policy: ReadEligibility, onSuppressed: () => void): OmitPage | undefined {
   if (!policy.floor && !policy.suppressFlagged) return undefined;
-  return async (page) => {
-    const verdict = (await pageActivationVerdicts(engine, [page], policy, { guestMarks: false })).get(pageKey(page));
-    if (verdict?.suppressed) onSuppressed();
-    return verdict !== undefined && (verdict.suppressed || verdict.belowFloor);
+  return async (pages) => {
+    const verdicts = await pageActivationVerdicts(engine, pages, policy, { guestMarks: false });
+    return (page) => {
+      const verdict = verdicts.get(pageKey(page));
+      if (verdict?.suppressed) onSuppressed();
+      return verdict !== undefined && (verdict.suppressed || verdict.belowFloor);
+    };
   };
 }
 
@@ -880,9 +905,10 @@ function pageOmitter(engine: BrainEngine, policy: ReadEligibility, onSuppressed:
  * entities: entity cards + open-threads + hot facts. World-only by default;
  * include_private widens the card + facts arms in lockstep. The saved facts are
  * read beside the cards on Postgres and before them on a single connection
- * (PGLite), so slow cards never use up the facts' time (#13257). Cards are built
- * in sequence, so a deadline keeps the ones already built. What was not read is
- * named in the pack's text (`packGapLine`).
+ * (PGLite), so slow cards never use up the facts' time (#13257). Cards are taken
+ * in sequence, so a deadline keeps the ones already built; off a single
+ * connection the next ones are read meanwhile (`packReads`). What was not read
+ * is named in the pack's text (`packGapLine`).
  */
 async function assemblePack(
   engine: BrainEngine,
@@ -921,7 +947,6 @@ async function assemblePack(
   let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
   let mentionsDone = false;
   const unreadCards = new Set(requested);
-  const omitPage = pageOmitter(engine, policy, () => { acc.withheld++; });
   const readFacts = async () => {
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor, strictWorld, packSuppressRuleMeta);
     acc.facts = hot.facts;
@@ -929,11 +954,20 @@ async function assemblePack(
     if (hot.failure) packArmFailures.push(hot.failure);
     factsRead = hot.failure || hot.incomplete ? 'incomplete' : 'ok';
   };
-  const admitCard = async (res: Awaited<ReturnType<typeof buildEntityCard>>): Promise<boolean> => {
-    if (!res.found || !res.card || acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) return false;
+  const readCard = async (name: string, nameSources: readonly string[]) => {
+    let withheld = 0;
+    const build = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, suggest: false,
+      omitPage: pageOmitter(engine, policy, () => { withheld++; }), ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
+    const res = strictWorld ? await strictWorld(build) : await build();
+    if (!res.found || !res.card) return { res, withheld };
     // The card's OWN source decides activation: a same-slug page in another source never gates or admits it.
     const ref = { source_id: res.card.entity.source_id, slug: res.card.entity.slug };
-    const verdict = (await pageActivationVerdicts(engine, [ref], policy)).get(pageKey(ref));
+    const verdicts = await settled(() => pageActivationVerdicts(engine, [ref], policy));
+    return { res, withheld, verdict: verdicts.value?.get(pageKey(ref)), failed: verdicts.failed };
+  };
+  const admitCard = ({ res, verdict, failed }: Awaited<ReturnType<typeof readCard>>): boolean => {
+    if (!res.found || !res.card || acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) return false;
+    if (failed) throw failed.error;
     if (verdict?.suppressed) { acc.withheld++; return false; }
     // Under trust.agent_activation=allow (the default) a flagged entity page stays, labeled unconfirmed.
     if (verdict && !verdict.belowFloor) {
@@ -949,6 +983,8 @@ async function assemblePack(
   // queue AHEAD of the caller's next work. Check between iterations so no new
   // query is issued after the deadline fires.
   const strictWorld = isStrictPushPack ? strictWorldReader(engine) : undefined;
+  const pastDeadline = () => deadlineAt !== null && Date.now() >= deadlineAt;
+  const reads = packReads(engine, pastDeadline);
   const build = (async () => {
     const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
     packSuppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine, { timeoutMs: modeMs });
@@ -957,14 +993,17 @@ async function assemblePack(
     const facts = readFacts();
     if (engine.capabilities?.has('single_owner')) await facts;
     const missed: typeof entities = [];
+    const nameCard = ({ name, sources: nameSources }: (typeof entities)[number]) => [`name:${JSON.stringify([name, nameSources])}`, () => readCard(name, nameSources)] as const;
+    for (const entity of entities) reads.ahead(...nameCard(entity));
     for (const entity of entities) {
-      const { name, sources: nameSources, isRef } = entity;
+      const { isRef } = entity;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
-        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, suggest: false, omitPage, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
-        const res = strictWorld ? await strictWorld(readCard) : await readCard();
+        const read = await reads.get(...nameCard(entity));
+        const { res } = read;
+        acc.withheld += read.withheld;
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
-        const admitted = res.found && res.card ? await admitCard(res) : false;
+        const admitted = admitCard(read);
         if (!res.found && !isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) missed.push(entity);
         if (!(admitted && res.incomplete) && !res.degraded?.length) unreadCards.delete(entity);
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
@@ -991,47 +1030,49 @@ async function assemblePack(
       }
       if (excludePrivate !== undefined && slugifyFn) {
       const FALLBACK_SEARCH_LIMIT = 6;
-      for (let i = 0; i < missed.length && acc.cards.length < maxEntities; i++) {
-        if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-        const { name, sources: nameSources } = missed[i]!;
+      const capFor = (i: number) => {
         const remainingSlots = maxEntities - acc.cards.length;
-        const remainingMissed = missed.length - i;
-        const perEntityCap = missed.length === 1
+        return missed.length === 1
           ? Math.min(3, remainingSlots)
-          : Math.min(2, Math.max(1, Math.ceil(remainingSlots / remainingMissed)));
-        const searchLimit = Math.max(FALLBACK_SEARCH_LIMIT, perEntityCap * 3);
+          : Math.min(2, Math.max(1, Math.ceil(remainingSlots / (missed.length - i))));
+      };
+      const pageCard = (c: { source_id: string; slug: string }) => [`page:${pageKey(c)}`, () => readCard(c.slug, [c.source_id])] as const;
+      /** The title and keyword hits of one missed name; the cards they lead to are started right away. */
+      const searchName = async (i: number) => {
+        const { name, sources: nameSources } = missed[i]!;
+        const lexicalQuery = sanitizeLiteralWebsearchQuery(name);
+        if (!lexicalQuery) return undefined;
         const searchScope = {
-          limit: searchLimit,
+          limit: Math.max(FALLBACK_SEARCH_LIMIT, capFor(i) * 3),
           sourceIds: [...nameSources],
           excludePrivate,
           requireSafeChunks: opts.untrusted === true || remote,
           ...(policy.floor ? { minTrust: policy.floor } : {}),
           ...(policy.suppressFlagged ? { suppressFlagged: true } : {}),
         };
-        const lexicalQuery = sanitizeLiteralWebsearchQuery(name);
+        const byTitle = settled(() => engine.searchTitles(lexicalQuery, searchScope));
+        if (!reads.early) await byTitle;
+        const byKeyword = pastDeadline() ? undefined : settled(() => engine.searchKeyword(lexicalQuery, searchScope));
+        const hits = [await byTitle, await byKeyword] as const;
         const { candidates, pushCand } = fallbackCandidates(new Set(acc.cards.map(keyOf)));
-        if (lexicalQuery) {
-          try {
-            const titleHits = await engine.searchTitles(lexicalQuery, searchScope);
-            for (const h of titleHits) {
-              if (h.keyword_relaxed) continue;
-              pushCand(h.source_id ?? nameSources[0]!, h.slug, 0, Number(h.score ?? 0));
-            }
-          } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
-            rethrowCapabilityRefusal(err);
-            packArmFailures.push(mapErrorToCoverageFailure(err, 'title_arm_failed'));
+        hits.forEach((arm, rank) => pushHits(arm?.value, rank, nameSources, pushCand));
+        for (const cand of candidates.sort(byRank).slice(0, capFor(i))) reads.ahead(...pageCard(cand));
+        return hits;
+      };
+      const nameSearch = (i: number) => [`search:${i}`, () => searchName(i)] as const;
+      missed.forEach((_, i) => reads.ahead(...nameSearch(i)));
+      for (let i = 0; i < missed.length && acc.cards.length < maxEntities; i++) {
+        if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+        const { name, sources: nameSources } = missed[i]!;
+        const perEntityCap = capFor(i);
+        const { candidates, pushCand } = fallbackCandidates(new Set(acc.cards.map(keyOf)));
+        for (const [rank, arm] of (await reads.get(...nameSearch(i)) ?? []).entries()) {
+          if (arm?.failed) {
+            rethrowCapabilityRefusal(arm.failed.error);
+            packArmFailures.push(mapErrorToCoverageFailure(arm.failed.error, rank === 0 ? 'title_arm_failed' : 'keyword_arm_failed'));
           }
-          if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-          try {
-            const kwHits = await engine.searchKeyword(lexicalQuery, searchScope);
-            for (const h of kwHits) {
-              if (h.keyword_relaxed) continue;
-              pushCand(h.source_id ?? nameSources[0]!, h.slug, 1, Number(h.score ?? 0));
-            }
-          } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
-            rethrowCapabilityRefusal(err);
-            packArmFailures.push(mapErrorToCoverageFailure(err, 'keyword_arm_failed'));
-          }
+          pushHits(arm?.value, rank, nameSources, pushCand);
+          if (rank === 0 && pastDeadline()) { cooperativeCutoff = true; return; }
         }
         if (!candidates.some((c) => c.rank < 2)) {
           const listLimit = Math.max(perEntityCap * 4, 16);
@@ -1058,20 +1099,18 @@ async function assemblePack(
             }
           }
         }
-        candidates.sort((a, b) => a.rank - b.rank || b.score - a.score);
+        candidates.sort(byRank);
+        for (const cand of candidates.slice(0, perEntityCap)) reads.ahead(...pageCard(cand));
         let added = 0;
         for (const cand of candidates) {
           if (added >= perEntityCap || acc.cards.length >= maxEntities) break;
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
           try {
-            const readFbCard = () => buildEntityCard(engine, cand.source_id, cand.slug, {
-              remote, readerRemote: opts.untrusted === true, eligibility: policy,
-              omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id], suggest: false, omitPage,
-              ...(isStrictPushPack ? { forceExcludePrivate: true } : {}),
-            });
-            const res = strictWorld ? await strictWorld(readFbCard) : await readFbCard();
+            const read = await reads.get(...pageCard(cand));
+            const { res } = read;
+            acc.withheld += read.withheld;
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
-            if (await admitCard(res)) {
+            if (admitCard(read)) {
               added++;
               if (res.incomplete) unreadCards.add(missed[i]!);
             }
@@ -1091,7 +1130,7 @@ async function assemblePack(
     const excludePrivate = isStrictPushPack ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
     const read = await readPackMentions(engine, acc.cards, acc.mentions, {
       excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], eligibility: policy, includeQuarantined: opts.includeQuarantined === true, deadlineAt,
-      run: strictWorld ?? ((read) => read()),
+      run: strictWorld ?? ((read) => read()), reads,
       cost: (card) => renderNewerMentionLines(card, sources[0], opts.untrusted === true).join('\n').length + 1,
     });
     if (read === 'deadline') cooperativeCutoff = true;
@@ -1131,7 +1170,7 @@ async function assemblePack(
   const since = typeof opts.since === 'string' && opts.since.trim() ? opts.since : undefined;
   const openThreads = cards
     .flatMap((c) => c.open_threads ?? [])
-    .filter((t) => !since || (t.date !== null && isAfter(t.date, since)));
+    .filter((t) => !since || isThreadAfter(t, since));
   const text = renderPack(cards, openThreads, facts, opts.checkpointLinks, sources[0], entityFacts, opts.untrusted === true, gapLine);
   const packResult: TurnContextResult = {
     text,
@@ -1216,6 +1255,9 @@ async function assembleDelta(
           // this engine-level filter, a default/remote delta exposed private
           // page titles and slugs even though its fact payload was filtered.
           excludePrivate: remote,
+          // The floor belongs in the read too (#13538): hidden after it, a full window of low-trust pages (one mail
+          // sync) held the cursor in front of everything newer, on every wake.
+          ...(policy.floor ? { minTrust: policy.floor } : {}),
           limit: DELTA_PAGE_FETCH_LIMIT + 1,
           sort: 'updated_asc',
         });
@@ -1240,6 +1282,7 @@ async function assembleDelta(
                 : { updated_after: since }),
               sourceIds: sources,
               excludePrivate: remote,
+              ...(policy.floor ? { minTrust: policy.floor } : {}),
               limit: sources.length + 1,
               sort: 'updated_asc',
             });
@@ -1356,7 +1399,7 @@ async function assembleDelta(
     }
 
     // Threads are best-effort: buildEntityCard caps and swallows internally,
-    // and thread events key on event date, not a keyset. A throw still marks
+    // and thread events key on event date or save time, not a keyset. A throw still marks
     // the arm `failed` (degraded_reason `threads`) and holds the time cursor
     // the events follow.
     const entities = (opts.entities ?? [])
@@ -1370,7 +1413,7 @@ async function assembleDelta(
         const res = await buildEntityCard(engine, opts.sourceId, name, { remote, readerRemote: opts.untrusted === true, eligibility: { floor: policy.floor }, omitQuarantined: true, ...(sources ? { sources } : {}) });
         if (res.found && res.card) {
           for (const t of res.card.open_threads ?? []) {
-            if (!since || (t.date && isAfter(t.date, since))) items.push(t);
+            if (!since || isThreadAfter(t, since)) items.push(t);
           }
         }
       } catch {

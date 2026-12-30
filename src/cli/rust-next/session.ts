@@ -16,6 +16,7 @@ import { estimateTokens, packToBudget } from '../../core/search/token-budget.ts'
 import { isValidSourceId } from '../../core/source-id.ts';
 import { ambientMissNotice } from '../../core/verbs/entity-source.ts';
 import { RECENT_FACTS_CAP, type EntityCard } from '../../core/verbs/entity-card.ts';
+import { bytesOf, howManyFit, MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
 import { ask, rustNextConfig } from './client.ts';
 import { cardOf, type Miss, type Whole } from './cards.ts';
 import { text, type Call } from './links.ts';
@@ -28,6 +29,8 @@ const NEW_MOST = DELTA_FACT_FETCH_LIMIT;
 const SESSION_DAYS = 7;
 const SESSION_NAME_MOST = 512;
 const CURSOR_MOST = 2048;
+/** Room for the cursor, the times and the headings beside what is new. */
+const AROUND_BYTES = 3_000;
 
 const lineCost = (line: string) => estimateTokens(`${line}\n`);
 /** As many of the first ones as fit. */
@@ -133,41 +136,54 @@ export async function pack(c: Call): Promise<void> {
 
   const threadsOf = (card: EntityCard) => card.open_threads.filter(t => !since || t.date !== null && isAfter(t.date, since));
   const isUntrusted = ctx.remote !== false;
-  let { cards } = found;
-  const ofCards = () => cards.flatMap(({ card, facts }) => facts.map(f => ({ f, card })));
-  let entityFacts = ofCards();
-  let facts = newest;
-  let gap = packGapLine({ facts: false, cards: all.length - asked.length, names: all.length, mentions: false });
-  let dropped = 0;
-  if (budget !== null) {
-    let room = budget - packHeaderCost();
-    const gapCost = gap ? lineCost('') + lineCost(gap) : 0;
-    if (gapCost > room) gap = ''; else room -= gapCost;
-    const some = fitting(cards, ({ card }) => lineCost(renderCardLine(card, home, isUntrusted)) + threadsOf(card).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0), room);
-    const before = cards.length + entityFacts.length + facts.length;
-    cards = some.items;
-    entityFacts = ofCards();
-    room -= some.used + (entityFacts.length ? lineCost('') + lineCost(ENTITY_FACTS_HEADER) : 0);
-    const theirs = fitting(entityFacts, e => lineCost(renderFactLine(forText(e.f))), room);
-    entityFacts = theirs.items;
-    const shown = new Set(entityFacts.map(e => e.f.fact_id));
-    facts = fitting(facts, f => (shown.has(f.fact_id) ? 0 : lineCost(renderFactLine(forText(f)))), room - theirs.used).items;
-    dropped = before - cards.length - entityFacts.length - facts.length;
-  }
-  const threads = cards.flatMap(({ card }) => threadsOf(card));
-  const rendered = renderPack(cards.map(x => x.card), threads, facts.map(forText), undefined, home, entityFacts.map(e => forText(e.f)), isUntrusted, gap);
-  out.answer = {
-    ...base,
-    cards: cards.map(({ card: { entity, page_status, summary, open_threads, edges, backlink_count, relationship_note, trust_tier, origin, referenced_by_count } }) => ({
-      slug: entity.slug, source_id: entity.source_id, title: entity.title, type: entity.type, ...(page_status ? { page_status } : {}), summary, open_threads, edges, backlink_count,
-      ...(relationship_note ? { relationship_note } : {}), trust_tier, origin, referenced_by_count,
-    })),
-    open_threads: threads,
-    facts: facts.map(factOf),
-    entity_facts: entityFacts.map(({ f, card }) => ({ ...factOf(f), source_id: card.entity.source_id, slug: card.entity.slug, attributed_to: f.said?.attributed_to ?? null })),
-    text: rendered,
-    ...(budget === null ? {} : { budget_tokens: budget, budget_used: estimateTokens(rendered), dropped_count: dropped }),
+  // With the first cards and all that belongs to them, or as much of it as the budget has room for.
+  const packed = (count: number) => {
+    let cards = found.cards.slice(0, count);
+    const ofCards = () => cards.flatMap(({ card, facts }) => facts.map(f => ({ f, card })));
+    let entityFacts = ofCards();
+    let facts = newest;
+    let gap = packGapLine({ facts: false, cards: all.length - asked.length, names: all.length, mentions: false });
+    let dropped = 0;
+    if (budget !== null) {
+      let room = budget - packHeaderCost();
+      const gapCost = gap ? lineCost('') + lineCost(gap) : 0;
+      if (gapCost > room) gap = ''; else room -= gapCost;
+      const some = fitting(cards, ({ card }) => lineCost(renderCardLine(card, home, isUntrusted)) + threadsOf(card).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0), room);
+      const before = cards.length + entityFacts.length + facts.length;
+      cards = some.items;
+      entityFacts = ofCards();
+      room -= some.used + (entityFacts.length ? lineCost('') + lineCost(ENTITY_FACTS_HEADER) : 0);
+      const theirs = fitting(entityFacts, e => lineCost(renderFactLine(forText(e.f))), room);
+      entityFacts = theirs.items;
+      const shown = new Set(entityFacts.map(e => e.f.fact_id));
+      facts = fitting(facts, f => (shown.has(f.fact_id) ? 0 : lineCost(renderFactLine(forText(f)))), room - theirs.used).items;
+      dropped = before - cards.length - entityFacts.length - facts.length;
+    }
+    const threads = cards.flatMap(({ card }) => threadsOf(card));
+    const rendered = renderPack(cards.map(x => x.card), threads, facts.map(forText), undefined, home, entityFacts.map(e => forText(e.f)), isUntrusted, gap);
+    return {
+      ...base,
+      cards: cards.map(({ card: { entity, page_status, summary, open_threads, edges, backlink_count, relationship_note, trust_tier, origin, referenced_by_count } }) => ({
+        slug: entity.slug, source_id: entity.source_id, title: entity.title, type: entity.type, ...(page_status ? { page_status } : {}), summary, open_threads, edges, backlink_count,
+        ...(relationship_note ? { relationship_note } : {}), trust_tier, origin, referenced_by_count,
+      })),
+      open_threads: threads,
+      facts: facts.map(factOf),
+      entity_facts: entityFacts.map(({ f, card }) => ({ ...factOf(f), source_id: card.entity.source_id, slug: card.entity.slug, attributed_to: f.said?.attributed_to ?? null })),
+      text: rendered,
+      ...(budget === null ? {} : { budget_tokens: budget, budget_used: estimateTokens(rendered), dropped_count: dropped }),
+    };
   };
+  let count = found.cards.length;
+  out.answer = packed(count);
+  // An answer that no client shows is made again with fewer cards.
+  while (isUntrusted && count > 1 && bytesOf(out.answer) > MAX_ANSWER_BYTES) out.answer = packed(--count);
+  if (count < found.cards.length) {
+    const left = found.cards.slice(count).map(({ card: { entity: { source_id, slug } } }) => ({ source_id, slug }));
+    const { entities: _, entity_refs: _refs, ...rest } = p;
+    const why = `The first ${count} of ${found.cards.length} cards are here. The others did not fit in one answer: ${left.map(ref => ref.slug).join(', ')}.`;
+    ctx.emitNotice?.({ code: 'listing_truncated', kind: 'info', why, fix: { mcp: { tool: 'context_pack', arguments: { ...rest, entity_refs: left } }, consent: [], actor: 'agent', requires_exclusive: false, why } });
+  }
 }
 
 function momentOf(op: string, given: unknown): Date | undefined {
@@ -292,6 +308,15 @@ export async function delta(c: Call): Promise<void> {
       const why = `budget_tokens ${budget} has no room for even one of the changes that wait. ${needed} has.`;
       ctx.emitNotice?.({ code: 'delta_incomplete', kind: 'degraded', why, fix: { mcp: nextCall({ ...(p.since ? { since: p.since } : {}), ...(p.cursor ? { cursor: p.cursor } : {}), budget_tokens: needed }), consent: [], actor: 'agent', requires_exclusive: false, why } });
     }
+  }
+
+  if (ctx.remote !== false) {
+    // What no client would show waits for the next call too. The text says each one again.
+    const room = MAX_ANSWER_BYTES - AROUND_BYTES - bytesOf(threads) - threads.reduce((n, t) => n + bytesOf(renderThreadLine(t)), 0);
+    const cost = { page: (page: DeltaPage) => bytesOf(page) + bytesOf(renderPageLine(page)), fact: (f: Fact) => bytesOf(factOf(f)) + bytesOf(renderFactLine(forText(f))) };
+    pages = pages.slice(0, howManyFit(pages, room, cost.page));
+    const used = pages.reduce((n, page) => n + cost.page(page) + 1, 0);
+    facts = pages.length > 0 && used + (facts[0] ? cost.fact(facts[0]) : 0) > room ? [] : facts.slice(0, howManyFit(facts, room - used, cost.fact));
   }
 
   // Each goes on after the last one that was delivered, and what is from just now comes once more: something may still be saved beside it.

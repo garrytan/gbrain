@@ -84,7 +84,7 @@ import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { readHomeSource } from '../core/source-id.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
-import { fitRows, FITTED_TOOLS, moreMatchesLine, nextRowsCall, partOfPageLine, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
+import { fitRows, FITTED_TOOLS, moreMatchesLine, NEXT_LINE_BYTES, nextRowsCall, partOfPageLine, RECALL_BLOCKS_BYTES, RECALL_ENOUGH, recallLine, takeRowsCursor, type RowsCursor } from './answer-fit.ts';
 import { answerBytes, namesSize } from '../core/search/answer-size.ts';
 import { targetInPart, type ExplainTargetDiagnosis } from '../core/search/explain-target.ts';
 import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
@@ -1248,13 +1248,6 @@ async function fitAnswer(name: string, result: unknown, params: Record<string, u
   const more = maxBytes !== null && dispatchRenderContext(opts).isCallable('get_page') ? moreMatchesLine(name, fitted.rows) : null;
   return { body: fitted.rows, blocks: r => [...(fitted.line ? [fitted.line] : []), ...(part ? [part] : []), ...(more ? [more] : []), ...blocks(r)] };
 }
-
-/** One part of a `recall` that names no size: the answer stands in the first pages, and every row is paid for. Short pages leave room for more of them. */
-const RECALL_ENOUGH = { results: 8, bytes: 9_700 };
-/** Room for recall's notices beside its body. */
-const RECALL_BLOCKS_BYTES = 1_000;
-/** Room for the lines that name the next part and the whole page behind a truncated row. */
-const NEXT_LINE_BYTES = 1_150;
 
 function assembleToolResult(
   call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },

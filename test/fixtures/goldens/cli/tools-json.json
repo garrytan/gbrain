@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375554,
-    "stdoutSha256": "796f2beef95ba0cd15138ffecc5877cbb13664ed0d2f0bbd726398ea79550847",
+    "stdoutBytes": 375776,
+    "stdoutSha256": "3b73d0bad866b1c0412ab4516cb91480fd71a032cd57d280ae459a9553874042",
     "toolNames": [
       "remember",
       "entity",
@@ -9003,6 +9003,7 @@
           "session_id": "string?",
           "since": "string?",
           "source_id": "string?",
+          "source_ids": "array?",
           "window": "string?"
         },
         "required_scopes": [],
@@ -9110,6 +9111,13 @@
             "source_id": {
               "description": "Resolve entities in this source only. Default: your source first, then every source you can read.",
               "type": "string"
+            },
+            "source_ids": {
+              "description": "Resolve entities in these sources only.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "window": {
               "description": "For session hooks: recent 'user:'/'assistant:' turns. Only the brain owner's connection gets the notes that fit; session says whose it is.",

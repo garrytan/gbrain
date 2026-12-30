@@ -2461,67 +2461,82 @@ describe('Pre-landing review critical regression suite', () => {
       ...over,
     });
 
+    type Row = import('../src/core/episodes/types.ts').EpisodeObservation;
+    // The gate compares two sizes of the same work with each other, never a clock: a
+    // cost that grows with groups times rows shows up as superlinear growth between the
+    // two sizes, while a busy or slow machine slows both alike. Each size is the best
+    // of two runs so a single preempted sample cannot move the ratio.
+    const measured = (input: Row[]) => {
+      let out: ReturnType<typeof projectEpisodes> | undefined;
+      let ms = Infinity;
+      for (let run = 0; run < 2; run++) {
+        const t0 = performance.now();
+        out = projectEpisodes(input, { view: 'recurrence', source_id: 'build', project: 'demo' }, '2026-01-10T00:00:00Z');
+        ms = Math.min(ms, performance.now() - t0);
+      }
+      return { out: out!, ms };
+    };
+
     // (a) 48k fixture: 4,000 failure groups x 2 runs + 40,000 unrelated correction rows with commits
-    // plus 1 matching intermediate correction between g0's commits.
-    const rows: import('../src/core/episodes/types.ts').EpisodeObservation[] = [];
-    for (let g = 0; g < 4000; g++) {
+    // plus 1 matching intermediate correction between g0's commits. Compared with a 4x smaller
+    // fixture: linear work costs ~4x, the old O(groups x rows) cliff ~16x.
+    const largeFixture = (groups: number, corrections: number): Row[] => {
+      const rows: Row[] = [];
+      for (let g = 0; g < groups; g++) {
+        rows.push(
+          mkRow({
+            event_id: `g${g}-f1`,
+            run_id: `g${g}-r1`,
+            test_id: `suite-${g}`,
+            before_commit: `g${g}-c0`,
+            after_commit: `g${g}-c1`,
+            seq: g * 2 + 1,
+          }),
+          mkRow({
+            event_id: `g${g}-f2`,
+            run_id: `g${g}-r2`,
+            test_id: `suite-${g}`,
+            before_commit: `g${g}-c1`,
+            after_commit: `g${g}-c2`,
+            seq: g * 2 + 2,
+          }),
+        );
+      }
       rows.push(
         mkRow({
-          event_id: `g${g}-f1`,
-          run_id: `g${g}-r1`,
-          test_id: `suite-${g}`,
-          before_commit: `g${g}-c0`,
-          after_commit: `g${g}-c1`,
-          seq: g * 2 + 1,
-        }),
-        mkRow({
-          event_id: `g${g}-f2`,
-          run_id: `g${g}-r2`,
-          test_id: `suite-${g}`,
-          before_commit: `g${g}-c1`,
-          after_commit: `g${g}-c2`,
-          seq: g * 2 + 2,
-        }),
-      );
-    }
-    rows.push(
-      mkRow({
-        event_id: 'g0-mid-corr',
-        kind: 'correction',
-        status: 'ok',
-        test_id: undefined,
-        tool: undefined,
-        error_code: undefined,
-        run_id: 'g0-rc',
-        before_commit: 'g0-c1',
-        after_commit: 'g0-c2',
-        seq: 9000,
-      }),
-    );
-    for (let k = 0; k < 40000; k++) {
-      rows.push(
-        mkRow({
-          event_id: `corr-${k}`,
+          event_id: 'g0-mid-corr',
           kind: 'correction',
           status: 'ok',
           test_id: undefined,
           tool: undefined,
           error_code: undefined,
-          run_id: `corr-r-${k}`,
-          after_commit: `corr-c-${k}`,
-          seq: 10000 + k,
+          run_id: 'g0-rc',
+          before_commit: 'g0-c1',
+          after_commit: 'g0-c2',
+          seq: 9000,
         }),
       );
-    }
-
-    const t0 = performance.now();
-    const res = projectEpisodes(
-      rows,
-      { view: 'recurrence', source_id: 'build', project: 'demo' },
-      '2026-01-10T00:00:00Z',
-    );
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(3500);
+      for (let k = 0; k < corrections; k++) {
+        rows.push(
+          mkRow({
+            event_id: `corr-${k}`,
+            kind: 'correction',
+            status: 'ok',
+            test_id: undefined,
+            tool: undefined,
+            error_code: undefined,
+            run_id: `corr-r-${k}`,
+            after_commit: `corr-c-${k}`,
+            seq: 10000 + k,
+          }),
+        );
+      }
+      return rows;
+    };
+    const small = measured(largeFixture(1000, 10000));
+    const big = measured(largeFixture(4000, 40000));
+    expect(big.ms).toBeLessThan(small.ms * 7);
+    const res = big.out;
     expect(res.partial).toBe(false);
     expect(res.gaps.recurrence_budget_exceeded).toBeUndefined();
     const byId = new Map(res.items.map((i) => [i.event_id, i]));
@@ -2529,31 +2544,32 @@ describe('Pre-landing review critical regression suite', () => {
     expect(byId.get('g3999-f1')?.recurrence_group?.later_event_ids).toEqual(['g3999-f2']);
 
     // (b) Multi-group amplification: 100 groups x 256 items with minimal commit last (~6.5M comparisons)
-    // must hit whole-query ceiling cleanly with partial=true and recurrence_budget_exceeded=1.
-    const multiRows: import('../src/core/episodes/types.ts').EpisodeObservation[] = [];
-    for (let g = 0; g < 100; g++) {
-      for (let i = 0; i < 256; i++) {
-        const revIdx = 256 - i;
-        multiRows.push(
-          mkRow({
-            event_id: `mg-${g}-${i}`,
-            run_id: `mg-r-${g}-${i}`,
-            test_id: `multi-${g}`,
-            before_commit: `mc-${g}-${revIdx - 1}`,
-            after_commit: `mc-${g}-${revIdx}`,
-            seq: g * 300 + i,
-          }),
-        );
+    // must hit whole-query ceiling cleanly with partial=true and recurrence_budget_exceeded=1. Ten
+    // times the rows (10 -> 100 groups) must cost far less than a G x K blowup: linear scales ~10x,
+    // the unbounded cliff ~100x.
+    const multiFixture = (groups: number): Row[] => {
+      const rows: Row[] = [];
+      for (let g = 0; g < groups; g++) {
+        for (let i = 0; i < 256; i++) {
+          const revIdx = 256 - i;
+          rows.push(
+            mkRow({
+              event_id: `mg-${g}-${i}`,
+              run_id: `mg-r-${g}-${i}`,
+              test_id: `multi-${g}`,
+              before_commit: `mc-${g}-${revIdx - 1}`,
+              after_commit: `mc-${g}-${revIdx}`,
+              seq: g * 300 + i,
+            }),
+          );
+        }
       }
-    }
-    const t1 = performance.now();
-    const multiRes = projectEpisodes(
-      multiRows,
-      { view: 'recurrence', source_id: 'build', project: 'demo' },
-      '2026-01-10T00:00:00Z',
-    );
-    const multiMs = performance.now() - t1;
-    expect(multiMs).toBeLessThan(2000);
+      return rows;
+    };
+    const multiSmall = measured(multiFixture(10));
+    const multiBig = measured(multiFixture(100));
+    expect(multiBig.ms).toBeLessThan(multiSmall.ms * 20);
+    const multiRes = multiBig.out;
     expect(multiRes.partial).toBe(true);
     expect(multiRes.gaps.recurrence_budget_exceeded).toBe(1);
   });

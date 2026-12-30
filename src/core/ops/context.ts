@@ -1100,17 +1100,23 @@ export async function assertExplicitSourceLive(
   ctx: OperationContext,
   sourceIdParam: string | undefined,
 ): Promise<void> {
-  if (sourceIdParam === undefined || sourceIdParam === ALL_SOURCES) return;
+  await assertExplicitSourcesLive(ctx, [sourceIdParam]);
+}
+
+/** `assertExplicitSourceLive` for every source a call names, in one read; the first one that is not live is refused. */
+export async function assertExplicitSourcesLive(ctx: OperationContext, sourceIdParams: ReadonlyArray<string | undefined>): Promise<void> {
+  const named = [...new Set(sourceIdParams.filter((id): id is string => id !== undefined && id !== ALL_SOURCES))];
+  if (named.length === 0) return;
   // Point lookup, not listAllSources (wave review): this runs on every
   // search/query/get_page/list_pages call that names a source, and the full
   // enumeration hauled every row's config JSONB across the wire each time.
   // Same liveness predicate as listAllSources' default filter.
-  const live = await ctx.engine.executeRaw<{ ok: number }>(
-    `SELECT 1 AS ok FROM sources WHERE id = $1 AND archived IS NOT TRUE LIMIT 1`,
-    [sourceIdParam],
+  const live = await ctx.engine.executeRaw<{ id: string }>(
+    `SELECT id FROM sources WHERE id = ANY($1::text[]) AND archived IS NOT TRUE`,
+    [named],
   );
-  if (live.length > 0) return;
-  throw archivedSourceError(ctx, sourceIdParam);
+  if (live.length === named.length) return;
+  throw archivedSourceError(ctx, named.find(id => !live.some(r => r.id === id))!);
 }
 
 /** The #4620 refusal for an explicit source_id that names no live source; also a granted source archived since (GST-3163). */
