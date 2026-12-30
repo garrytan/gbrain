@@ -23,6 +23,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/brain-copy/bring-back.ts': 'the owner brings back his own brain: page text goes through submitPageMutation, which gates it; its own statements add older versions as history, never as live text, and give a fact its subject and private mark',
   'src/core/brain-copy/bring-check.ts': 'only marks older versions private on the way back from the Rust engine; no text',
   'src/core/brain-copy/bring-close.ts': 'only marks pages, facts and older versions private on the way back from the Rust engine; no text',
+  'src/core/brain-copy/limited.ts': 'only takes the private mark off a page whose readers get it back on the way back from the Rust engine; no text',
   'src/core/repair/url-clone-fences.ts': 'restores a gbrain-owned clone file to its HEAD bytes (what a sync imports) and keeps the fence rows the database already holds; it adds no content',
   'src/core/repair/rename-identity.ts': 'owner repair behind preview-bound destructive consent: moves the old page to the new slug (updateSlug), copies fence-row attributes the two pages already store and retires the provisional page; the new file imports through importFile, which passes the owner gate input (import-file.ts)',
   'src/core/repair/slug-spelling.ts': 'owner repair behind preview-bound destructive consent: moves a page stored under an older spelling to its normal slug (updateSlug), re-keys its attachments and copies its purge tombstones to that slug; it writes no content',
