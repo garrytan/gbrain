@@ -207,6 +207,8 @@ export async function expireFact(exec: SqlExecutor, id: number, opts?: { superse
 
 /** Rows per multi-row fact INSERT: facts carries per-row triggers, and each statement runs under the publication's 5 s statement_timeout. */
 const FACT_INSERT_CHUNK = 500;
+/** Rows with a vector per statement: each is an insert into the vector index, and a publication gives one statement 5 s (#11880). */
+const FACT_VECTOR_INSERT_CHUNK = 100;
 
 const factRowKey = (slug: string, rowNum: number | null) => `${slug}\u0000${rowNum}`;
 
@@ -226,8 +228,9 @@ async function insertFactRows(tx: SqlExecutor, castSuffix: EmbeddingCast,
   rows: ReadonlyArray<NewFact & { row_num: number; source_markdown_slug: string }>, sourceId: string): Promise<Array<number | null>> {
   const rowIds: Array<number | null> = [];
   (await tx.run(sqlFragment`SELECT set_config(${FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING}, 'on', true)`)).rows;
-  for (let at = 0; at < rows.length; at += FACT_INSERT_CHUNK) {
-    const chunk = rows.slice(at, at + FACT_INSERT_CHUNK).map((input, ord) => {
+  const size = rows.some(row => row.embedding) ? FACT_VECTOR_INSERT_CHUNK : FACT_INSERT_CHUNK;
+  for (let at = 0; at < rows.length; at += size) {
+    const chunk = rows.slice(at, at + size).map((input, ord) => {
       const embedding = input.embedding ?? null;
       return {
         entity_slug: wellFormed(input.entity_slug ?? null), fact: wellFormed(input.fact), kind: input.kind ?? 'fact',
