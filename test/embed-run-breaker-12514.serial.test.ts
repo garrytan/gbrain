@@ -22,6 +22,8 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-f
 import { EmbedRunBreaker, withEmbedRunBreaker } from '../src/core/embed-run-breaker.ts';
 import { _setRateLimitFloorsForTests, embedBatchWithBackoff } from '../src/core/embed-retry.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { makeEmbedBackfillHandler } from '../src/core/minions/handlers/embed-backfill.ts';
+import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -201,6 +203,24 @@ for (const backend of testBackends()) {
         expect(await stale()).toBe(0);
         expect((await chunks('waiting')).queued).toBe(0);
       } finally { _resetCliExitVerdictForTests(); process.exitCode = 0; }
+    }), 240_000);
+
+    test('the queued embed-backfill job stops after two requests, fails, and embeds every page once the provider answers (#14823)', () => isolated(async () => {
+      _resetEmbedQuarantineForTest();
+      write('queued');
+      await importCommand(brain.engine, [notes, '--no-embed']);
+      const drain = () => {
+        const ctx = { id: 1, name: 'embed-backfill', data: { sourceId: 'default' }, attempts_made: 0, signal: new AbortController().signal, deadlineAtMs: null,
+          shutdownSignal: new AbortController().signal, updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as unknown as MinionJobContext;
+        return withEnv({ GBRAIN_EMBED_CONCURRENCY: '1' }, () => makeEmbedBackfillHandler(brain.engine)(ctx));
+      };
+      answer = timeout;
+      await expect(drain()).rejects.toThrow('incomplete');
+      expect(calls).toBe(2);
+      expect((await chunks('queued')).queued).toBe(3);
+      answer = () => undefined;
+      expect((await drain()).status).toBe('success');
+      expect((await chunks('queued')).queued).toBe(0);
     }), 240_000);
 
     test('sync shares one breaker across its files', () => isolated(async () => {

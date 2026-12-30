@@ -4,6 +4,8 @@
  * window (owner-activity.ts): a brain moved or restored onto another machine,
  * or a container restarted with a fresh GBRAIN_HOME, queues writes for an
  * owner that never comes back. Read-only; never claims or transfers anything.
+ * It also warns on a computer that was itself released as lost and still has the
+ * folder (released-computer.ts), because nothing else would tell its user.
  * `host_identity_mismatch` (persistence-consumers.ts) is the sibling for an
  * owner whose checkout this filesystem holds.
  */
@@ -11,6 +13,7 @@ import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { ownerActivity, OWNER_STALE_MS } from '../../../core/persistence/owner-activity.ts';
 import { lostOwnerHint } from '../../../core/persistence/owner-refusal.ts';
+import { releasedComputer } from '../../../core/persistence/released-computer.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../../../core/exit-codes.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -32,7 +35,11 @@ export async function ownerHostStaleCheck(engine: BrainEngine): Promise<Check> {
       return owner?.stale ? [{ worktree_id: row.worktree_id, source_ids: row.source_ids ?? [], owner_host_id: owner.owner_host_id, last_active: owner.last_active,
         foreign_file_holder: owner.foreign_file_holder, open_writes: Number(row.open_writes), oldest_open: new Date(row.oldest_open).toISOString() }] : [];
     });
-    const details = { count: stale.length, stale_after_ms: OWNER_STALE_MS, stale, docs: DOCS };
+    const released = await releasedComputer(engine);
+    const details = { count: stale.length, stale_after_ms: OWNER_STALE_MS, stale, docs: DOCS, ...(released ? { released: { released_at: released.released_at, folders: released.folders } } : {}) };
+    if (released && !stale.length) return { name: 'owner_host_stale', status: 'warn', details, message: released.message,
+      fix: agentFix(['gbrain', 'sources', 'writer', 'claim', released.folders[0]!.source_id, '--path', released.folders[0]!.path, '--dry-run', '--json'],
+        'Previews connecting the folder again and changes nothing; the user decides whether to connect it.', 'owner_host_stale', { docs: 'docs/guides/move-to-postgres.md#lost-computer' }) };
     if (!stale.length) return { name: 'owner_host_stale', status: 'ok', details,
       message: open.length ? `Every worktree with waiting writes has a live or recently active owner host (${open.length} checked).` : 'No managed write is waiting on an owner host.' };
     const waiting = stale.reduce((sum, row) => sum + row.open_writes, 0);
@@ -42,7 +49,7 @@ export async function ownerHostStaleCheck(engine: BrainEngine): Promise<Check> {
         + `${stale.length > 3 ? ` (first 3 of ${stale.length} shown.)` : ''} `
         + 'These writes are kept and publish only when that host runs gbrain again. If the brain was moved or restored onto this machine, or this container restarted with a new GBRAIN_HOME, '
         + 'run gbrain with the owner\'s GBRAIN_HOME (keep it stable per container). The accept-pending opt-in does not cover these writes: they still exit ' + PENDING_WRITE_EXIT_CODE + '. Never edit or delete a host.json. '
-        + lostOwnerHint(stale[0].owner_host_id),
+        + lostOwnerHint(stale[0].owner_host_id) + (released ? ` ${released.message}` : ''),
       fix: agentFix(['gbrain', 'sources', 'writer', 'status', '--json'], 'Read-only: shows local_host_id, each binding\'s owner_host_id and the owner\'s consumers.', 'owner_host_stale', { docs: DOCS }) };
   } catch (error) {
     return checkError('owner_host_stale', 'read the owner hosts of waiting writes', error, { details: { count: 'unknown', health: 'unknown', docs: DOCS } });

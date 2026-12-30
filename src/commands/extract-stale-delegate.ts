@@ -64,6 +64,7 @@ export async function maybeDelegateExtractStale(hostConfig: GBrainConfig | null,
     const result = delegated.result as ManagedLinkExtraction;
     const dryRun = params.dry_run === true;
     await writeStdoutFinal(formatManagedStaleExtraction(result, dryRun, json) + '\n');
+    if (result.systemic?.length) setCliExitVerdict(1);
     return true;
   } catch (error) {
     if (await reportPersistenceCliError(error, json)) return true;
