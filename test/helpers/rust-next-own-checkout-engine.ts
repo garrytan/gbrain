@@ -255,7 +255,8 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
     await put(home, 'notes/pushed', '# Pushed\n\nThe old brain pushes.\n');
     const pushed = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0] === git(home, 'rev-parse', 'HEAD').trim();
-    await soon(home, () => git(home, 'ls-files').includes('notes/pushed.md') && pushed());
+    // The ones from before are committed in their own time.
+    await soon(home, () => ['notes/pushed.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)) && pushed());
     const before = repository(home), there = await over(home);
     expect([there.code, there.out, there.err]).toEqual([0, expect.stringContaining('committed there and pushed, as before'), expect.any(String)]);
     expect(repository(home)).toEqual(before);
