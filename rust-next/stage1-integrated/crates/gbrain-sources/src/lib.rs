@@ -4,6 +4,7 @@
 //! whoever made it. The store follows what others commit, and is made again from the repositories and the small file beside it if it's gone.
 #![forbid(unsafe_code)]
 
+mod folders;
 mod moves;
 mod work;
 
@@ -40,7 +41,8 @@ pub struct Place {
     pub branch: String,
     #[serde(default)]
     pub push: Push,
-    /// Folders in it whose pages are saved and never go to Git, such as `raw/`.
+    /// Folders in it whose pages are saved and never go to Git, such as `raw/`, when the brain moved here. They count only while no `gbrain.yml` there says
+    /// it, because it's gone or can't be read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stay_out: Vec<String>,
     /// Files of pages that stay out of Git which another program wrote into the folder, by their hash. A page that goes to Git takes the place of its own.
@@ -637,9 +639,7 @@ impl Inner {
     fn state(&self, all: &AllWaiting, n: u64, w: &Waiting, go: &BTreeSet<String>) -> State {
         if let Some(why) = w.held {
             State::Held(why)
-        } else if !go.contains(&w.saving.source)
-            && beside::private(all, &w.saving.source).contains(&n)
-        {
+        } else if beside::kept_out(all, &w.saving.source, go).contains(&n) {
             State::Private
         } else {
             let s = self.source(&w.saving.source).ok();
@@ -874,15 +874,18 @@ impl Inner {
     ) -> Result<Option<Saving>> {
         let v = self.engine.store.snapshot()?;
         let at = self.followed(&it.source)?;
-        let all_go = self.for_private().contains(&it.source);
+        let go = self.for_private();
+        let all_go = go.contains(&it.source);
+        let folders = s.kept_out();
         let mut withdrawn = Vec::new();
         for f in &mut it.save.files {
             let was = f.from.as_ref().unwrap_or(&f.path);
             // Whether it's in a save that waits and never goes to Git, and is there.
-            let waits = self.engine.look(|all| {
-                let private = beside::private(all, &it.source);
-                let newest = newest_save(all, &it.source, was).filter(|n| private.contains(&n.0));
-                newest.map(|n| n.2.is_some())
+            let (waits, was_open) = self.engine.look(|all| {
+                let out = beside::kept_out(all, &it.source, &go);
+                let newest = newest_save(all, &it.source, was).filter(|n| out.contains(&n.0));
+                let deleted_open = newest.filter(|(_, w, now)| now.is_none() && w.saving.beside.contains(was) && !w.saving.private.contains(was));
+                (newest.map(|n| n.2.is_some()), deleted_open.is_some())
             });
             let hidden = waits.is_some();
             if f.path.starts_with(FOLDER) {
@@ -955,30 +958,23 @@ impl Inner {
                     ));
                 }
                 it.private.push(f.path.clone());
+                it.beside.extend(folders.keeps(f).then(|| f.path.clone()));
                 continue;
             }
             let is_taken = f.from.is_some()
                 && self.engine.look(|all| {
-                    let private = beside::private(all, &it.source);
-                    newest_save(all, &it.source, &f.path).is_some_and(|n| private.contains(&n.0))
+                    let out = beside::kept_out(all, &it.source, &go);
+                    newest_save(all, &it.source, &f.path).is_some_and(|n| out.contains(&n.0))
                 });
             let is_open = page.as_ref().is_some_and(|p| !p.1.is_private());
-            // Its page is open and Git doesn't get it, or has another text of it on purpose. A change of it doesn't publish that.
-            let stays_out = match &page {
-                Some(_) => waits == Some(true) && is_open && !is_private,
-                None => {
-                    !hidden
-                        && s.place
-                            .stay_out
-                            .iter()
-                            .any(|folder| f.path.starts_with(folder))
-                }
-            };
-            if stays_out && f.bytes.is_some() && f.from.is_none() && !all_go {
+            // Its page is or was open and Git doesn't get it, or has another text of it on purpose. A change of it doesn't publish that.
+            let stays_out = !is_private && (waits == Some(true) && is_open || was_open && page.is_none());
+            let is_kept = folders.keeps(f) && (page.is_some() || !hidden);
+            if is_kept && !is_private || stays_out && f.bytes.is_some() && f.from.is_none() {
                 it.beside.push(f.path.clone());
                 continue;
             }
-            if waits == Some(false) && is_open && !all_go {
+            if waits == Some(false) && is_open {
                 return refuse(format!("changed_meanwhile: {was}"));
             }
             if f.bytes.is_some() && (hidden && !is_there || is_taken) {
@@ -996,7 +992,7 @@ impl Inner {
             {
                 claims.retain(|c| !t.private.contains(c));
             }
-            if !claims.is_empty() && !all_go {
+            if !claims.is_empty() && !all_go && !is_kept {
                 names.extend(f.from.clone());
                 let there = self.claims_in_git(s, &it.source, at.as_deref(), &names)?;
                 if claims.iter().any(|c| !there.contains(c)) {
@@ -1021,6 +1017,12 @@ impl Inner {
                     .zip(&there)
                     .find(|(_, b)| b.is_some())
                     .map(|(n, _)| n);
+                if stays_out && name.is_none() {
+                    // It's deleted, and Git never had it.
+                    it.beside.push(f.path.clone());
+                    continue;
+                }
+                it.beside.extend(is_kept.then(|| f.path.clone()));
                 // Git may have an edit since that the page doesn't have.
                 let from = self.engine.look(|all| made_from(all, &it.source, &names));
                 let from = from.or(at.clone().map(Base::Commit));

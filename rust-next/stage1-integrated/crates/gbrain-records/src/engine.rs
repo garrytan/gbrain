@@ -543,6 +543,22 @@ impl Inner {
         all.write_new(to, &self.store.io)
     }
 
+    /// This save waits for Git, and these files of it are in folders that are kept out of it by now. So it stays here for good.
+    pub fn keep_out(&self, id: &str, paths: &[String]) -> Result<()> {
+        self.with_git(|s| {
+            s.with_git(|w, _| {
+                let mut waiting = self.waiting.lock().unwrap();
+                let Some((_, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
+                    return Ok(None);
+                };
+                Arc::make_mut(&mut it.saving).beside.extend_from_slice(paths);
+                w.only_here()?;
+                Ok(Some(Vec::new()))
+            })
+        })?;
+        Ok(())
+    }
+
     /// What the saves that wait say, without a copy of them.
     pub fn look<T>(&self, at: impl FnOnce(&AllWaiting) -> T) -> T {
         at(&self.waiting.lock().unwrap())

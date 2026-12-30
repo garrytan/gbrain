@@ -55,6 +55,7 @@ After that:
 - **It's pushed only if the old brain pushed.** Otherwise nothing leaves this machine. When somebody replaced the remote's history, pushing stops until you say which one counts, as before. `gbrain doctor` names the commands.
 - **Private pages aren't committed.** The old engine commits them too when Git durability is on. A file of theirs that is in Git already stays there as it is, and the move names it.
 - **Pages that were never in Git stay out of it,** such as those in folders that `gbrain.yml` lists under `db_only`. The move names the others.
+- **A folder you add to `db_only` later stays out too,** from its next save on, also while the engine runs. Pages of it that Git has already keep what they said there, and their next changes stay in the brain. Take them out with `git rm --cached` if you like: the pages stay. While `gbrain.yml` can't be read clearly, no page of that source is committed, and `gbrain doctor` says why.
 - **What you change in a file by hand isn't written over.** A page saved meanwhile waits until you commit the file or undo the change.
 - **Don't let the old brain write there.** It is closed, so its `gbrain sync`, its running servers and its nightly work change nothing in that folder. Restart them all the same.
 

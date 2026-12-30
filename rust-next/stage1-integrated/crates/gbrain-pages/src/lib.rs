@@ -7,6 +7,7 @@ mod head;
 mod links;
 mod passages;
 mod slug;
+pub mod storage;
 pub mod tables;
 pub mod text;
 mod trust;

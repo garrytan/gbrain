@@ -1,0 +1,22 @@
+[
+  { "why": "no storage section", "text": "other:\n  db_only:\n", "refused": true, "out": [], "in": [] },
+  { "why": "an empty file", "text": "", "out": [], "in": ["raw/a.md"] },
+  { "why": "a list in lines", "text": "storage:\n  db_tracked:\n    - people/\n  db_only:\n    - raw/\n    - media/x\n", "out": ["raw/a.md", "raw/b/c.md", "media/x/a.md"], "in": ["people/a.md", "rawer/a.md", "media/xerox/a.md", "raw.md"] },
+  { "why": "names that pages have in another form", "text": "storage:\n  db_only:\n    - \"Meeting Notes/\"\n    - 'R&D/Café'\n    - Library/\n", "out": ["meeting-notes/a.md", "Meeting Notes/A b.md", "rd/cafe/a.md", "library/a.md", "LIBRARY/a.md"], "in": ["meeting-notes-of-others/a.md", "rd/a.md"] },
+  { "why": "a list on one line, with comments", "text": "# brain\nstorage: # tiers\n  db_only: [raw/, 'Team''s Notes/', \"Plans #2/\"] # not in Git\n", "out": ["raw/a.md", "teams-notes/a.md", "plans-2/a.md"], "in": ["plans/a.md"] },
+  { "why": "an empty list", "text": "storage:\n  db_only: [ ]\n  db_tracked: []\n", "out": [], "in": ["raw/a.md"] },
+  { "why": "Windows line ends and a byte order mark", "text": "\ufeffstorage:\r\n  db_only:\r\n    - raw/\r\n", "out": ["raw/a.md"], "in": ["a.md"] },
+  { "why": "dots, slashes and stars", "text": "storage:\n  db_only:\n    - ./drafts/**\n    - /inbox//new/*\n    - ../else/\n    - '**'\n", "out": ["drafts/a.md", "inbox/new/a.md"], "in": ["inbox/a.md", "else/a.md", "a.md"] },
+  { "why": "the old names", "text": "storage:\n  git_tracked:\n    - people/\n  supabase_only:\n    - raw/\n", "out": ["raw/a.md"], "in": ["people/a.md"] },
+  { "why": "the old name beside a new one doesn't count", "text": "storage:\n  db_only:\n    - raw/\n  supabase_only:\n    - old/\n", "out": ["raw/a.md"], "in": ["old/a.md"] },
+  { "why": "a part that no page's name can have", "text": "storage:\n  db_only:\n    - notes/★/\n", "out": ["notes/★/a.md"], "in": ["notes/a.md"] },
+  { "why": "a key that means nothing ends the list", "text": "storage:\n  db_only:\n    - raw/\n  dbonly:\n    - no/\n", "out": ["raw/a.md"], "in": ["no/a.md"] },
+  { "why": "the same list twice", "text": "storage:\n  db_only:\n    - a/\n  db_only: [b/]\n", "out": ["a/x.md", "b/x.md"], "in": ["c/x.md"] },
+  { "why": "a folder in both", "text": "storage:\n  db_tracked:\n    - Raw/\n  db_only:\n    - raw/\n", "refused": true, "out": [], "in": [] },
+  { "why": "a list over several lines", "text": "storage:\n  db_only: [raw/,\n    media/]\n", "refused": true, "out": [], "in": [] },
+  { "why": "a comma is missing", "text": "storage:\n  db_only: [raw/ media/]\n", "refused": true, "out": [], "in": [] },
+  { "why": "a list in a list", "text": "storage:\n  db_only: [[raw/]]\n", "refused": true, "out": [], "in": [] },
+  { "why": "the key outside its section", "text": "db_only:\n  - raw/\n", "refused": true, "out": [], "in": [] },
+  { "why": "one that can be read and one that can't", "text": "storage:\n  db_only:\n    - raw/\n  supabase_only: old/\n", "refused": true, "out": [], "in": [] },
+  { "why": "quotes that don't end", "text": "storage:\n  db_only:\n    - 'raw/\n    - \"a \\\"b\\\"/\"\n    - 'c'' # d/'\n", "out": ["raw/a.md", "a-b/a.md", "c-d/a.md"], "in": ["b/a.md"] }
+]

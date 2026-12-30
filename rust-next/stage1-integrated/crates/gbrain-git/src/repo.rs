@@ -325,6 +325,10 @@ impl Repo {
             also: self.also.clone(),
         }
     }
+    /// The checkout, and the folder in it that this one is about: empty, or with a slash at its end.
+    pub fn folder(&self) -> (&Path, &str) {
+        (&self.files.top, &self.files.prefix)
+    }
     /// Commits that its remote is known to have had, from before this crate kept that.
     pub fn with_had(mut self, also: Vec<String>) -> Self {
         self.also = Arc::new(also);

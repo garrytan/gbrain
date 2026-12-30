@@ -1,0 +1,9 @@
+---
+important: data-loss
+---
+**On the opt-in Rust engine, a folder you add to `db_only` in `gbrain.yml` after the move stays out of Git, as on the other engines.**
+
+### Fixed
+- **Pages in a folder that `gbrain.yml` names under `db_only` only after `gbrain engine move` are no longer committed or pushed.** The Rust engine knew only the folders that were listed when the brain moved. Now it reads the file for every save and before every commit, also while it runs. A change of a page that Git has already stays in the brain too, and a page stays when you take its file out of Git.
+- While `gbrain.yml` can't be read clearly, that source's saves are kept in the brain and wait, instead of going to Git, and `gbrain doctor` names the reason.
+- On the Rust engine, an open page that is kept out of Git can be deleted and made again, and a private one there can be opened.

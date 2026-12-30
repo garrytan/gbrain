@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-fn seconds() -> u64 {
+pub(crate) fn seconds() -> u64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(0, |d| d.as_secs())
 }
@@ -52,7 +52,7 @@ struct Moved {
     facts: Vec<Went>,
 }
 /// Of its own for each move of the branch and each `whose`: two sources can be folders of one repository.
-fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String {
+pub(crate) fn moved_id(what: &str, at: &str, to: &str, whose: &[&str]) -> String {
     let short = |c: &str| c[..16.min(c.len())].to_string();
     let whose = short(&hash(whose.join("\0").as_bytes()));
     format!("{what}-{}-{}-{whose}", short(to), short(at))
@@ -268,7 +268,9 @@ impl Inner {
             let at = self.catch_up(s)?;
             self.read_unread(s, at.as_deref())?;
             self.free(s)?;
-            if let Err(Error::Refused(why)) = self.has_its_own(s) {
+            let folders = s.kept_out();
+            let can_go = folders.why_not().map_or_else(|| self.has_its_own(s), |why| Err(Error::Refused(why.into())));
+            if let Err(Error::Refused(why)) = can_go {
                 let all = self.engine.waiting(&s.place.source).into_values();
                 let all = all.filter(|w| w.held.is_none());
                 s.now.lock().unwrap().waits = all
@@ -280,6 +282,9 @@ impl Inner {
                 self.hold(s, &id, at.as_deref())?;
             }
             let ready = self.ready(s, at.as_deref());
+            if self.keep_out(&ready, &folders)? {
+                continue;
+            }
             let fits = |path: &str, text: &[u8]| {
                 self.pages.slug(path).is_none()
                     || self
@@ -482,14 +487,10 @@ impl Inner {
     fn ready(&self, s: &Source, at: Option<&str>) -> Vec<Save> {
         let go = self.for_private();
         self.engine.look(|all| {
-            let private = if go.contains(&s.place.source) {
-                Arc::default()
-            } else {
-                beside::private(all, &s.place.source)
-            };
+            let out = beside::kept_out(all, &s.place.source, &go);
             let ours = all.iter().filter(|(n, w)| {
                 let goes = w.saving.source == s.place.source && w.held.is_none();
-                goes && !private.contains(n) && !beside::goes_later(all, &w.saving, &go)
+                goes && !out.contains(n) && !beside::goes_later(all, &w.saving, &go)
             });
             ours.map(|(_, w)| {
                 let mut save = w.saving.save.clone();
@@ -586,7 +587,7 @@ impl Inner {
 
     /// Under the first number that is free, because the branch can go the same way twice. A copy that waits already and says the same is enough, for
     /// example from before a crash.
-    fn keep(&self, mut it: Saving) -> Result<()> {
+    pub(crate) fn keep(&self, mut it: Saving) -> Result<()> {
         let first = it.save.id.clone();
         for n in 2.. {
             // It answers to what was asked also without the files that a purge or a later save took out of it.
@@ -727,6 +728,7 @@ impl Inner {
         // First, so that it's there whenever the store is at this commit.
         if let Some(at) = since.filter(|_| by == By::Others) {
             self.keep_undone(s, at, to, &h.files)?;
+            self.keep_untracked(s, at, to, &h.files)?;
         }
         let mut more: BTreeSet<String> = saved.into_keys().collect();
         // Another file can have the name of one that is gone.
