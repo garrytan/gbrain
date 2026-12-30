@@ -547,9 +547,9 @@ src/core/git/upstream-history.ts	fs_import	1	W7: filesystem boundary moves to th
 src/core/git/user-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app; #295631 reads the user's hook file and what it printed, and keeps the page files it may change
 src/core/git/user-hooks.ts	spawn_import	1	W7: process-wide effects move to src/cli; #295631 runs the user's own pre-commit and pre-push hooks as git would
 src/core/github-app-token.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/github-saved-key.ts	process_env	2	W6: settings plane out of the core (#13461 moved github-source.ts's two token reads here)
 src/core/github-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/github-source.ts	load_config	1	W6: settings plane out of the core
-src/core/github-source.ts	process_env	2	W6: settings plane out of the core
 src/core/google-socket/ledger.ts	fs_import	1	W7: filesystem boundary moves to the local app (broker ledger and mint audit file under the private home)
 src/core/google-socket/preconditions.ts	fs_import	1	W7: filesystem boundary moves to the local app (activation gate checks the mode of GBRAIN_HOME)
 src/core/google-socket/server.ts	fs_import	1	W7: filesystem boundary moves to the local app (socket bind in the private run dir, like cli-socket/server.ts)
