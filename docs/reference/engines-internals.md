@@ -885,6 +885,37 @@ engine; `/health?deep=1` reports them as `stuck_discards`. Retry the failed
 call; if the line repeats, run `gbrain doctor --json` and report the warn lines
 with the operations that preceded them.
 
+<a id="postgres-outage"></a>**When Postgres can't be reached.** The vendored
+driver keeps one state per address for every pool in the process. After a dial
+failed and with no connection left, one dial at a time looks for the server and
+statements wait for it: through the first 2 seconds of an outage, so a quick
+restart is waited for, and after that only until the current dial fails, 2
+seconds at most. When dials get no
+answer at all, a statement within 500 ms of one is refused at once. A server
+that is still starting counts as out of reach; one that refuses for another
+reason ends the outage, and callers get its reason.
+None of these was sent. The first dial that gets through ends the outage, with
+no restart of `gbrain serve`. When the server dropped packets rather than
+refusing, that can take until the dial in progress times out (10 seconds). A connection that goes silent without closing is
+checked after 5 seconds: if the address answers no new connection in two tries
+of 4 seconds, the driver gives the connection up (`pg_connection_stuck
+reason=unreachable`). A slow statement on a server that still answers keeps its
+budget, and so does one that declared a longer `statement_timeout`.
+
+A write refused before anything of it was sent says `Nothing was saved` and
+carries `not_admitted: true`. One whose statement may have reached the server
+never says that: repeat it with the same `request_id`, which is saved once. On
+PGLite every statement counts as sent.
+
+Only an error the database raised is reported as a database outage: the driver
+marks its errors where they are thrown, and a SQLSTATE counts too. A write that
+saved something and then lost a model or another service names that failure
+instead, whatever its text says, and tells you to read what it was to change
+before you repeat it (`src/core/call-reach.ts`).
+
+A stdio call that can't read which source it belongs to because the database is
+gone is refused, not run against `default`.
+
 <a id="pg-connection-desync"></a>**`pg_connection_desync`** (warn). A statement's
 answer (columns, rows, a completion, a parse or bind acknowledgement, or a
 statement error) arrived on a pooled connection with no statement waiting for
@@ -1195,6 +1226,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   the folder can open. GBrain starts it when a question needs it, and it stops after 90 seconds without use. While `gbrain serve` or
   `gbrain autopilot` runs, it stays open and holds the brain in memory: about 0.2 GB with 50,000 pages, and 2 to 3 GB with a million. If you stop it, it stays off until the next command or question. A brain of a million pages
   opens in 3 to 6 seconds on a machine with 8 processors, and a question that comes meanwhile waits for it. If it isn't ready after 50 seconds, the command says `rust_engine_starting` and the engine goes on: making the database of such a brain again from Git takes about 20 minutes.
+  Once it's open, half of the questions to such a brain take a tenth of a second and nearly all of the rest half a second at most, also a whole paragraph that names several people. That's the engine alone, without the embedding model and the reranker, and with nobody else asking.
   `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
 - **Where the program comes from.** It isn't in the gbrain download. Without `rust_next_bin` (or `GBRAIN_RUST_NEXT_BIN`) gbrain uses `~/.gbrain/engines/<release>/gbrain-engine`, and fetches it if it isn't there: about 3 MB, from its own

@@ -34,6 +34,8 @@ pub(crate) const MOVED_BACK: &str = "moved-back.json";
 const BATCH_BYTES: usize = 48 << 20;
 const BATCH_PAGES: usize = 2000;
 const CACHE_BYTES: usize = 256 << 20;
+/// What a copy leaves free on its disk. The brain it's a copy of can be on the same one, and couldn't save any more either.
+const SPARE: u64 = 256 << 20;
 /// How many differences are told. All are counted.
 const TOLD: usize = 100;
 
@@ -263,11 +265,37 @@ fn has_a_name(s: &Source) -> Result<()> {
     Ok(())
 }
 
+/// How much the disk of a folder has free, if it says so.
+pub type Free<'a> = &'a dyn Fn(&Path) -> std::io::Result<Option<u64>>;
+/// Whether that disk has room for what comes next. Asked before it's written, since a full disk stops everybody else on it too.
+pub(crate) fn has_room(free: Free<'_>, dir: &Path, comes: u64) -> Result<()> {
+    let need = comes.saturating_add(SPARE);
+    match free(dir)? {
+        Some(left) if left < need => Err(Error::Refused(format!(
+            "disk_full: the disk that has {} has {} MB left, and the copy needs {} MB to go on without filling it. Make room there and run the same command again, or delete that folder if you don't want the copy",
+            dir.display(),
+            left >> 20,
+            need.div_ceil(1 << 20)
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Answers the first line with the number it goes on after, or with `whole` if everything is in already. Until the last line is in, the brain
 /// doesn't open.
 pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
-    // The repositories come last, and nobody should wait hours to hear that they can't be made here.
-    gbrain_git::check_git(Path::new(".")).map_err(filed::git)?;
+    copy_to(&gbrain_git::free, dir, lines, out)
+}
+/// The same to a disk with this much free.
+pub fn copy_to(
+    free: Free<'_>,
+    dir: &Path,
+    lines: impl BufRead,
+    out: &mut impl Write,
+) -> Result<()> {
+    // The repositories come last, and nobody should wait hours to hear that they can't be made here. Not asked where this was started: Git refuses to
+    // say anything in a folder whose repository is broken.
+    gbrain_git::check_git(Path::new("/")).map_err(filed::git)?;
     let mut lines = lines.lines();
     let begin = first(&mut lines)?;
     match copy_of(dir)? {
@@ -326,7 +354,7 @@ pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
     if store.is_changing()? {
         return Err(Error::Refused(CHANGE_AGAIN.into()));
     }
-    let mut target = Target::of(dir, store, begin.columns)?;
+    let mut target = Target::of(free, dir, store, begin.columns)?;
     target.last = target.store.snapshot()?.numbered_to()?;
     target.forget_unsaved()?;
     filed::forget_after(dir, target.last)?;
@@ -341,6 +369,15 @@ const CHANGE_AGAIN: &str = "copy_not_finished: what changed in the other brain s
 /// different as it is now, and everything that isn't on a page. Until the last line is in, the brain doesn't open. If it was stopped, the numbers of that
 /// time have to come again.
 pub fn change(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    change_on(&gbrain_git::free, dir, lines, out)
+}
+/// The same on a disk with this much free.
+pub fn change_on(
+    free: Free<'_>,
+    dir: &Path,
+    lines: impl BufRead,
+    out: &mut impl Write,
+) -> Result<()> {
     let mut lines = lines.lines();
     let begin = first(&mut lines)?;
     if !copy_of(dir)?.is_some_and(|was| was.goes_on && was.columns == begin.columns) {
@@ -348,8 +385,10 @@ pub fn change(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<(
             "not_a_copy: this folder has no copy that was made to go on with this brain".into(),
         ));
     }
+    // The copy is still whole, and stays so.
+    has_room(free, dir, 0)?;
     let store = Store::open_copied(dir, CACHE_BYTES)?;
-    let mut target = Target::of(dir, store, begin.columns.clone())?;
+    let mut target = Target::of(free, dir, store, begin.columns.clone())?;
     let mut text = 0;
     target.store.write(Durability::Immediate, |w| {
         text = w.load_more()?;
@@ -416,7 +455,7 @@ pub fn counted(dir: &Path) -> Result<Value> {
 /// Lets a copy forget what its repositories had before its last changes. Nobody may use them meanwhile.
 pub fn tidy(dir: &Path) -> Result<()> {
     is_ready(dir)?;
-    filed::forget_others(dir)
+    filed::forget_others(&gbrain_git::free, dir)
 }
 
 fn random<const N: usize>() -> Result<[u8; N]> {
@@ -440,7 +479,8 @@ enum Item {
     Withdrawn(String, String, String),
 }
 
-struct Target {
+struct Target<'a> {
+    free: Free<'a>,
     dir: PathBuf,
     store: Store,
     indexes: Indexes,
@@ -452,8 +492,8 @@ struct Target {
     text: u64,
 }
 
-impl Target {
-    fn of(dir: &Path, store: Store, columns: Columns) -> Result<Self> {
+impl<'a> Target<'a> {
+    fn of(free: Free<'a>, dir: &Path, store: Store, columns: Columns) -> Result<Self> {
         let named = columns.iter().map(|(name, dims)| (name.as_str(), *dims));
         let named: Vec<_> = named.collect();
         let of = Of {
@@ -461,6 +501,7 @@ impl Target {
             made: store.made(),
         };
         Ok(Self {
+            free,
             dir: dir.into(),
             indexes: Indexes::open(&dir.join("search"), of, &named)?,
             store,
@@ -537,7 +578,7 @@ impl Target {
     /// All rows are in. `again`: those that were taken out before.
     fn end(self, checkouts: &[Checkout], again: Option<&BTreeSet<u64>>) -> Result<()> {
         let dir = self.dir.clone();
-        let places = filed::finish(&dir, &self.store, checkouts, again)?;
+        let places = filed::finish(self.free, &dir, &self.store, checkouts, again)?;
         keep(&dir, SOURCES, &serde_json::to_vec_pretty(&places)?)?;
         self.store.write(Durability::Immediate, |w| w.copied())?;
         drop(self);
@@ -573,6 +614,8 @@ impl Target {
         Ok(self.indexes.purge(&gone)?)
     }
     fn save(&mut self) -> Result<()> {
+        // The rows, the words for the search and what waits for its repository.
+        has_room(self.free, &self.dir, 2 * self.bytes as u64)?;
         let mut batch = std::mem::take(&mut self.batch);
         self.bytes = 0;
         let mut files = Vec::new();

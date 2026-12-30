@@ -193,6 +193,15 @@ describe('entity identity ops (v1 manual-only)', () => {
     expect(operationsByName.entity_identity_list!.scope).toBe('read');
   });
 
+  test('#14958: link refuses a null source_id, as unlink does, and an omitted one uses the routed source', async () => {
+    const ctx = localCtx({ dryRun: true, sourceId: 'routed-src' });
+    const args = { entity_id: 'group-a', slug: 'companies/acme-example' };
+    for (const op of ['entity_identity_link', 'entity_identity_unlink']) {
+      await expect(operationsByName[op]!.handler(ctx, { ...args, source_id: null })).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(await operationsByName[op]!.handler(ctx, args)).toMatchObject({ dry_run: true, source_id: 'routed-src' });
+    }
+  });
+
   test('link + list + unlink through the op handlers', async () => {
     await operationsByName.entity_identity_link!.handler(localCtx(), {
       entity_id: 'alice-chen', slug: 'people/alice', source_id: 'default',

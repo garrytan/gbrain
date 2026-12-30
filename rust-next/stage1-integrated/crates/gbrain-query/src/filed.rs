@@ -1,6 +1,7 @@
 //! The files of a copied brain. Each source gets a Git repository of its own in the copy's folder, and private pages wait beside it as they always do.
 //! A page that no file can hold as it is stays without one, and says why.
 
+use crate::copy::{Free, has_room};
 use gbrain_git::{Base, Bytes, File, FilesOf, New, Save, hash, is_plain};
 use gbrain_records::beside::AllWaiting;
 use gbrain_records::files::{Pages, Text};
@@ -319,7 +320,7 @@ pub(crate) fn take_out(dir: &Path, all: &[Was]) -> Result<()> {
     Ok(())
 }
 /// The repositories that this copy made have only what their files say, and nothing that one said before.
-pub(crate) fn forget_others(dir: &Path) -> Result<()> {
+pub(crate) fn forget_others(free: Free<'_>, dir: &Path) -> Result<()> {
     let there = match std::fs::read_dir(dir.join(FILES)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         there => there?,
@@ -327,6 +328,8 @@ pub(crate) fn forget_others(dir: &Path) -> Result<()> {
     for source in there {
         let source = source?.file_name();
         if let Some((repo, _)) = made(dir, &source.to_string_lossy())? {
+            // Git writes them all once more before it deletes the old ones.
+            has_room(free, dir, repo.taken().map_err(git)?)?;
             repo.forget_others().map_err(git)?;
         }
     }
@@ -336,6 +339,7 @@ pub(crate) fn forget_others(dir: &Path) -> Result<()> {
 /// After all rows are in: makes the repositories and all that is beside them, from the start if it was stopped. `again`: the copy was whole before, and
 /// these pages were taken out of it since. Gives where the files are.
 pub(crate) fn finish(
+    free: Free<'_>,
     dir: &Path,
     store: &Store,
     checkouts: &[Checkout],
@@ -354,6 +358,18 @@ pub(crate) fn finish(
         }
         crate::copy::keep(dir, CHANGING, &serde_json::to_vec(&changes)?)?;
     }
+    if again.is_none() {
+        // Of a copy that was stopped while it made them. If this fails, whoever makes them says so.
+        std::fs::remove_dir_all(dir.join(FILES)).ok();
+    }
+    let kept: BTreeSet<_> = checkouts.iter().map(|c| c.source.as_str()).collect();
+    let mut comes = 0;
+    each_staged(dir, |one| {
+        let (now, later) = takes(&one, kept.contains(&*one.source));
+        comes += now + later;
+        Ok(())
+    })?;
+    has_room(free, dir, comes)?;
     let (mut repos, mut same) = (BTreeMap::new(), Vec::new());
     let mut had = BTreeMap::new();
     for c in checkouts {
@@ -400,9 +416,11 @@ pub(crate) fn finish(
             if some.is_empty() {
                 break;
             }
+            has_room(free, dir, comes)?;
             let mut said = Vec::new();
             for line in some {
                 let one: Staged = serde_json::from_str(&line?)?;
+                comes -= takes(&one, kept.contains(&*one.source)).0;
                 let read = gbrain_pages::Files.read(&one.source, &one.path, one.text.as_bytes());
                 let Some(text) = read.map_err(Error::Refused)? else {
                     return Err(Error::Storage(format!("{} is no page any more", one.path)));
@@ -466,6 +484,24 @@ pub(crate) fn finish(
     })?;
     write_beside(store, dir, at, after, waiting_already, kept_out)?;
     Ok(places)
+}
+/// What a page's file takes when it's put in its place: at once, and once all of them are. `kept`: its source has its own repository.
+fn takes(one: &Staged, kept: bool) -> (u64, u64) {
+    let text = one.text.len() as u64;
+    match one.how {
+        // Git's copy, and the file in the folder, which gets whole blocks.
+        How::InGit if !kept => (text / 2, text.next_multiple_of(4096)),
+        How::InGit | How::File => (0, 0),
+        How::Beside | How::Page => (0, text * 3 / 2),
+    }
+}
+fn each_staged(dir: &Path, mut see: impl FnMut(Staged) -> Result<()>) -> Result<()> {
+    for (_, at) in staged_in(dir)? {
+        for line in BufReader::new(std::fs::File::open(at)?).lines() {
+            see(serde_json::from_str(&line?)?)?;
+        }
+    }
+    Ok(())
 }
 /// Whose pages have files that wait for their repository.
 fn staged_sources(dir: &Path) -> Result<BTreeSet<String>> {

@@ -21,7 +21,7 @@ import {
 import Connection from './connection.js'
 import { Query, CLOSE } from './query.js'
 import Queue from './queue.js'
-import { Errors, PostgresError } from './errors.js'
+import { Errors, PostgresError, markOfDatabase } from './errors.js'
 import Subscribe from './subscribe.js'
 import largeObject from './large.js'
 
@@ -45,6 +45,10 @@ Object.assign(Postgres, {
   }
 })
 
+// GBrain (#13838): called as a statement is issued, in its caller's own async context; what it returns is called once the
+// statement goes out to the server. So a caller can tell whether anything it asked for was ever sent.
+Postgres.onquery = null
+
 export default Postgres
 
 function Postgres(a, b) {
@@ -63,8 +67,15 @@ function Postgres(a, b) {
       , full = Queue()
       , draining = Queue()
       , queues = { connecting, reserved, closed, ended, open, busy, full }
+      , outage = outageAt(options)
 
-  const connections = [...Array(options.max)].map(() => Connection(options, queues, { onopen, onend, onclose, onstuck, ondesync }))
+  let reached = false
+    , tried = false
+    , outwaited = false
+    , waitTimer = null
+    , redial = null
+
+  const connections = [...Array(options.max)].map(() => Connection(options, queues, { onopen, onend, onclose, onstuck, ondesync, onunreachable, onunsent, onlive, onanswered }))
 
   const sql = Sql(handler)
 
@@ -371,6 +382,7 @@ function Postgres(a, b) {
     signal && signal.throwIfAborted()
     if (ending)
       throw Errors.connection('CONNECTION_ENDED', options, options)
+    const onsent = Postgres.onquery && Postgres.onquery()
     const sql = open.length
       ? claim(open.pop())
       : await new Promise((resolve, reject) => {
@@ -390,9 +402,12 @@ function Postgres(a, b) {
         }
         if (signal)
           signal.addEventListener('abort', abort, { once: true })
+        if (outOfReach())
+          return awaitServer(query)
         queries.push(query)
         closed.length && connect(closed.shift(), query)
       })
+    onsent && onsent()
 
     if (signal && signal.aborted) {
       sql.release()
@@ -405,7 +420,7 @@ function Postgres(a, b) {
       move(c, reserved)
       const reservation = own(c)
       reservation.release = true
-      const sql = Sql(reservation.enqueue)
+      const sql = Sql(q => reservation.enqueue(issued(q)))
       sql.release = reservation.releaseConnection
       sql.discard = reservation.discard
       sql.cancelAndDiscard = reservation.cancelAndDiscard
@@ -560,7 +575,7 @@ function Postgres(a, b) {
             return opening.then(() => handler(q), q.reject)
           }
         }
-        reservation.enqueue(q)
+        reservation.enqueue(issued(q))
       }
     }
 
@@ -593,12 +608,22 @@ function Postgres(a, b) {
     return new Parameter(x, type || (x.length ? inferType(x) || 25 : 0), options.shared.typeArrayMap)
   }
 
+  function issued(query) {
+    query.onsent = Postgres.onquery && Postgres.onquery()
+    return query
+  }
+
   function handler(query) {
     if (ending)
       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
 
     if (query.cancelled)
       return
+
+    issued(query)
+
+    if (outOfReach())
+      return awaitServer(query)
 
     // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
     // connection and the rest close through idle_timeout instead of each being touched in turn.
@@ -615,6 +640,89 @@ function Postgres(a, b) {
 
     queries.push(query)
     claimsConnection(query) || dispatch()
+  }
+
+  // GBrain (#13838): the server at this address can't be reached and this pool has no connection to it. Stock gave every
+  // statement a dial of its own, each waiting its full connect_timeout behind a pause that grew to 20 s, so one call of
+  // several statements took minutes. Here one dial at a time looks for the server and the statements wait for it. In the
+  // first OUTAGE_WAIT of an outage they stay through refused dials, so a server that restarts quickly is waited for. After
+  // that a failed dial refuses them with its error, as does OUTAGE_WAIT without an answer, and when dials aren't answered
+  // at all, what comes within OUTAGE_PAUSE of one is refused at once. None of them was sent. The first dial that gets through serves whoever
+  // waits and ends the outage.
+  function awaitServer(query) {
+    const resting = outage.since === -Infinity && performance.now() - outage.at < OUTAGE_PAUSE
+    if (connecting.length ? outwaited : !redial && (resting || !closed.length))
+      return refuse(query)
+    queries.push(query)
+    look(!young())
+  }
+
+  // Whoever waits in `queries` while no connection is live has waitTimer running, and with it a dial or the timer of the
+  // next one. Every place that could leave someone waiting without either comes through here.
+  function look(atOnce) {
+    if (ending || !queries.length || connected())
+      return
+    waitTimer = waitTimer || setTimeout(refuseWaiting, OUTAGE_WAIT)
+    if (redial || connecting.length || !closed.length)
+      return
+    const rest = outage.error && !atOnce ? outage.at + OUTAGE_REDIAL - performance.now() : 0
+    rest > 0
+      ? redial = setTimeout(() => (redial = null, look()), rest)
+      : dial()
+  }
+
+  // A dial for whoever waits, not for one statement.
+  function dial() {
+    outwaited = false
+    connect(closed.shift(), { reserve: () => { /* noop */ }, reject: () => { /* noop */ } }, true)
+  }
+
+  function stopLooking() {
+    clearTimeout(waitTimer)
+    clearTimeout(redial)
+    waitTimer = redial = null
+  }
+
+  function young() {
+    return performance.now() - outage.since < OUTAGE_WAIT
+  }
+
+  // A pool that never reached its server dials for itself: its first connect is a question of its own.
+  function outOfReach() {
+    return outage.error && !connected() && (reached || tried)
+  }
+
+  function connected() {
+    return connections.some(c => c.live && c.queue !== ended)
+  }
+
+  function refuse(query) {
+    query.reject(outage.error
+      ? markOfDatabase(Object.assign(new Error(outage.error.message), outage.error))
+      : Errors.connection('CONNECTION_ENDED', options))
+  }
+
+  function refuseWaiting() {
+    stopLooking()
+    // Another pool found the server meanwhile; one that is being ended looks no further.
+    if (connected() || !outage.error && !ending)
+      return look()
+    outwaited = connecting.length > 0
+    while (queries.length)
+      refuse(queries.shift())
+  }
+
+  // GBrain (#13838): a connection whose server doesn't answer a new one either was given up. The idle ones go with it, so
+  // the next statement looks for the server instead of waiting on another dead socket.
+  function onunreachable(error) {
+    outage.error = error
+    outage.at = performance.now()
+    outage.since = -Infinity
+    while (open.length) {
+      const c = open.peek()
+      move(c, ended)
+      c.terminate()
+    }
   }
 
   function dispatch() {
@@ -702,6 +810,11 @@ function Postgres(a, b) {
     if (ending)
       return ending
 
+    // GBrain (#13838): with the server out of reach there is no statement to wait for.
+    if (timeout !== null && outage.error && !connected()) {
+      timeout = 0
+      refuseWaiting()
+    }
     await 1
     let timer
     return ending = Promise.race([
@@ -724,14 +837,40 @@ function Postgres(a, b) {
     resolve()
   }
 
-  function connect(c, query) {
+  function connect(c, query, now) {
     move(c, connecting)
-    c.connect(query)
+    c.connect(query, now)
     return c
   }
 
   function onend(c) {
     move(c, ended)
+  }
+
+  // GBrain (#13838): the statement whose dial failed waits with the others, in a pool that has reached its server before.
+  function onunsent(query) {
+    if (!reached || ending || connected())
+      return false
+    query.reserve || queries.push(query)
+    return true
+  }
+
+  function onlive(initial) {
+    stopLooking()
+    reached = true
+    outwaited = false
+    outage.error = null
+    // One dial found the server for everyone; the others who waited get theirs now, as whoever has this one may keep it:
+    // the first who waits, or the statement it was dialed for.
+    for (let more = queries.length - (initial.reserve ? 1 : 0); more-- > 0 && closed.length && !ending;)
+      dial()
+  }
+
+  // GBrain (#13838): the server is there and refused the connection for a reason of its own (a password, its connection
+  // limit). Whoever waits gets that reason from a dial of their own, not the outage's error.
+  function onanswered() {
+    stopLooking()
+    outage.error = null
   }
 
   function onopen(c, released) {
@@ -805,23 +944,49 @@ function Postgres(a, b) {
     c.terminate()
   }
 
-  function onclose(c, e) {
+  function onclose(c, e, unreachable) {
     move(c, closed)
     const reservation = c.reserved
     c.reserved = null
     reservation && reservation.reject(e)
     c.onclose && (c.onclose(e), c.onclose = null)
     options.onclose && options.onclose(c.id)
+    const lost = unreachable && !connected()
+    if (lost) {
+      tried = true
+      outage.error || (outage.since = unreachable.code === 'CONNECT_TIMEOUT' ? -Infinity : performance.now())
+      outage.error = unreachable
+      outage.at = performance.now()
+    }
     if (ending) {
       while (queries.length)
         queries.shift().reject(Errors.connection('CONNECTION_ENDED', options))
       return
     }
+    if (lost && !connecting.length && !young())
+      return refuseWaiting()
+    if (outOfReach())
+      return look()
     if (queries.length) {
       const query = queries.peek()
       connect(c, query.reserve ? query : queries.shift())
     }
   }
+}
+
+// GBrain (#13838), all in ms: how long after a failed dial the next one starts for statements that wait, how long after one
+// that got no answer a statement is refused without another, and how long a statement waits during an outage.
+const OUTAGE_REDIAL = 200
+const OUTAGE_PAUSE = 500
+const OUTAGE_WAIT = 2000
+
+// GBrain (#13838): what is known about the server at each address, so the pools of one process don't each find out.
+const outages = new Map()
+
+function outageAt({ host, port, path, socket }) {
+  const key = path || host.map((x, i) => x + ':' + port[i]).join()
+  socket || outages.has(key) || outages.set(key, { error: null, at: 0, since: 0 })
+  return socket ? { error: null, at: 0, since: 0 } : outages.get(key)
 }
 
 const clientSecurityOptions = new Set([
@@ -900,7 +1065,7 @@ function parseOptions(a, b) {
       throw new Error('sslrootcert must contain a PEM certificate')
   }
 
-  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
+  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace', 'silence_timeout']
   const defaults = {
     max             : globalThis.Cloudflare ? 3 : 10,
     sslnegotiation  : null,
@@ -912,6 +1077,7 @@ function parseOptions(a, b) {
     inflight_timeout: null,
     inflight_max    : null,
     inflight_grace  : null,
+    silence_timeout : null,
     backoff         : backoff,
     keep_alive      : 60,
     prepare         : true,
@@ -979,7 +1145,7 @@ function tsa(o, url, env) {
 }
 
 function backoff(retries) {
-  return (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 20)
+  return (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 1)
 }
 
 function max_lifetime() {

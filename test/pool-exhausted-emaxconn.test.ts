@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { toAgentError } from '../src/core/agent-output.ts';
+import { ofDatabase } from '../src/core/call-reach.ts';
 import * as db from '../src/core/db.ts';
 import { connectWithRetry, isRetryableDbConnectError } from '../src/core/db.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -80,7 +81,7 @@ describe('pooler client cap: transaction-mode EMAXCONN matching and classificati
 
   test('toAgentError maps wrapped EMAXCONN connect errors to database_error/unavailable pool_exhausted, never config_error', () => {
     const diagnosis = classifyPgAccessError(pgFailure('XX000', SUPAVISOR_EMAXCONN));
-    const wrapped = new GBrainError('Cannot connect to database (pool exhausted)', SUPAVISOR_EMAXCONN, diagnosis.remediation);
+    const wrapped = ofDatabase(new GBrainError('Cannot connect to database (pool exhausted)', SUPAVISOR_EMAXCONN, diagnosis.remediation));
     const render = { transport: 'stdio' as const, surface: 'full' as const, isCallable: () => true, preapproved: () => false };
     const mcpEnv = toAgentError(wrapped, { transport: 'stdio', op: 'query', render });
     expect(mcpEnv.code).toBe('database_error');

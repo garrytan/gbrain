@@ -145,7 +145,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 | Command | Flags | Summary |
 | --- | --- | --- |
-| `gbrain get` | `--around-chunk-id`, `--as-of`, `--body`, `--bytes`, `--content-only`, `--context`, `--context-lines`, `--cursor`, `--fuzzy`, `--grammar-diagnostics`, `--grep`, `--include-content`, `--include-deleted`, `--include-quarantined`, `--include-timeline-entries`, `--known-as-of`, `--lines`, `--max-bytes`, `--min-trust`, `--outline-from`, `--section`, `--slug`, `--source-id`, `--view` | Read a page; `section`/`grep` reads one part. |
+| `gbrain get` | `--around-chunk-id`, `--as-of`, `--body`, `--bytes`, `--content-only`, `--context`, `--context-lines`, `--cursor`, `--fuzzy`, `--grammar-diagnostics`, `--grep`, `--include-content`, `--include-deleted`, `--include-quarantined`, `--include-timeline-entries`, `--known-as-of`, `--lines`, `--max-bytes`, `--min-trust`, `--outline-from`, `--section`, `--slug`, `--source-id`, `--view` | Read a page, or many in one call; `section`/`grep` reads one part of each. |
 | `gbrain get_links` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--during`, `--limit`, `--link-type`, `--slug`, `--source-id`, `--status` | Alias for `gbrain links`. List a page's outgoing links (typed edges to other pages). |
 | `gbrain git` | — | Subcommands: commit-push — Commit + push only those paths in a shared checkout (lock, in-memory merge, no rebase/stash); --pull, --push-only |
 | `gbrain google` | — | Subcommands: setup, connect, status, disconnect. |
@@ -157,7 +157,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 | Command | Flags | Summary |
 | --- | --- | --- |
-| `gbrain health` | — | Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters confined to their source grant. |
+| `gbrain health` | — | Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters over the sources they can read, listed in `counted_sources`. |
 | `gbrain history` | `--diff`, `--include-body`, `--known-as-of`, `--limit`, `--slug`, `--source-id` | Page version history, newest snapshot first: metadata only (id, snapshot_at, title, type, tags, frontmatter) for the newest 20 versions by default. |
 | `gbrain hook` | — | Run `gbrain hook --help`. |
 | `gbrain household` | — | Subcommands: due, add, mark, list — Bills, supplies, birthdays and school dates: what is at risk at home |
@@ -357,7 +357,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain skills-loop` | — | Run `gbrain skills-loop --help`. |
 | `gbrain smoke-test` | — | Run `gbrain smoke-test --help`. |
 | `gbrain sources` | — | Subcommands: list, add, remove, archive, restore, archived, +2 more. |
-| `gbrain stats` | `--by`, `--collapse-aliases`, `--since` | Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. |
+| `gbrain stats` | `--by`, `--collapse-aliases`, `--since` | Brain statistics (page count, chunk count, etc.) — remote callers see counters over the sources they can read, listed in counted_sources. |
 | `gbrain status` | `--deadline-ms`, `--delete`, `--enable`, `--fast`, `--funnel`, `--json`, `--section` | One-screen operational snapshot: sync, cycle, locks, workers, queue and autopilot. |
 | `gbrain storage` | — | Subcommands: status — Storage tier status and health |
 | `gbrain storage-find` | `--limit`, `--query`, `--status`, `--store` | Find archived items on the storage shelf (files moved to B2, Supabase Storage, S3 and similar) by a plain phrase, such as "the October Gmail dataset". |

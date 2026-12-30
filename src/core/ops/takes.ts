@@ -29,6 +29,12 @@ import { ALL_SOURCES } from '../source-id.ts';
 import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { keepRoomEvidence } from '../access/room.ts';
 
+/** The rows of a get_page answer: one page, or each of many with the source they share. */
+function pagesRead(result: unknown): unknown[] {
+  const r = result as { pages?: unknown; source_id?: unknown } | null;
+  return Array.isArray(r?.pages) ? r.pages.map(page => ({ source_id: r.source_id, ...page as object })) : [result];
+}
+
 /** Result pages whose takes D2 checks: the page a get_page read returned, or the first distinct pages of a search/query. */
 const HIDDEN_TAKES_PAGE_CAP = 3;
 
@@ -41,7 +47,7 @@ const HIDDEN_TAKES_PAGE_CAP = 3;
  */
 export async function takesHiddenFromResult(ctx: OperationContext, op: string, result: unknown): Promise<{ pages: string[]; count: number } | null> {
   if (ctx.remote === false) return null;
-  const rows = op === 'get_page' ? [result] : (op === 'search' || op === 'query') && Array.isArray(result) ? result : [];
+  const rows = op === 'get_page' ? pagesRead(result) : (op === 'search' || op === 'query') && Array.isArray(result) ? result : [];
   const pages = new Map<string, string | undefined>();
   for (const row of rows) {
     if (pages.size >= HIDDEN_TAKES_PAGE_CAP) break;

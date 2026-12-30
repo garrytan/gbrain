@@ -37,6 +37,7 @@ import { addDays } from '../temporal-grammar.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, factsFtsDocumentOnce, getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
+import { splitFactWords } from './keyword-or-narrow.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { FACT_WORD_RE, NAME_BREAK_RE } from '../word-pattern.ts';
@@ -353,7 +354,10 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const all = literal ? literalTerms(question) : contentTerms(question);
   const searched = opts.distinctiveTerms && all.length > MAX_QUERY_TERMS ? all.slice(-SEARCH_TERMS) : all.slice(0, MAX_QUERY_TERMS);
   const { where, own, admitted, params } = poolPredicate(scope, opts.filters);
-  const column = queryEmbedding?.length ? await factsEmbeddingColumn(engine) : null;
+  const [column, split] = await Promise.all([
+    queryEmbedding?.length ? factsEmbeddingColumn(engine) : null,
+    splitFactWords((sql, p) => engine.executeRaw(sql, p), literal ? searched : searched.filter(t => !neutralWord(t)), getFtsLanguage()),
+  ]);
   const cosine = !!column && (column.dims <= 0 || column.dims === queryEmbedding!.length);
   const armParams = (extra: unknown[]) => [...params, ...extra];
   const vec = cosine ? { lit: `[${Array.from(queryEmbedding!).join(',')}]`, cast: column!.type === 'halfvec' ? '::halfvec' : '::vector' } : null;
@@ -375,14 +379,25 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     if (!searched.length) return [];
     const p = armParams(allSim ? simParams : []);
     const doc = factsFtsDocument('f');
-    const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
+    const anyOf = (param: number) => `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${param})::text, ' & ', ' | '), '')::tsquery`;
+    const tsq = anyOf(p.length + 1);
     // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.
-    return customPlan<Row>(engine,
+    const matching = (chosenBy: string, words: string[]) => customPlan<Row>(engine,
       `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM (
          SELECT f.*, x.d @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1}) AS arm_all, ts_rank_cd(x.d, ${tsq}) AS arm_rank, COALESCE(f.valid_from, f.created_at) AS arm_at
-           FROM facts f CROSS JOIN LATERAL (SELECT ${factsFtsDocumentOnce('f')} AS d OFFSET 0) x WHERE ${own} AND ${doc} @@ ${tsq} ORDER BY arm_all DESC, arm_rank DESC, arm_at DESC, f.id DESC OFFSET 0) f
+           FROM facts f CROSS JOIN LATERAL (SELECT ${factsFtsDocumentOnce('f')} AS d OFFSET 0) x WHERE ${own} AND ${doc} @@ (${chosenBy}) ORDER BY arm_all DESC, arm_rank DESC, arm_at DESC, f.id DESC OFFSET 0) f
         WHERE ${admitted} ORDER BY f.arm_all DESC, f.arm_rank DESC, f.arm_at DESC, f.id DESC LIMIT $${p.length + 2}`,
-      [...p, searched.join(' '), opts.depth.keyword], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
+      [...p, searched.join(' '), opts.depth.keyword, ...words], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
+    // #14993: ranking every fact that holds the owner's name takes seconds on a big brain. A fact is chosen by a rarer word or
+    // by two common ones, so only facts holding a single common word are left out, and every word still ranks. A caller who
+    // may read too few of those to fill the pool gets the whole question's.
+    if (split) {
+      const at = p.length + 3;
+      const pairs = split.common.slice(1).map((_, i) => `(${anyOf(at + i + 2)} && (${split.common.slice(0, i + 1).map((_, j) => anyOf(at + j + 1)).join(' || ')}))`);
+      const rows = await matching([anyOf(at), ...pairs].join(' || '), [split.rarer.join(' '), ...(pairs.length ? split.common : [])]);
+      if (rows.length >= opts.depth.keyword) return rows;
+    }
+    return matching(tsq, []);
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];

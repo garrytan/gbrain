@@ -34,6 +34,8 @@ import { cliRenderContext, renderAction, type Action, type RenderedAction } from
 import type { BrainEngine } from './engine.ts';
 import { GIT_OPERATION_MARKERS } from './git/commit-push.ts';
 import { blockedNextStep, blockedReason, type BlockedFiles } from './git/fast-forward.ts';
+import { git } from './git/git-run.ts';
+import { askSync, noteFromDatabase } from './git/upstream-history.ts';
 import { gitChildEnv } from './git-env.ts';
 import { GIT_ENV } from './git-transport.ts';
 import { execFileSync } from './spawn.ts';
@@ -97,6 +99,10 @@ export function hasCommit(root: string, sha: string): boolean {
   return gitRead(root, ['cat-file', '-e', `${sha}^{commit}`]) !== null;
 }
 
+/** The tracking ref of the checked-out branch, also when it was pruned; null when the branch has no upstream. */
+export const branchUpstream = (root: string): string | null =>
+  gitRead(root, ['for-each-ref', '--format', '%(upstream)', gitRead(root, ['symbolic-ref', '-q', 'HEAD']) ?? 'HEAD']) || null;
+
 /** HEAD, the branch's upstream commit and tracking ref; null when HEAD is unborn or the branch has no upstream. */
 export function readCheckoutUpstream(root: string): CheckoutUpstream | null {
   const head = gitRead(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
@@ -131,6 +137,22 @@ const asDivergence = (value: unknown): UpstreamDivergence | null =>
 export async function readUpstreamBaseline(engine: BrainEngine, sourceId: string): Promise<UpstreamBaseline | null> {
   const value = (await readSourceConfig(engine, sourceId))[UPSTREAM_BASELINE_KEY] as UpstreamBaseline | null | undefined;
   return value && typeof value.sha === 'string' ? value : null;
+}
+
+/** What the database knows the remote branch behind `trackingRef` to have had: where the last sync saw it, and what this source or its worktree took in from it. */
+export async function upstreamInDatabase(engine: BrainEngine, sourceId: string, trackingRef: string): Promise<{ baseline?: string; taken: string[] }> {
+  const baseline = await readUpstreamBaseline(engine, sourceId);
+  const taken = await engine.executeRaw<{ commit: string }>(`SELECT f.target_head AS commit FROM persistence_worktree_refreshes f
+    WHERE ($1 = ANY(f.source_ids) OR f.worktree_id = (SELECT worktree_id FROM persistence_source_bindings WHERE source_id = $1)) AND f.state = 'completed' AND 'refs/remotes/' || f.upstream_ref = $2 ORDER BY f.created_at DESC LIMIT 1000`, [sourceId, trackingRef]);
+  return { baseline: baseline?.tracking_ref === trackingRef ? baseline.sha : undefined, taken: taken.map(t => t.commit) };
+}
+
+/** Before a push: Git's notes say what the database knows too, as after a push by hand whose tracking ref was pruned. */
+export async function noteUpstreamFromDatabase(engine: BrainEngine, sourceId: string, root: string): Promise<void> {
+  const trackingRef = branchUpstream(root);
+  if (!trackingRef) return;
+  const { baseline, taken } = await upstreamInDatabase(engine, sourceId, trackingRef);
+  askSync(noteFromDatabase(trackingRef, [...(baseline ? [baseline] : []), ...taken]), args => git(root, args));
 }
 
 /** Record the checkout's upstream commit as the baseline, only when HEAD contains it. */

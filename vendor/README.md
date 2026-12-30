@@ -214,6 +214,37 @@ connection in `busy`, so none of this applies to it
 (`test/postgres-driver-pool-fairness.test.ts`,
 `test/e2e/postgres-driver-pool-fairness-postgres.test.ts`).
 
+A server that can't be reached ends its statements within a known time (#13838,
+#6801). Stock postgres.js gives every statement a dial of its own, each with the
+full `connect_timeout` behind a pause that grows to 20 s, so one call of several
+statements hung for minutes. With the patch:
+
+- A failed dial starts an outage for that address, which all pools of the process
+  share. One dial at a time then looks for the server and the statements wait for
+  it. For the first 2 s they stay through refused dials, so a quick restart is
+  ridden out. After that they get the dial's error, or wait 2 s at most. None of
+  them was sent. The first dial that gets through ends the outage, and the others
+  who waited then get a dial each. Whoever waits always has a dial or a timer.
+- A pool whose own first dial hasn't failed always dials for itself.
+- The pause between dials grows to 1 s, not 20.
+- `silence_timeout` (seconds, off by default; GBrain uses 5): when a statement has
+  been answered with nothing for that long, the driver asks whether the server
+  answers a new connection at all. Two misses in a row, about 13 s in total, give
+  the connection up as `CONNECTION_STUCK` with `reason: 'unreachable'`. A slow
+  statement on a server that answers keeps running, and so does one whose
+  operation declared a longer `statement_timeout`.
+- Something that accepts connections and closes each one is dialed three times,
+  not without an end.
+- `end({ timeout })` doesn't wait for a server that is out of reach.
+- `Postgres.onquery` lets a caller learn whether a statement it issued was ever
+  sent, which decides between "nothing was saved" and "it isn't known"
+  (`src/core/call-reach.ts`).
+- Every error the driver raises, or gets from its sockets, carries the symbol
+  `gbrain.ofDatabase`, so that GBrain can tell a lost database from a lost model
+  or service by where the error came from and not by its words.
+
+(`test/outage-calls-end-13838.test.ts`)
+
 ## Reproduce and update
 
 Run `bash vendor/update-postgres.sh --check` to download the pinned upstream

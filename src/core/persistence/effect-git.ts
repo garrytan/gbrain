@@ -1154,13 +1154,13 @@ export const DURABILITY_NOT_ENABLED = { git: 'skipped', reason: 'durability_not_
  */
 export async function publishGitEffect(root: string, relativePath: string, signal?: AbortSignal,
   hardened?: boolean, note?: GitCommitNote, binding?: Pick<WorktreeBinding, 'git_durability'> | null, owner?: GitEffectOwner,
-  expectedHash?: string | null, commits?: Map<string, string>, headPin?: GitHeadPin): Promise<Record<string, unknown>> {
+  expectedHash?: string | null, commits?: Map<string, string>, headPin?: GitHeadPin, push = pushGitRoot): Promise<Record<string, unknown>> {
   if (!(hardened ?? (await gitDurabilityPolicy(binding, root)).durable)) return { ...DURABILITY_NOT_ENABLED };
   const outcome = (await commitGitTargets(root, [relativePath], signal, note ? new Map([[relativePath, note]]) : undefined, owner,
     expectedHash === undefined ? undefined : new Map([[relativePath, expectedHash]]), commits,
     headPin ? new Map([[relativePath, headPin]]) : undefined)).get(relativePath)!;
   if (outcome instanceof OperationError) throw outcome;
   if (outcome.reason === 'target_absent' && !(await gitRootAhead(root, signal))) return outcome;
-  const pushed = await pushGitRoot(root, signal);
+  const pushed = await push(root, signal);
   return { ...outcome, ...pushed };
 }

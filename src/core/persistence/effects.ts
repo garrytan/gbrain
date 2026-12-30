@@ -58,6 +58,7 @@ import { runLinksEffect } from './effect-links.ts';
 import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, SKIPPED_TARGET_LIMIT, WITHHELD_BY_MIRROR, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
 import { readFreshGitHeadPins, stampGitEffectHeadPin } from '../facts/derived-page-purge.ts';
 import { visibleCommitNote } from './change-reason.ts';
+import { noteUpstreamFromDatabase } from '../sync-upstream-rewrite.ts';
 import { fileContentHash } from './large-file.ts';
 import { isSyncMetafile, metafileIsPage, readMetafilePagesMode } from '../sync.ts';
 import { diskMetafileHeads } from '../sync-metafile-pages.ts';
@@ -106,9 +107,19 @@ export interface EffectWorkerOptions {
   deadOwners?: readonly string[];
   /** #13794: only Git and withdrawal-mirror effects; an effect that calls a provider stays queued. */
   checkoutOnly?: boolean;
+  /** Commits and leaves the push for later, as when the remote can't be reached. */
+  commitOnly?: boolean;
   /** How long a pass waits for a contended worktree (default EFFECT_LOCK_WAIT_MS); production never supplies this. */
   lockWaitMs?: number;
 }
+
+const leaveThePush: typeof pushGitRoot = async () => {
+  throw opError('git_push_unavailable', 'The canonical commit is durable locally; its push comes later.', 'This pass only commits. The next one pushes.');
+};
+const pushFor = (engine: BrainEngine, sourceId: string, opts: EffectWorkerOptions): typeof pushGitRoot => opts.commitOnly ? leaveThePush : async (root, ...more) => {
+  await noteUpstreamFromDatabase(engine, sourceId, root);
+  return pushGitRoot(root, ...more);
+};
 
 export async function selectedEffectPage(engine: BrainEngine, effect: PersistenceEffect): Promise<PageSnapshot | null> {
   for (const slug of effect.data.retry_slugs ?? []) {
@@ -463,7 +474,7 @@ async function publishSkillBundleGitEffect(
     }
   }
   if (!matchingPaths.length) {
-    const pushed = await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : undefined;
+    const pushed = await gitRootAhead(root, opts.signal) ? await pushFor(engine, effect.source_id, opts)(root, opts.signal) : undefined;
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
     await completeEffect(engine, effect, { git: 'superseded', ...(pushed ?? {}) });
     return;
@@ -507,7 +518,7 @@ async function publishSkillBundleGitEffect(
     if (!commitSha && commits.has(p)) commitSha = commits.get(p);
   }
   const ahead = !committed && await gitRootAhead(root, opts.signal);
-  const pushed = (committed || ahead) ? await pushGitRoot(root, opts.signal) : undefined;
+  const pushed = (committed || ahead) ? await pushFor(engine, effect.source_id, opts)(root, opts.signal) : undefined;
   await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
   await completeEffect(engine, effect, {
     git: committed ? 'committed' : 'unchanged',
@@ -529,7 +540,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     if (target === null) return;
     const commits = new Map<string, string>();
     const headPin = isGitHeadPin(effect.data.head_pin) ? effect.data.head_pin : undefined;
-    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin);
+    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin, pushFor(engine, effect.source_id, opts));
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, outcome);
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
@@ -553,7 +564,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
       if (!dtDbOnly && persistenceFileHash(dtPath) === dtExpected) {
         const dtTarget = relative(root, dtPath).split(sep).join('/');
         const headPin = isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined;
-        await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin);
+        await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin, pushFor(engine, effect.source_id, opts));
       }
     }
     const remainingRetry = dtRetrying ? (effect.data.retry_slugs ?? []).filter(s => s !== dtKey) : undefined;
@@ -586,7 +597,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     // #7089: a page an earlier attempt committed but failed to push may since have been skipped (its file removed or
     // edited), so a walk that ends while the root is ahead of its upstream pushes before it completes.
     const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
-    const pushed = durable && await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : {};
+    const pushed = durable && await gitRootAhead(root, opts.signal) ? await pushFor(engine, effect.source_id, opts)(root, opts.signal) : {};
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
     await completeEffect(engine, effect, pushed);
     return;
@@ -647,7 +658,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     if (dbPins) effect.data.head_pins = { ...(effect.data.head_pins ?? {}), ...dbPins };
   }
   const v2Pin = effect.data.head_pins && isGitHeadPin(effect.data.head_pins[relTarget]) ? effect.data.head_pins[relTarget] : undefined;
-  const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin);
+  const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin, pushFor(engine, effect.source_id, opts));
   if (result.reason === 'durability_not_enabled') await completeEffect(engine, effect, result);
   else await finishPage(engine, effect, snapshot, result);
 }
@@ -1127,7 +1138,7 @@ async function settleDerivedFailures(engine: BrainEngine, derived: DerivedFailur
 }
 
 /** Waits that say nothing about the target never count toward parking. */
-const CONTENTION_CODES = ['projection_pending', 'revision_conflict', 'writer_busy', 'writer_pool_capacity', 'git_index_locked'];
+export const CONTENTION_CODES = ['projection_pending', 'revision_conflict', 'writer_busy', 'writer_pool_capacity', 'git_index_locked'];
 // #6305: writer_lock_unavailable is this process failing to open the lock file, not the effect failing; it never parks the effect.
 const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required', 'owner_marker_missing', 'owner_unavailable', 'write_claim_lost', 'queue_capacity', 'write_quota_exhausted', 'write_capacity_backpressure', 'writer_lock_unavailable'];
 
@@ -1270,7 +1281,7 @@ async function pushCommitted(engine: BrainEngine, opts: EffectWorkerOptions, unp
         }
         continue;
       }
-      pushed = await pushGitRoot(root, opts.signal);
+      pushed = await pushFor(engine, items[0]!.effect.source_id, opts)(root, opts.signal);
     } catch (error) { failure = error; } finally { await lock?.release(); }
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
     for (const { effect, outcome, target } of items) {

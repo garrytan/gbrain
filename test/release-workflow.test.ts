@@ -1145,7 +1145,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
 
 describe('what a release runs never comes from the shared Actions cache', () => {
   // Any master run can write that cache, on any runner, and a restore trusts what it finds.
-  test.each(['release.yml', 'promote-stable.yml', 'stable-daily.yml'])('%s downloads Bun and its packages fresh', (file) => {
+  test.each(['release.yml', 'promote-stable.yml', 'stable-daily.yml', 'publish-openclaw.yml'])('%s downloads Bun and its packages fresh', (file) => {
     type Step = { uses?: string; with?: Record<string, unknown> };
     const wf = load(readFileSync(join(ROOT, '.github/workflows', file), 'utf8')) as { jobs: Record<string, { steps?: Step[] }> };
     const steps = Object.values(wf.jobs).flatMap((j) => j.steps ?? []);

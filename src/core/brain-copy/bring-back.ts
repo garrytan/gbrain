@@ -41,7 +41,7 @@ export interface Change {
   number: number;
   gone?: true;
   fact?: Raw;
-  page?: { source: string; slug: string; title?: string; kind?: string; frontmatter?: Raw; deleted_at?: string; trust?: string; kept?: { rows?: Record<string, string[]> } };
+  page?: { source: string; slug: string; path?: string; title?: string; kind?: string; frontmatter?: Raw; created_at?: string; deleted_at?: string; trust?: string; kept?: { rows?: Record<string, string[]> } };
   private?: boolean;
   /** Whether its name means this page there. */
   current?: boolean;
@@ -259,8 +259,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     }
   }
   await folders.finish(page => pageOf.has(nameOf(page)));
-  const filed: Array<{ source: string; slug: string }> = [];
-  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
+  const filed: Array<{ source: string; slug: string; path: string }> = [];
+  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug, path: c.page.path ?? '' });
   await git.note(engine, filed);
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
@@ -302,6 +302,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       for (const t of hidden.takes) if (t.active) differ(`what ${t.holder} thinks, "${t.claim}", isn't here either`, 'held');
       continue;
     }
+    await keepDays(engine, isCopied(now!.id) ? undefined : { id: now!.id, day: page.created_at }, page.slug, (c.facts ?? []).map(([, f]) => f), p.facts.filter(f => f.id > n(of.facts)));
     if (!c.private && p.private === true) differ('it is open there and private here', 'note');
     if (file !== undefined) {
       const how = differs(file, s(p.file), hidden, p.body, page.slug);
@@ -337,6 +338,20 @@ async function forWhom(tx: BrainEngine, source: string, all: FiledWithdrawal[]):
     WHERE EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.expired_at IS NULL AND f.visibility = w.visibility AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)))`,
   [source, JSON.stringify(free.map((w, at) => ({ at, visibility: w.visibility, fact_hash: w.fact_hash })))])).map(o => n(o.at)));
   return [...all, ...free.filter((_, at) => !said.has(at)).map(w => ({ ...w, subject: '*' }))];
+}
+
+/** A save gives what is new here today's day. What was made there keeps its own: search goes by it wherever nothing else has a date. `updated_at` stays, so that what looks for changes finds it. */
+async function keepDays(engine: BrainEngine, page: { id: number; day?: string } | undefined, slug: string, there: Raw[], here: HereFact[]): Promise<void> {
+  const days = new Map<string, string>();
+  // Of two that say the same, the one that still holds counts.
+  for (const f of [...there].sort((a, b) => Number(!a.expired_at) - Number(!b.expired_at))) if (f.created_at) days.set(factKey(slug, f.text, f.subject), s(f.created_at));
+  const facts = here.flatMap(f => { const day = days.get(factKey(slug, f.text, f.subject)); return day ? [{ id: f.id, day }] : []; });
+  if (!page?.day && !facts.length) return;
+  await writeRows(engine, async tx => {
+    if (page?.day) await tx.executeRaw(`UPDATE pages SET created_at = $2::text::timestamptz, effective_date = CASE WHEN effective_date_source = 'fallback' THEN $2::text::timestamptz ELSE effective_date END
+      WHERE id = $1 AND created_at > $2::text::timestamptz`, [page.id, page.day]);
+    if (facts.length) await tx.executeRaw('UPDATE facts f SET created_at = d.day FROM jsonb_to_recordset($1::text::jsonb) AS d(id bigint, day timestamptz) WHERE f.id = d.id AND f.created_at > d.day', [JSON.stringify(facts)]);
+  });
 }
 
 type Save = (operation: string, page: { source: string; slug: string }, params: Raw) => Promise<void>;

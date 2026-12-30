@@ -1,0 +1,134 @@
+name: Publish OpenClaw plugin
+
+# Puts each Stable GBrain's OpenClaw plugin on ClawHub as @gbrain/gbrain
+# (docs/RELEASING.md#openclaw-plugin-on-clawhub, scripts/openclaw-publish.ts).
+#
+# 1. When a stable check or a promotion ends, `next` asks whether ClawHub lacks
+#    the current Stable, and `start` then starts this workflow again on that
+#    version's release tag. ClawHub accepts a keyless publish only from a
+#    workflow_dispatch run on the commit it publishes.
+# 2. That run packs the plugin from its own commit, asks again, and hands the
+#    archive to ClawHub's reusable workflow.
+#
+# The promotion has ended before any of this starts, so nothing here can stop,
+# delay or fail it. The next stable check tries a failed version again; to do
+# it at once, start this workflow on the release tag with dry_run off. The repository variable
+# OPENCLAW_AUTO_PUBLISH=off stops every publish. A dry run still works then.
+
+on:
+  workflow_run:
+    workflows: [Stable daily, Promote stable]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Pack and check this ref, and publish nothing. Without it, only the current Stable is published, from its release tag.
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: publish-openclaw-${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && 'live' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  next:
+    if: >-
+      github.event_name == 'workflow_run' && github.repository == 'garrytan/gbrain' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      vars.OPENCLAW_AUTO_PUBLISH != 'off'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - id: next
+        name: Ask whether ClawHub lacks the current Stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/openclaw-publish.ts next
+
+  start:
+    needs: next
+    if: needs.next.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write  # start this workflow on the tag
+    steps:
+      - name: Start the publishing run on the release tag of Stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.next.outputs.tag }}
+        run: gh workflow run publish-openclaw.yml -R "$GITHUB_REPOSITORY" --ref "refs/tags/$TAG" -f dry_run=false
+
+  pack:
+    if: github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.OPENCLAW_AUTO_PUBLISH != 'off')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Pack the plugin
+        run: |
+          bun scripts/pack-openclaw-plugin.ts "$RUNNER_TEMP/plugin"
+          sha256sum "$RUNNER_TEMP"/plugin/*.tgz
+      - id: check
+        name: Ask again whether this commit is the Stable that ClawHub lacks
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/openclaw-publish.ts check "$RUNNER_TEMP/plugin/package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: openclaw-plugin
+          path: ${{ runner.temp }}/plugin/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: pack
+    # Rerunning only this job would trust an old answer about Stable, so the check has to be from the same attempt.
+    if: inputs.dry_run || (vars.OPENCLAW_AUTO_PUBLISH != 'off' && needs.pack.outputs.publish == 'true' && needs.pack.outputs.attempt == github.run_attempt)
+    permissions:
+      contents: read
+      actions: read
+      id-token: write  # the only sign-in: a short-lived GitHub token that ClawHub checks
+    # Read before the pin moves: this job may publish under our name.
+    uses: openclaw/clawhub/.github/workflows/package-publish.yml@5e6ba36964c9c56718edd439e91b727e4e9c60f2
+    with:
+      package_artifact_name: openclaw-plugin
+      name: '@gbrain/gbrain'
+      source_repo: ${{ github.repository }}
+      source_commit: ${{ github.sha }}
+      source_ref: ${{ github.ref }}
+      source_path: packages/openclaw-plugin
+      dry_run: ${{ inputs.dry_run }}

@@ -194,11 +194,9 @@ impl Ask<'_> {
             .ok()
             .and_then(|n| all.get(n))
             .map(|c| c.text.trim());
-        // What not everybody may read is left out of a passage, so it may not be there in one piece.
-        let begins = |t: &str| whole.find(t).or_else(|| whole.find(t.lines().next()?));
-        let Some(at) = text
+        let Some((at, to)) = text
             .filter(|t| !t.is_empty())
-            .and_then(|t| Some((begins(t)?, t)))
+            .and_then(|t| place_of(whole, t))
         else {
             return refuse(
                 "revision_changed",
@@ -206,9 +204,10 @@ impl Ask<'_> {
                 "Search again and use chunk of the new citation, or read the page by lines.",
             );
         };
-        let first = whole[..at.0].matches('\n').count() + 1;
+        let first = whole[..at].matches('\n').count() + 1;
         let from = first.saturating_sub(AROUND).max(1);
-        Ok((from, first + at.1.matches('\n').count() + AROUND - from + 1))
+        let last = first + whole[at..to].matches('\n').count();
+        Ok((from, last + AROUND - from + 1))
     }
 
     /// The path of a deleted page, what it last said, and whether it was private. Hidden from whom it was hidden before.
@@ -675,5 +674,69 @@ impl Ask<'_> {
         Ok(Some(
             json!({ "slug": slug, "held": held.map(seen), "before": before.map(seen), "now": now.map(|n| n.seen), "revision": revision }),
         ))
+    }
+}
+
+/// Where a page has this passage: its first byte and the one after its last.
+fn place_of(whole: &str, passage: &str) -> Option<(usize, usize)> {
+    if let Some(at) = whole.find(passage) {
+        return Some((at, at + passage.len()));
+    }
+    // Code that was cut at its functions has other blanks than its page, and a line above it that says where it is from, such as
+    // `[Rust] src/lib.rs:12-40 function add`.
+    let dense = |t: &str| -> (String, Vec<usize>) {
+        let (mut text, mut places) = (String::new(), Vec::new());
+        for (at, c) in t.char_indices().filter(|c| !c.1.is_whitespace()) {
+            text.push(c);
+            places.extend(std::iter::repeat_n(at, c.len_utf8()));
+        }
+        (text, places)
+    };
+    let (page, places) = dense(whole);
+    let find = |t: &str| {
+        let t = dense(t).0;
+        let at = page.find(&t).filter(|_| !t.is_empty())?;
+        let last = places[at + t.len() - 1];
+        Some((places[at], last + whole[last..].chars().next()?.len_utf8()))
+    };
+    let (first, rest) = passage.split_once('\n').unwrap_or((passage, ""));
+    if let Some(found) = find(passage) {
+        return Some(found);
+    }
+    if says_where(first) {
+        return find(rest);
+    }
+    // What not everybody may read is left out of a passage, so it may not be there in one piece. Then its first line says where it is, if only one does.
+    let at = whole.find(first)?;
+    let is_only = !whole[at + first.len()..].contains(first);
+    let below = passage.matches('\n').count();
+    let mut ends = whole[at..].match_indices('\n').map(|n| at + n.0);
+    is_only.then(|| (at, ends.nth(below).unwrap_or(whole.len())))
+}
+fn says_where(line: &str) -> bool {
+    line.starts_with('[')
+        && line.split(' ').any(|word| {
+            let lines = word.rsplit_once(':').and_then(|w| w.1.split_once('-'));
+            let is_number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+            lines.is_some_and(|(a, b)| is_number(a) && is_number(b))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_of;
+    #[test]
+    fn a_passage_is_found_where_its_page_has_it_or_nowhere() {
+        let page = "# Notes\n\n}\n\nfn add() {\n\n    1\n}\n\n}\nfn sub() {\n    \u{e9}\n}\nend\n";
+        let at = |passage: &str| place_of(page, passage).map(|(a, b)| &page[a..b]);
+        assert_eq!(at("fn sub() {"), Some("fn sub() {"));
+        assert_eq!(at("[Rust] src/lib.rs:5-8 function add\n\nfn add() {\n    1\n}"), Some("fn add() {\n\n    1\n}"));
+        assert_eq!(at("}\nfn add() {\n    1\n}"), Some("}\n\nfn add() {\n\n    1\n}"));
+        assert_eq!(at("[Rust] src/lib.rs:11-13 function sub\nfn sub() {\n\u{e9}\n}"), Some("fn sub() {\n    \u{e9}\n}"));
+        // A part that not everybody may read was left out of it.
+        assert_eq!(at("# Notes\nfn sub() {"), Some("# Notes\n"));
+        for gone in ["}\nfn other() {", "[Rust] src/lib.rs:1-2 function gone\nfn gone()", "[Rust] src/lib.rs:1-2 function gone", "nothing"] {
+            assert_eq!(at(gone), None, "{gone}");
+        }
     }
 }

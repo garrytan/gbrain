@@ -120,7 +120,8 @@ describe('get_health memo (O-ENG-13)', () => {
       for (const [, ctx] of calls) await health(ctx);
       for (const [label, ctx, scope] of calls) {
         const got = await health(ctx);
-        expect({ label, got: counters(got) }).toEqual({ label, got: await fresh(scope) });
+        const named = scope ? { counted_sources: scope.sourceIds ?? [scope.sourceId] } : {};
+        expect({ label, got: counters(got) }).toEqual({ label, got: { ...await fresh(scope), ...named } });
       }
       const a = await health(remote({ sourceId: HEALTH_SRC_A }));
       const b = await health(calls.find(c => c[0] === 'federated B')![1]);

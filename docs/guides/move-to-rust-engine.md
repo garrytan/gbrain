@@ -23,7 +23,9 @@ Then restart every `gbrain serve` and every agent, and run `gbrain transcripts a
 
 With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
 
-If a source is your own Git folder, commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
+If a source is your own Git folder and gbrain commits there by itself ([Git durability](git-canonical.md)), the move finishes those commits when it closes the brain. Otherwise commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
+
+If the disk of the new folder has no room for what comes next, the move stops with `disk_full` while 256 MB are still free, and the old brain takes saves again. Make room and run the same command once more: it goes on from what is copied.
 
 Pages that an agent changes meanwhile can leave proposals in the old brain, which the new one has no place for. If the move names them at the end, run it again with `--leave-out proposals`: it goes on from what is copied.
 
@@ -70,7 +72,7 @@ gbrain engine back
 First it marks everything private that is private in one of the two brains, so nothing private is open even if it stops halfway. Then it saves into the old brain what isn't as it was copied: new and changed pages, those that were moved to another source, deleted, restored or purged, private marks, settings for searching, facts, takes, timeline entries, and the older versions
 that were made since. A purged page is purged there too. Then it compares, opens the old brain and changes `config.json` back. Pages nobody touched stay exactly as they were.
 The files in the old brain's own folder follow its pages. If you changed one of those files by hand in the meantime, the page wins, and your text is kept in `~/.gbrain/moved-back` and named. If gbrain was upgraded since the move, it upgrades the old brain first.
-Mail, contacts and events that came meanwhile go along too, and the old brain's next `gbrain sync` goes on with them.
+Mail, contacts and events that came meanwhile go along too, and the old brain's next `gbrain sync` goes on with them. A contact whose name changed in Google keeps its one page, with what you wrote on it.
 If the Rust engine had set a save aside, because the page's file in Git said something else by then, its text is kept in `~/.gbrain/moved-back` too, and named.
 
 What doesn't fit isn't forced in, and nothing you saved is lost:

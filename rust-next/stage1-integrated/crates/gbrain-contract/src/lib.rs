@@ -25,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use std::time::{Duration, Instant};
 
 // ============================================================================
 // 1. Format Fence, WAL Framing, Retention & Admission Constants
@@ -150,6 +151,10 @@ pub fn crc32c_update(seed: u32, bytes: &[u8]) -> u32 {
 
 /// More than there are processors, because most of them wait for the disk.
 const READERS: usize = 32;
+/// Work that takes longer than this gets a thread for each processor, and `READERS` only if that isn't enough. Threads take time to begin, and more of
+/// them than processors help only while they wait for a disk.
+const ALONE: Duration = Duration::from_micros(500);
+const FOR_DISK: Duration = Duration::from_millis(10);
 
 /// Does `work` for each number below `count`, many at a time, and gives what came of it in their order. After an error nothing new is begun.
 pub fn side_by_side<T: Send, E: Send>(count: usize, work: impl Fn(usize) -> Result<T, E> + Sync) -> Result<Vec<T>, E> {
@@ -164,10 +169,31 @@ pub fn side_by_side<T: Send, E: Send>(count: usize, work: impl Fn(usize) -> Resu
             done.push((n, work(n).inspect_err(|_| next.store(count, Relaxed))?));
         }
     };
+    let done = AtomicBool::new(false);
     let mut all = std::thread::scope(|s| {
-        let threads: Vec<_> = (0..READERS.min(count)).map(|_| s.spawn(some)).collect();
-        let done = threads.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        done.collect::<Result<Vec<_>, E>>()
+        // Little work is done sooner than so many threads are there.
+        let others = (count > 1).then(|| {
+            s.spawn(|| {
+                let (began, mut threads) = (Instant::now(), Vec::new());
+                let processors = std::thread::available_parallelism().map_or(1, usize::from);
+                for (after, most) in [(ALONE, processors.min(READERS)), (FOR_DISK, READERS)] {
+                    while !done.load(Acquire) && began.elapsed() < after {
+                        std::thread::park_timeout(after.saturating_sub(began.elapsed()));
+                    }
+                    let left = if done.load(Acquire) { 0 } else { count.saturating_sub(next.load(Relaxed)) };
+                    threads.extend((threads.len() + 1..most.min(threads.len() + 1 + left)).map(|_| s.spawn(some)));
+                }
+                threads
+            })
+        });
+        let mine = some();
+        done.store(true, Release);
+        let join = |t: std::thread::ScopedJoinHandle<'_, _>| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+        let others = others.map_or_else(Vec::new, |t| {
+            t.thread().unpark();
+            t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        });
+        std::iter::once(mine).chain(others.into_iter().map(join)).collect::<Result<Vec<_>, E>>()
     })?;
     let mut all: Vec<_> = all.drain(..).flatten().collect();
     all.sort_unstable_by_key(|d| d.0);

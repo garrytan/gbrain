@@ -147,6 +147,7 @@ test/corpus-retention-command-text-13131.test.ts
 test/corrected-claim-stays-replaced-13259.test.ts
 test/corrected-fact-stays.test.ts
 test/correction-ends-own-fact-behind-copies-14603.test.ts
+test/counts-name-their-sources-14949.test.ts
 test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
@@ -198,6 +199,7 @@ test/doctor-facts-no-worker-6991.test.ts
 test/doctor-frontmatter-holds.test.ts
 test/doctor-guard-ledger-checks.test.ts
 test/doctor-image-embedding-coverage.test.ts
+test/doctor-keeps-finished-checks-14701.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
 test/doctor-purged-page-facts-count.test.ts
@@ -573,6 +575,7 @@ test/facts-multi-fence-safety-11003.test.ts
 test/facts-name-keys-7207.test.ts
 test/facts-numbers-stay-13567.test.ts
 test/facts-publication-large-fence-6898.test.ts
+test/facts-rarer-words-14993.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-saved-about-a-page.test.ts
 test/facts-stranded-recovery-6991.test.ts
@@ -983,6 +986,7 @@ test/origin-guard-6948.test.ts
 test/origin-twin-sequence-7150.test.ts
 test/origin-twins-6948.test.ts
 test/orphan-effect-diagnostics-7985.test.ts
+test/outage-calls-end-13838.test.ts
 test/outside-wave-dec14-doctor-db.test.ts
 test/overwritten-edits-6712.test.ts
 test/own-session-private-notes.test.ts
@@ -1308,6 +1312,7 @@ test/refresh-write-barrier.test.ts
 test/refuse-lowering-10859.test.ts
 test/reindex-multimodal-id-order.test.ts
 test/relationship-closure-readers.test.ts
+test/relink-late-miss-keeps-link-14961.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
 test/remember-companion-worktree-drift.test.ts
@@ -1393,6 +1398,7 @@ test/said-facts-both-stay.test.ts
 test/salience-enrich-parity.test.ts
 test/salience-future-dates.test.ts
 test/save-names-purged-rows.test.ts
+test/saved-is-not-called-unsaved.test.ts
 test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
@@ -1593,6 +1599,7 @@ test/sync-uppercase-markdown-13036.test.ts
 test/sync-waiver-budget.test.ts
 test/sync-waiver-run-imports.test.ts
 test/sync-working-tree-sparse-checkout.test.ts
+test/sync-written-drift-hold-14929.test.ts
 test/synthesis-refresh-hold-13989.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts

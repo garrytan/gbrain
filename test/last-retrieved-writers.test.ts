@@ -61,6 +61,7 @@ describe('page retrieval writers', () => {
     ['search', { query: 'quillmarsh ledger' }],
     ['query', { query: 'quillmarsh ledger', expand: false }],
     ['get_page', { slug: SLUG }],
+    ['get_page', { slug: [SLUG], grep: 'ledger' }],
     ['fetch', { id: SLUG }],
     ['recall', { query: 'quillmarsh ledger' }],
     ['recall', { question: 'who keeps the quillmarsh ledger' }],
@@ -99,6 +100,7 @@ describe('page retrieval writers', () => {
     // list in src/core/last-retrieved.ts and to WRITERS above.
     expect(sites).toEqual({
       'src/core/ops/facts.ts': 1,
+      'src/core/ops/get-page-many.ts': 1,
       'src/core/ops/pages.ts': 2,
       'src/core/ops/search.ts': 3,
     });
