@@ -139,11 +139,11 @@ export async function readUpstreamBaseline(engine: BrainEngine, sourceId: string
   return value && typeof value.sha === 'string' ? value : null;
 }
 
-/** What the database knows the remote branch behind `trackingRef` to have had: where the last sync saw it, and what was taken in from it. */
-export async function upstreamInDatabase(engine: BrainEngine, sourceId: string, trackingRef: string, limit = 100): Promise<{ baseline?: string; taken: string[] }> {
+/** What the database knows the remote branch behind `trackingRef` to have had: where the last sync saw it, and what was taken in from it into this worktree. */
+export async function upstreamInDatabase(engine: BrainEngine, sourceId: string, trackingRef: string): Promise<{ baseline?: string; taken: string[] }> {
   const baseline = await readUpstreamBaseline(engine, sourceId);
   const taken = await engine.executeRaw<{ commit: string }>(`SELECT f.target_head AS commit FROM persistence_worktree_refreshes f
-    WHERE $1 = ANY(f.source_ids) AND f.state = 'completed' AND 'refs/remotes/' || f.upstream_ref = $2 ORDER BY f.created_at DESC LIMIT $3`, [sourceId, trackingRef, limit]);
+    WHERE f.worktree_id = (SELECT worktree_id FROM persistence_source_bindings WHERE source_id = $1) AND f.state = 'completed' AND 'refs/remotes/' || f.upstream_ref = $2 ORDER BY f.created_at DESC LIMIT 100`, [sourceId, trackingRef]);
   return { baseline: baseline?.tracking_ref === trackingRef ? baseline.sha : undefined, taken: taken.map(t => t.commit) };
 }
 
@@ -151,7 +151,9 @@ export async function upstreamInDatabase(engine: BrainEngine, sourceId: string, 
 export async function noteUpstreamFromDatabase(engine: BrainEngine, sourceId: string, root: string): Promise<void> {
   const trackingRef = branchUpstream(root);
   if (!trackingRef) return;
-  const { baseline, taken: [refreshed] } = await upstreamInDatabase(engine, sourceId, trackingRef, 1);
+  const { baseline, taken } = await upstreamInDatabase(engine, sourceId, trackingRef);
+  // Another branch can have followed the same remote branch since, so the newest one that is part of this branch counts.
+  const refreshed = taken.find(sha => isAncestor(root, sha, 'HEAD')) ?? taken[0];
   askSync(noteFromDatabase(trackingRef, { baseline, refreshed }), args => git(root, args));
 }
 

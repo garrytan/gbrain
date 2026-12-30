@@ -90,11 +90,12 @@ async function remoteHad(engine: BrainEngine, source: string, root: string): Pro
 /** The way back: what the Rust engine knows the remotes to have had, for whatever publishes or syncs here. */
 export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
   for (const [source, root] of await ownFolders(engine)) {
-    const upstream = existsSync(root) ? branchUpstream(root) : null;
+    if (!existsSync(root)) continue;
+    askSync(shareNotes(), args => runGit(root, args));
+    const upstream = branchUpstream(root);
     if (!upstream?.startsWith('refs/remotes/')) continue;
-    askSync(shareNotes(upstream), args => runGit(root, args));
     const had = gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', 'refs/worktree/gbrain/had/')]);
-    const { baseline } = await upstreamInDatabase(engine, source, upstream, 0);
+    const { baseline } = await upstreamInDatabase(engine, source, upstream);
     // The brain can know of a later commit than the Rust engine ever saw.
     if (had && (!baseline || isAncestor(root, baseline, had) !== false)) await engine.updateSourceConfig(source, { [UPSTREAM_BASELINE_KEY]: { sha: had, tracking_ref: upstream, recorded_at: new Date().toISOString() } });
   }

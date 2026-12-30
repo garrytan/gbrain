@@ -60,12 +60,12 @@ export function* notedTips(trackingRef: string): GitAsk<string[]> {
 export function* noteFromDatabase(trackingRef: string, known: { baseline?: string; refreshed?: string }): GitAsk<void> {
   for (const [kind, sha] of Object.entries(known)) if (sha) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', hadRefs(trackingRef)[1]!.replace('/had/', `/${kind}/`), sha];
 }
-/** Before another engine takes over: every worktree of the repository can read what the Rust engine noted in this one. */
-export function* shareNotes(trackingRef: string): GitAsk<void> {
-  const own = hadRefs(trackingRef)[1]!;
-  for (const kind of ['had', 'remotes', 'unknown']) {
-    const sha = (yield ['rev-parse', '--verify', '-q', own.replace('/had/', `/${kind}/`)]).stdout.trim();
-    if (isSha(sha)) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', hadRefs(trackingRef)[0]!.replace('/had/', `/rust-${kind}/`), sha];
+/** Before another engine takes over: every worktree of the repository can read what the Rust engine noted in this one, on every branch. */
+export function* shareNotes(): GitAsk<void> {
+  const own = (yield ['for-each-ref', '--format', '%(objectname) %(refname)', ...['had', 'remotes', 'unknown'].map(kind => `refs/worktree/gbrain/${kind}`)]).stdout;
+  for (const line of lines(own).filter(Boolean)) {
+    const [sha, ref] = line.split(' ') as [string, string];
+    yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', ref.replace('refs/worktree/gbrain/', 'refs/gbrain/rust-'), sha];
   }
 }
 /** Notes `sha` as what the remote branch has; a note that fails costs only the record. */
@@ -153,7 +153,7 @@ export function* upstreamReplaced(there: string | null, head: string, held: read
   if (!last) return null;
   const since = yield* listed(head, `^${last}`, `^${there}`);
   // Commits up to one that is only known to have been here may never have been sent, so no command may leave them out.
-  const wasHere = (yield ['for-each-ref', '--format', '%(refname)', '--points-at', last, 'refs/worktree/gbrain/unknown', 'refs/gbrain/rust-unknown']).stdout.trim() !== '';
+  const wasHere = (yield ['for-each-ref', '--format', '%(refname)', '--contains', last, 'refs/worktree/gbrain/unknown', 'refs/gbrain/rust-unknown']).stdout.trim() !== '';
   return { there, last, head, since: wasHere || since.some(sha => old.has(sha)) ? null : since.length };
 }
 

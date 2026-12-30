@@ -244,6 +244,34 @@ describe('a save on a managed source', () => {
     expect([f.tip(), (await f.effects()).at(-1)]).toEqual([other, 'failed:upstream_rewritten']);
   }), 240_000);
 
+  test('a refresh of another source in the worktree, and one on another branch since, still say what the remote had', managed(async f => {
+    f.push('alpha/taken-in.md', page('Taken in', 'Taken out of the remote later.'));
+    await refreshWorktree(f.engine, f.alpha);
+    const old = f.head(), kept = git(f.root, 'rev-parse', 'HEAD~1');
+    // The rows as an older refresh of the other source, and a newer one of a branch that lacks the commit, leave them.
+    await f.engine.executeRaw('UPDATE persistence_worktree_refreshes SET source_ids = $2::text[] WHERE worktree_id = $1::uuid', [f.worktreeId, [f.beta]]);
+    await f.engine.executeRaw(`INSERT INTO persistence_worktree_refreshes SELECT (jsonb_populate_record(r, jsonb_build_object('id', gen_random_uuid(), 'target_head', $2::text, 'created_at', now() + interval '1 minute'))).*
+      FROM persistence_worktree_refreshes r WHERE worktree_id = $1::uuid ORDER BY created_at DESC LIMIT 1`, [f.worktreeId, commitFile(f.upstream, 'alpha/elsewhere.md', page('Elsewhere', 'On another branch.'))]);
+    await baseline(f, null);
+    git(f.remote, 'update-ref', 'refs/heads/main', kept);
+    for (const ref of git(f.root, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main', 'refs/gbrain', 'refs/worktree/gbrain').split('\n').filter(Boolean)) git(f.root, 'update-ref', '-d', ref);
+    rmSync(join(f.root, '.git/logs/refs/remotes'), { recursive: true, force: true });
+    git(f.root, 'fetch', '-q');
+    await f.save('after');
+    expect([f.tip(), (await f.effects()).at(-1), has(f.root, old, 'HEAD')]).toEqual([kept, 'failed:upstream_rewritten', true]);
+  }), 240_000);
+
+  test('a commit that perhaps was never sent is not left out by the printed way on, also after the last one was amended', managed(async f => {
+    await f.save('before');
+    const { kept } = takenOut(f, 'never-sent');
+    commitFile(f.root, 'alpha/newest.md', page('Newest', 'Never sent either.'));
+    git(f.root, 'update-ref', 'refs/worktree/gbrain/unknown/origin/main', 'HEAD');
+    git(f.root, 'commit', '-q', '--amend', '-m', 'Amended');
+    await f.save('after');
+    const [hold] = (await readSyncStatus(f.engine, f.alpha)).git_push_holds;
+    expect([f.tip(), hold!.codes, hold!.fix.argv!.includes('rebase')]).toEqual([kept, ['upstream_rewritten'], false]);
+  }), 240_000);
+
   test('the way back from the Rust engine keeps the later of two records, and tells every worktree', managed(async f => {
     await f.save('before');
     const { kept, old } = takenOut(f, 'by-hand');
@@ -258,6 +286,11 @@ describe('a save on a managed source', () => {
     const linked = join(f.root, '..', `linked-${crypto.randomUUID()}`);
     git(f.root, 'worktree', 'add', '-q', '-b', 'second', linked);
     git(linked, 'config', 'branch.second.remote', 'origin'); git(linked, 'config', 'branch.second.merge', 'refs/heads/main');
+    // The checkout itself can be on another branch when the brain comes back.
+    for (const ref of git(f.root, 'for-each-ref', '--format=%(refname)', 'refs/gbrain').split('\n').filter(Boolean)) git(f.root, 'update-ref', '-d', ref);
+    git(f.root, 'switch', '-q', '-c', 'scratch');
+    await keepRemoteHad(f.engine);
+    git(f.root, 'switch', '-q', 'main');
     expect((await code(() => commitAndPush({ repo: linked, pushOnly: true }))).code).toBe('upstream_rewritten');
     expect(f.tip()).toBe(kept);
     git(f.root, 'worktree', 'remove', '--force', linked);
