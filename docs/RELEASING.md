@@ -110,7 +110,9 @@ re-check, and a "Next step for the agent" block plus a JSON block.
   the same job opens a new incident; a passed review-by date asks for a fix again.
 - **Closing:** nightly-watch closes the issue only when a later scheduled run is
   green with complete evidence and every previously failing job executed. A
-  skipped job never closes it.
+  skipped job never closes it. A run id inside a job's name doesn't count, and a
+  job that was renamed counts as executed when the whole run passed and has a new
+  job for each one gone since the red run.
 - **Re-check after a fix:** `gh workflow run <workflow>.yml --ref master`, then
   `gh workflow run nightly-watch.yml -f run_id=<that scheduled run id>` to preview
   (`-f dry_run=true`) or apply the issue update.

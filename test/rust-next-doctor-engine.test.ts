@@ -72,8 +72,36 @@ describe.skipIf(!PROGRAM)('doctor on the rust-next engine', () => {
     expect(odd.rust_embeddings![1]).toContain("no place for this model's embeddings");
     expect(odd.rust_upkeep![1]).toContain("mail.json can't be read");
     rmSync(join(dir, 'google'), { recursive: true });
+    writeFileSync(join(dir, 'chats.json'), 'half a fi');
+    expect((await checks()).rust_upkeep![1]).toContain("chats.json can't be read");
+    rmSync(join(dir, 'chats.json'));
     expect((await checks()).rust_upkeep![1]).toBe('gbrain autopilot has done nothing since 2026-01-01T00:00:00.000Z');
   }, 60_000);
+
+  test('a remote that can\'t be pulled fails the sync, and doctor names it until it can', async () => {
+    config();
+    const [remote, wiki] = [join(home, 'wiki.git'), join(home, 'wiki')];
+    const cli = async (...args: string[]) => (await run(['bun', '--no-env-file', 'src/cli.ts', ...args])).code;
+    for (const args of [['init', '-q', '--bare', '-b', 'main', remote], ['-C', team, 'push', '-q', remote, 'main'], ['clone', '-q', remote, wiki]]) expect((await run(['git', ...args])).code).toBe(0);
+    expect(await cli('sources', 'add', 'wiki', '--path', wiki)).toBe(0);
+    rmSync(join(dir, 'autopilot.json'), { force: true });
+    const timer = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'autopilot', '--interval', '1'], { env, stdout: 'ignore', stderr: 'ignore' });
+    const upkeep = async (says: string) => {
+      let now = (await checks()).rust_upkeep!;
+      for (const until = Date.now() + 30_000; !now[1].includes(says) && Date.now() < until; await Bun.sleep(500)) now = (await checks()).rust_upkeep!;
+      return now;
+    };
+    try {
+      expect(await upkeep('keeps this brain up to date')).toEqual(['ok', expect.stringContaining('keeps this brain up to date')]);
+      renameSync(remote, `${remote}-away`);
+      expect(await upkeep('nothing taken in from its remote')).toEqual(['warn', expect.stringMatching(/^sync failed at \S+: wiki: nothing taken in from its remote: /)]);
+      expect([await cli('sync', '--source', 'wiki'), await cli('sync', '--source', 'wiki', '--no-pull')]).toEqual([1, 0]);
+      renameSync(`${remote}-away`, remote);
+      expect((await upkeep('keeps this brain up to date'))[0]).toBe('ok');
+    } finally { timer.kill(); await timer.exited; }
+    expect(await cli('sources', 'archive', 'wiki')).toBe(0);
+    rmSync(join(dir, 'autopilot.json'), { force: true });
+  }, 150_000);
 
   test('a folder that is gone fails and pages, and so does an engine that does not start', async () => {
     renameSync(team, `${team}-away`);

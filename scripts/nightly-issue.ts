@@ -10,7 +10,9 @@
  * `nightly-red`): opens it on a red run, updates it while red, reopens it on
  * a flap (recording the run attempt), and closes it only when a later
  * scheduled run is green AND every previously failing job executed and
- * passed (a skipped job never closes an incident).
+ * passed (a skipped job never closes an incident). A run id in a job's name
+ * is not part of its identity, and a renamed job counts as the job it replaced
+ * (`renamedJobs`).
  *
  * `.github/nightly-known-red.tsv` (at most 3 rows) lists known-red and
  * known-skipped cells. A run whose only problems match rows keeps the issue
@@ -239,7 +241,26 @@ export function renderBody(rec: IncidentRecord, assessment: Assessment, exemptio
   return lines.join('\n');
 }
 
-export function planIncident(run: RunInfo, assessment: Assessment, existing: Issue | undefined, lastGreenSha: string | null, repo: string, succeededJobs: string[], evidence?: RunEvidence, today?: string): Plan {
+/** A job's name as a later run would write it: a convergence job carries its run id as the seed. */
+const jobKey = (name: string) => inert(name).replace(/\b\d{9,}\b/g, '<id>');
+
+/**
+ * Previously failing jobs that `jobs`, all of them passed, no longer names while it has a new name for each one gone since
+ * the red run: they were renamed. A job that was skipped, or a red run that can't be read, answers no.
+ */
+async function renamedJobs(client: GitHubClient, previous: IncidentRecord | undefined, jobs: JobInfo[]): Promise<string[]> {
+  const now = new Set(jobs.map(j => jobKey(j.name)));
+  const gone = (previous?.failing ?? []).map(f => f.job).filter(job => !now.has(jobKey(job)));
+  if (!gone.length || jobs.some(j => j.conclusion !== 'success')) return [];
+  const red = await pagedJobs(client, { id: previous!.run_id, run_attempt: previous!.run_attempt }).catch(() => undefined);
+  if (!red?.complete) return [];
+  const before = new Set(red.jobs.map(j => jobKey(j.name)));
+  const replaced = [...before].filter(job => !now.has(job)).length;
+  const fresh = [...now].filter(job => !before.has(job)).length;
+  return fresh >= replaced ? gone.filter(job => before.has(jobKey(job))) : [];
+}
+
+export function planIncident(run: RunInfo, assessment: Assessment, existing: Issue | undefined, lastGreenSha: string | null, repo: string, succeededJobs: string[], evidence?: RunEvidence, today?: string, renamed: string[] = []): Plan {
   const title = `Nightly red: ${inert(run.name, 100)}`;
   const previous = existing ? readJsonBlock<IncidentRecord>(existing.body, JSON_MARKER) : undefined;
   const keepLabels = existing ? labelNames(existing).filter(l => l !== KNOWN_LABEL && l !== LABEL) : [];
@@ -248,7 +269,7 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
   if (assessment.state === 'green') {
     if (!existing || existing.state === 'closed') return { action: 'none', title, labels: [], reason: 'green and no open incident' };
     const prevJobs = [...new Set((previous?.failing ?? []).map(f => f.job))];
-    const notRun = prevJobs.filter(job => !succeededJobs.some(s => inert(s) === job));
+    const notRun = prevJobs.filter(job => !renamed.includes(job) && !succeededJobs.some(s => jobKey(s) === jobKey(job)));
     if (notRun.length) {
       return {
         action: 'none', title, labels: [], issue: existing.number,
@@ -267,7 +288,8 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
     }
     return {
       action: 'close', title, labels: [], issue: existing.number,
-      comment: `Green: scheduled run ${runUrl} (attempt ${run.run_attempt}) passed and every previously failing job executed. Closing.`,
+      comment: `Green: scheduled run ${runUrl} (attempt ${run.run_attempt}) passed and every previously failing job executed`
+        + `${renamed.length ? ` (renamed since: ${renamed.map(j => `\`${inert(j)}\``).join(', ')})` : ''}. Closing.`,
       reason: 'green and previously failing jobs passed',
     };
   }
@@ -350,7 +372,9 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
     `repos/{repo}/actions/workflows/${run.workflow_id}/runs?event=schedule&status=success&per_page=1`).catch(() => ({ workflow_runs: [] }));
   const existing = await findIssueByTitle(client, LABEL, `Nightly red: ${inert(run.name, 100)}`);
   const succeeded = evidence.jobs.filter(j => j.conclusion === 'success').map(j => j.name);
-  const plan = planIncident(run, assessment, existing, greens.workflow_runs[0]?.head_sha ?? null, repo, succeeded, evidence, opts.today);
+  const renamed = assessment.state === 'green' && existing?.state === 'open' && evidence.complete
+    ? await renamedJobs(client, readJsonBlock<IncidentRecord>(existing.body, JSON_MARKER), evidence.jobs) : [];
+  const plan = planIncident(run, assessment, existing, greens.workflow_runs[0]?.head_sha ?? null, repo, succeeded, evidence, opts.today, renamed);
   const fed = run.event === 'schedule' && PUSH_ALLOWLIST[run.name] ? await externalPass(client, repo, run, evidence, { dryRun: opts.dryRun, today: opts.today }) : undefined;
   const flakesClosed = run.event === 'schedule' ? await closeFlakes(client, repo, run, evidence, opts.dryRun) : [];
   if (opts.dryRun) return { plan, assessment, run, evidence, masterRed: fed, flakesClosed };

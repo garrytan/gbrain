@@ -191,6 +191,17 @@ describe('schema_lint', () => {
       expect(result.error).toBe('pack_not_found');
     });
   });
+
+  it('an empty name is a name, not the active pack (#14966)', async () => {
+    await withEnv({ GBRAIN_HOME: tmpDir, GBRAIN_SCHEMA_PACK: undefined }, async () => {
+      for (const pack of ['', ' ']) {
+        expect(await operationsByName.schema_lint!.handler(ctxOf(), { pack })).toEqual({ error: 'pack_not_found', pack });
+      }
+      for (const pack of [undefined, null]) {
+        expect(await operationsByName.schema_lint!.handler(ctxOf(), { pack })).toMatchObject({ ok: true });
+      }
+    });
+  });
 });
 
 // ── schema_graph ──────────────────────────────────────────────────────
