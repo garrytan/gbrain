@@ -198,6 +198,7 @@ test/doctor-image-embedding-coverage.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
 test/doctor-purged-page-facts-count.test.ts
+test/doctor-queue-health-long-job.test.ts
 test/doctor-reached-database-warning.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-second-copy-advice.test.ts
@@ -219,6 +220,7 @@ test/egress-withdrawals-deleted-facts-12833.test.ts
 test/embed-all-every-page-13396.serial.test.ts
 test/embed-backfill-free-model-13159.test.ts
 test/embed-once-per-content-version.serial.test.ts
+test/embed-preparation-counts-as-progress.serial.test.ts
 test/embed-run-breaker-12514.serial.test.ts
 test/embed-skip-facts-takes-13533.test.ts
 test/embed-skip-never-sent-13533.test.ts

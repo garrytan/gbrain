@@ -31,12 +31,14 @@ export const doctorStaleHoursKey = () => 'connectors.doctor_stale_hours';
 export const autoSyncKey = (p: ConnectorProviderName) => `connectors.${p}.auto_sync`;
 export const authErrorAtKey = (p: ConnectorProviderName) => `connectors.${p}.auth_error_at`;
 
-export type ConnectorSourceField = 'watermark_iso' | 'last_sync_at' | 'synced' | 'failed';
+export type ConnectorSourceField = 'watermark_iso' | 'last_sync_at' | 'synced' | 'failed' | 'list_error';
 /** Per-(provider, source) sync state. */
 export const connectorSourceKey = (p: ConnectorProviderName, sourceId: string, field: ConnectorSourceField) =>
   `connectors.${p}.source.${sourceId}.${field}`;
 export const lastSyncAtKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'last_sync_at');
 export const watermarkKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'watermark_iso');
+/** Why the last sync could not read the whole conversation list; empty once a listing completes. */
+export const listErrorKey = (p: ConnectorProviderName, sourceId: string) => connectorSourceKey(p, sourceId, 'list_error');
 /** Pre-per-source scalar; it can only have described the scheduled source. */
 const legacyProviderKey = (p: ConnectorProviderName, field: 'watermark_iso' | 'last_sync_at') => `connectors.${p}.${field}`;
 
