@@ -18,10 +18,15 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { getLastPushOutcome } from '../src/core/brain-repo-durability.ts';
 import { commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
 import { reconcileCheckout } from '../src/core/git/reconcile.ts';
-import { readUpstreamReplaced } from '../src/core/git/upstream-history.ts';
+import { askSync, pushesElsewhere, readUpstreamReplaced } from '../src/core/git/upstream-history.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
 import type { Notice } from '../src/core/agent-output.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { retrySourceParkedPushes } from '../src/core/persistence/git-durability-administration.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
@@ -136,6 +141,16 @@ describe('a save on a managed source', () => {
     expect(remote!.fix!.argv).toEqual(['gbrain', 'sync', 'status', '--source', f.alpha]);
     expect(JSON.stringify(remote)).not.toContain(f.root);
 
+    const fact = await submitRememberMutation(f.ctx(f.alpha), { fact: 'Prefers tea.', kind: 'preference', request_id: crypto.randomUUID() });
+    for (const write of [
+      (ctx: OperationContext) => submitForgetMutation(ctx, 'forget', { id: String(fact.id), request_id: crypto.randomUUID(), wait_ms: 30_000 }),
+      (ctx: OperationContext) => operationsByName.add_timeline_entry!.handler(ctx, { slug: 'second-note', date: '2026-01-02', summary: 'Met.', request_id: crypto.randomUUID(), wait_ms: 30_000 }),
+    ]) {
+      const notices: Notice[] = [];
+      await write({ ...f.ctx(f.alpha), emitNotice: notice => { notices.push(notice); } });
+      expect(notices).toContainEqual(expect.objectContaining({ code: 'git_history_replaced', dedupe_key: f.alpha }));
+    }
+
     const refresh = await code(() => refreshWorktree(f.engine, f.alpha)) as unknown as { code: string; fix: { argv: string[]; user_message: string } };
     expect(refresh.code).toBe('refresh_diverged');
     expect(refresh.fix.argv).toEqual(hold!.fix.argv!);
@@ -212,6 +227,41 @@ describe('a save on a managed source', () => {
     expect(f.tip()).toBe(f.head());
   }), 240_000);
 
+  test('a refresh in a checkout that holds only the newest remote commit gets the rest instead of calling the history replaced', managed(async f => {
+    f.push('alpha/two.md', page('Alpha two', 'From another machine.'));
+    const target = f.push('alpha/three.md', page('Alpha three', 'From another machine.'));
+    git(f.root, 'fetch', '-q', '--depth', '1', f.remote, '+refs/heads/main:refs/remotes/origin/main');
+    expect(git(f.root, 'rev-parse', '--is-shallow-repository')).toBe('true');
+    await refreshWorktree(f.engine, f.alpha);
+    expect(f.head()).toBe(target);
+    expect((await f.engine.getPage('two', { sourceId: f.alpha }))?.compiled_truth).toContain('From another machine.');
+  }), 240_000);
+
+  test('after the take-over a page only the old history had stays, and one repair command makes it writable again', managed(async f => {
+    await f.save('first-note');
+    git(f.upstream, 'commit', '-q', '--allow-empty', '--amend', '-m', 'The new history'); git(f.upstream, 'push', '-q', '--force', 'origin', 'main');
+    await f.save('second-note');
+    const [waits] = (await readSyncStatus(f.engine, f.alpha)).git_push_holds;
+    await f.idle();
+    run(waits!.fix.argv!);
+    await retrySourceParkedPushes(f.engine, f.alpha, false);
+    await f.idle();
+    await refreshWorktree(f.engine, f.alpha);
+    expect((await f.engine.getPage('first-note', { sourceId: f.alpha }))?.compiled_truth).toContain('Saved as first-note.');
+    expect((await readSyncStatus(f.engine, f.alpha)).holds).toMatchObject([{ code: 'file_drift', slug: 'first-note' }]);
+    const again = () => submitPageMutation(f.ctx(f.alpha), { operation: 'put_page', params: { slug: 'first-note', content: page('First', 'Saved again.'), request_id: crypto.randomUUID(), force: true } });
+    const refused = await code(again);
+    expect(refused.suggestion).toContain(`gbrain repair file-drift --source ${f.alpha} --slug first-note --prefer database`);
+    const repair = async (expect?: string) => (await repairRunner(f.engine, { apply: expect !== undefined, logger: f.ctx(f.alpha).logger })).run('file-drift', await resolveRepairScope(f.engine, f.alpha),
+      { explicit: true, sourceFlag: f.alpha, slugs: ['first-note'], prefer: 'database', ...(expect ? { expect } : {}) });
+    expect(await repair((await repair()).preview_hash!)).toMatchObject({ applied: 1, failed: [] });
+    await again();
+    await f.idle();
+    expect(git(f.remote, 'show', 'main:alpha/first-note.md')).toContain('Saved again.');
+    await refreshWorktree(f.engine, f.alpha);
+    expect((await readSyncStatus(f.engine, f.alpha)).holds).toEqual([]);
+  }), 240_000);
+
   test('another machine pushed: the save is merged and pushed as before', managed(async f => {
     f.push('beta/theirs.md', page('Theirs', 'From another machine.'));
     await f.save('first-note');
@@ -248,6 +298,16 @@ describe('a checkout gbrain does not manage', () => {
     expect(readUpstreamReplaced(p.root)).toBeNull();
     expect(save(p, 'more.md').outcome).toBe('pushed');
     expect(git(p.remote, 'ls-tree', '-r', '--name-only', 'main').split('\n')).toEqual(['mine.md', 'more.md', 'one.md', 'two.md']);
+  }), 60_000);
+
+  test('after the printed push of a deleted branch doctor names the command that ends its message', at(async p => {
+    git(p.remote, 'update-ref', '-d', 'refs/heads/main');
+    const refused = await code(() => commitAndPush({ repo: p.root, pushOnly: true }));
+    run(printed(refused.suggestion, 'git -C'));
+    const said = getLastPushOutcome('main', p.root).detail;
+    expect(said).toContain('If the branch is there again already');
+    run(said.slice(said.lastIndexOf('gbrain git commit-push')).split(': it checks')[0]!.split(' '));
+    expect(readUpstreamReplaced(p.root)).toBeNull();
   }), 60_000);
 
   test('a rewind the person already fetched, and one found after the reflog is gone, still wait', at(async p => {
@@ -399,6 +459,25 @@ describe('a checkout gbrain does not manage', () => {
     expect(getLastPushOutcome('main', p.root)?.source).not.toBe('upstream_rewritten');
     run(printed(refused.suggestion, 'gbrain git commit-push'));
     expect(git(p.remote, 'rev-parse', 'refs/heads/backup')).toBe(git(p.root, 'rev-parse', 'HEAD'));
+  }), 60_000);
+
+  test('one repository fetched and pushed at two addresses, with a second push address too, does not get back what was taken out', at(async p => {
+    const mirror = join(p.home, 'mirror.git'), kept = p.tip();
+    git(p.home, 'clone', '-q', '--bare', p.remote, mirror);
+    git(p.root, 'config', 'remote.origin.pushurl', `file://${p.remote}`);
+    git(p.root, 'config', '--add', 'remote.origin.pushurl', mirror);
+    expect(save(p).outcome).toBe('pushed');
+    git(p.remote, 'update-ref', 'refs/heads/main', kept);
+    git(mirror, 'update-ref', 'refs/heads/main', kept);
+    expect((await code(() => save(p, 'more.md'))).code).toBe('upstream_rewritten');
+    expect(p.tip()).toBe(kept);
+  }), 60_000);
+
+  test('the same repository over HTTPS and SSH is one; another host or path is not', at(async p => {
+    const fetched = 'https://github.com/alice-example/brain';
+    const elsewhere = (...push: string[]) => askSync(pushesElsewhere('origin'), args => ({ code: 0, stdout: args.includes('--push') ? push.join('\n') : `${fetched}\n` }));
+    for (const url of [`${fetched}.git`, 'git@github.com:alice-example/brain.git', 'ssh://git@github.com:22/alice-example/brain']) expect(elsewhere(url)).toBe(false);
+    for (const url of ['git@gitlab.com:alice-example/brain.git', 'git@mirror:alice-example/brain.git', 'git@github.com:alice-example/other.git', join(p.home, 'mirror.git')]) expect(elsewhere(url)).toBe(true);
   }), 60_000);
 
   test('pushing to another repository than the one fetched from is not a replaced history', at(async p => {

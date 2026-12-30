@@ -12,12 +12,15 @@
 import { randomUUID } from 'node:crypto';
 import type { GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
-import { detachLostOwner, lostOwnerHeld, lostOwnerIsWorking, lostOwnerWorktrees, moveLostWorkToDatabase, takeLostFileWork, unfinishedLostTopology, type LostOwnerHeld } from '../engine-sql/lost-owner.ts';
+import { COUNTER_IDLE_MS } from '../engine-sql/persistence-journal.ts';
+import { detachLostOwner, lostOwnerClaimSeconds, lostOwnerHeld, lostOwnerWorktrees, moveLostWorkToDatabase, takeLostFileWork, unfinishedLostTopology, type LostOwnerHeld } from '../engine-sql/lost-owner.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
+import { isLockTimeoutError } from '../retry-matcher.ts';
 import { assertWriterAdminState, requireWriterAdminIntent, writerAdminState } from './admin-intent.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { principalAttribution } from './attribution.ts';
+import { CONSUMER_LAPSED_MS } from './consumer-heartbeat.ts';
 import { withCoordinatedWrite } from './context.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { currentVerifiedLocalWriter, existingHostIdFor, registerLocalWriter } from './identity.ts';
@@ -46,10 +49,29 @@ async function lostOwnerReport(engine: BrainEngine, host: string): Promise<{ rep
   if (!worktrees.length) throw opError('invalid_params', `No source of this brain has its folder on computer ${host}.`,
     'Name the owner_host_id of the lost computer, as gbrain sources writer status --json prints it. Nothing changed.', statusFix('Shows which computer holds the folder of each source, read-only.'));
   const owners = [...(await ownerActivity(engine, worktrees)).values()];
-  if (owners.some(owner => owner.live) || await lostOwnerIsWorking(engine, worktrees)) throw opError('owner_unavailable', `Computer ${host} is running gbrain now, so it is not lost.`,
-    'Nothing changed. If that computer was lost a moment ago, wait two minutes and run the command again. To move a source between two computers you still have, use gbrain sources writer transfer.',
+  const claimed = await lostOwnerClaimSeconds(engine, worktrees);
+  const wait = Math.ceil(Math.max(claimed, owners.some(owner => owner.live) ? CONSUMER_LAPSED_MS / 1000 : 0) / 60);
+  if (wait > 0) throw opError('owner_unavailable', claimed > 0 ? `Computer ${host} is in the middle of a save, or was when it stopped, so it does not count as lost yet.` : `Computer ${host} is running gbrain now, so it is not lost.`,
+    `Nothing changed. If that computer was lost a moment ago, wait ${wait} minute${wait === 1 ? '' : 's'} and run the command again. To move a source between two computers you still have, use gbrain sources writer transfer.`,
     statusFix('Shows whether that computer runs gbrain, read-only.'));
   return { worktrees, report: { released: false, lost_owner: host, last_active: owners.map(owner => owner.last_active).filter(at => at !== null).sort().at(-1) ?? null, ...await lostOwnerHeld(engine, worktrees) } };
+}
+
+/** The lost computer may have stopped with the row every save needs still locked: Postgres ends that after `COUNTER_IDLE_MS`. */
+const LOCK_WAIT_MS = 2 * COUNTER_IDLE_MS;
+
+async function releaseWhenFree(engine: BrainEngine, host: string, expectedState?: string): Promise<{ report: LostOwnerReport; moved: WriteRequest[] }> {
+  const until = performance.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      return await releaseLostOwner(engine, host, expectedState);
+    } catch (error) {
+      if (!isLockTimeoutError(error)) throw error;
+      if (performance.now() >= until) throw opError('owner_unavailable', 'A save that another gbrain has not finished holds a lock that this command needs.',
+        'Nothing changed. If the lost computer stopped in the middle of it, Postgres ends its session after five minutes at the latest. Wait that long and run the command again.',
+        { reason: 'database_contention', ...statusFix('Shows which computer holds the folder of each source, read-only.') });
+    }
+  }
 }
 
 async function releaseLostOwner(engine: BrainEngine, host: string, expectedState?: string): Promise<{ report: LostOwnerReport; moved: WriteRequest[] }> {
@@ -112,7 +134,7 @@ export async function runLostOwnerRelease(engine: BrainEngine, params: Record<st
     const { report } = await lostOwnerReport(engine, host);
     return { ...report, action: 'writer_release', apply_command: `gbrain sources writer release --lost-owner ${host} --admin-intent writer_release --expected-state ${state}` };
   }
-  const { report, moved } = await releaseLostOwner(engine, host, await requireWriterAdminIntent(engine, 'writer_release', params));
+  const { report, moved } = await releaseWhenFree(engine, host, await requireWriterAdminIntent(engine, 'writer_release', params));
   const rows = await waitForWrites(engine, moved, config ?? persistenceConsumerConfig(engine) ?? { engine: engine.kind }, FINISH_MS), unfinished = rows.filter(row => row.state !== 'committed');
   const waiting = unfinished.filter(row => row.completed_at === null).length;
   return { ...report, finished: rows.length - unfinished.length,

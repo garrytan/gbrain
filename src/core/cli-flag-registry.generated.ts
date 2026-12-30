@@ -6173,6 +6173,7 @@ people --json
 jobs --terms-url
 bootstrap --private
 sources --approved
+sources --is-shallow-repository
 jobs --view
 post-upgrade --instructions-only
 repos --personal
@@ -6295,6 +6296,7 @@ jobs --max-cost
 connectors --window-days
 doctor --qm
 init --provenance
+repos --is-shallow-repository
 features --force
 retrieval-upgrade --catch-up
 doctor --whole-class
