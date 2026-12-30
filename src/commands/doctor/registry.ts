@@ -574,8 +574,9 @@ function onlyResult(checks: Check[], only: ReadonlySet<string>, unrun: ReadonlyS
  * entry reads through the run's deadline-bound engine with that deadline in
  * its async context, so its statements stop at it (src/core/statement-deadline.ts).
  * An entry past its budget, or whose statement was refused or cancelled at its
- * deadline (even when the check caught the error), reports each check it emits
- * as an unknown naming the budget that limited it; an ops entry that is not
+ * deadline (even when the check caught the error), keeps the checks it finished
+ * before that (`entryChecks`, #14701) and reports each other check it emits as an
+ * unknown naming the budget that limited it; an ops entry that is not
  * applicable on PGLite reports `not_applicable`. Every check carries its
  * entry's `elapsed_ms`. `entries` defaults to the registry.
  */
@@ -619,16 +620,25 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
       }
       const scope: StatementDeadline = { startedAt: started, deadlineAt: budgetMs === null ? null : started + budgetMs, expired: false, memo, runDeadlineAt: ctx.deadline?.deadlineAt ?? null };
       ctx.entryDeadlineAt = scope.deadlineAt ?? undefined;
+      const finished: Check[] = [];
+      ctx.keepFinished = (done) => {
+        const now = Date.now();
+        if (scope.expired || (scope.deadlineAt !== null && now >= scope.deadlineAt)) return;
+        finished.push(...done.map((c) => (c.elapsed_ms === undefined ? { ...c, elapsed_ms: now - started } : c)));
+      };
       const run = withStatementDeadline(scope, () => entry.run(ctx))
         .catch((error: unknown): BudgetExpired => { if (error instanceof StatementDeadlineError || scope.expired) return BUDGET_EXPIRED; throw error; });
       const result = budgetMs === null ? await run : await raceBudget(run, budgetMs);
       ctx.entryDeadlineAt = undefined;
+      ctx.keepFinished = undefined;
       const elapsed = Date.now() - started;
       if (budgetExpired(result) || (scope.expired && result !== STOP_DOCTOR)) {
         if (!applies) continue;
         const shown = limit === 'overall' ? ctx.deadline?.budgetMs ?? budgetMs ?? 0 : budgetMs ?? 0;
-        checks.push(...emitted.map((n) => budgetUnknownCheck(n, elapsed, shown, limit)));
-        if (lastKnown && !CONNECTION_LANE.has(entry)) outcomes.push({ entry, state: 'expired', checks: [], elapsed_ms: elapsed });
+        const kept = [...finished];
+        const measured = new Set(kept.map((c) => c.name));
+        checks.push(...kept, ...emitted.filter((n) => !measured.has(n)).map((n) => budgetUnknownCheck(n, elapsed, shown, limit)));
+        if (lastKnown && !CONNECTION_LANE.has(entry)) outcomes.push({ entry, state: 'expired', checks: kept, elapsed_ms: elapsed });
         continue;
       }
       if (result === STOP_DOCTOR) {

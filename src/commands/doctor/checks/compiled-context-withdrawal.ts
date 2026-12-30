@@ -24,7 +24,7 @@
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix } from '../check-fix.ts';
 import { readBrainRef } from '../../../core/brain-ref.ts';
 import {
@@ -411,7 +411,7 @@ export async function compiledContextWithdrawalChecks(
 
 async function runCompiledContextWithdrawal(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   ctx.progress.heartbeat('compiled_context_withdrawal_stale');
   const { stale, hygiene } = await compiledContextWithdrawalChecks(engine);
   checks.push({ name: 'compiled_context_withdrawal_stale', ...stale });

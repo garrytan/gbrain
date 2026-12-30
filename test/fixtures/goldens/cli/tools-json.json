@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375985,
-    "stdoutSha256": "21a06add56a8988a2cd57e6a95ba8217ee4560b0f3d6aeb3f4d4e0beecdcf423",
+    "stdoutBytes": 376106,
+    "stdoutSha256": "e9b06929c3c59f074b012b5f2997f434bd21323aa9b23701c2ceb81fa733d3c6",
     "toolNames": [
       "remember",
       "entity",
@@ -3347,7 +3347,7 @@
         "scope": "read"
       },
       {
-        "description": "Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. Pass by (source, type or source,type), since or collapse_aliases for live page counts per group instead, with distinct-slug totals so cross-source twins are not double counted.",
+        "description": "Brain statistics (page count, chunk count, etc.) — remote callers see counters over the sources they can read, listed in counted_sources. Pass by (source, type or source,type), since or collapse_aliases for live page counts per group instead, with distinct-slug totals so cross-source twins are not double counted.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -3379,7 +3379,7 @@
         "scope": "admin"
       },
       {
-        "description": "Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters confined to their source grant. Includes a `migrations {pending, pending_fresh_install, partial, wedged, skipped_future}` block from the host migration ledger so remote agents can detect wedged/outstanding host migrations without shelling into the brain host (pending_fresh_install = setup a new brain has not run yet, not a broken upgrade). `computed_at` is when the counters were read: a repeat call within `health.cache_ttl_ms` (default 30000; env GBRAIN_HEALTH_CACHE_TTL_MS; 0 disables) with no page or config change returns the memoized numbers.",
+        "description": "Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters over the sources they can read, listed in `counted_sources`. Includes a `migrations {pending, pending_fresh_install, partial, wedged, skipped_future}` block from the host migration ledger so remote agents can detect wedged/outstanding host migrations without shelling into the brain host (pending_fresh_install = setup a new brain has not run yet, not a broken upgrade). `computed_at` is when the counters were read: a repeat call within `health.cache_ttl_ms` (default 30000; env GBRAIN_HEALTH_CACHE_TTL_MS; 0 disables) with no page or config change returns the memoized numbers.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -3546,7 +3546,7 @@
         "scope": "write"
       },
       {
-        "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.",
+        "description": "Brain identity + counters for thin-client banner — remote callers see counters over the sources they can read, listed in counted_sources. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -7541,7 +7541,7 @@
         "scope": "sources_admin"
       },
       {
-        "description": "List registered sources with page counts and remote_url. remote_url lets a remote MCP caller confirm a source is managed by clone+pull rather than user-supplied path. Results are confined to the caller's resolved source scope (federated read grant > bound source) and carry no marker when rows were withheld, so a listing may be incomplete. Only the trusted local CLI (`gbrain sources list`) sees the full registry.",
+        "description": "List registered sources with page counts and remote_url. remote_url lets a remote MCP caller confirm a source is managed by clone+pull rather than user-supplied path. Results are confined to the caller's resolved source scope (federated read grant > bound source and the federated sources it may name) and carry no marker when rows were withheld, so a listing may be incomplete. Only the trusted local CLI (`gbrain sources list`) sees the full registry.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,

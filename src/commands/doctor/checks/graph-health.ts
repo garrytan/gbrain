@@ -13,7 +13,7 @@ import { quarantineFilterFragment } from '../../../core/quarantine.ts';
 import { entityTypePredicateSql, resolveEntityTypes } from '../../../core/schema-pack/entity-types.ts';
 import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../../../core/types.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry, doctorHealth, doctorSourceIds } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry, doctorHealth, doctorSourceIds } from '../context.ts';
 import { embeddingsDisabled } from '../../../core/embedding-disabled.ts';
 import { formatDoctorBrainScoreCheck } from '../brain-score.ts';
 import { agentFix, checkError } from '../check-fix.ts';
@@ -23,7 +23,7 @@ import { ORPHAN_FULL_SCAN_KEY, countLivePages, estimateOrphanRatio, orphanFullSc
 async function runGraphCoverage(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 9. Graph health (link + timeline coverage on entity pages).
   // dead_links removed in v0.10.1: ON DELETE CASCADE on link FKs makes it always 0.
@@ -263,7 +263,7 @@ export const orphanRatioEntry: DoctorEntry = {
 async function runStaleMentions(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 9c. stale_mentions (#3674, lands PR #3711) — read-only drift surface for
   // by-mention links the current gazetteer no longer produces. Logic lives in
@@ -306,10 +306,12 @@ async function runTimelineHistory(ctx: DoctorContext): Promise<Check[]> {
     if (!only || only.has('timeline_history')) {
       const { timelineHistoryCheck } = await import('./timeline-history.ts');
       checks.push(await timelineHistoryCheck(engine, orphanRatioSourceId));
+      ctx.keepFinished?.(checks);
     }
     // Wave checks registered in doctor/wave-checks.ts rather than inline here.
     const { runWaveChecks } = await import('../wave-checks.ts');
-    for (const finding of await runWaveChecks(engine, { only: 'wave', ids: only, sourceIds: doctorSourceIds(ctx) })) checks.push(finding.check);
+    const keep = (finding: { check: Check }) => ctx.keepFinished?.([finding.check]);
+    for (const finding of await runWaveChecks(engine, { only: 'wave', ids: only, sourceIds: doctorSourceIds(ctx), onFinding: keep })) checks.push(finding.check);
   }
   return checks;
 }
