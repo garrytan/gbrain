@@ -505,15 +505,14 @@ function merge(saved: readonly SavedTurn[], messages: readonly TranscriptMessage
   let i = 0;
   let j = 0;
   for (const [pi, pj] of [...pairs, [saved.length, messages.length] as [number, number]]) {
-    const follows = i;
     const missing: number[] = [];
     for (; i < pi; i++) if (!takenBack(i)) missing.push(i);
-    // A message still being written was saved with its text so far.
+    // A message still being written was saved with its text so far. It keeps its time; one of another time is another message.
     const at = missing[missing.length - 1];
     const next = j < pj ? now[j]! : undefined;
     if (at !== undefined && next && old[at]!.label === next.label && old[at]!.key && next.key.startsWith(old[at]!.key)) {
       const [last, sameMinute] = [at === saved.length - 1, !dated || old[at]!.minute === next.minute];
-      if (old[at]!.chars >= TELLING_CHARS && ((sameMinute && (last || missing.length === 1)) || (last && at === follows))) {
+      if (old[at]!.chars >= TELLING_CHARS && sameMinute && (last || missing.length === 1)) {
         for (const k of missing.slice(0, -1)) out.entries.push({ turn: saved[k]! });
         out.kept += missing.length - 1;
         out.added--;
