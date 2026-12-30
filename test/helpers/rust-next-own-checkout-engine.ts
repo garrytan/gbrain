@@ -293,7 +293,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
         await sync(home);
         git(home, 'push', '-q', '--force', 'origin', `${mine}~1:refs/heads/main`);
         await inOld(home, async e => { await e.executeRaw("UPDATE sources SET config = config - 'upstream_baseline'"); await e.executeRaw('DELETE FROM persistence_worktree_refreshes'); });
-        git(home, 'update-ref', '-d', 'refs/remotes/origin/main');
+        for (const ref of ['refs/remotes/origin/main', ...git(home, 'for-each-ref', '--format=%(refname)', 'refs/gbrain/had', 'refs/worktree/gbrain/had').split('\n').filter(Boolean)]) git(home, 'update-ref', '-d', ref);
         rmSync(join(notes(home), '.git/logs/refs/remotes/origin'), { recursive: true, force: true });
       }
       let is = remote();
