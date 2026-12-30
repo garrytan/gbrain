@@ -32,6 +32,7 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { registerLocalWriter, readLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
+import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { FENCE_GROUP_MAX } from '../src/core/repair/open-facts.ts';
@@ -839,6 +840,26 @@ describe('repair open-facts: a transcript lane\'s fact follows its page', () => 
         expect((await facts(b, 'Orchardline lane fact of no table')).map(f => f.id)).toEqual([loose]);
       }
     }), 240_000);
+
+    if (managed) test('undo closes a fact whose write was still pending when the run stopped and had committed when it resumed', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private']], lane) });
+        const planned = await preview(b, cls), args = ['--created-before', CUT, ...cls, '--apply', '--expect', planned.preview_hash];
+        const open = async () => (await engine.executeRaw(`SELECT id FROM facts WHERE source_id=$1 AND visibility='world' AND expired_at IS NULL`, [b.sourceId])).length;
+        installFaultHook(async point => { if (point === 'consumer:prepared') await Bun.sleep(1_500); });
+        let stopped: Record<string, any>;
+        __setMaintenanceWriteWaitForTests(100);
+        try { stopped = await withEnv({ GBRAIN_WRITE_WAIT_MS: '100' }, () => openFacts(b, args)); } finally { __setMaintenanceWriteWaitForTests(null); installFaultHook(undefined); }
+        expect(stopped.complete).toBe(false);
+        for (let i = 0; i < 200 && !await open(); i++) await Bun.sleep(50);
+        const resumed = await openFacts(b, args);
+        expect([resumed.complete, await open()]).toEqual([true, 1]);
+        const undo = await openFacts(b, ['--undo', resumed.details.ledger]);
+        await openFacts(b, ['--undo', resumed.details.ledger, '--apply', ...(undo.preview_hash ? ['--expect', undo.preview_hash] : [])]);
+        expect(await open()).toBe(0);
+      }
+    }), 180_000);
 
     test(`undo closes a fact whose page's table can no longer be read (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
       for (const engine of engines) {

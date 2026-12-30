@@ -25,9 +25,9 @@
  * and tier; elsewhere the page import does not re-project the fence, so the row is opened in place in the same
  * transaction, before a file in the source's checkout is written, and a row the locked recheck keeps private rolls the
  * whole page write back (`revision_conflict`). Anything not opened is reported `fact_left_private` with its reason and next step, never as applied.
- * writesOf decides the write by where the fact is, not by its class: a transcript lane's fact that its page's table states
- * is opened there, since the next save of the page would close it again (#14900), and one page's rows go in writes of
- * FENCE_GROUP_MAX, so each stays inside a publication's statement time and other saves get in between (#11880).
+ * A transcript lane's fact that its page's table states is opened there too, since the next save of the page would close it
+ * again (#14900), and one page's rows go in writes of FENCE_GROUP_MAX, so each stays inside a publication's statement time
+ * and other saves get in between (#11880).
  *
  * Every write is recorded ahead in the CLI's ledger (an `intent` line, then a `committed` line naming the facts it
  * changed). `--undo <ledger>` previews the facts the ledger opened that are still world and unchanged (skipping one
@@ -149,15 +149,30 @@ export async function countReasons(engine: BrainEngine, sel: Selection): Promise
   return { eligible, excluded };
 }
 
-/** Rows as writes: one per page fence, one per holding slug of database-only rows (at most GROUP_MAX ids each). */
+/**
+ * Sets `fence` on the numbered lane facts whose page's facts table states them at the visibility this run changes and can be
+ * edited; any other lane fact is changed in the database. Decided in the preview and approved with it, so a resumed run,
+ * which reads tables its first part changed, makes the writes that were left and no others.
+ */
+async function markFactsInTables(engine: BrainEngine, mode: Group['mode'], sourceId: string, rows: PlannedRow[]): Promise<void> {
+  const lane = rows.filter(row => !row.fence && row.row_num !== null && row.holder !== null);
+  for (const slug of new Set(lane.map(row => row.holder!))) {
+    const page = (await engine.readPageSnapshot(slug, { sourceId }))?.page;
+    if (!page || isSegmentedPage(page)) continue;
+    const held = lane.filter(row => row.holder === slug);
+    for (const body of [page.compiled_truth, page.timeline]) for (const row of factsStatedIn(body ?? '', held, mode === 'open' ? 'private' : 'world', { slug })) row.fence = true;
+  }
+}
+
+/** Rows as writes: per page fence (FENCE_GROUP_MAX rows each) or holding slug of database-only rows (GROUP_MAX ids each), and class. */
 function groupRows(mode: Group['mode'], sel: Selection, rows: PlannedRow[], upper: number | null): Group[] {
   const groups: Group[] = [];
   const open = new Map<string, Group>();
   for (const row of rows) {
     const slug = row.holder ?? UNPAGED_SLUG;
-    const key = `${row.fence ? 'fence' : 'db'}\0${slug}\0${row.fence ? '' : row.cls}`;
+    const key = `${row.fence ? 'fence' : 'db'}\0${slug}\0${row.cls}`;
     let group = open.get(key);
-    if (!group || (!row.fence && group.facts.length >= GROUP_MAX)) {
+    if (!group || group.facts.length >= (row.fence ? FENCE_GROUP_MAX : GROUP_MAX)) {
       group = { mode, source_id: sel.source_id, slug, fence: row.fence, cls: row.cls, facts: [], selection: sel, upper };
       open.set(key, group);
       groups.push(group);
@@ -165,35 +180,6 @@ function groupRows(mode: Group['mode'], sel: Selection, rows: PlannedRow[], uppe
     group.facts.push({ id: row.id, row_num: row.row_num, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.holder });
   }
   return groups;
-}
-
-/**
- * The writes of the approved groups, in their order. The groups, and so the preview's hash, stay as they were approved. A
- * group is cut by its approved facts alone, and a cut has at most two writes, the database's before the table's, each at its
- * own cursor: a resumed run reads tables its first part changed, and must find every write it left at the same place.
- */
-async function writesOf(engine: BrainEngine, groups: readonly Group[]): Promise<Array<{ group: Group; at: number }>> {
-  const writes: Array<{ group: Group; at: number }> = [];
-  for (const [index, group] of groups.entries()) {
-    const stated = group.fence ? new Set(group.facts) : await factsInTable(engine, group);
-    const size = group.facts.some(f => f.row_num !== null) ? FENCE_GROUP_MAX : GROUP_MAX, cuts = Math.ceil(group.facts.length / size);
-    for (let cut = 0; cut < cuts; cut++) {
-      const facts = group.facts.slice(cut * size, (cut + 1) * size), end = index - 1 + (cut + 1) / cuts;
-      const inTable = facts.filter(f => stated.has(f)), alone = facts.filter(f => !stated.has(f));
-      if (alone.length) writes.push({ group: { ...group, facts: alone }, at: inTable.length ? end - 0.5 / cuts : end });
-      if (inTable.length) writes.push({ group: { ...group, fence: true, facts: inTable }, at: end });
-    }
-  }
-  return writes;
-}
-
-/** The facts of a database-only group that the page's facts table states at the visibility this run changes, where applyFence can change it; any other is changed in the database. */
-async function factsInTable(engine: BrainEngine, group: Group): Promise<Set<FactRef>> {
-  const numbered = group.facts.filter(f => f.row_num !== null && f.holder !== null);
-  const page = numbered.length ? (await engine.readPageSnapshot(group.slug, { sourceId: group.source_id }))?.page : null;
-  if (!page || isSegmentedPage(page)) return new Set();
-  const from = group.mode === 'open' ? 'private' : 'world';
-  return new Set([page.compiled_truth, page.timeline].flatMap(body => factsStatedIn(body ?? '', numbered, from, { slug: group.slug })));
 }
 
 const md5 = (text: string) => createHash('md5').update(text).digest('hex');
@@ -294,6 +280,7 @@ async function planUndo(engine: BrainEngine, scope: RepairScope, sel: Selection,
     if (reason) { skipped[reason] = (skipped[reason] ?? 0) + 1; continue; }
     keep.push({ id: Number(row.id), row_num: rowNum, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.source_markdown_slug, cls: row.cls, fence: row.cls === 'fenced' });
   }
+  await markFactsInTables(engine, 'close', sel.source_id, keep);
   return { groups: groupRows('close', sel, keep, null), skipped: Object.fromEntries(Object.entries(skipped).filter(([, n]) => n > 0)) };
 }
 
@@ -306,7 +293,7 @@ export const openFactsRepair: RepairHandler = {
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
     const { sel, request } = selectionOf(scope, opts);
     const command = previewCommand(sel);
-    const toItems = async (groups: Group[], hash: string): Promise<OpenItem[]> => (await writesOf(engine, groups)).map(({ group, at }) => ({ cursor: { phase: 0, id: at }, source_id: group.source_id, slug: group.slug,
+    const toItems = (groups: Group[], hash: string): OpenItem[] => groups.map((group, index) => ({ cursor: { phase: 0, id: index }, source_id: group.source_id, slug: group.slug,
       chars: 0, action: `${group.mode === 'open' ? 'open' : 're-private'} ${group.facts.length} ${group.cls} fact(s)`, group, hash, ledger: request.ledger, brain_id: scope.brain_id }));
     if (opts?.apply) {
       if (!opts.expect) throw opError('invalid_params', 'gbrain repair open-facts --apply changes only the set a preview printed (opening a fact widens remote reads).',
@@ -320,13 +307,13 @@ export const openFactsRepair: RepairHandler = {
         const upper = approved.items[0]?.upper ?? null;
         if ((await planWindow(engine, sel, OPEN_FACTS_WINDOW_MAX + 1, upper)).some(row => !known.has(row.id))) throw previewChangedError(opts.expect, command);
       }
-      return { items: (await toItems(approved.items, opts.expect)).filter(item => afterCursor(item.cursor, after)), preview_hash: opts.expect, residuals: {} };
+      return { items: toItems(approved.items, opts.expect).filter(item => afterCursor(item.cursor, after)), preview_hash: opts.expect, residuals: {} };
     }
     if (sel.undo) {
       const { groups, skipped } = await planUndo(engine, scope, sel, request.ledger);
       const hash = previewHash(hashParts(scope, sel, groups, null));
       if (groups.length) await saveApprovedSet<Group>(engine, { command: 'open-facts', hash }, groups);
-      return { items: await toItems(groups, hash), preview_hash: hash, residuals: {},
+      return { items: toItems(groups, hash), preview_hash: hash, residuals: {},
         warnings: ['Re-privating restores the label only: anything a remote caller read while these facts were world stays read.',
           ...(request.ledger.unreadable ? [`${request.ledger.unreadable} ledger line(s) could not be read and are not planned.`] : [])],
         listing: listingOf(groups), details: { mode: 'undo', ledger: request.ledger.path, skipped, listed: groups.reduce((n, g) => n + g.facts.length, 0) } };
@@ -334,6 +321,7 @@ export const openFactsRepair: RepairHandler = {
     const size = Math.min(Math.max(1, opts?.limit ?? OPEN_FACTS_WINDOW), OPEN_FACTS_WINDOW_MAX);
     const window = await planWindow(engine, sel, size, null);
     const upper = window.length >= size ? window[window.length - 1]!.id : null;
+    await markFactsInTables(engine, 'open', sel.source_id, window);
     const groups = groupRows('open', sel, window, upper);
     const hash = previewHash(hashParts(scope, sel, groups, upper));
     if (groups.length) await saveApprovedSet<Group>(engine, { command: 'open-facts', hash }, groups);
@@ -342,7 +330,7 @@ export const openFactsRepair: RepairHandler = {
     for (const row of window) if ((samples[row.cls] ??= []).length < 3) samples[row.cls]!.push(row.fact);
     const next = upper === null ? null : `${previewCommand({ ...sel, after: upper })}${opts?.limit ? ` --limit ${size}` : ''}`;
     const notNamed = Object.entries(counts?.eligible ?? {}).filter(([cls]) => !sel.classes.includes(cls));
-    return { items: await toItems(groups, hash), preview_hash: hash,
+    return { items: toItems(groups, hash), preview_hash: hash,
       residuals: Object.fromEntries(Object.entries(counts?.excluded ?? {}).map(([reason, n]) => [`left_private_${reason}`, n])),
       warnings: [
         'Opening a fact widens what remote callers that are not the brain owner can read, and that is one-way for anything they read before an undo. '
