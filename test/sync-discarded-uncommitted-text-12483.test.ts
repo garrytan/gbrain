@@ -141,7 +141,7 @@ for (const backend of testBackends()) {
 
     test('a page saved under the name of a file that was gone is not overwritten when the file comes back', async () => {
       git('mv', 'notes/contacts.md', 'notes/people.md'); await sync({ workingTree: true });
-      await engine.putPage('notes/contacts', { type: 'note', title: 'contacts', compiled_truth: 'Saved by an agent.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'notes' });
+      await engine.putPage('notes/contacts', { type: 'note', title: 'contacts', compiled_truth: 'Saved by an agent.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
       git('reset', '-q', '--hard'); await sync();
       expect((await pages())['notes/contacts']).toBe('Saved by an agent.');
       expect(await sync()).toBe('up_to_date');
