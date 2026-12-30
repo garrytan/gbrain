@@ -6,25 +6,12 @@ import { join, resolve } from 'node:path';
 import postgres from '#postgres'
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
+import { freePortBelowEphemeralRange } from './helpers/free-port.ts';
 import { LEFT_OVERSIZED, runChatPastSizeLimit, SUMMARY_CANARY } from './helpers/openclaw-size-limit-host.ts';
 import { pumpText, waitForText } from './helpers/stream-text.ts';
 
 const host = process.env.GBRAIN_TEST_OPENCLAW_BIN;
 const root = resolve(import.meta.dir, '..');
-
-async function freePortBelowEphemeralRange(): Promise<number> {
-  for (;;) {
-    const port = 20_000 + Math.floor(Math.random() * 12_000);
-    const probe = createServer();
-    const free = await new Promise<boolean>((resolve) => {
-      probe.once('error', () => resolve(false));
-      probe.listen(port, '127.0.0.1', () => resolve(true));
-    });
-    if (!free) continue;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-    return port;
-  }
-}
 
 describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
   test('loads the committed slim bundle from plugins.load.paths, as docs/mcp/OPENCLAW.md sets it up', async () => {

@@ -20,7 +20,7 @@ import { describe, it, expect } from 'bun:test';
 import { execFileSync } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
-import { checkSerialManifest } from '../../scripts/lib/serial-manifest.ts';
+import { checkRepoSerialManifest, checkSerialManifest } from '../../scripts/lib/serial-manifest.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..', '..');
 const SERIAL_SH = resolve(REPO_ROOT, 'scripts/run-serial-tests.sh');
@@ -101,18 +101,8 @@ describe('EXCLUSIVE_FILES (pooled-runner opt-out) guards', () => {
 });
 
 describe('scripts/serial-files.tsv (serial lane manifest)', () => {
-  const trackedSerial = () => execFileSync('git', ['ls-files', 'test'], { cwd: REPO_ROOT, encoding: 'utf-8' })
-    .split('\n').map(f => f.trim()).filter(f => /\.serial\.test\.ts$/.test(f) && !f.startsWith('test/e2e/') && existsSync(resolve(REPO_ROOT, f)));
-  const exclusive = () => [...readFileSync(SERIAL_SH, 'utf-8').matchAll(/^\s*"(test\/[^"]+\.serial\.test\.ts)"\s*$/gm)].map(m => m[1]);
-
   it('lists exactly the serial files on disk, each with a class and a real reason', () => {
-    const errors = checkSerialManifest({
-      manifest: readFileSync(resolve(REPO_ROOT, 'scripts/serial-files.tsv'), 'utf-8'),
-      serialFiles: trackedSerial(),
-      exclusiveFiles: exclusive(),
-      read: path => readFileSync(resolve(REPO_ROOT, path), 'utf-8'),
-    });
-    expect(errors.join('\n\n')).toBe('');
+    expect(checkRepoSerialManifest(REPO_ROOT).join('\n\n')).toBe('');
   });
 
   const header = 'path\tclass\treason\n';

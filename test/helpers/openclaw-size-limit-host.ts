@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { freePortBelowEphemeralRange } from './free-port.ts';
 import { pumpText, waitForText } from './stream-text.ts';
 
 const root = resolve(import.meta.dir, '..', '..');
@@ -74,6 +75,7 @@ export async function runChatPastSizeLimit(host: string, opts: { agent: string; 
   const id = JSON.parse(readFileSync(join(slim, 'openclaw.plugin.json'), 'utf8')).id as string;
   const configPath = join(dir, 'openclaw.json');
   const stateDir = join(dir, '.openclaw');
+  const gatewayPort = await freePortBelowEphemeralRange();
   const env = { PATH: process.env.PATH ?? '', HOME: dir, TMPDIR: dir, GBRAIN_HOME: dir, OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_STATE_DIR: stateDir };
   writeFileSync(configPath, JSON.stringify({
     plugins: { allow: [id], load: { paths: [slim] }, entries: { [id]: { enabled: true, config: opts.plugin ?? {} } }, slots: { contextEngine: id, memory: 'none' } },
@@ -83,7 +85,7 @@ export async function runChatPastSizeLimit(host: string, opts: { agent: string; 
       entries: { [opts.agent]: { workspace } },
     },
     tools: { allow: ['read', 'unfold'] },
-    gateway: { mode: 'local', port: 20_000 + Math.floor(Math.random() * 20_000), bind: 'loopback', auth: { mode: 'none' } },
+    gateway: { mode: 'local', port: gatewayPort, bind: 'loopback', auth: { mode: 'none' } },
     update: { checkOnStart: false },
     models: { mode: 'replace', catalogRefresh: { enabled: false }, providers: { fixture: {
       baseUrl: `http://127.0.0.1:${port}/v1`, api: 'openai-completions', apiKey: 'local-fixture',
