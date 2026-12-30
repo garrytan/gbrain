@@ -184,6 +184,7 @@ function findUnfinishedRootSubjects(text: string): { root: string; arrayStart: n
   }
   if (stack.length === 0 || unclosedStart < 0) return null;
   const root = text.slice(unclosedStart);
+  if (/^\{\s*"subjects"\s*:?\s*$/.test(root)) return { root, arrayStart: root.length };
   const match = /^\{\s*"subjects"\s*:\s*\[/.exec(root);
   return match ? { root, arrayStart: match[0].length } : null;
 }
