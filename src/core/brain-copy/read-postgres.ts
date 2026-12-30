@@ -297,9 +297,9 @@ async function* sources(tx: Reader, seen: Survey): AsyncGenerator<Raw> {
   }
   for (const [table, on] of Object.entries(WITH_ROW)) {
     if (!seen.rows.has(table)) continue;
-    const there = Object.keys(ROWS_OF_PAGE).map(of => `t.${on.table} = '${of}' AND EXISTS (SELECT 1 FROM ${of} r WHERE r.id::text = t.${on.id})`);
+    const there = Object.keys(ROWS_OF_PAGE).map(of => `t.${on.table} = '${of}' AND EXISTS (SELECT 1 FROM ${of} r WHERE r.id = ${asId(`t.${on.id}`)})`);
     for (const r of await tx.executeRaw<Raw>(`SELECT ${on.source}::text AS source, to_jsonb(t)::text AS row FROM ${table} t
-      WHERE NOT (${[...there, `t.${on.table} = 'facts' AND EXISTS (SELECT 1 FROM facts r WHERE r.id::text = t.${on.id})`].join(' OR ')}) ORDER BY 1, 2`)) keep(table, r.source, r.row);
+      WHERE NOT (${[...there, `t.${on.table} = 'facts' AND EXISTS (SELECT 1 FROM facts r WHERE r.id = ${asId(`t.${on.id}`)})`].join(' OR ')}) ORDER BY 1, 2`)) keep(table, r.source, r.row);
   }
   // The copy has less room for these than Postgres: a hash, a name.
   for (const table of ['access_groups', 'access_group_members', 'access_member_sources', 'page_purges', 'fact_withdrawals', 'fact_purges', FOLDER_RULES]) {
@@ -331,6 +331,8 @@ export const WITH_ROW: Record<string, { table: string; id: string; source: strin
   needs_rederive: { table: 'derived_table', id: 'derived_id', source: 't.source_id' },
   owner_only_marks: { table: 'row_table', id: 'row_id', source: 'NULL' },
 };
+/** A row's number that a table keeps as text, as a number again, or null if no row can have it. Compared as text, every row of the brain would be read for each of them. */
+const asId = (column: string) => `(CASE WHEN ${column} ~ '^(0|-?[1-9][0-9]{0,17})$' THEN ${column} END)::bigint`;
 /** What the page of a row is, in SQL over `r`. */
 export const ROWS_OF_PAGE: Record<string, string> = { pages: 'r.id', timeline_entries: 'r.page_id', takes: 'r.page_id', links: 'r.from_page_id', page_versions: 'r.page_id' };
 
