@@ -51,7 +51,7 @@ function stage(root: string, path: string, theirs: Buffer | string = THEIRS) {
   run(root, 'add', '--', path);
 }
 const commit = (root: string, path = NOTE) => withEnv({ GBRAIN_HOME: join(home, 'gbrain-home') }, async () => (await commitGitTargets(root, [path])).get(path));
-const keptRefs = (root: string) => run(root, 'for-each-ref', '--format=%(refname)', 'refs/gbrain').toString().split('\n').filter(Boolean);
+const keptRefs = (root: string) => run(root, 'for-each-ref', '--format=%(refname)', 'refs/gbrain/replaced-staged').toString().split('\n').filter(Boolean);
 /** Git's cleanup takes every object nothing names; then the command in gbrain's line has to print the staged bytes. */
 function comesBack(root: string, path = NOTE) {
   expect(lines()).toHaveLength(1);

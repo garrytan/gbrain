@@ -278,6 +278,7 @@ describe('a checkout gbrain does not manage', () => {
   test('a shallow clone that fetched only the newest commit gets the rest and pushes', at(async p => {
     const shallow = join(p.home, 'shallow');
     git(p.home, 'clone', '-q', '--depth', '1', `file://${p.remote}`, shallow);
+    git(shallow, 'config', 'user.name', 'Example'); git(shallow, 'config', 'user.email', 'example@example.invalid');
     commitFile(p.other, 'two.md', 'Two\n'); commitFile(p.other, 'three.md', 'Three\n'); git(p.other, 'push', '-q');
     git(shallow, 'fetch', '-q', '--depth', '1');
     expect(save({ ...p, root: shallow }).outcome).toBe('pushed');
@@ -287,6 +288,7 @@ describe('a checkout gbrain does not manage', () => {
   test('a shallow clone that cannot get the rest of the history tries again later and settles nothing', at(async p => {
     const shallow = join(p.home, 'shallow');
     git(p.home, 'clone', '-q', '--depth', '1', `file://${p.remote}`, shallow);
+    git(shallow, 'config', 'user.name', 'Example'); git(shallow, 'config', 'user.email', 'example@example.invalid');
     commitFile(p.other, 'two.md', 'Two\n'); commitFile(p.other, 'three.md', 'Three\n'); git(p.other, 'push', '-q');
     git(shallow, 'fetch', '-q', '--depth', '1');
     renameSync(p.remote, `${p.remote}.away`);
