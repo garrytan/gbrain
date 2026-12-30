@@ -20,7 +20,13 @@ export interface SavedKeySnapshot {
 
 interface SyncedGateway { config: AIGatewayConfig | null; modelCache: Map<string, unknown>; savedKeys: SavedKeySnapshot | null }
 
+const gatewayKeys = new Set<string>();
+/** Every key a gateway env has held for these providers in this process, as env entries, so a call still in flight scrubs its own from the error. */
+export const seenGatewayKeys = (): Record<string, string> => Object.fromEntries([...gatewayKeys].map((key, i) => [`GATEWAY_${i}_API_KEY`, key]));
+
+/** Taken each time the gateway gets another `env`. */
 export function savedKeySnapshot(env: Record<string, string | undefined> | undefined, modelsStale = false): SavedKeySnapshot {
+  for (const { env: name } of SAVED_KEY_PROVIDERS) if (env?.[name]) gatewayKeys.add(env[name]!);
   const saved = savedProviderKeys();
   return {
     revision: savedKeysRevision(),
@@ -65,9 +71,9 @@ function fileConfig(): GBrainConfig | null {
 export function syncSavedProviderKeys<S extends SyncedGateway>(state: S): S {
   if (!state.config || !state.savedKeys || state.savedKeys.revision === savedKeysRevision()) return state;
   const cfg = fileConfig();
-  const own = state.config.server_keys && { ...state.config.server_keys, ...serverProviderKeys(cfg) };
+  const own = state.config.server_keys;
   const first = own ? firstSavedKeys() : {};
-  const next = { ...ownEnv(cfg), ...own, ...first };
+  const next = { ...ownEnv(cfg), ...own, ...(own ? serverProviderKeys(cfg) : {}), ...first };
   const env = { ...state.config.env };
   let changed = false;
   for (const { env: name } of SAVED_KEY_PROVIDERS) {
@@ -81,7 +87,7 @@ export function syncSavedProviderKeys<S extends SyncedGateway>(state: S): S {
   const modelsStale = state.savedKeys.modelsStale || changed;
   state.savedKeys = savedKeySnapshot(env, modelsStale);
   if (!changed) return state;
-  state.config = { ...state.config, env, ...(own ? { server_keys: own } : {}) };
+  state.config = { ...state.config, env };
   state.modelCache.clear();
   return state;
 }

@@ -81,9 +81,6 @@ export function serverProviderKeys(cfg: GBrainConfig | null, env: Record<string,
   return Object.fromEntries(SAVED_KEY_PROVIDERS.flatMap(p => own[p.env] ? [[p.env, own[p.env]!]] : []));
 }
 
-/** `server_keys` under names of their own, for scrubbing them from an error beside a different key of the same provider. */
-export const serverKeysToScrub = (keys: Record<string, string> = {}): Record<string, string> => Object.fromEntries(Object.entries(keys).map(([name, key]) => [`SERVER_${name}`, key]));
-
 function withoutSavedKeys(cfg: GBrainConfig | null, env: Record<string, string | undefined>): Record<string, string> {
   const fromConfig: Record<string, string> = {};
   for (const [configKey, name] of CONFIG_API_KEY_ENV) {
