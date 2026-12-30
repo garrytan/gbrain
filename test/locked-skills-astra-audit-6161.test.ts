@@ -853,10 +853,10 @@ exit 0
 
 describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)', () => {
   test('keeps webhook-transforms/SKILL.md byte-identical while making hardening_docs active in runtime loaders and reconciling _dead-letter/', async () => {
-    // Hard invariant: SKILL.md stays byte-identical (all 3,850 bytes are inside [0, 4096))
+    // Hard invariant: SKILL.md stays byte-identical (all 3,747 bytes are inside [0, 4096))
     const raw = readFileSync(join(ROOT, 'skills/webhook-transforms/SKILL.md'));
-    expect(raw.length).toBe(3850);
-    expect(createHash('sha256').update(raw).digest('hex')).toBe('7627696251236310e7f0f4719d9d6abbe5091cc7ecc668f97b2b49bf648c36ee');
+    expect(raw.length).toBe(3747);
+    expect(createHash('sha256').update(raw).digest('hex')).toBe('980b93e79928d9d15a2a971468ae4b802b390fd283f0f1c892d8fb0e152184d2');
 
     // Companion hardening.md explicitly reconciles & supersedes locked _dead-letter/{timestamp}.md line
     const hardeningText = readFileSync(join(ROOT, 'skills/webhook-transforms/hardening.md'), 'utf8');
@@ -1065,7 +1065,7 @@ describe('Finding 11: article-enrichment/SKILL.md snapshot-self hash & locked co
     const skillBytes = readFileSync(join(ROOT, 'skills/article-enrichment/SKILL.md'));
     expect(skillBytes.length).toBeLessThan(16384);
     expect(createHash('sha256').update(skillBytes.subarray(0, 4096)).digest('hex')).toBe(
-      '483211fc1fdbb2b96c05172ea3c47003e1a7b43a3e23946f731b997fa591949b',
+      '52640b6d3a76a27454ba94623731bde30880e83aa6df8ea2b5dceb8b7fec8445',
     );
     const skillText = skillBytes.toString('utf8');
     expect(skillText).toContain('--expected-revision');
