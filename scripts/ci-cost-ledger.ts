@@ -97,7 +97,7 @@ export function jobCostUsd(job: Job): number {
   return Math.ceil(seconds / 60) * (ubicloudVcpus(job.labels) ?? 0) * USD_PER_VCPU_MINUTE;
 }
 
-async function pool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
