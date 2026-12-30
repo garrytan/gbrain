@@ -436,6 +436,42 @@ for (const kind of testBackends()) {
       });
     });
 
+    test('a server key changed in config.json while the typed one is used is taken up afterwards, and stays out of errors', async () => {
+      const rotated = 'fake-rotated-key-3333333333333333'; // never saved: every key that was once read from the vault is scrubbed anyway
+      await withEnv(env(), async () => {
+        await start({ ...anthropic.config, anthropic_api_key: SERVER });
+        await type('anthropic');
+        await anthropic.call();
+        expect(used()).toEqual([TYPED]);
+        writeConfig({ ...anthropic.config, anthropic_api_key: rotated });
+        await anthropic.call();
+        await post('anthropic:default/revoke', {});
+        refuse = rotated;
+        const failure = () => anthropic.call().then(() => '', e => [e.message, e.stack, e.cause?.message, e.cause?.responseBody].join());
+        const first = await failure();
+        expect(calls.at(-1)).toBe(rotated);
+        beforeAnswer = async () => { beforeAnswer = async () => {}; await type('anthropic'); await anthropic.call(); };
+        const second = await failure();
+        for (const text of [first, second]) {
+          expect(text).not.toBe('');
+          for (const key of [TYPED, SERVER, rotated]) expect(text).not.toContain(key);
+        }
+      });
+    });
+
+    test('a client that resolves the Anthropic key itself keeps the key a gateway was given', async () => {
+      await withEnv(env(), async () => {
+        await start({ ...anthropic.config, anthropic_api_key: SERVER });
+        await type('anthropic');
+        expect(resolveAnthropicKey()).toBe(TYPED);
+        const given = 'fake-given-key-2222222222222222';
+        configureGateway({ ...anthropic.config, env: { ANTHROPIC_API_KEY: given } });
+        expect(resolveAnthropicKey()).toBe(given);
+        await start({ ...anthropic.config, anthropic_api_key: SERVER });
+        expect(resolveAnthropicKey()).toBe(TYPED);
+      });
+    });
+
     test('what GBrain says about the key in effect fits', async () => {
       await withEnv(env({ OPENAI_API_KEY: SERVER }), async () => {
         await start({ ...openai.config, openai_api_key: SECOND });

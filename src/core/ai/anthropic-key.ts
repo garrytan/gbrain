@@ -46,6 +46,8 @@ function engineAnthropicKey(): string | null | undefined {
  * `ANTHROPIC_API_KEY`). Cleared by the gateway reset paths via the stash.
  */
 let _gatewayEnvKeySnapshot: string | undefined;
+/** The gateway was given its own keys (no `server_keys`), so a saved key that goes first doesn't replace them here either. */
+let _gatewayHasOwnKeys = false;
 
 /**
  * Push seam for `configureGateway()`: stash the gateway env's Anthropic key
@@ -57,7 +59,9 @@ let _gatewayEnvKeySnapshot: string | undefined;
  */
 export function stashGatewayAnthropicKeyFromEnv(
   env: Record<string, string | undefined> | undefined,
+  ownKeys = false,
 ): void {
+  _gatewayHasOwnKeys = ownKeys && !!env?.ANTHROPIC_API_KEY;
   const key = env?.ANTHROPIC_API_KEY;
   // A saved key, also one stopped since `env` was built, is read from the vault at each call instead, so removing it takes effect at once.
   _gatewayEnvKeySnapshot = key !== process.env.ANTHROPIC_API_KEY && !Object.values(seenSavedKeys()).includes(key ?? '') ? key : undefined;
@@ -113,7 +117,7 @@ export function resolveAnthropicKey(): string | undefined {
   const scoped = engineAnthropicKey();
   if (scoped !== undefined) return scoped ?? undefined;
   if (unscopedInEmbeddedProcess()) return undefined;
-  const first = firstSavedKeys().ANTHROPIC_API_KEY;
+  const first = _gatewayHasOwnKeys ? undefined : firstSavedKeys().ANTHROPIC_API_KEY;
   if (first) return first;
   if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY;
   if (_gatewayEnvKeySnapshot) return _gatewayEnvKeySnapshot;
