@@ -260,7 +260,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect(await heardOf(home, 'bob', slugs)).toEqual(there);
     const out = await returns(home);
     expect(out).toContain('Those who read them before read the new text now');
-    for (const slug of ['atoms/from-board', 'notes/retold', 'notes/from-goes']) expect(out).toContain(`desk/${slug}: it was made from other pages`);
+    for (const slug of ['notes/retold', 'notes/from-goes']) expect(out).toContain(`desk/${slug}: it was made from other pages`);
     const now = await limits(home);
     const [olds, made] = [new Set(was.map(p => p.slug)), now.filter(p => !was.some(o => o.slug === p.slug))];
     // What was made from another page is hidden with it, so it doesn't open by itself.
@@ -288,6 +288,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     await change('notes/for-team', 'visibility: private\nreadable_by: ["member:dana-example"]\n');
     await change('notes/for-erin', 'visibility: private\nreadable_by: ["member:erin-example"]\n');
     await change('notes/world-for-bob', '');
+    await change('board/idea', 'readable_by: []\n');
     await change('board/for-dana', 'visibility: private\n');
     expect((await as({ local: true }, 'put_page', { slug: 'board/minutes', source_id: 'desk', content: plain('board/minutes', 'visibility: world\n'), force: true })).answer).toBeUndefined();
     await remove('notes/for-dana', { purge: true, force: true });
@@ -311,7 +312,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect(said).toContain('desk/page/ruled: this page is new in a folder with a rule, and is private too');
     const now = new Map((await sql(home, "SELECT source_id || '/' || slug AS name, frontmatter->'readable_by' AS list, frontmatter->>'visibility' AS visibility, deleted_at IS NOT NULL AS deleted FROM pages")).map(p => [p.name as string, [p.list, p.visibility, p.deleted]]));
     const [bobs, danas, teams] = [['member:bob'], ['member:dana-example'], ['group:team']];
-    expect(Object.fromEntries(['desk/notes/for-bob', 'desk/notes/for-team', 'desk/notes/for-erin', 'desk/notes/world-for-bob', 'desk/board/for-dana', 'desk/board/minutes', 'desk/notes/for-dana', 'desk/page/ruled', 'desk/board/inner/plan', 'desk/board/unchanged', 'desk/notes/named-there', 'shelf/partners/deal', 'shelf/notes/secret-for-bob'].map(n => [n, now.get(n)]))).toEqual({
+    expect(Object.fromEntries(['desk/notes/for-bob', 'desk/notes/for-team', 'desk/notes/for-erin', 'desk/notes/world-for-bob', 'desk/board/for-dana', 'desk/board/minutes', 'desk/board/idea', 'desk/notes/for-dana', 'desk/page/ruled', 'desk/board/inner/plan', 'desk/board/unchanged', 'desk/notes/named-there', 'shelf/partners/deal', 'shelf/notes/secret-for-bob'].map(n => [n, now.get(n)]))).toEqual({
       'desk/notes/for-bob': [bobs, null, false],
       // Somebody else was let in there. This brain doesn't take that from a save, and the readers from before were taken off.
       'desk/notes/for-team': [teams, 'private', false],
@@ -319,6 +320,8 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
       'desk/notes/world-for-bob': [bobs, 'world', false],
       'desk/board/for-dana': [danas, null, false],
       'desk/board/minutes': [null, null, false],
+      // This brain never locks its owner out of a page.
+      'desk/board/idea': [['alice'], 'private', false],
       'desk/notes/for-dana': [null, 'private', false],
       'desk/page/ruled': [null, 'private', false],
       'desk/board/inner/plan': [null, null, true],
@@ -328,6 +331,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
       'shelf/notes/secret-for-bob': [bobs, 'private', false],
     });
     expect(was.length).toBe(PAGES.length);
+    expect(Object.values(after).flat()).not.toContain('board/idea');
     for (const member of MEMBERS) expect([member, after[member]!.filter(s => !reads[member]!.includes(s))]).toEqual([member, []]);
   }, 600_000);
 

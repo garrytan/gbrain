@@ -458,7 +458,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect([said.code, said.err]).toEqual([0, expect.any(String)]);
     const now = await limits();
     const text: Row = { 'notes/listed': 'Now Bob reads more.', 'notes/listed-by-hand': 'By hand, Bob reads more.', 'ruled/one': 'Now it says more.', 'ruled/by-hand': 'By hand it says more.' };
-    expect(now).toEqual([...was.map(p => ({ ...p, ...(text[p.slug] ? { text: expect.stringContaining(text[p.slug]) } : {}) })), { slug: 'ruled/new', text: expect.stringContaining('It is new.'), list: null, readers: null, rules: ['vault:r1'], visibility: 'private' }].sort((a, b) => (a.slug < b.slug ? -1 : 1)));
+    expect(now).toEqual([...was.map((p): Row => ({ ...p, ...(text[p.slug] ? { text: expect.stringContaining(text[p.slug]) } : {}) })), { slug: 'ruled/new', text: expect.stringContaining('It is new.'), list: null, readers: null, rules: ['vault:r1'], visibility: 'private' }].sort((a, b) => (a.slug < b.slug ? -1 : 1)));
     expect(said.err).toContain('vault/ruled/new: this page is new in a folder with a rule, and is private too');
     // On the Rust engine nothing of theirs was committed but by the owner. What was changed there waits in its file for him, as after any save here.
     const { status, ...rest } = repository(home), { status: _s, ...then } = during;

@@ -57,14 +57,22 @@ export function aboutLimited({ pages: there, folder_rules, readers }: Limited): 
   ];
 }
 
-function limitOf(c: Change): Limit | null {
+function before(c: Change): Limit | null {
   const row = c.page?.kept?.postgres;
   if (!row) return null;
-  const was = JSON.parse(row) as Raw, rules = (was.folder_rule_ids ?? []) as string[], frontmatter = (was.frontmatter ?? {}) as Raw;
-  return rules.length || 'readable_by' in frontmatter ? { source: s(was.source_id), type: s(was.type), frontmatter, rules } : null;
+  const was = JSON.parse(row) as Raw;
+  return { source: s(was.source_id), type: s(was.type), frontmatter: (was.frontmatter ?? {}) as Raw, rules: (was.folder_rule_ids ?? []) as string[] };
 }
-/** What gbrain made from other pages, or says it was. It can be hidden with those, whatever it says itself. */
-const isMadeFromOthers = ({ type, frontmatter: f }: { type: string; frontmatter: Raw }) => ['atom', 'question'].includes(type) || 'derived_from' in f || (type === 'concept' && f.synthesized_by != null) || (type === 'event' && s(f.captured_via).startsWith('life-chronicle:'));
+function limitOf(c: Change): Limit | null {
+  const was = before(c);
+  return was && (was.rules.length || 'readable_by' in was.frontmatter) ? was : null;
+}
+type Kind = Pick<Limit, 'type' | 'frontmatter'>;
+/** Atoms, questions and concepts that gbrain wrote: private unless they say `world`. */
+const isDerived = ({ type, frontmatter: f }: Kind) => ['atom', 'question'].includes(type) || (type === 'concept' && f.synthesized_by != null);
+/** It can be hidden with the pages it was made from, whatever it says itself. */
+const isMadeFromOthers = (p: Kind) => isDerived(p) || 'derived_from' in p.frontmatter || (p.type === 'event' && s(p.frontmatter.captured_via).startsWith('life-chronicle:'));
+const saidPrivate = (p: Kind) => isPrivacyDerivationPrivate(p) || (isDerived(p) && p.frontmatter.visibility !== 'world');
 
 /**
  * A page as it comes back: one that was limited is private until the end, also if somebody opened it there, and has its list of readers in its file again.
@@ -90,11 +98,13 @@ export async function giveBack(engine: BrainEngine, reading: Reading, { changes,
     if (!c.page || !c.current) continue;
     const { source, slug } = c.page, name = nameOf(c.page), was = limitOf(c);
     if (!isCopied(c.number)) { if (c.private && !c.page.deleted_at) added.push({ id: c.number, source, slug }); continue; }
+    const old = before(c);
+    if (old && c.private && !saidPrivate(old) && isMadeFromOthers(old)) { stays(name, 'it was made from other pages. It was changed on the Rust engine and is private here now, for you alone'); continue; }
     if (!was) continue;
     if (c.private !== true) stays(name, 'it is open there, and here only its former readers read it');
-    if (isPrivacyDerivationPrivate(was)) continue;
+    if (saidPrivate(was)) continue;
     const now = typeof c.file === 'string' ? parseMarkdown(c.file) : null;
-    if (isMadeFromOthers(was) || (now && isMadeFromOthers(now))) { stays(name, 'it was made from other pages, and only certain readers read it before. It is private here now, for you alone'); continue; }
+    if (isMadeFromOthers(was) || (now && isMadeFromOthers(now))) { stays(name, 'it says that it was made from other pages now, so it is private here, for you alone'); continue; }
     if (refused.has(name)) { stays(name, 'only certain readers read it before. It is private here now, for you alone'); continue; }
     const isBack = await writeRows(engine, async tx => {
       const sealed = await sealedOf(tx, [c.number]);
