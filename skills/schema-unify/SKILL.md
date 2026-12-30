@@ -24,6 +24,8 @@ triggers:
   - "what does the canonical taxonomy look like"
   - "consolidate page types"
   - "retype pages to canonical"
+  - "too many categories"
+  - "one layout for all categories"
 ---
 
 # Schema Unification (gbrain-base → gbrain-base-v2)

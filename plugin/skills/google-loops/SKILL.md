@@ -18,6 +18,15 @@ triggers:
   - "unanswered email"
   - "set up email ingestion"
   - "gbrain waiting"
+  - "promises I haven't kept"
+  - "what did I promise"
+  - "mark the thread handled"
+  - "who haven't I replied to"
+  - "did I ever reply to"
+  - "unanswered in my inbox"
+  - "scan my inbox for"
+  - "who needs an email back from me"
+  - "emails I left hanging"
 tools:
   - open_loops
   - loops_close

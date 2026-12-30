@@ -9,6 +9,10 @@ triggers:
   - "filing rules"
   - "create new page"
   - "which directory"
+  - "which folder"
+  - "file by subject"
+  - "put it with similar entries"
+  - "where should this be filed"
 tools:
   - search
   - get_page

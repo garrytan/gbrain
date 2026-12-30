@@ -5,6 +5,18 @@ triggers:
   - "ingest this"
   - "save this to brain"
   - "process this meeting"
+  - "file these attachments"
+  - "save these files"
+  - "save this upload"
+  - "keep this attachment"
+  - "sort what I just shared"
+  - "import what I just sent"
+  - "save this batch"
+  - "I dropped in some files, sort them out"
+  - "file it wherever it fits"
+  - "slot these in"
+  - "forwarded you an email chain with attachments"
+  - "sent you a messy folder"
 tools:
   - search
   - get_page
@@ -20,7 +32,7 @@ writes_to:
   - concepts/
   - meetings/
   - sources/
-when_to_use: "Use when the user asks: \"ingest this\", \"save this to brain\", \"process this meeting\"."
+when_to_use: "Use when the user asks: \"ingest this\", \"save this to brain\", \"process this meeting\", \"file these attachments\", \"save these files\"."
 ---
 
 If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).
