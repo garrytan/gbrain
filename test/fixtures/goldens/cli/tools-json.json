@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 375897,
-    "stdoutSha256": "f995be5d136bc102475b30a9fb68ec4ee376ba871e475cde4558ee9ab2ba4209",
+    "stdoutBytes": 376106,
+    "stdoutSha256": "e9b06929c3c59f074b012b5f2997f434bd21323aa9b23701c2ceb81fa733d3c6",
     "toolNames": [
       "remember",
       "entity",
@@ -530,7 +530,7 @@
         "scope": "write"
       },
       {
-        "description": "Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.",
+        "description": "Read a page, or many in one call; `section`/`grep` reads one part of each. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -605,7 +605,7 @@
               "type": "boolean"
             },
             "context": {
-              "description": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).",
+              "description": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, over many pages 0; max 5).",
               "type": "number"
             },
             "context_lines": {
@@ -625,7 +625,7 @@
               "type": "boolean"
             },
             "grep": {
-              "description": "Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner \"a|b\" also matches either side), with line numbers and total_matches.",
+              "description": "Only paragraphs with this text (any case, no regex; \"a|b\": either); `context`:1 adds those beside.",
               "type": "string"
             },
             "include_content": {
@@ -690,8 +690,18 @@
               "type": "string"
             },
             "slug": {
-              "description": "Page slug.",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ],
+              "description": "Slug; many: [slugs] or \"chats/*\"."
             },
             "source_id": {
               "description": "One source, or '__all__'.",

@@ -243,7 +243,8 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
     if (effect.recovery) await upgradeRecoveryStaging(engine, 'persistence_effects', effect.id, effect.worktree_id!, 'forward');
     await stageStreamedMirror(engine, effect, hostId, hooks.content, hooks.between);
     await engine.transaction(async tx => {
-    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true),set_config('statement_timeout','5s',true)");
+    // It writes the file under the counter lock, so it keeps the session's own idle bound (`ENSURE_COUNTERS_BOUNDED_SQL`).
+    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true),set_config('statement_timeout','5s',true),set_config('gbrain.idle_bound','own',true)");
     const binding = await guardEffectSource(tx, effect, hostId);
     await lockCounters(tx, ['brain', `worktree:${effect.worktree_id}`]);
     const current = await lockedEffect(tx, effect);

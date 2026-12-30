@@ -348,6 +348,8 @@ export interface PageFilters {
    * nothing, unlike OFFSET over a tie cluster.
    */
   slugAfter?: string;
+  /** With `slugAfter`: that row's source, so a listing over several sources resumes between two pages of one slug. */
+  slugAfterSource?: string;
   /**
    * Prefix-match filter on slug. Implemented as `WHERE slug LIKE prefix || '%'`
    * in both engines so it uses the (source_id, slug) UNIQUE constraint's btree
@@ -358,6 +360,8 @@ export interface PageFilters {
   slugPrefix?: string;
   /** More literal prefixes whose pages are listed too, with `slugPrefix`: one name stored under another spelling (see ops/slug-params.ts). */
   slugPrefixAlso?: string[];
+  /** Only slugs that fit one of these patterns, where `*` is any run of characters and all else is literal. */
+  slugPatterns?: string[];
   /** Literal slug prefixes to omit before ordering/pagination. Opt-in: ordinary listings remain unrestricted. */
   excludeSlugPrefixes?: string[];
   /**

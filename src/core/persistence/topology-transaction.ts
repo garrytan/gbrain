@@ -24,7 +24,8 @@ export async function topologyTransaction<T>(engine: BrainEngine, run: (tx: Brai
   if (!release) throw new PoolCapacityError();
   try {
     return await engine.transaction(async tx => {
-      await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true),set_config('statement_timeout','5s',true)");
+      // A lifecycle change hashes and moves folders and runs Git under the counter lock, so it keeps the session's own idle bound (`ENSURE_COUNTERS_BOUNDED_SQL`).
+      await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true),set_config('statement_timeout','5s',true),set_config('gbrain.idle_bound','own',true)");
       return scoped(engine, tx, run);
     });
   } catch (error) {
