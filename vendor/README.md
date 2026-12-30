@@ -239,6 +239,9 @@ statements hung for minutes. With the patch:
 - `Postgres.onquery` lets a caller learn whether a statement it issued was ever
   sent, which decides between "nothing was saved" and "it isn't known"
   (`src/core/call-reach.ts`).
+- Every error the driver raises, or gets from its sockets, carries the symbol
+  `gbrain.ofDatabase`, so that GBrain can tell a lost database from a lost model
+  or service by where the error came from and not by its words.
 
 (`test/outage-calls-end-13838.test.ts`)
 

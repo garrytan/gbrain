@@ -904,8 +904,16 @@ budget, and so does one that declared a longer `statement_timeout`.
 
 A write refused before anything of it was sent says `Nothing was saved` and
 carries `not_admitted: true`. One whose statement may have reached the server
-never says that: repeat it with the same `request_id`, which is saved once. A
-stdio call that can't read which source it belongs to because the database is
+never says that: repeat it with the same `request_id`, which is saved once. On
+PGLite every statement counts as sent.
+
+Only an error the database raised is reported as a database outage: the driver
+marks its errors where they are thrown, and a SQLSTATE counts too. A write that
+saved something and then lost a model or another service names that failure
+instead, whatever its text says, and tells you to read what it was to change
+before you repeat it (`src/core/call-reach.ts`).
+
+A stdio call that can't read which source it belongs to because the database is
 gone is refused, not run against `default`.
 
 <a id="pg-connection-desync"></a>**`pg_connection_desync`** (warn). A statement's

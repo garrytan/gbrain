@@ -7,7 +7,7 @@ import Stream from 'node:stream'
 import { performance } from '../polyfills.js'
 
 import { stringify, handleValue, arrayParser, arraySerializer } from './types.js'
-import { Errors, PostgresError } from './errors.js'
+import { Errors, PostgresError, markOfDatabase } from './errors.js'
 import Result from './result.js'
 import Queue from './queue.js'
 import { Query, CLOSE } from './query.js'
@@ -664,6 +664,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
 
   function error(err) {
+    markOfDatabase(err)
     if (cancelMessage)
       cancelError = err
     if (connection.queue === queues.connecting && options.host[retries + 1])
@@ -677,6 +678,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
 
   function errored(err) {
+    markOfDatabase(err)
     if (cancelMessage)
       cancelError = err
     stream && (stream.destroy(err), stream = null)

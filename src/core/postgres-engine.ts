@@ -117,6 +117,7 @@ import { assertWorkerReachesDatabaseOf, workerNeedsPool } from './postgres-engin
 import { keepAddress } from './pg-address.ts'; import { assertSameAddress, EngineHome, rememberAddress, rememberedAddress, routeFor } from './postgres-engine/remembered-address.ts';
 import { holdSearchConnection } from './search/connection-budget.ts';
 import { traceSqlOptions } from './sql-trace.ts';
+import { ofDatabase } from './call-reach.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from './postgres-engine/cancellation.ts';
 import { runBoundedStatement, runDeadlineRead } from './postgres-engine/bounded-statement.ts';
@@ -427,7 +428,7 @@ function markCallerCancelled(err: unknown): void {
   try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
 }
 const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
-const disconnectedDuringConnect = () => Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' });
+const disconnectedDuringConnect = () => ofDatabase(Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }));
 export class PostgresEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
   private vectorIterativeScan?: Promise<boolean>;
@@ -513,11 +514,11 @@ export class PostgresEngine implements BrainEngine {
     // module / never-connected path (style 'module' or null) keeps the legacy
     // getConnection() behavior.
     if (this._connectionStyle === 'instance') {
-      throw new GBrainError(
+      throw ofDatabase(new GBrainError(
         'No database connection',
         'instance connection pool was torn down (socket reaped or mid-process disconnect)',
         'Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.',
-      );
+      ));
     }
     return assertSameAddress(this._savedConfig, db.getConnection());
   }
