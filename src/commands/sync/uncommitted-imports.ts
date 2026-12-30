@@ -2,9 +2,10 @@
  * #12483: what a classic sync left in the brain from files nobody had committed, so the next sync can follow the user
  * when that text is discarded. Git names no change then: the file is what the last commit says, and only the page differs.
  *
- * One config row per source keeps, per checkout, each such file with the content hash of the page the sync wrote
+ * One config row per source keeps, per checkout, each such file with the revision of the page the sync wrote
  * (`null`: its page went because the file was gone). A later sync that finds the file back at its committed state
- * imports it again, only while the page still is what the sync wrote. It deletes nothing: the page of a file that was
+ * imports it again, only while nothing changed the page since (its text, title, type, tags or frontmatter, a
+ * private mark included). It deletes nothing: the page of a file that was
  * never committed may be the last copy of its text, so it stays and is named once.
  */
 import { existsSync } from 'node:fs';
@@ -15,23 +16,30 @@ import { shellQuote } from '../../core/shell-quote.ts';
 import type { ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import { sanitizePathForDisplay } from '../../core/sync.ts';
 import { gitAsync } from '../../core/sync-git.ts';
+import type { SyncResult } from '../sync.ts';
 
 const recordKey = (sourceId: string) => `sync.uncommitted_imports.${sourceId}`;
 const GONE_SHOWN = 10;
 
 type Entries = Record<string, string | null>;
-type LivePage = { path: string; slug: string; hash: string | null };
+type LivePage = { path: string; slug: string; revision: string | null };
 
 export interface UncommittedImports {
   /** Git paths back at their committed state whose page still holds the discarded text. */
   readonly restore: string[];
   /** Reads what the pages are before the run changes them. */
   begin(): Promise<void>;
-  /** Writes the record for the next sync; `processed` and `imported` answer by the page's source path (and slug). */
-  settle(run: { processed: (path: string) => boolean; imported: (path: string, slug: string) => boolean }): Promise<void>;
+  /** Notes the page this sync just wrote from the file at source path `path`, before anything else can change it. */
+  wrote(path: string): Promise<void>;
+  /**
+   * Writes the record for the next sync. `processed` answers by the page's source path; `finished` when the sync
+   * moved on, past a discarded file it could not import too: the failure ledger names that one, and no sync tries it again.
+   */
+  settle(run: { processed: (path: string) => boolean; finished: boolean }): Promise<void>;
 }
 
-export const NOTHING_RAN = { processed: () => false, imported: () => false };
+export const syncFinished = (result: SyncResult | undefined): boolean => !!result && result.status !== 'blocked_by_failures' && result.status !== 'partial';
+export const NOTHING_RAN = { processed: () => false, finished: true };
 
 async function readRecord(engine: BrainEngine, sourceId: string): Promise<Record<string, Entries>> {
   const raw = await engine.getConfig(recordKey(sourceId));
@@ -56,7 +64,7 @@ export async function openUncommittedImports(engine: BrainEngine, input: {
 }): Promise<UncommittedImports> {
   const { sourceId, gitRoot, tree, pagePath } = input;
   const livePages = async (paths: string[]): Promise<Map<string, LivePage>> => new Map(paths.length === 0 ? [] : (await engine.executeRaw<LivePage>(
-    'SELECT source_path AS path, slug, content_hash AS hash FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND source_path = ANY($2::text[]) ORDER BY id DESC',
+    'SELECT source_path AS path, slug, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND source_path = ANY($2::text[]) ORDER BY id DESC',
     [sourceId, paths.map(pagePath)])).map(page => [page.path, page]));
 
   const known = new Map(Object.entries((await readRecord(engine, sourceId))[gitRoot] ?? {}));
@@ -73,29 +81,32 @@ export async function openUncommittedImports(engine: BrainEngine, input: {
   const pagesBack = await livePages(back);
   const restore = back.filter(path => {
     const page = pagesBack.get(pagePath(path)), wrote = known.get(path);
-    return wrote === null ? !page : page?.hash === wrote;
+    return wrote === null ? !page : page?.revision === wrote;
   });
   const waiting = new Set(restore);
 
-  const candidates = [...dirty];
+  const candidates = new Map([...dirty].map(path => [pagePath(path), path]));
+  const written: Entries = {};
   let before = new Map<string, LivePage>();
   return {
     restore,
-    async begin() { before = await livePages(candidates); },
+    async begin() { before = await livePages([...dirty]); },
+    async wrote(key) {
+      const path = candidates.get(key);
+      const revision = path === undefined ? null : (await livePages([path])).get(key)?.revision;
+      if (path !== undefined && revision) written[path] = revision;
+    },
     async settle(run) {
       const next = new Map(known);
       for (const path of ignored) next.delete(path);
-      for (const path of back) if (!waiting.has(path) || run.processed(pagePath(path))) next.delete(path);
-      const after = await livePages([...candidates, ...gone]);
-      for (const path of candidates) {
-        const key = pagePath(path), page = after.get(key);
-        if (page) { if (page.hash && (run.imported(key, page.slug) || (!before.has(key) && run !== NOTHING_RAN))) next.set(path, page.hash); }
-        else if (before.has(key)) next.set(path, null);
-      }
+      for (const path of back) if (!waiting.has(path) || run.finished || run.processed(pagePath(path))) next.delete(path);
+      for (const [path, revision] of Object.entries(written)) next.set(path, revision);
+      const after = await livePages([...dirty, ...gone]);
+      for (const [key, path] of candidates) if (before.has(key) && !after.has(key) && !onDisk(path)) next.set(path, null);
       const left = gone.flatMap(path => {
         const page = after.get(pagePath(path)), wrote = known.get(path);
         next.delete(path);
-        return page && page.hash === wrote ? [{ path, slug: page.slug }] : [];
+        return page && page.revision === wrote ? [{ path, slug: page.slug }] : [];
       });
       if (left.length) {
         serr(`[sync] ${left.length} page(s) came from files that were imported uncommitted and are now neither on disk nor in Git. ` +
@@ -103,7 +114,7 @@ export async function openUncommittedImports(engine: BrainEngine, input: {
         for (const { path, slug } of left.slice(0, GONE_SHOWN)) serr(`  ${slug} (${sanitizePathForDisplay(path)})`);
         if (left.length > GONE_SHOWN) serr(`  … and ${left.length - GONE_SHOWN} more`);
       }
-      if (next.size === known.size && [...next].every(([path, hash]) => known.get(path) === hash && known.has(path))) return;
+      if (next.size === known.size && [...next].every(([path, revision]) => known.get(path) === revision && known.has(path))) return;
       const { [gitRoot]: _old, ...others } = await readRecord(engine, sourceId);
       await engine.setConfig(recordKey(sourceId), JSON.stringify(next.size ? { ...others, [gitRoot]: Object.fromEntries(next) } : others));
     },

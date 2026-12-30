@@ -94,7 +94,7 @@ for (const backend of testBackends()) {
 
     test('a page changed since the draft was imported is not overwritten', async () => {
       write('plan', 'A draft.'); await sync({ workingTree: true });
-      await engine.executeRaw("UPDATE pages SET compiled_truth='Saved by an agent.', content_hash='changed-since' WHERE source_id='notes' AND slug='notes/plan'");
+      await engine.executeRaw("UPDATE pages SET compiled_truth='Saved by an agent.' WHERE source_id='notes' AND slug='notes/plan'");
       discard();
       expect(await sync()).toBe('up_to_date');
       expect((await pages())['notes/plan']).toBe('Saved by an agent.');
@@ -108,6 +108,36 @@ for (const backend of testBackends()) {
       expect(await record()).toEqual({});
       discard(); await sync();
       expect((await pages())['notes/plan']).toBe('Saved by an agent.');
+    }, 120_000);
+
+    test('a page marked private since the draft was imported keeps its mark', async () => {
+      write('plan', 'A draft.'); await sync({ workingTree: true });
+      await engine.executeRaw("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\":\"private\"}'::jsonb WHERE source_id='notes' AND slug='notes/plan'");
+      discard(); await sync();
+      const [page] = await engine.executeRaw<{ visibility: string }>("SELECT frontmatter->>'visibility' AS visibility FROM pages WHERE source_id='notes' AND slug='notes/plan'");
+      expect(page!.visibility).toBe('private');
+    }, 120_000);
+
+    test('text a page without a file path held before its uncommitted file was read is not taken back', async () => {
+      write('plan', 'Saved by an agent.'); await sync({ workingTree: true });
+      await engine.setConfig('sync.uncommitted_imports.notes', '{}');
+      await engine.executeRaw("UPDATE pages SET source_path=NULL WHERE source_id='notes' AND slug='notes/plan'");
+      await sync({ workingTree: true });
+      discard(); await sync();
+      expect((await pages())['notes/plan']).toBe('Saved by an agent.');
+    }, 120_000);
+
+    test('a discarded file whose committed text cannot be imported is tried until the sync moves past it, then left', async () => {
+      writeFileSync(file('plan'), '---\ntitle: [broken\n---\n\nCommitted and broken.\n'); git('commit', '-qam', 'broken');
+      await engine.setConfig('sync.holds', 'fail');
+      await sync({ skipFailed: true });
+      write('plan', 'A draft.'); await sync({ workingTree: true });
+      expect((await pages())['notes/plan']).toBe('A draft.');
+      discard();
+      expect(await sync()).toBe('blocked_by_failures');
+      expect(await sync({ skipFailed: true })).toBe('synced');
+      expect(await sync()).toBe('up_to_date');
+      expect(await record()).toEqual({});
     }, 120_000);
 
     test('the page of a file that was never committed stays when the file is gone, and is named once', async () => {

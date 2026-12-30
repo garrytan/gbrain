@@ -71,7 +71,7 @@ import { editedBeforeLeavingGit, splitDbOnly } from './db-only.ts';
 import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
-import { openUncommittedImports, settleUncommittedImports } from './uncommitted-imports.ts';
+import { openUncommittedImports, settleUncommittedImports, syncFinished } from './uncommitted-imports.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 
@@ -81,7 +81,7 @@ export interface ReexportFailure { slug: string; path: string; code: string; mes
 type FullSyncRoots = { gitContextRoot: string; syncScopeRoot: string; anchorPath: string; slugRootMode: SlugRootMode; syncActivePack?: SyncActivePack };
 
 export async function performFullSync(engine: BrainEngine, roots: FullSyncRoots, headCommit: string, opts: SyncOpts, holds: LegacyHolds | null = null): Promise<SyncResult> {
-  if (opts.dryRun || currentCompanyBrainSync(opts.sourceId)) return runFullSync(engine, roots, headCommit, opts, holds, () => {});
+  if (opts.dryRun || currentCompanyBrainSync(opts.sourceId)) return runFullSync(engine, roots, headCommit, opts, holds, async () => {});
   const { gitContextRoot, syncScopeRoot, slugRootMode } = roots;
   const scope = gitRelativePath(gitContextRoot, syncScopeRoot);
   const prefix = scope ? `${scope}/` : '';
@@ -93,11 +93,12 @@ export async function performFullSync(engine: BrainEngine, roots: FullSyncRoots,
     pagePath: path => slugRootMode === 'git-root' ? path : path.slice(prefix.length),
   });
   await uncommitted.begin();
-  const imported = new Set<string>(), processed = new Set<string>();
+  const processed = new Set<string>();
+  let result: SyncResult | undefined;
   try {
-    return await runFullSync(engine, roots, headCommit, opts, holds, (path, stored) => { processed.add(path); if (stored) imported.add(path); });
+    return result = await runFullSync(engine, roots, headCommit, opts, holds, async (path, stored) => { processed.add(path); if (stored) await uncommitted.wrote(path); });
   } finally {
-    await settleUncommittedImports(uncommitted, { processed: path => processed.has(path), imported: path => imported.has(path) });
+    await settleUncommittedImports(uncommitted, { processed: path => processed.has(path), finished: syncFinished(result) });
   }
 }
 
@@ -113,7 +114,7 @@ async function runFullSync(
   headCommit: string,
   opts: SyncOpts,
   holds: LegacyHolds | null,
-  onFile: (path: string, stored: boolean) => void,
+  onFile: (path: string, stored: boolean) => Promise<void>,
 ): Promise<SyncResult> {
   const { gitContextRoot, syncScopeRoot, anchorPath, slugRootMode } = roots;
   const company = currentCompanyBrainSync(opts.sourceId);
@@ -209,7 +210,7 @@ async function runFullSync(
         if (await holdRefusedImport(engine, holds, path, filePath, fileResult)) return 'held';
         // GBRA-133 PR 3a: an imported page is committed work, so the sync deadline extends while a full import lands pages.
         if (fileResult.status === 'imported') noteCommittedProgress();
-        if (fileResult.status !== 'error' && !fileResult.error) onFile(sep === '\\' ? path.replace(/\\/g, '/') : path, fileResult.status === 'imported');
+        if (fileResult.status !== 'error' && !fileResult.error) await onFile(sep === '\\' ? path.replace(/\\/g, '/') : path, fileResult.status === 'imported');
         return undefined;
       },
     });
