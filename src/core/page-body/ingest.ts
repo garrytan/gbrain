@@ -36,7 +36,7 @@ import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { overlaySegmentText, readBodyLedger, type BodyLedger } from './segment-ledger.ts';
 import { readTiledManifest } from './body-tiling.ts';
 import { hasStaleChunks } from './projection.ts';
-import { withoutIndentation } from '../trim-body.ts';
+import type { BodyRegions } from '../trim-body.ts';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -97,8 +97,6 @@ export interface PreparedSegmentedBody {
    */
   priorStale: boolean;
   body: SegmentedBodyColumns;
-  /** The tags `body.content_hash` covers; absent when the write leaves the page's own text and metadata as they are (a rechunk, a fence repair). */
-  tags?: readonly string[];
   /** No manifest row changed: the write changes metadata only. */
   bodyUnchanged: boolean;
   /** GST-4056: no manifest row changed and none closed, so the body text is the stored one, whatever chunk projection the write rebuilds. */
@@ -334,7 +332,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
     if (createChunks) await stageOccurrenceChunks(engine, { pageId: 0, sourceId: input.sourceId, slug: input.slug, generation: newGeneration, occurrences: rows,
       title: input.title, frontmatter: input.frontmatter, flags: body.body_flags, chunking: input.chunking, retiredOccurrences: [], hold: createChunks.chunks });
     return { stagingId, expectedGeneration, newGeneration, createRows: rows, createChunks, closeOccurrences: [], retireChunkOccurrences: [],
-      unchunked: createChunks ? 0 : rows.length, priorStale: false, body, tags: input.tags, bodyUnchanged: false, textUnchanged: false, rows: { texts, manifest: rows.length, chunks: createChunks?.chunks.length ?? 0 }, stagedChunkIndexes: [] };
+      unchunked: createChunks ? 0 : rows.length, priorStale: false, body, bodyUnchanged: false, textUnchanged: false, rows: { texts, manifest: rows.length, chunks: createChunks?.chunks.length ?? 0 }, stagedChunkIndexes: [] };
   }
   if (changed.length) await writes(exec => exec.stageManifestRows(changed));
   await faultPoint('segmented:manifest_staged', { sourceId: input.sourceId });
@@ -347,7 +345,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   retireChunkOccurrences.push(...chunkable.filter(row => kept.has(row.occurrenceId)).map(row => row.occurrenceId));
   const priorStale = !!live && await hasStaleChunks(engine, live.id, expectedGeneration, liveRows.map(row => Number(row.occurrenceId)));
   return { stagingId, expectedGeneration, newGeneration, createRows: null, createChunks: null, closeOccurrences, retireChunkOccurrences,
-    unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale, body, tags: input.tags,
+    unchunked: input.chunking.quarantined ? 0 : chunkable.length - chunks.occurrences, priorStale, body,
     bodyUnchanged: changed.length === 0 && retireChunkOccurrences.length === 0, textUnchanged: changed.length === 0 && closeOccurrences.length === 0,
     rows: { texts, manifest: changed.length, chunks: chunks.rows },
     stagedChunkIndexes: chunks.indexes, fencesChanged: chunks.fencesChanged };
@@ -479,15 +477,11 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
   } };
 }
 
-/** `flushContentHash` (facts/purged-indentation.ts) of a stored segmented body, read one segment at a time. */
-export async function segmentedFlushContentHash(engine: BrainEngine, pageId: number, sourceId: string, meta: { title: string; type: string; frontmatter: JsonObject; tags: readonly string[] }): Promise<string> {
-  const hash = ContentHashStream.begin(meta), started = { truth: false, timeline: false };
-  for await (const { region, bytes } of readSegmentedBody(engine, pageId, sourceId)) {
-    const text = started[region] ? utf8.decode(bytes) : withoutIndentation(utf8.decode(bytes));
-    started[region] ||= text !== '';
-    if (region === 'truth') hash.pushTruth(text); else hash.pushTimeline(text);
-  }
-  return hash.finish({ frontmatter: meta.frontmatter, tags: [...meta.tags] });
+/** The start of each region of a stored page, whichever way it is stored. */
+export async function storedStart(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number): Promise<BodyRegions> {
+  const [row] = await engine.executeRaw<BodyRegions>(`SELECT left(coalesce(compiled_truth, truth_lead), ${BODY_LEAD_BYTES}) AS compiled_truth, left(coalesce(timeline, timeline_lead), ${BODY_LEAD_BYTES}) AS timeline
+    FROM pages WHERE id = $1`, [pageId]);
+  return row ?? {};
 }
 
 /** The stored body of `pageId` at `generation` (default live), region by region, one segment at a time. */

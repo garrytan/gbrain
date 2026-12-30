@@ -20,12 +20,11 @@
  *   deletes the segmented chunk rows before the inline write stages its own.
  */
 import type { BrainEngine } from '../engine.ts';
-import { refusePurgedFlushHash } from '../facts/purged-indentation.ts';
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { JsonObject, SegmentedPageMeta } from '../page-body/types.ts';
 import type { PreparedSegmentedBody, SegmentChunkingContext, SegmentedLivePage, SegmentedStagingOwner } from '../page-body/ingest.ts';
-import { materializeSegmentedBody, prepareSegmentedBody, segmentedFlushContentHash, segmentWriteScope, stringBodyFlags, stringRegion } from '../page-body/ingest.ts';
+import { materializeSegmentedBody, prepareSegmentedBody, segmentWriteScope, stringBodyFlags, stringRegion } from '../page-body/ingest.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { maintenanceAttribution } from './attribution.ts';
 import { readPageBodyPolicy, chooseBodyStorage, SEGMENTED_DEMOTE_AT_OR_BELOW_BYTES, type PageBodyPolicy } from '../page-body/limits.ts';
@@ -187,10 +186,6 @@ export async function segmentedRebuildOwed(tx: Pick<BrainEngine, 'executeRaw'>, 
 export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyInput): Promise<SegmentedApplied> {
   const { prepared } = input;
   let pageId = input.pageId;
-  // The hash of a body without the indentation it starts with, which a purge may hold, is read once the flip made the body live.
-  const flushHash = !!prepared.tags && [prepared.body.truth_lead, prepared.body.timeline_lead].some(lead => /^[ \t]/.test(lead ?? ''))
-    && (await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND NOT EXISTS (SELECT 1 FROM pages WHERE id=$2 AND content_hash=$3) LIMIT 1',
-      [input.sourceId, pageId, prepared.body.content_hash])).length > 0;
   await assertOriginUnclaimed(tx, { sourceId: input.sourceId, slug: input.slug, pageId, sourcePath: input.meta.source_path ?? null, revive: true });
   if (prepared.createRows) {
     // A create inserts its manifest rows before the flip checks its staging: a staging a fact purge aborted (and whose
@@ -205,8 +200,6 @@ export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyI
   const flip = await tx.flipBodyGeneration({ pageId, expectedGeneration: prepared.expectedGeneration, newGeneration: prepared.newGeneration,
     stagingId: prepared.stagingId, closeOccurrences: prepared.closeOccurrences, retireChunkOccurrences: prepared.retireChunkOccurrences,
     retireInlineChunks: input.promotion, retireMaxRows: input.retireMaxRows, body: prepared.body, meta: input.meta, textUnchanged: prepared.textUnchanged });
-  if (flushHash) await refusePurgedFlushHash((sql, params) => tx.executeRaw(sql, params), input.sourceId, await segmentedFlushContentHash(tx, pageId, input.sourceId,
-    { title: input.meta.title, type: input.meta.type, frontmatter: input.meta.frontmatter, tags: prepared.tags! }), { slug: null, hash: prepared.body.content_hash });
   if (!prepared.createRows) await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=$1 AND body_generation=$2 AND NOT (chunk_index = ANY($3::int[]))',
     [pageId, prepared.newGeneration, prepared.stagedChunkIndexes]);
   const createChunks = prepared.createChunks?.slug === input.slug ? prepared.createChunks.chunks : null;

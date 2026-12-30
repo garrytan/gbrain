@@ -16,6 +16,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { frontmatterDriftWrite, labelEditFile } from '../src/core/persistence/page-prepare.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -175,6 +176,23 @@ describe('importing an unchanged file over a page stored without its indentation
     expect(embedded.length).toBeLessThanOrEqual(1);
     expect((await stored(engine, 'notes/import')).body.startsWith(CODE)).toBe(true);
     expect((await importFromContent(engine, 'notes/import', content)).status).toBe('skipped');
+  }, 60_000);
+
+  test('a label edit keeps the indentation of the file, and frontmatter edited in the file does not hold a write', async () => {
+    const slug = 'notes/labels', content = doc(CODE, TIMELINE, 'Labels');
+    await importFromContent(engine, slug, content, { noEmbed: true });
+    await storedFlush(engine, slug);
+    const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+    const rendered = serializePageToMarkdown(snapshot.page, snapshot.tags);
+    const label = 'readable_by: [alice-example]\n';
+    const labeled = (text: string) => text.replace(/\n---\n/, `\n${label}---\n`);
+    const published = parseMarkdown(labelEditFile(slug, Buffer.from(content), labeled(rendered), { set: { readable_by: ['alice-example'] }, remove: [] }, snapshot));
+    expect([published.compiled_truth, published.timeline, published.frontmatter.readable_by]).toEqual([CODE, TIMELINE, ['alice-example']]);
+
+    const edited = content.replace('\n---\n', '\nmood: calm\n---\n');
+    const spliced = await frontmatterDriftWrite(engine, slug, edited, snapshot, rendered.replace('Then read', 'Now read'));
+    expect(spliced).toContain('mood: calm');
+    expect(spliced).toContain('Now read');
   }, 60_000);
 
   test('embeds only the first chunk again for a large page stored in segments', async () => {

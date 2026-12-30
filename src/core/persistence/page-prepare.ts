@@ -362,7 +362,7 @@ const SPLICE_REFUSED_KEYS = new Set([...PROTECTED_FRONTMATTER_KEYS, 'trust_tier'
 export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, fileText: string, snapshot: PageSnapshot, content: string | null,
   activePack?: ParseOpts['activePack']): Promise<string | null> {
   snapshot = (await materializedSnapshot(engine, snapshot))!;
-  const file = parseMarkdown(fileText, slug, { activePack });
+  const file = keepStoredFlushStart(parseMarkdown(fileText, slug, { activePack }), snapshot.page);
   const type = importedFileType(file, snapshot.page, false);
   const bodies = await overlayCanonicalBodies(engine.executeRaw.bind(engine), file.compiled_truth, file.timeline ?? '', snapshot.withdrawals,
     { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
@@ -403,8 +403,10 @@ export function labelEditFile(slug: string, before: Buffer | FileBytes, content:
  * when its label lines cannot be edited as lines at all.
  */
 export function labelEditFit(slug: string, before: Buffer | FileBytes, content: string, edit: LabelEdit, snapshot: PageSnapshot, activePack?: ParseOpts['activePack']): string | { keys: string[] } {
+  const target = parseMarkdown(content, slug, { activePack });
   const read = (text: string, file: boolean) => {
     const parsed = parseMarkdown(text, slug, { activePack });
+    if (file) keepStoredFlushStart(parsed, target);
     // The type first: aligning a file's parse with the stored page also adds the stamps only the database holds to its frontmatter.
     const type = file ? importedFileType(parsed, snapshot.page, false) : parsed.type;
     return canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags);
