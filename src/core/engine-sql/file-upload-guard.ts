@@ -142,11 +142,11 @@ export function normalizeFileHash(hash: string): string {
   return hash.replace(/^sha256:/, '');
 }
 
-export function storagePathExistsError(storagePath: string): OperationError {
+export function storagePathExistsError(storagePath: string, removeCommand?: string): OperationError {
   return opError(
     'invalid_params',
     `${storagePath} already exists in storage and is not owned by this page, so nothing was uploaded.`,
-    UPLOAD_CONFLICT_SUGGESTION,
+    removeCommand ? `${UPLOAD_CONFLICT_SUGGESTION} If that stored file is no longer needed, delete it first: ${removeCommand}` : UPLOAD_CONFLICT_SUGGESTION,
   );
 }
 
