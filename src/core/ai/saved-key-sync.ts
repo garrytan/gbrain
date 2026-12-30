@@ -23,6 +23,8 @@ interface SyncedGateway { config: AIGatewayConfig | null; modelCache: Map<string
 const gatewayKeys = new Set<string>();
 /** Every key a gateway env has held for these providers in this process, as env entries, so a call still in flight scrubs its own from the error. */
 export const seenGatewayKeys = (): Record<string, string> => Object.fromEntries([...gatewayKeys].map((key, i) => [`GATEWAY_${i}_API_KEY`, key]));
+/** Only for a gateway that is torn down (tests, evals), so its made-up keys don't scrub words from a later one's errors. */
+export const forgetGatewayKeys = (): void => gatewayKeys.clear();
 
 /** Taken each time the gateway gets another `env`. */
 export function savedKeySnapshot(env: Record<string, string | undefined> | undefined, modelsStale = false): SavedKeySnapshot {
