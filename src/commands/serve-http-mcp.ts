@@ -660,7 +660,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       timestamp: new Date().toISOString(),
     });
     // Agent contract v1 (A1): the one envelope, not the nested legacy StructuredError.
-    return errorResult(e, { remote: true, transport: 'http', auth: authInfo, surface, ...(surfaceAllowedOps ? { allowedOps: surfaceAllowedOps } : {}) }, { op: name });
+    return errorResult(e, { remote: true, transport: 'http', auth: authInfo, surface, ...(surfaceAllowedOps ? { allowedOps: surfaceAllowedOps } : {}) }, { op: name, mutating: op.mutating === true });
   }
 
   return recordMcpToolResult(ctx, state, name, toolResult, logParamsObj, broadcastParams);

@@ -885,6 +885,25 @@ engine; `/health?deep=1` reports them as `stuck_discards`. Retry the failed
 call; if the line repeats, run `gbrain doctor --json` and report the warn lines
 with the operations that preceded them.
 
+<a id="postgres-outage"></a>**When Postgres can't be reached.** The vendored
+driver keeps one state per address for every pool in the process. After a dial
+failed and with no connection left, one dial at a time looks for the server and
+statements wait for it: through the first 2 seconds of an outage, so a quick
+restart is waited for, and after that only until the current dial fails, 2
+seconds at most. Within 500 ms of a failure a statement is refused at once.
+None of these was sent. The first dial that gets through ends the outage, with
+no restart of `gbrain serve`. A connection that goes silent without closing is
+checked after 5 seconds: if the address answers no new connection in two tries
+of 4 seconds, the driver gives the connection up (`pg_connection_stuck
+reason=unreachable`). A slow statement on a server that still answers keeps its
+budget, and so does one that declared a longer `statement_timeout`.
+
+A write refused before anything of it was sent says `Nothing was saved` and
+carries `not_admitted: true`. One whose statement may have reached the server
+never says that: repeat it with the same `request_id`, which is saved once. A
+stdio call that can't read which source it belongs to because the database is
+gone is refused, not run against `default`.
+
 <a id="pg-connection-desync"></a>**`pg_connection_desync`** (warn). A statement's
 answer (columns, rows, a completion, a parse or bind acknowledgement, or a
 statement error) arrived on a pooled connection with no statement waiting for

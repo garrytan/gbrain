@@ -108,6 +108,8 @@ export async function resolveMcpStdioSourceScope(
   localFederatedSourceIds?: string[];
   explicitReadBinding?: import('../core/ops/contract.ts').ExplicitReadBinding;
   tier: import('../core/source-resolver.ts').SourceTier;
+  /** #13838: the lost connection that kept the source from being read; `sourceId` is then no answer, only a stand-in. */
+  unread?: unknown;
 }> {
   // Degraded mode (db-availability 4c): short-circuit WITHOUT touching the
   // engine. This site runs before EVERY dispatch and its catch below
@@ -142,7 +144,7 @@ export async function resolveMcpStdioSourceScope(
       ...(binding ? { explicitReadBinding: binding } : {}),
       tier: resolved.tier,
     };
-  } catch {
+  } catch (error) {
     // Resolution failure. Report the tier truthfully so --source-guard makes
     // the safe call. A MALFORMED GBRAIN_SOURCE can never be a real binding —
     // launder it through as tier 'env' and the guard would pass the write,
@@ -156,7 +158,7 @@ export async function resolveMcpStdioSourceScope(
     const env = process.env.GBRAIN_SOURCE;
     return env && isValidSourceId(env)
       ? { sourceId: env, tier: 'env' }
-      : { sourceId: 'default', tier: 'seed_default' };
+      : { sourceId: 'default', tier: 'seed_default', ...(transientDatabaseFailure(error) ? { unread: error } : {}) };
   }
 }
 
@@ -546,7 +548,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // shape and cast through `any` (the SDK accepts it via the ServerResult union).
   server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => trackStdioRpc(() => withRequestConfigSnapshot(engine, async () => {
     const { name, arguments: params } = request.params;
-    const [{ dispatchToolCall, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
+    const [{ dispatchToolCall, errorResult, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
     // F4: status-only mode answers gbrain_status and refuses the rest until
     // a tool call's re-probe finds the brain openable (then dispatch normally).
     if (statusMode) {
@@ -559,6 +561,8 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // non-explicit fallback tiers. Non-explicit tiers may widen to federated
     // local reads; explicit/env/dotfile scopes stay scalar.
     const sourceScope = await resolveMcpStdioSourceScope(engine, hookSessionCwd(), { warmConfig: OPERATION_MANIFEST.find(o => o.name === name)?.mutating === false });
+    // #13838: a call that can't tell its source because the database is gone answers with that, and never runs against 'default'.
+    if (sourceScope.unread) return errorResult(sourceScope.unread, { remote: true, transport: 'stdio', surface: session.surface, allowedOps: session.allowedOps }, { op: name });
     // v0.28: stdio MCP has no per-token auth (local pipe). Default the
     // takes-holder allow-list to ['world'] so agent-facing callers don't
     // see private hunches via takes_list / takes_search / query. Operators

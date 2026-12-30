@@ -7,7 +7,7 @@ import Stream from 'node:stream'
 import { performance } from '../polyfills.js'
 
 import { stringify, handleValue, arrayParser, arraySerializer } from './types.js'
-import { Errors } from './errors.js'
+import { Errors, PostgresError } from './errors.js'
 import Result from './result.js'
 import Queue from './queue.js'
 import { Query, CLOSE } from './query.js'
@@ -62,7 +62,7 @@ const errorFields = {
   82  : 'routine'            // R
 }
 
-function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop } = {}) {
+function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop, onunreachable = noop, onunsent = noop, onlive = noop } = {}) {
   const {
     sslnegotiation,
     ssl,
@@ -95,6 +95,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       , connectTimer = timer(connectTimedOut, options.connect_timeout)
       , inflightTimer = budgetTimer('idle')
       , ageTimer = budgetTimer('age')
+      , silenceTimer = timer(silent, options.silence_timeout)
 
   let socket = null
     , cancelMessage
@@ -135,6 +136,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     , queryStart = 0
     , sentAlone = false
     , startupAt = 0
+    , dialedAt = 0
+    , unreachable = null
     , received = 0
     , localBudget = undefined
     , sessionBudget = undefined
@@ -147,11 +150,15 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     idleTimer,
     inflightSince: 0,
     inflightCap: 0,
+    // GBrain (#13838): a started session on an open socket.
+    live: false,
     // GBrain (#12134): how many statements wait behind the current one, read by the pool to pick where the next one goes.
     get waiting() { return sent.length },
-    connect(query) {
+    connect(query, now) {
       initial = query
       retries = 0
+      dialedAt = performance.now()
+      now && (delay = 0)
       reconnect()
     },
     terminate,
@@ -220,6 +227,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       noteTransaction(q)
       lastWritten = q
       lastExecuted = { string: q.string, strings: q.strings }
+      q.onsent && q.onsent()
       return write(toBuffer(q))
         && !q.describeFirst
         && !q.cursorFn
@@ -312,6 +320,27 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connection.inflightCap = query.inflightCaps.age
     inflightTimer.start()
     ageTimer.start()
+    silenceTimer.start()
+  }
+
+  // GBrain (#13838): a statement has been answered with nothing for silence_timeout seconds. It may be slow, or the server
+  // may be gone without a word (a network cut, a pooler that hangs), which only shows when nothing answers a new
+  // connection either. Then the connection is given up now, not when the in-flight budget ends. A statement whose operation
+  // declared a longer statement_timeout, or none, keeps its budget. Asked again every silence_timeout while it stays silent.
+  async function silent() {
+    const asked = query
+        , since = received
+        , { host, port } = socket || {}
+        , declared = localBudget !== undefined ? localBudget : sessionBudget
+    if (!asked || !port || options.socket || declared === 0 || declared > options.inflight_timeout * 1000)
+      return
+    const answers = await answering(host, port)
+    if (query !== asked || received !== since || !socket)
+      return
+    if (answers)
+      return silenceTimer.start()
+    onunreachable(Errors.connection('CONNECT_TIMEOUT', options, socket))
+    inflightTimedOut('unreachable')
   }
 
   // GBrain (#12134): the quickest answer this pool ever got, to a connection's startup or to a statement sent on an idle
@@ -370,8 +399,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       return
     inflightTimer.cancel()
     ageTimer.cancel()
+    silenceTimer.cancel()
     const reason = kind === 'age' && received > 0 ? 'age' : 'idle'
     const stuck = { age_ms: Math.round(performance.now() - queryStart), queued: sent.length, statement: statementText(query), reason, budget_ms: query.inflightCaps ? query.inflightCaps[kind] : 0 }
+    if (kind === 'unreachable')
+      stuck.reason = kind, stuck.budget_ms = options.silence_timeout * 1000
     const s = socket
     recovering = recovering || 'stuck'
     error(Errors.connection('CONNECTION_STUCK', options, socket))
@@ -534,6 +566,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
 
   function data(x) {
     query && (received += x.length, inflightTimer.start())
+    query && silenceTimer.start()
     if (incomings) {
       incomings.push(x)
       remaining -= x.length
@@ -648,7 +681,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     stream && (stream.destroy(err), stream = null)
     query && queryError(query, err)
     initial && recovering && recoveryFailed(err)
-    initial && (queryError(initial, err), initial = null)
+    // GBrain (#13838): a dial that got no answer from a server; one that refuses (a PostgresError) was reached.
+    initial && !terminated && !(err instanceof PostgresError) && (unreachable = err)
+    initial && (unreachable && onunsent(initial) || queryError(initial, err), initial = null)
   }
 
   // GBrain (#6543 A6): a connection retired by an incident (stuck, desync, closed under statements) that completes a
@@ -707,6 +742,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
 
   async function closed(hadError) {
+    connection.live = false
     scram = null
     incoming = Buffer.alloc(0)
     remaining = 0
@@ -724,6 +760,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connectTimer.cancel()
     inflightTimer.cancel()
     ageTimer.cancel()
+    silenceTimer.cancel()
     connection.inflightSince = connection.inflightCap = 0
     localBudget = sessionBudget = undefined
 
@@ -743,7 +780,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       query && query !== initial && queryError(query, Errors.connection('CONNECTION_CLOSED', options, socket))
       query = results = errorResponse = null
       retries++
-      return reconnect()
+      // GBrain (#13838): something accepts connections and closes each one (a proxy whose server is gone). Stock dialed on
+      // without an end, and the statement never got an answer.
+      if (performance.now() - dialedAt < (options.connect_timeout || 30) * 1000 && retries < Math.max(3, options.host.length + 1))
+        return delay = 100 * retries, closedTime = performance.now(), reconnect()
+      errored(Errors.connection('CONNECTION_CLOSED', options))
     }
 
     // GBrain (#6543 A6): a socket that closed under statements is a recovery the next completed startup reports.
@@ -762,7 +803,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     closedTime = performance.now()
     hadError && options.shared.retries++
     delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-    onclose(connection, Errors.connection('CONNECTION_CLOSED', options, socket))
+    const failed = unreachable
+    unreachable = null
+    onclose(connection, Errors.connection('CONNECTION_CLOSED', options, socket), failed)
   }
 
   /* Handlers */
@@ -824,6 +867,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     error(Errors.connection('CONNECTION_DESYNC', options, socket))
     inflightTimer.cancel()
     ageTimer.cancel()
+    silenceTimer.cancel()
     query = null
     connection.inflightSince = connection.inflightCap = 0
     ondesync(connection, info)
@@ -918,9 +962,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connectTimer.cancel()
     inflightTimer.cancel()
     ageTimer.cancel()
+    silenceTimer.cancel()
 
     if (initial) {
       noteRoundTrip(performance.now() - startupAt)
+      connection.live = true
+      onlive()
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState()
@@ -1630,6 +1677,42 @@ function timeoutMs(raw, parameters) {
 }
 
 Connection.statementTimeoutChanges = statementTimeoutChanges
+
+// GBrain (#13838): whether a server at this address answers a new connection: any byte to an SSLRequest, a close or a
+// reset. Two tries in a row have to fail, and one during which this process itself was held up doesn't count. Connections
+// that ask at the same time share the answer.
+const asking = new Map()
+const ANSWER_TIMEOUT = 4000
+
+function answering(host, port) {
+  const key = host + ':' + port
+  asking.has(key) || asking.set(key, ask().finally(() => asking.delete(key)))
+  return asking.get(key)
+
+  async function ask() {
+    for (let failed = 0; failed < 2;) {
+      const start = performance.now()
+      if (await once())
+        return true
+      performance.now() - start < ANSWER_TIMEOUT + 1000 && failed++
+    }
+    return false
+  }
+
+  function once() {
+    return new Promise(resolve => {
+      const s = new net.Socket()
+          , done = x => (clearTimeout(t), s.destroy(), resolve(x))
+          , t = setTimeout(done, ANSWER_TIMEOUT, false)
+      let reached = false
+      s.on('connect', () => (reached = true, s.write(SSLRequest)))
+      s.on('data', () => done(true))
+      s.on('error', () => done(reached))
+      s.on('close', () => done(reached))
+      s.connect(port, host)
+    })
+  }
+}
 
 function timer(fn, seconds) {
   seconds = typeof seconds === 'function' ? seconds() : seconds
