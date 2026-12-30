@@ -247,6 +247,11 @@ impl Remote {
         let short = self.branch.trim_start_matches("refs/heads/");
         format!("refs/worktree/gbrain/had/{}/{short}", self.name)
     }
+    /// Where the branch here was when nobody knew what the remote had had. Until that is settled, nothing that was fetched since is a record.
+    fn unknown(&self) -> String {
+        let short = self.branch.trim_start_matches("refs/heads/");
+        format!("refs/worktree/gbrain/unknown/{}/{short}", self.name)
+    }
 }
 fn is_old(lock: &Path) -> bool {
     let at = fs::metadata(lock).and_then(|m| m.modified());
@@ -1495,16 +1500,18 @@ impl Repo {
         Ok(Some((files, index)))
     }
 
+    /// The commit that a ref is at.
+    fn at(&self, name: &str) -> Result<Option<String>> {
+        let mut c = self.git();
+        let (ok, out, _) = run(c.args(["rev-parse", "--verify", "--quiet", name]), b"")?;
+        Ok(ok.then(|| text(&out).trim().to_string()))
+    }
     /// Commits that the remote's branch was at: what this crate has noted, what `also` knows, and what the person's own `git fetch` and `git push` noted.
     fn held(&self, remote: &Remote) -> Result<Vec<String>> {
-        let at = |name: &str| -> Result<Option<String>> {
-            let mut c = self.git();
-            let (ok, out, _) = run(c.args(["rev-parse", "--verify", "--quiet", name]), b"")?;
-            Ok(ok.then(|| text(&out).trim().to_string()))
-        };
         let short = remote.branch.trim_start_matches("refs/heads/");
-        let (had, seen) = (at(&remote.had())?, at(&remote.seen())?);
-        if let (None, Some(seen)) = (&had, &seen) {
+        let (had, seen) = (self.at(&remote.had())?, self.at(&remote.seen())?);
+        let is_known = self.at(&remote.unknown())?.is_none();
+        if let (None, Some(seen), true) = (&had, &seen, is_known) {
             output(self.git().args(["update-ref", &remote.had(), seen]), b"")?;
         }
         let theirs = format!("refs/remotes/{}/{short}", remote.name);
@@ -1516,7 +1523,11 @@ impl Repo {
         let logged = log.iter().take(1).chain(&log[newest..]);
         let logged = logged.flat_map(|l| l.split(' ').take(2)).map(String::from);
         let mut all: BTreeSet<String> = logged.collect();
-        all.extend([had, seen, at(&theirs)?].into_iter().flatten());
+        // Where refs aren't files.
+        let mut c = self.git();
+        let (_, more, _) = run(c.args(["log", "-g", "-n", "1000", "--format=%H", &theirs, "--"]), b"")?;
+        all.extend(text(&more).lines().map(String::from));
+        all.extend([had, seen, self.at(&theirs)?].into_iter().flatten());
         all.extend(self.also.iter().cloned());
         let is_commit = |c: &String| {
             c.len() >= 40 && c.bytes().all(|b| b.is_ascii_hexdigit()) && c.bytes().any(|b| b != b'0')
@@ -1534,33 +1545,54 @@ impl Repo {
     ) -> Result<Option<String>> {
         let short = remote.branch.trim_start_matches("refs/heads/");
         let (name, at) = (format!("{}/{short}", remote.name), self.files.top.display());
+        let ours = self.branch.trim_start_matches("refs/heads/");
+        let both = format!(
+            "run this in {at}: git switch {ours} && git pull --no-rebase {from} {to} && git push {from} {}:{to}",
+            self.branch, from = remote.name, to = remote.branch
+        );
         let commits = |out: Vec<u8>| -> Vec<String> { text(&out).lines().map(String::from).collect() };
+        let unknown = self.at(&remote.unknown())?;
         let Some(there) = there else {
-            let ours = held.iter().find(|c| self.is_part_of(c, head));
-            return Ok(ours.map(|_| format!(
+            let shared = |c: &&String| {
+                let mut git = self.git();
+                run(git.args(["merge-base", c, head]), b"").is_ok_and(|r| r.0)
+            };
+            let any = held.iter().chain(&unknown).find(shared);
+            return Ok(any.map(|_| format!(
                 "remote_replaced: {name} was there and is gone, so nothing is sent: that could bring back what somebody took out. Saves go on in {at}. If the branch should be there again, run this once in {at}: git push {} {head}:{}",
                 remote.name, remote.branch
             )));
         };
         let mut c = self.git();
-        let ours = output(c.args(["rev-list", "--topo-order", head, &format!("^{there}")]), b"")?;
-        let ours = commits(ours);
-        if ours.is_empty() {
+        let only_here = output(c.args(["rev-list", "--topo-order", head, &format!("^{there}")]), b"")?;
+        let only_here = commits(only_here);
+        if only_here.is_empty() {
+            if unknown.is_some() {
+                output(self.git().args(["update-ref", "-d", &remote.unknown()]), b"")?;
+            }
             return Ok(None);
         }
-        if held.is_empty() {
-            let mut c = self.git();
-            let joins = run(c.args(["merge-base", "--is-ancestor", there, head]), b"")?.0;
-            return Ok((!joins).then(|| format!(
-                "remote_unknown: {name} has other commits than {at}, and gbrain doesn't know what it had before. So it can't tell whether somebody took commits out there, and sends and takes in nothing. Saves go on here. If both sides' commits should stay, run this in {at}: git pull --no-rebase {} {}",
-                remote.name, remote.branch
+        // Somebody has settled it once the remote has what was here, or it isn't here any more.
+        let is_open = match &unknown {
+            Some(was) => self.is_part_of(was, head) && !self.is_part_of(was, there),
+            None => held.is_empty(),
+        };
+        if is_open {
+            if unknown.is_none() {
+                output(self.git().args(["update-ref", &remote.unknown(), head]), b"")?;
+            }
+            return Ok(Some(format!(
+                "remote_unknown: {name} doesn't have all commits of {at}, and gbrain doesn't know what it had before. So it can't tell whether somebody took commits out there, and sends and takes in nothing. Saves go on here. If the commits of both should be there, {both}"
             )));
+        }
+        if unknown.is_some() {
+            output(self.git().args(["update-ref", "-d", &remote.unknown()]), b"")?;
         }
         let mut c = self.git();
         c.args(["rev-list", "--ignore-missing", "--stdin"]);
         let old = output(&mut c, format!("^{there}\n{}\n", held.join("\n")).as_bytes())?;
         let old: BTreeSet<String> = commits(old).into_iter().collect();
-        let Some(last) = ours.iter().find(|c| old.contains(*c)) else {
+        let Some(last) = only_here.iter().find(|c| old.contains(*c)) else {
             return Ok(None);
         };
         output(self.git().args(["update-ref", &remote.had(), last]), b"")?;
@@ -1570,21 +1602,18 @@ impl Repo {
         let how = if since.iter().any(|c| old.contains(c)) {
             format!("bring the branch to {there} yourself, with what was saved here since")
         } else {
-            format!("run this in {at}: git rebase --onto {there} {last}. It keeps the {} commits made here since", since.len())
+            format!("run this in {at}: git rebase --onto {there} {last} {ours}. It keeps the {} commits made here since", since.len())
         };
         Ok(Some(format!(
-            "remote_replaced: the history of {name} was replaced: it doesn't have the commit {last} any more, and {at} still does. Sending or merging would bring back what somebody took out there, so gbrain does neither. Saves go on here, and nothing is lost. Ask the owner first. To take over the new history, {how}. Or, if what was taken out should be there again: git pull --no-rebase {from} {to} && git push {from} {}:{to}",
-            self.branch, from = remote.name, to = remote.branch
+            "remote_replaced: the history of {name} was replaced: it doesn't have the commit {last} any more, and {at} still does. Sending or merging would bring back what somebody took out there, so gbrain does neither. Saves go on here, and nothing is lost. Ask the owner first. To take over the new history, {how}. Or, if what was taken out should be there again, {both}"
         )))
     }
     /// The same from what is noted here, without asking the remote.
     pub fn was_replaced(&self, remote: &Remote) -> Result<Option<String>> {
-        let mut c = self.git();
-        let (ok, there, _) = run(c.args(["rev-parse", "--verify", "--quiet", &remote.seen()]), b"")?;
-        let (true, Some(head)) = (ok, self.head()?) else {
+        let (Some(there), Some(head)) = (self.at(&remote.seen())?, self.head()?) else {
             return Ok(None);
         };
-        self.replaced(remote, &self.held(remote)?, Some(text(&there).trim()), &head)
+        self.replaced(remote, &self.held(remote)?, Some(&there), &head)
     }
 
     /// Sends the branch to `remote`, and takes in what is new there. Both sides' commits stay. Where both changed the same lines, nothing is sent
@@ -1627,7 +1656,7 @@ impl Repo {
             c.args(["-c", "core.logAllRefUpdates=true", "push", "--porcelain", &from, name, &spec]);
             let (ok, said, why) = run(&mut c, b"")?;
             if ok {
-                for name in [&theirs, &remote.had()] {
+                for name in [&remote.had(), &theirs] {
                     output(self.git().args(["update-ref", name, &head]), b"")?;
                 }
                 return Ok(Pushed::Done(head));

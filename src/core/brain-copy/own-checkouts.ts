@@ -80,12 +80,23 @@ async function remoteHad(engine: BrainEngine, source: string, root: string): Pro
   const known = [(await readUpstreamBaseline(engine, source))?.sha, ...refreshed.map(r => r.commit)];
   return [...new Set(known.filter((c): c is string => !!c && hasCommit(root, c)))];
 }
-/** The way back: what the Rust engine knows the remotes to have had, for the next sync here. */
+/**
+ * The way back: what the Rust engine knows the remotes to have had, for the next sync here. Whatever publishes looks in Git's own log of the
+ * remote's branch. Where nobody knew, the commit that was here then goes into it, so that what was fetched since doesn't count as the whole record.
+ */
 export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
   for (const [source, root] of await ownFolders(engine)) {
     const upstream = existsSync(root) ? gitRead(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']) : null;
-    const sha = upstream?.startsWith('refs/remotes/') ? gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', 'refs/worktree/gbrain/had/')]) : null;
-    if (sha) await engine.updateSourceConfig(source, { [UPSTREAM_BASELINE_KEY]: { sha, tracking_ref: upstream, recorded_at: new Date().toISOString() } });
+    const now = upstream?.startsWith('refs/remotes/') ? gitRead(root, ['rev-parse', '--verify', '--quiet', upstream]) : null;
+    if (!upstream || !now) continue;
+    const noted = (kind: string) => gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', `refs/worktree/gbrain/${kind}/`)]);
+    const had = noted('had'), known = noted('unknown') || had;
+    if (known && known !== now && !gitRead(root, ['log', '-g', '-n', '1000', '--format=%H', upstream, '--'])?.split('\n').includes(known)) {
+      for (const [to, from] of [[known, now], [now, known]]) {
+        if (gitRead(root, ['-c', 'core.hooksPath=/dev/null', 'update-ref', '--create-reflog', '-m', 'gbrain: known before', upstream, to, from]) === null) throw opError('config_error', `Git couldn't note in ${root} what ${upstream} was at.`, `Look at what git -C ${shellQuote([root])} status says, and run the command again.`);
+      }
+    }
+    if (had) await engine.updateSourceConfig(source, { [UPSTREAM_BASELINE_KEY]: { sha: had, tracking_ref: upstream, recorded_at: new Date().toISOString() } });
   }
 }
 
