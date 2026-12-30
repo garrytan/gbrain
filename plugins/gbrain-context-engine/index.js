@@ -8370,7 +8370,6 @@ var EMBED_SKIP_KEY = "embed_skip", EMBED_SKIP_FILTER_FRAGMENT;
 var init_embed_skip = __esm(() => {
   EMBED_SKIP_FILTER_FRAGMENT = `NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}')`;
 });
-
 // src/core/page-size-policy.ts
 var PAGE_MAX_BYTES, PUSH_SCAN_MAX_FILE_BYTES, PAGE_INLINE_MAX_BYTES;
 var init_page_size_policy = __esm(() => {
