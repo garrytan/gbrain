@@ -2,6 +2,7 @@
  * The copy that `gbrain engine move` makes: everybody goes on saving while all of the brain is copied and compared, and what was saved meanwhile is brought
  * over in rounds that get shorter. Only the last round has to see a closed brain. Each round sees one moment of it, and compares all that it sent.
  */
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { columnOf } from '../cli/rust-next/query.ts';
@@ -22,7 +23,7 @@ const SHORT_MS = 60_000;
 const FEW = 5000;
 const TRIES = 3;
 const NAME = 'as-of';
-/** The result of the long comparison, until `as-of` has it. While it's there, the copy is as it was when it was compared. */
+/** The result of the long comparison, until `as-of` has it. */
 const COMPARED = 'as-of.compared';
 
 /** What the copy has. It's kept beside the copy until the brain has moved, so that a move that was stopped goes on. */
@@ -39,6 +40,8 @@ interface Kept {
   /** The rows in `found` are as many as the copy has: no round was stopped before it said how many it brought. */
   counted: boolean;
   sent: Sent | null;
+  /** The comparison of the copy as it is now, whose result may be in the file. */
+  comparing?: string;
   again: number;
 }
 
@@ -83,7 +86,7 @@ export class BringOver {
   private keep(): void { writeKept(this.dir, this.kept!, this.have!); }
 
   private takeCompared({ sent, found }: { sent: Sent; found: Compared }): Compared {
-    Object.assign(this.kept!, { sent, found, counted: true });
+    Object.assign(this.kept!, { sent, found, counted: true, comparing: undefined });
     this.keep();
     rmSync(join(this.dir, COMPARED), { force: true });
     return found;
@@ -111,7 +114,10 @@ export class BringOver {
   }
 
   private async round(since: 'closed' | 'open' | 'again'): Promise<{ all: Copied; size: number }> {
-    if (this.kept?.whole && !this.kept.found && existsSync(join(this.dir, COMPARED))) this.takeCompared(readCompared(join(this.dir, COMPARED)));
+    if (this.kept?.comparing && existsSync(join(this.dir, COMPARED))) {
+      const was = readCompared(join(this.dir, COMPARED));
+      if (was.of === this.kept.comparing) this.takeCompared(was);
+    }
     // Somebody may save while the files are looked at. The hashes from before that say whose place isn't sure.
     const before = since !== 'closed' && (await ownFolders(this.engine)).size ? await this.look(hashesOf) : undefined;
     const own = await this.files(since);
@@ -162,7 +168,9 @@ export class BringOver {
       if (!kept.found) {
         this.say('Everything is in. Comparing both brains, row by row.');
         const sent = nothingSent();
-        kept.found = this.takeCompared(await compareAll(this.bin, this.dir, begin, () => readBrain(tx, seen, 0, sent), sent, join(this.dir, COMPARED)));
+        kept.comparing = randomUUID();
+        this.keep();
+        kept.found = this.takeCompared(await compareAll(this.bin, this.dir, begin, () => readBrain(tx, seen, 0, sent), sent, join(this.dir, COMPARED), kept.comparing));
       }
       if (since === 'closed' && !kept.counted) {
         kept.found.here = await converse(this.bin, 'count-copy', this.dir, {}, () => null) as unknown as Record<string, number>;

@@ -87,6 +87,13 @@ describe.skipIf(!PROGRAM)('a brain is copied while everybody saves', () => {
     expect([steps.includes('compare'), steps.includes('compare-some'), existsSync(kept)]).toEqual([false, true, false]);
     spawnSync(PROGRAM, ['tidy-copy', at]);
     expect(await compared(at)).toEqual(same);
+
+    // One that was killed before it took the file away leaves it there, and it says nothing about what comes later.
+    writeFileSync(kept, text.replace(last(text), () => last(readFileSync(good, 'utf8'))), { mode: 0o600 });
+    const loses = join(home, 'loses');
+    writeFileSync(loses, `#!/bin/sh\nif [ "$1" = change ]; then grep --line-buffered -v 'Not here' | "${PROGRAM}" "$@"; else exec "${PROGRAM}" "$@"; fi\n`, { mode: 0o755 });
+    await engine.executeRaw("UPDATE pages SET compiled_truth = 'Not here.' WHERE slug = 'notes/exact'");
+    for (const bin of [loses, PROGRAM]) expect((await over(bin))?.found.differences.count, bin).toBeGreaterThan(0);
   }, 300_000);
 
   test('whatever is changed between the rounds, and wherever one is stopped, the copy is as one that is made now', async () => {
