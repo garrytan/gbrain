@@ -104,8 +104,8 @@ struct Held {
     undated: Pages,
 }
 
-/// What `Held` has of a fact, to take it out again.
-struct Item {
+/// What `Held` has of a fact, also to take it out again. Making it takes most of the time, and nobody has to wait for it.
+pub struct Item {
     source: Arc<str>,
     at: i64,
     /// When it was saved.
@@ -113,6 +113,24 @@ struct Item {
     words: Box<[u64]>,
     names: Vec<String>,
     page: u32,
+    private: bool,
+    over: bool,
+    undated: bool,
+}
+impl Item {
+    pub fn new(f: &Fact) -> Self {
+        Self {
+            source: f.source.as_str().into(),
+            at: time(f),
+            saved: instant(&f.created_at).unwrap_or(i64::MIN),
+            words: hashes(&[&*f.text, &f.subject, &f.about_name].join(" ")),
+            names: names(f),
+            page: u32::try_from(f.about).unwrap_or_default(),
+            private: f.is_private(),
+            over: is_over(f),
+            undated: instant(&f.valid_from).is_none(),
+        }
+    }
 }
 
 fn hashes(text: &str) -> Box<[u64]> {
@@ -148,35 +166,11 @@ fn take<K: std::hash::Hash + Eq>(all: &mut HashMap<K, Pages>, key: &K, fact: u32
 
 impl Facts {
     pub fn put(&self, id: u32, f: &Fact) {
-        let page = u32::try_from(f.about).unwrap_or_default();
-        let item = Item {
-            source: f.source.as_str().into(),
-            at: time(f),
-            saved: instant(&f.created_at).unwrap_or(i64::MIN),
-            words: hashes(&[&*f.text, &f.subject, &f.about_name].join(" ")),
-            names: names(f),
-            page,
-        };
+        self.fill([(id, Item::new(f))]);
+    }
+    pub fn fill(&self, facts: impl IntoIterator<Item = (u32, Item)>) {
         let mut held = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        held.forget(id);
-        held.by_time.insert((item.at, id));
-        held.by_source.entry(item.source.clone()).or_default().insert(id);
-        for word in &item.words {
-            held.by_word.entry(*word).or_default().insert(id);
-        }
-        for name in &item.names {
-            held.by_name.entry(name.clone()).or_default().insert(id);
-        }
-        if page != 0 {
-            held.by_page.entry(page).or_default().insert(id);
-        }
-        let Held { private, over, undated, .. } = &mut *held;
-        for (set, is_in) in [(private, f.is_private()), (over, is_over(f)), (undated, instant(&f.valid_from).is_none())] {
-            if is_in {
-                set.insert(id);
-            }
-        }
-        held.of.insert(id, item);
+        facts.into_iter().for_each(|(id, fact)| held.put(id, fact));
     }
 
     pub fn forget(&self, id: u32) {
@@ -194,6 +188,27 @@ fn is_over(f: &Fact) -> bool {
 }
 
 impl Held {
+    fn put(&mut self, id: u32, item: Item) {
+        self.forget(id);
+        self.by_time.insert((item.at, id));
+        self.by_source.entry(item.source.clone()).or_default().insert(id);
+        for word in &item.words {
+            self.by_word.entry(*word).or_default().insert(id);
+        }
+        for name in &item.names {
+            self.by_name.entry(name.clone()).or_default().insert(id);
+        }
+        if item.page != 0 {
+            self.by_page.entry(item.page).or_default().insert(id);
+        }
+        for (set, is_in) in [(&mut self.private, item.private), (&mut self.over, item.over), (&mut self.undated, item.undated)] {
+            if is_in {
+                set.insert(id);
+            }
+        }
+        self.of.insert(id, item);
+    }
+
     fn forget(&mut self, id: u32) {
         let Some(item) = self.of.remove(&id) else { return };
         self.by_time.remove(&(item.at, id));

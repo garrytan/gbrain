@@ -11,8 +11,8 @@ import { serveModel } from './model.ts';
 
 const [pages, work, wanted = 'create,embed,start,search,save,rebuild'] = process.argv.slice(2);
 if (!pages || !work) { console.error('usage: bun scripts/rust-next-scale/size.ts <brain> <work folder> [steps]'); process.exit(2); }
-const { pages: count, seed } = JSON.parse(readFileSync(join(pages, 'made.json'), 'utf8')) as { pages: number; seed: number };
-const brain = new Brain(count, seed), { dir, sources } = prepare(pages, work);
+const { pages: count, seed, links } = JSON.parse(readFileSync(join(pages, 'made.json'), 'utf8')) as { pages: number; seed: number; links?: number };
+const brain = new Brain(count, seed, links), { dir, sources } = prepare(pages, work);
 const say = (step: string, result: object) => { const line = JSON.stringify({ step, pages: count, ...result }); console.log(line); appendFileSync(join(work, 'results.jsonl'), `${line}\n`); };
 const files = () => Object.fromEntries(readdirSync(dir).map(f => [f, mb(sizeOf(join(dir, f)))]).filter(([, n]) => (n as number) > 0));
 

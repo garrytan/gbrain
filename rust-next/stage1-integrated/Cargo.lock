@@ -112,6 +112,7 @@ dependencies = [
 name = "gbrain-query"
 version = "0.1.0"
 dependencies = [
+ "gbrain-contract",
  "gbrain-git",
  "gbrain-pages",
  "gbrain-records",
@@ -130,6 +131,7 @@ dependencies = [
 name = "gbrain-records"
 version = "0.1.0"
 dependencies = [
+ "gbrain-contract",
  "gbrain-git",
  "redb",
  "roaring",
@@ -170,6 +172,7 @@ dependencies = [
 name = "gbrain-sources"
 version = "0.1.0"
 dependencies = [
+ "gbrain-contract",
  "gbrain-git",
  "gbrain-pages",
  "gbrain-records",

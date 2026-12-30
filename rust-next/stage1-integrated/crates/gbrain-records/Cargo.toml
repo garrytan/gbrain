@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+gbrain-contract = { workspace = true }
 gbrain-git = { workspace = true }
 redb = { workspace = true }
 rustix = { workspace = true }

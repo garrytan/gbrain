@@ -13,7 +13,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-rustix.workspace = true
+gbrain-contract = { workspace = true }
 gbrain-git = { workspace = true }
 gbrain-pages = { workspace = true }
 gbrain-records = { workspace = true }
@@ -23,5 +23,6 @@ gbrain-sources = { workspace = true }
 gbrain-steps = { workspace = true }
 redb = { workspace = true }
 roaring = { workspace = true }
+rustix.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }

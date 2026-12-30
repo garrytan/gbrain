@@ -1035,6 +1035,9 @@ function passOrThrow(sourceId: string, phase: ConversionPhase, result: SyncResul
  * tree moved since the preview stops the apply (preview_changed) before anything else changes: the groups already
  * committed hold the bytes the database has, so the rerun preview reads them equal. So does a source that stopped being
  * the private source it was planned as: each group holds the source row, so `private_to` cannot change before its commit.
+ * Reading a group's pages takes time, so all its files are looked at again before the first is written, and each once more
+ * directly before its rename: a file somebody saved meanwhile keeps their text, and the ones written before it hold the
+ * database's bytes, which the rerun adopts.
  * A page of a private source that was database-only as private loses that mark in the group's transaction; a run that died
  * after the group's commit leaves the mark on a page that now reads equal, and the next run clears it first.
  */
@@ -1055,19 +1058,21 @@ async function adoptGroups(engine: BrainEngine, plan: GitConversionPlan, preview
     if (!lock) throw opError('writer_busy', `The writer lock of source ${context.sourceId}'s checkout stayed busy for ${LOCK_WAIT_MS / 1000}s, so group ${start / CONVERSION_GROUP_MAX + 1} was not committed.`,
       `Run ${previewCommand} again; the groups already committed read equal, so the new plan holds only what is left.`, { retryable: true, fix: conversionIncompleteFix(context.sourceId) });
     try {
-      const files: Array<{ path: string; bytes: Buffer }> = [];
+      const files: Array<{ path: string; bytes: Buffer; unmoved: () => void }> = [];
       for (const item of group) {
         const [live] = await engine.executeRaw<{ revision: string | null }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1::bigint AND deleted_at IS NULL', [item.id]);
         const target = join(root, item.path);
-        const disk = diskBytes(target);
-        if (!live || live.revision !== item.revision || (disk ? sha256(disk) : null) !== item.disk) throw changed();
-        files.push({ path: target, bytes: Buffer.from(inlineExportMarkdown(await readExportPage(engine, item, withdrawals))) });
+        const unmoved = () => { const disk = diskBytes(target); if ((disk ? sha256(disk) : null) !== item.disk) throw changed(); };
+        if (!live || live.revision !== item.revision) throw changed();
+        unmoved();
+        files.push({ path: target, bytes: Buffer.from(inlineExportMarkdown(await readExportPage(engine, item, withdrawals))), unmoved });
       }
       await faultPoint('conversion:adopt_group', { sourceId: context.sourceId, round: start / CONVERSION_GROUP_MAX + 1 });
       await engine.transaction(async tx => {
         await holdPrivateSource(tx, plan, changed);
         if (plan.privateTo !== null) await clearPrivateStamps(tx, context.sourceId, group);
-        for (const file of files) writeAtomically(root, file.path, file.bytes);
+        for (const file of files) file.unmoved();
+        for (const file of files) writeAtomically(root, file.path, file.bytes, file.unmoved);
         const commit = await commitThroughDoor(root, files.map(file => ({ path: file.path, planned: sha256(file.bytes) })), lock);
         if (commit) { commits.push(commit); made.push(commit); }
       });
@@ -1173,11 +1178,11 @@ function removeConfined(root: string, target: string): void {
   rmSync(target);
 }
 
-function writeAtomically(root: string, target: string, bytes: Buffer): void {
+function writeAtomically(root: string, target: string, bytes: Buffer, unmoved: () => void): void {
   mkdirSync(dirname(target), { recursive: true });
   assertConfined(root, target, 'written');
   const temp = join(dirname(target), `.gbrain-convert-${process.pid}-${Date.now()}.tmp`);
-  try { writeFileSync(temp, bytes); renameSync(temp, target); } finally { rmSync(temp, { force: true }); }
+  try { writeFileSync(temp, bytes); unmoved(); renameSync(temp, target); } finally { rmSync(temp, { force: true }); }
 }
 
 /** Retries each parked effect once (retry-effects' authorization) and stamps the pages of ignored targets git_ignored. */

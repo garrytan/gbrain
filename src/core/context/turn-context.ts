@@ -775,6 +775,14 @@ export function isAfter(value: string | null | undefined, since: string): boolea
 }
 
 /**
+ * An open thread is new after the cursor when its event is, or when it was saved after the cursor: a timeline entry is
+ * dated by its day (midnight UTC), which is before any cursor taken later the same day.
+ */
+export function isThreadAfter(thread: Pick<EntityOpenThread, 'date' | 'recorded_at'>, since: string): boolean {
+  return isAfter(thread.date, since) || isAfter(thread.recorded_at, since);
+}
+
+/**
  * Hot-facts arm shared by pack/delta. World-only unless `remote === false`
  * (include_private). Fail-soft: any error empties the arm, never throws.
  */
@@ -1162,7 +1170,7 @@ async function assemblePack(
   const since = typeof opts.since === 'string' && opts.since.trim() ? opts.since : undefined;
   const openThreads = cards
     .flatMap((c) => c.open_threads ?? [])
-    .filter((t) => !since || (t.date !== null && isAfter(t.date, since)));
+    .filter((t) => !since || isThreadAfter(t, since));
   const text = renderPack(cards, openThreads, facts, opts.checkpointLinks, sources[0], entityFacts, opts.untrusted === true, gapLine);
   const packResult: TurnContextResult = {
     text,
@@ -1247,6 +1255,9 @@ async function assembleDelta(
           // this engine-level filter, a default/remote delta exposed private
           // page titles and slugs even though its fact payload was filtered.
           excludePrivate: remote,
+          // The floor belongs in the read too (#13538): hidden after it, a full window of low-trust pages (one mail
+          // sync) held the cursor in front of everything newer, on every wake.
+          ...(policy.floor ? { minTrust: policy.floor } : {}),
           limit: DELTA_PAGE_FETCH_LIMIT + 1,
           sort: 'updated_asc',
         });
@@ -1271,6 +1282,7 @@ async function assembleDelta(
                 : { updated_after: since }),
               sourceIds: sources,
               excludePrivate: remote,
+              ...(policy.floor ? { minTrust: policy.floor } : {}),
               limit: sources.length + 1,
               sort: 'updated_asc',
             });
@@ -1387,7 +1399,7 @@ async function assembleDelta(
     }
 
     // Threads are best-effort: buildEntityCard caps and swallows internally,
-    // and thread events key on event date, not a keyset. A throw still marks
+    // and thread events key on event date or save time, not a keyset. A throw still marks
     // the arm `failed` (degraded_reason `threads`) and holds the time cursor
     // the events follow.
     const entities = (opts.entities ?? [])
@@ -1401,7 +1413,7 @@ async function assembleDelta(
         const res = await buildEntityCard(engine, opts.sourceId, name, { remote, readerRemote: opts.untrusted === true, eligibility: { floor: policy.floor }, omitQuarantined: true, ...(sources ? { sources } : {}) });
         if (res.found && res.card) {
           for (const t of res.card.open_threads ?? []) {
-            if (!since || (t.date && isAfter(t.date, since))) items.push(t);
+            if (!since || isThreadAfter(t, since)) items.push(t);
           }
         }
       } catch {

@@ -10,6 +10,7 @@ use crate::rows::{
     TimelineEntry,
 };
 use crate::saved::{self, Saved, State};
+use gbrain_contract::side_by_side;
 use redb::{
     Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable, Table,
     TableDefinition,
@@ -307,6 +308,30 @@ tables!(
     Table<'t, &'static [u8], u64>,
     Table<'t, u64, &'static [u8]>
 );
+
+/// How many numbers of pages or facts one thread reads at a time.
+const AT_ONCE: u64 = 1024;
+
+impl Reader<ReadTables> {
+    /// Every row of a kind that a page or fact has one of, read in many places at once, because a disk gives them one after the other much later. Each part
+    /// gathers its own, in the order of the numbers, and so are the parts.
+    pub fn gather<R: Row, P: Default + Send>(
+        &self,
+        see: impl Fn(&mut P, u64, R) -> Result<()> + Sync,
+    ) -> Result<Vec<P>> {
+        let all = [row_key(R::KIND, 0, 0).to_vec(), vec![group(R::KIND) + 1]];
+        let last = (self.t.rows.range(&all[0][..]..&all[1][..])?.next_back()).transpose()?;
+        let last = last.map_or(0, |(k, _)| number(&k.value()[1..9]));
+        let parts = usize::try_from(last / AT_ONCE + 1).expect("a 64-bit machine");
+        side_by_side(parts, |n| {
+            let (from, mut part) = (n as u64 * AT_ONCE, P::default());
+            self.scan((from, 0), Some(from + AT_ONCE - 1), |owner, _, row| {
+                see(&mut part, owner, row).map(|()| true)
+            })?;
+            Ok(part)
+        })
+    }
+}
 
 /// Reads shared by snapshots and writers. None of them asks who may read; those in `reads.rs` do.
 pub struct Reader<T> {
@@ -995,11 +1020,17 @@ impl Store {
         }
         Ok(store)
     }
-    /// Whether making the store was begun and not finished.
-    pub fn is_begun(dir: &Path, cache_bytes: usize) -> Result<bool> {
-        let store = Self::open_any(dir, cache_bytes, Arc::default(), None)?;
-        let v = store.snapshot()?;
-        Ok(v.reader.get::<Loading>(STORE, 0)?.is_some())
+    /// Whether there is a store that was made to the end. One that was begun can be opened with `rebuild` alone.
+    pub fn is_whole(dir: &Path, cache_bytes: usize) -> Result<bool> {
+        Ok(Self::if_whole(dir, cache_bytes, Arc::default())?.is_some())
+    }
+    pub(crate) fn if_whole(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Option<Self>> {
+        if !rows_in(dir).exists() {
+            return Ok(None);
+        }
+        let store = Self::open_any(dir, cache_bytes, io, None)?;
+        let is_begun = store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_some();
+        Ok((!is_begun).then_some(store))
     }
     pub(crate) fn open_with(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Self> {
         let store = Self::open_any(dir, cache_bytes, io, None)?;
@@ -1054,12 +1085,12 @@ impl Store {
     ) -> Result<Self> {
         let file = lock_soon(at)?;
         let file = Shared(Arc::new(Backend::new(file, io.clone())));
-        let walked = AtomicBool::new(false);
-        let seen = io.clone();
+        let walked = Arc::new(AtomicBool::new(false));
+        let (seen, walks) = (io.clone(), walked.clone());
         let db = Database::builder()
             .set_cache_size(cache_bytes)
             .set_repair_callback(move |_| {
-                if !walked.swap(true, Relaxed) {
+                if !walks.swap(true, Relaxed) {
                     seen.walks.fetch_add(1, Relaxed);
                 }
             })
@@ -1094,9 +1125,11 @@ impl Store {
         let version = counters.get("access")?.map_or(0, |v| v.value());
         let newest = load(&reader)?;
         drop((identity, counters, reader, tx));
-        if format < FORMAT {
-            // An older version would leave out what it doesn't know when it saves.
-            let tx = db.begin_write()?;
+        // An older version would leave out what it doesn't know when it saves. And what a walk has found isn't in the file until a commit puts it there, so
+        // without one every start would walk again until something is saved.
+        if format < FORMAT || walked.load(Relaxed) {
+            let mut tx = db.begin_write()?;
+            tx.set_quick_repair(true);
             tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
             tx.commit()?;
         }
@@ -1309,13 +1342,28 @@ fn read_tables(tx: &ReadTransaction) -> Result<ReadTables> {
 
 /// What a start reads.
 fn load(r: &Reader<ReadTables>) -> Result<Newest> {
+    let last = r.t.access.last()?.map_or(0, |(page, _)| page.value());
+    let parts = usize::try_from(last / AT_ONCE + 1).expect("a 64-bit machine");
+    let parts = side_by_side(parts, |n| {
+        let (from, mut part) = (n as u64 * AT_ONCE, Newest::default());
+        for item in r.t.access.range(from..from + AT_ONCE)? {
+            let (page, row) = item?;
+            part.put(page.value(), &saved::decode(row.value())?, true);
+        }
+        Ok::<_, Error>(part)
+    })?;
     let mut newest = Newest {
         access: Arc::new(r.read_access()?),
         ..Newest::default()
     };
-    for item in r.t.access.iter()? {
-        let (page, row) = item?;
-        newest.put(page.value(), &saved::decode(row.value())?, true);
+    for part in parts {
+        newest.private |= part.private;
+        newest.quarantined |= part.quarantined;
+        for (all, some) in [(&mut newest.by_kind, part.by_kind), (&mut newest.by_source, part.by_source)] {
+            for (name, pages) in some {
+                *all.entry(name).or_default() |= pages;
+            }
+        }
     }
     Ok(newest)
 }

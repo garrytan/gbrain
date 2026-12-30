@@ -37,7 +37,8 @@ one of two texts. With `--json` it is `usage_counts` (`state`, `text`, `agent`).
   Turn it off with `gbrain telemetry off`.
 - **The question** (`off_until_yes`): counts are off, and only a yes turns them on.
   You are asked in Europe (every `Europe/*` time zone, Iceland, the Canaries, Madeira,
-  the Azores, the Faroes, Cyprus, Ceuta), when the time zone is UTC or unknown, and on
+  the Azores, the Faroes, Cyprus, Ceuta), in the EU's regions overseas (Guadeloupe,
+  Martinique, French Guiana, Saint Martin, Réunion, Mayotte), when the time zone is UTC or unknown, and on
   a machine that doesn't show it is somebody's own computer: a cloud machine, a
   container, WSL, Windows or hardware gbrain can't recognize. You are also asked when
   `GBRAIN_HOME` puts the brain outside `~/.gbrain`.
