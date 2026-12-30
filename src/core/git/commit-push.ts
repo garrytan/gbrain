@@ -236,7 +236,7 @@ function withBranch(ctx: Ctx, branch: string | undefined): Ctx {
   if (!short || git(ctx.root, ['check-ref-format', `refs/heads/${short}`]).code !== 0) {
     throw opError('commit_paths_invalid', `${branch} is not a valid branch name.`, 'Pass one exact branch name, e.g. --branch main.', { detail: branch });
   }
-  return { ...ctx, mergeRef: `refs/heads/${short}`, trackingRef: `refs/remotes/${ctx.remote}/${short}` };
+  return { ...ctx, mergeRef: `refs/heads/${short}`, trackingRef: `refs/remotes/${ctx.remote}/${short}`, named: `refs/heads/${short}` !== ctx.mergeRef };
 }
 
 /** The git-dir entries a rebase, merge, cherry-pick or revert leaves while it is in progress. */
@@ -1092,9 +1092,10 @@ function fetchTracking(ctx: Ctx): string | null {
 /** The remote answered, and has no such branch. */
 const branchGone = (ctx: Ctx) => git(ctx.root, [...transportFlags(), 'ls-remote', '--exit-code', '--', ctx.remote, ctx.mergeRef], { auth: true, timeoutMs: 60_000, returnStopped: true }).code === 2;
 
+const heldBy = (ctx: Ctx) => askSync(upstreamHeld(ctx.trackingRef, ctx.remote), args => git(ctx.root, args));
+
 /** Refuses `upstream_rewritten` when sending `head` to the remote branch at `there` (null: a fetch found none), or merging both, would bring back what was taken out there. */
-function assertRemoteKept(ctx: Ctx, there: string | null, head: string): void {
-  const held = askSync(upstreamHeld(ctx.trackingRef, ctx.remote), args => git(ctx.root, args));
+function assertRemoteKept(ctx: Ctx, there: string | null, head: string, held = heldBy(ctx)): void {
   if (!held.length || (!there && !branchGone(ctx))) return;
   assertUpstreamKept(ctx, there, head, held, () => remoteGit(ctx.root, 'fetch', ['--unshallow', ...fetchFlags(ctx.root), '--', ctx.remote, ctx.mergeRef], 300_000).code === 0);
 }
@@ -1514,7 +1515,6 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const ctx: Ctx = { ...withBranch(upstream, opts.branch), ...(opts.keepCheckout ? { keepCheckout: true } : {}),
     ...(opts.scanTimeoutMs ? { scanTimeoutMs: opts.scanTimeoutMs } : {}), ...(opts.scanProgress ? { scanProgress: opts.scanProgress } : {}), ...(opts.assertAllowedCommits ? { assertAllowedCommits: opts.assertAllowedCommits } : {}) };
   const elsewhere = ctx.mergeRef !== upstream.mergeRef;
-  ctx.named = elsewhere;
   assertNoOperationInProgress(root);
 
   let committed: string | null = null;
@@ -1581,7 +1581,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
         if ((e as { code?: string }).code !== 'publish_secret_found' || !fromHead || elsewhere || onPushMode() !== 'redact') throw e;
         const base = git(root, ['rev-parse', '--verify', '--quiet', ctx.trackingRef]).stdout.trim();
         // Rebuilt commits get new ids, so what the remote had is looked for before they are rebuilt.
-        if (!expectRemote) assertRemoteKept(ctx, base || null, target);
+        if (!expectRemote || (resolutions?.size && !base.startsWith(expectRemote.toLowerCase()))) assertRemoteKept(ctx, base || null, target);
         const outcome = redactUnpushed(root, { base, sealer: spoolSealer(root, null), publishLockHeld: true, lockWaitMs: opts.lockWaitMs, deadline: ctx.deadline, ...(opts.scanTimeoutMs ? { budgetMs: opts.scanTimeoutMs } : {}) });
         if (!outcome || !('redacted' in outcome)) throw e;
         redaction = outcome;
@@ -1647,6 +1647,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
   const ctx = withBranch(resolveCtx(root), opts.remoteBranch);
   if (opts.requireClean && git(root, ['status', '--porcelain']).stdout.trim()) return { status: 'skipped_dirty' };
   assertNoOperationInProgress(root);
+  const held = heldBy(ctx);
   const fetched = remoteGit(root, 'fetch', [...fetchFlags(root), '--', ctx.remote, `+${ctx.mergeRef}:${ctx.trackingRef}`], opts.fetchTimeoutMs ?? 300_000);
   if (fetched.code !== 0) {
     throw opError('git_unavailable', `git fetch from ${ctx.remote} failed in ${root}.`, fetched.stderr.trim().slice(0, 300) || 'Check the remote and its credentials.');
@@ -1661,7 +1662,7 @@ export function pullShared(repo: string, opts: { requireClean?: boolean; lockWai
     let target = remoteTip;
     let merged = false;
     if (!isAncestor(root, head, remoteTip)) {
-      assertRemoteKept(ctx, remoteTip, head);
+      assertRemoteKept(ctx, remoteTip, head, held);
       const tree = integrate(root, head, remoteTip);
       if (tree.conflicts.length) throw conflictError(ctx, head, remoteTip, tree);
       target = buildMerge(ctx, head, remoteTip, tree.tree!, tree.skipped);

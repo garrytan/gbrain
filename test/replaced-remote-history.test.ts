@@ -319,6 +319,39 @@ describe('a checkout gbrain does not manage', () => {
     expect(p.tip()).toBe(kept);
   }), 60_000);
 
+  test('settling a conflict with a remote that was set back since does not rebuild and send what was taken out', at(async p => {
+    const kept = git(p.root, 'rev-parse', 'HEAD~1');
+    commitFile(p.other, 'purged.md', `token ${'ghp_' + 'Zt4q'.repeat(9)}\n`); git(p.other, 'push', '-q');
+    git(p.root, 'pull', '-q', '--ff-only');
+    commitFile(p.other, 'one.md', 'Theirs\n'); git(p.other, 'push', '-q');
+    const theirs = p.tip();
+    commitFile(p.root, 'one.md', 'Mine\n');
+    const mine = git(p.root, 'rev-parse', 'HEAD');
+    git(p.remote, 'update-ref', 'refs/heads/main', kept);
+    git(p.root, 'fetch', '-q');
+    expect((await code(() => commitAndPush({ repo: p.root, pushOnly: true, expectRemote: theirs, resolutions: new Map([['one.md', { kind: 'ours' }]]) }))).code).toBe('upstream_rewritten');
+    expect(p.tip()).toBe(kept);
+    expect(git(p.root, 'rev-parse', 'HEAD')).toBe(mine);
+  }), 60_000);
+
+  test('the pull knows what the remote had without a reflog, and a pull from another branch says nothing about the checkout itself', at(async p => {
+    const kept = git(p.root, 'rev-parse', 'HEAD~1');
+    git(p.root, 'config', 'core.logAllRefUpdates', 'false');
+    rmSync(join(p.root, '.git/logs'), { recursive: true, force: true });
+    commitFile(p.root, 'mine.md', 'Mine\n');
+    const head = git(p.root, 'rev-parse', 'HEAD');
+    git(p.root, 'push', '-q', 'origin', 'HEAD~1:refs/heads/backup');
+    git(p.other, 'reset', '-q', '--hard', kept); commitFile(p.other, 'two.md', 'Two\n');
+    git(p.other, 'push', '-q', '--force', 'origin', 'main', 'main:backup');
+    const refused = await code(() => pullShared(p.root, { remoteBranch: 'backup' }));
+    expect(refused.code).toBe('upstream_rewritten');
+    expect(refused.suggestion).toContain('--branch backup');
+    expect(refused.suggestion).not.toContain('rebase');
+    expect(readUpstreamReplaced(p.root)).toBeNull();
+    expect((await code(() => pullShared(p.root))).code).toBe('upstream_rewritten');
+    expect(git(p.root, 'rev-parse', 'HEAD')).toBe(head);
+  }), 60_000);
+
   test('a push to another branch by name refuses with the command for that branch, and says nothing about the checkout itself', at(async p => {
     const kept = git(p.root, 'rev-parse', 'HEAD~1');
     expect(commitAndPush({ repo: p.root, pushOnly: true, branch: 'backup' }).outcome).toBe('pushed');
