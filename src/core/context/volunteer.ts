@@ -132,7 +132,7 @@ function effectiveMinConfidence(n: number | undefined): number {
 function rationaleFor(arm: ResolveArm, display: string, c: WindowEntityCandidate | undefined, windowSize: number): string {
   const armText =
     arm === 'alias' ? `alias match "${display}"`
-    : arm === 'title' ? `exact title match "${display}"`
+    : arm === 'title' || arm === 'weak-title' ? `exact title match "${display}"`
     : arm === 'title-surname' ? `surname match "${display}"`
     : arm === 'cjk-title' ? `exact CJK title/slug match "${display}"`
     : `slug match "${display}"`;
