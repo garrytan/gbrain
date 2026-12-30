@@ -26,6 +26,12 @@ export const takeKey = (lifetime: string, claimHash: string, ordinal: number) =>
 export const linkKey = (from: SubjectRef, to: SubjectRef, linkType: string, linkSource: string | null, origin: SubjectRef | null) =>
   JSON.stringify(['l', from, to, linkType, linkSource, origin]);
 export const transitionKey = (link: string, kind: string, occurredOn: string, producer: string) => JSON.stringify(['lt', JSON.parse(link), kind, occurredOn, producer]);
+/** The link that a link's key or its date's key is about, without the producer, which a date doesn't name. A link without an origin is its own page's, as its dates say. */
+export function linkOf(key: string): string {
+  const parts = JSON.parse(key) as unknown[];
+  const link = (parts[0] === 'lt' ? parts[1] : parts) as unknown[];
+  return JSON.stringify([link[1], link[2], link[3], link[5] ?? link[1]]);
+}
 /** A held write's key: scoped to its stream (lifetime, or slug when the page has none) so two holds with one fingerprint stay two keys. */
 export const heldKey = (subject: SubjectRef, kind: string, fingerprint: string) => JSON.stringify(['h', subject, kind, fingerprint]);
 

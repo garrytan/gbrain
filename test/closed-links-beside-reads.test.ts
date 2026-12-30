@@ -10,6 +10,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { readBeliefHistory } from '../src/core/belief/history.ts';
 import { reconcileSlug } from '../src/core/belief/coverage-report.ts';
+import { withBeliefBatch } from '../src/core/belief/ledger.ts';
 import { runReconcileLinks } from '../src/commands/reconcile-links.ts';
 import { mergePhantomLinks, movePhantomFacts } from '../src/core/cycle/phantom-redirect.ts';
 import { movePageRecords } from '../src/core/page-state/carry-records.ts';
@@ -208,7 +209,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) test(`the recorde
 }, 180_000);
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {
-  const person = (body: string, dated = '') => `---\ntype: person\ntitle: Example Person\n---\n\n${body}\n${dated ? `\n## Timeline\n\n- **2025-03-01** | ${dated}\n` : ''}`;
+  const person = (body: string, dated = '', company = '') => `---\ntype: person\ntitle: Example Person\n${company}---\n\n${body}\n\n## Timeline\n\n${dated ? `- **2025-03-01** | ${dated}\n` : ''}`;
   const ACME = '[[companies/acme-example]]', FACT = table([`Works at ${ACME}`, 'private']);
   type Brain = Parameters<Parameters<typeof beliefBrain>[0]>[0];
   // The line of a date states a link of its own, a plain mention.
@@ -232,8 +233,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await rename(b, 'people/bob-example', 'people/robert-example');
       expect(await dates(b, 'people/bob-example', true)).toEqual(['link.transition_added']);
 
-      // Only a private row states it now: its history and its dates go along, under the old name too.
-      await b.put('people/robert-example', person(FACT));
+      // Only a private row states it now: its history and its dates go along, under the old name too, whether the date's line stays or goes in the same save.
+      await b.put('people/robert-example', person(FACT, `Left ${ACME}`));
       await b.put('people/alice-example', person(FACT));
       for (const slug of ['people/bob-example', 'people/robert-example', 'people/alice-example']) {
         expect((await events(b, slug, false)).length + (await dates(b, slug, false)).length).toBeGreaterThan(0);
@@ -245,14 +246,21 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       // Stated in the open again: it shows from that save on, with its date.
       await b.put('people/alice-example', person(`Works at ${ACME}.`, `Left ${ACME}`));
       expect((await events(b, 'people/alice-example', true)).length).toBeGreaterThan(0);
-      expect(await dates(b, 'people/alice-example', true)).toEqual(['link.transition_added', 'link.transition_revised']);
+      expect(await dates(b, 'people/alice-example', true)).toEqual(['link.transition_added', 'link.transition_added']);
 
-      // A date that was taken away first goes along too when its link is closed later.
-      await b.put('people/carol-example', person('Carol is a person.'));
-      for (const dated of [`Left ${ACME}`, '']) await b.put('people/carol-example', person(`Works at ${ACME}.`, dated));
-      expect((await dates(b, 'people/carol-example', true)).length).toBeGreaterThan(0);
-      await b.put('people/carol-example', person(FACT));
+      // A date is as open as the most open of its links, and one that names no link of the page is open like its line.
+      const COMPANY = 'company: companies/acme-example\n';
+      await b.put('people/carol-example', person('Carol is a person.', '', COMPANY));
+      for (const body of ['Carol is a person.', FACT]) {
+        await b.put('people/carol-example', person(body, `Joined ${ACME}`, COMPANY));
+        expect(await dates(b, 'people/carol-example', true)).toEqual(['link.transition_added']);
+      }
+      await b.put('people/carol-example', person(FACT, `Joined ${ACME}`));
+      expect((await dates(b, 'people/carol-example', false)).length).toBeGreaterThan(1);
       expect(await dates(b, 'people/carol-example', true)).toEqual([]);
+      await b.put('people/frank-example', person('Frank is a person.'));
+      await b.put('people/frank-example', person('Frank is a person.', `Ended works_at ${ACME}`));
+      expect(await dates(b, 'people/frank-example', true)).toEqual(['link.transition_added']);
 
       // The removal of a link stays with those who read the link.
       await b.put('people/erin-example', person(FACT));
@@ -287,6 +295,24 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.engine.executeRaw(`UPDATE pages SET links_extracted_at = now() - interval '1 day'`);
       await b.engine.executeRaw(v365.sql!);
       await b.enable();
+      expect(await events(b, 'people/alice-example', false)).toEqual(['baseline']);
+      expect(await events(b, 'people/alice-example', true)).toEqual([]);
+    }, { databaseUrl: engineCase.databaseUrl, enable: false });
+  }, 180_000);
+
+  test(`a fact forgotten on a page from before the marks takes the history of its link along (${engineCase.name})`, async () => {
+    await beliefBrain(async b => {
+      await b.put('companies/acme-example', beliefPage({ prose: 'Acme sells anvils.' }));
+      await b.put('people/alice-example', person(`${table([`Works at ${ACME}`, 'world'])}\n\n${'Plain filler words for a long page.\n\n'.repeat(32_000)}`));
+      await b.engine.executeRaw(`UPDATE pages SET links_extracted_at = now() - interval '1 day'`);
+      await b.engine.executeRaw(v365.sql!);
+      await b.enable();
+      expect(await events(b, 'people/alice-example', true)).toEqual(['baseline']);
+      await b.engine.transaction(async tx => {
+        await tx.lockPageKeys([{ sourceId: b.sourceId, slug: 'people/alice-example' }]);
+        await withBeliefBatch(tx, { sourceId: b.sourceId, slugs: ['people/alice-example'], op: 'forget', pageEventType: 'page.view_changed' }, () =>
+          tx.executeRaw(`UPDATE facts SET expired_at = now() WHERE source_id = $1 AND source_markdown_slug = 'people/alice-example'`, [b.sourceId]));
+      });
       expect(await events(b, 'people/alice-example', false)).toEqual(['baseline']);
       expect(await events(b, 'people/alice-example', true)).toEqual([]);
     }, { databaseUrl: engineCase.databaseUrl, enable: false });

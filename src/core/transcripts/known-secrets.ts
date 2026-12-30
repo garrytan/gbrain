@@ -169,8 +169,8 @@ export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, ses
   // The one word said again at another time is not the message that was noted.
   const inChat = new Set(row.messages.filter(m => {
     const now = said.get(m) ?? [], noted = m.minutes ?? [];
-    const near = (at: number) => now.some(one => !one.timestamp || Math.abs(minuteOf(one) - at) <= 1);
-    return now.length >= Math.max(1, noted.filter(at => at === null || !dated).length) && (!dated || noted.every(at => at === null || near(at)));
+    const near = (at: number | null) => now.some(one => !one.timestamp || (at !== null && Math.abs(minuteOf(one) - at) <= 1));
+    return now.length >= Math.max(1, noted.length) && (!dated || noted.every(near));
   }));
   // `logins` too: an earlier version can have dropped it.
   const already = row.complete === true && row.logins !== undefined;

@@ -94,31 +94,15 @@ function linkLifetimes(subjectKey: string): string[] {
   return flat.filter((p): p is string => typeof p === 'string' && p.startsWith('L:')).map(p => p.slice(2));
 }
 
-/** A link's key without its producer, which a date's key doesn't name. A link without an origin is its own page's, as its dates say. */
-function linkIdentity(subjectKey: string): string {
-  const parts = JSON.parse(subjectKey) as unknown[];
-  const link = (parts[0] === 'lt' ? parts[1] : parts) as unknown[];
-  return JSON.stringify([link[1], link[2], link[3], link[5] ?? link[1]]);
-}
-
-/**
- * The link events a caller doesn't get because only closed text states the link (closed-mark.ts): the event says so, or
- * the newest one of its subject does, as with a claim made private later. A date also goes with its links once all are closed.
- */
+/** The link events a caller doesn't get because only closed text states the link (closed-mark.ts): the event says so, or the newest one of its subject does, as with a claim made private later. */
 async function closedLinkEvents(engine: BrainEngine, sourceId: string, events: readonly BeliefHistoryRow[]): Promise<Set<number>> {
   const links = events.filter(e => e.subject_kind === 'link' || e.subject_kind === 'link_transition');
   if (!links.length) return new Set();
-  const dates = links.filter(e => e.subject_kind === 'link_transition');
-  const recorded = await engine.executeRaw<{ id: string | number; subject_kind: string; subject_key: string; open: boolean; newest: boolean }>(`SELECT e.id, e.subject_kind, e.subject_key, ${closedReferenceFilterForCaller(recordedLink('e'))} AS open,
+  const recorded = await engine.executeRaw<{ id: string | number; subject_key: string; open: boolean; newest: boolean }>(`SELECT e.id, e.subject_key, ${closedReferenceFilterForCaller(recordedLink('e'))} AS open,
       row_number() OVER (PARTITION BY e.subject_key ORDER BY e.id DESC) = 1 AS newest
-    FROM belief_events e WHERE e.source_id = $1 AND e.subject_kind IN ('link', 'link_transition') AND (e.subject_key = ANY($2::text[])
-      OR e.subject_key = ANY(ARRAY(SELECT k.subject_key FROM belief_events k WHERE k.source_id = $1 AND k.slug = ANY($3::text[]) AND k.subject_kind = 'link')))`,
-    [sourceId, [...new Set(links.map(e => e.subject_key))], [...new Set(dates.map(e => e.slug))]]);
+    FROM belief_events e WHERE e.source_id = $1 AND e.subject_kind IN ('link', 'link_transition') AND e.subject_key = ANY($2::text[])`, [sourceId, [...new Set(links.map(e => e.subject_key))]]);
   const closed = recorded.filter(l => l.open !== true), ids = new Set(closed.map(l => Number(l.id))), keys = new Set(closed.filter(l => l.newest).map(l => l.subject_key));
-  const linksNow = dates.length ? recorded.filter(l => l.newest && l.subject_kind === 'link') : [];
-  const openNow = new Set(linksNow.filter(l => l.open === true).map(l => linkIdentity(l.subject_key)));
-  const closedNow = new Set(linksNow.map(l => linkIdentity(l.subject_key)).filter(id => !openNow.has(id)));
-  return new Set(links.filter(e => ids.has(e.id) || keys.has(e.subject_key) || (e.subject_kind === 'link_transition' && closedNow.has(linkIdentity(e.subject_key)))).map(e => e.id));
+  return new Set(links.filter(e => ids.has(e.id) || keys.has(e.subject_key)).map(e => e.id));
 }
 
 export async function readBeliefHistory(engine: BrainEngine, q: BeliefHistoryQuery): Promise<BeliefHistoryRow[]> {

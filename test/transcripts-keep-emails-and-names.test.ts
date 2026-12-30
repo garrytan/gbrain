@@ -17,8 +17,9 @@ import { DEFAULT_PRIVATE_PATTERNS, loadPatterns } from '../src/core/skillpack/ha
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { redactAgain } from '../src/core/transcripts/known-secrets.ts';
 import { addScanOnlyTurn, LOGIN_RULE, redactSession, setScanOnlyTurns } from '../src/core/transcripts/render.ts';
-import { asBefore, keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
+import { asBefore, hasLostLogin, keepSavedTurns } from '../src/core/transcripts/saved-turns.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { conversation, openTranscriptEngine, staticReader, type Turn } from './helpers/transcript-archive.ts';
@@ -1052,16 +1053,28 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
         expect(text).toContain('Mail bob@widget-co.example and');
       }, 120_000);
 
-      test('does not count as whole when the word alone is said again later', async () => {
-        await run(9, 10, [['user', day(9, 0), 'pw:'], ['user', day(9, 1), 'p@ss.co']]);
+      for (const [name, noted, now] of [
+        ['said again later', [['user', day(9, 0), 'pw:'], ['user', day(9, 1), 'p@ss.co']], day(9, 5)],
+        ['left once of two times', [['user', day(9, 0), 'pw:'], ['user', day(9, 1), 'p@ss.co'], ['user', day(9, 2), 'p@ss.co']], day(9, 1)],
+      ] as Array<[string, Turn[], string]>) test(`does not count as whole when the word alone is ${name}`, async () => {
+        await run(9, 10, noted);
         await placesOnly();
         await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations'");
         await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.conversations.%'");
-        await run(9, 10, [['user', day(9, 5), 'p@ss.co'], ['assistant', day(9, 6), 'Hello.']]);
+        await run(9, 10, [['user', now, 'p@ss.co'], ['assistant', day(9, 6), 'Hello.']]);
         await run(9, 10, [['assistant', day(9, 6), 'Hello.'], ['assistant', day(9, 7), 'Mail bob@widget-co.example and p@ss.co today.']]);
         const text = (await pages()).join('\n');
         expect(text).toContain('Mail bob@widget-co.example and');
         expect(text).not.toContain('p@ss.co');
+      }, 120_000);
+
+      test('does not count as whole when the word alone was noted without a time and has one now', async () => {
+        const again = async (...said: Turn[]) => (await redactAgain(engine, { lane: 'import', sourceId: 'conversations', harness: 'codex', id: 'undated' },
+          { meta: { harness: 'codex', sessionId: 'undated' }, messages: said.map(([role, timestamp, text]) => ({ role, timestamp, text })) }, redactSession, { write: true, whole: async () => true })).redacted.session.messages.map(m => m.text);
+        await again(['user', '', 'pw:'], ['user', '', 'p@ss.co']);
+        await placesOnly();
+        expect(await again(['user', day(9, 5), 'p@ss.co'], ['assistant', day(9, 6), 'Hello.'])).toEqual(['<REDACTED:user-pattern>', 'Hello.']);
+        expect(await again(['assistant', day(9, 7), 'Mail bob@widget-co.example and p@ss.co today.'])).toEqual(['Mail bob@widget-co.example and <REDACTED:user-pattern> today.']);
       }, 120_000);
 
       test('does not count as whole when the message is one that is left out now', async () => {
@@ -1248,4 +1261,10 @@ test('a last saved message that is only a mark hides no address of another messa
   const timestamp = '2026-12-09T10:00:00.000Z', text = 'bob@widget-co.example will send the invoice to carol@widget-co.example.';
   const { session } = asBefore({ session: { meta: {}, messages: [{ role: 'assistant', timestamp, text }] } } as never, [{ label: 'user', timestamp, text: '<REDACTED:user-pattern>' }] as never, { dated: true });
   expect(session.messages[0]!.text).toBe(text);
+});
+
+test('a last saved message that is only a mark is not the start of another message', () => {
+  const timestamp = '2026-12-09T10:00:00.000Z', said = (text: string) => ({ role: 'user' as const, timestamp, text });
+  const saved = [{ label: 'User', timestamp, text: 'pw:' }, { label: 'User', timestamp, text: '<REDACTED:user-pattern>' }];
+  expect(hasLostLogin(saved as never, [said('pw:'), said('bob@widget-co.example is my email, and p@ss.co too.')] as never, true, () => false)).toBe(true);
 });
