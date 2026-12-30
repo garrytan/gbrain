@@ -41,7 +41,7 @@ gbrain-engine compare <dir>       says in what the brain differs from the lines 
 gbrain-engine back <dir>       says what isn't as it was copied, asked line by line, and closes the brain once the other one has it
 gbrain-engine backup <dir> --to <folder>       the whole brain, also while it's served. Only what is new since the last one takes room, and the last 7 stay
 gbrain-engine backups <folder>       which there are
-gbrain-engine restore <dir> --from <folder> [--at <name>]       makes the brain again in a new folder, from the newest backup or that one
+gbrain-engine restore <dir> --from <folder> [--at <name>] [--replace]       makes the brain again in a new folder, from the newest backup or that one, or in the place of the one that is there
 gbrain-engine restore <dir> --from <file> --columns <json> --sources <file>       the same from a backup of the older kind, one file, and the repositories
 gbrain-engine version";
 const LINE_MOST: u64 = 64 << 20;
@@ -240,6 +240,7 @@ struct Vector {
     vector: Vec<f32>,
 }
 
+const FROM_THE_BACKUP_HERE: &str = "Who is in and who reads which source are as they were when the backup was made. If the owner has taken access from somebody since, he has to do it again, before anybody else connects. What was purged, forgotten or made private here since stays so. The repositories stay at their newest commits. Whatever else was saved since and no repository has is only in the old folder, under `was_there`.";
 const FROM_THE_BACKUP: &str = "Who is in, who reads which source and what was purged are as they were when the backup was made. If the owner has taken access from somebody or purged something since, he has to do it again, before anybody else connects.";
 
 fn main() {
@@ -301,11 +302,12 @@ fn run(args: &[String]) -> Result<()> {
         }
         (Some("backups"), Some(from)) => println!("{}", backup::list(Path::new(from))?),
         (Some("restore"), Some(dir)) if Path::new(need("--from")?).is_dir() => {
-            let (brain, mut said) = backup::restore(Path::new(need("--from")?), named("--at"), Path::new(dir))?;
+            let make = if args.iter().any(|a| a == "--replace") { backup::replace } else { backup::restore };
+            let (brain, mut said) = make(Path::new(need("--from")?), named("--at"), Path::new(dir))?;
             let missing = brain.columns().keys().map(|c| Ok((c.clone(), brain.left(c)?))).collect::<Result<BTreeMap<_, _>>>()?;
             said["embeddings_missing"] = json!(missing);
             said["status"] = brain.status()?;
-            said["from_the_backup"] = FROM_THE_BACKUP.into();
+            said["from_the_backup"] = if said["forgotten_since"].is_null() { FROM_THE_BACKUP } else { FROM_THE_BACKUP_HERE }.into();
             println!("{said}");
         }
         (Some("restore"), Some(dir)) => {

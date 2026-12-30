@@ -5,7 +5,7 @@ use crate::brain::{Brain, SOURCES, keep, listed};
 use crate::records::Records;
 use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, size_of};
 use gbrain_records::LOGS;
-use gbrain_records::backup::put_back;
+use gbrain_records::backup::{Living, put_back};
 use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_no_room};
 use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
 use gbrain_records::disk::{Io, open_private, sync_dir};
@@ -72,8 +72,7 @@ impl Brain {
             return refuse(format!("folder_in_the_brain: {} is in the brain's own folder, and would be lost with it. Give another one", to.display()));
         }
         let store = self.records.store();
-        let line = std::fs::read_to_string(dir.join(RESTORED_AS)).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(String::new()) } else { Err(e) })?;
-        let mut folder = Folder::open(&to, &Of { brain: store.id(), line }, room, Arc::new(Io::default()))?;
+        let mut folder = Folder::open(&to, &Of { brain: store.id(), line: line_of(&dir)? }, room, Arc::new(Io::default()))?;
         let mirror = Mirror::new(&to.join(GIT));
         let mut removed = Vec::new();
         let (made, without) = loop {
@@ -264,18 +263,48 @@ fn begin(dir: &Path) -> Result<(Begun, File)> {
 /// brain follows any more, is used as it is, and the others are made in the brain's folder.
 pub fn restore(from: &Path, name: Option<&str>, dir: &Path) -> Result<(Brain, Value)> {
     let dir = &std::path::absolute(dir)?;
-    let is_empty = match std::fs::read_dir(dir) {
-        Ok(mut all) => all.next().is_none(),
-        Err(e) if e.kind() == ErrorKind::NotFound => true,
-        Err(e) => return Err(e.into()),
-    };
-    if !is_empty {
+    if !is_empty(dir)? {
         return refuse(format!("folder_not_empty: {} has something in it. Give a new folder", dir.display()));
     }
+    put_in(from, name, dir, None)
+}
+/// The same in the place of a brain that is there. That one's folder stays beside it under another name. What was purged, withdrawn or made private in it
+/// since the backup stays so, and the repositories stay as they are now.
+pub fn replace(from: &Path, name: Option<&str>, dir: &Path) -> Result<(Brain, Value)> {
+    let dir = &dir.canonicalize()?;
+    if is_empty(dir)? {
+        return refuse(format!("no_brain: there is no brain in {}", dir.display()));
+    }
+    // Nobody else has it open until the new one is in its place.
+    let old = match Brain::open_still(dir) {
+        Err(Error::Refused(why)) if why.starts_with("brain_in_use") || why.starts_with("no_brain") => return Err(Error::Refused(why)),
+        old => old,
+    };
+    put_in(from, name, dir, Some(old))
+}
+fn is_empty(dir: &Path) -> Result<bool> {
+    match std::fs::read_dir(dir) {
+        Ok(mut all) => Ok(all.next().is_none()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+/// `old`: the brain that is there, or why it can't be opened.
+fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>>) -> Result<(Brain, Value)> {
     let all = Backups::read(from)?;
     let kept = chosen(&all, from, name)?;
     let about: About = serde_json::from_value(kept.about().clone())?;
-    let (begun, mark) = begin(dir)?;
+    let living = match &old {
+        Some(Ok(old)) => {
+            if format!("{:032x}", old.records.store().id()) != kept.brain() {
+                return refuse(format!("another_brain: the backup is of another brain than the one in {}. Nothing was changed. Restore it into a new folder", dir.display()));
+            }
+            let refused = old.records.store().snapshot()?.unchecked().refused(0)?;
+            Some(Living { line: line_of(dir)?, refused })
+        }
+        _ => None,
+    };
+    let (begun, _mark) = begin(dir)?;
     let at = &begun.0;
     if !Room::Bytes(0).has(at, kept.bytes())? {
         return refuse(format!("disk_full: the brain takes about {} GB, and the disk of {} has less", (kept.bytes() >> 30) + 1, dir.display()));
@@ -293,32 +322,73 @@ pub fn restore(from: &Path, name: Option<&str>, dir: &Path) -> Result<(Brain, Va
         file.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()?;
     }
     let follows = at.join(SOURCES).exists();
-    put_back(&all, kept, at, None, &crate::records::options(follows))?;
-    let repositories = if follows { places(&about, from, at)? } else { json!([]) };
+    let forgotten = put_back(&all, kept, at, living.as_ref(), &crate::records::options(follows))?;
+    let repositories = if follows { places(&about, from, at, old.is_some().then_some(dir))? } else { json!([]) };
 
     // It neither commits nor pushes yet: nobody has looked at it.
     let brain = Brain::open_still(at)?;
     brain.flush()?;
     drop(brain);
-    drop(mark);
-    std::fs::remove_file(at.join(RESTORING))?;
-    std::fs::rename(at, dir)?;
+    let mut said = json!({ "restored": dir, "from": kept.name, "made_at": kept.at(), "repositories": repositories });
+    if let Some(old) = old {
+        let beside = free_name(dir, kept.at().max(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())));
+        swap(at, dir, &beside)?;
+        said["was_there"] = json!(beside);
+        match old {
+            Ok(_) => said["forgotten_since"] = serde_json::to_value(forgotten)?,
+            Err(e) => said["not_known_what_was_forgotten_since"] = e.to_string().into(),
+        }
+    } else {
+        std::fs::rename(at, dir)?;
+    }
     sync_dir(dir.parent().unwrap_or(Path::new("/")))?;
+    std::fs::remove_file(dir.join(RESTORING))?;
     let brain = Brain::open_still(dir)?;
-    Ok((brain, json!({ "restored": dir, "from": kept.name, "made_at": kept.at(), "repositories": repositories })))
+    Ok((brain, said))
 }
-/// Where each source's files are from now on.
-fn places(about: &About, from: &Path, dir: &Path) -> Result<Value> {
+/// Whose backups these are. See `RESTORED_AS`.
+fn line_of(dir: &Path) -> Result<String> {
+    match std::fs::read_to_string(dir.join(RESTORED_AS)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        line => Ok(line?),
+    }
+}
+fn free_name(dir: &Path, at: u64) -> PathBuf {
+    let name = |at| {
+        let mut name = dir.file_name().unwrap_or_default().to_owned();
+        name.push(format!(".before-{}", gbrain_records::date_and_time(at).replace(':', "-")));
+        dir.with_file_name(name)
+    };
+    (at..).map(name).find(|n| !n.exists()).expect("some second is free")
+}
+/// One of them is always there. What is under the name of a folder that is being made and has no mark in it is never removed.
+fn swap(new: &Path, dir: &Path, beside: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    if renameat_with(CWD, new, CWD, dir, RenameFlags::EXCHANGE).is_ok() {
+        return Ok(std::fs::rename(new, beside)?);
+    }
+    // A disk that can't do both in one step.
+    std::fs::rename(dir, beside)?;
+    Ok(std::fs::rename(new, dir).inspect_err(|_| drop(std::fs::rename(beside, dir)))?)
+}
+/// Where each source's files are from now on. `living`: the brain whose place this one takes, with the repositories in its folder.
+fn places(about: &About, from: &Path, dir: &Path, living: Option<&Path>) -> Result<Value> {
     let mut places: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
     let mirror = Mirror::new(&from.canonicalize()?.join(GIT));
     // Two brains in one repository would each commit what the other doesn't know of.
-    let is_moved = !about.was_at.join("records.redb").exists();
+    let is_free = !about.was_at.join("records.redb").exists() || living.is_some_and(|l| l == about.was_at);
     let mut roots = Vec::new();
     for (n, r) in about.repositories.iter().enumerate() {
-        let is_there = is_moved && !r.branch.at.starts_with(&about.was_at) && Branch::of(&r.branch.at, &r.branch.name).is_ok_and(|b| b.at == r.branch.at && b.commit.is_some());
-        let whole = || r.branch.commit.iter().chain(&r.also).all(|c| has(&r.branch.at, c));
+        let own = r.branch.at.strip_prefix(&about.was_at).ok();
+        // One in the folder of the brain that is replaced goes on in the new folder.
+        let at = own.and_then(|own| Some(living?.join(own))).unwrap_or_else(|| r.branch.at.clone());
+        let is_there = is_free && (own.is_none() || living.is_some()) && Branch::of(&at, &r.branch.name).is_ok_and(|b| b.at == at && b.commit.is_some());
+        let whole = || r.branch.commit.iter().chain(&r.also).all(|c| has(&at, c));
         roots.push(if is_there && whole() {
-            (r.branch.at.clone(), "as_it_was")
+            if let Some(own) = own {
+                copy(&at, &dir.join(own))?;
+            }
+            (own.map_or(at, Path::to_path_buf), "as_it_was")
         } else {
             let first = about.sources.iter().find(|s| s.repository == n).map_or("repository", |s| &s.source);
             let root = Path::new(FILES).join(first);
@@ -340,4 +410,10 @@ fn places(about: &About, from: &Path, dir: &Path) -> Result<Value> {
     }
     keep(dir, SOURCES, &serde_json::to_vec_pretty(&places)?)?;
     Ok(said.into())
+}
+/// All of it, also what somebody has changed and not committed.
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to.parent().unwrap_or(to))?;
+    let said = std::process::Command::new("cp").arg("-a").arg("--").args([from, to]).output()?;
+    if said.status.success() { Ok(()) } else { Err(Error::Storage(format!("cp: {}", String::from_utf8_lossy(&said.stderr)))) }
 }

@@ -5,12 +5,16 @@
 
 use crate::backups::{Backups, Cut, Kept, Run, brain_of, rows};
 use crate::beside::{self, AllWaiting, Beside, RESTORED_AS, Waiting};
+use crate::change::{names_of, stay_private};
 use crate::disk::{Io, open_private};
 use crate::engine::{Inner, Options};
 use crate::log::Log;
+use crate::rows::{Body, Fact, Page};
 use crate::store::{
-    self, ACCESS, COUNTERS, Error, IDENTITY, LOOKUP, ROWS, Result, Snapshot, Store, hex, make, open_rows, random, refuse, rows_in,
+    self, ACCESS, COUNTERS, Error, IDENTITY, LOOKUP, ROWS, Result, Snapshot, Store, hex, make, open_rows, random, refuse, rows_in, Writer,
 };
+use redb::Durability;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -80,9 +84,26 @@ impl Moment<'_> {
     }
 }
 
-/// Makes the store again in a folder that has none, and what goes with it but for the files that the host keeps there. `line`: `None` for a brain that
-/// goes on by itself from now on, and otherwise the one it had.
-pub fn put_back(from: &Backups, kept: &Kept, dir: &Path, line: Option<&str>, o: &Options) -> Result<()> {
+/// What the brain knows whose place a restored one takes.
+pub struct Living {
+    /// It stays on this one, so its backups go on in the same row.
+    pub line: String,
+    /// From `Reader::refused`.
+    pub refused: Vec<Vec<u8>>,
+}
+/// What was in the backup and had been forgotten since.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Forgotten {
+    /// Pages that were purged since: source and name.
+    pub pages: Vec<String>,
+    pub facts: usize,
+    /// Pages that were made private since. They have the older text, and are private.
+    pub private: Vec<String>,
+}
+
+/// Makes the store again in a folder that has none, and what goes with it but for the files that the host keeps there. `living`: `None` for a brain that
+/// goes on by itself from now on.
+pub fn put_back(from: &Backups, kept: &Kept, dir: &Path, living: Option<&Living>, o: &Options) -> Result<Forgotten> {
     if rows_in(dir).exists() || dir.join(beside::NAME).exists() {
         return refuse("a_brain_is_there: restore into an empty folder");
     }
@@ -154,8 +175,8 @@ pub fn put_back(from: &Backups, kept: &Kept, dir: &Path, line: Option<&str>, o: 
     drop(db);
     o.io.put_in_place(&new, &rows_in(dir))?;
 
-    let line = match line {
-        Some(line) => line.to_owned(),
+    let line = match living {
+        Some(l) => l.line.clone(),
         None => hex(&random::<16>()?),
     };
     if !line.is_empty() {
@@ -170,20 +191,79 @@ pub fn put_back(from: &Backups, kept: &Kept, dir: &Path, line: Option<&str>, o: 
             Ok(())
         })
     })?;
-    write_beside(dir, waiting, o)
+    write_beside(dir, waiting, living, o)
 }
 fn number(b: &[u8]) -> Result<u64> {
     let b = b.try_into().map_err(|_| Error::Storage("a number in a backup has another length".into()))?;
     Ok(u64::from_be_bytes(b))
 }
 /// A brain that follows Git has these beside its store, and all the rest of that file comes from there.
-fn write_beside(dir: &Path, waiting: AllWaiting, o: &Options) -> Result<()> {
+fn write_beside(dir: &Path, mut waiting: AllWaiting, living: Option<&Living>, o: &Options) -> Result<Forgotten> {
     let io: Arc<Io> = o.io.clone();
     let store = Store::open_with(dir, o.cache_bytes, io.clone())?;
+    let mut forgotten = Forgotten::default();
+    if let Some(l) = living {
+        forgotten = store.write(Durability::Immediate, |w| w.forget_again(&l.refused, &mut waiting, o))?;
+    }
     let applied = store.snapshot()?.applied;
     drop(Log::open(dir, store.id(), applied, o.log_bytes, io.clone())?);
     if o.pages.is_some() {
         Beside::of(&store, || waiting)?.write(&dir.join(beside::NAME), &io)?;
     }
-    Ok(())
+    Ok(forgotten)
+}
+impl Writer<'_> {
+    /// Notes what `Reader::refused` of the same brain gave later, and takes out what it's about, before anybody has read it here.
+    fn forget_again(&mut self, refused: &[Vec<u8>], waiting: &mut AllWaiting, o: &Options) -> Result<Forgotten> {
+        let mut out = Forgotten::default();
+        let mut new = Vec::new();
+        for k in refused {
+            if self.r.found(k)?.is_none() {
+                new.push(k.clone());
+            }
+        }
+        if new.is_empty() {
+            return Ok(out);
+        }
+        self.refuse_again(&new)?;
+        let lsn = self.applied()?.max(1);
+        let (mut purged, mut private) = (BTreeSet::new(), BTreeSet::new());
+        for id in 1..=self.counter("number")? {
+            if let Some(page) = self.r.get::<Page>(id, 0)? {
+                let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
+                let names = || names_of(&page).map(|n| (page.source.clone(), n.clone()));
+                if !self.r.purged_as(&page, &body)?.is_empty() {
+                    purged.extend(names());
+                    out.pages.push(format!("{}/{}", page.source, page.slug));
+                    self.purge_page(id, lsn, 0)?;
+                } else if !page.is_private() && self.r.found(&self.r.private_name(&page.source, &page.slug))?.is_some() {
+                    private.extend(names());
+                    out.private.push(format!("{}/{}", page.source, page.slug));
+                    let mut new = page.clone();
+                    stay_private(&mut new);
+                    self.save_page(id, Some(&page), &new)?;
+                }
+            } else if let Some(fact) = self.r.get::<Fact>(id, 0)?
+                && self.r.is_withdrawn(&fact)?
+            {
+                self.drop_fact(id)?;
+                out.facts += 1;
+            }
+        }
+        // Neither may go to Git with a save that still waited then.
+        let Some(files) = &o.pages else {
+            return Ok(out);
+        };
+        waiting.retain(|_, w| {
+            let had = w.saving.save.files.len();
+            let s = Arc::make_mut(&mut w.saving);
+            let source = s.source.clone();
+            let is_one = |of: &BTreeSet<(String, String)>, path: &str| files.slug(path).is_some_and(|n| of.contains(&(source.clone(), n)));
+            s.save.files.retain(|f| !is_one(&purged, &f.path));
+            let more: Vec<_> = s.save.files.iter().map(|f| &f.path).filter(|p| is_one(&private, p) && !s.private.contains(p)).cloned().collect();
+            s.private.extend(more);
+            had == 0 || !s.save.files.is_empty()
+        });
+        Ok(out)
+    }
 }

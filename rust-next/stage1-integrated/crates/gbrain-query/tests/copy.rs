@@ -1214,6 +1214,12 @@ fn a_backup_of_a_copy_brings_everything_back() {
     assert_eq!(differ(&is), (0, 0), "{is}");
     let status = &back["status"]["sources"];
     assert!(status["s"]["trouble"].is_null() && status["hers"]["trouble"].is_null(), "{back}");
+    // The same in its place, with the repositories in its folder as they are now.
+    let again = said(&["restore", new, "--from", to, "--replace"]);
+    assert_eq!(again["repositories"][0]["is"], "as_it_was", "{again}");
+    let is = compared(Path::new(new), &brain());
+    assert_eq!(differ(&is), (0, 0), "{is}");
+    std::fs::remove_dir_all(again["was_there"].as_str().unwrap()).unwrap();
     // It's a copy still, that can be moved back.
     let (_, why, ok) = run("back", Path::new(new), &[]);
     assert!(ok || !why.contains("not_a_copy"), "{why}");

@@ -121,6 +121,7 @@ dependencies = [
  "gbrain-steps",
  "redb",
  "roaring",
+ "rustix",
  "serde",
  "serde_json",
 ]
