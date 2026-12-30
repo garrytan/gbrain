@@ -18,8 +18,8 @@
         "sha256": "feac8f234bd36003f0982af6fd41ada4b59f6eb8d0e4385289d4fa06ce899255"
       },
       "links": {
-        "rows": 613,
-        "sha256": "63888567a40ab3225fb3ca2804402f08cb3531f1230218746a4ed5bd5a7b6243"
+        "rows": 606,
+        "sha256": "ef70ca1cfa878ea727baf54ef7774d5d6c4ad1ac0ed82f448ce861d96c678989"
       },
       "pages": {
         "rows": 225,
@@ -56,8 +56,8 @@
         "sha256": "feac8f234bd36003f0982af6fd41ada4b59f6eb8d0e4385289d4fa06ce899255"
       },
       "links": {
-        "rows": 613,
-        "sha256": "63888567a40ab3225fb3ca2804402f08cb3531f1230218746a4ed5bd5a7b6243"
+        "rows": 606,
+        "sha256": "ef70ca1cfa878ea727baf54ef7774d5d6c4ad1ac0ed82f448ce861d96c678989"
       },
       "pages": {
         "rows": 225,
@@ -79,7 +79,7 @@
     "first": {
       "exitCode": 0,
       "result": {
-        "links_created": 612,
+        "links_created": 605,
         "pages_processed": 224,
         "skipped_cross_source": 0,
         "skipped_missing_target": 24,
@@ -89,7 +89,7 @@
     "second": {
       "exitCode": 0,
       "result": {
-        "links_created": 612,
+        "links_created": 605,
         "pages_processed": 224,
         "skipped_cross_source": 0,
         "skipped_missing_target": 24,

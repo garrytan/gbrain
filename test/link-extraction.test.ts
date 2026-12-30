@@ -234,6 +234,77 @@ describe('extractEntityRefs', () => {
     expect(refs.length).toBe(1);
     expect(refs[0].slug).toBe('real-link');
   });
+
+  // An HTML comment is hidden text: a link commented out ("ask [[x]] later")
+  // used to become a real `mentions` edge, unlike the mention and attendance
+  // passes, which already blank comments.
+  const slugsOf = (content: string) => extractEntityRefs(content).map(r => r.slug);
+
+  test('skips wikilinks and markdown links inside an HTML comment', () => {
+    expect(slugsOf('Nothing here.\n<!-- TODO maybe ask [[people/alice-example]] later -->\n')).toEqual([]);
+    expect(slugsOf('<!-- see [Alice](people/alice-example.md) -->')).toEqual([]);
+    expect(slugsOf('<!--\nDraft:\n- [[companies/acme-example]]\n-->\nDone.')).toEqual([]);
+  });
+
+  test('keeps links before and after a comment on the same line', () => {
+    expect(slugsOf('[[people/alice-example]] <!-- [[people/hidden-example]] --> [[companies/acme-example]]'))
+      .toEqual(['people/alice-example', 'companies/acme-example']);
+    expect(slugsOf('```\n[[fake-link]]\n```\n<!-- [[people/hidden-example]] -->\nReal: [[real-link]].')).toEqual(['real-link']);
+  });
+
+  test('an unclosed comment at the start of a line hides the rest, a stray --> hides nothing, and <!-- inside code opens no comment', () => {
+    expect(slugsOf('[[people/alice-example]]\n<!-- [[people/hidden-example]]\n\n[[companies/acme-example]]')).toEqual(['people/alice-example']);
+    expect(slugsOf('--> [[people/alice-example]]')).toEqual(['people/alice-example']);
+    expect(slugsOf('Write `<!--` to start a comment. [[people/alice-example]]')).toEqual(['people/alice-example']);
+  });
+
+  // Close to CommonMark 0.31: inside a line, <!-- opens a comment only when --> closes it before the paragraph ends;
+  // <!--> and <!---> are complete empty comments; an escaped \<!-- is text. The links stay visible, so they stay edges.
+  test('a <!-- that CommonMark renders as text hides no link', () => {
+    expect(slugsOf('Note: the arrow <!-- is not closed, see [[people/c-example]]\n\nNext [[people/d-example]]\n'))
+      .toEqual(['people/c-example', 'people/d-example']);
+    expect(slugsOf('a <!-- not closed here [[people/c-example]]\n\nb [[people/d-example]] -->\n')).toEqual(['people/c-example', 'people/d-example']);
+    expect(slugsOf('x <!--> [[people/e-example]]\n')).toEqual(['people/e-example']);
+    expect(slugsOf('x <!---> [[people/f-example]]\n')).toEqual(['people/f-example']);
+    expect(slugsOf('x \\<!-- [[people/g-example]] -->\n')).toEqual(['people/g-example']);
+    expect(slugsOf('x <!-- a --!> [[people/l-example]]\n')).toEqual(['people/l-example']);
+    expect(slugsOf('see <http://x.example/<!--> [[people/s-example]]\n')).toEqual(['people/s-example']);
+  });
+
+  test('after list or quote markers, or a bare CR, a <!-- first on its line opens an HTML block that CommonMark hides', () => {
+    expect(slugsOf('- todo\n- <!-- draft\n\n  ask [[people/alice-example]] later\n  -->\n- done [[people/bob-example]]\n')).toEqual(['people/bob-example']);
+    expect(slugsOf('- <!-- ask [[people/alice-example]] later\n')).toEqual([]);
+    expect(slugsOf('1. item\n\n    <!-- old\n\n    [[people/alice-example]]\n    -->\n')).toEqual([]);
+    expect(slugsOf('intro\r<!-- hidden [[people/alice-example]]\r\rmore\r')).toEqual([]);
+    expect(slugsOf('> <!-- note\n>\n> [[people/alice-example]]\n> -->\n')).toEqual([]);
+    // Not a block start: text before it on the line, or `-` with no space after it; a bare-CR blank line ends the paragraph.
+    expect(slugsOf('- a <!-- not closed [[people/alice-example]]\n\nb\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('-<!-- [[people/alice-example]]\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('a <!-- x\r\r[[people/alice-example]]\r-->\r')).toEqual(['people/alice-example']);
+  });
+
+  test('a comment inside a line ends with its paragraph: a heading, fence, quote, list item or comment block closes it', () => {
+    expect(slugsOf('Intro <!--\n- [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('Intro <!--\n> [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('Intro <!--\n2. [[people/hidden-example]] -->\n')).toEqual([]);
+    expect(slugsOf('Draft <!--\n<!-- old --> <!-- [[people/hidden-example]]\n')).toEqual([]);
+    expect(slugsOf('Note <!--\n> <!-- x --> <!-- [Bob](people/hidden-example.md)\n')).toEqual([]);
+    // Inside a quote, a `>` line goes on with the paragraph, so --> there still closes the comment.
+    expect(slugsOf('> a <!-- [[people/hidden-example]]\n> b -->\n')).toEqual([]);
+    // A blank quote line, or a heading or list item inside the quote, still ends the quoted paragraph.
+    for (const end of ['>', '> # H', '> - b']) {
+      expect(slugsOf(`> a <!-- [[people/alice-example]]\n${end}\n> b -->\n`)).toEqual(['people/alice-example']);
+    }
+    // Only the line's first characters tell whether it is quoted, however long it is.
+    expect(slugsOf('> ' + 'x'.repeat(70) + ' <!-- [[people/hidden-example]]\n> b -->\n')).toEqual([]);
+    expect(slugsOf('a <!-- x\n# H [[people/alice-example]] -->\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('a <!-- x\n```\n-->\n```\n[[people/alice-example]]\n')).toEqual(['people/alice-example']);
+  });
+
+  test('a comment inside a line may span lines of one paragraph, and a doubled backslash does not escape it', () => {
+    expect(slugsOf('a <!-- one\n[[people/hidden-example]] two --> b [[people/alice-example]]\n')).toEqual(['people/alice-example']);
+    expect(slugsOf('x \\\\<!-- [[people/hidden-example]] --> [[people/alice-example]]\n')).toEqual(['people/alice-example']);
+  });
 });
 
 // ─── extractPageLinks ──────────────────────────────────────────
@@ -253,6 +324,13 @@ const allowAllResolver = {
 const nullResolver = { resolve: async () => null };
 
 describe('extractPageLinks', () => {
+  test('a bare slug inside an HTML comment is no candidate; outside one it still is', async () => {
+    const slugs = async (body: string) =>
+      (await extractPageLinks('notes/x', body, {}, 'concept', allowAllResolver)).candidates.map(c => c.targetSlug);
+    expect(await slugs('Nothing.\n<!-- ask people/alice-example later -->\n')).not.toContain('people/alice-example');
+    expect(await slugs('Ask people/alice-example later.\n')).toContain('people/alice-example');
+  });
+
   test('returns LinkCandidate[] with inferred types', async () => {
     const { candidates } = await extractPageLinks(
       'docs/x',

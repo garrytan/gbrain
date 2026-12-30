@@ -271,6 +271,13 @@ describe('extractLinksFromFile — code-fence stripping (codex P2b)', () => {
     expect(toStruktura.length).toBe(1);
     expect(toStruktura[0].link_source).toBe('wikilink-resolved');
   });
+
+  test('a link inside an HTML comment does NOT create an FS edge; one beside it does', async () => {
+    const allSlugs = new Set(['people/alice-example', 'companies/acme-example', 'notes/x']);
+    const content = '---\ntitle: X\n---\nNothing here. <!-- ask [[people/alice-example]] later -->\nMet [[companies/acme-example]] today.\n';
+    const links = await extractLinksFromFile(content, 'notes/x.md', allSlugs);
+    expect(links.map(l => l.to_slug).sort()).toEqual(['companies/acme-example']);
+  });
 });
 
 describe('resolveBasenameMatchesFromSlugs (pure)', () => {
