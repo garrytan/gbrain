@@ -178,18 +178,17 @@ for (const backend of testBackends()) {
   };
   const stored = async (engine: BrainEngine) => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug='meetings/plan-sync' AND fact LIKE 'Plan item%'"))[0]!.n;
 
-  test('[postgres] while one page\'s facts are being stored, another source saves, its own source takes saves in, and a cancel holds nobody up', () => twoSources(databaseUrl, async brain => {
+  test('[postgres] while one page\'s facts are being stored, other pages save in both sources, and a cancel holds nobody up', () => twoSources(databaseUrl, async brain => {
     const { engine, put } = brain, { row, done, resume } = await paused(brain);
     const cancel = cancelWriteRequest(engine, { kind: row.principal_kind, id: row.principal_id }, row.request_id);
-    const same = put('default', 'notes/same-source', page('Same', 'Waits for its turn.'));
+    const same = put('default', 'notes/same-source', page('Same', 'Saved meanwhile too.'));
     try {
       expect(await put('private', 'notes/other-source', page('Other', 'Saved meanwhile.'))).toMatchObject({ slug: 'notes/other-source', status: 'created_or_updated' });
-      await until(async () => (await openRequests(engine)).some(open => open.slug === 'notes/same-source'), 'the save to be taken in', 3_000);
+      expect(await same).toMatchObject({ status: 'created_or_updated' });
       expect(await stored(engine)).toBe(0);
     } finally { await resume(); }
     expect((await done).pages_processed).toBe(1);
     expect((await cancel)!.state).toBe('committed');
-    expect(await same).toMatchObject({ status: 'created_or_updated' });
     expect(await stored(engine)).toBeGreaterThan(0);
   }), 240_000);
 
