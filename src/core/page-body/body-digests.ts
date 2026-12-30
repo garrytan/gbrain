@@ -17,6 +17,7 @@ import { readGarbageCollector } from './segment-blocks.ts';
 import { partialFenceRuns } from '../facts/withdrawal-overlay.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { FENCE_MAX_BYTES, SEGMENT_MAX_BYTES } from './limits.ts';
+import { withoutIndentation } from '../trim-body.ts';
 import type { BodyRegion } from './types.ts';
 
 const FACTS_MARKER = Buffer.from('gbrain:facts:begin', 'utf8');
@@ -82,6 +83,28 @@ export function fileBodyDigests(bytes: ByteSource, reading: FileReading, filePat
   };
   return { kind: 'ok', parsed: scan.parsed, digests: { truth: digest(scan.truth), timeline: digest(scan.timeline) }, factsFence,
     regions: { truth: scan.truth, timeline: scan.timeline } };
+}
+
+/** `regions` without the spaces and tabs each starts with, as gbrain stored a body before #11933 (trim-body.ts); null when neither has any. */
+export function flushRegions(bytes: ByteSource, reading: FileReading, regions: Record<BodyRegion, readonly BodyPiece[]>): Record<BodyRegion, readonly BodyPiece[]> | null {
+  const flush = { ...regions };
+  for (const region of REGIONS) {
+    const [first, ...rest] = regions[region];
+    if (!first) continue;
+    if ('text' in first) {
+      const text = withoutIndentation(first.text);
+      if (text !== first.text) flush[region] = [{ ...first, text }, ...rest];
+      continue;
+    }
+    let lead = 0;
+    for (const part of virtualSlice(bytes, reading, first.start, first.end)) {
+      const at = part.findIndex(byte => byte !== 32 && byte !== 9);
+      lead += at === -1 ? part.length : at;
+      if (at !== -1) break;
+    }
+    if (lead) flush[region] = [{ ...first, start: first.start + lead }, ...rest];
+  }
+  return REGIONS.some(region => flush[region] !== regions[region]) ? flush : null;
 }
 
 /** The digest of each file region as written, one segment at a time; `between` runs after each piece (an effect's claim renewal). */
