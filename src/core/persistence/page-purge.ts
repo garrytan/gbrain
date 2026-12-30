@@ -35,7 +35,7 @@
 import { join } from 'node:path';
 import { redactKeptClaims } from './kept-claims.ts';
 import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
-import { settleDroppedFiles, sortDroppedFiles, type DroppedFile, type SortedFiles } from './stored-files.ts';
+import { passOn, settleDroppedFiles, sortDroppedFiles, type DroppedFile, type SortedFiles } from './stored-files.ts';
 import { noteErased } from './kept-orders.ts';
 import { purgedItemMarks, readAllAgain } from '../connectors/purged-item.ts';
 import { isConnectorSourceKind } from './connector-kinds.ts';
@@ -554,6 +554,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
       dropped = [...files, ...copies.files];
     }
     const free = new Set(await blobsNoCopyNeeds(tx, dropped.map(file => file.path)));
+    await passOn(tx, dropped.filter(file => !free.has(file.path)));
     dropped = dropped.filter(file => free.has(file.path));
   }
   return { removed, files: sortDroppedFiles(dropped), missingCaches, complete, closed, copies: keys };

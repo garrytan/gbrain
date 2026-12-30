@@ -25,7 +25,7 @@ import { gateInput, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { storedTrustTier } from '../trust/tier.ts';
 import { recordWriteGateReceipt } from '../write-gate-store.ts';
 import { assessFactForGate, type GateFactRow } from '../write-gate.ts';
-import type { DroppedFile } from './stored-files.ts';
+import { passOn, type DroppedFile } from './stored-files.ts';
 import { followRename, keptAnywhereSql, keptOfPagesSql, OTHER_PAGES, readMovedOn } from './moved-on.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
@@ -140,13 +140,15 @@ export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: 
   const slugs = which.slugs ?? [], pageIds = which.pageIds ?? [];
   const dropped = await tx.executeRaw<{ id: number; key: string }>(`SELECT k.id, ${copyKeySql('k')} AS key FROM kept_pages k WHERE ${keptAnywhereSql('k', '$1', '$2::text[]', '$3::bigint[]')} OR k.id = ANY($4::bigint[]) FOR UPDATE`,
     [sourceId, [...slugs], [...pageIds], [...which.ids ?? []]]), gone = dropped.map(row => Number(row.id));
-  const files = !gone.length ? [] : await tx.executeRaw<DroppedFile>(`SELECT r.data->>'storage_path' AS path, r.data->'metadata' AS metadata, r.data->>'content_hash' AS content_hash FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
-    AND r.data->>'storage_path' <> '' AND NOT EXISTS (SELECT 1 FROM files f WHERE f.storage_path = r.data->>'storage_path')
-    AND NOT EXISTS (SELECT 1 FROM kept_page_rows o WHERE o.tbl = 'files' AND o.kept_id <> ALL($1::bigint[]) AND o.data->>'storage_path' = r.data->>'storage_path')`, [gone]);
+  const files = !gone.length ? [] : await tx.executeRaw<DroppedFile & { needed: boolean }>(`SELECT r.data->>'storage_path' AS path, r.data->'metadata' AS metadata, r.data->>'content_hash' AS content_hash,
+      EXISTS (SELECT 1 FROM files f WHERE f.storage_path = r.data->>'storage_path')
+      OR EXISTS (SELECT 1 FROM kept_page_rows o WHERE o.tbl = 'files' AND o.kept_id <> ALL($1::bigint[]) AND o.data->>'storage_path' = r.data->>'storage_path') AS needed FROM kept_page_rows r WHERE r.kept_id = ANY($1::bigint[]) AND r.tbl = 'files'
+    AND r.data->>'storage_path' <> ''`, [gone]);
   if (gone.length) await tx.executeRaw('DELETE FROM kept_pages WHERE id = ANY($1::bigint[])', [gone]);
+  await passOn(tx, files.filter(file => file.needed));
   const from = which.rowsOf ?? { slugs, pageIds };
   const rows = from.slugs.length || from.pageIds.length ? await tx.executeRaw<{ key: string }>(`DELETE ${KEPT_FROM_PAGES_SQL} RETURNING (SELECT ${copyKeySql('k')} FROM kept_pages k WHERE k.id = kept_id) AS key`, keptFromPagesParams(sourceId, from.slugs, from.pageIds)) : [];
-  return { copies: gone.length, rows: rows.length, files, dropped: dropped.map(copy => copy.key), cut: [...new Set(rows.map(row => row.key))] };
+  return { copies: gone.length, rows: rows.length, files: files.filter(file => !file.needed), dropped: dropped.map(copy => copy.key), cut: [...new Set(rows.map(row => row.key))] };
 }
 
 /**

@@ -235,6 +235,57 @@ for (const backend of testBackends()) describe(`${backend}: what decided the ear
     expect(await d.stored(FILE)).toBe(true);
   });
 
+  it('erasing the copy that did not know keeps the file when the other copy says attached', async d => {
+    await page(d);
+    await d.files('sync', dirname(dirname(dirname(d.file(FILE)))));
+    await d.erase();
+    if (!(await d.at.copies(PLAN)).length) throw new Error('no copy');
+    await page(d);
+    await d.files('upload', d.file(FILE), '--page', PLAN);
+    await d.at.raw(() => d.at.engine.executeRaw(`UPDATE files SET metadata = jsonb_build_object('storage', 'local', 'attached_sha256', content_hash) WHERE storage_path = $1`, [FILE]));
+    await d.erase();
+    const copies = (await d.at.copies(PLAN)).sort((a, b) => a.id - b.id);
+    expect(copies).toHaveLength(2);
+    expect(await d.at.cli('kept', 'erase', ...copies.map(copy => String(copy.id)), '--yes')).toMatchObject({ erased: 2, files_kept: [FILE] });
+    expect(await d.stored(FILE)).toBe(true);
+  });
+
+  it('files mirror claims a file for the folder also when it has to store it again', async d => {
+    const original = d.file('scan.mp4'), path = /Would upload: (\S+)/.exec((await d.files('mirror', d.folder, '--dry-run')).out)![1]!, slug = dirname(path);
+    await d.at.put(slug, note('The plan.'));
+    await d.files('upload', original, '--page', slug);
+    rmSync(join(process.env.GBRAIN_HOME!, 'store', path));
+    expect((await d.files('mirror', d.folder)).out).toContain('Mirrored 1 files');
+    rmSync(original);
+    expectKept(await d.purge(slug), path);
+    expect(await d.stored(path)).toBe(true);
+  });
+
+  it('files remove takes a path only as GBrain stores it, and no other spelling of a file a page has', async d => {
+    await page(d);
+    await d.files('upload', d.file(FILE), '--page', PLAN);
+    for (const path of [`./${FILE}`, `/${FILE}`, `notes//plan/scan.mp4`, `notes/x/../plan/scan.mp4`, 'notes\\..\\notes/plan/scan.mp4']) await expect(d.files('remove', path, '--yes')).rejects.toThrow('is not a storage path');
+    await expect(d.files('remove', FILE.toUpperCase(), '--yes')).rejects.toThrow('still listed for the page notes/plan');
+    await d.erase();
+    await d.at.raw(() => d.at.engine.executeRaw('DELETE FROM files'));
+    await expect(d.files('remove', FILE.toUpperCase(), '--yes')).rejects.toThrow('kept copy of a deleted page');
+    expect(await d.stored(FILE)).toBe(true);
+  });
+
+  // One connection, so SET ROLE holds for the whole command.
+  if (backend === 'pglite') for (const [login, option, rights] of [['no rights', 'BYPASSRLS', 'REVOKE ALL ON kept_page_rows FROM'], ['row security', 'NOBYPASSRLS', 'GRANT ALL ON kept_page_rows TO']] as const) {
+    it(`a login that can't change the kept copies (${login}) replaces and removes no file that one of them may need`, async d => {
+      const original = d.file('scan.mp4');
+      await d.files('mirror', d.folder);
+      const raw = d.at.engine.executeRaw.bind(d.at.engine);
+      for (const sql of [`CREATE ROLE other_login ${option}`, 'GRANT USAGE ON SCHEMA public TO other_login', 'GRANT ALL ON ALL TABLES IN SCHEMA public TO other_login', `${rights} other_login`, 'SET ROLE other_login']) await raw(sql);
+      try {
+        for (const args of [['redirect', d.folder], ['mirror', d.folder], ['remove', FILE, '--yes']]) await expect(runFiles(d.at.engine, args)).rejects.toThrow('kept copies of deleted pages');
+      } finally { await raw('RESET ROLE'); }
+      expect(existsSync(original)).toBe(true);
+    });
+  }
+
   it('an attachment that could not be deleted and a kept file each get their own sentence', async d => {
     await page(d);
     await d.files('upload-raw', d.file('scan.mp4'), '--page', PLAN);
@@ -332,6 +383,6 @@ for (const backend of testBackends()) describe(`${backend}: what decided the ear
 test('one rule: a path is deleted only if every row that names it was attached with the bytes it has now', () => {
   const row = (path: string, metadata: unknown, content_hash: string | null = 'sha256:aa') => ({ path, metadata, content_hash });
   expect(sortDroppedFiles([row('attached', { storage: 's3', attached_sha256: 'aa' }), row('both', { attached_sha256: 'aa' }), row('both', {}), row('stale', { attached_sha256: 'bb' }), row('old', { storage: 's3' }), row('none', null, null),
-    row('broken', '{'), row('git', { storage: 'git', attached_sha256: 'aa' }), row('git-text', '{"storage":"git"}'), row('text', '{"attached_sha256":"aa"}'), row('', { attached_sha256: 'aa' })])).toEqual({
-    blobs: ['attached', 'text'], blobs_kept: ['both', 'stale', 'old', 'none', 'broken'], folder_files: ['git', 'git-text'] });
+    row('broken', '{'), row('git', { storage: 'git', attached_sha256: 'aa' }), row('git-text', '{"storage":"git"}'), row('text', '{"attached_sha256":"aa"}'), row('mixed', { attached_sha256: 'aa' }), row('mixed', { storage: 'git' }), row('', { attached_sha256: 'aa' })])).toEqual({
+    blobs: ['attached'], blobs_kept: ['both', 'stale', 'old', 'none', 'broken', 'text', 'mixed'], folder_files: ['git', 'git-text', 'mixed'] });
 });

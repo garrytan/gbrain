@@ -8,9 +8,9 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isEmbeddedEngine } from '../embedded-engine.ts';
 import { listFilesInUse } from '../engine-sql/facts-purge.ts';
-import { normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
+import { keptCopyRights, normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
 import type { BrainEngine } from '../engine.ts';
-import type { OperationContext } from '../ops/contract.ts';
+import { opError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote } from '../shell-quote.ts';
 import type { StorageBackend } from '../storage.ts';
 
@@ -26,18 +26,22 @@ export interface KeptFiles { stored: string[]; folder: string[]; unchecked?: tru
 
 function kindOf(row: DroppedFile): keyof SortedFiles {
   let meta = row.metadata;
+  const text = typeof meta === 'string';
   if (typeof meta === 'string') try { meta = JSON.parse(meta); } catch { return 'blobs_kept'; }
   const { storage, attached_sha256: attached } = (meta && typeof meta === 'object' ? meta : {}) as Record<string, unknown>;
   if (storage === 'git') return 'folder_files';
-  return typeof attached === 'string' && attached === normalizeFileHash(row.content_hash ?? '') ? 'blobs' : 'blobs_kept';
+  return !text && typeof attached === 'string' && attached === normalizeFileHash(row.content_hash ?? '') ? 'blobs' : 'blobs_kept';
 }
 
-/** One path can be named by a row and by kept copies: it is deleted only if each of them says it was attached. */
+/** One path can be named by a row and by kept copies: its stored file is deleted only if each of them says it was attached. */
 export function sortDroppedFiles(rows: readonly DroppedFile[]): SortedFiles {
   const kinds = new Map<string, Set<keyof SortedFiles>>();
   for (const row of rows) if (row.path) kinds.set(row.path, (kinds.get(row.path) ?? new Set()).add(kindOf(row)));
   const sorted: SortedFiles = { blobs: [], blobs_kept: [], folder_files: [] };
-  for (const [path, found] of kinds) sorted[(['blobs_kept', 'blobs', 'folder_files'] as const).find(kind => found.has(kind))!].push(path);
+  for (const [path, found] of kinds) {
+    if (found.has('folder_files')) sorted.folder_files.push(path);
+    if (found.has('blobs') || found.has('blobs_kept')) sorted[found.size === 1 && found.has('blobs') ? 'blobs' : 'blobs_kept'].push(path);
+  }
   return sorted;
 }
 
@@ -49,11 +53,22 @@ export function attachedMark(existing: { content_hash: string } | null, hash: st
   return (existing ? normalizeFileHash(existing.content_hash) !== hash : stored) ? { attached_sha256: hash } : {};
 }
 
-/** The file at this path belongs to the notes folder from now on, also where it was attached before. */
-export async function claimForFolder(engine: Sql, path: string): Promise<void> {
+/**
+ * The file at this path belongs to the notes folder from now on, also where it was attached before. `recorded`: the caller
+ * also writes an unmarked row for it, which protects the file by itself; without one, a login that can't change the kept
+ * copies is refused, because one of them could still say that the file was attached.
+ */
+export async function claimForFolder(engine: Sql, path: string, recorded = false): Promise<void> {
   await engine.executeRaw(`UPDATE files SET metadata = metadata - 'attached_sha256' WHERE storage_path = $1 AND jsonb_typeof(metadata) = 'object' AND metadata->>'attached_sha256' IS NOT NULL`, [path]);
-  const [copies] = await engine.executeRaw<{ writable: boolean }>(`SELECT has_table_privilege(t, 'SELECT') AND has_table_privilege(t, 'UPDATE') AS writable FROM to_regclass('kept_page_rows') AS t WHERE t IS NOT NULL`);
+  const copies = await keptCopyRights(engine);
+  if (copies && !copies.writable && !recorded) throw opError('permission_denied', `This database login can't change the kept copies of deleted pages, so GBrain can't note that ${path} belongs to the notes folder. The file stays where it is.`,
+    'Run the command with the database login that owns the brain.');
   if (copies?.writable) await engine.executeRaw(`UPDATE kept_page_rows SET data = data #- '{metadata,attached_sha256}' WHERE tbl = 'files' AND data->>'storage_path' = $1 AND data#>>'{metadata,attached_sha256}' IS NOT NULL`, [path]);
+}
+
+/** Rows of `files` or of kept copies that went while another row still names their path: unless such a file was attached, the others lose their mark, so that the last one keeps the file. */
+export async function passOn(tx: Sql, rows: readonly DroppedFile[]): Promise<void> {
+  for (const path of new Set(rows.filter(row => kindOf(row) === 'blobs_kept').map(row => row.path))) await claimForFolder(tx, path, true);
 }
 
 async function openStorage(ctx: StorageContext): Promise<StorageBackend> {

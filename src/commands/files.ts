@@ -587,7 +587,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   if (ownership.kind === 'conflict') throw ownership.error;
 
   const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
-  await claimForFolder(engine, storagePath);
+  await claimForFolder(engine, storagePath, true);
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
   const conflict = await uploadAndRecordGuarded(engine, storage, {
@@ -728,7 +728,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       continue;
     }
 
-    await claimForFolder(engine, storagePath);
+    await claimForFolder(engine, storagePath, true);
     if (ownership.kind === 'owned' && normalizeFileHash(ownership.row.content_hash) === hash) {
       let inBackend = false;
       try {
@@ -1015,7 +1015,6 @@ async function mirrorFiles(engine: BrainEngine, args: string[]) {
       const remote = await hashStoredObject(storage, storagePath);
       if (remote.sha256 === localHash) {
         unchanged++;
-        await claimForFolder(engine, storagePath);
         plan.push({ filePath, storagePath, localHash, mime: null, action: 'unchanged' });
         continue;
       }
@@ -1039,6 +1038,7 @@ async function mirrorFiles(engine: BrainEngine, args: string[]) {
 
   let uploaded = 0;
   for (const item of plan) {
+    await claimForFolder(engine, item.storagePath);
     if (item.action === 'upload') {
       try {
         await uploadUnchangedFile(storage, item.storagePath, item.filePath, item.localHash, item.mime || undefined, { exclusive: true });
