@@ -7,6 +7,10 @@ import { opError } from '../core/ops/contract.ts';
 import type { StorageBackend } from '../core/storage.ts';
 import { hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
 
+/** One disk file can answer to several spellings of its path: A for a, \ for /, and an accent as one character or two. */
+const spelledSql = (path: string) => `lower(normalize(replace(${path}, chr(92), '/'), NFC))`;
+const namesOneSql = (path: string) => `${spelledSql(path)} IN (SELECT ${spelledSql('p')} FROM unnest($1::text[]) p)`;
+
 /** Deletes stored files that no page and no kept copy has any more: what a purge kept because it may be the only copy. */
 export async function removeStoredFiles(engine: BrainEngine, args: string[], openStorage: (op: string) => Promise<{ storage: StorageBackend }>): Promise<void> {
   const json = args.includes('--json'), paths = [...new Set(args.filter(a => !a.startsWith('--')))];
@@ -16,12 +20,10 @@ export async function removeStoredFiles(engine: BrainEngine, args: string[], ope
   const { storage } = await openStorage('remove');
   const rights = await keptCopyRights(engine);
   if (rights && !rights.readable) throw opError('permission_denied', "This database login can't read the kept copies of deleted pages, and one of them may still need the file, so nothing was deleted.", 'Run the command with the database login that owns the brain.');
-  // A disk that takes A and a for one letter has one file for both.
-  const spelled = paths.map(path => path.toLowerCase());
   const refuseUsed = async () => {
-    const [row] = await engine.executeRaw<{ path: string; page: string | null }>('SELECT storage_path AS path, page_slug AS page FROM files WHERE lower(storage_path) = ANY($1::text[]) ORDER BY 1 LIMIT 1', [spelled]);
+    const [row] = await engine.executeRaw<{ path: string; page: string | null }>(`SELECT storage_path AS path, page_slug AS page FROM files WHERE ${namesOneSql('storage_path')} ORDER BY 1 LIMIT 1`, [paths]);
     if (row) throw opError('invalid_params', `${row.path} is still listed${row.page ? ` for the page ${row.page}` : ''}, so nothing was deleted.`, 'Only files that no page has any more can be removed this way.');
-    const [kept] = rights ? await engine.executeRaw<{ path: string }>(`SELECT data->>'storage_path' AS path FROM kept_page_rows WHERE tbl = 'files' AND lower(data->>'storage_path') = ANY($1::text[]) ORDER BY 1 LIMIT 1`, [spelled]) : [];
+    const [kept] = rights ? await engine.executeRaw<{ path: string }>(`SELECT data->>'storage_path' AS path FROM kept_page_rows WHERE tbl = 'files' AND ${namesOneSql("data->>'storage_path'")} ORDER BY 1 LIMIT 1`, [paths]) : [];
     if (kept) throw opError('invalid_params', `${kept.path} is still needed by the kept copy of a deleted page, so nothing was deleted.`, 'List the copies with gbrain pages kept. Erase that copy first if the file should go.');
   };
   await refuseUsed();

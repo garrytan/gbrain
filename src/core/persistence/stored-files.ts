@@ -54,21 +54,20 @@ export function attachedMark(existing: { content_hash: string } | null, hash: st
 }
 
 /**
- * The file at this path belongs to the notes folder from now on, also where it was attached before. `recorded`: the caller
- * also writes an unmarked row for it, which protects the file by itself; without one, a login that can't change the kept
- * copies is refused, because one of them could still say that the file was attached.
+ * The file at this path belongs to the notes folder from now on, also where it was attached before. A login that can't
+ * change the kept copies is refused, because one of them could still say that the file was attached.
  */
-export async function claimForFolder(engine: Sql, path: string, recorded = false): Promise<void> {
+export async function claimForFolder(engine: Sql, path: string): Promise<void> {
   await engine.executeRaw(`UPDATE files SET metadata = metadata - 'attached_sha256' WHERE storage_path = $1 AND jsonb_typeof(metadata) = 'object' AND metadata->>'attached_sha256' IS NOT NULL`, [path]);
   const copies = await keptCopyRights(engine);
-  if (copies && !copies.writable && !recorded) throw opError('permission_denied', `This database login can't change the kept copies of deleted pages, so GBrain can't note that ${path} belongs to the notes folder. The file stays where it is.`,
+  if (copies && !copies.writable) throw opError('permission_denied', `This database login can't change the kept copies of deleted pages, so GBrain can't note that ${path} belongs to the notes folder. The file stays where it is.`,
     'Run the command with the database login that owns the brain.');
   if (copies?.writable) await engine.executeRaw(`UPDATE kept_page_rows SET data = data #- '{metadata,attached_sha256}' WHERE tbl = 'files' AND data->>'storage_path' = $1 AND data#>>'{metadata,attached_sha256}' IS NOT NULL`, [path]);
 }
 
 /** Rows of `files` or of kept copies that went while another row still names their path: unless such a file was attached, the others lose their mark, so that the last one keeps the file. */
 export async function passOn(tx: Sql, rows: readonly DroppedFile[]): Promise<void> {
-  for (const path of new Set(rows.filter(row => kindOf(row) === 'blobs_kept').map(row => row.path))) await claimForFolder(tx, path, true);
+  for (const path of new Set(rows.filter(row => kindOf(row) === 'blobs_kept').map(row => row.path))) await claimForFolder(tx, path);
 }
 
 async function openStorage(ctx: StorageContext): Promise<StorageBackend> {

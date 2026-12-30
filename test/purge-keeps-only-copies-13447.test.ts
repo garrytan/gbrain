@@ -11,6 +11,7 @@ import { runFiles } from '../src/commands/files.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { purgeCompletion } from '../src/core/facts/purge-verify.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { dropKeptPages } from '../src/core/persistence/kept-pages.ts';
 import { finishPagePurge } from '../src/core/persistence/page-purge.ts';
 import { sortDroppedFiles } from '../src/core/persistence/stored-files.ts';
 import { createStorage } from '../src/core/storage.ts';
@@ -265,10 +266,12 @@ for (const backend of testBackends()) describe(`${backend}: what decided the ear
     await page(d);
     await d.files('upload', d.file(FILE), '--page', PLAN);
     for (const path of [`./${FILE}`, `/${FILE}`, `notes//plan/scan.mp4`, `notes/x/../plan/scan.mp4`, 'notes\\..\\notes/plan/scan.mp4']) await expect(d.files('remove', path, '--yes')).rejects.toThrow('is not a storage path');
-    await expect(d.files('remove', FILE.toUpperCase(), '--yes')).rejects.toThrow('still listed for the page notes/plan');
+    const accent = 'notes/plan/\u00c9cole.mp4';
+    await d.files('upload', d.file(accent), '--page', PLAN);
+    for (const path of [FILE.toUpperCase(), FILE.replaceAll('/', '\\'), accent, accent.normalize('NFD')]) await expect(d.files('remove', path, '--yes')).rejects.toThrow('still listed for the page notes/plan');
     await d.erase();
     await d.at.raw(() => d.at.engine.executeRaw('DELETE FROM files'));
-    await expect(d.files('remove', FILE.toUpperCase(), '--yes')).rejects.toThrow('kept copy of a deleted page');
+    for (const path of [FILE.toUpperCase(), FILE.replaceAll('/', '\\'), accent, accent.normalize('NFD')]) await expect(d.files('remove', path, '--yes')).rejects.toThrow('kept copy of a deleted page');
     expect(await d.stored(FILE)).toBe(true);
   });
 
@@ -277,12 +280,26 @@ for (const backend of testBackends()) describe(`${backend}: what decided the ear
     it(`a login that can't change the kept copies (${login}) replaces and removes no file that one of them may need`, async d => {
       const original = d.file('scan.mp4');
       await d.files('mirror', d.folder);
+      // An attached copy, and a later one of the same file from the notes folder.
+      await page(d);
+      await d.files('upload', d.file(FILE), '--page', PLAN);
+      await d.erase();
+      await page(d);
+      await d.files('sync', dirname(dirname(dirname(d.file(FILE)))));
+      await d.at.raw(() => d.at.engine.executeRaw(`UPDATE kept_page_rows SET data = jsonb_set(data, '{metadata,attached_sha256}', to_jsonb(data->>'content_hash')) WHERE tbl = 'files'`));
+      await d.erase();
+      const newest = Math.max(...(await d.at.copies(PLAN)).map(copy => copy.id));
       const raw = d.at.engine.executeRaw.bind(d.at.engine);
       for (const sql of [`CREATE ROLE other_login ${option}`, 'GRANT USAGE ON SCHEMA public TO other_login', 'GRANT ALL ON ALL TABLES IN SCHEMA public TO other_login', `${rights} other_login`, 'SET ROLE other_login']) await raw(sql);
       try {
         for (const args of [['redirect', d.folder], ['mirror', d.folder], ['remove', FILE, '--yes']]) await expect(runFiles(d.at.engine, args)).rejects.toThrow('kept copies of deleted pages');
+        if (login === 'no rights') {
+          await raw('RESET ROLE'); await raw('GRANT SELECT, DELETE ON kept_page_rows TO other_login'); await raw('SET ROLE other_login');
+          await expect(d.at.engine.transaction(tx => dropKeptPages(tx, 'default', { ids: [newest] }))).rejects.toThrow('kept copies of deleted pages');
+        }
       } finally { await raw('RESET ROLE'); }
       expect(existsSync(original)).toBe(true);
+      expect(await d.at.copies(PLAN)).toHaveLength(2);
     });
   }
 

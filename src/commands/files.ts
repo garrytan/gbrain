@@ -587,7 +587,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   if (ownership.kind === 'conflict') throw ownership.error;
 
   const claimRollback = await ensureUnboundOwnerClaimed(engine, ownership, { storagePath, sourceId, targetPageId, pageSlug, filename });
-  await claimForFolder(engine, storagePath, true);
+  await claimForFolder(engine, storagePath);
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
   const conflict = await uploadAndRecordGuarded(engine, storage, {
@@ -728,7 +728,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
       continue;
     }
 
-    await claimForFolder(engine, storagePath, true);
+    await claimForFolder(engine, storagePath);
     if (ownership.kind === 'owned' && normalizeFileHash(ownership.row.content_hash) === hash) {
       let inBackend = false;
       try {
