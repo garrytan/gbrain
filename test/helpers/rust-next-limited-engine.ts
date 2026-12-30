@@ -66,6 +66,7 @@ const PAGES: Array<[slug: string, type: string, fields: Row]> = [
   ['notes/for-dana', 'note', { readable_by: ['member:dana-example'] }],
   ['notes/for-team', 'note', { readable_by: ['group:team'] }],
   ['notes/for-nobody', 'note', { readable_by: [] }],
+  ['notes/goes-to-shelf', 'note', { readable_by: ['group:team'] }],
   ['notes/for-erin', 'note', { readable_by: ['member:erin-example', 'member:dana-example'] }],
   ['notes/world-for-bob', 'note', { visibility: 'world', readable_by: ['member:bob'] }],
   ['notes/secret-for-bob', 'note', { visibility: 'private', readable_by: ['member:bob'] }],
@@ -301,7 +302,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     await remove('board/unchanged');
     await on('restore_page', { slug: 'board/unchanged', source_id: 'desk' });
     await put('notes/named-there', plain('notes/named-there', 'readable_by: ["member:bob"]\n'));
-    for (const slug of ['partners/deal', 'notes/secret-for-bob']) {
+    for (const slug of ['partners/deal', 'notes/secret-for-bob', 'notes/goes-to-shelf']) {
       const seen = JSON.parse((await gbrain(home, ['pages', 'move', slug, '--from', 'desk', '--to', 'shelf', '--json'])).out) as Row;
       expect(seen.blocked ?? []).toEqual([]);
       expect((await gbrain(home, ['pages', 'move', slug, '--from', 'desk', '--to', 'shelf', '--apply', '--expect', seen.hash ?? seen.expect])).code).toBe(0);
@@ -310,10 +311,11 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect(await readsOnRust(home, slugs)).toEqual({ bob: open, 'dana-example': open, 'erin-example': [], 'frank-example': open });
     const said = await returns(home), after = await readsInOld(home);
     expect(said).toContain('desk/notes/for-bob: it is open there, and here only its former readers read it');
+    expect(said).toContain('shelf/notes/goes-to-shelf: only certain readers read it before. It has another place');
     expect(said).toContain('desk/page/ruled: this page is new in a folder with a rule, and is private too');
     const now = new Map((await sql(home, "SELECT source_id || '/' || slug AS name, frontmatter->'readable_by' AS list, frontmatter->>'visibility' AS visibility, deleted_at IS NOT NULL AS deleted FROM pages")).map(p => [p.name as string, [p.list, p.visibility, p.deleted]]));
     const [bobs, danas, teams] = [['member:bob'], ['member:dana-example'], ['group:team']];
-    expect(Object.fromEntries(['desk/notes/for-bob', 'desk/notes/for-team', 'desk/notes/for-erin', 'desk/notes/world-for-bob', 'desk/board/for-dana', 'desk/board/minutes', 'desk/board/idea', 'desk/notes/for-dana', 'desk/page/ruled', 'desk/board/inner/plan', 'desk/board/unchanged', 'desk/notes/named-there', 'shelf/partners/deal', 'shelf/notes/secret-for-bob'].map(n => [n, now.get(n)]))).toEqual({
+    expect(Object.fromEntries(['desk/notes/for-bob', 'desk/notes/for-team', 'desk/notes/for-erin', 'desk/notes/world-for-bob', 'desk/board/for-dana', 'desk/board/minutes', 'desk/board/idea', 'desk/notes/for-dana', 'desk/page/ruled', 'desk/board/inner/plan', 'desk/board/unchanged', 'desk/notes/named-there', 'shelf/partners/deal', 'shelf/notes/secret-for-bob', 'shelf/notes/goes-to-shelf'].map(n => [n, now.get(n)]))).toEqual({
       'desk/notes/for-bob': [bobs, null, false],
       // Somebody else was let in there. This brain doesn't take that from a save, and the readers from before were taken off.
       'desk/notes/for-team': [teams, 'private', false],
@@ -330,6 +332,8 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
       'desk/notes/named-there': [bobs, 'private', false],
       'shelf/partners/deal': [null, 'private', false],
       'shelf/notes/secret-for-bob': [bobs, 'private', false],
+      // Gina is on the team and reads the shelf, but could never read the desk.
+      'shelf/notes/goes-to-shelf': [teams, 'private', false],
     });
     expect(was.length).toBe(PAGES.length);
     expect(Object.values(after).flat()).not.toContain('board/idea');

@@ -156,6 +156,42 @@ fn a_page_that_moves_under_a_folder_rule_is_closed_there() {
 }
 
 #[test]
+fn a_page_that_was_deleted_under_a_folder_rule_is_shown_to_its_owner_only() {
+    let mut b = ruled("ruled-deleted", &["deals/"]);
+    let listed = PLAN.replacen("---\n", "---\nreadable_by: [carol]\n", 1);
+    for (slug, text) in [
+        ("deals/harbor", PLAN),
+        ("notes/harbor", PLAN),
+        ("notes/listed", &listed),
+    ] {
+        b.by_hand("team", slug, text);
+        b.git("team", &["rm", "-q", &format!("{slug}.md")]);
+        b.git("team", &["commit", "-q", "-m", "gone"]);
+    }
+    b.commit("team");
+    let ask = |b: &Test, who: &str, name: &str, slug: &str| {
+        let mut p = json!({ "slug": slug });
+        if name == "get_page" {
+            p["include_deleted"] = true.into();
+        } else {
+            p["request_id"] = format!("{who} {slug}").into();
+        }
+        b.code(&member(who, "team"), name, p)
+    };
+    for _ in 0..2 {
+        for slug in ["deals/harbor", "notes/listed"] {
+            assert_eq!(ask(&b, "carol", "get_page", slug), "page_not_found");
+            assert!(ask(&b, "olga", "get_page", slug).contains("harbor"));
+        }
+        assert!(ask(&b, "carol", "get_page", "notes/harbor").contains("harbor"));
+        b.rebuilt();
+    }
+    assert_eq!(ask(&b, "carol", "restore_page", "deals/harbor"), "page_not_found");
+    assert!(ask(&b, "olga", "restore_page", "deals/harbor").starts_with("saved: "));
+    is_the_owners(&b, "deals/harbor");
+}
+
+#[test]
 fn a_fact_about_a_name_under_a_folder_rule_is_the_owners() {
     let b = ruled("ruled-facts", &["deals/"]);
     let fact = |claim: &str, about: Option<&str>| {

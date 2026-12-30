@@ -235,7 +235,8 @@ impl Ask<'_> {
             .map(|c| c.0);
         let mut was_private = page
             .map_or(Ok(None), |p| now.unchecked().get::<Page>(p, 0))?
-            .is_some_and(|p| p.is_private());
+            .is_some_and(|p| p.is_private())
+            || access.is_closed(source, slug);
         // A brain that was made again has no deleted page, and knows it from what it said.
         if let Some(text) = &last {
             was_private |= match Files.read(source, &path, text.as_bytes()) {

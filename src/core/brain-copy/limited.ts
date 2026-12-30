@@ -110,7 +110,8 @@ export async function giveBack(engine: BrainEngine, reading: Reading, { changes,
     const now = typeof c.file === 'string' ? parseMarkdown(c.file) : null;
     if (isMadeFromOthers(was) || (now && isMadeFromOthers(now))) { stays(name, 'it says that it was made from other pages now, so it is private here, for you alone'); continue; }
     if (refused.has(name)) { stays(name, 'only certain readers read it before. It is private here now, for you alone'); continue; }
-    const isBack = await writeRows(engine, async tx => {
+    // Who was on its list could perhaps never read the source it came from.
+    const isBack = was.source === source && await writeRows(engine, async tx => {
       const sealed = await sealedOf(tx, [c.number]);
       // A list that was changed there counts only if this brain has it so, and only for those who were on the old one.
       const list = now && 'readable_by' in now.frontmatter ? JSON.stringify(now.frontmatter.readable_by) : null;
