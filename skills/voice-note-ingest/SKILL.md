@@ -1,7 +1,7 @@
 ---
 name: voice-note-ingest
 version: 0.1.0
-description: Ingest a voice note with exact-phrasing preservation (never paraphrased), for when the user recorded themself saying or talking through something and wants their exact words and actual phrasing kept. Routes content to originals/, concepts/, people/, companies/, ideas/, personal/, or voice-notes/ based on a decision tree. The user's exact words are the signal.
+description: Save a voice note in the user's exact words, never paraphrased, and file it where it belongs. Use when the user recorded themself talking and wants a faithful transcript with their actual phrasing.
 triggers:
   - "voice note"
   - "ingest this voice memo"

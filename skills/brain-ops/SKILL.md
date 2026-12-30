@@ -7,6 +7,23 @@ description: |
   Read this before any brain interaction.
 triggers:
   - any brain read/write/lookup/citation
+  - "update my note"
+  - "update the entry"
+  - "change what I saved"
+  - "add this to the entry"
+  - "merge the two notes"
+  - "tag my saved notes"
+  - "rename the note"
+  - "start a note for"
+  - "start a running log"
+  - "mark the old version superseded"
+  - "keep the old version of the note"
+  - "rename it to"
+  - "put a label on it"
+  - "tag it as"
+  - "mark it as reviewed"
+  - "pin it near the top"
+  - "change it to say"
 tools:
   - recall
   - search

@@ -9,6 +9,14 @@ triggers:
   - "what's happening today"
   - "brain pulse"
   - "pre-briefing pull"
+  - "brief me before the call"
+  - "quick read before the board call"
+  - "what should I know before I meet"
+  - "short briefing for"
+  - "prep me for the call"
+  - "catch me up on them before we meet"
+  - "quick rundown before my call"
+  - "morning rundown"
 tools:
   - search
   - query

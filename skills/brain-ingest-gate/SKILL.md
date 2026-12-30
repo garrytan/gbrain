@@ -17,6 +17,9 @@ triggers:
   - "check for duplicates before writing"
   - "dedup before saving"
   - "raw copy to brain"
+  - "do I already have this note"
+  - "looks like a note I already have"
+  - "is this a duplicate note"
 mutating: true
 writes_pages: true
 writes_to:

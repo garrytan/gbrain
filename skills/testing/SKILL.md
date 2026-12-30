@@ -16,6 +16,8 @@ triggers:
   - "how are the tests"
   - "what's broken"
   - "daily test run"
+  - "is this skill registered"
+  - "can the agent find this skill"
 tools:
   - search
   - list_pages

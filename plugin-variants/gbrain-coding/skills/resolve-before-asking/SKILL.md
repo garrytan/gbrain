@@ -17,6 +17,9 @@ triggers:
   - "don't know who this is"
   - "to be filled by content analysis"
   - "placeholder on this page"
+  - "are these the same person"
+  - "which person do they mean"
+  - "check the notes before guessing"
 mutating: true
 writes_pages: true
 writes_to:

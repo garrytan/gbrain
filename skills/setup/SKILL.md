@@ -7,6 +7,9 @@ triggers:
   - "gbrain setup"
   - "install gbrain into this agent workspace"
   - "add gbrain to my agent"
+  - "add memory to my agent"
+  - "memory without an API key"
+  - "connect my hosted brain"
 tools:
   - get_stats
   - get_health

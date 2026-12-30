@@ -42,6 +42,9 @@ triggers:
   - "check skill completeness"
   - "run skillify on a skill"
   - "did this skill regress"
+  - "turn this into a skill"
+  - "turn this routine into a skill"
+  - "make what I did by hand reusable"
 tools:
   - exec
   - read
