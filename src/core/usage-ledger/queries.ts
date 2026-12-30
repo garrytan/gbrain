@@ -6,6 +6,7 @@
  * contributors) and extended with multi-harness/client breakdowns, honest
  * unknown-model null cost propagation, and measured-only prompt-cache health.
  */
+import type { Database } from 'bun:sqlite';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -604,6 +605,29 @@ export function querySessions(opts: QuerySessionsOptions = {}): UsageSessionsRes
   };
 }
 
+/**
+ * The turns one session lookup names. A reference the sessions list shows (`sessionRefOf`) names that session alone;
+ * only one it doesn't show is read as a raw session id, so another session's id never adds its turns (#14963).
+ */
+function resolveSessionRef(db: Database, sessionRef: string, harness: string | undefined): { where: string; params: Record<string, string> } {
+  const requested = harness?.trim().toLowerCase() || undefined;
+  const params: Record<string, string> = { $ref: sessionRef, ...(requested ? { $harness: requested } : {}) };
+  const scope = requested ? ' AND harness = $harness' : '';
+  for (const match of ["COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref", 'session_id = $ref']) {
+    const harnesses = (db.prepare(`SELECT DISTINCT harness FROM usage_events WHERE ${match}${scope} LIMIT 2`).all(params) as Array<{ harness: string }>)
+      .map((h) => h.harness).sort();
+    if (harnesses.length > 1) {
+      throw new UsageLedgerError(
+        'usage_contract_mismatch',
+        `Session reference "${sessionRef}" matches multiple harnesses (${harnesses.join(', ')}); pass --harness to disambiguate.`,
+        false,
+      );
+    }
+    if (harnesses.length === 1) return { where: `${match} AND harness = $harness`, params: { $ref: sessionRef, $harness: harnesses[0]! } };
+  }
+  return { where: `session_id = $ref${scope}`, params };
+}
+
 export interface QuerySessionDetailOptions extends UsageLedgerPathOptions {
   harness?: string;
 }
@@ -618,31 +642,7 @@ export function querySessionDetail(
   }
 
   const session = withUsageLedger(opts, (db) => {
-    const requestedHarness = opts.harness?.trim().toLowerCase();
-    let resolvedHarness = requestedHarness;
-    if (!resolvedHarness) {
-      const harnessRows = db
-        .prepare(`
-          SELECT DISTINCT harness
-          FROM usage_events
-          WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
-          LIMIT 2
-        `)
-        .all({ $ref: sessionRef }) as Array<{ harness: string }>;
-      if (harnessRows.length > 1) {
-        const names = harnessRows.map((h) => h.harness).sort().join(', ');
-        throw new UsageLedgerError(
-          'usage_contract_mismatch',
-          `Session reference "${sessionRef}" matches multiple harnesses (${names}); pass --harness to disambiguate.`,
-          false,
-        );
-      }
-      resolvedHarness = harnessRows[0]?.harness;
-    }
-
-    const params: Record<string, string> = { $ref: sessionRef };
-    const harnessClause = resolvedHarness ? 'AND harness = $harness' : '';
-    if (resolvedHarness) params.$harness = resolvedHarness;
+    const { where, params } = resolveSessionRef(db, sessionRef, opts.harness);
 
     const rows = db
       .prepare(`
@@ -652,8 +652,7 @@ export function querySessionDetail(
                input_cost_usd, output_cost_usd, cache_read_cost_usd,
                cache_write_cost_usd, cost_usd
         FROM usage_events
-        WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
-          ${harnessClause}
+        WHERE ${where}
         ORDER BY timestamp_ms ASC
       `)
       .all(params) as UsageEventDbRow[];
@@ -699,8 +698,7 @@ export function querySessionDetail(
                MIN(duration_ms) AS min_duration_ms,
                MAX(duration_ms) AS max_duration_ms
         FROM tool_events
-        WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
-          ${harnessClause}
+        WHERE ${where}
         GROUP BY tool_name
         ORDER BY call_count DESC, tool_name ASC
       `)
@@ -782,31 +780,7 @@ export function querySessionTimeSeries(
   }
 
   const points = withUsageLedger(opts, (db) => {
-    const requestedHarness = opts.harness?.trim().toLowerCase();
-    let resolvedHarness = requestedHarness;
-    if (!resolvedHarness) {
-      const harnessRows = db
-        .prepare(`
-          SELECT DISTINCT harness
-          FROM usage_events
-          WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
-          LIMIT 2
-        `)
-        .all({ $ref: sessionRef }) as Array<{ harness: string }>;
-      if (harnessRows.length > 1) {
-        const names = harnessRows.map((h) => h.harness).sort().join(', ');
-        throw new UsageLedgerError(
-          'usage_contract_mismatch',
-          `Session reference "${sessionRef}" matches multiple harnesses (${names}); pass --harness to disambiguate.`,
-          false,
-        );
-      }
-      resolvedHarness = harnessRows[0]?.harness;
-    }
-
-    const params: Record<string, string> = { $ref: sessionRef };
-    const harnessClause = resolvedHarness ? 'AND harness = $harness' : '';
-    if (resolvedHarness) params.$harness = resolvedHarness;
+    const { where, params } = resolveSessionRef(db, sessionRef, opts.harness);
 
     const rows = db
       .prepare(`
@@ -814,8 +788,7 @@ export function querySessionTimeSeries(
                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                total_tokens, pricing_status, cost_usd
         FROM usage_events
-        WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
-          ${harnessClause}
+        WHERE ${where}
         ORDER BY timestamp_ms ASC
       `)
       .all(params) as UsageEventDbRow[];

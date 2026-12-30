@@ -115,6 +115,8 @@ export const MAX_GENERATION_ATTEMPTS = 3;
 export const OUTSTANDING_ADMISSION_SHARE = 0.8;
 /** Pages per batch request: at most `pages`, at most `factPages` carrying extracted facts, at most `bytes` of intent. */
 export const DEFAULT_BATCH_CAPS = Object.freeze({ pages: 25, factPages: 10, bytes: 8 * 1024 * 1024 });
+/** Rows per batch request, unless one page alone has more: other writes wait while a batch commits (#11880). */
+const BATCH_FACTS = 100;
 let batchCaps: { pages: number; factPages: number; bytes: number } = { ...DEFAULT_BATCH_CAPS };
 /** Test seam: smaller batch caps (null restores the defaults). Returns the restore function. */
 export function __setConversationBatchCapsForTests(caps: Partial<{ pages: number; factPages: number; bytes: number }> | null): () => void {
@@ -222,7 +224,8 @@ const receiptFix = (requestId: string) => readFix('Reads the conversation facts 
 
 async function readNewestConversationFactId(db: BrainEngine, sourceId: string, slug: string): Promise<number | null> {
   const [base] = await db.executeRaw<{ id: number | string | null }>(
-    `SELECT max(id) AS id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'`,
+    `SELECT max(id) AS id FROM (SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
+      AND (expired_at IS NULL OR row_num IS NOT NULL) OFFSET 0) page`,
     [sourceId, slug]);
   return base?.id == null ? null : Number(base.id);
 }
@@ -1451,7 +1454,8 @@ async function enqueueEntry(state: ManagedRunState, entry: ConversationPageEntry
   }
   const bytes = jsonBytes(entry);
   const cap = Math.min(batchCaps.bytes, await conversationIntentByteLimit(m.engine) - 65_536);
-  if (m.batch.length && m.bytes + bytes > cap) await flushManagedBatch(state);
+  const facts = m.batch.reduce((n, held) => n + held.rows.length, entry.rows.length);
+  if (m.batch.length && (m.bytes + bytes > cap || facts > BATCH_FACTS)) await flushManagedBatch(state);
   m.batch.push(entry);
   m.bytes += bytes;
   const factPages = m.batch.filter(e => e.rows.some(fact => !OUTCOME_SOURCES.has(fact.source))).length;

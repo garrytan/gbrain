@@ -98,6 +98,17 @@ export function setFactRowVisibility(body: string, rowNum: number, to: (fact: Pa
   return after.warnings.length === 0 && after.facts.length === parsed.facts.length && sameRows(parsed.facts.map(fact => fact === target ? { ...fact, visibility } : fact), after, new Set()) ? next : null;
 }
 
+/** The `facts` whose row this table states, unstruck, at `visibility`: those setFactRowVisibility can change. None when the table cannot be read. */
+export function factsStatedIn<T extends IndexedFact & { row_num: number | null }>(body: string, facts: readonly T[], visibility: ParsedFact['visibility'], opts: FactsFenceParseOpts): T[] {
+  const parsed = parseFactsFenceFor(body, opts);
+  if (parsed.warnings.length > 0) return [];
+  const rows = new Map(parsed.facts.map(row => [row.rowNum, row]));
+  return facts.filter(fact => {
+    const row = fact.row_num === null ? undefined : rows.get(fact.row_num);
+    return !!row && row.active && row.visibility === visibility && rowHoldsFact(row, fact, opts.slug);
+  });
+}
+
 /**
  * `endFactRow` on the section of `page` that holds the fact: above the `<!-- timeline -->` marker, else below it
  * (#13338). Both tables can use the number, so the row has to state the fact. Null when no section holds it.
