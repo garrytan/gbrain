@@ -102,10 +102,10 @@ function group<T extends Raw>(rows: T[], by: string): Map<number, T[]> {
 }
 const kept = (row: unknown, rows?: Record<string, string[]>) => ({ postgres: s(row), ...(rows && Object.keys(rows).length ? { rows } : {}) });
 
-/** The transaction every read is in: one moment of the brain, and no write. */
+/** The transaction every read is in: one moment of the brain, and no write. Postgres would compile the long statements about who may read for longer than it runs them. */
 export async function atOneMoment(tx: Reader): Promise<void> {
   await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  for (const set of ["TIME ZONE 'UTC'", 'statement_timeout = 0', 'idle_in_transaction_session_timeout = 0', 'extra_float_digits = 1']) await tx.executeRaw(`SET LOCAL ${set}`);
+  for (const set of ["TIME ZONE 'UTC'", 'statement_timeout = 0', 'idle_in_transaction_session_timeout = 0', 'extra_float_digits = 1', 'jit = off']) await tx.executeRaw(`SET LOCAL ${set}`);
 }
 
 /** Everything that is there, before anything is copied. Refuses what the copy can't hold and nobody named. */
