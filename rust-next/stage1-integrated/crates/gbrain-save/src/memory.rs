@@ -337,10 +337,20 @@ impl Ask<'_> {
                 answer["page_revision"] = revision(&self.seen(&source, &old)).into();
                 return Ok(Plan { source, files: Vec::new(), is_private, loose: None, answer });
             }
-            let (mut text, row) = self.unsaid(&source, with_fact(&old, &new))?;
+            let gone = match &replaces { Some(id) => Some((id, self.fact(id)?)), None => None };
+            // Said before, and now it's told what it corrects. A second row would be no fact of its own, and what ended would name it.
+            let same = |f: &Fact| has_it(f) && f.source == new.source && f.valid_until == until && (from.is_empty() || f.valid_from == from);
+            let said_before = match &gone {
+                Some((_, (gone, _))) if page.is_some() && gone.text.trim() != claim => self.unsaid(&source, facts(&old))?.into_iter().find(same),
+                _ => None,
+            };
+            let from = said_before.as_ref().map_or(&from, |f| &f.valid_from);
+            let (mut text, row) = match &said_before {
+                Some(f) => (old.clone(), f.row),
+                None => self.unsaid(&source, with_fact(&old, &new))?,
+            };
             let (mut files, mut loose) = (Vec::new(), None);
-            if let Some(id) = &replaces {
-                let (gone, was) = self.fact(id)?;
+            if let Some((id, (gone, was))) = gone {
                 if gone.source != source {
                     return refuse("invalid_params", format!("Fact {id} is in the source {}, and this one would go to {source}. Nothing was saved.", gone.source), format!("Pass source_id: {}.", gone.source));
                 }
@@ -364,11 +374,11 @@ impl Ask<'_> {
                         loose = Some(Loose { facts: self.loose_like(id, &gone)?, by: Some(NewRow { path: path.clone(), row, same }) });
                     }
                     Some(was) if was.path == path => {
-                        text = self.without(&source, &text, id, &gone, (Some(row), &from), &format!("{REPLACED}{row}"))?;
+                        text = self.without(&source, &text, id, &gone, (Some(row), from), &format!("{REPLACED}{row}"))?;
                     }
                     Some(was) if was.is_private() != is_apart && !self.is_whole_private(&source) => return one_is_private(),
                     Some(was) => {
-                        let text = self.without(&source, &was.file, id, &gone, (None, &from), &format!("superseded by a fact on {on}"))?;
+                        let text = self.without(&source, &was.file, id, &gone, (None, from), &format!("superseded by a fact on {on}"))?;
                         files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
                     }
                     None => {}
