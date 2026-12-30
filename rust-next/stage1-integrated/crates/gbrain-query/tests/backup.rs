@@ -580,6 +580,9 @@ fn a_backup_and_a_restore_can_be_cut_short_anywhere() {
         }
     }
     said(&d.0, &["restore", "again", "--from", "kept"]);
+    // One can also end before its mark is there.
+    std::fs::create_dir(d.0.join(".once.restoring")).unwrap();
+    said(&d.0, &["restore", "once", "--from", "kept"]);
     let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| f.starts_with('.')).collect();
     assert!(left.is_empty(), "{left:?} {whole}");
 }
@@ -595,7 +598,7 @@ fn a_restored_repository_goes_on_with_its_remote() {
         for n in 0..3 {
             std::fs::write(d.0.join(format!("first/old-{n}.md")), format!("Old {n}.\n")).unwrap();
             git("first", &["add", "."]);
-            git("first", &["commit", "-qm", "old"]);
+            git("first", &["-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qm", "old"]);
         }
         git("first", &["push", "-q", "origin", "main"]);
         git("", &["clone", "-q", "--depth", "1", &format!("file://{}", d.0.join("hub.git").display()), "team"]);
@@ -621,7 +624,7 @@ fn a_restored_repository_goes_on_with_its_remote() {
         git("first", &["pull", "-q", "--ff-only"]);
         std::fs::write(d.0.join("first/later.md"), "Later.\n").unwrap();
         git("first", &["add", "."]);
-        git("first", &["commit", "-qm", "later"]);
+        git("first", &["-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qm", "later"]);
         git("first", &["push", "-q", "origin", "main"]);
         std::fs::remove_dir_all(d.0.join("brain")).unwrap();
         std::fs::remove_dir_all(d.0.join("team")).unwrap();

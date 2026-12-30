@@ -241,8 +241,19 @@ fn chosen<'a>(all: &'a Backups, from: &Path, name: Option<&str>) -> Result<&'a K
 struct Begun(PathBuf);
 impl Drop for Begun {
     fn drop(&mut self) {
-        let _ = if self.0.join(RESTORING).exists() { std::fs::remove_dir_all(&self.0) } else { std::fs::remove_dir(&self.0) };
+        let _ = if self.0.join(RESTORING).exists() { clear(&self.0) } else { std::fs::remove_dir(&self.0) };
     }
+}
+/// The mark goes last. If this is cut short, the next one still knows what the rest is.
+fn clear(at: &Path) -> std::io::Result<()> {
+    for f in std::fs::read_dir(at)? {
+        let f = f?;
+        if f.file_name() != RESTORING {
+            if f.file_type()?.is_dir() { std::fs::remove_dir_all(f.path())? } else { std::fs::remove_file(f.path())? }
+        }
+    }
+    std::fs::remove_file(at.join(RESTORING))?;
+    std::fs::remove_dir(at)
 }
 fn begin(dir: &Path) -> Result<(Begun, File)> {
     let mut name = std::ffi::OsString::from(".");
@@ -250,13 +261,13 @@ fn begin(dir: &Path) -> Result<(Begun, File)> {
     name.push(".restoring");
     let at = dir.with_file_name(name);
     let mark = at.join(RESTORING);
-    if at.exists() {
-        // Of one that was cut short.
+    // An empty one is of a restore that was cut short before its mark or after it.
+    if at.exists() && std::fs::remove_dir(&at).is_err() {
         let old = File::open(&mark).map_err(|_| Error::Refused(format!("folder_in_use: {} is needed for a moment, and there is something else. Move it away", at.display())))?;
         if old.try_lock().is_err() {
             return refuse("restore_running: somebody is restoring into this folder already".into());
         }
-        std::fs::remove_dir_all(&at)?;
+        clear(&at)?;
     }
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&at)?;
     let begun = Begun(at);
