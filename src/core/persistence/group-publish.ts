@@ -45,7 +45,7 @@ import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwners
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
 import { awaitLaneBegin, awaitLaneTurn, isConfirmedCallerAbort, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes, type LaneState } from './sync-lanes.ts';
 import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
-import { ENSURE_FINAL_COUNTERS_SQL } from '../engine-sql/persistence-journal.ts';
+import { COUNTER_IDLE_MS, ENSURE_COUNTERS_BOUNDED_SQL } from '../engine-sql/persistence-journal.ts';
 import { clearResolvedRecoveries, ENSURE_COUNTERS_SQL, getWriteRequestById, LOCK_COUNTERS_SQL, markDispatched, markRecovering, prepareRecoveries,
   foregroundPriority, independentGroup, publicationGroupKey, reclaimReleasedWrite, releaseUnpublishedClaim, renewGroupClaims, syncGroup } from './journal.ts';
 import { principalKey, requestPrincipal, type FileRecoveryRecord, type WriteRequest } from './model.ts';
@@ -656,7 +656,7 @@ export async function completeGroup(tx: BrainEngine, rows: WriteRequest[], outco
   const keys = [...new Set(['brain', ...rows.map(row => principalKey(requestPrincipal(row))), `worktree:${rows[0]!.worktree_id}`])].sort();
   const stamp = writerStamp({ engine: tx });
   const [, , completed] = await pipelined(tx, [
-    () => tx.executeRaw(tx.kind === 'postgres' ? ENSURE_FINAL_COUNTERS_SQL : ENSURE_COUNTERS_SQL, [keys]),
+    () => tx.kind === 'postgres' ? tx.executeRaw(ENSURE_COUNTERS_BOUNDED_SQL, [keys, `${COUNTER_IDLE_MS}ms`, true]) : tx.executeRaw(ENSURE_COUNTERS_SQL, [keys]),
     () => tx.executeRaw(LOCK_COUNTERS_SQL, [keys]),
     () => tx.executeRaw<WriteRequest & { principal_key: string }>(`WITH m AS (
         SELECT * FROM unnest($1::uuid[],$2::uuid[],$3::text[],$4::bigint[],$5::text[],$8::bigint[]) AS m(id,token,outcome,need,principal_key,retained)

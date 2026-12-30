@@ -34,15 +34,14 @@ export const COUNTER_IDLE_MS = 15_000;
 /**
  * `ENSURE_COUNTERS_SQL` that also sets that bound for the rest of the transaction, so it costs no statement of its own
  * (Postgres only: on PGLite an ended transaction wedges the one connection). A transaction that writes files or runs Git
- * under the lock has set its own (`declareDurablePersistence` with an idle bound marks it) and keeps it, and a shorter one stays.
+ * under the lock has set its own (`declareDurablePersistence` with an idle bound marks it) and keeps it, unless `$3`:
+ * a publication that takes the lock after its files and its Git commit, so only statements follow. A shorter bound stays.
  */
-const ensureCountersBounded = (when: string) => `INSERT INTO persistence_counters(key) SELECT k FROM unnest($1::text[]) WITH ORDINALITY AS u(k,n),
-  (SELECT set_config('idle_in_transaction_session_timeout',CASE WHEN ${when}current_setting('idle_in_transaction_session_timeout')::interval NOT BETWEEN interval '1 ms' AND interval '${COUNTER_IDLE_MS} ms'
-    THEN '${COUNTER_IDLE_MS}ms' ELSE current_setting('idle_in_transaction_session_timeout') END,true) AS bound) b
+export const ENSURE_COUNTERS_BOUNDED_SQL = `INSERT INTO persistence_counters(key) SELECT k FROM unnest($1::text[]) WITH ORDINALITY AS u(k,n),
+  (SELECT set_config('idle_in_transaction_session_timeout',CASE WHEN ($3::boolean OR current_setting('gbrain.idle_bound',true) IS DISTINCT FROM 'own')
+    AND current_setting('idle_in_transaction_session_timeout')::interval NOT BETWEEN interval '1 ms' AND $2::text::interval
+    THEN $2::text ELSE current_setting('idle_in_transaction_session_timeout') END,true) AS bound) b
   WHERE b.bound IS NOT NULL ORDER BY n ON CONFLICT DO NOTHING`;
-export const ENSURE_COUNTERS_BOUNDED_SQL = ensureCountersBounded("current_setting('gbrain.idle_bound',true) IS DISTINCT FROM 'own' AND ");
-/** For a publication that takes the lock after its files and its Git commit: only statements follow. */
-export const ENSURE_FINAL_COUNTERS_SQL = ensureCountersBounded('');
 
 /** The request row and its counter reservation in one statement; the counters are already locked. */
 export const ADMIT_WRITE_SQL = `WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
@@ -306,7 +305,7 @@ export async function lockPersistenceCounters(exec: SqlExecutor, keys: readonly 
     await exec.executeRaw(ENSURE_COUNTERS_SQL, [sorted]);
     return exec.executeRaw<CounterRow>(LOCK_COUNTERS_SQL, [sorted]);
   }
-  const settled = await Promise.allSettled([exec.executeRaw(ENSURE_COUNTERS_BOUNDED_SQL, [sorted]), exec.executeRaw<CounterRow>(LOCK_COUNTERS_SQL, [sorted])]);
+  const settled = await Promise.allSettled([exec.executeRaw(ENSURE_COUNTERS_BOUNDED_SQL, [sorted, `${COUNTER_IDLE_MS}ms`, false]), exec.executeRaw<CounterRow>(LOCK_COUNTERS_SQL, [sorted])]);
   const rejected = settled.filter((s): s is PromiseRejectedResult => s.status === 'rejected');
   const failed = rejected.find(s => (s.reason as { code?: unknown } | null)?.code !== '25P02') ?? rejected[0];
   if (failed) throw failed.reason;
