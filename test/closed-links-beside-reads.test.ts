@@ -10,8 +10,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { readBeliefHistory } from '../src/core/belief/history.ts';
 import { runReconcileLinks } from '../src/commands/reconcile-links.ts';
-import { mergePhantomLinks } from '../src/core/cycle/phantom-redirect.ts';
-import { movePageRows } from '../src/core/engine-sql/page-move.ts';
+import { mergePhantomLinks, movePhantomFacts } from '../src/core/cycle/phantom-redirect.ts';
+import { movePageRecords } from '../src/core/page-state/carry-records.ts';
 import { archivedMentionTargets } from '../src/core/engine-sql/archived-mention-targets.ts';
 import { refreshRelationships } from '../src/core/link-relationships.ts';
 import { openLinkSql } from '../src/core/search/private-visibility.ts';
@@ -119,29 +119,56 @@ for (const kind of testBackends()) describe(`closed links beside the plain reads
   }, 120_000);
 
   test('two pages become one: the open link stays open, what was never marked stays closed, and neither waits for the kept page', async () => {
-    const [old, kept, b, c, d] = [await page('people/old-example'), await page('people/kept-example'), await page('people/bob-vetch'), await page('people/carl-thistle'), await page('people/dana-example')];
+    const [old, kept, b, c, d, e] = [await page('people/old-example'), await page('people/kept-example', table(['Plays chess', 'world'])), await page('people/bob-vetch'), await page('people/carl-thistle'), await page('people/dana-example'), await page('people/erin-example')];
     await link(old, b, { context: 'rows with Bob on Sundays' }); await link(kept, b, { field: 'private_fact' });
-    await link(old, c, { context: 'met Carl in secret' }); await link(old, d, { context: 'plays chess with Dana' });
+    await link(old, c, { context: 'met Carl in secret' }); await link(old, d, { context: 'plays chess with Dana' }); await link(old, e, { type: 'met', source: 'mentions', kind: 'typed_ner', context: 'Erin' });
+    await engine.executeRaw(`INSERT INTO wanted_links (source_id, origin_page_id, producer, ref_kind, target_source_id, target_ref, context, checked_at) VALUES ('default', $1, 'body', 'slug', 'default', 'people/ghost-example', 'met Carl in secret', now()), ('default', $1, 'body', 'slug', 'default', 'people/open-example', 'rows on Sundays', now())`, [old]);
     await upgraded();
+    await runMentionPass(engine);
     await engine.markPagesExtractedBatch([{ slug: 'people/kept-example', source_id: 'default' }], new Date().toISOString());
-    // The page's facts went over before its links.
-    await privateFact('people/kept-example', 'met Carl in secret');
-    await engine.transaction(tx => movePageRows(tx, old, kept));
-    expect([await open(kept, b), await open(kept, c), await open(kept, d)]).toEqual([[true], [false], [true]]);
+    // Both pages have a row 1: the one of the page that goes loses its number.
+    await privateFact('people/old-example', 'met Carl in secret');
+    await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, visibility, source) VALUES ('default', 'people/kept-example', 'people/kept-example', 1, 'Plays chess', 'world', 'fence')`);
+    await engine.transaction(tx => movePageRecords(tx, 'default', { id: old, slug: 'people/old-example' }, { id: kept, slug: 'people/kept-example' }));
+    expect([await open(kept, b), await open(kept, c), await open(kept, d), await open(kept, e)]).toEqual([[true], [false], [true], [true]]);
     expect([await field(kept, c), await field(kept, d)]).toEqual([['closed_text'], [null]]);
+    expect(await engine.executeRaw('SELECT target_ref, context FROM wanted_links WHERE origin_page_id = $1 ORDER BY 1', [kept])).toEqual([{ target_ref: 'people/ghost-example', context: '[closed_text] met Carl in secret' }, { target_ref: 'people/open-example', context: 'rows on Sundays' }]);
     expect((await engine.executeRaw<{ due: boolean }>('SELECT links_extracted_at IS NULL AS due FROM pages WHERE id = $1', [kept]))[0]!.due).toBe(false);
   });
 
-  test('a stray page joins its real one the same way', async () => {
+  test('a stray page joins its real one the same way, whatever rows the real one holds', async () => {
     const [stray, real, b, c, d, e] = [await page('people/alice'), await page('people/alice-example'), await page('people/bob-vetch'), await page('people/carl-thistle'), await page('people/dana-example'), await page('people/erin-example')];
     await link(b, stray, { origin: b }); await link(b, real, { origin: b, field: 'closed_text' });
     await link(c, stray, { origin: c, field: 'private_fact' }); await link(c, real, { origin: c });
     await link(stray, d, { origin: stray, context: 'met Dana in secret' }); await link(stray, e, { origin: stray, context: 'plays chess with Erin' });
     await upgraded();
     await engine.markPagesExtractedBatch(['people/bob-vetch', 'people/carl-thistle', 'people/alice-example'].map(slug => ({ slug, source_id: 'default' })), new Date().toISOString());
-    await privateFact('people/alice-example', 'met Dana in secret');
-    await engine.transaction(tx => mergePhantomLinks(tx, stray, real));
+    await privateFact('people/alice', 'met Dana in secret'); await privateFact('people/alice-example', 'Owes money');
+    await engine.transaction(async tx => {
+      await movePhantomFacts(tx, 'default', 'people/alice', 'people/alice-example', new Map([[1, 1]]), stray, real);
+      await mergePhantomLinks(tx, stray, real);
+    });
     expect([await field(b, real), await field(c, real), await field(real, d), await field(real, e)]).toEqual([[null], [null], ['closed_text'], [null]]);
+  });
+
+  test('two pages become one while the open page has no closed row: an open name stays open beside the kept page\'s private row', async () => {
+    const [stray, real, b] = [await page('people/alice'), await page('people/alice-example'), await page('people/bob-vetch')];
+    await link(stray, b, { type: 'met', source: 'mentions', kind: 'typed_ner', context: 'Bob Vetch' });
+    await privateFact('people/alice-example', 'Owes money');
+    await upgraded();
+    await engine.executeRaw(`INSERT INTO page_mention_state (page_id, source_id, mention_version) VALUES ($1, 'default', 9)`, [real]);
+    await engine.transaction(tx => movePageRecords(tx, 'default', { id: stray, slug: 'people/alice' }, { id: real, slug: 'people/alice-example' }));
+    expect([await field(real, b), await open(real, b)]).toEqual([[null], [true]]);
+  });
+
+  test('an open name gets its own link beside one of a remote save that nothing reads again', async () => {
+    const [a, b] = [await page('people/alice-example', `${table(['Alice met [[people/bob-vetch]]', 'private'])}\n\nBob Vetch is a friend.`), await page('people/bob-vetch')];
+    await privateFact('people/alice-example', 'Alice met [[people/bob-vetch]]');
+    await link(a, b, { source: 'mcp-remote-mention', context: 'Alice met [[people/bob-vetch]]' });
+    await engine.executeRaw(`UPDATE links SET created_at = now() - interval '1 day'`);
+    await upgraded();
+    expect((await runMentionPass(engine)).state).toBe('complete');
+    expect(await open(a, b)).toEqual([false, true]);
   });
 
   test('an answer made with a closed link, relationship state and the pages around an entity leave it to those who read it', async () => {
@@ -186,5 +213,14 @@ for (const engineCase of testBackends().map(beliefEngineCase)) test(`the recorde
     // A page that has another name now can't tell any more what it held: its rows went along.
     for (const table of ['pages', 'belief_page_lifetimes']) await b.engine.executeRaw(`UPDATE ${table} SET slug = 'people/robert-example' WHERE slug = 'people/bob-example'`);
     expect([await history('people/bob-example', true), await history('people/bob-example', false) > 0]).toEqual([0, true]);
+
+    // What was open under the old name and is closed under the new one is closed in both.
+    for (const links of [[], ['companies/widget-co']]) await b.put('people/dana-example', beliefPage({ facts: ['Likes tea'], links }));
+    expect(await history('people/dana-example', true)).toBeGreaterThan(0);
+    for (const table of ['pages', 'belief_page_lifetimes']) await b.engine.executeRaw(`UPDATE ${table} SET slug = 'people/dora-example' WHERE slug = 'people/dana-example'`);
+    expect(await history('people/dana-example', true)).toBeGreaterThan(0);
+    await b.engine.executeRaw(`INSERT INTO belief_events (event_key, source_id, source_incarnation, page_lifetime, slug, subject_kind, subject_key, event_type, origin, trust_tier, tier_basis, visibility, publication_id, ord, value, value_hash, state_hash, cause)
+      SELECT decode(md5(id::text), 'hex'), source_id, source_incarnation, page_lifetime, 'people/dora-example', subject_kind, subject_key, 'link.revised', origin, trust_tier, tier_basis, visibility, publication_id, ord + 1000, jsonb_set(value, '{origin_field}', '"private_fact"'), value_hash, state_hash, cause FROM belief_events WHERE slug = 'people/dana-example' AND subject_kind = 'link'`);
+    expect([await history('people/dana-example', true), await history('people/dana-example', false) > 0]).toEqual([0, true]);
   }, { databaseUrl: engineCase.databaseUrl });
 }, 180_000);

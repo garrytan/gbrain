@@ -31,6 +31,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { SETTLE_LINKS_SQL } from '../closed-mark.ts';
 import { OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
@@ -263,6 +264,7 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
     if (checks.some(collides)) throw factRowsCollide(record, checks);
     const oldId = live.old.page_id, provisionalId = live.new.page_id, retired = purgedSlug(newSlug, provisionalId);
     const merged = checks.filter(check => check.new_id !== null);
+    await tx.executeRaw(SETTLE_LINKS_SQL, [sourceId, newSlug]);
     await lockedBeliefBatch(tx, { sourceId, slugs: [oldSlug, newSlug], publicationId, op: 'rename_identity', remote: false, report }, async () => {
       for (const check of merged) {
         await tx.executeRaw('UPDATE facts SET superseded_by = $1 WHERE superseded_by = $2', [check.old_id, check.new_id]);

@@ -81,7 +81,7 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 
 import { rethrowIfAborted } from '../abort-check.ts';
-import { closedMark, closedRank, holdsClosedRowsSql, holdsUnmarkedSql, isBodyLink, LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
+import { closedMark, closedRank, holdsClosedRowsSql, holdsUnmarkedSql, isBodyLink, isDatedLink, LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
 import { closedMarkAt, closedRanges, closesTheRest } from '../closed-text.ts';
 import { ALIAS_DERIVATION_VERSION, MARKING_MENTION_VERSION, MENTION_EXTRACTOR_VERSION } from './versions.ts';
 
@@ -841,10 +841,10 @@ async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: 
         [readable.map(p => p.id)])).map(r => [Number(r.id), r.revision]));
       const fresh = readable.filter(p => current.get(Number(p.id)) === p.revision);
       if (!fresh.length) return { fresh: 0, created: 0, removed: 0 };
-      const every = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean; active: boolean; before_marks: boolean | null; body: boolean; origin_field: string | null }>(
+      const every = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean; active: boolean; before_marks: boolean | null; body: boolean; dated: boolean | null; origin_field: string | null }>(
         `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id, l.origin_field, t.source_id = ANY($2::text[]) AS active,
                 (l.link_source = 'mentions' AND (l.link_kind IS NULL OR l.link_kind = 'plain')) AS plain,
-                ${isBodyLink('l')} AS body, l.link_source = 'mentions' AND l.created_at < ${LINKS_MARKED_SINCE_SQL} AS before_marks
+                ${isBodyLink('l')} AS body, ${isDatedLink('l')} AND l.created_at < ${LINKS_MARKED_SINCE_SQL} AS dated, l.link_source = 'mentions' AND l.created_at < ${LINKS_MARKED_SINCE_SQL} AS before_marks
            FROM links l JOIN pages t ON t.id = l.to_page_id
           WHERE l.from_page_id = ANY($1::int[])`,
         [fresh.map(p => p.id), active]);
@@ -854,9 +854,12 @@ async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: 
       const existing = rows.filter(r => r.plain);
       // One link per page pair: a pair another producer already links (markdown, frontmatter, typed_ner, manual) gets no plain mention.
       // A cross-source mention is also covered by an explicit link to the same slug in any source (the resolver may pick another twin).
-      // A link from closed text covers only a mention that isn't from more open text (closed-text.ts). So does one that link extraction has yet to read on a page with such text.
-      const unsure = new Set(fresh.filter(p => (p.unmarked || p.links_behind) && holdsClosedText(p, found.get(Number(p.id)) ?? [])).map(p => Number(p.id)));
-      const rankOf = (r: (typeof rows)[number]) => r.body && unsure.has(Number(r.from_page_id)) ? closedRank('closed_text') : closedRank(r.origin_field);
+      // A link from closed text covers only a mention that isn't from more open text (closed-text.ts). So does one without a mark that link extraction has yet to read, or never reads, on a page with such text.
+      const besideClosed = new Map(fresh.filter(p => holdsClosedText(p, found.get(Number(p.id)) ?? [])).map(p => [Number(p.id), p]));
+      const rankOf = (r: (typeof rows)[number]) => {
+        const p = besideClosed.get(Number(r.from_page_id));
+        return p && (r.dated || r.body && (p.unmarked || p.links_behind)) ? closedRank('closed_text') : closedRank(r.origin_field);
+      };
       const coverRank = new Map<string, number>();
       for (const r of rows) if (!r.plain) for (const key of [`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`, `${r.from_page_id}\0*\0${r.to_slug}`]) {
         coverRank.set(key, Math.min(coverRank.get(key) ?? Infinity, rankOf(r)));

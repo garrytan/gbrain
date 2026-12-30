@@ -598,6 +598,7 @@ export async function movePhantomFacts(
   phantomId?: number,
   canonicalId?: number,
 ): Promise<number> {
+  await tx.executeRaw(SETTLE_LINKS_SQL, [sourceId, phantomSlug]);
   const rows = await tx.executeRaw<{ id: number; row_num: number | null }>(
     'SELECT id, row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2',
     [sourceId, phantomSlug],
@@ -635,7 +636,6 @@ export async function movePhantomFacts(
  */
 export async function mergePhantomLinks(engine: BrainEngine, phantomId: number, canonicalId: number): Promise<void> {
   await keepFactReadersWithoutLinks(engine, phantomId);
-  await engine.executeRaw(SETTLE_LINKS_SQL, [phantomId, canonicalId]);
   // Of two links that become one, the open one stays.
   await engine.executeRaw(
     `DELETE FROM links d USING links l

@@ -12,7 +12,7 @@
  * does not find it anywhere else. How is each table's `otherwise` below.
  */
 import type { BrainEngine } from '../engine.ts';
-import { CLOSED_MARKS_SQL, SETTLE_LINKS_SQL } from '../closed-mark.ts';
+import { CLOSED_MARKS_SQL } from '../closed-mark.ts';
 import { edgePairHash, refreshRelationships, relationshipKeysForPages } from '../link-relationships.ts';
 import { onlyOwnerReadsSql } from '../link-single-value.ts';
 import type { RelationshipScope } from '../link-validity.ts';
@@ -616,7 +616,6 @@ export async function movePageRows(tx: BrainEngine, fromPageId: number, toPageId
     const [any] = marks?.unread || marks?.fixed ? await tx.executeRaw<{ yes: boolean }>(marks.unread ? 'SELECT gbrain_owner_only_lineage() AS yes' : 'SELECT EXISTS (SELECT 1 FROM owner_only_marks) AS yes') : [];
     if (any?.yes) throw new Error(`page ${fromPageId} was not moved: its records can be marked for the owner only, and this database login may not carry the mark; grant it SELECT and INSERT on owner_only_marks`);
   }
-  await tx.executeRaw(SETTLE_LINKS_SQL, [fromPageId, toPageId]);
   const relationships = present.has('link_relationships');
   const standing = relationships ? await asOtherReader(tx, () => standingEdgeProposals(tx, fromPageId, toPageId)) : new Map<number, RelationshipScope[]>();
   if (present.has('takes')) await moveTakes(tx, fromPageId, toPageId, provisional, present);

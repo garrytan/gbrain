@@ -107,7 +107,7 @@ async function closedLinkEvents(engine: BrainEngine, sourceId: string, events: r
   if (!links.length) return () => false;
   const stated = await engine.executeRaw<{ id: string | number; subject_key: string; dated: boolean; open: boolean; last: boolean }>(`SELECT e.id, e.subject_key, e.subject_kind = 'link_transition' AS dated, ${closedReferenceFilterForCaller(recordedLink('e'))} AS open,
       row_number() OVER (PARTITION BY e.subject_key ORDER BY e.id DESC) = 1 AS last
-    FROM belief_events e WHERE e.source_id = $1 AND e.slug = ANY($2::text[]) AND e.subject_kind IN ('link', 'link_transition') AND e.value IS NOT NULL`, [sourceId, [...new Set(links.map(e => e.slug))]]);
+    FROM belief_events e WHERE e.source_id = $1 AND e.subject_kind IN ('link', 'link_transition') AND (e.slug = ANY($2::text[]) OR e.subject_key = ANY($3::text[])) AND e.value IS NOT NULL`, [sourceId, [...new Set(links.map(e => e.slug))], [...new Set(links.map(e => e.subject_key))]]);
   const closed = new Set<string | number>(stated.filter(l => l.open !== true).flatMap(l => (l.last ? [Number(l.id), l.subject_key] : [Number(l.id)])));
   const last = stated.filter(l => l.last && !l.dated), open = new Set(last.filter(l => !closed.has(l.subject_key)).map(l => linkIdentity(l.subject_key)));
   return e => (e.subject_kind === 'link_transition' ? !open.has(linkIdentity(e.subject_key)) || closed.has(Number(e.id)) : e.subject_kind === 'link' && (closed.has(Number(e.id)) || closed.has(e.subject_key)));

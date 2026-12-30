@@ -115,7 +115,7 @@ export const isBodyLink = (l: string) => `(${l}.link_source IS NULL OR ${l}.link
 /** The mention pass writes the plain ones again and marks the others (mentions/pass.ts). */
 const isMention = (l: string) => `(${l}.link_source = 'mentions')`;
 /** Links that no pass reads again: only their own date tells whether they could be marked. */
-const isDatedLink = (l: string) => `(${l}.link_source = 'mcp-remote-mention')`;
+export const isDatedLink = (l: string) => `(${l}.link_source = 'mcp-remote-mention')`;
 export const storedLink = (l: string): StoredReference => ({
   mark: `${l}.origin_field`, context: `COALESCE(${l}.context, '')`, page: `COALESCE(${l}.origin_page_id, ${l}.from_page_id)`,
   unread: page => `CASE WHEN ${isBodyLink(l)} THEN ${bodyUnread(page)} WHEN ${isMention(l)} THEN ${mentionsUnread(page)}
@@ -127,7 +127,7 @@ export const storedWanted = (w: string): StoredReference => ({
 });
 /** A link of the belief ledger: a link event or dated transition `e`. What was recorded without marks is closed when the page of its stream holds or held a closed row, or has another name now. */
 export const recordedLink = (e: string): StoredReference => {
-  const page = `(SELECT ep.id FROM pages ep WHERE ep.source_id = ${e}.source_id AND ep.slug = ${e}.slug)`;
+  const page = `(SELECT ep.id FROM pages ep WHERE ep.source_id = ${e}.source_id AND ep.slug = ${e}.slug AND ep.deleted_at IS NULL)`;
   const unmarked = `((${e}.subject_kind = 'link_transition' OR COALESCE(${e}.subject_key::jsonb->>4, 'markdown') IN ('markdown', 'wikilink-resolved', 'mentions', 'mcp-remote-mention')) AND ${e}.recorded_at < ${MARKED_SINCE_SQL})`;
   return {
     mark: `(${e}.value->>'origin_field')`, context: `COALESCE(${e}.value->>'context', '')`, page, unread: () => unmarked, named: 'true',
@@ -139,12 +139,13 @@ export const recordedLink = (e: string): StoredReference => {
 export const holdsUnmarkedSql = (alias: string): string => `(${bodyUnread(alias)} AND (EXISTS (SELECT 1 FROM links ul WHERE (ul.origin_page_id = ${alias}.id OR ul.origin_page_id IS NULL AND ul.from_page_id = ${alias}.id)
     AND ${isBodyLink('ul')} AND ${markOpenSql(storedLink('ul'))}) OR EXISTS (SELECT 1 FROM wanted_links uw WHERE uw.origin_page_id = ${alias}.id AND uw.producer = 'body' AND ${wantedMarkSql('uw')} IS NULL)))`;
 /**
- * Marks the links page `$1` states that a read holds back for want of a mark, before they go over to page `$2`: what was
- * open stays open there and what was closed stays closed. The page's facts and takes may have gone over already.
+ * Marks the links and wanted references of page `$2` in source `$1` that a read holds back for want of a mark. A page that joins
+ * another one needs it before its facts and takes go over: what was open stays open there and what was closed stays closed.
  */
-export const SETTLE_LINKS_SQL = ((r: StoredReference) => `UPDATE links l SET origin_field = 'closed_text' FROM pages p
-  WHERE p.id = $1::bigint AND (l.origin_page_id = p.id OR l.origin_page_id IS NULL AND l.from_page_id = p.id) AND ${markOpenSql(r)}
-    AND (${unreadClosedSql(r, [])} OR ${unreadClosedSql({ ...r, page: '$2::bigint', unread: () => r.unread('p') }, [])})`)(storedLink('l'));
+export const SETTLE_LINKS_SQL = `WITH joining AS (SELECT id FROM pages WHERE source_id = $1 AND slug = $2),
+    wanted AS (UPDATE wanted_links w SET context = left('[closed_text] ' || w.context, 240) FROM joining WHERE w.origin_page_id = joining.id AND ${markOpenSql(storedWanted('w'))} AND ${unreadClosedSql(storedWanted('w'), [])})
+  UPDATE links l SET origin_field = 'closed_text' FROM joining
+  WHERE (l.origin_page_id = joining.id OR l.origin_page_id IS NULL AND l.from_page_id = joining.id) AND ${markOpenSql(storedLink('l'))} AND ${unreadClosedSql(storedLink('l'), [])}`;
 /** Whether page `alias` holds a facts row or take that not everybody reads. */
 export const holdsClosedRowsSql = (alias: string): string => `(EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = ${alias}.source_id AND cf.source_markdown_slug = ${alias}.slug AND ${closedFactSql([])})
     OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = ${alias}.id AND ${CLOSED_TAKE_SQL}))`;
