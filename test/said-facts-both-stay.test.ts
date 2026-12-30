@@ -127,6 +127,15 @@ for (const backend of testBackends()) describe(`[${backend}] two facts the user 
     for (const reply of [await remember(meeting('Thursday')), await remember(meeting('Thursday'), { ...SAID, replaces: named })]) expect(JSON.stringify(reply)).not.toContain(`#${hidden}`);
   }, 60_000);
 
+  test('a private save by a remote caller names no private fact it did not already name', async () => {
+    const hidden: string[] = [];
+    for (const fact of [meeting('Tuesday'), meeting('Wednesday')]) hidden.push(String((await remember(fact)).id));
+    await engine.executeRaw(`UPDATE facts SET visibility = 'private'`);
+    const reply = await remember(meeting('Thursday'), { ...SAID, visibility: 'private', kind: 'preference' });
+    expect(reply.status).toBe('inserted');
+    expect({ similar: reply.similar_fact_ids, named: hidden.filter(id => reply.status_text.includes(`#${id}`)) }).toEqual({ similar: undefined, named: [] });
+  }, 60_000);
+
   test('a guess that names the older fact still ends nothing the user said, and adds no second copy', async () => {
     const old = await remember(meeting('Tuesday'));
     await remember(meeting('Thursday'));

@@ -221,7 +221,9 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // Two things the user said may both be true, so they are not marked as a disagreement.
   const contestedOld = contested ? agrees || userSaid && guessKept ? null : decision.candidate! : lexicalOld;
   // One claim can stand in several wordings, and a correction ends one at a time: the reply names every one that stays current, not only the nearest.
-  const others = heldFor || isGuessOrigin(p.content_origin) ? [] : (decision.alike ?? []).map(c => c.id);
+  // A remote caller can't read or replace a private fact outside its own member page, so there the reply doesn't add any.
+  const unreadable = row.authority.remote === true && input.visibility !== 'world' && p.member_page !== true;
+  const others = heldFor || unreadable || isGuessOrigin(p.content_origin) ? [] : (decision.alike ?? []).map(c => c.id);
   const ended = new Set([...(status === 'superseded' ? [decision.candidate!, ...settles] : []), ...(contestedOld ? [contestedOld] : [])].map(f => Number(f.id)));
   const alike = [...new Set([...(userSaid && guessKept ? [decision.candidate!.id] : stays), ...others])].filter(id => !ended.has(id));
   // GST-2875: a world write restating a more trusted private claim is stored private; its proposal carries the widening.
