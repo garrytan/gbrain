@@ -19504,6 +19504,10 @@ var init_query = __esm(() => {
 });
 
 // vendor/postgres/src/errors.js
+function markOfDatabase(error) {
+  error && typeof error === "object" && Object.isExtensible(error) && Object.defineProperty(error, ofDatabase, { value: true });
+  return error;
+}
 function connection(x, options, socket) {
   const { host, port } = socket || options;
   const error = Object.assign(new Error("write " + x + " " + (options.path || host + ":" + port)), {
@@ -19512,17 +19516,17 @@ function connection(x, options, socket) {
     address: options.path || host
   }, options.path ? {} : { port });
   Error.captureStackTrace(error, connection);
-  return error;
+  return markOfDatabase(error);
 }
 function postgres(x) {
   const error = new PostgresError(x);
   Error.captureStackTrace(error, postgres);
-  return error;
+  return markOfDatabase(error);
 }
 function generic(code, message) {
   const error = Object.assign(new Error(code + ": " + message), { code });
   Error.captureStackTrace(error, generic);
-  return error;
+  return markOfDatabase(error);
 }
 function notSupported(x) {
   const error = Object.assign(new Error(x + " (B) is not supported"), {
@@ -19530,9 +19534,9 @@ function notSupported(x) {
     name: x
   });
   Error.captureStackTrace(error, notSupported);
-  return error;
+  return markOfDatabase(error);
 }
-var PostgresError, Errors;
+var PostgresError, Errors, ofDatabase;
 var init_errors2 = __esm(() => {
   PostgresError = class PostgresError extends Error {
     constructor(x) {
@@ -19547,6 +19551,7 @@ var init_errors2 = __esm(() => {
     generic,
     notSupported
   };
+  ofDatabase = Symbol.for("gbrain.ofDatabase");
 });
 
 // vendor/postgres/src/types.js
@@ -20372,6 +20377,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     }
   }
   function error(err) {
+    markOfDatabase(err);
     if (cancelMessage)
       cancelError = err;
     if (connection.queue === queues.connecting && options.host[retries + 1])
@@ -20383,6 +20389,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       queryError(deferredRetries.shift(), err);
   }
   function errored(err) {
+    markOfDatabase(err);
     if (cancelMessage)
       cancelError = err;
     stream && (stream.destroy(err), stream = null);
@@ -21988,7 +21995,7 @@ function Postgres(a, b) {
     return connections.some((c) => c.live && c.queue !== ended);
   }
   function refuse(query) {
-    query.reject(outage.error ? Object.assign(new Error(outage.error.message), outage.error) : Errors.connection("CONNECTION_ENDED", options));
+    query.reject(outage.error ? markOfDatabase(Object.assign(new Error(outage.error.message), outage.error)) : Errors.connection("CONNECTION_ENDED", options));
   }
   function refuseWaiting() {
     stopLooking();
@@ -23572,6 +23579,14 @@ var init_pg_address = __esm(() => {
   NAMES_A_PLACE = ["host", "hostname", "port", "path", "database", "db", "user", "username"];
 });
 
+// src/core/call-reach.ts
+import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+var reach, OF_DATABASE;
+var init_call_reach = __esm(() => {
+  reach = new AsyncLocalStorage13;
+  OF_DATABASE = Symbol.for("gbrain.ofDatabase");
+});
+
 // src/core/pg-tls-roots.ts
 import tls2 from "node:tls";
 function getDefaultCaCerts() {
@@ -23740,6 +23755,7 @@ function withPgTls(url, given, env = processEnv2()) {
 var processEnv2 = () => process.env, GBRAIN_PG_TLS_META, label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", supabase, neon, AS_WRITTEN, NOT_A_TLS_REFUSAL, CERT_ERRORS;
 var init_pg_tls = __esm(() => {
   init_src();
+  init_call_reach();
   init_pg_address();
   init_pg_tls_roots();
   GBRAIN_PG_TLS_META = Symbol("GBRAIN_PG_TLS_META");
@@ -23792,7 +23808,7 @@ var init_cancellation = __esm(() => {
   init_configuration_error();
 });
 // src/core/request-signal.ts
-import { AsyncLocalStorage as AsyncLocalStorage13 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage14 } from "node:async_hooks";
 function throwIfRequestAborted() {
   const signal = store3.getStore();
   if (!signal?.aborted)
@@ -23802,11 +23818,11 @@ function throwIfRequestAborted() {
 }
 var store3;
 var init_request_signal = __esm(() => {
-  store3 = new AsyncLocalStorage13;
+  store3 = new AsyncLocalStorage14;
 });
 
 // src/core/search/connection-budget.ts
-import { AsyncLocalStorage as AsyncLocalStorage14 } from "node:async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage15 } from "node:async_hooks";
 async function holdSearchConnection(fn, signal) {
   const budget = budgets.getStore();
   if (!budget)
@@ -23844,8 +23860,8 @@ async function holdSearchConnection(fn, signal) {
 var budgets, urgency;
 var init_connection_budget = __esm(() => {
   init_request_signal();
-  budgets = new AsyncLocalStorage14;
-  urgency = new AsyncLocalStorage14;
+  budgets = new AsyncLocalStorage15;
+  urgency = new AsyncLocalStorage15;
 });
 
 // src/core/postgres-engine/bounded-statement.ts

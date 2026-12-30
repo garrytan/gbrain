@@ -145,6 +145,7 @@
     "check:admin-build": "bash scripts/check-admin-build.sh",
     "check:admin-embedded": "bash scripts/check-admin-embedded.sh",
     "check:test-isolation": "bash scripts/check-test-isolation.sh",
+    "check:test-lists": "bun scripts/check-test-lists.ts",
     "check:test-env-opt-ins": "bun scripts/check-test-env-opt-ins.ts",
     "check:test-expiry-clocks": "bun scripts/check-test-expiry-clocks.ts",
     "check:postgres-lanes": "bun scripts/check-postgres-lane-coverage.ts",

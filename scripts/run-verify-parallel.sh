@@ -122,6 +122,8 @@ CHECKS=(
   # A test that opens a changelog.d fragment by name breaks on the release commit.
   "check:test-fragment-reads"
   "check:test-isolation"
+  # A new *.serial.test.ts without its row, or a stale --tools-json golden, each cost a full CI run (GBRA-2411).
+  "check:test-lists"
   # D7: a test that gates execution on a GBRAIN_* opt-in the operator-env
   # preload strips is a silent skip; TS AST scan, ~2s.
   "check:test-env-opt-ins"

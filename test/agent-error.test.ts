@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { __setDocsRefForTests, renderCliError, toAgentError, type AgentErrorContext, type RenderContext } from '../src/core/agent-output.ts';
+import { ofDatabase } from '../src/core/call-reach.ts';
 import { OperationError, opError } from '../src/core/ops/contract.ts';
 import { catalogueError } from '../src/core/error-catalogue.ts';
 import { errorFor } from '../src/core/errors.ts';
@@ -109,7 +110,7 @@ describe('normaliser rows', () => {
   });
 
   test('DB access errors classify (GBRAIN_DB_ACCESS marker); verbs keep frozen codes', () => {
-    const err = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' });
+    const err = ofDatabase(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }));
     const env = toAgentError(err, cx({ op: 'list_pages' }));
     expect(env.code).toBe('database_error');
     expect(env.suggestion).toContain('GBRAIN_DB_ACCESS');

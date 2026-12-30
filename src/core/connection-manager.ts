@@ -38,6 +38,7 @@
 
 import postgres from '#postgres'
 import { traceSqlOptions } from './sql-trace.ts';
+import { ofDatabase } from './call-reach.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { gbrainApplicationName, readPoolPipelineOptions, transactionPipelineOptions, resolvePrepare, resolveSessionTimeouts, resolvePoolSize, resolveIdleTimeoutSeconds, resolveMaxLifetimeSeconds, resolveUrlConnectTimeout, resolveSharedTypes, resolveArrayTypes, endPoolBounded, poolHealthOptions, type PoolHealthHooks } from './db.ts';
 import { redactPgUrl } from './url-redact.ts';
@@ -503,7 +504,7 @@ export class ConnectionManager {
   private async adoptDirectPool(pool: Sql, epoch: number): Promise<Sql> {
     if (this._epoch !== epoch) {
       await endPoolBounded(pool);
-      throw Object.assign(new Error('connection-manager: the direct pool finished opening after this manager was closed'), { code: 'CONNECTION_ENDED' });
+      throw ofDatabase(Object.assign(new Error('connection-manager: the direct pool finished opening after this manager was closed'), { code: 'CONNECTION_ENDED' }));
     }
     if (this._directUrl && this._readPool && !this.opts.settingsConnection) {
       try { keepAddress(this._directUrl, pool); } catch (err) { await endPoolBounded(pool); throw err; }

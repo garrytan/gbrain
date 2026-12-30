@@ -70,6 +70,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
+import { ofDatabase } from '../src/core/call-reach.ts';
 import { opError, type Operation } from '../src/core/ops/contract.ts';
 import { errorFor } from '../src/core/errors.ts';
 import { GBrainError } from '../src/core/types.ts';
@@ -235,7 +236,7 @@ const FAMILIES: Family[] = [
     want: { error: 'access_env_missing', code: 'access_env_missing', fixArgv: null } },
   { name: 'RemoteMcpError (relayed)', make: () => new RemoteMcpError('network', 'Request to http://127.0.0.1:1/mcp timed out', { kind: 'timeout' }),
     want: { error: 'timeout', code: 'timeout', fixArgv: ['gbrain', 'remote', 'doctor'] } },
-  { name: 'GBRAIN_DB_ACCESS', make: () => Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
+  { name: 'GBRAIN_DB_ACCESS', make: () => ofDatabase(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' })),
     want: { error: 'database_error', code: 'database_error', fixArgv: ['gbrain', 'db-repair'] }, localPin: BRAIN_PIN },
   { name: 'F0 refresh refusal', make: () => catalogueError('refresh_dirty', 'The worktree has uncommitted changes.', 'gbrain sources refresh --source wiki --stash'),
     want: { error: 'refresh_dirty', code: 'refresh_dirty', fixArgv: ['gbrain', 'sources', 'refresh', '--source', 'wiki', '--stash'] }, localPin: BRAIN_PIN },

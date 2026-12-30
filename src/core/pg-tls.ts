@@ -1,6 +1,7 @@
 import { connect as netConnect, isIP } from 'node:net';
 import tls from 'node:tls';
 import postgres from '#postgres';
+import { ofDatabase } from './call-reach.ts';
 import { atKeptAddress, atUnchangedAddress } from './pg-address.ts';
 import { getSupabaseMergedCaCerts } from './pg-tls-roots.ts';
 import type { OperationError } from './ops/contract.ts';
@@ -257,7 +258,7 @@ type SecurityCode = 'postgres_tls_required' | 'postgres_tls_cert_untrusted' | 'p
 async function securityError(code: SecurityCode): Promise<OperationError> {
   const [{ opError }, { CODES }] = await Promise.all([import('./ops/contract.ts'), import('./error-registry.ts')]);
   const entry = CODES[code];
-  return opError(code, entry.summary, entry.suggestion, { why: entry.why, fix: { ...entry.fix, docs: 'docs/guides/error-codes.md#' + code } });
+  return ofDatabase(opError(code, entry.summary, entry.suggestion, { why: entry.why, fix: { ...entry.fix, docs: 'docs/guides/error-codes.md#' + code } }));
 }
 
 export function postgresTlsRequiredError(): Promise<OperationError> {
