@@ -1195,6 +1195,7 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   the folder can open. GBrain starts it when a question needs it, and it stops after 90 seconds without use. While `gbrain serve` or
   `gbrain autopilot` runs, it stays open and holds the brain in memory: about 0.2 GB with 50,000 pages, and 2 to 3 GB with a million. If you stop it, it stays off until the next command or question. A brain of a million pages
   opens in 3 to 6 seconds on a machine with 8 processors, and a question that comes meanwhile waits for it. If it isn't ready after 50 seconds, the command says `rust_engine_starting` and the engine goes on: making the database of such a brain again from Git takes about 20 minutes.
+  Once it's open, half of the questions to such a brain take a tenth of a second and nearly all of the rest half a second at most, also a whole paragraph that names several people. That's the engine alone, without the embedding model and the reranker, and with nobody else asking.
   `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
 - **Where the program comes from.** It isn't in the gbrain download. Without `rust_next_bin` (or `GBRAIN_RUST_NEXT_BIN`) gbrain uses `~/.gbrain/engines/<release>/gbrain-engine`, and fetches it if it isn't there: about 3 MB, from its own

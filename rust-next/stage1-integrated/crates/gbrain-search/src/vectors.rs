@@ -45,6 +45,12 @@ const SLOTS: usize = 1024;
 /// A copy reads so many slots at a time, and gives them in pieces of this many bytes.
 const COPIED: usize = 1024;
 const PIECE: usize = 64 << 10;
+/// How many vectors one reader compares in full before it takes the next ones.
+const AT_ONCE: usize = 32;
+/// So many blocks are worth a thread of their own.
+const PART: usize = 256;
+/// One vector as it is on the disk, and as numbers.
+type Room = (Vec<u8>, Vec<f32>);
 
 /// What a vector was made from: a hash of the model and the text it was given. The same again needs no new embedding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -703,7 +709,11 @@ impl Vectors {
         self.clear(gone)
     }
 
-    fn read_vector(&self, slot: u32, bytes: &mut [u8], out: &mut [f32]) -> io::Result<()> {
+    fn room(&self) -> Room {
+        (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width])
+    }
+
+    fn read_vector(&self, slot: u32, (bytes, out): &mut Room) -> io::Result<()> {
         self.vectors.read_at(bytes, self.vector_at(slot))?;
         from_f16_bytes(bytes, out);
         Ok(())
@@ -722,24 +732,30 @@ impl Vectors {
         let mut look = self.promising(&query, within, KEEP.max(count * 64).min(slots), COMPARE.max(count * 10).min(slots));
         look.sort_unstable();
 
-        let (mut bytes, mut v) = (vec![0; self.vector_bytes()], vec![0.0; self.rotation.width]);
-        let mut compare = |page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, &mut bytes, &mut v) {
-            Ok(()) if crc32c(&bytes) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &v)), share: 1.0 })),
+        let mut room = self.room();
+        let compare = |room: &mut Room, page: u32, held: &Held, item: &Item| match self.read_vector(item.slot, room) {
+            Ok(()) if crc32c(&room.0) == item.sum => Ok(Some(Hit { page, text_lsn: held.text_lsn, number: item.number, score: f64::from(dot(&query, &room.1)), share: 1.0 })),
             Err(e) if !unreadable(&e) => Err(e),
             _ => {
                 self.damage.store(true, SeqCst);
                 Ok(None)
             }
         };
-        let mut hits: Vec<Hit> = Vec::with_capacity(look.len());
-        for (slot, page) in look {
-            // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
-            let known = self.known.read().unwrap();
-            let held = known.pages.get(&page).filter(|h| h.put <= before);
-            if let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == slot)?))) {
-                hits.extend(compare(page, held, item)?);
+        // Where the system doesn't have them in memory, each is a wait for the disk of its own.
+        let some: Vec<&[(u32, u32)]> = look.chunks(AT_ONCE).collect();
+        let read = side_by_side(some.len(), |n| {
+            let (mut room, mut hits) = (self.room(), Vec::with_capacity(AT_ONCE));
+            for (slot, page) in some[n] {
+                // Nothing can take a page's slot while `known` is held, so the vector read is that page's own.
+                let known = self.known.read().unwrap();
+                let held = known.pages.get(page).filter(|h| h.put <= before);
+                if let Some((held, item)) = held.and_then(|h| Some((h, h.items.iter().find(|i| i.slot == *slot)?))) {
+                    hits.extend(compare(&mut room, *page, held, item)?);
+                }
             }
-        }
+            Ok::<_, io::Error>(hits)
+        })?;
+        let mut hits: Vec<Hit> = read.into_iter().flatten().collect();
 
         // Pages purged or put again since the search began count as they are now. `known` stays held, so every hit is from what its page has at
         // this one moment.
@@ -756,7 +772,7 @@ impl Vectors {
         for page in again.into_iter().filter(|p| within.is_none_or(|w| w.contains(*p))) {
             let Some(held) = known.pages.get(&page) else { continue };
             for item in &held.items {
-                hits.extend(compare(page, held, item)?);
+                hits.extend(compare(&mut room, page, held, item)?);
             }
         }
         drop(known);
@@ -776,7 +792,6 @@ impl Vectors {
             }
         }
         let blocks = self.blocks.read().unwrap().clone();
-        let mut first = First::new(query, keep);
         // One bit for each page, because every vector asks.
         let wanted = within.map(|w| {
             let highest = self.known.read().unwrap().highest;
@@ -785,18 +800,23 @@ impl Vectors {
             bits
         });
         let may = |page: u32| wanted.as_ref().map_or(1, |w| w.get(page as usize / 64).map_or(0, |bits| bits >> (page % 64) & 1));
-        for (b, block) in blocks.iter().enumerate() {
-            let block = block.read().unwrap();
-            for (word, used) in block.used.iter().enumerate().filter(|(_, used)| **used != 0) {
-                let from = word * 64;
-                let mut mask = *used;
-                if wanted.is_some() {
-                    mask &= block.page[from..from + 64].iter().enumerate().fold(0, |m, (i, page)| m | may(*page) << i);
+        let part = blocks.len().div_ceil(std::thread::available_parallelism().map_or(1, usize::from)).max(PART);
+        let parts = side_by_side(blocks.len().div_ceil(part), |n| {
+            let mut first = First::new(query, keep);
+            for (b, block) in blocks.iter().enumerate().skip(n * part).take(part) {
+                let block = block.read().unwrap();
+                for (word, used) in block.used.iter().enumerate().filter(|(_, used)| **used != 0) {
+                    let from = word * 64;
+                    let mut mask = *used;
+                    if wanted.is_some() {
+                        mask &= block.page[from..from + 64].iter().enumerate().fold(0, |m, (i, page)| m | may(*page) << i);
+                    }
+                    first.weigh((b * SLOTS + from) as u32, mask, block.pieces[from..from + 64].as_array().unwrap());
                 }
-                first.weigh((b * SLOTS + from) as u32, mask, block.pieces[from..from + 64].as_array().unwrap());
             }
-        }
-        let kept = first.done();
+            Ok::<_, std::convert::Infallible>(first)
+        });
+        let kept = First::best(parts.unwrap_or_else(|never| match never {}), keep);
 
         let probes = Probe::<4>::of(query);
         let mut gathered = vec![[[0; 4]; 64]; probes.len()];
@@ -882,9 +902,19 @@ impl First {
         }
     }
 
-    fn done(mut self) -> Vec<u32> {
-        let (pieces, slots) = (self.pieces, self.slots);
-        self.add(&pieces, &slots, self.waiting);
-        self.kept.into_iter().filter(|(sum, _)| *sum as usize >= self.least).map(|(_, slot)| slot).collect()
+    /// The best of all vectors, when each of `parts` has weighed some of them. What a part left out is worse than `keep` of its own.
+    fn best(mut parts: Vec<Self>, keep: usize) -> Vec<u32> {
+        for p in &mut parts {
+            let (pieces, slots) = (p.pieces, p.slots);
+            p.add(&pieces, &slots, p.waiting);
+        }
+        let mut least = parts.iter().map(|p| p.least).max().unwrap_or(0);
+        let with = |sum: usize| parts.iter().map(|p| p.counts[sum]).sum::<usize>();
+        let mut held: usize = (least..Probe::<3>::LIMIT as usize * 2).map(with).sum();
+        while held - with(least) >= keep {
+            held -= with(least);
+            least += 1;
+        }
+        parts.into_iter().flat_map(|p| p.kept).filter(|(sum, _)| *sum as usize >= least).map(|(_, slot)| slot).collect()
     }
 }

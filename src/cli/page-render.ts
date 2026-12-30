@@ -134,8 +134,23 @@ export function asOfExitCode(r: GetPageResult | null | undefined): number {
   return r.compiled_truth === undefined && !r.window ? 1 : 0;
 }
 
+/** A get_page answer over many pages: each page's text under its slug on stdout, what it covers and the command for the rest on stderr. */
+function renderManyPages(r: GetPageResult): string {
+  const quote = (v: unknown) => `'${(typeof v === 'string' ? v : JSON.stringify(v)).replaceAll("'", "'\\''")}'`;
+  const command = (args: GetPageResult) => `gbrain get ${quote(args.slug)}${Object.entries(args).filter(([k]) => k !== 'slug').map(([k, v]) => ` --${k.replaceAll('_', '-')} ${quote(v)}`).join('')}`;
+  const next = r.next?.arguments ? ` The rest: ${command(r.next.arguments)}`
+    : r.next ? ` The rest: the same command with --cursor ${quote(r.next.same_call_with.cursor)}` : '';
+  process.stderr.write(`[gbrain] ${r.covered}${r.no_match ? ` No match: ${r.no_match}.` : ''}${r.not_found ? ` Not found: ${r.not_found}.` : ''}${next}\n`);
+  return r.pages.map((page: GetPageResult) => {
+    const said = [page.cut, page.rest?.arguments && `Read on: ${command(page.rest.arguments)}`, page.not_read, page.body_omitted && 'The text of this page is held back: it is in quarantine.'].filter(Boolean).map(s => `[gbrain] ${page.slug}: ${s}\n`).join('');
+    if (said) process.stderr.write(said);
+    return `== ${page.slug}\n${page.guest ? `${guestWarningLine(page.guest)}\n` : ''}${page.text ?? ''}\n`;
+  }).join('\n');
+}
+
 /** stdout text for one get_page result; partial responses add a stderr note. A guest page's text starts with its warning line (GBRA-504). */
 export function formatGetPage(r: GetPageResult): string {
+  if (Array.isArray(r.pages) && typeof r.covered === 'string') return renderManyPages(r);
   if (r.guest) {
     const text = formatGetPage({ ...r, guest: undefined });
     return text && `${guestWarningLine(r.guest)}\n${text}`;
@@ -173,6 +188,7 @@ function refusedLiteralSlug(error: unknown): string | undefined {
 
 /** True when a get_page call named no body mode, selector, line anchor, round-trip flag or as_of date: the caller wants the page as it is now. A whole-page refusal naming the exact literal slug overrides anchor stripping. */
 export function wantsWholePage(params: Record<string, unknown>, refusalError?: unknown): boolean {
+  if (Array.isArray(params.slug)) return false;
   if (typeof params.slug === 'string' && parseSlugLineAnchor(params.slug) !== null && refusedLiteralSlug(refusalError) !== params.slug) return false;
   return ['body', 'lines', 'bytes', 'around_chunk_id', 'cursor', 'include_content', 'content_only', 'section', 'grep', 'as_of'].every(k => params[k] === undefined);
 }
