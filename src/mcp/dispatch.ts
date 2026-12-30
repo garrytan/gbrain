@@ -35,6 +35,8 @@ import { QM_PERSONAL_OPS, qmMemoryToolResult, recallArguments, unlinkedRecallRes
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { VERB_NAMES, MEMORY_VERBS_VERSION } from '../core/verbs.ts';
+import { withCallReach } from '../core/call-reach.ts';
+import { isDbAccessFailure } from '../core/pg-access-classify.ts';
 import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
 import { hostFix, scopeDeniedError, workScopeRefusal } from '../core/ops/op-fix.ts';
@@ -898,7 +900,7 @@ export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string
   if (carried) e.notices = [...(e.notices ?? []), ...extra.notices!];
   const render = dispatchRenderContext(opts);
   const envelope = toAgentError(e, {
-    transport: render.transport, op: extra.op, mutating: extra.mutating, idempotent: extra.idempotent,
+    transport: render.transport, op: extra.op, mutating: extra.mutating, idempotent: extra.idempotent, writes: operations.find(o => o.name === extra.op)?.mutating === true,
     outcome: extra.mutating ? 'unknown' : 'failed', render,
     db: { url: configuredDbUrlForClassify(), brainId: brainIdForClassify() },
   });
@@ -1027,6 +1029,10 @@ export async function dispatchToolCall(
   params: Record<string, unknown> | undefined,
   opts: DispatchOpts = {},
 ): Promise<ToolResult> {
+  return withCallReach(() => dispatchCall(engine, name, params, opts));
+}
+
+async function dispatchCall(engine: BrainEngine, name: string, params: Record<string, unknown> | undefined, opts: DispatchOpts): Promise<ToolResult> {
   // #6721: a read op answers every config read from one snapshot of the table (config-snapshot.ts); a write reads config live, so it sees its own writes. GBRA-156: and reads the brain identity and each local writer's credential once for its
   // pre-submission checks. GBRA-156: a remote read sees private pages only in the sources its grant names under private_pages: granted_sources; GBRA-575: private facts under private_facts, only on a credential's own read (no audience, actor, scope
   // read or enforced member). Writes, local callers and every path outside this call keep the empty set, so they hide or see exactly what they did. context_pack and delta give private notes to the brain
@@ -1112,7 +1118,7 @@ export async function dispatchToolCall(
       }
       if (!(e instanceof OperationError) || !/^(on_behalf_of_|actor_|requester_scope_(required|unknown)$)/.test(String(e.code))) {
         if (actorNamed) return withStructuredError(errorResult(e, opts, { op: name }));
-        if (e instanceof OperationError || (e as { code?: unknown } | null)?.code === 'GBRAIN_RECOVERED_RETRY') return errorResult(e, opts, { op: name });
+        if (e instanceof OperationError || (e as { code?: unknown } | null)?.code === 'GBRAIN_RECOVERED_RETRY' || isDbAccessFailure(e)) return errorResult(e, opts, { op: name });
         throw e;
       }
       assertion(e.code as AudienceAuditEvent['outcome'], e.reason);

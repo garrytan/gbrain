@@ -18,7 +18,7 @@ import {
   whoknowsHealthCheck,
 } from './core-health.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError, withSkippedSegmented } from '../check-fix.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
@@ -92,7 +92,7 @@ export const integrityEntry: DoctorEntry = { name: 'integrity', emits: ['integri
 async function runJsonbIntegrity(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 10. JSONB integrity (v0.12.3 reliability wave).
   // v0.12.0's JSON.stringify()::jsonb pattern stored JSONB string literals
@@ -179,7 +179,7 @@ export const whoknowsEntry: DoctorEntry = {
 async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // v0.36 cross-modal wave: modality column cleanup.
   //

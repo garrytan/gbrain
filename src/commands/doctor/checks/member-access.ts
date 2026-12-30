@@ -20,7 +20,7 @@
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { agentFix, checkError, doctorVerify, infoCheck } from '../check-fix.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { accessRestrictionsPresent } from '../../../core/search/private-visibility.ts';
 
 const SAMPLE = 20;
@@ -124,7 +124,7 @@ async function guarded(name: string, run: (engine: BrainEngine) => Promise<Check
 async function runMemberAccess(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const applicable = await accessRestrictionsPresent(engine).catch(() => true);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   checks.push({ name: 'access_readers_malformed', ...await guarded('access_readers_malformed', malformed, engine, applicable) });
   checks.push({ name: 'access_unknown_readers', ...await guarded('access_unknown_readers', unknownReaders, engine, applicable) });
   checks.push({ name: 'access_recent_narrowings', ...await guarded('access_recent_narrowings', recentNarrowings, engine, applicable) });

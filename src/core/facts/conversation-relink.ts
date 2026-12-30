@@ -224,18 +224,21 @@ export async function runConversationRelink(engine: BrainEngine, config: GBrainC
       linked = (authority ? await publishManaged(engine, config, authority, opts.sourceId, page)
         : await writeDerivedFacts(engine, opts.sourceId, page.slug, db => linkRows(db, opts.sourceId, page.slug, page.link))).length;
     }
-    if (memo) for (const miss of page.misses) await engine.executeRaw(
+    let unresolved = page.misses.length;
+    // #14961: only while the row is still unlinked, under its lock, so a link another run saved meanwhile keeps its `linked` record.
+    if (memo) for (const miss of page.misses) unresolved -= (await engine.executeRaw(
       `INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
-       VALUES ($1, $2, $3, $4, 'mention', NULL, NULL, NULL, now())
+       SELECT f.source_id, f.id, $3, $4, 'mention', NULL, NULL, NULL, now() FROM facts f WHERE f.source_id = $1 AND f.id = $2::bigint AND ${ACTIVE} FOR UPDATE OF f
        ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = 'mention',
-         model = NULL, target_slug = NULL, run_id = NULL, attempted_at = EXCLUDED.attempted_at`, [opts.sourceId, miss.id, CONVERSATION_UNRESOLVED, miss.reason]);
-    const changed = page.link.length - linked;
-    report.pages.push({ slug: page.slug, linked, unresolved: page.misses.length, changed, not_user_attributed: page.notUserAttributed });
+         model = NULL, target_slug = NULL, run_id = NULL, attempted_at = EXCLUDED.attempted_at
+       RETURNING fact_id`, [opts.sourceId, miss.id, CONVERSATION_UNRESOLVED, miss.reason])).length ? 0 : 1;
+    const changed = page.link.length - linked + page.misses.length - unresolved;
+    report.pages.push({ slug: page.slug, linked, unresolved, changed, not_user_attributed: page.notUserAttributed });
     report.linked += linked;
-    report.unresolved += page.misses.length;
+    report.unresolved += unresolved;
     report.not_user_attributed += page.notUserAttributed;
     report.changed += changed;
-    if (page.misses.length) report.reextract_slugs.push(page.slug);
+    if (unresolved) report.reextract_slugs.push(page.slug);
   }
   return report;
 }

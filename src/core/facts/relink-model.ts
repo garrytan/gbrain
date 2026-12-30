@@ -153,7 +153,7 @@ function scanBalancedObjects(text: string): unknown[] {
 }
 
 /**
- * Locate an actually unfinished depth-0 root `{"subjects":[...` object
+ * Locate an actually unfinished depth-0 root `{"subjects":[...` object, also one cut inside its opening
  * (never inside a complete or nested object/array envelope).
  */
 function findUnfinishedRootSubjects(text: string): { root: string; arrayStart: number } | null {
@@ -184,6 +184,8 @@ function findUnfinishedRootSubjects(text: string): { root: string; arrayStart: n
   }
   if (stack.length === 0 || unclosedStart < 0) return null;
   const root = text.slice(unclosedStart);
+  // #14965: cut before the array opened: still a later answer, with nothing in it to recover.
+  if ('{"subjects":['.startsWith(root.replace(/\s+/g, ''))) return { root, arrayStart: root.length };
   const match = /^\{\s*"subjects"\s*:\s*\[/.exec(root);
   return match ? { root, arrayStart: match[0].length } : null;
 }

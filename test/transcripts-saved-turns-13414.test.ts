@@ -93,6 +93,31 @@ describe('lining up a saved page with a shorter chat file', () => {
     expect(texts(again(long, chat([say(0, 'ok'), start(say(1, 'Anything else?')), say(40, 'no')], 'grok', GROK)))).toEqual(['ok, deploy the migration and notify Alice', 'It is done.', 'ok', 'Anything else?', 'no']);
   });
 
+  test('a longer answer of another time that starts with the saved one is another answer (#15021)', () => {
+    const [ask, short] = [say(0, 'How many seeds fit in a tray?'), say(1, 'The estimated seed count per tray is 40')];
+    const long = 'The estimated seed count per tray is 400';
+    for (const later of [at(2), at(90), '2026-12-09T11:00:00.000Z']) {
+      const now = chat([ask, { ...short, timestamp: later, text: long }, { ...say(2, 'And the spacing?'), timestamp: later }], 'chatgpt');
+      const kept = again(bodies(chat([ask, short], 'chatgpt')), now)!;
+      expect(texts(kept)).toEqual([ask.text, short.text, long, 'And the spacing?']);
+      expect(kept.redacted.session.messages[1]!.timestamp).toBe(at(1));
+      expect(kept).toMatchObject({ kept: 1, added: 2 });
+      // The page that has both stays as it is.
+      const both = bodies(kept.redacted.session);
+      expect(again(both, now)).toMatchObject({ kept: 1, added: 0 });
+      expect(texts(again(both, chat([ask, short], 'chatgpt')))).toEqual([ask.text, short.text, long, 'And the spacing?']);
+    }
+    // A message without a time borrows its neighbour's, and Grok's own times move: neither says it is the same answer.
+    for (const [agent, extra, timestamp] of [['chatgpt', undefined, ''], ['grok', GROK, at(1)]] as const) {
+      const now = chat([ask, { ...short, timestamp, text: long }], agent, extra);
+      const kept = again(bodies(chat([ask, { ...short, timestamp: at(0) }], agent, extra)), now)!;
+      expect(texts(kept)).toEqual([ask.text, short.text, long]);
+      expect(again(bodies(kept.redacted.session), now)).toMatchObject({ added: 0 });
+    }
+    // Finished in the same minute, it is the same answer.
+    expect(again(bodies(chat([ask, short])), chat([ask, say(1, `${short.text} or a little more`), say(2, 'And the spacing?')]))).toBeNull();
+  });
+
   test('the same words hours later are a new turn', () => {
     const page = bodies(chat([say(0, 'yes'), say(1, 'Deployed staging.'), say(2, 'ok'), say(3, 'Ready for prod.')]));
     const later = again(page, chat([say(300, 'yes')]))!;
@@ -653,6 +678,41 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await archive(14, reader(now))).days.map(d => d.status)).toEqual(['written']);
     expect(said(await archived())).toEqual([...EARLY.slice(0, 3), 'Alice owns the deploy script. Bob confirmed it.']);
     expect((await archive(15, reader(now))).days.map(d => d.status)).toEqual(['kept']);
+  }, 180_000);
+
+  test('an answer given again later with more words does not replace the saved one, imported and archived (#15021)', async () => {
+    const ASK = 'How many seeds fit in a tray?';
+    const [SHORT, LONG, NEXT] = ['The estimated seed count per tray is 40', 'The estimated seed count per tray is 400', 'And the spacing?'];
+    const first: Turn[] = [['user', at(0), ASK], ['assistant', at(1), SHORT]];
+    const nextDay = (minute: number) => at(minute).replace('2026-12-08', '2026-12-09');
+    const second: Turn[] = [first[0]!, ['assistant', nextDay(0), LONG], ['user', nextDay(2), NEXT]];
+    const seconds = (iso: string) => Date.parse(iso) / 1000;
+    const exports = {
+      chatgpt: (turns: Turn[]) => [{ title: 'garden-trays', create_time: seconds(at(0)), conversation_id: 'seed-chat', current_node: `n${turns.length}`,
+        mapping: Object.fromEntries([['n0', { id: 'n0', parent: null, message: null }], ...turns.map(([role, time, text], i) => [`n${i + 1}`, { id: `n${i + 1}`, parent: `n${i}`,
+          message: { author: { role }, create_time: seconds(time), content: { content_type: 'text', parts: [text] } } }])]) }],
+      claude: (turns: Turn[]) => [{ uuid: 'seed-chat-claude', name: 'garden-trays', created_at: at(0), chat_messages: turns.map(([role, time, text], i) => ({ uuid: `m${i}-${time}`, sender: role === 'user' ? 'human' : role, created_at: time, text })) }],
+    };
+    for (const [name, build] of Object.entries(exports)) {
+      const file = join(base, `${name}-export.json`);
+      const slugs = new Set((await imported()).map(p => p.slug));
+      const page = async () => (await imported()).filter(p => !slugs.has(p.slug));
+      for (const [turns, want] of [[first, [ASK, SHORT]], [second, [ASK, SHORT, LONG, NEXT]], [second, [ASK, SHORT, LONG, NEXT]], [first, [ASK, SHORT, LONG, NEXT]]] as const) {
+        writeFileSync(file, JSON.stringify(build(turns as Turn[])));
+        expect(await ingest(file)).toMatchObject({ sessionsErrored: 0 });
+        const pages = await page();
+        expect(pages).toHaveLength(1);
+        expect({ name, said: said(pages[0]!.body) }).toEqual({ name, said: [...want] });
+      }
+      expect((await page())[0]!.body).toContain('**Assistant** (2026-12-08 11:01 AM): ' + SHORT);
+    }
+    const reader = (list: Turn[]) => [staticReader('openclaw', [conversation('openclaw', 'agent:main:again', list)])];
+    await archive(13, reader(first));
+    const later: Turn[] = [first[0]!, ['assistant', at(180), LONG], ['user', at(182), NEXT]];
+    for (const status of ['written', 'kept'] as const) {
+      expect((await archive(15, reader(later))).days.map(d => d.status)).toEqual([status]);
+      expect(said(await archived())).toEqual([ASK, SHORT, LONG, NEXT]);
+    }
   }, 180_000);
 
   test('a secret whose label was said on a day the chat no longer holds stays redacted on the next day', async () => {

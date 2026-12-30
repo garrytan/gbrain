@@ -110,7 +110,9 @@ re-check, and a "Next step for the agent" block plus a JSON block.
   the same job opens a new incident; a passed review-by date asks for a fix again.
 - **Closing:** nightly-watch closes the issue only when a later scheduled run is
   green with complete evidence and every previously failing job executed. A
-  skipped job never closes it.
+  skipped job never closes it. A run id inside a job's name doesn't count, and a
+  job that was renamed counts as executed when the whole run passed and has a new
+  job for each one gone since the red run.
 - **Re-check after a fix:** `gh workflow run <workflow>.yml --ref master`, then
   `gh workflow run nightly-watch.yml -f run_id=<that scheduled run id>` to preview
   (`-f dry_run=true`) or apply the issue update.
@@ -1306,6 +1308,20 @@ that cell's 600,000-page brain the way a remote MCP caller sees it:
   result at all, is checked on the fixed bars alone. The p95 bar
   is 3 s, not 2 s, because on good builds the slowest searches (four-word
   queries, whose title arm takes about 1.3 s) already sit near 2 s.
+- **Slow machine or slow code.** When the 2 ms cell misses a bar, and nothing
+  but speed failed, the gate checks out the last release that passed and
+  measures it on the same machine and the same brain: old, new, new, old, about
+  10 minutes per failing arm. The run passes, marked "slow machine", only when
+  the old release misses the same bar in both of its readings and the new one is
+  at most 15% slower: in nine of ten searches one by one (each at the better of
+  its two times), at p50 and at p95. A p95 above 4,500 ms always fails. It
+  also fails, as it did before this comparison existed, when the old release
+  can't be installed, fails a search on this brain or gives only partial results,
+  and when a migration lies between the two releases: the old one can still
+  search the migrated brain, so a migration that slows every search would look
+  like a slow machine. The report names both releases' numbers. A slow-machine run
+  can promote its release, but never serves as the comparison for a later one,
+  so small slowdowns can't add up unseen.
 
 The 2 ms cell blocks: a failure turns the soak run red with a message naming
 the arm, the numbers, the slowest timed part and the last release's numbers,
@@ -1318,7 +1334,8 @@ holds every reading.
 the soak on the same tag once GitHub recovers, or, to release on the fixed bars
 alone, re-dispatch it with `search_gate_override` set to the reason, as below.
 
-**A failure you believe is noise** (the second reading failed too, so rare):
+**A failure you believe is noise** (the second reading failed too, and the
+comparison on the same machine didn't put it down to the machine, so rare):
 look at `search-gate-calls.jsonl` first. Then either re-dispatch the soak on
 the same tag (`gh workflow run production-soak.yml --ref v<VERSION>`) and let a
 clean run qualify the release, or, when the slowdown is known and accepted,

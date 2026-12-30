@@ -1647,6 +1647,7 @@ export function formatResult(
       const s = result as any;
       if (Array.isArray(s?.groups)) return formatStatsBy(s);
       const lines = [`Pages:     ${s.page_count}`];
+      if (Array.isArray(s.counted_sources)) lines.unshift(`Sources:   ${s.counted_sources.join(', ') || 'none'}`);
       if (typeof s.archived_page_count === 'number') {
         lines.push(`Archived:  ${s.archived_page_count} pages in archived sources`);
       }
@@ -1678,6 +1679,7 @@ export function formatResult(
         - ((h.timeline_coverage ?? 1) < 0.5 ? 1 : 0));
       const lines = [
         `Health score: ${score}/10`,
+        ...(Array.isArray(h.counted_sources) ? [`Sources: ${h.counted_sources.join(', ') || 'none'}`] : []),
         `Embed coverage: ${(h.embed_coverage * 100).toFixed(1)}%`,
         `Missing embeddings: ${h.missing_embeddings}`,
         `Stale pages: ${h.stale_pages}`,
