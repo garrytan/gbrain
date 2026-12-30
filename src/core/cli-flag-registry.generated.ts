@@ -2143,6 +2143,7 @@ export --accept-pending
 embed --priority
 library --visibility
 pages --help
+engine --symbolic-full-name
 errors --changed
 config --repo
 decide --rate
@@ -7205,6 +7206,7 @@ connect --oauth-client-secret
 code-def --force
 onboard --fuzzy
 upgrade --scope
+engine --format
 watch --min-confidence
 bootstrap --active
 reinit-pglite --local-postgres
