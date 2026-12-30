@@ -186,7 +186,7 @@ export function upstreamReplacedError(at: Omit<UpstreamBranch, 'trackingRef'>, r
   const how = r.there ? `${takeOver} Or, if what was taken out should be there again, run ${shellQuote(back)}.` : `If the branch should be there again, run ${shellQuote(back)} once.`;
   return opError('upstream_rewritten', what, `Ask the owner first. ${how}`, { detail: JSON.stringify({ upstream: name, ...r }),
     fix: { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, argv: over ?? (r.there ? ['git', '-C', at.root, 'log', '--oneline', `${r.there}..${at.branch}`] : back),
-      why: over ? 'Takes over the history the remote has now and keeps the commits made here since.' : r.there ? 'Read-only: lists the commits this checkout has and the remote does not.' : 'Creates the branch again with this checkout\'s history.',
+      why: over ? 'Takes over the history the remote has now and keeps the commits made here since.' : r.there ? 'Read-only: lists the commits this checkout has and the remote does not.' : 'Creates the branch again with this checkout\'s history, and with what somebody took out by deleting it.',
       user_message: `${what} ${how}`, docs: 'docs/guides/shared-checkout-git.md#upstream_rewritten' } });
 }
 

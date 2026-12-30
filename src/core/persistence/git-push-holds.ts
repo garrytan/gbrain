@@ -68,7 +68,7 @@ export async function emitReplacedNotice(ctx: { engine: BrainEngine; remote?: bo
   if (!waits) return;
   const hold = ctx.remote === false ? (await readGitPushHolds(ctx.engine, [sourceId])).find(held => held.codes.includes('upstream_rewritten')) : undefined;
   ctx.emitNotice({ code: 'git_history_replaced', kind: 'degraded', dedupe_key: sourceId, escalation: { key: sourceId, level: 1 },
-    why: `The write is saved. The history of source ${sourceId}'s Git remote was replaced, so gbrain sends nothing there until the owner decides which history goes on.`,
+    why: `The write is saved. The history of source ${sourceId}'s Git remote was replaced, so gbrain sends nothing there until the owner decides which history goes on.${hold?.fix.why ? ` What the command does: ${hold.fix.why}` : ''}`,
     fix: hold?.fix ?? { ask_user: true, consent: [], actor: 'user', requires_exclusive: false, argv: ['gbrain', 'sync', 'status', '--source', sourceId],
       why: 'Read-only, on the machine that hosts the brain: names the command for each way on.',
       user_message: `The Git remote of source ${sourceId} has another history than before, so Git backups wait and nothing is lost. On the machine that hosts the brain, gbrain sync status --source ${sourceId} names the command for each way on.` } });
