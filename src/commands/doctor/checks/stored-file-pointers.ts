@@ -9,6 +9,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { loadConfig } from '../../../core/config.ts';
 import { mountStorageRefusal } from '../../../core/brain-storage.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { createStorage, type StorageConfig } from '../../../core/storage.ts';
 import type { Check } from '../../doctor.ts';
 import { isRedirectBreadcrumb, pointsHere, readRedirectPointer, validateRestoreStoragePath } from '../../files-redirect-checks.ts';
@@ -87,6 +88,7 @@ async function runStoredFilePointers(ctx: DoctorContext): Promise<Check[]> {
         why: 'Only the user knows whether the file went on purpose, and GBrain has no other copy of it.',
         user_message: `${missing.length === 1 ? 'One file' : `${missing.length} files`} from your notes folder can't be opened any more, because the stored copy is gone (${named}). Do you have a backup to put back, or did it go on purpose, so that the pointer can be deleted?` } });
   } catch (error) {
+    rethrowCapabilityRefusal(error);
     checks.push(checkError('stored_file_pointers', 'check whether the stored files of the notes folders are still there', error, { details: { docs: DOCS } }));
   }
   return checks;
