@@ -139,11 +139,9 @@ export const endsInHashOf = (slug: string, id: unknown) => {
 /** `sources.config`: the contacts' pages that the Rust engine kept while Google gave the contact another name, which their own no longer tells. */
 export const KEPT_CONTACT_PAGES = 'google_pages_there';
 export const keptContactPage = (slug: string, id: string) => createHash('sha256').update(`${slug}\n${id}`).digest('hex');
-const keptMarkSql = (alias: string) => `encode(sha256(convert_to(${alias}.slug || chr(10) || (${alias}.frontmatter->>'google_contact_id'), 'UTF8')), 'hex')`;
+export const keptMarkSql = (alias: string) => `encode(sha256(convert_to(${alias}.slug || chr(10) || (${alias}.frontmatter->>'google_contact_id'), 'UTF8')), 'hex')`;
 /** SQL: page `alias` is one of them. */
 export const keptPageSql = (alias: string) => `COALESCE((SELECT kept_in.config->'${KEPT_CONTACT_PAGES}' @> to_jsonb(${keptMarkSql(alias)}) FROM sources kept_in WHERE kept_in.id = ${alias}.source_id), false)`;
-/** Page `$1` goes for good, so one that somebody writes at its address later is his own, whatever contact it names. */
-export const FORGET_KEPT_PAGE = `UPDATE sources s SET config = jsonb_set(s.config, '{${KEPT_CONTACT_PAGES}}', (s.config->'${KEPT_CONTACT_PAGES}') - ${keptMarkSql('p')}) FROM pages p WHERE p.id = $1 AND s.id = p.source_id AND ${keptPageSql('p')}`;
 
 const isContact = (item: Frontmatter) => item.google_contact_id != null || item.apple_contact_id != null;
 
