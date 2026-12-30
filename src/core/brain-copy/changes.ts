@@ -5,7 +5,9 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { factOriginAllowedInSourceSql } from '../access/member-facts.ts';
+import { endedWithoutInputSql } from '../facts/private-fact-pages.ts';
 import { readHonorAliases, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateTimelineEventFilterFragment } from '../search/private-visibility.ts';
 import { safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
 import { VERSION } from '../../version.ts';
@@ -34,6 +36,8 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
     `SELECT m.page_id, ${hash('piece', 'm', flag('x.ctid'), flag('x.xmin'))} FROM page_body_manifest m LEFT JOIN page_segment_texts x ON (x.source_id, x.sha256) = (m.source_id, m.sha256)`,
     `SELECT v.page_id, ${hash('version', 'v', flag(openVersion()))} FROM page_versions v`,
     `SELECT l.from_page_id, ${hash('link', 'l')} FROM links l`,
+    // Its words are for the owner alone while the page that it goes to is hidden.
+    `SELECT l.from_page_id, ${hash('to a hidden page', 'l')} FROM unseen JOIN links l ON l.to_page_id = unseen.id`,
     `SELECT t.page_id, ${hash('entry', 't', flag(openEntry()), flag(projectionEligibleSql('timeline_entries', 't', policy)))} FROM timeline_entries t`,
     `SELECT t.page_id, ${hash('take', 't', flag(openTake()), flag(projectionEligibleSql('takes', 't', policy)))} FROM takes t`,
     ...Object.entries(KEPT_WITH_PAGE).flatMap(([table, on]) => (has(table) ? [`SELECT p.id, ${hash(table, 't')} FROM ${table} t JOIN pages p ON ${on.page}`] : [])),
@@ -56,8 +60,11 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
         FROM those f LEFT JOIN pages pg ON (pg.source_id, pg.slug) = (f.source_id, f.source_markdown_slug) LEFT JOIN pages ab ON (ab.source_id, ab.slug) = (f.source_id, f.entity_slug) LEFT JOIN those r ON r.id = f.superseded_by) f
       CROSS JOIN LATERAL (VALUES (${seen.factsAfter} + f.id), (f.page::bigint)) u(unit) WHERE u.unit IS NOT NULL`] : []),
   ];
-  const those = `WITH those AS MATERIALIZED (SELECT f.id, f.source_id, f.source_markdown_slug, f.entity_slug, f.superseded_by, ${factShown(policy)} AS shown, ${hash('fact', 'f', flag(openFact(policy)), flag(factShown(policy)), flag('f.source_id = ANY($1::text[])'))} AS h FROM facts f)`;
-  return `${has('facts') ? those : ''} SELECT encode(string_agg(int8send(unit) || int8send(h), ''::bytea ORDER BY unit), 'hex') AS some
+  // A row of a page's text is held back by a fact with its words, which can begin when a page it was made from goes, or when its time is over.
+  const holds = ['f.valid_until > now()', endedWithoutInputSql('f', 'true'), projectionEligibleSql('facts', 'f', undefined), `f.visibility = 'world' AND ${factOriginAllowedInSourceSql('f', { requireUnrestrictedEntity: true })}`];
+  const unseen = `unseen AS MATERIALIZED (SELECT p.id FROM pages p WHERE (${rederiveHiddenSql('pages', 'p')}) IS NOT TRUE)`;
+  const those = `those AS MATERIALIZED (SELECT f.id, f.source_id, f.source_markdown_slug, f.entity_slug, f.superseded_by, ${factShown(policy)} AS shown, ${hash('fact', 'f', flag(openFact(policy)), flag(factShown(policy)), flag('f.source_id = ANY($1::text[])'), ...holds.map(flag))} AS h FROM facts f)`;
+  return `WITH ${has('facts') ? `${those}, ` : ''}${unseen} SELECT encode(string_agg(int8send(unit) || int8send(h), ''::bytea ORDER BY unit), 'hex') AS some
     FROM (SELECT unit, bit_xor(h) AS h FROM (${parts.join('\n UNION ALL ')}) every GROUP BY unit) units GROUP BY unit / ${AT_ONCE} ORDER BY unit / ${AT_ONCE}`;
 }
 
@@ -105,11 +112,15 @@ export function differencesOf(then: Hashes, now: Hashes): { changed: number[]; g
   return { changed, gone };
 }
 
-/** Up to this number as it was then, and after it as it is now. */
+/**
+ * What a copy has that was stopped after `last` and went on: up to there as it was then, and the rest as it is now. What came or changed meanwhile has no
+ * hash, so it's sent once more: it can have the name of a page that was here before it.
+ */
 export function joinedAt(then: Hashes, now: Hashes, last: number): Hashes {
   const old = then.ids.findLastIndex(id => id <= last) + 1, next = now.ids.findLastIndex(id => id <= last) + 1;
   const all: Hashes = { ids: new Float64Array(old + now.ids.length - next), hashes: new BigUint64Array(old + now.ids.length - next) };
   for (const key of ['ids', 'hashes'] as const) { all[key].set(then[key].subarray(0, old) as never); all[key].set(now[key].subarray(next) as never, old); }
+  for (const id of differencesOf(then, now).changed) if (id > last) all.hashes[placeInOrder(all.ids, id)!] = 0n;
   return all;
 }
 /** Where this number is in the list, or null. */

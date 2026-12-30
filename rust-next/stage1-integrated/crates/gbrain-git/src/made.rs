@@ -42,7 +42,7 @@ impl New {
     pub fn again(root: &Path, branch: &str, who: &Who, why: &str, at: u64) -> Result<Self> {
         let tree = line(git(root).args(["rev-parse", "--verify", "HEAD^{tree}"]))?;
         let mut new = Self::one_commit(root, branch, who, why, at)?;
-        write!(new.to, "M 040000 {tree} \"\"\n")?;
+        writeln!(new.to, "M 040000 {tree} \"\"")?;
         Ok(new)
     }
     fn one_commit(root: &Path, branch: &str, who: &Who, why: &str, at: u64) -> Result<Self> {

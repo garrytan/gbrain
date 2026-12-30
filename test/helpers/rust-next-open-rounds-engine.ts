@@ -38,18 +38,42 @@ describe.skipIf(!PROGRAM)('a brain is copied while everybody saves', () => {
   }, 120_000);
   afterAll(async () => { await engine?.disconnect(); rmSync(home, { recursive: true, force: true }); });
 
+  const compared = async (dir: string) => {
+    const out: string[] = [];
+    const open = async () => Object.create(engine, { disconnect: { value: async () => undefined } }) as BrainEngine;
+    await runEngineCopy('compare', ['--to', dir, '--leave-out', kinds.join(','), '--json'], { open, bin: PROGRAM, out: l => out.push(l), err: () => undefined });
+    const { ok, private_marks, differences, counts, error } = JSON.parse(out.join('\n'));
+    return { ok, private_marks, differences, counts: counts?.filter((c: { postgres: number; copy: number }) => c.postgres !== c.copy), error };
+  };
+  const same = { ok: true, private_marks: { count: 0, first: [] }, differences: { count: 0, first: [] }, counts: [], error: undefined };
+
+  test('a first copy that was stopped goes on with what is there by then, also where a new page has the name of one that it already has', async () => {
+    const run = (sql: string, params: unknown[] = []) => engine.executeRaw<{ id: number }>(sql, params);
+    await run("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, content_hash, chunker_version) SELECT 'default', 'many/' || n, 'note', 'Many ' || n, 'About ' || n || '.', '', 'h', 4 FROM generate_series(1, 2600) n");
+    const at = join(home, 'stopped'), half = join(home, 'half'), heard: string[] = [];
+    const copying = (bin: string) => new BringOver(engine, bin, at, kinds, undefined, line => { heard.push(line); }).open();
+    writeFileSync(half, `#!/bin/sh\n{ IFS= read -r first; printf '%s\\n' "$first"; head -n 2300; } | "${PROGRAM}" "$@"\n`, { mode: 0o755 });
+    await expect(copying(half)).rejects.toThrow('stopped before the end');
+    const last = Number(/Saved to row (\d+)/.exec(heard.join())![1]);
+    const [first, second] = await run("SELECT id FROM pages WHERE slug LIKE 'many/%' AND id <= $1 ORDER BY id LIMIT 2", [last]);
+    const slugOf = async (id: number) => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE id = $1', [id]))[0]!.slug;
+    const names = [await slugOf(first!.id), await slugOf(second!.id)];
+    await run('DELETE FROM pages WHERE id = $1', [first!.id]);
+    await run("UPDATE pages SET slug = 'many/renamed' WHERE id = $1", [second!.id]);
+    for (const [i, slug] of names.entries()) await run("INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, content_hash, chunker_version, frontmatter) VALUES ('default', $1, 'note', 'New', 'Somebody else is meant.', '', 'h', 4, $2::text::jsonb)", [slug, i ? '{}' : '{"visibility": "private"}']);
+    expect(await copying(PROGRAM)).toBeNull();
+    expect(heard.join()).toMatch(/Going on after row \d+/);
+    expect(spawnSync(PROGRAM, ['tidy-copy', at]).status).toBe(0);
+    expect(await compared(at)).toEqual(same);
+    const files = String(spawnSync('git', ['-C', join(at, 'files/default'), 'ls-files', ...names.map(slug => `${slug}.md`), 'many/renamed.md']).stdout).trim().split('\n');
+    expect(files.sort()).toEqual([names[1], 'many/renamed'].map(slug => `${slug}.md`).sort());
+    await run("DELETE FROM pages WHERE slug LIKE 'many/%'");
+  }, 300_000);
+
   test('whatever is changed between the rounds, and wherever one is stopped, the copy is as one that is made now', async () => {
     const { below, change } = await changesOfAnyRow(engine, Number(process.env.GBRAIN_TEST_CHANGES_SEED ?? 1));
     const killed = join(home, 'killed');
     const bringOver = (bin: string) => new BringOver(engine, bin, dir, kinds, undefined, () => undefined);
-    const compared = async () => {
-      const out: string[] = [];
-      const open = async () => Object.create(engine, { disconnect: { value: async () => undefined } }) as BrainEngine;
-      await runEngineCopy('compare', ['--to', dir, '--leave-out', kinds.join(','), '--json'], { open, bin: PROGRAM, out: l => out.push(l), err: () => undefined });
-      const { ok, private_marks, differences, counts, error } = JSON.parse(out.join('\n'));
-      return { ok, private_marks, differences, counts: counts?.filter((c: { postgres: number; copy: number }) => c.postgres !== c.copy), error };
-    };
-    const same = { ok: true, private_marks: { count: 0, first: [] }, differences: { count: 0, first: [] }, counts: [], error: undefined };
     let stopped = 0;
     for (let round = 0; round < Number(process.env.GBRAIN_TEST_ROUNDS ?? 8); round++) {
       const changes: AnyChange[] = [];
@@ -66,7 +90,7 @@ describe.skipIf(!PROGRAM)('a brain is copied while everybody saves', () => {
       });
       const tidied = String(spawnSync(PROGRAM, ['tidy-copy', dir]).stderr);
       const about = { round, changes: changes.map(c => `${c.table}: ${c.what}`) };
-      expect({ ...about, said, tidied, ...await compared() }).toEqual({ ...about, said: null, tidied: '', ...same });
+      expect({ ...about, said, tidied, ...await compared(dir) }).toEqual({ ...about, said: null, tidied: '', ...same });
     }
     expect(stopped).toBeGreaterThan(0);
   }, 900_000);

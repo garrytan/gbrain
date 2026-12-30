@@ -457,16 +457,30 @@ mod tests {
         /// What a page or a fact that is on none is there, with the facts on it.
         fn all(&self) -> BTreeMap<u64, String> {
             let mut all: BTreeMap<u64, String> = (self.pages.keys())
-                .map(|id| (*id, format!("{:?}", self.whole(*id))))
+                .map(|id| (*id, format!("true{:?}{}", self.whole(*id), self.facts_on(*id))))
                 .collect();
-            for id in self.facts.keys() {
-                let f = self.fact(*id);
-                let on = if f.page == 0 { *id } else { f.page };
-                *all.entry(on).or_default() += &format!("{id} {f:?}");
+            for (id, f) in self.facts.keys().map(|id| (*id, self.fact(*id))) {
+                if f.page == 0 {
+                    all.insert(id, format!("{f:?}"));
+                }
             }
             all
         }
-        fn load(&self, store: &Store, which: impl Fn(u64) -> bool, text: u64, all: &BTreeSet<u64>) {
+        fn facts_on(&self, page: u64) -> String {
+            let all = self.facts.keys().map(|id| (id, self.fact(*id)));
+            all.filter(|(_, f)| f.page == page)
+                .map(|(id, f)| format!("{id} {f:?}"))
+                .collect()
+        }
+        /// The pages, and the facts by the page that they are on.
+        fn load(
+            &self,
+            store: &Store,
+            which: impl Fn(u64) -> bool,
+            facts: impl Fn(u64) -> bool,
+            text: u64,
+            all: &BTreeSet<u64>,
+        ) {
             let done = store.write(Durability::None, |w| {
                 let settings = Settings {
                     owner: "alice".into(),
@@ -483,7 +497,7 @@ mod tests {
                 }
                 for id in self.facts.keys() {
                     let f = self.fact(*id);
-                    if which(if f.page == 0 { *id } else { f.page }) {
+                    if facts(if f.page == 0 { *id } else { f.page }) {
                         w.load_fact(*id, &f)?;
                     }
                 }
@@ -546,9 +560,42 @@ mod tests {
                 there.change(&mut dice);
             }
             let (dir, store) = new_store("again");
-            there.load(&store, |_| true, 1, &BTreeSet::new());
+            let mut was;
+            if dice.one_in(2) {
+                // The first copy was stopped, and what came after that is as it was when it went on.
+                let last = dice.up_to(there.next);
+                let mut old = there.clone();
+                there.load(&store, |id| id <= last, |_| false, 1, &BTreeSet::new());
+                for _ in 0..dice.up_to(12) {
+                    there.change(&mut dice);
+                }
+                let mut text = 0;
+                let done = store.write(Durability::None, |w| {
+                    text = w.load_more()?;
+                    Ok(())
+                });
+                done.unwrap();
+                there.load(&store, |id| id > last, |_| true, text, &BTreeSet::new());
+                // One that came or changed meanwhile can have the name of one that is already here, so it comes once more.
+                let then = old.all();
+                was = there.all();
+                was.retain(|id, _| *id > last);
+                for (id, one) in &mut was {
+                    if then.get(id) != Some(one) {
+                        one.clear();
+                    }
+                }
+                old.pages.retain(|id, _| *id <= last);
+                for (id, page) in old.pages.keys().map(|id| (*id, old.whole(*id))) {
+                    let facts = there.facts_on(id);
+                    let same = facts == old.facts_on(id);
+                    was.insert(id, format!("{same}{page:?}{facts}"));
+                }
+            } else {
+                there.load(&store, |_| true, |_| true, 1, &BTreeSet::new());
+                was = there.all();
+            }
             for round in 0..4 {
-                let was = there.all();
                 for _ in 0..dice.up_to(12) {
                     there.change(&mut dice);
                 }
@@ -573,10 +620,12 @@ mod tests {
                     });
                     done.unwrap();
                 }
-                there.load(&store, |id| ids.contains(&id), text, &ids);
+                let which = |id| ids.contains(&id);
+                there.load(&store, which, which, text, &ids);
+                was = is;
 
                 let (fresh_dir, fresh) = new_store("fresh");
-                there.load(&fresh, |_| true, 1, &BTreeSet::new());
+                there.load(&fresh, |_| true, |_| true, 1, &BTreeSet::new());
                 let (is, wanted) = (all_of(&store), all_of(&fresh));
                 let other: Vec<_> = (is.iter())
                     .filter(|(k, v)| wanted.get(*k) != Some(v))
