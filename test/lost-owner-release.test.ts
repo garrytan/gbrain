@@ -7,10 +7,11 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
+import type { Check } from '../src/commands/doctor.ts';
 import { runExport } from '../src/commands/export.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
@@ -169,7 +170,11 @@ async function save(ctx: ManagedBrain['ctx'], slug: string, text: string): Promi
     ...now ? { expected_revision: now.revision } : {}, content: `---\ntype: note\ntitle: ${slug}\n---\n\n${text}\n` } });
 }
 
-test.skipIf(!testBackends().includes('postgres'))('a new computer on the same Postgres brain works again, and the lost one changes nothing when it comes back', async () => {
+interface Computers { root: string; url: string; cli: (home: string, args: string[]) => ReturnType<typeof runCli>; ok: (home: string, args: string[]) => Promise<string> }
+const page = (text: string) => ['--content', `---\ntype: note\ntitle: Note\n---\n\n${text}`];
+
+/** Two computers, each with its own home, on one Postgres brain that the laptop created. */
+async function onTwoComputers(run: (computers: Computers) => Promise<void>): Promise<void> {
   assertSafeE2eDatabaseUrl(DATABASE_URL!);
   const database = `gbrain_test_lost_owner_${randomUUID().replace(/-/g, '')}`;
   const admin = postgres(DATABASE_URL!, { max: 1, prepare: false });
@@ -184,34 +189,72 @@ test.skipIf(!testBackends().includes('postgres'))('a new computer on the same Po
     expect({ args, exit: r.exitCode, output: r.exitCode ? r.stdout + r.stderr : '' }).toEqual({ args, exit: 0, output: '' });
     return r.stdout;
   };
-  const page = (text: string) => ['--content', `---\ntype: note\ntitle: Note\n---\n\n${text}`];
   try {
     for (const home of ['laptop', 'new']) mkdirSync(join(root, home));
     await ok('laptop', ['init', '--url', url.toString(), '--no-embedding']);
-    await ok('laptop', ['put', 'notes/one', ...page('From the laptop.')]);
-    renameSync(join(root, 'laptop'), join(root, 'away'));
-
-    const opened = await cli('new', ['init', '--url', url.toString(), '--no-embedding']);
-    expect({ exit: opened.exitCode, names: (opened.stdout + opened.stderr).includes('sources writer release --lost-owner') }).toEqual({ exit: 0, names: true });
-    expect((await cli('new', ['put', 'notes/two', ...page('Sent while nobody could save it.')])).exitCode).toBe(10);
-
-    const lost = JSON.parse(await ok('new', ['sources', 'writer', 'status', '--json'])).worktrees[0].owner_host_id;
-    const preview = JSON.parse(await ok('new', ['sources', 'writer', 'release', '--dry-run', '--lost-owner', lost, '--json']));
-    expect(preview).toMatchObject({ saves: 1, pages: ['default:notes/two'] });
-    expect(JSON.parse(await ok('new', [...preview.apply_command.split(' ').slice(1), '--json']))).toMatchObject({ released: true, finished: 1, unfinished: [] });
-    expect(await ok('new', ['get', 'notes/two'])).toContain('Sent while nobody could save it.');
-    await ok('new', ['put', 'notes/three', ...page('From the new computer.')]);
-    await ok('new', ['remember', 'alice-example has a boat', '--provenance', 'call']);
-
-    renameSync(join(root, 'away'), join(root, 'laptop'));
-    await cli('laptop', ['sync', '--source', 'default', '--no-embed', '--no-pull']);
-    await ok('laptop', ['put', 'notes/four', ...page('From the laptop again.')]);
-    for (const [slug, text] of [['one', 'From the laptop.'], ['two', 'Sent while'], ['three', 'From the new computer.'], ['four', 'From the laptop again.']]) {
-      expect(await ok('new', ['get', `notes/${slug}`])).toContain(text!);
-    }
+    await run({ root, url: url.toString(), cli, ok });
   } finally {
     rmSync(root, { recursive: true, force: true });
     await admin.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
     await admin.end();
   }
-}, 300_000);
+}
+
+test.skipIf(!testBackends().includes('postgres'))('a new computer on the same Postgres brain works again, and the lost one changes nothing when it comes back', () => onTwoComputers(async ({ root, url, cli, ok }) => {
+  await ok('laptop', ['put', 'notes/one', ...page('From the laptop.')]);
+  renameSync(join(root, 'laptop'), join(root, 'away'));
+
+  const opened = await cli('new', ['init', '--url', url, '--no-embedding']);
+  expect({ exit: opened.exitCode, names: (opened.stdout + opened.stderr).includes('sources writer release --lost-owner') }).toEqual({ exit: 0, names: true });
+  expect((await cli('new', ['put', 'notes/two', ...page('Sent while nobody could save it.')])).exitCode).toBe(10);
+
+  const lost = JSON.parse(await ok('new', ['sources', 'writer', 'status', '--json'])).worktrees[0].owner_host_id;
+  const preview = JSON.parse(await ok('new', ['sources', 'writer', 'release', '--dry-run', '--lost-owner', lost, '--json']));
+  expect(preview).toMatchObject({ saves: 1, pages: ['default:notes/two'] });
+  expect(JSON.parse(await ok('new', [...preview.apply_command.split(' ').slice(1), '--json']))).toMatchObject({ released: true, finished: 1, unfinished: [] });
+  expect(await ok('new', ['get', 'notes/two'])).toContain('Sent while nobody could save it.');
+  await ok('new', ['put', 'notes/three', ...page('From the new computer.')]);
+  await ok('new', ['remember', 'alice-example has a boat', '--provenance', 'call']);
+
+  renameSync(join(root, 'away'), join(root, 'laptop'));
+  await cli('laptop', ['sync', '--source', 'default', '--no-embed', '--no-pull']);
+  await ok('laptop', ['put', 'notes/four', ...page('From the laptop again.')]);
+  for (const [slug, text] of [['one', 'From the laptop.'], ['two', 'Sent while'], ['three', 'From the new computer.'], ['four', 'From the laptop again.']]) {
+    expect(await ok('new', ['get', `notes/${slug}`])).toContain(text!);
+  }
+}), 300_000);
+
+test.skipIf(!testBackends().includes('postgres'))('a computer that comes back after its release says that its folder is not connected, until it is', () => onTwoComputers(async ({ root, url, cli, ok }) => {
+  const folder = join(root, 'laptop-notes');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'boat.md'), '# Boat\n\nIt is blue.\n');
+  await ok('laptop', ['sources', 'add', 'notes', '--path', folder]);
+  await ok('laptop', ['sync', '--source', 'notes', '--no-embed', '--no-pull']);
+  await ok('new', ['init', '--url', url, '--no-embedding']);
+  const lost = JSON.parse(await ok('new', ['sources', 'writer', 'status', '--json'])).worktrees[0].owner_host_id;
+  const preview = JSON.parse(await ok('new', ['sources', 'writer', 'release', '--dry-run', '--lost-owner', lost, '--json']));
+  await ok('new', preview.apply_command.split(' ').slice(1));
+
+  writeFileSync(join(folder, 'boat.md'), '# Boat\n\nIt is green.\n');
+  const check = async (home: string) => (JSON.parse((await cli(home, ['doctor', '--json'])).stdout) as { checks: Check[] }).checks.find(row => row.name === 'owner_host_stale')!;
+  const told = ['This computer was reported lost on 20', `${folder} (source notes)`, 'Files changed there do not reach the brain.'];
+  for (const args of [['sync', '--source', 'notes'], ['sync', '--all']]) {
+    const { stderr } = await cli('laptop', [...args, '--no-embed', '--no-pull']);
+    expect({ args, told: told.filter(line => stderr.includes(line)) }).toEqual({ args, told });
+  }
+  const warned = await check('laptop');
+  expect(warned).toMatchObject({ status: 'warn', details: { released: { folders: [{ source_id: 'default' }, { source_id: 'notes', path: folder }] } } });
+  expect(told.filter(line => warned.message.includes(line))).toEqual(told);
+  expect((await check('new')).status).toBe('ok');
+
+  // The preview it names works, and connecting the folders ends the warning and brings the change in.
+  await ok('laptop', warned.fix!.argv!.slice(1));
+  for (const { source_id, path } of (warned.details as { released: { folders: Array<{ source_id: string; path: string }> } }).released.folders) {
+    const state = JSON.parse(await ok('laptop', ['sources', 'writer', 'status', source_id, '--json'])).admin_state;
+    await ok('laptop', ['sources', 'writer', 'claim', source_id, '--path', path, '--admin-intent', 'writer_claim', '--expected-state', state]);
+  }
+  const again = await cli('laptop', ['sync', '--source', 'notes', '--no-embed', '--no-pull']);
+  expect({ exit: again.exitCode, told: again.stderr.includes('reported lost') }).toEqual({ exit: 0, told: false });
+  expect(await ok('new', ['get', 'boat', '--source', 'notes'])).toContain('It is green.');
+  expect((await check('laptop')).status).toBe('ok');
+}), 300_000);

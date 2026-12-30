@@ -426,6 +426,10 @@ async function resolveCliSyncSource(
       if (!dryRun) process.exit(1);
     }
   }
+  if (await readManagedMode(engine)) {
+    const released = await (await import('../../core/persistence/released-computer.ts')).releasedComputer(engine);
+    if (released) process.stderr.write(`[gbrain] ${released.message}\n`);
+  }
   return { sourceId, companyPolicy, noEmbed, embeddingCredentialError };
 }
 
