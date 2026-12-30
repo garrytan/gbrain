@@ -30,7 +30,7 @@ import { retryWriteAdmission, waitOutRefreshFence } from './admission-retry.ts';
 import { outstandingAdmissionWindow } from './limits.ts';
 import { receiptReservation } from './receipt-bytes.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
-import { declareSave } from './publication-deadline.ts';
+import { declareDurablePersistence } from './protocol.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
 import { managedFilesystemDatastorePath } from './filesystem-guard.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from './service.ts';
@@ -349,7 +349,7 @@ export async function publishMaintenancePages(engine: BrainEngine, authority: Ma
   // One admission transaction, retried on contention as admitWrite is; when it fails, every page it carried fails with it.
   const admitted: WriteRequest[] | { error: unknown } = !fresh.length ? [] : await waitOutRefreshFence(resolveAdmissionOrigin() === 'interactive',
     () => retryWriteAdmission(`maintenance batch ${batch}`, remaining => engine.transaction(async tx => {
-      await declareSave(tx, `${Math.min(1000, remaining)}ms`, `${remaining}ms`);
+      await declareDurablePersistence(tx, `${Math.min(1000, remaining)}ms`, `${remaining}ms`);
       const rows: WriteRequest[] = [];
       for (const admission of fresh) rows.push(await admitWriteInTransaction(tx, admission));
       return rows;

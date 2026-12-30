@@ -32,7 +32,7 @@ import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from 
 import { preservePhantomTombstoneForCompactedReceipt } from '../engine-sql/phantom-residue.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './refresh-refusal-diagnosis.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
 import { schemaAdmissionRefusal } from './schema-admission.ts';
 import { hydratePurgeOutcome } from '../engine-sql/derived-purge-filter.ts';
@@ -43,7 +43,7 @@ import { existingHostIdFor, hostIdFor } from './identity.ts';
 import { physicalRootDirectoryChangedError, writesElsewhere } from './physical-root-record.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts';
-import { declareSave, publicationDeadlinePassed } from './publication-deadline.ts';
+import { publicationDeadlinePassed } from './publication-deadline.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
 import {
@@ -294,7 +294,7 @@ export async function admitWrite(engine: BrainEngine, input: WriteAdmission, ove
   let run = transaction;
   // GST-1387: an interactive write waits out a refresh fence (bounded), re-running its whole admission.
   return waitOutRefreshFence(resolveAdmissionOrigin(input.origin) === 'interactive', () => retryWriteAdmission(requestId, remaining => run(async tx => {
-    const brain = await declareSave(tx, `${Math.min(100, remaining)}ms`, `${remaining}ms`);
+    const brain = await declareDurablePersistence(tx, `${Math.min(100, remaining)}ms`, `${remaining}ms`);
     if (input.brainId !== undefined && brain !== input.brainId) throw new PreadmitBrainChanged();
     return apply(tx);
   }), undefined, async error => { run = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }); await engine.reconnect({ error }); }))
@@ -988,7 +988,7 @@ export async function prepareRecovery(engine: BrainEngine, row: WriteRequest, re
   await engine.transaction(async tx => {
     // A crash after rename must never lose the earlier recovery reservation,
     // even when the deployment defaults ordinary transactions to async commit.
-    await declareSave(tx);
+    await declareDurablePersistence(tx);
     const counters = await lockCounters(tx, ['brain', `worktree:${row.worktree_id}`]);
     const fits = counters.every(c => Number(c.recovery_bytes) + bytes <= (c.key === 'brain' ? limits.brainRecoveryBytes : limits.worktreeRecoveryBytes));
     // #6007: the common case records the reservation in one statement; any other state takes the checked path below.
@@ -1032,7 +1032,7 @@ export async function prepareRecoveries(engine: BrainEngine, members: { row: Wri
   const largest = Math.max(...members.map(member => member.bytes));
   if (largest > limits.worktreeRecoveryBytes || largest > limits.brainRecoveryBytes) throw recoveryTooLarge(largest, limits);
   await transaction(async tx => {
-    const [, counters] = await pipelined(tx, [() => declareSave(tx), () => lockCounters(tx, ['brain', `worktree:${worktree}`])]) as [unknown, Counter[]];
+    const [, counters] = await pipelined(tx, [() => declareDurablePersistence(tx), () => lockCounters(tx, ['brain', `worktree:${worktree}`])]) as [unknown, Counter[]];
     for (const c of counters) if (Number(c.recovery_bytes) + total > (c.key === 'brain' ? limits.brainRecoveryBytes : limits.worktreeRecoveryBytes)) throw capacityError('recovery bytes currently reserved by other requests');
     const recorded = await tx.executeRaw(`WITH recorded AS (UPDATE persistence_requests r SET recovery=t.record,recovery_bytes=t.bytes,updated_at=now()
         FROM jsonb_to_recordset($1::text::jsonb) AS t(id uuid,token uuid,record jsonb,bytes bigint)
@@ -1135,7 +1135,7 @@ export async function clearResolvedRecoveries(engine: BrainEngine, rows: WriteRe
   for (const row of resolved) for (const file of recoveryFiles(row.recovery!)) assertRecoveryStagingAbsent(file);
   const worktree = resolved[0]!.worktree_id;
   const cleared = new Set((await runRecoveryClearTransaction(engine, transaction, async tx => {
-    await declareSave(tx);
+    await declareDurablePersistence(tx);
     const keys = ['brain', ...(worktree ? [`worktree:${worktree}`] : [])];
     await lockCounters(tx, keys);
     return tx.executeRaw<{ id: string }>(`WITH locked AS (SELECT r.id,r.recovery_bytes FROM persistence_requests r
@@ -1242,14 +1242,14 @@ export async function clearResolvedRecovery(engine: BrainEngine, id: string, kno
     const keys = ['brain', ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])];
     if (known) {
       // The settings, the counter lock and the clear of the exact known record are sent together.
-      const [, , [cleared]] = await pipelined(tx, [() => declareSave(tx), () => lockCounters(tx, keys), () => tx.executeRaw(`WITH locked AS (SELECT id,recovery_bytes FROM persistence_requests WHERE id=$1::uuid AND recovery=$3::text::jsonb
+      const [, , [cleared]] = await pipelined(tx, [() => declareDurablePersistence(tx), () => lockCounters(tx, keys), () => tx.executeRaw(`WITH locked AS (SELECT id,recovery_bytes FROM persistence_requests WHERE id=$1::uuid AND recovery=$3::text::jsonb
           AND state IN ('committed','conflict','failed','cancelled') FOR UPDATE),
         released AS (UPDATE persistence_counters SET recovery_bytes=recovery_bytes-(SELECT recovery_bytes FROM locked) WHERE key=ANY($2::text[]) AND EXISTS (SELECT 1 FROM locked))
         UPDATE persistence_requests r SET recovery=NULL,recovery_bytes=0,blocked_reason=NULL FROM locked WHERE r.id=locked.id RETURNING r.id`,
       [id, keys, JSON.stringify(row.recovery)])]) as [unknown, unknown, unknown[]];
       if (cleared) return;
     } else {
-      await declareSave(tx);
+      await declareDurablePersistence(tx);
       await lockCounters(tx, keys);
     }
     const [locked] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [id]);

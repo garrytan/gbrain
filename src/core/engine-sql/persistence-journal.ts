@@ -25,6 +25,22 @@ export { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
 export const ENSURE_COUNTERS_SQL = 'INSERT INTO persistence_counters(key) SELECT k FROM unnest($1::text[]) WITH ORDINALITY AS u(k,n) ORDER BY n ON CONFLICT DO NOTHING';
 /** Locks counter rows in one global order (deadlock avoidance). */
 export const LOCK_COUNTERS_SQL = 'SELECT * FROM persistence_counters WHERE key=ANY($1::text[]) ORDER BY key COLLATE "C" FOR UPDATE';
+/**
+ * #14793: how long a transaction that holds the counter rows may be idle. Every save needs the `brain` row, and between
+ * two statements such a transaction only computes, so an idle one runs on a computer that went to sleep: Postgres ends
+ * it, nothing it did is committed and the other computers save again. Without it the pool's five minutes hold.
+ */
+export const COUNTER_IDLE_MS = 15_000;
+/**
+ * Sets that bound for the rest of the transaction (Postgres only: on PGLite an ended transaction wedges the one
+ * connection). A transaction that writes files or runs Git under the lock has set its own (`declareDurablePersistence`
+ * with an idle bound marks it) and keeps it, and a shorter one stays.
+ */
+const boundCounterHold = (unless: string) => `SELECT set_config('idle_in_transaction_session_timeout','${COUNTER_IDLE_MS}ms',true)
+  WHERE ${unless}current_setting('idle_in_transaction_session_timeout')::interval NOT BETWEEN interval '1 ms' AND interval '${COUNTER_IDLE_MS} ms'`;
+export const BOUND_COUNTER_HOLD_SQL = boundCounterHold("current_setting('gbrain.idle_bound',true) IS DISTINCT FROM 'own' AND ");
+/** For a publication that takes the lock after its files and its Git commit: only statements follow. */
+export const BOUND_FINAL_COUNTER_HOLD_SQL = boundCounterHold('');
 
 /** The request row and its counter reservation in one statement; the counters are already locked. */
 export const ADMIT_WRITE_SQL = `WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
@@ -277,9 +293,9 @@ export async function readAdmissionRate(exec: LegacyUnscopedRead, principal: { k
 }
 
 /**
- * Creates the missing counter rows and locks all of them in key order. On Postgres both statements are sent before
- * either is awaited (one round trip); a statement sent after the one that failed reports 25P02, so the error
- * thrown is the other one. Pipelining keeps their order only on one connection, so on Postgres `exec` must be a
+ * Creates the missing counter rows and locks all of them in key order. On Postgres both statements, after the one that
+ * bounds how long they may be held, are sent before any is awaited (one round trip); a statement sent after the one
+ * that failed reports 25P02, so the error thrown is the other one. Pipelining keeps their order only on one connection, so on Postgres `exec` must be a
  * transaction's (the engine member opens one when its caller has none).
  */
 export async function lockPersistenceCounters(exec: SqlExecutor, keys: readonly string[]): Promise<CounterRow[]> {
@@ -288,11 +304,11 @@ export async function lockPersistenceCounters(exec: SqlExecutor, keys: readonly 
     await exec.executeRaw(ENSURE_COUNTERS_SQL, [sorted]);
     return exec.executeRaw<CounterRow>(LOCK_COUNTERS_SQL, [sorted]);
   }
-  const settled = await Promise.allSettled([exec.executeRaw(ENSURE_COUNTERS_SQL, [sorted]), exec.executeRaw<CounterRow>(LOCK_COUNTERS_SQL, [sorted])]);
+  const settled = await Promise.allSettled([exec.executeRaw(BOUND_COUNTER_HOLD_SQL), exec.executeRaw(ENSURE_COUNTERS_SQL, [sorted]), exec.executeRaw<CounterRow>(LOCK_COUNTERS_SQL, [sorted])]);
   const rejected = settled.filter((s): s is PromiseRejectedResult => s.status === 'rejected');
   const failed = rejected.find(s => (s.reason as { code?: unknown } | null)?.code !== '25P02') ?? rejected[0];
   if (failed) throw failed.reason;
-  return (settled[1] as PromiseFulfilledResult<CounterRow[]>).value;
+  return (settled[2] as PromiseFulfilledResult<CounterRow[]>).value;
 }
 
 /** Inserts the request row and charges its counters (already locked); returns the stored row. */

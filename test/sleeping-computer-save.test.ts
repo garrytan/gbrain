@@ -1,7 +1,7 @@
 /**
  * #14793: every save locks one counter row. A computer that fell asleep in the middle of taking in a save kept that row
  * locked for the pool's five minutes, so no other computer could save and the lost computer could not be released.
- * Postgres now ends such a transaction after `SAVE_IDLE_MS`. The locks need Postgres; the wording of the wait runs on both engines.
+ * Postgres now ends whatever holds that row and is idle for `COUNTER_IDLE_MS`. The locks need Postgres; the wording of the wait runs on both engines.
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -9,8 +9,9 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
 import { admitWrite, lockCounters } from '../src/core/persistence/journal.ts';
-import { declareDurablePersistence, declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
-import { declareSave, SAVE_IDLE_MS } from '../src/core/persistence/publication-deadline.ts';
+import { COUNTER_IDLE_MS } from '../src/core/engine-sql/persistence-journal.ts';
+import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
+import { declarePublication } from '../src/core/persistence/publication-deadline.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
@@ -39,7 +40,7 @@ async function admission({ engine, ctx }: ManagedBrain, slug: string, requestId:
   return { principal: authority.principal, authority, operation: 'put_page', sourceId: 'default', sourceIncarnation: source!.incarnation, slug, pageId: null, requestId, callerIntent: intent, intent };
 }
 
-/** A transaction taking in a save, stopped with the counter row locked, as on a computer that went to sleep there. */
+/** A transaction stopped with the counter row locked, as on a computer that went to sleep there. */
 function asleep(engine: BrainEngine, declare: (tx: BrainEngine) => Promise<unknown>) {
   let locked!: () => void, wake!: () => void;
   const holding = new Promise<void>(resolve => { locked = resolve; }), woken = new Promise<void>(resolve => { wake = resolve; });
@@ -58,10 +59,17 @@ for (const backend of testBackends()) {
   const brain = (name: string, run: (brain: ManagedBrain) => Promise<void>) => test(name, () => managedBrain(run, { databaseUrl }), 180_000);
 
   describe(`a computer asleep in the middle of a save (${backend})`, () => {
-    brain('a transaction that takes in a save may stay idle for 15 seconds on Postgres, and only that transaction', async ({ engine }) => {
+    brain('whoever holds the row every save needs may be idle for 15 seconds on Postgres, unless it writes files under the lock', async ({ engine }) => {
       const session = await engine.transaction(idleLimit);
-      const save = await engine.transaction(async tx => { await declareSave(tx); return idleLimit(tx); });
-      expect(save).toBe(engine.kind === 'postgres' ? SAVE_IDLE_MS : session);
+      const held = (before: (tx: BrainEngine) => Promise<unknown>) => engine.transaction(async tx => { await before(tx); await lockCounters(tx, ['brain']); return idleLimit(tx); });
+      const setTo = (value: string) => (tx: BrainEngine) => tx.executeRaw("SELECT set_config('idle_in_transaction_session_timeout',$1,true)", [value]);
+      const bounded = engine.kind === 'postgres' ? COUNTER_IDLE_MS : session;
+      expect(await held(async () => undefined)).toBe(bounded);
+      expect(await held(declarePublication)).toBe(session);
+      if (engine.kind === 'postgres') {
+        expect(await held(setTo('0'))).toBe(COUNTER_IDLE_MS);
+        expect(await held(setTo('2s'))).toBe(2_000);
+      }
       expect(await engine.transaction(idleLimit)).toBe(session);
     });
 
@@ -85,7 +93,7 @@ for (const backend of testBackends()) {
       const { engine, ctx } = lab;
       await put(ctx, 'notes/one', 'Body.');
       const lost = await loseComputer(engine);
-      const sleeper = asleep(engine, tx => declareSave(tx));
+      const sleeper = asleep(engine, declarePersistenceProtocol);
       await sleeper.holding;
       await expect(put(ctx, 'notes/two', 'Sent meanwhile.')).rejects.toMatchObject({ detail: 'database_contention' });
       expect(await release(engine, lost)).toMatchObject({ released: true });
@@ -97,7 +105,7 @@ for (const backend of testBackends()) {
       const { engine, ctx } = lab;
       await put(ctx, 'notes/one', 'Body.');
       const lost = await loseComputer(engine);
-      const older = asleep(engine, tx => declareDurablePersistence(tx));
+      const older = asleep(engine, declarePublication);
       await older.holding;
       await expect(release(engine, lost)).rejects.toMatchObject({ code: 'owner_unavailable', reason: 'database_contention', suggestion: expect.stringContaining('five minutes') });
       expect(await older.wake()).toBe('committed');
@@ -122,7 +130,7 @@ for (const backend of testBackends()) {
     brain('a computer that slept past the limit learns that its save must be read, and nothing was saved', async lab => {
       const { engine } = lab;
       const id = randomUUID();
-      await expect(admitWrite(engine, await admission(lab, 'notes/slept', id), undefined, undefined, { beforeAdmit: () => Bun.sleep(SAVE_IDLE_MS + 1_500) }))
+      await expect(admitWrite(engine, await admission(lab, 'notes/slept', id), undefined, undefined, { beforeAdmit: () => Bun.sleep(COUNTER_IDLE_MS + 1_500) }))
         .rejects.toMatchObject({ code: 'write_outcome_unknown' });
       expect(await engine.executeRaw('SELECT 1 FROM persistence_requests WHERE request_id=$1::uuid', [id])).toEqual([]);
     });

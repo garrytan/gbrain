@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import type { GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { COUNTER_IDLE_MS } from '../engine-sql/persistence-journal.ts';
 import { detachLostOwner, lostOwnerClaimSeconds, lostOwnerHeld, lostOwnerWorktrees, moveLostWorkToDatabase, takeLostFileWork, unfinishedLostTopology, type LostOwnerHeld } from '../engine-sql/lost-owner.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -28,7 +29,6 @@ import { principalKey, requestPrincipal, type WriteRequest } from './model.ts';
 import { ownerActivity } from './owner-activity.ts';
 import { readPersistenceBrain } from './ownership.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
-import { SAVE_IDLE_MS } from './publication-deadline.ts';
 import { persistenceConsumerConfig, waitForWrites } from './service.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
 import { recordTopologyChange, releaseTopologyReservation } from './topology-receipts.ts';
@@ -57,8 +57,8 @@ async function lostOwnerReport(engine: BrainEngine, host: string): Promise<{ rep
   return { worktrees, report: { released: false, lost_owner: host, last_active: owners.map(owner => owner.last_active).filter(at => at !== null).sort().at(-1) ?? null, ...await lostOwnerHeld(engine, worktrees) } };
 }
 
-/** The lost computer may have stopped in the middle of taking in a save, with the row every save needs still locked: Postgres ends that after `SAVE_IDLE_MS`. */
-const LOCK_WAIT_MS = 2 * SAVE_IDLE_MS;
+/** The lost computer may have stopped with the row every save needs still locked: Postgres ends that after `COUNTER_IDLE_MS`. */
+const LOCK_WAIT_MS = 2 * COUNTER_IDLE_MS;
 
 async function releaseLostOwner(engine: BrainEngine, host: string, expectedState?: string): Promise<{ report: LostOwnerReport; moved: WriteRequest[] }> {
   const until = performance.now() + LOCK_WAIT_MS;
