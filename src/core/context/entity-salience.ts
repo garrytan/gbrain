@@ -409,11 +409,14 @@ export function extractCandidatesFromWindow(turns: WindowTurn[]): WindowEntityCa
         existing.lastTurnIdx = i;
         existing.inNewestTurn = existing.inNewestTurn || i === lastIdx;
         // A strong sighting upgrades a weak-born candidate: the weak flag
-        // clears (it may now use all resolution arms) and the capitalized
-        // surface beats the lowercase one (unless a user-said label already
-        // won and this sighting is assistant-only).
+        // clears (it may now use all resolution arms; the surname arm reads
+        // the capital in `query`) and the capitalized surface beats the
+        // lowercase one (unless a user-said label already won and this
+        // sighting is assistant-only).
         if (existing.weak && !c.weak) {
           delete existing.weak;
+          delete existing.multiToken;
+          existing.query = c.query;
           if (!existing.userMention || turn.role === 'user') existing.display = c.display;
         }
         if (turn.role === 'user' && !existing.userMention) {
@@ -427,6 +430,7 @@ export function extractCandidatesFromWindow(turns: WindowTurn[]): WindowEntityCa
           display: c.display,
           query: c.query,
           ...(c.weak ? { weak: true as const } : {}),
+          ...(c.multiToken ? { multiToken: true as const } : {}), // #6195: the exact-title arm reads it
           occurrences: 1,
           lastTurnIdx: i,
           inNewestTurn: i === lastIdx,
@@ -447,6 +451,8 @@ export function extractCandidatesFromWindow(turns: WindowTurn[]): WindowEntityCa
     (a, b) => (a.weak ? 1 : 0) - (b.weak ? 1 : 0) || weight(b) - weight(a) || a.order - b.order,
   );
   const strong = sorted.filter((c) => !c.weak).slice(0, MAX_CANDIDATES);
-  const weak = sorted.filter((c) => c.weak).slice(0, MAX_WEAK_CANDIDATES);
-  return [...strong, ...weak].map(({ lastTurnIdx: _l, order: _o, ...rest }) => rest);
+  // Lowercase full names keep their own budget, as in extractCandidates: behind the single words, one long message cut them all.
+  const weak = sorted.filter((c) => c.weak && !c.multiToken).slice(0, MAX_WEAK_CANDIDATES);
+  const weakNames = sorted.filter((c) => c.weak && c.multiToken).slice(0, MAX_WEAK_NGRAM_CANDIDATES);
+  return [...strong, ...weak, ...weakNames].map(({ lastTurnIdx: _l, order: _o, ...rest }) => rest);
 }

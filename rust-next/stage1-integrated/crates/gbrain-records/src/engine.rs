@@ -112,7 +112,14 @@ impl Engine {
     }
 
     pub fn with(dir: &Path, o: &Options) -> Result<Self> {
-        let mut store = Store::open_with(dir, o.cache_bytes, o.io.clone())?;
+        Self::on(Store::open_with(dir, o.cache_bytes, o.io.clone())?, dir, o)
+    }
+    /// `None` if there is no store here, or one that was begun and never finished. In a big brain a store takes long to open, so this looks and opens in one.
+    pub fn if_whole(dir: &Path, o: &Options) -> Result<Option<Self>> {
+        let store = Store::if_whole(dir, o.cache_bytes, o.io.clone())?;
+        store.map(|s| Self::on(s, dir, o)).transpose()
+    }
+    fn on(mut store: Store, dir: &Path, o: &Options) -> Result<Self> {
         store.answers_kept = o.answers_kept;
         store.pages.clone_from(&o.pages);
         let mut applied = store.snapshot()?.applied;
@@ -161,14 +168,7 @@ impl Engine {
             }
         }
         // The store knows which of them are in Git by now.
-        let v = store.snapshot()?;
-        for (lsn, mut w) in std::mem::take(&mut waiting) {
-            if let Some(held) = v.unchecked().waits_for_git(&w.saving.save.id)? {
-                w.held = held;
-                waiting.insert(lsn, w);
-            }
-        }
-        drop(v);
+        store.snapshot()?.unchecked().still_wait(&mut waiting)?;
         let inner = Arc::new(Inner {
             store,
             log,

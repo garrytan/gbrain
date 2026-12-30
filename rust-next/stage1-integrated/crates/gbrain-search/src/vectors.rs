@@ -17,7 +17,7 @@
 use crate::files::{Dir, Handle, f32_at, seal, u32_at, u64_at, unreadable, unseal};
 use crate::quantize::{Code, Piece, Probe, Rotation, dot, from_f16_bytes, pieces, to_f16};
 use crate::{Hit, Pages, best_first, check_put};
-use gbrain_contract::crc32c;
+use gbrain_contract::{crc32c, side_by_side};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, ErrorKind};
@@ -278,12 +278,8 @@ impl Vectors {
             return self.drop_old();
         }
         let (slots, vectors) = (self.dir.file(OLD_SLOTS)?, self.dir.file(OLD_VECTORS)?);
-        let mut slot_of = HashMap::new();
-        self.each_slot(&slots, |slot, bytes| {
-            if let Some(e) = Entry::read(bytes) {
-                slot_of.insert(e.origin, slot);
-            }
-        })?;
+        let read = self.each_slot(&slots, |slot, bytes| Entry::read(bytes).map(|e| (e.origin, slot)))?;
+        let slot_of = read.into_iter().flatten().flatten().collect();
         *self.old.lock().unwrap() = Some(Old { vectors, slots, slot_of });
         Ok(())
     }
@@ -346,49 +342,63 @@ impl Vectors {
         blocks[at].clone()
     }
 
-    /// Every entry of a file of slots, and how many there are. A cut one is empty.
-    fn each_slot(&self, file: &Handle, mut see: impl FnMut(u32, &[u8])) -> io::Result<u32> {
+    /// What `see` makes of every entry of a file of slots, in their order. A cut one is empty. Many are read at once.
+    fn each_slot<T: Send>(&self, file: &Handle, see: impl Fn(u32, &[u8]) -> T + Sync) -> io::Result<Vec<Vec<T>>> {
         let len = Some(file.size()?).filter(|n| *n != STARTED.len() as u64).unwrap_or(0);
-        let mut buf = Vec::new();
-        let mut slot = 0_u32;
-        while self.entry_at(slot) < len {
-            // The entries of whole sectors, a few megabytes at a time.
-            let (from, to) = (self.entry_at(slot), self.entry_at(slot + 3 * 8192).min(len));
-            buf.resize((to - from) as usize, 0);
+        // The entries of whole sectors and whole blocks, a few megabytes at a time.
+        let first = |part: usize| part as u32 * 24 * SLOTS as u32;
+        let parts = (0..).take_while(|part| self.entry_at(first(*part)) < len).count();
+        side_by_side(parts, |part| {
+            let (from, to) = (self.entry_at(first(part)), self.entry_at(first(part + 1)).min(len));
+            let mut buf = vec![0; (to - from) as usize];
             file.read_at(&mut buf, from)?;
-            while self.entry_at(slot) < to {
-                let at = (self.entry_at(slot) - from) as usize;
-                see(slot, buf.get(at..at + self.entry_bytes()).unwrap_or(&[]));
-                slot += 1;
-            }
-        }
-        Ok(slot)
+            let slots = (first(part)..).map(|slot| (slot, self.entry_at(slot))).take_while(|(_, at)| *at < to);
+            let entry = |at: u64| buf.get((at - from) as usize..).and_then(|b| b.get(..self.entry_bytes())).unwrap_or(&[]);
+            Ok(slots.map(|(slot, at)| see(slot, entry(at))).collect())
+        })
     }
 
     fn load(&self) -> io::Result<()> {
+        enum Slot {
+            Unused,
+            Damaged,
+            Of { page: u32, text_lsn: u64, item: Item },
+        }
         let mut w = self.writer.lock().unwrap();
         let mut pages: HashMap<u32, Held> = HashMap::new();
         let mut unused = Vec::new();
-        let slot = self.each_slot(&self.slots, |slot, bytes| {
+        let read = self.each_slot(&self.slots, |slot, bytes| {
             if bytes.iter().all(|b| *b == 0) {
-                unused.push(slot);
-            } else if let Some(e) = Entry::read(bytes) {
-                let held = pages.entry(e.page).or_insert(Held { text_lsn: e.text_lsn, put: 0, items: Vec::with_capacity(2) });
-                if held.text_lsn < e.text_lsn {
-                    w.given_up.extend(held.items.drain(..).map(|i| (i.slot, Some(e.page))));
-                    held.text_lsn = e.text_lsn;
-                }
-                if held.text_lsn == e.text_lsn && held.items.iter().all(|i| i.number != e.number) {
-                    held.items.push(Item { number: e.number, slot, sum: e.sum, origin: e.origin });
-                    self.block(slot).write().unwrap().set(slot as usize % SLOTS, e.page, e.number, &e.code);
-                } else {
-                    w.given_up.push((slot, Some(e.page)));
-                }
-            } else {
-                self.damage.store(true, SeqCst);
-                w.given_up.push((slot, None));
+                return Slot::Unused;
             }
+            let Some(e) = Entry::read(bytes) else { return Slot::Damaged };
+            // Those given up below are cleared again.
+            self.block(slot).write().unwrap().set(slot as usize % SLOTS, e.page, e.number, &e.code);
+            Slot::Of { page: e.page, text_lsn: e.text_lsn, item: Item { number: e.number, slot, sum: e.sum, origin: e.origin } }
         })?;
+        let mut slot = 0;
+        for found in read.into_iter().flatten() {
+            match found {
+                Slot::Unused => unused.push(slot),
+                Slot::Damaged => {
+                    self.damage.store(true, SeqCst);
+                    w.given_up.push((slot, None));
+                }
+                Slot::Of { page, text_lsn, item } => {
+                    let held = pages.entry(page).or_insert(Held { text_lsn, put: 0, items: Vec::with_capacity(2) });
+                    if held.text_lsn < text_lsn {
+                        w.given_up.extend(held.items.drain(..).map(|i| (i.slot, Some(page))));
+                        held.text_lsn = text_lsn;
+                    }
+                    if held.text_lsn == text_lsn && held.items.iter().all(|i| i.number != item.number) {
+                        held.items.push(item);
+                    } else {
+                        w.given_up.push((slot, Some(page)));
+                    }
+                }
+            }
+            slot += 1;
+        }
         w.end = slot.max(self.vectors.size()?.div_ceil(self.vector_bytes() as u64) as u32);
         unused.extend(slot..w.end);
         // A put that never got its entry can have left its vector behind. And where a sync failed, zeros can be all that the system shows of a

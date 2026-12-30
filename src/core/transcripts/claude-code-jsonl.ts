@@ -268,7 +268,8 @@ export interface ParsedTranscript {
    * substring matching over raw turn text, which would over-suppress short
    * slugs appearing in tool payloads. The user-prompt hook feeds these back
    * as priorContextText so a page is volunteered once per session, not once
-   * per mention.
+   * per mention. Only blocks after the last compact_boundary are kept: a
+   * compaction replaces the messages that carried the earlier ones.
    */
   injectedContextBlocks: string[];
   /** Bytes actually read (== min(file size, maxBytes)). */
@@ -463,6 +464,7 @@ export function parseTranscript(
     if (isCompactBoundary(entry)) {
       compactBoundaries++;
       boundaryTurnIndexes.push(turns.length);
+      injectedContextBlocks.length = 0; // the model no longer holds them
     }
     const injected = entryToInjectedBlock(entry);
     if (injected) {
@@ -610,6 +612,15 @@ const GBRAIN_BLOCK_MARKERS = [
 ] as const;
 
 /**
+ * The gbrain block inside text a hook injected, or null. Only the part from the envelope on: the core memory and
+ * digest a session-start hook prints before it must not suppress pointers for the session.
+ */
+export function gbrainBlockFrom(text: string): string | null {
+  const at = text.indexOf(GBRAIN_BLOCK_MARKERS[0]);
+  return at < 0 ? null : text.slice(at).trim();
+}
+
+/**
  * One transcript line → a previously-injected GBRAIN context block, or null.
  * See ParsedTranscript.injectedContextBlocks for the recorded shapes.
  */
@@ -621,13 +632,10 @@ function entryToInjectedBlock(entry: unknown): string | null {
   if (typeof att !== 'object' || att === null) return null;
   const a = att as Record<string, unknown>;
   // #7026: `gbrain hook session-start` prints plain stdout, recorded as a
-  // SessionStart hook_success whose `content` is that stdout. Only the part
-  // from gbrain's envelope on is an injected block: the core memory and
-  // digest printed before it must not suppress pointers for the session.
+  // SessionStart hook_success whose `content` is that stdout.
   if (a.type === 'hook_success') {
     if (a.hookEvent !== 'SessionStart' || typeof a.content !== 'string') return null;
-    const at = a.content.indexOf(GBRAIN_BLOCK_MARKERS[0]);
-    return at < 0 ? null : a.content.slice(at).trim();
+    return gbrainBlockFrom(a.content);
   }
   if (a.type !== 'hook_additional_context' || !Array.isArray(a.content)) return null;
   const text = (a.content as unknown[]).filter((c): c is string => typeof c === 'string').join('\n').trim();

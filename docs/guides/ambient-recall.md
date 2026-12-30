@@ -160,7 +160,8 @@ it should). Delivery is **at-least-once, per arm**: pages arrive oldest-first by
 `(updated_at, slug)` and facts oldest-first by `(created_at, id)`, each arm with
 its own cursor. When a budget or a fetch limit drops some, the response sets
 `has_more: true` and each arm advances only through what it *delivered*, so the
-tail surfaces on the next wake. An arm whose read failed (or never finished
+tail surfaces on the next wake. A page below the caller's trust floor
+(`min_trust`) is never delivered and never holds up the pages after it. An arm whose read failed (or never finished
 before a deadline) does not advance at all: the response carries
 `degraded_reason` and a `delta_incomplete` notice whose fix is to retry the same
 call in about 30 seconds (`fix.next: wait`); after three consecutive incomplete
