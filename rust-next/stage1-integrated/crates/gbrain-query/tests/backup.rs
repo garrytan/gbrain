@@ -962,6 +962,51 @@ fn what_the_living_brain_knows_is_about_the_same_fact() {
     check();
 }
 
+/// Git can have a fact that the backup doesn't, and not yet that it was forgotten. And the living brain can have been made again from Git, with other numbers.
+#[test]
+fn what_git_brings_back_is_forgotten_too() {
+    let d = folder("brought");
+    let d = &d.0;
+    repository(d, "team");
+    brain(d, &[("team", "team")]);
+    let running = serve(d);
+    let fact = |text: &str, entity: &str| {
+        let params = json!({ "fact": text, "provenance": "chat", "visibility": "world", "entity": entity, "source_id": "team", "request_id": format!("{text} {entity}") });
+        done(ask(d, "olga", "team", "remember", &params));
+        in_git(d, "olga", "team", &format!("{text} {entity}"));
+    };
+    put(d, "olga", "team", "people/alice", "She's nice.\n");
+    put(d, "olga", "team", "people/charlie", "He's nice too.\n");
+    fact("Lives in Bergen.", "people/alice");
+    fact("Lives in Bergen.", "people/charlie");
+    said(d, &["backup", "brain", "--to", "kept"]);
+    fact("Sold the boat.", "people/charlie");
+    drop(running);
+    std::fs::remove_file(d.join("brain/records.redb")).unwrap();
+    let running = serve(d);
+    std::fs::write(d.join("team/.git/index.lock"), "").unwrap();
+    let of = |who: &str, dir: &Path| -> Vec<(String, String)> {
+        let all = send(dir, &json!({ "op": "recall", "caller": { "member": who }, "ask": { "entity": "people/charlie", "limit": 9 } }));
+        all["recalled"]["facts"].as_array().unwrap().iter().map(|f| (f["fact"].as_str().unwrap().into(), f["fact_id"].as_str().unwrap().into())).collect()
+    };
+    let his = of("olga", d);
+    assert_eq!(his.len(), 2, "{his:?}");
+    for (_, id) in his {
+        done(ask(d, "olga", "team", "forget", &json!({ "id": id, "request_id": format!("forget {id}") })));
+    }
+    drop(running);
+    std::fs::remove_file(d.join("team/.git/index.lock")).unwrap();
+    let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
+    assert_eq!((&back["forgotten_since"]["facts"], &back["forgotten_since"]["still_there"]), (&json!(2), &json!([])), "{back}");
+    let _running = serve(d);
+    for who in ["olga", "bob"] {
+        assert_eq!(of(who, d), []);
+        let all = send(d, &json!({ "op": "recall", "caller": { "member": who }, "ask": { "grep": "Bergen", "limit": 9 } }));
+        let all = all["recalled"]["facts"].as_array().unwrap();
+        assert!(all.len() == 1 && all[0]["entity_slug"] == "people/alice", "{who}: {all:?}");
+    }
+}
+
 /// Numbers that a restored brain gives aren't those that were given after the backup was made: a purge is noted under one.
 #[test]
 fn a_purge_from_before_a_restore_hits_no_later_page() {

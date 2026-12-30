@@ -7,7 +7,7 @@ use crate::store::{
     Writer, hex, key, link_key, number, refuse,
 };
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Folders where a page can be written later for a fact that was saved with a bare name.
 const NAME_FOLDERS: [&str; 13] = [
@@ -334,17 +334,54 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
-    /// The fact of an older state of this brain as it is here: the one with its number, or else those in the same source that say it about the same. Numbers
-    /// are given anew when the store is made again from Git.
-    pub(crate) fn is_here_as(&self, id: u64, was: &Fact) -> Result<(bool, Vec<Fact>)> {
-        let words = exactly(&was.text);
-        if let Some(f) = self.get::<Fact>(id, 0)?.filter(|f| exactly(&f.text) == words) {
-            return Ok((true, vec![f]));
+    /// A fact of an older state of this brain as it is here: the one with its number, or else those that say it about the same in the same source, on pages that
+    /// as many can read as its own. Numbers are given anew when the store is made again from Git.
+    pub(crate) fn is_here_as(&self, id: u64, was: &Fact, on_private: bool) -> Result<Vec<Fact>> {
+        if let Some(f) = self.is_it(id, was)? {
+            return Ok(vec![f]);
         }
+        let words = exactly(&was.text);
         let everybody = Subject { pages: BTreeSet::new(), names: ["*".to_owned()].into() };
-        let mut all: Vec<_> = self.facts_saying(&was.source, &was.text, &everybody)?.into_iter().map(|f| f.1).collect();
-        all.retain(|f| exactly(&f.text) == words && f.about_whom() == was.about_whom());
-        Ok((false, all))
+        let mut all = Vec::new();
+        for (_, f) in self.facts_saying(&was.source, &was.text, &everybody)? {
+            if exactly(&f.text) != words || f.about_whom() != was.about_whom() {
+                continue;
+            }
+            let page = self.get::<Page>(f.page, 0)?;
+            if page.is_none_or(|p| p.deleted_at.is_none() && p.is_private() == on_private) {
+                all.push(f);
+            }
+        }
+        Ok(all)
+    }
+    fn is_it(&self, id: u64, was: &Fact) -> Result<Option<Fact>> {
+        Ok(self.get::<Fact>(id, 0)?.filter(|f| exactly(&f.text) == exactly(&was.text)))
+    }
+    pub(crate) fn is_on_private(&self, f: &Fact) -> Result<bool> {
+        Ok(self.get::<Page>(f.page, 0)?.is_some_and(|p| p.is_private()))
+    }
+    /// The facts here that `living` doesn't have any more, a later state of this brain, and that somebody there asked to forget, wherever they were then and
+    /// whoever could read them.
+    pub fn forgotten_in(&self, living: &Self) -> Result<Vec<(u64, Fact)>> {
+        let mut withdrawn = BTreeMap::<_, Vec<_>>::new();
+        for w in living.all_withdrawals()? {
+            withdrawn.entry(w.fingerprint.clone()).or_default().push(w);
+        }
+        let mut all = Vec::new();
+        self.scan::<Fact>((0, 0), None, |id, _, f| {
+            let is_said = |w: &Withdrawal| Ok::<_, Error>(w.subject == "*" || self.subject_of(&f)?.is(&self.subject(&w.source, &w.subject)?));
+            let mut is = self.is_withdrawn(&f)?;
+            for w in [fingerprint(&f.text), first_fingerprint(&f.text)].iter().filter_map(|p| withdrawn.get(p)).flatten() {
+                is = is || is_said(w)?;
+            }
+            // With its own number it's there, whoever can read it.
+            let is_there = |l: &Fact| l.is_private() == f.is_private();
+            if is && living.is_it(id, &f)?.is_none() && !living.is_here_as(id, &f, self.is_on_private(&f)?)?.iter().any(is_there) {
+                all.push((id, f));
+            }
+            Ok(true)
+        })?;
+        Ok(all)
     }
     /// Facts with these words about this, whatever their punctuation. `*` is everything.
     fn facts_saying(

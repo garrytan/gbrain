@@ -332,8 +332,8 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
 
     // It neither commits nor pushes yet: nobody has looked at it.
     let brain = Brain::open_still(at)?;
-    if living.is_some() {
-        forget_again(&brain, &kept.name, &mut forgotten)?;
+    if let Some(living) = &living {
+        forget_again(&brain, living, &kept.name, &mut forgotten)?;
     }
     drop(living);
     brain.flush()?;
@@ -357,7 +357,7 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
 }
 /// The text of the pages still says what is to be forgotten. This does it as the brain's owner would, on top of the newest commits. No save can close a fact on
 /// an open page, so those that Git's newest commit doesn't close are said.
-fn forget_again(brain: &Brain, from: &str, forgotten: &mut Forgotten) -> Result<()> {
+fn forget_again(brain: &Brain, living: &Living, from: &str, forgotten: &mut Forgotten) -> Result<()> {
     if let Records::Followed(files) = &brain.records {
         for source in files.sources() {
             // What is wrong with one is said by the next `sync`.
@@ -367,9 +367,13 @@ fn forget_again(brain: &Brain, from: &str, forgotten: &mut Forgotten) -> Result<
     }
     let ask = |name: &str, params: &Value| brain.command(Caller::local(), Key::default(), name, params);
     let fact = |id: u64| brain.records.store().snapshot()?.unchecked().get::<Fact>(id, 0);
-    for (id, words) in &forgotten.to_forget {
-        let Some(f) = fact(*id)?.filter(|f| f.text == *words) else { continue };
-        let id = fact_id(brain.records.store(), *id, &f);
+    // Also what came with Git's commits.
+    let gone = brain.records.store().snapshot()?.unchecked().forgotten_in(living.now.unchecked())?;
+    forgotten.facts = gone.len();
+    for (id, was) in gone {
+        // One can take others along.
+        let Some(f) = fact(id)?.filter(|f| f.text == was.text) else { continue };
+        let id = fact_id(brain.records.store(), id, &f);
         let said = ask("forget", &json!({ "id": id, "reason": "forgotten before the brain was restored", "request_id": format!("restored {from} {id}") }))?;
         if !said["refused"].is_null() {
             forgotten.still_there.push(format!("{id}: {}", said["refused"]["message"].as_str().unwrap_or_default()));

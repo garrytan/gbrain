@@ -8,7 +8,6 @@ use crate::beside::{self, AllWaiting, Beside, RESTORED_AS, Waiting};
 use crate::change::{names_of, stay_private};
 use crate::disk::{Io, open_private};
 use crate::engine::{Inner, Options};
-use crate::facts::{fingerprint, first_fingerprint};
 use crate::log::Log;
 use crate::rows::{Body, Fact, Page};
 use crate::store::{
@@ -97,9 +96,6 @@ pub struct Forgotten {
     /// Pages that were purged since: source and name.
     pub pages: Vec<String>,
     pub facts: usize,
-    /// Those facts by number and words, for the host to forget with all that says them.
-    #[serde(skip)]
-    pub to_forget: Vec<(u64, String)>,
     /// Facts that are private again.
     #[serde(skip)]
     pub to_close: Vec<u64>,
@@ -224,7 +220,7 @@ fn write_beside(dir: &Path, mut waiting: AllWaiting, living: Option<&Living>, o:
     Ok(forgotten)
 }
 impl Writer<'_> {
-    /// Notes what the same brain refuses since, and takes out or closes what it's about before anybody has read it here.
+    /// Notes what the same brain refuses since, purges those pages and closes what is private there, before anybody has read it here.
     fn forget_again(&mut self, living: &Snapshot, waiting: &mut AllWaiting, o: &Options) -> Result<Forgotten> {
         let mut out = Forgotten::default();
         let there = living.unchecked();
@@ -235,7 +231,6 @@ impl Writer<'_> {
             }
         }
         self.refuse_again(&new)?;
-        let withdrawn: BTreeSet<_> = there.all_withdrawals()?.into_iter().map(|w| w.fingerprint).collect();
         let lsn = self.applied()?.max(1);
         let last = self.counter("number")?;
         // What is noted about a number is never about another page or fact.
@@ -243,27 +238,21 @@ impl Writer<'_> {
         let (mut purged, mut private, mut hides) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for id in 1..=last {
             if let Some(fact) = self.r.get::<Fact>(id, 0)? {
-                let (is_it, same) = there.is_here_as(id, &fact)?;
-                if same.iter().any(|f| f.is_private() == fact.is_private()) {
+                if fact.is_private() {
                     continue;
                 }
-                // Whoever said it, and wherever: it isn't there any more, and somebody asked to forget these words.
-                let is_gone = !is_it && (withdrawn.contains(&fingerprint(&fact.text)) || withdrawn.contains(&first_fingerprint(&fact.text)) || self.r.is_withdrawn(&fact)?);
-                if is_gone {
-                    out.facts += 1;
-                    out.to_forget.push((id, fact.text));
-                } else if !fact.is_private() {
-                    let subject = self.r.subject_of(&fact)?;
-                    if same.is_empty() && !self.r.stays_private(&fact, &subject)? {
-                        continue;
-                    }
-                    for k in self.r.private_words(&fact.source, &subject, &fact.text) {
-                        self.note_once(&k, lsn)?;
-                    }
-                    hides.insert(fact.page);
-                    out.to_close.push(id);
-                    self.put(id, 0, &Fact { visibility: "private".into(), updated_lsn: lsn, ..fact })?;
+                // One that was forgotten is left to the host: it takes the words out of the page too.
+                let same = there.is_here_as(id, &fact, self.r.is_on_private(&fact)?)?;
+                let subject = self.r.subject_of(&fact)?;
+                if same.iter().any(|f| !f.is_private()) || same.is_empty() && !self.r.stays_private(&fact, &subject)? {
+                    continue;
                 }
+                for k in self.r.private_words(&fact.source, &subject, &fact.text) {
+                    self.note_once(&k, lsn)?;
+                }
+                hides.insert(fact.page);
+                out.to_close.push(id);
+                self.put(id, 0, &Fact { visibility: "private".into(), updated_lsn: lsn, ..fact })?;
             } else if !new.is_empty() && let Some(page) = self.r.get::<Page>(id, 0)? {
                 let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
                 let names = || names_of(&page).map(|n| (page.source.clone(), n.clone()));
