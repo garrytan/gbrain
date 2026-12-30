@@ -188,7 +188,7 @@ export async function readManyPages(ctx: OperationContext, p: Params, readPage: 
     const out: Outcome = { kind: 'text', row, strips: roomBodyOf(r), outside: r.from_outside !== undefined, pageId: mark.pageId };
     const revision = String(r.revision);
     if (grep) {
-      if (grep.clipped) row.cut = 'One paragraph of this page is longer than an answer and is cut.';
+      if (grep.clipped) row.cut = 'A paragraph in or beside a match is longer than the room for it and is cut.';
       if (typeof grep.next_line === 'number') out.rest = { slug: t.slug, line: grep.next_line, revision };
     } else if (r.section || options.lines) {
       const asked = options.lines as { from: number; count: number } | undefined;
@@ -271,15 +271,23 @@ async function listTargets(ctx: OperationContext, p: Params, entries: string[], 
   const unmatched: string[] = [];
   const filters = { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), minTrust: (await resolveReadEligibility(ctx, { minTrust: p.min_trust })).floor };
   const asked = entries.map(patterns);
+  const list = (slugPatterns: string[], after?: [string, string]): Promise<Page[]> => scope.sourceIds?.length === 0 ? Promise.resolve([]) : ctx.engine.listPages({
+    slugPatterns, sort: 'slug', listColumnsOnly: true, limit: MAX_PAGES + 1,
+    ...(after ? { slugAfter: after[0], slugAfterSource: after[1] } : {}), ...filters, ...scope,
+  });
+  // A page named after a pattern that lists it is read once.
+  const named = entries.filter((e, i) => !asked[i] && asked.slice(0, i).some(ps => ps?.some(pattern => fits(normalizeSlug(e), pattern))));
+  const listed = new Set(named.length ? (await list(named.map(e => normalizeSlug(e)))).map(row => row.slug) : []);
   for (let entry = at.i; entry < entries.length; entry++) {
     const slugPatterns = asked[entry];
-    if (!slugPatterns) { targets.push({ slug: entries[entry]!, entry, listed: false }); continue; }
+    if (!slugPatterns) {
+      if (named.includes(entries[entry]!) && listed.has(normalizeSlug(entries[entry]!))) continue;
+      targets.push({ slug: entries[entry]!, entry, listed: false });
+      continue;
+    }
     if (targets.length >= MAX_PAGES) return { targets, unmatched, more: { entry } };
     const after = entry === at.i ? at.after : undefined;
-    const rows: Page[] = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({
-      slugPatterns, sort: 'slug', listColumnsOnly: true, limit: MAX_PAGES + 1,
-      ...(after ? { slugAfter: after[0], slugAfterSource: after[1] } : {}), ...filters, ...scope,
-    });
+    const rows = await list(slugPatterns, after);
     if (!rows.length && !after) unmatched.push(entries[entry]!);
     const earlier = (slug: string) => entries.slice(0, entry).some((e, k) => asked[k]?.some(pattern => fits(slug, pattern)) || e === slug);
     for (const row of rows.slice(0, MAX_PAGES)) if (!earlier(row.slug)) targets.push({ slug: row.slug, source_id: row.source_id, entry, listed: true });

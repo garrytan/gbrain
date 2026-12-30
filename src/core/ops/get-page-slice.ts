@@ -287,13 +287,14 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
     const sep = b.parts.length ? '\n'.repeat(p.line_start - b.line_end) : '';
     let piece = sep + p.text;
     if (part && chars + piece.length > budget && (returned > 0 || !p.match)) {
-      full = returned > 0;
+      if (returned > 0) full = true;
+      else clipped = true;
       return false;
     }
     if (part && chars + piece.length > budget) {
-      full = clipped = true;
+      full = p.text.length > budget;
+      clipped = true;
       b.parts = [];
-      b.line_start = p.line_start;
       piece = head(p.text, budget);
       chars = 0;
     } else if (chars + piece.length > budget) {
@@ -304,6 +305,7 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
     } else if (p.clipped) {
       full = clipped = true;
     }
+    if (!b.parts.length) b.line_start = p.line_start;
     b.parts.push(piece);
     chars += piece.length;
     b.line_end = p.line_end;
@@ -313,7 +315,7 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
     if (p.match && part?.fromLine !== undefined && p.line_start < part.fromLine) p.match = false;
     if (!p.match) {
       if (current && afterLeft > 0) {
-        add(current, p);
+        if (!add(current, p) && part) clipped = true;
         afterLeft--;
         return;
       }

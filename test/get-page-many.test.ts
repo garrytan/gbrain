@@ -17,6 +17,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { flushAccessReadLog } from '../src/core/access/read-log.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { runAccessRules } from '../src/commands/access-rules.ts';
+import { formatGetPage } from '../src/cli/page-render.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { buildQuarantineMarker, QUARANTINE_KEY } from '../src/core/quarantine.ts';
@@ -111,6 +112,9 @@ for (const kind of testBackends()) {
     test('names, beginnings and other spellings mix, and a page is read once', async () => {
       const r = await get({ slug: [day(2), 'Chats/2026-01-0*', 'chats/2026-01-02*'], grep: '-0 about' });
       expect(r.pages.map((p: Answer) => p.slug)).toEqual([day(2), day(1), ...[3, 4, 5, 6, 7, 8, 9].map(day)]);
+      const after = await get({ slug: ['chats/2026-01-0*', 'Chats/2026-01-03', day(4), 'chats/2026-01-0x', 'chats/2026-01-22', day(11)], grep: '-0 about' });
+      expect(after.pages.map((p: Answer) => p.slug)).toEqual([...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(day), day(11)]);
+      expect(after.not_found).toBe('chats/2026-01-0x, chats/2026-01-22');
       expect((await get({ slug: 'CHATS/2026-01-0*', grep: '-0 about' })).pages.length).toBe(9);
     });
 
@@ -157,14 +161,36 @@ for (const kind of testBackends()) {
 
     test('one paragraph longer than an answer is cut, says so, and the read goes on after it', async () => {
       const parts = await all({ slug: ['long/wall'], grep: 'needle' }, 45_000);
-      expect(parts[0]!.pages[0].cut).toContain('longer than an answer');
+      expect(parts[0]!.pages[0].cut).toContain('is cut');
       expect(parts.at(-1)!.pages[0].text).toContain('needle after the wall');
+    });
+
+    test('context without room is left out, said so, and the lines named are the lines returned', async () => {
+      const few = async (body: string) => {
+        await put(engine, 'narrow/a', body);
+        return (await get({ slug: ['narrow/a'], grep: 'needle', context: 1, max_bytes: 5_500 })).pages[0] as Answer;
+      };
+      const cut = 'A paragraph in or beside a match is longer than the room for it and is cut.';
+      expect(await few(`${'x'.repeat(2_000)}\n\nneedle`)).toMatchObject({ text: '[3] needle', cut });
+      expect(await few(`${'x'.repeat(1_495)}\n\nneedle\n\nneedle 2`)).toMatchObject({ text: '[3-5] needle\n\nneedle 2', cut });
+      expect(await few(`needle\n\n${'x'.repeat(2_000)}`)).toMatchObject({ text: '[1] needle', cut });
+      expect((await few('before\n\nneedle\n\nafter')).cut).toBeUndefined();
     });
 
     test('a section of many pages', async () => {
       const r = await get({ slug: 'plans/*', section: 'Goals' });
       expect(r.pages.map((p: Answer) => [p.slug, p.text])).toEqual([['plans/a', '## Goals\n\nShip the widget.']]);
       expect(r.no_match).toBe('plans/b');
+    });
+
+    test('the command line names the command for the rest of a section', async () => {
+      await put(engine, 'wide/a', `## Goals\n\n${'x'.repeat(8_000)}`);
+      const r = await get({ slug: 'wide/*', section: 'Goals', max_bytes: 6_000 });
+      const err = spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        expect(formatGetPage(r)).toBe('== wide/a\n## Goals\n');
+        expect(err.mock.calls.join('')).toContain(`wide/a: Read on: gbrain get 'wide/a' --source-id 'default' --body 'window' --lines '{"from":3,"count":1}'`);
+      } finally { err.mockRestore(); }
     });
 
     test('a page whose own name ends in a star is still that page, and one page reads as before', async () => {

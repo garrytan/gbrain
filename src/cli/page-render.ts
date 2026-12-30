@@ -137,11 +137,12 @@ export function asOfExitCode(r: GetPageResult | null | undefined): number {
 /** A get_page answer over many pages: each page's text under its slug on stdout, what it covers and the command for the rest on stderr. */
 function renderManyPages(r: GetPageResult): string {
   const quote = (v: unknown) => `'${(typeof v === 'string' ? v : JSON.stringify(v)).replaceAll("'", "'\\''")}'`;
-  const next = r.next?.arguments ? ` The rest: gbrain get ${quote(r.next.arguments.slug)}${Object.entries(r.next.arguments).filter(([k]) => k !== 'slug').map(([k, v]) => ` --${k.replaceAll('_', '-')} ${quote(v)}`).join('')}`
+  const command = (args: GetPageResult) => `gbrain get ${quote(args.slug)}${Object.entries(args).filter(([k]) => k !== 'slug').map(([k, v]) => ` --${k.replaceAll('_', '-')} ${quote(v)}`).join('')}`;
+  const next = r.next?.arguments ? ` The rest: ${command(r.next.arguments)}`
     : r.next ? ` The rest: the same command with --cursor ${quote(r.next.same_call_with.cursor)}` : '';
   process.stderr.write(`[gbrain] ${r.covered}${r.no_match ? ` No match: ${r.no_match}.` : ''}${r.not_found ? ` Not found: ${r.not_found}.` : ''}${next}\n`);
   return r.pages.map((page: GetPageResult) => {
-    const said = [page.cut, page.not_read, page.body_omitted && 'The text of this page is held back: it is in quarantine.'].filter(Boolean).map(s => `[gbrain] ${page.slug}: ${s}\n`).join('');
+    const said = [page.cut, page.rest?.arguments && `Read on: ${command(page.rest.arguments)}`, page.not_read, page.body_omitted && 'The text of this page is held back: it is in quarantine.'].filter(Boolean).map(s => `[gbrain] ${page.slug}: ${s}\n`).join('');
     if (said) process.stderr.write(said);
     return `== ${page.slug}\n${page.guest ? `${guestWarningLine(page.guest)}\n` : ''}${page.text ?? ''}\n`;
   }).join('\n');
