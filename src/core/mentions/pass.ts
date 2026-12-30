@@ -81,8 +81,8 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 
 import { rethrowIfAborted } from '../abort-check.ts';
-import { closedMark, closedRank } from '../closed-mark.ts';
-import { closesTheRest } from '../closed-text.ts';
+import { closedMark, closedRank, LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
+import { closedRanges, closesTheRest } from '../closed-text.ts';
 import { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION } from './versions.ts';
 
 export { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION };
@@ -291,7 +291,7 @@ async function disableSource(engine: BrainEngine, managed: boolean, sourceId: st
 }
 
 interface DuePage { id: number; slug: string; source_id: string; revision: string; title: string | null; type: string | null;
-  compiled_truth: string | null; timeline: string | null; mention_ignore: unknown; frontmatter?: Record<string, unknown> | null; body_storage?: string }
+  compiled_truth: string | null; timeline: string | null; mention_ignore: unknown; frontmatter?: Record<string, unknown> | null; body_storage?: string; unmarked?: boolean }
 
 /** Each target's mention among the blocks added so far: the first one, or the one from the most open text (closed-text.ts). */
 class PageMentionSet {
@@ -749,8 +749,20 @@ function sameGenerations(a: Map<string, SourceGeneration>, b: Map<string, Source
   return true;
 }
 
+/**
+ * Makes link extraction read a page again whose links were stored before they said which closed text states them
+ * (closed-mark.ts), when it holds such text; a segmented page's is not looked for. All other pages keep their links.
+ */
+async function readAgainWhatIsClosed(engine: BrainEngine, managed: boolean, sourceId: string, pages: DuePage[]): Promise<void> {
+  const ids = pages.filter(p => p.unmarked && (p.body_storage === 'segmented' || closedRanges(`${p.compiled_truth ?? ''}\n\n${p.timeline ?? ''}`).length)).map(p => Number(p.id));
+  if (!ids.length) return;
+  await aliasWrite(engine, managed, sourceId, tx => tx.executeRaw(
+    `WITH due AS (SELECT id FROM pages WHERE id = ANY($1::int[]) AND links_extracted_at < ${LINKS_MARKED_SINCE_SQL} ORDER BY id FOR NO KEY UPDATE)
+     UPDATE pages SET links_extracted_at = NULL FROM due WHERE pages.id = due.id`, [ids]));
+}
+
 /** Reconcile due pages of one source; returns counts and whether a gazetteer change stopped it. */
-async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer: Gazetteer, active: string[], fingerprint: string, allowCrossSource: boolean,
+async function reconcileSource(engine: BrainEngine, managed: boolean, sourceId: string, gazetteer: Gazetteer, active: string[], fingerprint: string, allowCrossSource: boolean,
   opts: MentionPassOpts, deadline: number, result: MentionPassResult): Promise<void> {
   const genSources = allowCrossSource ? active : [sourceId];
   const generations = await readGenerations(engine, genSources, false);
@@ -764,7 +776,8 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
     if (remainingBudget <= 0) return;
     const pages = await engine.executeRaw<DuePage>(
       `SELECT p.id, p.slug, p.source_id, p.knowledge_revision::text AS revision, p.title, p.type, p.compiled_truth, p.timeline,
-              p.frontmatter->'mention_ignore' AS mention_ignore, p.body_storage
+              p.frontmatter->'mention_ignore' AS mention_ignore, p.body_storage,
+              p.links_extracted_at < ${LINKS_MARKED_SINCE_SQL} AS unmarked
          FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
         WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $3 AND ${DUE_PREDICATE}
         ORDER BY p.id LIMIT $4`, [sourceId, MENTION_EXTRACTOR_VERSION, after, Math.min(RECONCILE_BATCH, remainingBudget)]);
@@ -787,6 +800,7 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
       }
     }
     if (!readable.length) continue;
+    await readAgainWhatIsClosed(engine, managed, sourceId, readable);
     await opts.beforePublish?.(readable.map(p => Number(p.id)));
     // #7031: on a belief-covered source the link changes are an unmanaged projection point, like derived links; the
     // page keys are locked first, as every publisher locks them before the page rows.
@@ -937,7 +951,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     step = 'reconcile';
     for (const sourceId of sources) {
       current = sourceId;
-      await reconcileSource(engine, sourceId, gazetteer, active, fingerprints.get(sourceId)!, allowCrossSource, opts, deadline, result);
+      await reconcileSource(engine, managed, sourceId, gazetteer, active, fingerprints.get(sourceId)!, allowCrossSource, opts, deadline, result);
       const pending = await countIndexDuePages(engine, sourceId, types.get(sourceId)!);
       result.remaining += pending;
       // A source whose name list is still unsaved stays pending and keeps its last completed pass time.

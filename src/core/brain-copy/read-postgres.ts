@@ -545,7 +545,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       keep(id, 'links', l.row);
       return false;
     });
-    const edges: Raw[] = stated.map(l => (everybody ? { ...l, context: said.get(l) ?? '' } : { ...l, for_owner: said.get(l) !== s(l.context) }));
+    const edges: Raw[] = stated.map(l => (everybody ? { ...l, context: said.get(l) ?? '' } : { ...l, for_owner: l.open !== true || said.get(l) !== s(l.context) }));
     // The other side hides an entry only with its page. What Postgres shows nobody else, such as one from a private meeting or somebody's own take, stays beside an open page, where only the owner sees it. So does what it shows nobody at all.
     const mayGo = (table: string, row: Raw) => {
       if (row.shown === true && (!everybody || row.open === true)) return true;

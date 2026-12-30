@@ -6330,6 +6330,12 @@ var init_owner_only = __esm(() => {
 
 // src/core/search/meeting-timeline-access.ts
 var init_meeting_timeline_access = () => {};
+// src/core/closed-mark.ts
+var LINKS_MARKED_SINCE_KEY = "_internal.links_marked_since", MARKED_SINCE_SQL;
+var init_closed_mark = __esm(() => {
+  MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE key = 'version'), '0')::integer < 365 THEN 'infinity'::timestamptz
+  ELSE max(value) FILTER (WHERE key = '${LINKS_MARKED_SINCE_KEY}')::timestamptz END FROM config WHERE key IN ('version', '${LINKS_MARKED_SINCE_KEY}'))`;
+});
 
 // src/core/search/private-visibility.ts
 import { AsyncLocalStorage as AsyncLocalStorage5 } from "node:async_hooks";
@@ -6675,6 +6681,7 @@ var init_private_visibility = __esm(() => {
   init_provenance_slug_sql();
   init_config_values();
   init_meeting_timeline_access();
+  init_closed_mark();
   callerAccessStore = new AsyncLocalStorage5;
   PRIVACY_ALIASES = {
     access: ["private", "restricted", "confidential"],

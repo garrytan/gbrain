@@ -26,7 +26,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 import { conversationBody } from './helpers/conversation-page.ts';
 import { extractStaleFromDB } from '../src/commands/extract.ts';
-import { v365 } from '../src/core/schema-migrations/v365-links-read-again.ts';
+import { v365 } from '../src/core/schema-migrations/v365-links-marked-since.ts';
 
 const row = (n: number, claim: string, visibility = 'world', more = {}) => ({ rowNum: n, claim, kind: 'fact', confidence: 1, visibility, notability: 'medium', active: true, ...more });
 const page = (title: string, body = 'Profile.', type = 'person') => '---\ntype: ' + type + '\ntitle: ' + title + '\n---\n# ' + title + '\n\n' + body + '\n';
@@ -196,6 +196,8 @@ for (const kind of testBackends()) {
     test('links stored before an upgrade stay closed until their page is read again, then the open ones are back', async () => {
       const marks = () => engine.executeRaw(`SELECT f.slug AS from_slug, t.slug AS to_slug, l.link_type, l.link_source, l.origin_field FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id ORDER BY 1, 2, 3, 4`);
       const wanted = () => engine.executeRaw('SELECT target_ref, context FROM wanted_links ORDER BY 1, 2');
+      const sweep = () => extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true });
+      expect((await sweep()).staleRemaining).toBe(0);
       const before = [await marks(), await wanted()];
       expect(JSON.stringify(before)).toContain('private_fact');
       const revisions = () => engine.executeRaw('SELECT slug, updated_at, content_hash, knowledge_revision, links_extracted_at FROM pages ORDER BY slug');
@@ -211,9 +213,14 @@ for (const kind of testBackends()) {
       for (const who of ['bob', 'unbound']) expect({ who, seen: await seen(who) }).toEqual({ who, seen: [] });
       expect(await call('owner', 'get_links', { slug: LIA })).toContain(CLOSED.wikilink[0]);
 
-      const swept = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true });
-      expect(swept.staleRemaining).toBe(0);
-      await mentionsRead();
+      // The mention pass finds the pages that hold such text, and the next run reads only those again.
+      expect((await sweep()).pagesProcessed).toBe(0);
+      const due = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE links_extracted_at IS NULL ORDER BY slug');
+      expect(due.map(p => p.slug)).toEqual(['conversations/mona-example', LIA]);
+      expect({ due: await seen('bob') }).toEqual({ due: [] });
+      const swept = await sweep();
+      expect([swept.pagesProcessed, swept.staleRemaining]).toEqual([2, 0]);
+      expect((await engine.executeRaw(`SELECT slug FROM pages WHERE links_extracted_at < (SELECT value::timestamptz FROM config WHERE key = '_internal.links_marked_since') AND slug = ANY($1::text[])`, [due.map(p => p.slug)]))).toEqual([]);
       expect([await marks(), await wanted()]).toEqual(before);
       expect(await seen('bob')).toEqual([]);
       const links = await call('bob', 'get_links', { slug: LIA });

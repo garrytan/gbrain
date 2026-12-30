@@ -36,9 +36,11 @@ export const wantedMark = (row: { context: string }): string | undefined => WANT
 /** The mark of a wanted_links row as an SQL expression, null for an open one. */
 export const wantedMarkSql = (alias: string): string => `substring(${alias}.context FROM '^\\[(private_fact|closed_text)\\] ')`;
 
-/** Config row the links_read_again migration writes on a brain that had pages: a page whose links were read before it holds links without marks. */
+/** Config row the links_marked_since migration writes on a brain that had pages: a page whose links were read before it holds links without marks. */
 export const LINKS_MARKED_SINCE_KEY = '_internal.links_marked_since';
-/** That time as SQL; every time counts as before it while the migration hasn't run, and none on a brain that began with marks. */
+/** The time it holds as SQL, null on a brain that began with marks. */
+export const LINKS_MARKED_SINCE_SQL = `(SELECT value::timestamptz FROM config WHERE key = '${LINKS_MARKED_SINCE_KEY}')`;
+/** The same for a read: every time counts as before it while the migration hasn't run, and none on a brain that began with marks. */
 const MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE key = 'version'), '0')::integer < 365 THEN 'infinity'::timestamptz
   ELSE max(value) FILTER (WHERE key = '${LINKS_MARKED_SINCE_KEY}')::timestamptz END FROM config WHERE key IN ('version', '${LINKS_MARKED_SINCE_KEY}'))`;
 

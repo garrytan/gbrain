@@ -168,6 +168,26 @@ export function brainCopyCases(get: () => BrainEngine): void {
     }
   });
 
+  test('a link that only a private row states is kept beside its open page, and marked on a page that nobody else reads', async () => {
+    const id = ids['people/alice-example'], context = 'Alice works at Acme.';
+    const contexts = (page: Line) => page.links.map(([, l]: [number, Line]) => l.context);
+    expect(contexts((await read()).page('people/alice-example'))).toContain(context);
+    const [{ was }] = await get().executeRaw<{ was: string }>('SELECT frontmatter::text AS was FROM pages WHERE id = $1', [id]) as [{ was: string }];
+    await get().executeRaw("UPDATE links SET origin_field = 'private_fact' WHERE from_page_id = $1 AND context = $2", [id, context]);
+    try {
+      const { page, sent } = await read();
+      expect(contexts(page('people/alice-example'))).not.toContain(context);
+      expect(page('people/alice-example').page.kept.rows.links.map((row: string) => JSON.parse(row).context)).toEqual([context]);
+      expect(sent.hidden_links).toBe(1);
+      await get().executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility": "private"}'::jsonb WHERE id = $1`, [id]);
+      const alone = (await read()).page('people/alice-example').links.find(([, l]: [number, Line]) => l.context === context);
+      expect(alone[1].kept.private).toBe(true);
+    } finally {
+      await get().executeRaw('UPDATE links SET origin_field = NULL WHERE from_page_id = $1 AND context = $2', [id, context]);
+      await get().executeRaw('UPDATE pages SET frontmatter = $2::text::jsonb WHERE id = $1', [id, was]);
+    }
+  });
+
   test('a row that begins with a number too long for a fact stops nothing, and a held facts row stays held beside it', async () => {
     const [id, stock] = [ids['people/held'], '\n| 2147483648 | Pencil |\n| 1234567890128 | Rubber |\n'];
     await get().executeRaw('UPDATE content_chunks SET chunk_text = chunk_text || $2 WHERE page_id = $1', [id, stock]);

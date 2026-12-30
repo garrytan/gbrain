@@ -42,6 +42,7 @@ import { atomRetirementPurgeHold } from '../persistence/atom-retirement-hold.ts'
 import { derivedRetirementPurgeHold } from '../persistence/derived-retirement-hold.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { LINKS_MARKED_SINCE_SQL } from '../closed-mark.ts';
 import { frontmatterWhereFragment } from '../search/frontmatter-where.ts';
 import { quoteIdentifier, resolveWriteColumnFromConfigRows } from '../search/embedding-column.ts';
 import { pickCanonicalOrigin } from '../persistence/origin-guard.ts';
@@ -1017,8 +1018,9 @@ export async function markPagesExtractedBatch(
     // can surface a wrong-source shortfall instead of claiming success while
     // every ref missed.
     // #5761: a stamped page's links were published, so its attendance marker (and GBRA-130's failure record) clears with the watermark.
+    // A page read now holds marked links (closed-mark.ts), however old its content is; an edit made since is later than that time too.
     const result = await exec.run(sqlFragment`
-      UPDATE pages p SET links_extracted_at = v.ts::timestamptz,
+      UPDATE pages p SET links_extracted_at = GREATEST(v.ts::timestamptz, ${trustedSql(LINKS_MARKED_SINCE_SQL)}),
         links_attendance_blocked_revision = NULL, links_attendance_blocked_at = NULL, links_extract_failure = NULL
       FROM unnest(${slugs}::text[], ${srcs}::text[], ${tss}::text[]) AS v(slug, source_id, ts)
       WHERE p.slug = v.slug AND p.source_id = v.source_id
