@@ -42,9 +42,9 @@ fn first(gate: &Gate, first: usize, ranked: &[Entry], pages: &HashMap<u32, Optio
         if stays_here(page) {
             continue;
         }
-        if let Some(text) = gate.passages(e.page)?.get(e.chunk as usize) {
+        if let Some(text) = gate.passage(e.page, e.chunk)? {
             let id = format!("{}\n{}\n{}\n{}", page.source, page.slug, page.revision, e.chunk);
-            out.push((place, Passage { id, title: page.title.clone(), text: text.clone(), date: date(page).map(String::from) }));
+            out.push((place, Passage { id, title: page.title.clone(), text, date: date(page).map(String::from) }));
         }
     }
     Ok(out)

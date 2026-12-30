@@ -4,6 +4,7 @@ use crate::commands::name_taken;
 use crate::{Refusal, Result};
 use gbrain_git::Save;
 use gbrain_records::access::{Access, Caller};
+use gbrain_records::rows::Loose;
 use gbrain_records::store::{self, Error, Store};
 use gbrain_sources::{Brain, Known, Move, Newest, Now};
 use serde_json::Value;
@@ -100,10 +101,11 @@ impl Host<'_> {
         &self,
         source: &str,
         save: Save,
+        loose: Option<Loose>,
         answer: Value,
         check: &Check,
     ) -> Result<Known> {
-        checked(check, |ask| self.brain.save(source, save, answer, ask))
+        checked(check, |ask| self.brain.save_and_end(source, save, loose, answer, ask))
     }
     pub(crate) fn restore(
         &self,
