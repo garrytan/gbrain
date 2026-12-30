@@ -158,6 +158,9 @@ pub struct Row {
     /// The day or moment the page is about, as written. The day it was saved isn't one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
+    /// For a page that doesn't say its day: when it was made, which is what it counts by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
     /// Saved facts written on this page or about it that another one replaced, the newest first, unless an earlier result has them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Replaced>,
@@ -607,7 +610,8 @@ impl<'a> Search<'a> {
                 score: e.score,
                 votes: e.votes.clone(),
                 title_matched: titles.contains(e.page),
-                date: lookup::date(page).map(String::from),
+                made: self.lookup.and_then(|l| l.when_made(e.page)),
+                date: lookup::date(page),
                 replaced: vec![],
                 more_replaced: false,
             });

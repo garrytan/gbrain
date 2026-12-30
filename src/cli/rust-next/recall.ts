@@ -121,7 +121,7 @@ export async function runRustNextRecall(config: GBrainConfig, given: Caller, par
     ...(recalled.could_be ? { ambiguous_entity: { candidates: recalled.could_be, suggestion: 'Several people or things are called that. Ask again with the entity_slug of the one you mean as entity, and its source_id.' } } : {}),
     ...(all ? { results: left.map(r => ({
       slug: r.slug, title: r.title, chunk: r.chunk_text, provenance: r.slug, source_id: r.source_id, citation: r.citation,
-      ...(r.effective_date ? { effective_date: r.effective_date } : {}), ...(r.matched_alias ? { matched_alias: r.matched_alias } : {}),
+      ...(r.effective_date && r.effective_date_source !== 'fallback' ? { effective_date: r.effective_date } : {}), ...(r.matched_alias ? { matched_alias: r.matched_alias } : {}),
     })) } : {}),
     ...budget,
   };

@@ -365,7 +365,7 @@ impl<'a> Reading<'a> {
             Rc::new(Head {
                 status: status.map(str::to_owned),
                 day: match dated(&p) {
-                    Some((of, day)) => Some((of, day.to_owned())),
+                    Some(own) => Some(own),
                     // Without one of its own, a page has the day it was made.
                     None => [&p.created_at, &p.updated_at].into_iter().find(|t| !t.is_empty()).map(|t| ("fallback", t.clone())),
                 },
