@@ -51,7 +51,7 @@ import {
   type JournalLimits, type Principal, type RecoveryRecord, type RequestState,
   type SqlEngine, type WriteAuthority, type WriteRequest,
 } from './model.ts';
-import type { CompletedWriteRow, WriteCompletion } from '../engine-sql/persistence-journal.ts';
+import { ADMIT_WRITE_EARLY_SQL, ADMIT_WRITE_PLACE_SQL, type CompletedWriteRow, type WriteCompletion } from '../engine-sql/persistence-journal.ts';
 
 export interface WriteAdmission {
   principal: Principal;
@@ -288,13 +288,13 @@ export function assertReplayIntent(row: WriteRequest, expectedDigest: string): W
 }
 export async function admitWrite(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>,
   transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }), hooks?: AdmissionHooks): Promise<WriteRequest> {
-  const { requestId, apply } = await prepareAdmission(engine, input, overrides, hooks);
+  const { requestId, early, apply } = await prepareAdmission(engine, input, overrides, hooks);
   // #6355: a lent connection (the consumer's warm lane) whose session dropped is dead for every later attempt, so the
   // re-run takes a transaction from the engine's pool after the pool itself is rebuilt.
   let run = transaction;
   // GST-1387: an interactive write waits out a refresh fence (bounded), re-running its whole admission.
   return waitOutRefreshFence(resolveAdmissionOrigin(input.origin) === 'interactive', () => retryWriteAdmission(requestId, remaining => run(async tx => {
-    const brain = await declareDurablePersistence(tx, `${Math.min(100, remaining)}ms`, `${remaining}ms`);
+    const brain = await declareDurablePersistence(tx, `${Math.min(early ? 1_000 : 100, remaining)}ms`, `${remaining}ms`);
     if (input.brainId !== undefined && brain !== input.brainId) throw new PreadmitBrainChanged();
     return apply(tx);
   }), undefined, async error => { run = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }); await engine.reconnect({ error }); }))
@@ -304,6 +304,11 @@ export async function admitWrite(engine: BrainEngine, input: WriteAdmission, ove
 export async function admitWriteInTransaction(tx: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>): Promise<WriteRequest> {
   return (await prepareAdmission(tx, input, overrides)).apply(tx);
 }
+/**
+ * An intent above this is stored before the counters are locked, for one more round trip and one more write of its row.
+ * Its transaction also waits longer for them: a retry sends all of it again.
+ */
+const EARLY_INTENT_BYTES = 128 * 1024;
 async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>, hooks?: AdmissionHooks) {
   const limits = await readJournalLimits(engine,overrides);
   const requestId = requireUuid(input.requestId ?? randomUUID());
@@ -316,12 +321,13 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
   // #6741 C: a declared background producer is refused before any receipt when the source's owner fails its verification.
   if (input.worktreeId && declaredBackground(input.origin)) await assertBackgroundOwner(engine, input.sourceId, ownerStatusFix);
   const barrier = !!input.worktreeId && deferrable(input) && await readRefreshBarrier(engine);
-  return { requestId, apply: async (tx: BrainEngine): Promise<WriteRequest> => {
+  const early = engine.kind === 'postgres' && bytes > EARLY_INTENT_BYTES;
+  return { requestId, early, apply: async (tx: BrainEngine): Promise<WriteRequest> => {
     await declarePersistenceProtocol(tx);
     // The guards are sent together in lock order (worktree, source, writer, counters) and judged in
     // that order: the first refusal in this list is the one reported, as when they ran one by one.
     let deferTo: string | null = null;
-    const [, , , , , counters, topology, prior] = await pipelined(tx, [
+    const guards = [
       () => assertGraduationAdmission(tx),
       async () => assertMutationProtocol({ target_kind: input.targetKind, protocol_version: input.protocolVersion }),
       async () => { if (input.worktreeId) deferTo = await assertWorktreeAdmission(tx, input, true, barrier); },
@@ -335,11 +341,22 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
         }
       },
       () => authorizeWrite(tx, input.authority, input.operation, input.slug, true),
+    ];
+    // A large intent is stored before the counters every save needs are locked (engine-sql/persistence-journal.ts, `ADMIT_WRITE_EARLY_SQL`).
+    let stored: Omit<WriteRequest, 'intent'> | undefined;
+    if (early) {
+      await pipelined(tx, guards.splice(0));
+      [stored] = await tx.executeRaw<Omit<WriteRequest, 'intent'>>(ADMIT_WRITE_EARLY_SQL, [input.principal.kind, input.principal.id, requestId, input.operation, input.sourceId,
+        input.sourceIncarnation, input.pageId ?? null, input.slug, input.worktreeId ?? null, input.topologyGeneration ?? null,
+        fingerprint, JSON.stringify(input.intent), JSON.stringify(input.authority), bytes, terminalBytes, input.targetKind ?? 'page', input.protocolVersion ?? 1,
+        stamp.version, stamp.hostId, input.clientRequestId ?? null, deferTo ? 'deferred' : 'queued', deferTo]);
+    }
+    const [counters, topology, prior] = (await pipelined(tx, [...guards,
       () => lockCounters(tx, ['brain', principalKey(input.principal)]),
       () => input.principal.kind === 'local_cli' ? tx.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid', [input.principal.id, requestId])
         : Promise.resolve([]),
-      () => getWriteRequest(tx, input.principal, requestId),
-    ]) as [unknown, unknown, unknown, unknown, unknown, Counter[], unknown[], WriteRequest | null];
+      () => stored ? Promise.resolve(null) : getWriteRequest(tx, input.principal, requestId),
+    ])).slice(-3) as [Counter[], unknown[], WriteRequest | null];
     if (topology.length) throw lifecycleIdConflict(requestId);
     if (prior) {
       if ((prior.target_kind ?? 'page') !== (input.targetKind ?? 'page') || (prior.protocol_version ?? 1) !== (input.protocolVersion ?? 1)) {
@@ -371,6 +388,10 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
         row.key, `${scope}TerminalBytes`, Number(row.terminal_bytes), limits[`${scope}TerminalBytes`]);
     }
     if (origin === 'background') await assertBackgroundRoom(tx, counters, limits, 1, terminalBytes);
+    if (stored) {
+      const [placed] = await tx.executeRaw<Pick<WriteRequest, 'sequence'>>(ADMIT_WRITE_PLACE_SQL, [stored.id, bytes, terminalBytes, counters.map(c => c.key)]);
+      return { ...stored, intent: JSON.parse(JSON.stringify(input.intent)), sequence: placed!.sequence };
+    }
     // The request row and its counter reservation in one statement; the counters are already locked.
     const [row] = await tx.executeRaw<WriteRequest>(`WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
       intent_bytes=intent_bytes+$14,lifetime_ids=lifetime_ids+1,terminal_bytes=terminal_bytes+$15 WHERE key=ANY($20::text[]))
@@ -1158,7 +1179,7 @@ export async function reclaimReleasedWrite(engine: BrainEngine, id: string, leas
   return claimed ?? null;
 }
 
-/** In the SAME transaction as page publication. Counters are always before request locks. */
+/** In the SAME transaction as page publication, which passes the request row it locked before the counters (lock order: protocol.ts). */
 export async function completeWrite(tx: SqlEngine & Pick<BrainEngine, 'lockPersistenceCounters' | 'lockWriteRequest' | 'completeWriteRow' | 'declarePersistence' | 'requireSynchronousCommit' | 'compactTerminalIntent'>, row: WriteRequest, state: 'committed' | 'conflict' | 'failed' | 'cancelled',
   outcome: Record<string, unknown>, error?: { code: string; message: string; detail?: unknown },
   /** #5984: the caller's transaction already declared the protocol, set synchronous_commit, locked these counters and this row FOR UPDATE. */
@@ -1179,7 +1200,7 @@ export async function completeWrite(tx: SqlEngine & Pick<BrainEngine, 'lockPersi
   const completion = terminalCompletion(tx, row, current, state, outcome, error);
   const terminal = await tx.completeWriteRow(completion);
   if (!terminal) throw capacityError('terminal result and effects exceed their reserved bounded encoding');
-  return finishTerminal(tx, row, current, terminal, error);
+  return finishTerminal(tx, row, current, { ...terminal, intent: current.intent }, error);
 }
 
 /** The completion statement's numbers for `current` ending in `state`; throws write_claim_lost when another pass holds the claim. */
@@ -1206,7 +1227,7 @@ function terminalCompletion(tx: SqlEngine, row: WriteRequest, current: WriteRequ
 }
 
 /** After the completion statement: a terminal write whose intent carries purged content keeps no copy of it. */
-async function finishTerminal(tx: SqlEngine & Pick<BrainEngine, 'compactTerminalIntent'>, row: WriteRequest, current: WriteRequest, terminal: CompletedWriteRow,
+async function finishTerminal(tx: SqlEngine & Pick<BrainEngine, 'compactTerminalIntent'>, row: WriteRequest, current: WriteRequest, terminal: CompletedWriteRow & Pick<WriteRequest, 'intent'>,
   error?: { code: string; message: string; detail?: unknown }): Promise<WriteRequest> {
   const probePurges = intentCarriesContent(current.intent);
   const { purge_has_facts: purgeFacts, purge_has_pages: purgePages, ...doneRow } = terminal;

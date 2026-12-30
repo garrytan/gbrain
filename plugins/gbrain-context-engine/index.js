@@ -3116,6 +3116,8 @@ function requireLoader() {
   const CHOMPING_CLIP = 1;
   const CHOMPING_STRIP = 2;
   const CHOMPING_KEEP = 3;
+  const MAX_SEQ_KEY_ITEMS = 20;
+  const MAX_SEQ_KEY_LENGTH = 256;
   const PATTERN_NON_PRINTABLE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/;
   const PATTERN_NON_ASCII_LINE_BREAKS = /[\x85\u2028\u2029]/;
   const PATTERN_FLOW_INDICATORS = /[,\[\]{}]/;
@@ -3423,22 +3425,49 @@ function requireLoader() {
       }
     }
   }
-  function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
-    if (Array.isArray(keyNode)) {
-      keyNode = Array.prototype.slice.call(keyNode);
-      for (let index = 0, quantity = keyNode.length;index < quantity; index += 1) {
-        if (Array.isArray(keyNode[index])) {
-          throwError(state, "nested arrays are not supported inside keys");
+  function normalizeKey(key) {
+    if (Array.isArray(key)) {
+      let result = "";
+      for (let index = 0;index < key.length; index++) {
+        if (index === MAX_SEQ_KEY_ITEMS || result.length === MAX_SEQ_KEY_LENGTH)
+          return result + "...";
+        let item = key[index];
+        if (Array.isArray(item))
+          return null;
+        if (index > 0)
+          result += ",";
+        const remaining = MAX_SEQ_KEY_LENGTH - result.length;
+        if (item === null || item === undefined) {
+          item = "";
+        } else if (typeof item === "object") {
+          const cls = _class(item);
+          if (cls === "[object Object]")
+            item = "[object Object]";
+          else if (cls === "[object Uint8Array]")
+            item = "[Binary]";
         }
-        if (typeof keyNode === "object" && _class(keyNode[index]) === "[object Object]") {
-          keyNode[index] = "[object Object]";
-        }
+        const part = String(item);
+        if (part.length > remaining)
+          return result + part.slice(0, remaining) + "...";
+        result += part;
       }
+      return result;
     }
-    if (typeof keyNode === "object" && _class(keyNode) === "[object Object]") {
-      keyNode = "[object Object]";
+    if (typeof key === "object" && key !== null) {
+      const cls = _class(key);
+      if (cls === "[object Object]")
+        return "[object Object]";
+      if (cls === "[object Uint8Array]")
+        return null;
     }
-    keyNode = String(keyNode);
+    return String(key);
+  }
+  function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
+    const normalizedKey = normalizeKey(keyNode);
+    if (normalizedKey === null) {
+      throwError(state, Array.isArray(keyNode) ? "nested arrays are not supported inside keys" : "binary keys are not supported");
+    }
+    keyNode = normalizedKey;
     if (_result === null) {
       _result = {};
     }
@@ -18641,6 +18670,13 @@ __export(exports_source_resolver, {
 });
 import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync5 } from "fs";
 import { join as join13, dirname as dirname8, isAbsolute as isAbsolute8, resolve as resolve6, sep as sep6 } from "path";
+function pinnedSourceAdvice(id, tier) {
+  const restore = `If it was archived, \`gbrain sources restore ${id}\` brings it back.`;
+  if (tier === "brain_default") {
+    return `It is this brain's default source, set as sources.default. ${restore} Otherwise choose another with \`gbrain sources default\` and an id from \`gbrain sources list\`, or clear the setting with \`gbrain config unset sources.default\`.`;
+  }
+  return tier === "dotfile" ? `A ${DOTFILE} file in this folder or above it names it. ${restore} Otherwise change or delete that file.` : `This folder belongs to it. ${restore} Otherwise work from another folder.`;
+}
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
 }
@@ -18727,7 +18763,7 @@ async function resolveSourceIdChain(engine, explicit, cwd, opts, seen = {}) {
   }
   const dotfile = opts.skipLocalSignals ? null : readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, "dotfile");
     return dotfile;
   }
   const defaultRead = engine.getConfig("sources.default");
@@ -18735,12 +18771,12 @@ async function resolveSourceIdChain(engine, explicit, cwd, opts, seen = {}) {
   const registered = seen.registered = await listRegisteredLocalPathSources(engine);
   const best = await resolveRegisteredPathMatch(registered, cwd);
   if (best) {
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, "local_path");
     return best.id;
   }
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, "brain_default");
     return globalDefault;
   }
   const soleNonDefault = await pickSoleNonDefaultSource(engine);
@@ -18936,12 +18972,16 @@ async function assessUnscopedDefaultWrite(engine, tier, mutating) {
     return { warning: null, assessed: false };
   return { warning: assessment.shouldGuard ? formatDefaultWriteWarning(assessment) : null, assessed: true };
 }
-async function assertSourceExists(engine, id) {
+async function assertSourceExists(engine, id, tier) {
   const routing = await syncDispatchRow(engine, id);
   const pending = routing ? undefined : requestSourceRows(engine);
   const request = pending && await pending;
   const rows = routing ? routing.id !== null && routing.archived === false ? [routing] : [] : request ? request.filter((row) => row.id === id && row.archived === false) : await engine.readSourceRow(id).then((row) => row && !row.archived ? [row] : []);
   if (rows.length === 0) {
+    if (tier) {
+      const advice = pinnedSourceAdvice(id, tier);
+      throw new SourceTargetError(`Source "${id}" not found or is archived. ${advice}`, advice);
+    }
     const nearest = await nearestSourceId(engine, id);
     throw new SourceTargetError(`Source "${id}" not found or is archived. Available active sources: ` + `run \`gbrain sources list\` to see registered sources, ` + `or create/restore "${id}" before retrying.${nearest ? ` Did you mean "${nearest}"?` : ""}`);
   }
@@ -19041,19 +19081,19 @@ async function resolveSourceWithTierChain(engine, explicit, cwd, opts) {
   }
   const dotfile = readDotfileWalk(cwd);
   if (dotfile) {
-    await assertSourceExists(engine, dotfile);
+    await assertSourceExists(engine, dotfile, "dotfile");
     return { source_id: dotfile, tier: "dotfile", detail: `.gbrain-source` };
   }
   const defaultRead = engine.getConfig("sources.default");
   defaultRead.catch(() => {});
   const best = await resolveRegisteredPathMatch(await listRegisteredLocalPathSources(engine), cwd);
   if (best) {
-    await assertSourceExists(engine, best.id);
+    await assertSourceExists(engine, best.id, "local_path");
     return { source_id: best.id, tier: "local_path", detail: best.path };
   }
   const globalDefault = await defaultRead;
   if (globalDefault && isValidSourceId(globalDefault)) {
-    await assertSourceExists(engine, globalDefault);
+    await assertSourceExists(engine, globalDefault, "brain_default");
     return { source_id: globalDefault, tier: "brain_default", detail: "sources.default config" };
   }
   const soleNonDefault = await pickSoleNonDefaultSource(engine);
@@ -19314,7 +19354,7 @@ async function assertCanonicalCheckoutForWrite(engine, op, params, sourceImplici
     throw nonCanonicalCheckoutError(op.cliHints?.name ?? op.name ?? "write", conflict, undefined, { sourceScopeViaEnv });
   }
 }
-var SourceTargetError, DOTFILE = ".gbrain-source", AUXILIARY_SKILL_SOURCE_KINDS, warnedStaleImplicitDefaults, GBRAIN_ALLOW_DEFAULT_WRITE_ENV = "GBRAIN_ALLOW_DEFAULT_WRITE", defaultWriteAssessments, SOURCE_TIER_NAMES, WRITE_SAFE_SOURCE_TIERS, sourcesQueryShape = null, __testing;
+var DOTFILE = ".gbrain-source", SourceTargetError, AUXILIARY_SKILL_SOURCE_KINDS, warnedStaleImplicitDefaults, GBRAIN_ALLOW_DEFAULT_WRITE_ENV = "GBRAIN_ALLOW_DEFAULT_WRITE", defaultWriteAssessments, SOURCE_TIER_NAMES, WRITE_SAFE_SOURCE_TIERS, sourcesQueryShape = null, __testing;
 var init_source_resolver = __esm(() => {
   init_sync_dispatch_read();
   init_config_snapshot();
@@ -19329,8 +19369,10 @@ var init_source_resolver = __esm(() => {
   init_sources();
   init_utils();
   SourceTargetError = class SourceTargetError extends Error {
-    constructor(message) {
+    pinned;
+    constructor(message, pinned) {
       super(message);
+      this.pinned = pinned;
       this.name = "SourceTargetError";
     }
   };

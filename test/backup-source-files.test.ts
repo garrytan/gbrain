@@ -10,6 +10,7 @@
  *    original home is gone before the restore.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { withEnv } from './helpers/with-env.ts';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -231,6 +232,14 @@ describe('which files are collected', () => {
     expect(collect(root, [{ id: 'v', local_path: null }]).paths).toEqual(['restored-attachments/b.png', 'restored-names/1-What_now_.md', 'restored-sources/v/a.md']);
     rmSync(join(root, 'restored-names'), { recursive: true }); rmSync(join(root, 'restored-attachments'), { recursive: true });
     expect(collect(root, [{ id: 'v', local_path: null }], { managedPaths: ['restored-sources-2/v'] }).paths).toEqual([]);
+  });
+
+  test('attachments in the default storage folder inside the gbrain folder are in the backup', async () => {
+    const root = join(mkdtempSync(join(temporary, 'default-')), '.gbrain');
+    put(root, { 'storage/people/photo.jpg': 'p' });
+    const result = await withEnv({ GBRAIN_HOME: dirname(root) }, async () => collect(root, [], { config: { storage: { backend: 'local', bucket: 'b' } } }));
+    expect(result.paths).toEqual(['restored-attachments/people/photo.jpg']);
+    expect(result.config.storage).toMatchObject({ localPath: join(root, 'restored-attachments') });
   });
 
   test('ordinary files that look like the work of a backup are archived; an unfinished backup is named', () => {
