@@ -6900,7 +6900,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "sources_remove",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "Hard-remove a source (cascades pages/chunks/embeddings). Refuses to delete the auto-managed clone dir unless its resolved path is confined under $GBRAIN_HOME/clones/ (realpath+lstat — symlink-safe). For most workflows prefer the soft-delete path (`gbrain sources archive`). Confined to the caller's WRITE authority, not its read scope: an untrusted caller may remove only its own write source (a federated read grant naming a source does not make it removable); any other id answers not_found, indistinguishable from a nonexistent source. Only the trusted local CLI (`gbrain sources remove`) can remove any source.",
+    "description": "Hard-remove a source (cascades pages/chunks/embeddings; files attached to its pages leave the file storage unless keep_storage is set). Refuses to delete the auto-managed clone dir unless its resolved path is confined under $GBRAIN_HOME/clones/ (realpath+lstat — symlink-safe). For most workflows prefer the soft-delete path (`gbrain sources archive`). Confined to the caller's WRITE authority, not its read scope: an untrusted caller may remove only its own write source (a federated read grant naming a source does not make it removable); any other id answers not_found, indistinguishable from a nonexistent source. Only the trusted local CLI (`gbrain sources remove`) can remove any source.",
     "params": {
       "id": {
         "type": "string",
@@ -6917,7 +6917,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "keep_storage": {
         "type": "boolean",
-        "description": "Skip clone-dir cleanup even when the source is auto-managed."
+        "description": "Keep the auto-managed clone folder and every stored file of the source."
       }
     },
     "mutating": true,
