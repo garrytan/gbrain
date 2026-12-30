@@ -16,6 +16,9 @@ triggers:
   - "create brain page"
   - "which directory does this go"
   - "which directory does this page go"
+  - "pages in the wrong category"
+  - "entries in the wrong folder"
+  - "what kind of page is this"
 mutating: false
 ---
 

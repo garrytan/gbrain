@@ -1,16 +1,7 @@
 ---
 name: fact-check
 version: 1.0.0
-description: |
-  Systematic claim-by-claim verification for any content before it ships.
-  Modeled on professional fact-checking desks (The New Yorker, ProPublica,
-  IFCN standards): extract every verifiable claim, check each against live
-  citable sources (never training data), assign a 6-level confidence status,
-  apply corrections, and produce a scored pass/fail report. Includes a
-  data-derived-claims gate for outputs produced FROM the brain or a database:
-  PRODUCER ≠ VERIFIER (re-derive each claim via a different query path) and
-  AFFILIATION ≠ AUTHORSHIP (person→thing claims resolve through typed edges),
-  with delivery hard-blocked on unsupported claims.
+description: Check a text line by line against live sources before it ships, rate each statement, and correct what's wrong. Use for drafts, reports, whether someone really authored something, and answers made from the brain or a database.
 triggers:
   - "fact check"
   - "fact-check"
@@ -21,6 +12,14 @@ triggers:
   - "verify this output claim by claim"
   - "is this output hallucinating"
   - "re-derive every claim"
+  - "check these numbers"
+  - "find a source for this line"
+  - "does the transcript match the recording"
+  - "check the license"
+  - "verify the dates and quotes"
+  - "sanity-check before I print"
+  - "confirm the figures before I send it"
+  - "verify the limits in my draft"
 tools:
   - search
   - query

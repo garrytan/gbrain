@@ -1,13 +1,15 @@
 ---
 name: brain-pdf
 version: 0.1.0
-description: Generate a publication-quality PDF from any brain page via the gstack make-pdf binary. Strips private sections the way gbrain publish does, sanitizes emoji, applies running headers and page numbers. Brain page is always the source of truth; PDF is a rendering.
+description: Make a print-ready PDF from a brain page, with running headers and without its private sections. Use to print, export or send a page.
 triggers:
   - "make pdf from brain"
   - "brain pdf"
   - "convert brain page to pdf"
   - "publish this page as pdf"
   - "export brain page"
+  - "print this page"
+  - "printable version of this page"
 mutating: false
 writes_pages: false
 when_to_use: "Use when the user asks: \"make pdf from brain\", \"brain pdf\", \"convert brain page to pdf\", \"publish this page as pdf\", \"export brain page\"."

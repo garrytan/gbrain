@@ -8,6 +8,9 @@ triggers:
   - "make the skill better"
   - "run skillopt"
   - "skillopt for"
+  - "tune the skill's instructions"
+  - "reword the skill so it works more reliably"
+  - "try better wordings of the skill"
 mutating: true
 brain_first: exempt
 when_to_use: "Use when the user asks: \"optimize this skill\", \"tune the skill against the benchmark\", \"make the skill better\", \"run skillopt\", \"skillopt for\"."

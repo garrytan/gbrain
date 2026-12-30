@@ -50,6 +50,9 @@ export const VOLUNTEER_DEFAULT_MIN_CONFIDENCE = 0.7;
 export const VOLUNTEER_SALIENCE_BOOST = 0.05;
 
 export interface VolunteeredPage {
+  /** See ReflexPointer: the page's version, and that this session has seen an older one. */
+  version?: string;
+  changed?: true;
   slug: string;
   source_id: string;
   display: string;
@@ -206,6 +209,7 @@ export function gateVolunteeredPointers(
       rationale: rationaleFor(p.arm, display, cand, opts.windowSize),
       synopsis: p.synopsis,
       ...(p.trust_tier ? { trust_tier: p.trust_tier, origin: p.origin } : {}),
+      ...(p.version ? { version: p.version } : {}), ...(p.changed ? { changed: true as const } : {}),
     });
     if (out.length >= maxPages) break;
   }

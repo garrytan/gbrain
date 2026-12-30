@@ -26,6 +26,9 @@ triggers:
   - "what patterns did you see"
   - "did the dream cycle run"
   - "consolidate yesterday's conversations"
+  - "what needs cleaning up in my brain"
+  - "check the whole brain"
+  - "find old claims and broken links"
 tools:
   - get_health
   - get_brain_health

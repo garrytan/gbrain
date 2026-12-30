@@ -1,13 +1,19 @@
 ---
 name: book-mirror
 version: 0.5.0
-description: Take any book (EPUB/PDF), produce a personalized chapter-by-chapter analysis. Each chapter is summarized with brief quotes (The Chapter) and mirrored back to the reader's actual life (The Mirror) using brain context. The mirror observes and resonates — a friend pointing out parallels, NOT a consultant rearranging the reader's life, NOT a therapist assigning homework. The reader decides what to do about it. Layout is a top-aligned HTML table or stacked sections, never a bare markdown pipe table (pipe tables center-misalign uneven columns). Output is a single brain page at media/books/<slug>-personalized.md plus an optional PDF via brain-pdf.
+description: 'Go through a book (EPUB or PDF) chapter by chapter: what it says, beside what it echoes in the reader''s own life, from the brain. Use for a personal version of a book. It points out parallels and gives no advice.'
 triggers:
   - "personalized version of this book"
   - "mirror this book"
   - "two-column book analysis"
   - "apply this book to my life"
   - "how does this book apply to me"
+  - "read this book with me"
+  - "a personal reflection for each chapter"
+  - "connect this book to my life"
+  - "compare the book with my own journal"
+  - "connect the book's advice to my life"
+  - "how my habits match the book"
 mutating: true
 writes_pages: true
 writes_to:

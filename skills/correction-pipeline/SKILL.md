@@ -16,6 +16,17 @@ triggers:
   - "you got that wrong"
   - "correct that fact"
   - "root-cause this error"
+  - "that's not right"
+  - "you mixed that up"
+  - "you have that wrong"
+  - "correct the record"
+  - "what made you say that"
+  - "that was a mistake, update the note"
+  - "hold on, that isn't right"
+  - "no, you scrambled that"
+  - "wrong number, it should be"
+  - "fix that, it was"
+  - "not monthly, quarterly"
 mutating: true
 writes_pages: true
 writes_to:

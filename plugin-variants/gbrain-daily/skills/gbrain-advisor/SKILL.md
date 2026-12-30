@@ -12,6 +12,10 @@ triggers:
   - "gbrain advisor"
   - "advise me on my brain"
   - "weekly brain checkup"
+  - "how can I use gbrain better"
+  - "get more from gbrain"
+  - "review how I use gbrain"
+  - "which improvements matter most"
 tools:
   - advisor
 mutating: false

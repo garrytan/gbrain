@@ -2,9 +2,7 @@
 name: daily-task-prep
 version: 1.0.0
 audience: owner
-description: |
-  Morning preparation. Calendar lookahead, meeting context loading, open threads
-  from yesterday, active task review. Extends briefing with actionable prep.
+description: 'Prepare the day: calendar, context for each meeting, yesterday''s open threads and active tasks. Use in the morning or for "what''s on my plate".'
 triggers:
   - "morning prep"
   - "prepare for today"
