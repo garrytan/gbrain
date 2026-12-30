@@ -5020,7 +5020,7 @@
           "azure_openai_deployment?: string | undefined",
           "azure_openai_endpoint?: string | undefined",
           "azure_openai_use_entra?: string | undefined",
-          "backup?: { check_enabled?: boolean | string; check_interval_days?: number | string; } | undefined",
+          "backup?: { check_enabled?: boolean | string; check_interval_days?: number | string; daily?: boolean; folder?: string; } | undefined",
           "brain?: { audience?: string; } | undefined",
           "chat_fallback_chain?: string[] | undefined",
           "chat_fallback_on_refusal?: boolean | undefined",

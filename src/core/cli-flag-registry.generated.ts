@@ -900,6 +900,7 @@ skills-loop --path
 migrate --to
 hook --porcelain
 capture --outcome
+engine --replace
 google --no-embedding
 works --ownership
 publish --fg
@@ -1221,6 +1222,7 @@ jobs --priority
 feedback --help
 edge-proposals --to
 sync --continue
+engine --older-copy
 doctor --fix
 correct --help
 git --branch
@@ -1799,6 +1801,7 @@ watch --source
 retrieval-upgrade --priority
 quarantine --include-flagged
 edge-proposals --format
+engine --sources
 recall --federated-read
 protocol --multimodal
 jobs --brain
@@ -2410,6 +2413,7 @@ config --accept-pending
 episodes --outcome
 recall --as
 doctor --what-if-threshold
+engine --push
 maintain --brain
 integrations --overwrite
 doctor --allowed-operations
@@ -3093,6 +3097,7 @@ repos --from
 setup --non-interactive
 integrity --cost
 integrations --dry-run
+engine --list
 maintain --preview
 jobs --no-repair
 edge-proposals --expected-revision
@@ -3150,6 +3155,7 @@ episodes --apply
 doctor --cursor
 embeddings --probe
 works --wait
+engine --scopes
 capture --days
 doctor --slot
 repair-jsonb --dry-run
@@ -3471,6 +3477,7 @@ edge-proposals --advertise
 init --no-delegate
 frontmatter --exclude-standard
 waiting --help
+engine --columns
 skillpack-check --brain
 reinit-pglite --max-usd
 @forget --brain
@@ -3608,6 +3615,7 @@ skillpack-check --no-accept-pending
 book-mirror --add
 init --auto-additive
 jobs --override-disabled
+backup --to
 doctor --old-set
 compile-context --target
 init --base
@@ -3687,6 +3695,7 @@ recall --asof
 maintain --ignore-missing
 doctor --from-meetings
 reindex --room
+engine --idle-seconds
 doctor --operation
 services --scope
 init --section
@@ -3946,6 +3955,7 @@ takes --apply
 edge-proposals --id
 doctor --no-edit
 doctor --no-verify
+engine --member
 notability-eval --target-medium
 doctor --unsettle
 recall --model
@@ -6171,6 +6181,7 @@ doctor --services
 serve --yes
 jobs --refresh-operations
 doctor --dataset
+engine --at
 setup --stage
 setup --sources
 recall --experiment
@@ -7906,6 +7917,7 @@ reindex-code --embedding-dimensions
 sync --stdin-paths
 apple-contacts --proxy
 doctor --untracked-files
+engine --install
 eval --include-holdout
 repos --delegated-slug-prefixes
 autopilot --migrate-only
@@ -8564,6 +8576,7 @@ setup --only
 doctor --env-file
 serve --members
 salience --source
+engine --from
 maintain --rebase
 serve --federated-read
 bootstrap --unshallow

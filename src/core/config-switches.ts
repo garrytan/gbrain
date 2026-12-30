@@ -108,7 +108,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   // The rest.
   ...plain(
     'access.requester_scope_enforce', 'agent.use_gateway_loop', 'auto_chronicle', 'auto_link', 'auto_timeline', 'autopilot.fanout_clamp_to_concurrency', 'autopilot.git_pull',
-    'autopilot.incremental_extract_include_frontmatter', 'content_sanity.disabled', 'content_sanity.junk_patterns_enabled',
+    'autopilot.incremental_extract_include_frontmatter', 'backup.daily', 'content_sanity.disabled', 'content_sanity.junk_patterns_enabled',
     'content_sanity.prose_check_enabled', 'context.hot_memory.session_only', 'context.private_notes', 'context.proactive_brief', 'cycle.consolidate.enabled',
     'cycle.conversation_facts_backfill.require_parseable_flag', 'cycle.extract_atoms.connector_pages', 'cycle.extract_atoms.write_through',
     'cycle.grade_takes.auto_resolve.enabled', 'cycle.lint.enabled', 'cycle.lint_fix', 'cycle.synthesize_concepts.write_through', 'doctor.background_refresh',

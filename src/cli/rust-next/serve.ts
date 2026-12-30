@@ -16,6 +16,7 @@ import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport,
 import { VERSION } from '../../version.ts';
 import { httpTokens } from './auth.ts';
 import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
+import { aboutBackups } from '../../core/rust-next/backup-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
 import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
@@ -318,6 +319,7 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
     [unembedded, stopEmbedding] = [embedding.wake, embedding.close];
   });
   const hooks = answerHooks(() => current(config), () => ready());
+  try { const { says, late } = aboutBackups(config, rustNextConfig(config).dir); if (late) process.stderr.write(`[gbrain serve] ${says}\n`); } catch (e) { process.stderr.write(`[gbrain serve] ${(e as Error).message}\n`); }
   const release = () => { hooks.close(); stopEmbedding(); letGo(); };
 
   if (values.has('--http')) {

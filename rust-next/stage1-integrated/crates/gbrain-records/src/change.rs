@@ -779,7 +779,14 @@ impl Writer<'_> {
         for item in items_of(page) {
             texts.push(purged_there(&self.r.names, &page.source, &item));
         }
+        texts.extend(self.purged_itself(id, page));
         texts.iter().try_for_each(|k| self.note(k, lsn))
+    }
+    /// What says that this page itself was purged, whatever it was called and said before. For a backup of this store that still has it. After a restore
+    /// another page can get its number, but it's made at another time.
+    pub(crate) fn purged_itself(&self, id: u64, page: &Page) -> Option<Vec<u8>> {
+        let it = [&*format!("{:x}", self.made), &id.to_string(), &page.created_at];
+        (!page.created_at.is_empty()).then(|| key(PURGED, &[&self.r.names.hash(&[&["purged itself"], &it[..]].concat())]))
     }
 
     /// Removes a page's text, versions, links, entries, takes and facts, and what the brain made from its words elsewhere. Pages it made are deleted for
