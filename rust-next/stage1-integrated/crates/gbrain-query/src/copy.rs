@@ -9,10 +9,10 @@ use crate::records::Records;
 use gbrain_records::access::Caller;
 use gbrain_records::files::Text;
 use gbrain_records::load::{COPIED_AT, Whole};
+use gbrain_records::reload::Was;
 use gbrain_records::rows::{
     Body, Change, Chunk, Fact, Link, Member, Page, Settings, Source, Take, TimelineEntry, Version,
 };
-use gbrain_records::reload::Was;
 use gbrain_records::store::{Error, New, Result, Store};
 use gbrain_search::{Indexes, Of, Origin};
 use gbrain_sources::Place;
@@ -285,7 +285,23 @@ pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             return Err(Error::Refused("source_changed: the other brain has changed since this copy was begun, or it's another one. Nothing was copied. Start again with an empty folder".into()));
         }
         None => {
-            if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
+            // One that was stopped before it had both of the files below is none yet.
+            let begun = [
+                COLUMNS.into(),
+                format!("{COLUMNS}.new"),
+                format!("{COPY_OF}.new"),
+            ];
+            let mut there = dir
+                .exists()
+                .then(|| std::fs::read_dir(dir))
+                .transpose()?
+                .into_iter()
+                .flatten();
+            if there.any(|e| {
+                e.map_or(true, |e| {
+                    !begun.iter().any(|name| e.file_name() == name.as_str())
+                })
+            }) {
                 return Err(Error::Refused("folder_not_empty: there is something in this folder that isn't a copy. Name an empty one".into()));
             }
             std::fs::create_dir_all(dir)?;
@@ -388,7 +404,10 @@ pub fn change(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<(
     })?;
     let after = target.store.snapshot()?.unchecked().counted_of(&gone)?;
     target.end(&begin.checkouts, Some(&gone))?;
-    tell(out, &json!({ "whole": true, "rows": { "before": before, "after": after } }))
+    tell(
+        out,
+        &json!({ "whole": true, "rows": { "before": before, "after": after } }),
+    )
 }
 
 /// How many rows of each kind are in this copy. That reads all of it.

@@ -55,6 +55,13 @@ export async function fillBrain(engine: BrainEngine, more = 0): Promise<Record<s
   // Names and fields that no file can have as they are.
   await page('default', 'notes/exact', 'It was counted.', '{"rating": 12345678901234567890}');
   await page('default', 'notes/what?', 'A question.');
+  // Some readers of lines end one here too: in a title, a text, a fact, a tag and an entry, and in names, with which a page has no file.
+  const cut = await page('default', 'notes/cut', 'One half\u2028and the other.\u2029\nAnd more.', '{"about": "a\u2028b\u2029c"}', '- 2026-01-03 | Cut\u2028in two.\n');
+  await run("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from) VALUES ('default', 'notes/cut', 'It is cut\u2028in\u2029three', 'fact', 'world', 'test', '2026-01-01')");
+  await run("INSERT INTO tags (page_id, tag) VALUES ($1, 'cut\u2028tag')", [cut]);
+  await run('UPDATE pages SET title = $2 WHERE id = $1', [cut, 'Cut\u2028in\u2029three']);
+  await page('default', 'notes/line\u2028cut', 'No file has this name.');
+  await page('default', 'notes/line\u2029cut', '---\u2028---');
   const labelled = await page('default', 'notes/labelled', 'Marked with another word: submarine.', '{"confidentiality": "Secret"}');
   const gone = await page('default', 'notes/deleted', 'Was here.');
   await run('UPDATE pages SET deleted_at = now() WHERE id = $1', [gone]);

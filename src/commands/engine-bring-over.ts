@@ -11,7 +11,7 @@ import { atOneMoment, countAgain, nothingSent, pagesNamed, readAccess, readBrain
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
-import { converse, isSame, type Compared, type Copied, type Differences } from './engine-copy.ts';
+import { compareAll, converse, isSame, readCompared, type Compared, type Copied, type Differences } from './engine-copy.ts';
 
 /** New pages get the numbers after the copied ones, and facts come after these. */
 const ROOM_FOR_PAGES = 1_000_000;
@@ -22,6 +22,8 @@ const SHORT_MS = 60_000;
 const FEW = 5000;
 const TRIES = 3;
 const NAME = 'as-of';
+/** The result of the long comparison, until `as-of` has it. While it's there, the copy is as it was when it was compared. */
+const COMPARED = 'as-of.compared';
 
 /** What the copy has. It's kept beside the copy until the brain has moved, so that a move that was stopped goes on. */
 interface Kept {
@@ -75,10 +77,17 @@ export class BringOver {
     return (await this.round('closed')).all;
   }
   static forget(dir: string): void {
-    rmSync(join(dir, NAME), { force: true });
+    for (const name of [NAME, COMPARED]) rmSync(join(dir, name), { force: true });
   }
 
   private keep(): void { writeKept(this.dir, this.kept!, this.have!); }
+
+  private takeCompared({ sent, found }: { sent: Sent; found: Compared }): Compared {
+    Object.assign(this.kept!, { sent, found, counted: true });
+    this.keep();
+    rmSync(join(this.dir, COMPARED), { force: true });
+    return found;
+  }
 
   /** All reads of one moment. */
   private look<T>(run: (tx: BrainEngine, seen: Survey, closed: string[]) => Promise<T>): Promise<T> {
@@ -102,6 +111,7 @@ export class BringOver {
   }
 
   private async round(since: 'closed' | 'open' | 'again'): Promise<{ all: Copied; size: number }> {
+    if (this.kept?.whole && !this.kept.found && existsSync(join(this.dir, COMPARED))) this.takeCompared(readCompared(join(this.dir, COMPARED)));
     // Somebody may save while the files are looked at. The hashes from before that say whose place isn't sure.
     const before = since !== 'closed' && (await ownFolders(this.engine)).size ? await this.look(hashesOf) : undefined;
     const own = await this.files(since);
@@ -128,7 +138,7 @@ export class BringOver {
         const wasCounted = kept.counted;
         kept.counted = false;
         this.keep();
-        const { rows: brought } = await converse(this.bin, 'change', this.dir, begin, () => lines(nothingSent()), () => undefined) as unknown as { rows: Record<'before' | 'after', Record<string, number>> };
+        const { rows: brought } = await converse(this.bin, 'change', this.dir, begin, () => lines(nothingSent())) as unknown as { rows: Record<'before' | 'after', Record<string, number>> };
         if (kept.found && wasCounted) {
           for (const [kind, n] of Object.entries(brought.after)) kept.found.here[kind] = kept.found.here[kind]! - (brought.before[kind] ?? 0) + n;
           kept.counted = true;
@@ -137,12 +147,12 @@ export class BringOver {
         this.have = now;
         this.keep();
         if (kept.loose && (since === 'closed' || !kept.found)) {
-          await converse(this.bin, 'tidy-copy', this.dir, {}, () => null, () => undefined);
+          await converse(this.bin, 'tidy-copy', this.dir, {}, () => null);
           kept.loose = false;
           this.keep();
         }
         if (kept.found) {
-          const some = await converse(this.bin, 'compare-some', this.dir, begin, () => lines(nothingSent()), () => undefined) as unknown as Compared;
+          const some = await converse(this.bin, 'compare-some', this.dir, begin, () => lines(nothingSent())) as unknown as Compared;
           kept.found = { ...kept.found, files: { ...kept.found.files, none: await this.withoutFile(tx, kept.found.files.none, some.files.none, only) },
             private_marks: joined(kept.found.private_marks, some.private_marks), differences: joined(kept.found.differences, some.differences), hidden_only_here: joined(kept.found.hidden_only_here, some.hidden_only_here) };
         }
@@ -151,13 +161,11 @@ export class BringOver {
       }
       if (!kept.found) {
         this.say('Everything is in. Comparing both brains, row by row.');
-        kept.sent = nothingSent();
-        const sent = kept.sent;
-        kept.found = await converse(this.bin, 'compare', this.dir, begin, () => readBrain(tx, seen, 0, sent), () => undefined) as unknown as Compared;
-        kept.counted = true;
+        const sent = nothingSent();
+        kept.found = this.takeCompared(await compareAll(this.bin, this.dir, begin, () => readBrain(tx, seen, 0, sent), sent, join(this.dir, COMPARED)));
       }
       if (since === 'closed' && !kept.counted) {
-        kept.found.here = await converse(this.bin, 'count-copy', this.dir, {}, () => null, () => undefined) as unknown as Record<string, number>;
+        kept.found.here = await converse(this.bin, 'count-copy', this.dir, {}, () => null) as unknown as Record<string, number>;
         kept.counted = true;
       }
       const all: Copied = { counted: since === 'closed' ? await countAgain(tx) : {}, seen, sent: kept.sent!, found: kept.found, again: kept.again };

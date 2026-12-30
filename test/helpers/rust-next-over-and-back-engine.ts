@@ -113,6 +113,8 @@ async function work(home: string): Promise<void> {
   await edit('notes/salary', t => `${t}\nMore payroll.\n`, 'work');
   await edit('notes/long', t => `${t}\nAnd more.\n`);
   await edit('people/held', makePrivate);
+  await edit('notes/cut', t => t.replace('And more.', 'And\u2028more\u2029again.'));
+  await put('notes/new-cut', '---\ntitle: "New\u2028cut"\n---\n\nNew,\u2028and cut.\n');
   await put('notes/new', '# Brand new\n\nThe new page.\n');
   await put('notes/new-secret', '---\nvisibility: private\ntags: [a, b]\n---\n# Quiet\n\nThe new private page.\n\n<!-- timeline -->\n\n- 2026-03-01 | It began.\n');
   await on('remember', { source_id: 'default', entity: 'people/alice-example', fact: 'Alice plays chess', provenance: 'chat' });
@@ -145,6 +147,8 @@ async function expectTheWork(home: string): Promise<void> {
   expect(page('meetings/secret')).toMatchObject({ visibility: 'private', compiled_truth: expect.stringContaining('is lit') });
   expect(page('notes/salary', 'work').compiled_truth).toContain('More payroll.');
   expect(page('people/held').visibility).toBe('private');
+  expect(page('notes/cut')).toMatchObject({ compiled_truth: 'One half\u2028and the other.\u2029\nAnd\u2028more\u2029again.', timeline: expect.stringContaining('Cut\u2028in two.') });
+  expect(page('notes/new-cut').compiled_truth.trim()).toBe('New,\u2028and cut.');
   expect(page('notes/new')).toMatchObject({ visibility: null, compiled_truth: expect.stringContaining('The new page.') });
   expect(page('notes/new-secret')).toMatchObject({ visibility: 'private', timeline: expect.stringContaining('It began.') });
   expect(page('notes/labelled').deleted).toBe(true);

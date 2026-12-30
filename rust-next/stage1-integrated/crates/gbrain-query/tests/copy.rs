@@ -364,6 +364,13 @@ fn a_folder_with_something_else_is_left_alone() {
     assert!(run("copy", &dir.0, &brain()).1.contains("folder_not_empty"));
     assert!(run("compare", &dir.0, &brain()).1.contains("not_a_copy"));
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+
+    // One that was stopped while it wrote its first files is a copy that isn't begun yet.
+    std::fs::rename(dir.0.join("notes.txt"), dir.0.join("copy.json.new")).unwrap();
+    std::fs::write(dir.0.join("search-columns.json"), "{}").unwrap();
+    let (said, why, ok) = run("copy", &dir.0, &brain());
+    assert!(ok, "{why}");
+    assert_eq!(said.last().unwrap()["whole"], true);
 }
 
 /// Everything in a repository: what is in its commits, and what none has any more.
@@ -382,7 +389,9 @@ fn in_git(dir: &Path, source: &str) -> String {
 fn with_a_checkout(root: &Path) -> Vec<Value> {
     std::fs::create_dir_all(root).unwrap();
     git(root, &["init", "-q", "-b", "notes"]);
-    let there = |slug: &str| format!("---\nrating: 7\ntype: note\ntitle: {slug}\n---\nThere it says {slug}.\r\n");
+    let there = |slug: &str| {
+        format!("---\nrating: 7\ntype: note\ntitle: {slug}\n---\nThere it says {slug}.\r\n")
+    };
     for slug in ["same", "page", "file"] {
         std::fs::write(root.join(format!("{slug}.md")), there(slug)).unwrap();
     }
@@ -401,13 +410,37 @@ fn with_a_checkout(root: &Path) -> Vec<Value> {
         p
     };
     let own = |slug: &str, how: &str| json!({ "path": format!("{slug}.md"), "how": how, "text": there(slug) });
-    let mut same = named(1, "same", false, "There it says same.", own("same", "in_git"));
+    let mut same = named(
+        1,
+        "same",
+        false,
+        "There it says same.",
+        own("same", "in_git"),
+    );
     same["page"]["file"] = Value::Null;
     same["page"]["body"]["truth"] = json!("There it says same.\r");
     lines.push(same);
-    lines.push(named(2, "page", false, "Here it says otherwise.", own("page", "page")));
-    lines.push(named(3, "file", false, "Here it says otherwise.", own("file", "file")));
-    lines.push(named(4, "secret", true, "Nobody reads this.", json!({ "path": "secret.md", "how": "beside" })));
+    lines.push(named(
+        2,
+        "page",
+        false,
+        "Here it says otherwise.",
+        own("page", "page"),
+    ));
+    lines.push(named(
+        3,
+        "file",
+        false,
+        "Here it says otherwise.",
+        own("file", "file"),
+    ));
+    lines.push(named(
+        4,
+        "secret",
+        true,
+        "Nobody reads this.",
+        json!({ "path": "secret.md", "how": "beside" }),
+    ));
     lines.push(json!({ "settings": { "owner": "alice" } }));
     lines.push(json!({ "source": { "id": "s" } }));
     lines.push(json!({ "member": { "id": "alice", "email": "alice@example.com" } }));
@@ -431,23 +464,36 @@ fn a_source_keeps_the_repository_it_has_and_nothing_is_written_there_until_it_is
     let same = compared(&dir.0, &lines);
     assert_eq!(differ(&same), (0, 0), "{same}");
     let files = &same["files"];
-    let counts = ["in_git", "kept_out", "page_counts", "file_counts"].map(|k| files[k].as_u64().unwrap());
-    assert_eq!((counts, &files["none"]), ([1, 1, 1, 1], &json!([])), "{files}");
+    let counts =
+        ["in_git", "kept_out", "page_counts", "file_counts"].map(|k| files[k].as_u64().unwrap());
+    assert_eq!(
+        (counts, &files["none"]),
+        ([1, 1, 1, 1], &json!([])),
+        "{files}"
+    );
     assert_eq!(seen(), before);
 
     // Opened, it reads the one file, and commits the one page.
     let b = Brain::open(&dir.0).unwrap();
-    let Records::Followed(files) = &b.records else { panic!() };
+    let Records::Followed(files) = &b.records else {
+        panic!()
+    };
     files.round("s").unwrap();
     let text = |id: u64| {
         let now = b.records.store().snapshot().unwrap();
         now.read_body(&Caller::local(), id).unwrap().unwrap().truth
     };
-    assert_eq!([text(2).trim(), text(3).trim()], ["Here it says otherwise.", "There it says file."]);
+    assert_eq!(
+        [text(2).trim(), text(3).trim()],
+        ["Here it says otherwise.", "There it says file."]
+    );
     drop(b);
     assert!(git(&repo.0, &["show", "notes:page.md"]).contains("Here it says otherwise."));
     let parent = git(&repo.0, &["rev-parse", "notes~1"]);
-    assert_eq!(json!(parent.trim()), lines[0]["begin"]["checkouts"][0]["commit"]);
+    assert_eq!(
+        json!(parent.trim()),
+        lines[0]["begin"]["checkouts"][0]["commit"]
+    );
     assert!(!git(&repo.0, &["log", "-p", "--all"]).contains("Nobody reads this"));
     assert_eq!(git(&repo.0, &["status", "--porcelain"]), "?? secret.md\n");
 }
@@ -946,16 +992,28 @@ fn what_is_written_next_to_a_copied_row_is_there_and_stays_when_that_goes() {
 /// Postgres has the days in a table of their own, and a copied link has none.
 #[test]
 fn a_copied_link_ends_when_it_did_until_its_line_says_something_else() {
-    let line = |kind: &str, from: &str, until: &str| format!("| companies/acme-example | {kind} | manual | {from} | {until} | |\n");
-    let (works, board) = (line("works_at", "2020-02-01", "2025-06-30"), line("yc_partner", "", "2025-01-31"));
-    let text = format!("The plan.\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n{works}{board}<!--- gbrain:links:end -->");
+    let line = |kind: &str, from: &str, until: &str| {
+        format!("| companies/acme-example | {kind} | manual | {from} | {until} | |\n")
+    };
+    let (works, board) = (
+        line("works_at", "2020-02-01", "2025-06-30"),
+        line("yc_partner", "", "2025-01-31"),
+    );
+    let text = format!(
+        "The plan.\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n{works}{board}<!--- gbrain:links:end -->"
+    );
     let link = |id: u64, kind: &str| json!([id, { "to": 8, "kind": kind, "source": "manual", "origin": 3, "kept": { "postgres": format!("{{\"id\": {id}}}") } }]);
     // The last one isn't in the file, and neither are its days.
     let links = json!([link(4, "works_at"), link(5, "yc_partner"), [6, { "to": 8, "kind": "advises", "source": "manual", "kept": { "postgres": "{\"id\": 6}" } }]]);
     let turn = |kind: &str, what: &str, on: &str, origin: Value| {
         json!({ "to_page_id": 8, "link_type": kind, "kind": what, "occurred_on": on, "producer": "manual", "created_at": "2026-01-01", "origin_page_id": origin, "link_source": if origin.is_null() { Value::Null } else { "manual".into() } }).to_string()
     };
-    let turns = [turn("works_at", "start", "2020-02-01", 3.into()), turn("works_at", "end", "2025-06-30", 3.into()), turn("yc_partner", "end", "2025-01-31", 3.into()), turn("advises", "end", "2024-12-31", Value::Null)];
+    let turns = [
+        turn("works_at", "start", "2020-02-01", 3.into()),
+        turn("works_at", "end", "2025-06-30", 3.into()),
+        turn("yc_partner", "end", "2025-01-31", 3.into()),
+        turn("advises", "end", "2024-12-31", Value::Null),
+    ];
     let mut all = with_tables(&text, &text, Vec::new(), json!({ "links": links }));
     all[5]["page"]["page"]["kept"]["rows"] = json!({ "link_transitions": turns });
     all.insert(6, page(8, "companies/acme-example", false, "Acme."));
@@ -964,18 +1022,37 @@ fn a_copied_link_ends_when_it_did_until_its_line_says_something_else() {
     assert!(ok, "{why}");
     let b = Brain::open(&dir.0).unwrap();
     let stand = || {
-        let ask = links::Backlinks { slug: "companies/acme-example".into(), all: true, limit: 9, ..links::Backlinks::default() };
-        let told = b.links(Caller::local, &links::Ask::Backlinks(ask)).unwrap().1;
-        let one = |r: &Value| format!("{} {} {} {}", r["link_type"], r["status"], r["stints"][0]["from"], r["stints"][0]["until"]).replace('"', "");
+        let ask = links::Backlinks {
+            slug: "companies/acme-example".into(),
+            all: true,
+            limit: 9,
+            ..links::Backlinks::default()
+        };
+        let told = b
+            .links(Caller::local, &links::Ask::Backlinks(ask))
+            .unwrap()
+            .1;
+        let one = |r: &Value| {
+            format!(
+                "{} {} {} {}",
+                r["link_type"], r["status"], r["stints"][0]["from"], r["stints"][0]["until"]
+            )
+            .replace('"', "")
+        };
         told.rows.iter().map(one).collect::<Vec<_>>()
     };
-    let rest = ["advises ended null 2024-12-31", "yc_partner ended null 2025-01-31"];
+    let rest = [
+        "advises ended null 2024-12-31",
+        "yc_partner ended null 2025-01-31",
+    ];
     let ended = "works_at ended 2020-02-01 2025-06-30";
     assert_eq!(stand(), [rest[0], ended, rest[1]]);
     changes(&b, |t| t.replace("The plan.", "The new plan."));
     assert_eq!(stand(), [rest[0], ended, rest[1]]);
     // He came back, and the line has no end any more.
-    changes(&b, |t| t.replace(&works, &line("works_at", "2020-02-01", "")));
+    changes(&b, |t| {
+        t.replace(&works, &line("works_at", "2020-02-01", ""))
+    });
     assert_eq!(stand(), [rest[0], "works_at live 2020-02-01 null", rest[1]]);
     changes(&b, |t| t.replace(&board, ""));
     assert_eq!(stand(), [rest[0], "works_at live 2020-02-01 null"]);
@@ -986,9 +1063,16 @@ fn a_copied_link_ends_when_it_did_until_its_line_says_something_else() {
 fn a_line_that_goes_takes_only_its_own_copied_link_and_days_along() {
     let company = "companies/acme-example";
     let line = format!("| {company} | works_at | manual | | 2025-06-30 | |\n");
-    let text = format!("The plan.\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n{line}<!--- gbrain:links:end -->");
+    let text = format!(
+        "The plan.\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n{line}<!--- gbrain:links:end -->"
+    );
     let link = |id: u64, source: &str, origin: u64| json!([id, { "to": 8, "kind": "works_at", "source": source, "origin": origin, "kept": { "postgres": format!("{{\"id\": {id}}}") } }]);
-    let mut all = with_tables(&text, &text, Vec::new(), json!({ "links": [link(4, "manual", 9), link(5, "manual", 3), link(6, "frontmatter", 3)] }));
+    let mut all = with_tables(
+        &text,
+        &text,
+        Vec::new(),
+        json!({ "links": [link(4, "manual", 9), link(5, "manual", 3), link(6, "frontmatter", 3)] }),
+    );
     let turn = json!({ "to_page_id": 8, "link_type": "works_at", "kind": "end", "occurred_on": "2025-06-30", "producer": "manual", "created_at": "2026-01-01", "origin_page_id": 3, "link_source": null });
     all[5]["page"]["page"]["kept"]["rows"] = json!({ "link_transitions": [turn.to_string()] });
     all.insert(6, page(9, "notes/other", false, "Another."));
@@ -1000,7 +1084,10 @@ fn a_line_that_goes_takes_only_its_own_copied_link_and_days_along() {
     let there = || {
         let now = b.records.store().snapshot().unwrap();
         let links = now.unchecked().children::<Link>(3).unwrap();
-        (links.iter().map(|l| l.0).collect::<Vec<_>>(), now.read_turns(&Caller::local(), 3).unwrap().len())
+        (
+            links.iter().map(|l| l.0).collect::<Vec<_>>(),
+            now.read_turns(&Caller::local(), 3).unwrap().len(),
+        )
     };
     assert_eq!(there(), (vec![4, 5, 6], 1));
     changes(&b, |t| t.replace(&line, ""));
@@ -1552,9 +1639,15 @@ fn a_page_of_a_copy_that_git_did_not_take_is_back_with_all_that_came_with_it() {
 /// The other database had the days beside the link. The file has them, too, so nobody takes what has ended for what is.
 #[test]
 fn a_link_that_ended_has_ended_for_everybody_when_its_page_moves_open() {
-    let line = format!("\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| {COMPANY} | advises | manual | 2020-02-01 | 2025-06-30 | as a friend |\n<!--- gbrain:links:end -->\n");
+    let line = format!(
+        "\n\n## Links\n\n<!--- gbrain:links:begin -->\n| to | type | source | valid_from | valid_until | context |\n|---|---|---|---|---|---|\n| {COMPANY} | advises | manual | 2020-02-01 | 2025-06-30 | as a friend |\n<!--- gbrain:links:end -->\n"
+    );
     let turn = |kind: &str, what: &str, on: &str, origin: Value| {
-        let source = if origin.is_null() { Value::Null } else { "manual".into() };
+        let source = if origin.is_null() {
+            Value::Null
+        } else {
+            "manual".into()
+        };
         json!({ "to_page_id": 8, "link_type": kind, "kind": what, "occurred_on": on, "producer": "manual", "created_at": "2026-01-01", "origin_page_id": origin, "link_source": source }).to_string()
     };
     for (from, open) in [("ours", true), ("hers", true), ("ours", false)] {
@@ -1563,7 +1656,11 @@ fn a_link_that_ended_has_ended_for_everybody_when_its_page_moves_open() {
         for text in ["/file", "/body/truth"] {
             let text = one.pointer_mut(text).unwrap();
             let end = format!("[[{COMPANY}]].");
-            *text = text.as_str().unwrap().replacen(&end, &format!("{end}{line}"), 1).into();
+            *text = text
+                .as_str()
+                .unwrap()
+                .replacen(&end, &format!("{end}{line}"), 1)
+                .into();
         }
         one["links"].as_array_mut().unwrap().push(json!([7, { "to": 8, "kind": "advises", "source": "manual", "origin": 3, "kept": { "postgres": "{\"id\": 7}" } }]));
         one["page"]["kept"] = json!({ "postgres": "{}", "rows": { "link_transitions": [
@@ -1573,26 +1670,62 @@ fn a_link_that_ended_has_ended_for_everybody_when_its_page_moves_open() {
         assert!(ok, "{why}");
         let b = Brain::open(&dir.0).unwrap();
         let stand = |who: fn() -> Caller| {
-            let ask = links::Backlinks { slug: COMPANY.into(), all: true, limit: 9, ..links::Backlinks::default() };
+            let ask = links::Backlinks {
+                slug: COMPANY.into(),
+                all: true,
+                limit: 9,
+                ..links::Backlinks::default()
+            };
             let told = b.links(who, &links::Ask::Backlinks(ask)).unwrap().1;
             let one = |r: &Value| {
-                let stints = r["stints"].as_array().into_iter().flatten().map(|s| format!(" {} {}", s["from"], s["until"])).collect::<String>();
+                let stints = r["stints"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|s| format!(" {} {}", s["from"], s["until"]))
+                    .collect::<String>();
                 format!("{} {}{stints}", r["link_type"], r["status"]).replace('"', "")
             };
-            told.rows.iter().map(one).filter(|r| !r.starts_with("mentions")).collect::<Vec<_>>()
+            told.rows
+                .iter()
+                .map(one)
+                .filter(|r| !r.starts_with("mentions"))
+                .collect::<Vec<_>>()
         };
         fn bob() -> Caller {
-            Caller { member: Some("bob".into()), ..Caller::default() }
+            Caller {
+                member: Some("bob".into()),
+                ..Caller::default()
+            }
         }
         let ended = "advises ended 2020-02-01 2025-06-30";
-        let hers = ["advises ended 2017-01-01 2018-12-31 2020-02-01 2025-06-30", "founded event 2024-12-31 null"];
-        assert_eq!((stand(Caller::local), stand(bob)), (hers.map(String::from).to_vec(), vec![]), "{from}");
+        let hers = [
+            "advises ended 2017-01-01 2018-12-31 2020-02-01 2025-06-30",
+            "founded event 2024-12-31 null",
+        ];
+        assert_eq!(
+            (stand(Caller::local), stand(bob)),
+            (hers.map(String::from).to_vec(), vec![]),
+            "{from}"
+        );
         let company = |more: Value| goes(&b, from, "s", true, &more);
-        let was = company(json!({ "slug": COMPANY, "preview": true }))["answer"]["was"]["revision"].take();
-        assert_eq!(company(json!({ "slug": COMPANY, "expected_revision": was, "request_id": "company" }))["answer"]["status"], "moved");
+        let was = company(json!({ "slug": COMPANY, "preview": true }))["answer"]["was"]["revision"]
+            .take();
+        assert_eq!(
+            company(json!({ "slug": COMPANY, "expected_revision": was, "request_id": "company" }))
+                ["answer"]["status"],
+            "moved"
+        );
         moves(&b, from, "s", open);
         let others: &[&str] = if open { &[ended] } else { &[] };
-        assert_eq!((stand(Caller::local), stand(bob)), (hers.map(String::from).to_vec(), others.iter().map(|s| s.to_string()).collect()), "{from} {open}");
+        assert_eq!(
+            (stand(Caller::local), stand(bob)),
+            (
+                hers.map(String::from).to_vec(),
+                others.iter().map(|s| s.to_string()).collect()
+            ),
+            "{from} {open}"
+        );
     }
 }
 
@@ -1861,7 +1994,10 @@ fn facts_beside_the_files_of_a_copy_are_kept_apart_and_can_be_forgotten() {
     // Git doesn't say that anybody had it as a private one.
     drop(b);
     let there = git(&dir.0.join("files/s"), &["log", "-p", "--all"]);
-    assert!(there.contains(leave("").0) && there.contains("withdrawn_on"), "{there}");
+    assert!(
+        there.contains(leave("").0) && there.contains("withdrawn_on"),
+        "{there}"
+    );
     assert!(!there.contains("visibility: private\n+subject"), "{there}");
 }
 
@@ -2163,12 +2299,8 @@ fn what_changed(was: &[Value], is: &[Value], again: &[u64]) -> Vec<Value> {
 }
 fn texts_in(repo: &Path) -> String {
     let mut c = Command::new("git");
-    c.current_dir(repo).args([
-        "cat-file",
-        "--batch",
-        "--batch-all-objects",
-        "--unordered",
-    ]);
+    c.current_dir(repo)
+        .args(["cat-file", "--batch", "--batch-all-objects", "--unordered"]);
     String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned()
 }
 
@@ -2238,7 +2370,10 @@ fn a_copy_is_brought_up_to_date_as_often_as_somebody_asks() {
     assert_eq!(said["whole"], true);
     // The round that was stopped has taken the old ones out already.
     let rows = &said["rows"];
-    assert_eq!((&rows["before"]["pages"], &rows["after"]["pages"]), (&json!(0), &json!(7)));
+    assert_eq!(
+        (&rows["before"]["pages"], &rows["after"]["pages"]),
+        (&json!(0), &json!(7))
+    );
 
     let (said, why, ok) = run("compare-some", &dir.0, &changes);
     assert!(ok, "{why}");

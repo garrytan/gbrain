@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BringOver } from '../../src/commands/engine-bring-over.ts';
@@ -68,6 +68,25 @@ describe.skipIf(!PROGRAM)('a brain is copied while everybody saves', () => {
     const files = String(spawnSync('git', ['-C', join(at, 'files/default'), 'ls-files', ...names.map(slug => `${slug}.md`), 'many/renamed.md']).stdout).trim().split('\n');
     expect(files.sort()).toEqual([names[1], 'many/renamed'].map(slug => `${slug}.md`).sort());
     await run("DELETE FROM pages WHERE slug LIKE 'many/%'");
+  }, 300_000);
+
+  test('a comparison whose result can\'t be read is kept, and the next run takes it instead of comparing for hours again', async () => {
+    const at = join(home, 'kept'), broken = join(home, 'broken'), good = join(home, 'good'), asked = join(home, 'asked'), kept = join(at, 'as-of.compared');
+    writeFileSync(broken, `#!/bin/sh\nif [ "$1" = compare ]; then "${PROGRAM}" "$@" | tee "${good}" | while IFS= read -r line; do case "$line" in *differences*) echo cut;; *) printf '%s\\n' "$line";; esac; done; else exec "${PROGRAM}" "$@"; fi\n`, { mode: 0o755 });
+    writeFileSync(asked, `#!/bin/sh\necho "$1" >> "${asked}.log"\nexec "${PROGRAM}" "$@"\n`, { mode: 0o755 });
+    const over = (bin: string) => new BringOver(engine, bin, at, kinds, undefined, () => undefined).open();
+    for (let n = 0; n < 2; n++) await expect(over(broken)).rejects.toMatchObject({ message: expect.stringContaining('the result can\'t be read'), suggestion: expect.stringContaining(kept) });
+    expect(statSync(kept).mode & 0o777).toBe(0o600);
+    // A gbrain that can read it.
+    const last = (text: string) => text.trimEnd().split('\n').at(-1)!;
+    const text = readFileSync(kept, 'utf8');
+    writeFileSync(kept, text.replace(last(text), () => last(readFileSync(good, 'utf8'))));
+    await engine.executeRaw("UPDATE pages SET compiled_truth = compiled_truth || ' And since.' WHERE slug = 'notes/exact'");
+    expect(await over(asked)).toBeNull();
+    const steps = readFileSync(`${asked}.log`, 'utf8').split('\n');
+    expect([steps.includes('compare'), steps.includes('compare-some'), existsSync(kept)]).toEqual([false, true, false]);
+    spawnSync(PROGRAM, ['tidy-copy', at]);
+    expect(await compared(at)).toEqual(same);
   }, 300_000);
 
   test('whatever is changed between the rounds, and wherever one is stopped, the copy is as one that is made now', async () => {

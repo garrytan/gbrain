@@ -6,7 +6,6 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { engineProgram } from '../core/rust-next/program.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
@@ -30,7 +29,7 @@ import { broughtByGoogle, linkedGoogle } from '../core/rust-next/google-settings
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
-import { reason, report } from './engine-copy.ts';
+import { linesOf, reason, report } from './engine-copy.ts';
 
 const ABOUT = 'This brain is on the opt-in Rust engine now. The old one is still there, as it was, and takes no saves. To go back with all that you save from now on, run gbrain engine back.';
 const HELP = [
@@ -196,7 +195,7 @@ async function talk(bin: string, dir: string): Promise<Talk> {
     child.stdin.on('error', () => undefined);
     const exit = new Promise<number | null>((done, reject) => { child.once('close', done); child.once('error', reject); });
     exit.catch(() => undefined);
-    const said = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const said = linesOf(child.stdout);
     const next = async () => { const line = await said.next(); return line.done ? null : JSON.parse(line.value) as Record<string, unknown>; };
     const failed = async () => {
       const code = await exit.catch((e: Error) => { errors = e.message; return null; });
