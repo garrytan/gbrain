@@ -9,11 +9,13 @@ import { parseTemporalParams } from '../../core/link-validity.ts';
 import { clampSearchLimit } from '../../core/engine.ts';
 import { listingTruncatedNotice, listPagesPagination, readUpdatedAfterCursor, unusedTypeNotice } from '../../core/ops/list-pages-pagination.ts';
 import { invalidParam } from '../../core/ops/op-fix.ts';
+import { MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
 import { alsoPrefixes } from '../../core/ops/slug-params.ts';
 import { whereOpParam } from '../../core/ops/where-param.ts';
 import { valueForms } from '../../core/search/frontmatter-where.ts';
 import { ALL_SOURCES } from '../../core/source-resolver.ts';
 import { ask, rustNextConfig } from './client.ts';
+import { bytesOf, howManyFit } from './fit.ts';
 import { checkKnown, invalid, keptTo, type Caller } from './query.ts';
 import { runRustNextCommand, type Key } from './save.ts';
 import { entity, NO_MENTIONS, referrer, salience, timeline } from './cards.ts';
@@ -25,6 +27,8 @@ const PAGES_DEFAULT = 50;
 const PAGES_MOST = 500;
 const LINKS_MOST = 5000;
 const TYPES_NAMED = 20;
+/** Room for the cursor in the last row, and for what is beside the rows. */
+const CURSOR_BYTES = 3_000;
 
 export interface LinksAnswer { answer: unknown; notices: Notice[]; meta: Record<string, unknown>; /** What a person at the terminal reads beside it. */ lines: string[] }
 export interface Told { rows: unknown[]; hidden?: number; total?: number; next?: string[]; cut?: boolean; /** Types of the pages that link there, and of all that he can read. */ kinds?: [string[], string[]]; types?: Array<[string, number]>; /** What is new, beside the pages in `rows`. */ facts?: Fact[] }
@@ -64,6 +68,10 @@ async function backlinks(c: Call): Promise<void> {
   const limit = byPage && p.limit === undefined ? PAGES_DEFAULT : listing.limit;
   const asked = { slug: text('slug', p.slug), all: status === 'all', by_page: byPage, limit: listing.all && !byPage ? LINKS_MOST : limit, ...(as_of ? { as_of } : {}), ...(type ? { kind: type } : {}) };
   let told = await c.tell({ backlinks: { ...asked, ...(listing.afterId ? { after: listing.afterId } : {}) } });
+  // Rows that no client would show are left for the next page.
+  const room = MAX_ANSWER_BYTES - CURSOR_BYTES;
+  const fit = howManyFit(told.rows, room, row => bytesOf(byPage ? referrer(row) : row));
+  if (ctx.remote !== false && fit < told.rows.length) told = await c.tell({ backlinks: { ...asked, limit: fit, ...(listing.afterId ? { after: listing.afterId } : {}) } });
   const rows = told.rows as Link[];
   while (listing.all && told.next) {
     told = await c.tell({ backlinks: { ...asked, after: told.next } });
@@ -107,12 +115,21 @@ async function graph(c: Call): Promise<void> {
   if (asked > DEPTH_MOST) ctx.logger.warn(`[gbrain] traverse_graph depth clamped from ${asked} to ${DEPTH_MOST}`);
   const told = await c.tell({ graph: { slug, depth, way, pages, ...(link_type ? { kind: link_type } : {}) } });
   reportTemporal(ctx, 'traverse_graph', p, {}, null);
-  if (told.cut) {
-    const why = 'The walk stopped after 5,000 links or 20,000 pages, nearest first, so farther ones are missing. Walk one level shallower or narrow with link_type or direction for a complete walk.';
-    const { depth: _, ...rest } = p;
+  const { depth: _, ...rest } = p;
+  const rows = told.rows as Array<{ depth: number }>;
+  const shown = isRemote ? rows.slice(0, howManyFit(rows)) : rows;
+  const stopped = 'The walk stopped after 5,000 links or 20,000 pages, nearest first, so farther ones are missing.';
+  if (shown.length < rows.length) {
+    // Links come level by level, so all levels before the one that was cut are whole.
+    const whole = rows[shown.length]!.depth - 1;
+    const why = `Links 1-${shown.length} of ${rows.length} are here, nearest first; the others did not fit in one answer. ${told.cut ? `${stopped} ` : ''}Narrow with link_type or direction, walk fewer steps, or read what links to a page part by part with get_backlinks.`;
+    const mcp = whole > 0 ? { tool: 'traverse_graph', arguments: { ...rest, slug, direction: way, depth: whole } } : way === 'out' ? undefined : { tool: 'get_backlinks', arguments: { slug, ...(p.source_id === undefined ? {} : { source_id: p.source_id }) } };
+    ctx.emitNotice?.({ code: 'graph_walk_truncated', kind: 'degraded', why, ...(mcp ? { fix: { mcp, consent: [], actor: 'agent' as const, requires_exclusive: false, why } } : {}) });
+  } else if (told.cut) {
+    const why = `${stopped} Walk one level shallower or narrow with link_type or direction for a complete walk.`;
     ctx.emitNotice?.({ code: 'graph_walk_truncated', kind: 'degraded', why, ...(depth > 1 ? { fix: { mcp: { tool: 'traverse_graph', arguments: { ...rest, slug, direction: way, depth: depth - 1 } }, consent: [], actor: 'agent' as const, requires_exclusive: false, why } } : {}) });
   }
-  out.answer = told.rows;
+  out.answer = shown;
 }
 
 /** A time as the engine counts it, in microseconds since 1970. */

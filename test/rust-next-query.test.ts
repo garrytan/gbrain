@@ -22,6 +22,9 @@ let engine: object | undefined = ENGINE;
 /** What the stand-in adds to its next answers. */
 let more: object = {};
 let recalled: object = { facts: [] };
+/** How it answers a lookup of links, news or cards, and a command. */
+let told: (ask: any) => object = () => ({ rows: [] });
+let done: (request: any) => object = () => ({});
 let listener: { stop(force?: boolean): void };
 
 function answer(request: any): object {
@@ -30,6 +33,8 @@ function answer(request: any): object {
   if (request.op === 'unembedded') return { passages: [] };
   requests.push(request);
   if (request.op === 'recall') return { engine: ENGINE, caller_known: request.caller.member !== 'unknown', recalled };
+  if (request.op === 'links') return { engine: ENGINE, caller_known: true, told: told(request.ask) };
+  if (request.op === 'do') return { engine: ENGINE, answer: done(request) };
   const degraded = request.ask.vector_missing ? [{ stage: 'embed_unavailable', reason: request.ask.vector_missing }] : [];
   return { ...(engine ? { engine } : {}), caller_known: request.caller.member !== 'unknown', took_us: { vector: 0, keyword: 1000, total: 2000 }, answer: { mode: 'keyword', asked: request.ask.mode, finished: degraded.length === 0, degraded, results: request.caller.member === 'unknown' ? [] : [row], ...more } };
 }
@@ -37,16 +42,18 @@ function answer(request: any): object {
 beforeAll(() => {
   mkdirSync(brain, { recursive: true });
   mkdirSync(join(root, '.gbrain'));
-  listener = Bun.listen<{ text: string }>({ unix: join(brain, 'engine.sock'), socket: {
-    open(socket) { socket.data = { text: '' }; },
+  const send = (socket: Bun.Socket<{ text: string; left: Uint8Array }>) => { socket.data.left = socket.data.left.subarray(socket.write(socket.data.left)); };
+  listener = Bun.listen<{ text: string; left: Uint8Array }>({ unix: join(brain, 'engine.sock'), socket: {
+    open(socket) { socket.data = { text: '', left: new Uint8Array() }; },
+    drain: send,
     data(socket, part) {
       socket.data.text += part.toString();
-      if (socket.data.text.endsWith('\n')) { const request = JSON.parse(socket.data.text); socket.data.text = ''; socket.write(`${JSON.stringify(answer(request))}\n`); }
+      if (socket.data.text.endsWith('\n')) { const request = JSON.parse(socket.data.text); socket.data.text = ''; socket.data.left = Buffer.from(`${JSON.stringify(answer(request))}\n`); send(socket); }
     },
   } });
 });
 afterAll(() => { listener.stop(true); rmSync(root, { recursive: true, force: true }); });
-beforeEach(() => { requests = []; engine = ENGINE; more = {}; recalled = { facts: [] }; config(); });
+beforeEach(() => { requests = []; engine = ENGINE; more = {}; recalled = { facts: [] }; told = () => ({ rows: [] }); done = () => ({}); config(); });
 
 function config(more: object = {}) {
   writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: brain, rust_next_bin: '/nonexistent/gbrain-engine', ...more }));
@@ -494,6 +501,211 @@ describe('gbrain serve', () => {
       expect((await post('token-bob')).status).toBe(401);
       expect(requests.map(r => r.caller)).toEqual([{ member: 'alice' }, { member: 'bob' }]);
     } finally { p.kill(); await p.exited; }
+  }, 60_000);
+});
+
+describe('answers that an agent\'s client shows whole', () => {
+  type Said = { content: Array<{ text: string }>; _meta: any; isError?: boolean };
+  const size = (r: Said) => r.content.reduce((n, c) => n + Buffer.byteLength(c.text), 0);
+  const first = (r: Said) => JSON.parse(r.content[0]!.text);
+  /** The call that a "Next part" line, or a notice, names. */
+  const next = (r: Said, tool: string): any => {
+    for (const { text } of r.content.slice(1)) for (const part of [`Next part: ${tool} `, `fix: ${tool} `]) if (text.includes(part)) return JSON.parse(text.split(part)[1]!.split('\n')[0]!);
+    return null;
+  };
+  /** One session for several calls, each as long as the one before it answers. */
+  async function session<T>(run: (call: (name: string, args: object) => Promise<Said>) => Promise<T>): Promise<T> {
+    const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', 'serve'], { env: env(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+    const lines = p.stdout.getReader();
+    let [text, id] = ['', 0];
+    const ask = async (method: string, params: object): Promise<any> => {
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params })}\n`);
+      while (!text.includes('\n')) { const { value, done: ended } = await lines.read(); if (ended) throw new Error('gbrain serve ended'); text += new TextDecoder().decode(value); }
+      const at = text.indexOf('\n'), line = text.slice(0, at);
+      text = text.slice(at + 1);
+      return JSON.parse(line).result;
+    };
+    await ask('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    try { return await run((name, args) => ask('tools/call', { name, arguments: args })); } finally { p.stdin.end(); await p.exited; }
+  }
+  /** Every part, by the calls that the parts name themselves. */
+  async function parts(call: (name: string, args: object) => Promise<Said>, tool: string, args: object): Promise<Said[]> {
+    const all = [await call(tool, args)];
+    for (let more = next(all[0]!, tool); more; more = next(all.at(-1)!, tool)) { expect(all.length).toBeLessThan(40); all.push(await call(tool, more)); }
+    return all;
+  }
+  const slug = (i: number) => `notes/kettle-${String(i).padStart(3, '0')}`;
+  const long = (i: number) => ({ ...row, citation: { ...row.citation, slug: slug(i) }, text: `Kettle ${i}. ${'It whistles, größer than before. '.repeat(80)}` });
+  const names = (n: number) => Array.from({ length: n }, (_, i) => slug(i));
+
+  test('search and query come in parts, best first, and the parts together are the whole answer', async () => {
+    more = { results: names(40).map((_, i) => long(i)), list: { set: 'type note', total: 90, shown: 40, why: ['limit'] }, complete: false };
+    await session(async call => {
+      for (const [tool, args, most] of [['search', { query: 'kettle' }, 24_000], ['query', { query: 'kettle' }, 24_000], ['search', { query: 'kettle', limit: 40 }, 45_000], ['query', { types: ['note'], limit: 40 }, 45_000]] as const) {
+        const all = await parts(call, tool, args);
+        expect(all.length).toBeGreaterThan(2);
+        expect(all.every(r => size(r) <= most)).toBe(true);
+        expect(all.flatMap(first).map((r: any) => r.slug)).toEqual(names(40));
+        expect(all.flatMap(first).every((r: any) => r.chunk_text.length > 2000)).toBe(true);
+        const n = first(all[0]!).length;
+        expect(all[0]!.content[1]!.text).toStartWith(`[gbrain ${tool}] Rows 1-${n} of 40, best first. The other ${40 - n} did not fit in one answer, from ${slug(n)}, `);
+        expect(all.at(-1)!.content[1]!.text).toEndWith('best first; that was the last part.');
+        expect(all[0]!._meta.retrieval).toMatchObject({ complete: false, returned_count: n, list: { total: 90, shown: n, why: ['limit', 'other_parts'] } });
+        expect(all.map(r => r.content.some(c => c.text.includes('Count of type note: 90.')))).toEqual(all.map((_, i) => i === 0));
+      }
+      // The engine gets the same question each time, and no cursor.
+      expect(new Set(requests.map(r => JSON.stringify({ ...r.ask, limit: 0 }))).size).toBe(2);
+    });
+  }, 60_000);
+
+  test('a list that was whole says that it comes in parts, and a short answer is as it was', async () => {
+    more = { results: names(12).map((_, i) => long(i)), list: { set: 'type note', total: 12, shown: 12, why: [] }, complete: true };
+    await session(async call => {
+      const [part] = await parts(call, 'query', { types: ['note'] });
+      expect(part!._meta.retrieval.complete).toBe(false);
+      expect(part!.content[2]!.text).toContain('of them are here: the others are in another part of this answer.');
+      more = { results: names(2).map((_, i) => long(i)), list: { set: 'type note', total: 2, shown: 2, why: [] }, complete: true };
+      const whole = await call('query', { types: ['note'] });
+      expect([first(whole).length, whole._meta.retrieval.complete, whole.content.length]).toEqual([2, true, 2]);
+      expect(whole.content[1]!.text).toContain('Count of type note: 2. All of them are here.');
+    });
+  }, 60_000);
+
+  test('one row that is longer than an answer is cut, with the call that reads its page, and only a cursor of ours is taken', async () => {
+    more = { results: [{ ...long(0), text: 'It whistles. '.repeat(9000) }, long(1)] };
+    await session(async call => {
+      const all = await parts(call, 'query', { query: 'kettle' });
+      expect(all.every(r => size(r) <= 24_000)).toBe(true);
+      expect(first(all[0]!)[0].chunk_text).toContain(`read the page with get_page {"slug": "${slug(0)}", "source_id": "s"}`);
+      expect(all.flatMap(first).map((r: any) => r.slug)).toEqual(names(2));
+      for (const [tool, cursor] of [['query', 'abc'], ['search', 'rows:3:abc'], ['recall', 'rows:3']] as const) {
+        const refused = await call(tool, { query: 'kettle', cursor });
+        expect([refused.isError, first(refused).message]).toEqual([true, `${tool}: cursor is not one this tool returned.`]);
+      }
+    });
+    const { err, code } = await gbrain(['query', 'kettle', '--cursor', 'rows:1', '--json']);
+    expect([code === 0, err.includes('cursor')]).toEqual([false, true]);
+    // The command line on the brain's machine gets everything.
+    expect((await gbrain(['query', 'kettle', '--json'])).out.length).toBeGreaterThan(100_000);
+  }, 60_000);
+
+  test('replaced facts are told with the page they are of, in its part', async () => {
+    const old = (i: number) => [{ fact: `Kettle ${i} is red`, valid_from: '2025-01-01', superseded_by: { fact: `Kettle ${i} is blue`, valid_from: '2026-01-01' } }];
+    more = { results: names(20).map((_, i) => ({ ...long(i), ...(i === 0 || i === 19 ? { replaced: old(i) } : {}) })) };
+    await session(async call => {
+      const all = await parts(call, 'search', { query: 'kettle' });
+      expect(all.length).toBeGreaterThan(1);
+      const has = (i: number) => all.map(r => r.content.some(c => c.text.includes(`Kettle ${i} is blue`)));
+      expect(has(0)).toEqual(all.map((_, i) => i === 0));
+      expect(has(19)).toEqual(all.map((_, i) => i === all.length - 1));
+    });
+  }, 60_000);
+
+  test('recall goes on where it stopped, in facts and in pages', async () => {
+    const fact = { kind: 'fact', source_id: 's', entity_slug: 'things/kettle', page: 'things/kettle', visibility: 'world', confidence: 1, valid_from: null, valid_until: null, expired_at: null, created_at: null, superseded_by: null, said: null };
+    recalled = { facts: Array.from({ length: 60 }, (_, i) => ({ ...fact, fact_id: `${i}`, fact: `Fact ${i}. ${'It has to be filled again. '.repeat(12)}` })) };
+    more = { results: names(30).map((_, i) => long(i)) };
+    await session(async call => {
+      for (const [args, most] of [[{ query: 'kettle' }, 24_000], [{ query: 'kettle', limit: 60 }, 45_000]] as const) {
+        const all = await parts(call, 'recall', args);
+        expect(all.every(r => size(r) <= most)).toBe(true);
+        expect(all.flatMap(r => first(r).facts).map((f: any) => f.id)).toEqual(Array.from({ length: 60 }, (_, i) => `${i}`));
+        expect(all.flatMap(r => first(r).results).map((r: any) => r.slug)).toEqual(names(30));
+        expect(all[0]!.content[1]!.text).toMatch(/^\[gbrain recall\] This part holds facts 1-\d+ of 60 and pages 1-\d+ of 30, best first\. More/);
+        expect(all.at(-1)!.content[1]!.text).toEndWith('it was the last.');
+      }
+    });
+  }, 60_000);
+
+  test('what links to a page comes in pages that fit, and a walk says how much of it is here', async () => {
+    const link = (i: number, depth?: number) => ({ from_slug: slug(i), from_source_id: 's', to_slug: 'people/alice-example', to_source_id: 's', link_type: 'mentions', context: 'She fills the kettle. '.repeat(10), ...(depth ? { depth } : {}) });
+    told = ask => {
+      if (ask.graph) return { rows: names(400).map((_, i) => link(i, i < 20 ? 1 : 2)).slice(0, ask.graph.depth === 1 ? 20 : 400) };
+      const from = ask.backlinks.after ? Number(ask.backlinks.after[1]) + 1 : 0;
+      const to = Math.min(400, from + ask.backlinks.limit);
+      const rows = names(400).slice(from, to).map((_, i) => (ask.backlinks.by_page ? { slug: slug(from + i), source_id: 's', title: 'Kettle', type: 'note', date: '2026-01-01', context: 'She fills the kettle. '.repeat(10) } : link(from + i)));
+      return { rows, total: 400, ...(to < 400 ? { next: ask.backlinks.by_page ? ['s', `${to - 1}`, ''] : ['s', `${to - 1}`, '', '', '', '', '', ''] } : {}) };
+    };
+    await session(async call => {
+      for (const args of [{}, { limit: 400 }, { group: 'page', limit: 400 }]) {
+        const all = await parts(call, 'get_backlinks', { slug: 'people/alice-example', ...args });
+        expect(all.length).toBeGreaterThan(1);
+        expect(all.every(r => size(r) <= 48_000)).toBe(true);
+        expect(all.flatMap(r => first(r).rows ?? first(r)).map((r: any) => r.slug ?? r.from_slug)).toEqual(names(400));
+      }
+      const walk = await call('traverse_graph', { slug: 'people/alice-example' });
+      const n = first(walk).length;
+      expect([size(walk) <= 48_000, n > 20, n < 400]).toEqual([true, true, true]);
+      expect(walk.content[1]!.text).toContain(`Links 1-${n} of 400 are here, nearest first`);
+      expect(next(walk, 'traverse_graph')).toEqual({ slug: 'people/alice-example', direction: 'both', depth: 1 });
+      expect(first(await call('traverse_graph', next(walk, 'traverse_graph')))).toHaveLength(20);
+    });
+    const { out } = await gbrain(['backlinks', 'people/alice-example', '--json', '--limit', '400']);
+    expect(JSON.parse(out)).toHaveLength(400);
+  }, 60_000);
+
+  test('delta keeps what has no room for the next call, and the session\'s place stays before it', async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+    const pages = names(50).map((s, i) => ({ slug: s, title: 'Kettle '.repeat(40), type: 'note', source_id: 's', updated_at: at(i), trust_tier: 'unknown' }));
+    const facts = Array.from({ length: 50 }, (_, i) => ({ fact_id: `${i}`, fact: `Fact ${i}. ${'It has to be filled again. '.repeat(20)}`, kind: 'fact', source_id: 's', entity_slug: null, page: null, visibility: 'world', confidence: 1, trust_tier: 'unknown', valid_from: null, valid_until: null, expired_at: null, created_at: at(i), superseded_by: null, said: null }));
+    told = ({ news }) => ({
+      rows: pages.filter(p => Date.parse(p.updated_at) * 1000 > news.pages.at).slice(0, news.limit),
+      facts: facts.filter(f => Date.parse(f.created_at) / 1000 > news.facts[0]).slice(0, news.limit),
+    });
+    await session(async call => {
+      const all = [await call('delta', { since: '2025-12-31T00:00:00Z', session_id: 'one' })];
+      while (first(all.at(-1)!).has_more) { expect(all.length).toBeLessThan(20); all.push(await call('delta', { session_id: 'one' })); }
+      expect(all.length).toBeGreaterThan(1);
+      expect(all.every(r => size(r) <= 48_000)).toBe(true);
+      expect(all.flatMap(r => first(r).pages).map((p: any) => p.slug)).toEqual(names(50));
+      expect(all.flatMap(r => first(r).facts).map((f: any) => f.fact_id)).toEqual(facts.map(f => f.fact_id));
+    });
+  }, 60_000);
+
+  test('a long history keeps its newest events and says how to get the others', async () => {
+    const day = (i: number) => new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10);
+    told = ({ history }) => {
+      const events = Array.from({ length: 200 }, (_, i) => ({ kind: 'timeline', at: day(i), text: `Day ${i}. ${'She fills the kettle. '.repeat(15)}`, status: 'active', source_id: 's', page_slug: 'people/alice-example' })).filter(e => !history.to || e.at <= history.to);
+      return { rows: [{ slug: 'people/alice-example', source_id: 's', title: 'Alice Example', page: true }, ...events.slice(-history.limit)], cut: events.length > history.limit };
+    };
+    await session(async call => {
+      const all = await parts(call, 'entity_timeline', { slug: 'people/alice-example', limit: 200 });
+      expect(all.length).toBeGreaterThan(2);
+      expect(all.every(r => size(r) <= 48_000)).toBe(true);
+      expect(all.map(r => first(r).truncated)).toEqual(all.map((_, i) => i < all.length - 1));
+      expect([...new Set(all.toReversed().flatMap(r => first(r).events).map((e: any) => e.event_ts.slice(0, 10)))]).toEqual(Array.from({ length: 200 }, (_, i) => day(i)));
+    });
+  }, 60_000);
+
+  test('a page\'s text goes out once, a huge page comes line by line, and saves that wait keep their texts within reach', async () => {
+    const page = { slug: 'notes/kettle', source_id: 's', revision: 'r1' };
+    const lines = Array.from({ length: 20_000 }, (_, i) => `Line ${i + 1}: she fills the kettle again.\n`);
+    let isHuge = false;
+    const text = 'She fills the kettle.\n'.repeat(4000);
+    const waits = Array.from({ length: 5 }, (_, i) => ({ request_id: `w${i}`, source_id: 's', pages: [{ slug: slug(i), held: text.slice(0, 15_000), before: null, now: 'Now', revision: 'r1' }] }));
+    done = ({ name, params: p }) => {
+      if (name === 'list_write_conflicts') return { conflicts: waits };
+      if (p.lines) return { ...page, body: 'window', window: { text: lines.slice(p.lines.from - 1, p.lines.from - 1 + p.lines.count).join(''), line_start: p.lines.from, line_end: 0 }, truncated: true };
+      const all = isHuge ? lines.join('') : text;
+      return { ...page, compiled_truth: all, timeline: '', ...(p.include_content ? { content: `---\ntype: note\n---\n${all}` } : {}) };
+    };
+    await session(async call => {
+      expect(Object.keys(first(await call('get_page', { slug: 'notes/kettle' })))).toEqual(['slug', 'source_id', 'revision', 'compiled_truth', 'timeline']);
+      const edit = first(await call('get_page', { slug: 'notes/kettle', include_content: true }));
+      expect([Object.keys(edit), edit.content.endsWith(text)]).toEqual([['slug', 'source_id', 'revision', 'content'], true]);
+      isHuge = true;
+      const got = await call('get_page', { slug: 'notes/kettle' });
+      const { window, notices, compiled_truth } = first(got);
+      expect([size(got) <= 48_000, compiled_truth]).toEqual([true, undefined]);
+      expect(window.text).toBe(lines.slice(0, window.line_end).join(''));
+      const more = JSON.parse(notices[0].why.split('Next part: get_page ')[1]);
+      expect(more).toEqual({ slug: 'notes/kettle', source_id: 's', lines: { from: window.line_end + 1, count: window.line_end } });
+      expect(first(await call('get_page', more)).window.text).toStartWith(lines[window.line_end]!);
+      const list = await call('list_write_conflicts', {});
+      expect(size(list)).toBeLessThanOrEqual(48_000);
+      expect(first(list).conflicts.map((c: any) => [c.request_id, c.pages[0].slug, 'held' in c.pages[0]])).toEqual(waits.map((w, i) => [w.request_id, w.pages[0]!.slug, i < 2]));
+      expect(first(list).notices[0].why).toContain('get_write_request {"request_id":"w2"}');
+    });
   }, 60_000);
 });
 

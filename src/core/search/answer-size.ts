@@ -21,6 +21,8 @@ export const ANSWER_BYTES_KEY = 'mcp.answer_bytes';
 export const DEFAULT_ANSWER_BYTES = 24_000;
 /** The most any answer holds, whatever sizes the caller passed; the rest up to 48,000 is room for notices. */
 export const MAX_ANSWER_BYTES = 45_000;
+/** What Claude Code shows of a tool that says so in `tools/list` (`anthropic/maxResultSizeChars`): the most it accepts, for the tools that return the text the caller named, whole. */
+export const WHOLE_TEXT_RESULT_CHARS = 500_000;
 /** Below this the saved-facts notice (up to 4,000 characters) and the first row would not both fit. */
 export const MIN_ANSWER_BYTES = 10_000;
 
