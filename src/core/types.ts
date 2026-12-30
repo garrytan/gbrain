@@ -360,6 +360,8 @@ export interface PageFilters {
   slugPrefix?: string;
   /** More literal prefixes whose pages are listed too, with `slugPrefix`: one name stored under another spelling (see ops/slug-params.ts). */
   slugPrefixAlso?: string[];
+  /** Only slugs that fit one of these patterns, where `*` is any run of characters and all else is literal. */
+  slugPatterns?: string[];
   /** Literal slug prefixes to omit before ordering/pagination. Opt-in: ordinary listings remain unrestricted. */
   excludeSlugPrefixes?: string[];
   /**

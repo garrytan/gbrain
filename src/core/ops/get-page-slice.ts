@@ -72,9 +72,9 @@ export interface PartOfMany {
   /** Filled by the read: the page it read. */
   pageId?: number;
 }
-/** Does `slug` ask for many pages: a list, or a common beginning ending in `*`? */
+/** Does `slug` ask for many pages: a list, or a pattern with `*`? */
 export function namesManyPages(p: Record<string, unknown>): boolean {
-  return Array.isArray(p.slug) || (typeof p.slug === 'string' && p.slug.endsWith('*') && !(PART_OF_MANY in p));
+  return Array.isArray(p.slug) || (typeof p.slug === 'string' && p.slug.includes('*') && !(PART_OF_MANY in p));
 }
 export const partOfMany = (p: Record<string, unknown>): PartOfMany | undefined => (p as Record<symbol, PartOfMany | null | undefined>)[PART_OF_MANY] ?? undefined;
 

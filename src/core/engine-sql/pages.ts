@@ -578,6 +578,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       : slugPrefix
       ? sqlFragment`AND p.slug LIKE ${slugPrefix.replace(/[\\%_]/g, (c) => '\\' + c) + '%'} ESCAPE '\\'`
       : sqlFragment``;
+    const patternCondition = filters?.slugPatterns?.length
+      ? sqlFragment` AND p.slug LIKE ANY(${filters.slugPatterns.map(pattern => pattern.replace(/[\\%_]/g, (c) => '\\' + c).replaceAll('*', '%'))}::text[])`
+      : sqlFragment``;
     // Search fallbacks must exclude before LIMIT: post-filtering can lose the
     // entire evidence floor when newer excluded pages occupy every slot.
     const excludedSlugs = filters?.excludeSlugPrefixes?.filter(prefix => prefix.length > 0) ?? [];
@@ -631,7 +634,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       const { rows } = await exec.run(sqlFragment`
         SELECT ${columns}, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso FROM pages p
         ${tagJoin}
-        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition}${trustCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
+        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${patternCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition}${trustCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
         ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}
       `);
       if (!filters?.listColumnsOnly && !filters?.omitBodies) {

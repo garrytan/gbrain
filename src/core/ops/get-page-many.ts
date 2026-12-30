@@ -1,12 +1,12 @@
 /**
- * get_page over many pages: `slug` as a list of names, or a common beginning ending in `*`.
+ * get_page over many pages: `slug` as a list of names, or a pattern in which `*` stands for any text (`chats/2026-*`).
  *
  * A summary over a hundred chats needs the same extract of every page. One call per page made the agent write a hundred
  * calls and read the envelope of each answer; here one call reads them all and answers with the text alone.
  *
  * Every page is read by get_page's own single-page handler, so who may read what is decided in one place. A page the
- * caller may not read answers exactly as a page that does not exist: named, it is in `not_found`; under a beginning, it is
- * neither listed nor counted. A beginning lists the pages with the filters of that same read.
+ * caller may not read answers exactly as a page that does not exist: named, it is in `not_found`; under a pattern, it is
+ * neither listed nor counted. A pattern lists the pages with the filters of that same read.
  *
  * The answer holds what fits (`MAX_ANSWER_BYTES`, more on request with max_bytes). It says which pages it covers, which
  * had no match, and `next` is the call for the rest. The cursor is a position only: scope and access are resolved anew on
@@ -31,7 +31,7 @@ type Params = Record<string, unknown>;
 type ReadPage = (ctx: OperationContext, p: Params) => Promise<unknown>;
 type Fields = Record<string, unknown>;
 
-/** Names one call takes, and pages one call lists under a beginning. */
+/** Names one call takes, and pages one call lists for a pattern. */
 const MAX_PAGES = 1000;
 /** Pages read at once. */
 const PARALLEL = 8;
@@ -52,7 +52,7 @@ const SAID_ONCE = ['source_id', 'trust_tier', 'quoted'] as const;
 interface Position {
   /** The entry of `slug` to read next. */
   i: number;
-  /** Under a beginning: the last page covered, as [slug, source]. */
+  /** Under a pattern: the last page covered, as [slug, source]. */
   after?: [string, string];
   /** Pages covered by the calls before. */
   done: number;
@@ -85,16 +85,30 @@ function decode(ctx: OperationContext, raw: unknown): Position {
 function parseEntries(ctx: OperationContext, slug: unknown): string[] {
   const entries = (Array.isArray(slug) ? slug : [slug]) as unknown[];
   if (!entries.length || entries.length > MAX_PAGES || entries.some(e => typeof e !== 'string' || !e.trim())) {
-    throw invalidParam(ctx, 'get_page', 'slug', `get_page: slug is one page, a list of 1 to ${MAX_PAGES} pages, or a common beginning ending in *.`, { example: ['notes/2026-*'] });
+    throw invalidParam(ctx, 'get_page', 'slug', `get_page: slug is one page, a list of 1 to ${MAX_PAGES} pages, or a pattern with *.`, { example: ['notes/2026-*'] });
   }
   return [...new Set(entries as string[])];
 }
 
-/** The beginnings `entry` names (each spelling a page may be stored under), or null for the name of one page. */
-function beginnings(entry: string): string[] | null {
-  if (!entry.endsWith('*')) return null;
-  const typed = legacySpellings(entry).map(s => s.slice(0, -1));
-  return [...new Set(typed.flatMap(s => [normalizeSlug(s), s, s.toLowerCase()]))];
+/** The patterns `entry` stands for (each spelling a page may be stored under), or null for the name of one page. */
+function patterns(entry: string): string[] | null {
+  if (!entry.includes('*')) return null;
+  const beginning = (s: string) => s.indexOf('*') === s.length - 1 ? [`${normalizeSlug(s.slice(0, -1))}*`] : [];
+  return [...new Set(legacySpellings(entry).flatMap(s => [...beginning(s), s, s.toLowerCase()]))];
+}
+
+/** Does `slug` fit `pattern`, as SQL LIKE reads it with `*` for `%`? */
+function fits(slug: string, pattern: string): boolean {
+  const [first, ...rest] = pattern.split('*');
+  if (!slug.startsWith(first!)) return false;
+  const last = rest.pop()!;
+  let at = first!.length;
+  for (const part of rest) {
+    const found = slug.indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
+  }
+  return slug.length - last.length >= at && slug.endsWith(last);
 }
 
 /** One line of names, cut to a readable length with the count of the rest. */
@@ -122,9 +136,9 @@ function rowOf(r: Fields, asked: string): Fields {
 
 export async function readManyPages(ctx: OperationContext, p: Params, readPage: ReadPage, readExact: ReadPage): Promise<unknown> {
   const onePage = ONE_PAGE.find(key => p[key] !== undefined && p[key] !== false) ?? (['none', 'outline'].includes(String(p.body)) ? 'body' : undefined);
-  const beginning = typeof p.slug === 'string' && !String(p.cursor ?? '').startsWith(CURSOR);
-  if (beginning) {
-    // A name that really ends in * is that page, read as any other.
+  const pattern = typeof p.slug === 'string' && !String(p.cursor ?? '').startsWith(CURSOR);
+  if (pattern) {
+    // A name that really holds a * is that page, read as any other.
     try { return await readPage(ctx, { ...p, [PART_OF_MANY]: null }); } catch (e) { if (!notFound(e) || onePage) throw e; }
   }
   if (onePage) throw invalidParam(ctx, 'get_page', onePage, `get_page: ${onePage} reads one page. Leave it out to read many, or name one page.`, { call: 'get_page {"slug": ["notes/2026-*"], "grep": "widget"}' });
@@ -141,7 +155,7 @@ export async function readManyPages(ctx: OperationContext, p: Params, readPage: 
   const scope = federatedSearchScope(ctx, sourceIdParam);
   await assertExplicitSourceLive(ctx, sourceIdParam);
   const { targets, more } = await listTargets(ctx, p, entries, at, scope);
-  if (beginning && !targets.length) throw pageNotFoundError(ctx, p.slug as string, { includeDeleted: false, sourceIdParam });
+  if (pattern && !targets.length) throw pageNotFoundError(ctx, p.slug as string, { includeDeleted: false, sourceIdParam });
 
   const room = await windowBudget(ctx, typeof p.max_bytes === 'number' ? p.max_bytes : undefined, MAX_ANSWER_BYTES);
   const textRoom = Math.max(1_000, room - AROUND_BYTES);
@@ -230,7 +244,7 @@ export async function readManyPages(ctx: OperationContext, p: Params, readPage: 
   const upTo = Math.min(total, at.done + covered + (next?.part ? 1 : 0));
   const byName = targets.some(t => t.listed);
   const result = {
-    covered: `Pages ${Math.min(at.done + 1, upTo)}-${upTo} of ${more ? `more than ${total}` : total}, ${byName ? 'a common beginning in order of name' : 'in the order asked'}.`,
+    covered: `Pages ${Math.min(at.done + 1, upTo)}-${upTo} of ${more ? `more than ${total}` : total}, ${byName ? 'in order of name' : 'in the order asked'}.`,
     ...(next ? { next: nextCall(p, entries, next) } : {}),
     ...(noMatch.length ? { no_match: nameLine(noMatch) } : {}),
     ...(missing.length ? { not_found: nameLine(missing) } : {}),
@@ -251,21 +265,21 @@ function nextCall(p: Params, entries: string[], at: Position): Fields {
 
 type Scope = ReturnType<typeof federatedSearchScope>;
 
-/** The pages this call may read, in order, and where the listing stopped when a beginning has more than a call lists. */
+/** The pages this call may read, in order, and where the listing stopped when a pattern has more than a call lists. */
 async function listTargets(ctx: OperationContext, p: Params, entries: string[], at: Position, scope: Scope): Promise<{ targets: Target[]; more?: { entry: number; after?: [string, string] } }> {
   const targets: Target[] = [];
   const filters = { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), minTrust: (await resolveReadEligibility(ctx, { minTrust: p.min_trust })).floor };
-  const starts = entries.map(beginnings);
+  const asked = entries.map(patterns);
   for (let entry = at.i; entry < entries.length; entry++) {
-    const prefixes = starts[entry];
-    if (!prefixes) { targets.push({ slug: entries[entry]!, entry, listed: false }); continue; }
+    const slugPatterns = asked[entry];
+    if (!slugPatterns) { targets.push({ slug: entries[entry]!, entry, listed: false }); continue; }
     if (targets.length >= MAX_PAGES) return { targets, more: { entry } };
     const after = entry === at.i ? at.after : undefined;
     const rows: Page[] = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({
-      ...(prefixes[0] ? { slugPrefix: prefixes[0], slugPrefixAlso: prefixes.slice(1) } : {}), sort: 'slug', listColumnsOnly: true, limit: MAX_PAGES + 1,
+      slugPatterns, sort: 'slug', listColumnsOnly: true, limit: MAX_PAGES + 1,
       ...(after ? { slugAfter: after[0], slugAfterSource: after[1] } : {}), ...filters, ...scope,
     });
-    const earlier = (slug: string) => entries.slice(0, entry).some((e, k) => starts[k]?.some(s => slug.startsWith(s)) || e === slug);
+    const earlier = (slug: string) => entries.slice(0, entry).some((e, k) => asked[k]?.some(pattern => fits(slug, pattern)) || e === slug);
     for (const row of rows.slice(0, MAX_PAGES)) if (!earlier(row.slug)) targets.push({ slug: row.slug, source_id: row.source_id, entry, listed: true });
     if (rows.length > MAX_PAGES) {
       const end = rows[MAX_PAGES - 1]!;

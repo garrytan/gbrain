@@ -1,5 +1,5 @@
 /**
- * get_page over many pages: a list of slugs, or a common beginning ending in `*`.
+ * get_page over many pages: a list of slugs, or a pattern with `*`.
  *
  * 1. What it protects: one call reads the same extract of every page the caller may read, says which pages it covers,
  *    which had no match and how to get the rest, and drops nothing in silence; a page the caller may not read is the same
@@ -82,11 +82,11 @@ for (const kind of testBackends()) {
     }, 120_000);
     afterAll(async () => { await close?.(); });
 
-    test('a common beginning reads the matching lines of every page in one call, in order of name', async () => {
+    test('a pattern reads the matching lines of every page in one call, in order of name', async () => {
       const r = await get({ slug: 'chats/2026-*', grep: '**User:**' });
       expect(r.pages.map((p: Answer) => p.slug)).toEqual(Array.from({ length: 20 }, (_, i) => day(i + 1)));
       expect(r.pages[4].text).toBe('[1] **User:** question 5-0 about widget-co\n\n[5] **User:** question 5-1 about widget-co\n\n[9] **User:** question 5-2 about widget-co');
-      expect(r.covered).toBe('Pages 1-21 of 21, a common beginning in order of name.');
+      expect(r.covered).toBe('Pages 1-21 of 21, in order of name.');
       expect(r.no_match).toBe('chats/2026-01-21');
       expect(r.source_id).toBe('default');
       expect(r.next).toBeUndefined();
@@ -110,9 +110,18 @@ for (const kind of testBackends()) {
       expect((await get({ slug: 'CHATS/2026-01-0*', grep: '-0 about' })).pages.length).toBe(9);
     });
 
+    test('a * anywhere stands for any text, and nothing else in a pattern does', async () => {
+      expect((await get({ slug: 'chats/*-01-1*', grep: 'question' })).pages.map((p: Answer) => p.slug)).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19].map(day));
+      expect((await get({ slug: '*/a', section: 'Goals' })).pages.map((p: Answer) => p.slug)).toEqual(['plans/a']);
+      expect((await get({ slug: ['*-01-0*', 'chats/*5', '*'], grep: 'question 1' })).covered).toStartWith('Pages 1-');
+      const list = (await get({ slug: ['chats/2026-01-*3', 'chats/*-13'], grep: '-0 about' })).pages.map((p: Answer) => p.slug);
+      expect(list).toEqual([day(3), day(13)]);
+      for (const slug of ['chats/2026_01-*', 'chats/2026-0%*']) expect((await refusal(get({ slug }))).code).toBe('page_not_found');
+    });
+
     test('a page the caller may not read counts as one that does not exist', async () => {
-      expect((await get({ slug: 'chats/2026-*', grep: 'question' })).covered).toBe('Pages 1-21 of 21, a common beginning in order of name.');
-      expect((await get({ slug: 'chats/2026-*', grep: 'question' }, ctx({ remote: false, transport: undefined }))).covered).toBe('Pages 1-22 of 22, a common beginning in order of name.');
+      expect((await get({ slug: 'chats/2026-*', grep: 'question' })).covered).toBe('Pages 1-21 of 21, in order of name.');
+      expect((await get({ slug: 'chats/2026-*', grep: 'question' }, ctx({ remote: false, transport: undefined }))).covered).toBe('Pages 1-22 of 22, in order of name.');
       const hidden = await get({ slug: [day(1), 'chats/2026-01-22'], grep: 'question' });
       const none = await get({ slug: [day(1), 'chats/2026-01-99'], grep: 'question' });
       expect(JSON.stringify(hidden).replaceAll('2026-01-22', '2026-01-99')).toBe(JSON.stringify(none));
@@ -126,7 +135,7 @@ for (const kind of testBackends()) {
       const parts = await all({ slug: 'chats/2026-*', grep: 'question', max_bytes: 6_000 }, 6_000);
       expect(parts.length).toBeGreaterThan(1);
       expect(parts.flatMap(r => r.pages.map((p: Answer) => p.slug))).toEqual(Array.from({ length: 20 }, (_, i) => day(i + 1)));
-      expect(parts.at(-1)!.covered).toEndWith('-21 of 21, a common beginning in order of name.');
+      expect(parts.at(-1)!.covered).toEndWith('-21 of 21, in order of name.');
       expect(parts.map(r => r.no_match).filter(Boolean)).toEqual(['chats/2026-01-21']);
       const named = await all({ slug: Array.from({ length: 20 }, (_, i) => day(i + 1)), max_bytes: 6_000 }, 6_000);
       expect(named.flatMap(r => r.pages).length).toBe(20);
@@ -180,7 +189,7 @@ for (const kind of testBackends()) {
       const both = await get({ slug: 'shared/*', grep: 'needle' }, grant(['team-a', 'team-b']));
       expect(both.pages.map((p: Answer) => [p.slug, p.source_id])).toEqual([['shared/one', 'team-a'], ['shared/one', 'team-b'], ['shared/two', 'team-a'], ['shared/two', 'team-b']]);
       const one = await get({ slug: 'shared/*', grep: 'needle' }, grant(['team-b']));
-      expect(one.covered).toBe('Pages 1-2 of 2, a common beginning in order of name.');
+      expect(one.covered).toBe('Pages 1-2 of 2, in order of name.');
       expect(JSON.stringify(one)).not.toContain('team-a');
     });
 
@@ -189,7 +198,7 @@ for (const kind of testBackends()) {
       const r = await get({ slug: 'chats/2026-*', grep: 'question', min_trust: 'operator_curated' });
       const single = await get({ slug: day(7), min_trust: 'operator_curated' }).then(() => true, () => false);
       expect(r.pages.some((p: Answer) => p.slug === day(7))).toBe(single);
-      expect(r.covered).toBe(`Pages 1-${single ? 21 : 20} of ${single ? 21 : 20}, a common beginning in order of name.`);
+      expect(r.covered).toBe(`Pages 1-${single ? 21 : 20} of ${single ? 21 : 20}, in order of name.`);
     });
   });
 }
@@ -239,7 +248,7 @@ for (const kind of testBackends()) {
         for (const slug of slugs) if (!(await call(who, { slug })).error) single.push(slug);
         const many = (await call(who, { slug: 'logs/*' })).json;
         expect(many.pages.map((p: Answer) => p.slug)).toEqual(single);
-        expect(many.covered).toBe(`Pages 1-${single.length} of ${single.length}, a common beginning in order of name.`);
+        expect(many.covered).toBe(`Pages 1-${single.length} of ${single.length}, in order of name.`);
         const named = (await call(who, { slug: slugs })).json;
         expect(named.pages.map((p: Answer) => p.slug)).toEqual(single);
         expect(named.not_found ?? '').toBe(slugs.filter(s => !single.includes(s)).join(', '));
