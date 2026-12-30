@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from '../spawn.ts';
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
@@ -52,7 +52,10 @@ export interface PhysicalRootReservation {
   /** #7671: set when this folder was taken over as a copy (checkout-copy.ts); the database names the same value (`WorktreeBinding.adoption`). */
   adoption?: string;
 }
-export interface PhysicalRootStamp { version: 1; token: string; brainId: string; worktreeId: string; root: string; device: string; inode: string; birth: string; }
+export interface PhysicalRootStamp { version: 1; token: string; brainId: string; worktreeId: string; root: string; device: string; inode: string; birth: string;
+  /** The reservation's `adoption`, so a reservation that is written again from the stamp still says which takeover this folder holds. */
+  adoption?: string;
+}
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value);
 export function physicalRootError(message = 'The physical checkout identity changed or belongs to another owner.'): OperationError {
   return new OperationError('recovery_required', message, 'Use verified writer transfer or source recovery; do not remove ownership markers to claim this path.');
@@ -103,8 +106,9 @@ function createPrivate(path: string, value: unknown): boolean {
   let fd: number;
   try { fd = openSync(path, 'wx', 0o600); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw physicalRootError('Cannot reserve the physical checkout privately.'); }
-  try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); }
-  finally { closeSync(fd); }
+  let written = false;
+  try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); written = true; }
+  finally { closeSync(fd); if (!written) rmSync(path, { force: true }); } // a full disk leaves no half record that refuses every later write
   flushDirectory(dirname(path));
   return true;
 }
@@ -207,11 +211,12 @@ export function assertNoPhysicalRootOverlap(root: string): void {
   };
   visit(root);
 }
+const adoptionOf = (record: { adoption?: string }) => record.adoption === undefined ? {} : { adoption: record.adoption };
 export function writePhysicalRootStamp(directory: string, reservation: PhysicalRootReservation): void {
   const info = statSync(directory, { bigint: true });
   if (!info.isDirectory()) throw physicalRootError();
   const stampFor = (live: { dev: bigint; ino: bigint; birthtimeNs: bigint }): PhysicalRootStamp => ({ version: 1, token: reservation.token, brainId: reservation.brainId,
-    worktreeId: reservation.worktreeId, root: reservation.root, device: live.dev.toString(), inode: live.ino.toString(), birth: live.birthtimeNs.toString() });
+    worktreeId: reservation.worktreeId, root: reservation.root, device: live.dev.toString(), inode: live.ino.toString(), birth: live.birthtimeNs.toString(), ...adoptionOf(reservation) });
   const marker = join(directory, PHYSICAL_ROOT_MARKER);
   createPrivate(marker, stampFor(info));
   // #6501 belt-and-braces: the stamp records what the directory reports after the marker landed in it.
@@ -411,12 +416,15 @@ export function physicalRootDirectoryChangedError(sourceId?: string, root?: stri
   if (sourceId) error.fix = confirmFolderFix(sourceId, root);
   return error;
 }
+/** Refusals that the owner's next locked write lifts by itself once the database confirms that this host owns the checkout (`lockWorktree`). */
+export const REPAIRED_BY_WRITE: readonly string[] = ['physical_root_device_changed', 'ownership_reservation_missing'];
 /**
  * Whether another folder was taken over for this worktree since: two computers can hold copies of one checkout and answer
- * to one host id, and only the one taken over last may write. A later writer transfer starts a new epoch, which ends the record.
+ * to one host id, and only the one taken over last may write. A later writer transfer starts a new epoch and names its folder again.
  */
 export function takenOverElsewhere(binding: { local_path: string | null; owner_epoch: string | number; adoption?: string | null }): boolean {
-  return !!binding.local_path && !!binding.adoption?.startsWith(`${binding.owner_epoch}:`) && readPhysicalRootReservation(binding.local_path)?.adoption !== binding.adoption;
+  return !!binding.local_path && !!binding.adoption?.startsWith(`${binding.owner_epoch}:`)
+    && (readPhysicalRootReservation(binding.local_path) ?? lostReservationStamp(binding.local_path))?.adoption !== binding.adoption;
 }
 /**
  * Whether a write or its follow-up work belongs to another process: the folder was taken over elsewhere, or (`shared`, a
@@ -513,12 +521,12 @@ export function adoptTransferredRootStamp(directory: string, reservation: Physic
   const path = join(directory, PHYSICAL_ROOT_MARKER);
   const previous = readPrivate(path) as PhysicalRootStamp | null;
   if (previous && (previous.brainId !== reservation.brainId || previous.worktreeId !== reservation.worktreeId)) throw physicalRootError();
-  if (previous) {
+  if (previous && previous.adoption === reservation.adoption) {
     try { assertPhysicalRootStamp(directory, reservation); return; } catch {}
   }
   const info = statSync(directory, { bigint: true });
   const stamp: PhysicalRootStamp = { version: 1, token: reservation.token, brainId: reservation.brainId, worktreeId: reservation.worktreeId,
-    root: reservation.root, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() };
+    root: reservation.root, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString(), ...adoptionOf(reservation) };
   const temporary = `${path}.${temporaryToken}.tmp`;
   let created = false;
   try {
@@ -582,7 +590,7 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
   if (existing && existing.brainId === reservation.brainId && existing.worktreeId === reservation.worktreeId && existing.token === reservation.token) replacePhysicalRootReservation(target, existing, reservation);
   else if (existing) throw physicalRootError('Another reservation already names the relocated directory.');
   if (!existing && !createPrivate(physicalRootReservationPath(target), reservation)) throw physicalRootError();
-  replacePrivate(join(target, PHYSICAL_ROOT_MARKER), { ...records.stamp, root: target, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() });
+  replacePrivate(join(target, PHYSICAL_ROOT_MARKER), { ...records.stamp, root: target, device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString(), ...adoptionOf(reservation) });
   assertPhysicalRootStamp(target, reservation);
   if (recorded !== target) for (const directory of new Set([dirname(recorded), dirname(target)])) removeReservation(directory, recorded);
   try {
@@ -593,8 +601,9 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
 }
 /**
  * #10260: the stamp in `root` when the reservation beside `root` is gone and the stamp still names `root` and this exact
- * directory (device, inode and birth time all equal), else null: the state the plain self-transfer repairs. `brainId`
- * and `worktreeId`, when given, must match too. Refusal evidence only; the self-transfer verifies ownership itself.
+ * directory (inode and birth time equal; the device too where the filesystem reports no birth time), else null: the state
+ * the owner's next write (`restoreLostReservation`) or the plain self-transfer repairs. `brainId` and `worktreeId`, when
+ * given, must match too. Refusal evidence only; whoever repairs it verifies ownership itself.
  */
 export function lostReservationStamp(root: string, identity: { brainId?: string; worktreeId?: string } = {}): PhysicalRootStamp | null {
   try {
@@ -603,7 +612,7 @@ export function lostReservationStamp(root: string, identity: { brainId?: string;
     if (!stamp || stamp.root !== root || identity.brainId !== undefined && stamp.brainId !== identity.brainId
       || identity.worktreeId !== undefined && stamp.worktreeId !== identity.worktreeId) return null;
     const info = statSync(root, { bigint: true });
-    return info.isDirectory() && stamp.device === info.dev.toString() && stamp.inode === info.ino.toString() && stamp.birth === info.birthtimeNs.toString() ? stamp : null;
+    return info.isDirectory() && (stamp.device === info.dev.toString() || info.birthtimeNs !== 0n) && stamp.inode === info.ino.toString() && stamp.birth === info.birthtimeNs.toString() ? stamp : null;
   } catch (error) {
     if (error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
     return null;

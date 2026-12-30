@@ -34,6 +34,7 @@ import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from
 import { pageReadFilter } from './read-policy-sql.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { safeSplitIndex } from '../text-safe.ts';
+import { strikeWithdrawnFacts } from '../page-state/snapshot.ts';
 import { chunkFenceMarker, loadFenceChunkOverlay, ownRowsOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
@@ -1043,6 +1044,15 @@ function selectionCost(b: Block, sel: Set<number>, tokenizer: 'cl100k' | 'heuris
   return { tokens, chars, size: b.byteCap ? bytes : chars };
 }
 
+/** What adding piece `i` (not in `sel`) changes selectionCost's `size` by: its text, plus the omission line it opens or minus the one it closes. */
+function addedSize(b: Block, sel: ReadonlySet<number>, i: number): number {
+  const { pieces } = b.doc;
+  const text = b.byteCap ? Buffer.byteLength(pieces[i].text, 'utf8') : pieces[i].text.length;
+  if (sel.size === 0) return text;
+  const joins = (sel.has(i - 1) && pieces[i - 1].run === pieces[i].run ? 1 : 0) + (sel.has(i + 1) && pieces[i + 1].run === pieces[i].run ? 1 : 0);
+  return text + (1 - joins) * EVIDENCE_OMISSION.length;
+}
+
 /**
  * The cap (explicit budget under `auto`, docs/evidence-delivery.md
  * "Explicit budgets"): global rank one first, cut to fit if it alone exceeds
@@ -1132,10 +1142,13 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       if (capped) { drop('breadth_cap'); continue; }
       const window = new Set(windowCandidates(b.doc, b.anchors, plan.window));
       const target = new Set(b.anchors[0]?.pieces ?? []);
+      // Priced piece by piece: recounting the whole selection per piece is quadratic in a page of short lines.
+      let size = selectionCost(b, target, tokenizer, omitTok).size;
       for (const i of enrichmentOrder(b)) {
         if (!window.has(i)) continue;
+        size += addedSize(b, target, i);
+        if (size > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) break;
         target.add(i);
-        if (selectionCost(b, target, tokenizer, omitTok).size > (b.byteCap ?? EVIDENCE_BLOCK_CHAR_CAP)) { target.delete(i); break; }
       }
       const sel = selectionCost(b, target, tokenizer, omitTok);
       const cost = b.titleTok + b.headerTok + sel.tokens - (b === lead ? floorOf(b, tokenizer).tokens : 0);
@@ -1238,6 +1251,7 @@ async function readEvidencePages(engine: BrainEngine, requests: ChunkWindowReque
     chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
     maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
   });
+  await strikeWithdrawnFacts((sql, params) => engine.executeRaw(sql, params), rows.filter(p => !p.segmented));
   for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
   return rows;
 }

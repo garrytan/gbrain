@@ -36,7 +36,7 @@ gbrain doctor                         # inspect diagnostics and expected empty-b
 
 Scaffolding creates editable skill files in your agent repo; it does not prove the harness loaded them, nor does it schedule entity capture, recurring jobs, or paid enrichment. Pull upstream improvements later with `gbrain skillpack reference <name>` or `gbrain skillpack reference --all --update-untouched` (`--dry-run` previews); strip legacy `skillpack install` fences once with `gbrain skillpack migrate-fence`.
 
-**GBrain doesn't install [gskills](https://github.com/garrytan/gskills)**, a separate set of agent skills for jobs like PDFs, slides and QR codes. To add them, follow the [gskills quickstart](https://github.com/garrytan/gskills#quickstart); GBrain works without them.
+**[GSkills](https://github.com/garrytan/gskills)** is a separate set of agent skills for jobs like research, fact checks, saving web pages and turning books into notes. On a new install, `gbrain setup claude-code` or `gbrain setup codex` adds it too; add it to an existing one with `gbrain setup claude-code --gskills` ([how, and how to leave it out](guides/setup.md#gskills)). For other agents, follow the [GSkills quickstart](https://github.com/garrytan/gskills#quickstart). GBrain works without it.
 
 To upgrade later, use the [memory-only upgrade path](#memory-only-upgrades) unless services and provider work were deliberately configured (non-TTY runs skip interactive prompts, not all side effects).
 
@@ -160,7 +160,7 @@ Full identity workspaces (`gbrain bootstrap`) use `gbrain bootstrap verify`. On 
 
 This crash (often after a macOS upgrade) is **not** a macOS/WASM incompatibility — an unclean shutdown tore the data dir's WAL and replay fails. Recovery ladder (full details in [docs/ENGINES.md](ENGINES.md#troubleshooting-startup-abort-runtimeerror-aborted)):
 
-1. **Auto-repair (default):** run any gbrain command — gbrain resets the WAL in place (preserving data and backup), then run `gbrain doctor`.
+1. **Auto-repair (default):** run any gbrain command — gbrain copies the brain folder, resets the WAL and rebuilds the indexes, then run `gbrain doctor`.
 2. **Manual repair:** `gbrain pglite-repair --dry-run`, then `gbrain pglite-repair --yes`.
 3. **Restore or start over:** restore an archive from `gbrain backup create` if you have one. Otherwise `gbrain reinit-pglite` moves the damaged brain aside, starts an empty one and prints how to add your note folders again.
 4. **Switch engines:** Supabase or native Homebrew Postgres + pgvector.

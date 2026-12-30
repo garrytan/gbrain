@@ -34,7 +34,7 @@ const audit = 'cli:extract-conversation-facts:terminal:v2';
  * ids; fact+row_num is unique within a case's seeded set); `created_at` -> 'engine-stamped' (the insert
  * wall clock differs per arm); a non-null `expired_at` -> 'expired' (an engine `now()` stamp differs per
  * arm — a case with a seeded, deterministic expiry asserts that instant inline, exactly, before returning
- * the rows). The remaining date columns and every other field stay raw so a type or value mismatch
+ * the rows); `write_origin.replaced.at`, the same `now()` stamp, -> 'expired', and `write_origin.narrowed`, another one, -> 'narrowed'. The remaining date columns and every other field stay raw so a type or value mismatch
  * between arms shows in the returned shape.
  */
 const isoOrNull = (value: unknown): string | null => (value == null ? null : new Date(value as Date).toISOString());
@@ -44,8 +44,9 @@ function comparableFactRows(rows: ReadonlyArray<object>): unknown[] {
   const byId = new Map(rows.map((row) => [String(cell(row).id), key(row)]));
   return rows.map((raw) => {
     const row = cell(raw);
+    const origin = row.write_origin as { replaced?: { at?: string }; narrowed?: string } | null;
     return {
-      ...row, id: key(row), superseded_by: row.superseded_by == null ? null : (byId.get(String(row.superseded_by)) ?? 'unlisted'),
+      ...row, ...(origin?.replaced?.at || origin?.narrowed ? { write_origin: { ...origin, ...(origin.replaced?.at ? { replaced: { ...origin.replaced, at: 'expired' } } : {}), ...(origin.narrowed ? { narrowed: 'narrowed' } : {}) } } : {}), id: key(row), superseded_by: row.superseded_by == null ? null : (byId.get(String(row.superseded_by)) ?? 'unlisted'),
       created_at: 'engine-stamped', expired_at: row.expired_at == null ? null : 'expired',
       valid_from: isoOrNull(row.valid_from), valid_until: isoOrNull(row.valid_until),
       consolidated_at: isoOrNull(row.consolidated_at), embedded_at: isoOrNull(row.embedded_at),

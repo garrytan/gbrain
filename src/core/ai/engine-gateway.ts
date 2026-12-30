@@ -18,7 +18,7 @@ import { dropQueryEmbeddingsTagged } from './query-embed-cache.ts';
 import type { WidthChecks } from './embedding-answer-faults.ts';
 
 /** Each native SDK reads its base URL from this env name when it is not given one, so an engine always gives one. */
-const NATIVE_BASE_URL: Partial<Record<Recipe['implementation'], { env: string; url: string }>> = {
+export const NATIVE_BASE_URL: Partial<Record<Recipe['implementation'], { env: string; url: string }>> = {
   'native-openai': { env: 'OPENAI_BASE_URL', url: 'https://api.openai.com/v1' },
   'native-anthropic': { env: 'ANTHROPIC_BASE_URL', url: 'https://api.anthropic.com/v1' },
   'native-google': { env: 'GOOGLE_GENERATIVE_AI_BASE_URL', url: 'https://generativelanguage.googleapis.com/v1beta' },

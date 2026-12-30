@@ -39,8 +39,7 @@ default.
 - **The ask fires once.** On personal brains, `gbrain init` and the
   post-upgrade banner print a one-time `[AGENT]`-relayed disclosure + ask
   (sentinel `memory.auto_writeback_notice_shown`); declining is permanent.
-  `gbrain advisor` keeps a quiet reminder afterward — informational only,
-  never `--apply`-able: consent is never automated.
+  Without an answer it comes back at the next upgrade, nowhere else.
 - **Silence everywhere else:** shared/unknown brains, mounted team brains,
   thin clients, remote MCP callers, and any classifier failure.
 - Explicitly enabling on a shared-classified brain works (operator
@@ -108,7 +107,13 @@ the file's claim and before any provider call:
   places the off-period turns (they are skipped by hash, not only as a leading
   run). Dream synthesis reads the same transcripts without those turns, and
   skips a transcript that holds nothing else. A record written by another
-  brain sharing the corpus directory is ignored.
+  brain sharing the corpus directory is ignored. What counts is the setting at
+  the moment the session is saved (closed or compacted), not at the moment
+  something was said: if you turn writeback off in the middle of a session and
+  on again before that session is saved, what was said in between is read too.
+  Close the session before you turn writeback back on. A session forked from
+  one saved under `off` is a new session, and its copy of those turns is read
+  if writeback is on when the fork is saved.
 - **In-flight calls.** Facts from a capture lane carry their provenance into
   the fact request, and admission re-checks the gate (code
   `ambient_capture_off`). `off` applies to every capture-lane request admitted
@@ -211,7 +216,14 @@ the file's claim and before any provider call:
    `dream.synthesize.corpus_retention_days` (30 by default), names the folder,
    and gives the command that reads them. For a file gbrain has started to
    read it also says what that one waits for, and how to delete it. Delete
-   files you don't need yourself. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   files you don't need yourself. gbrain 0.60.817.0 to 0.60.894.0 left out
+   what you typed after a slash command (`/note Alice moved to Acme`) and
+   still marked the session as read; such a file is kept too, whatever its
+   age, and also when capture is switched off. The conversation archive,
+   where it is on, has the same text word for word. To have such a file read
+   again (this costs one read of that session), delete its `.ingested` and
+   `.progress` files and leave the `.txt`. `GBRAIN_SWEEP=0` turns every serve
+   sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's
@@ -279,10 +291,35 @@ captured as a fact about you.
   the dream `extract_atoms` phase) removes pastes from each of your turns
   before the extractor sees the text. An assistant reply that restates a
   pasted claim is still ordinary assistant text and can still be extracted.
-- **Retention.** Nothing is deleted. Transcripts, the session corpus files,
-  `gbrain transcripts ingest`, ambient recall and the dream `synthesize`
-  phase (which writes idea pages, not facts about you) still see the pasted
-  text with its tags.
+- **Saved session pages.** The steps that learn from a saved session page
+  (chronicle events, `propose_takes`, conversation facts and `extract_atoms`)
+  read it without the pastes too, so pasted text becomes no event, take, fact
+  or atom, about you or anyone else. What you typed after a long paste is read.
+- **Retention.** Nothing is deleted. The saved session page keeps the paste
+  with its tags and search still finds it. Transcripts, the session corpus
+  files, `gbrain transcripts ingest`, ambient recall and the dream
+  `synthesize` phase (which writes idea pages, not facts about you) still see
+  it too. `synthesize` may take ideas from pasted text, but it is told that
+  someone else wrote it, and a pasted quote presented as yours is removed from
+  the idea page.
+- **Earlier releases.** Upgrading does not remove what was already recorded
+  from a paste on a saved session page. When that page changes, it is read the
+  new way, and what is found replaces the facts, atoms and events recorded
+  from it before. `gbrain extract-conversation-facts --slug <page> --force`
+  does the same for one page's facts now, with a model call: it withdraws every
+  earlier fact from the page, facts you confirmed with `gbrain trust confirm`
+  included ([#13276](https://github.com/garrytan/gbrain/issues/13276)), and
+  records again what you typed. Two things stay: proposed takes, until you
+  reject them, and older records of a page where the new reading finds nothing
+  of that kind. List them and remove the wrong ones.
+- **Listing them.** No command picks out paste-derived records, but each one
+  names its page. For a page whose text holds `<pasted_content id=`:
+  `gbrain recall --session "cli:extract-conversation-facts:<page>"` lists its
+  facts, `gbrain list --type atom --where source_slug=<page>` its atoms, and
+  `gbrain takes propose` the waiting takes with their pages. An event
+  (`gbrain list --type event`) names its page in `event.depth`. Remove a wrong
+  one with `gbrain forget <fact-id>`, `gbrain takes propose --reject <id>` or
+  `gbrain delete <slug>`.
 - **Repair.** Facts extracted from pastes by releases before v0.60.30.0 stay
   active until removed. `gbrain repair captured-facts --include-ambiguous`
   lists likely paste-derived facts (a word-overlap heuristic against the
@@ -355,8 +392,8 @@ written, nothing from the session is saved (heartbeat reason
 whose speaker differs from the record (you resuming a worker's session, or
 another agent label) keeps the record and reports `speaker_mismatch`. An
 agent's `claude -p --continue` in a session already saved as yours saves
-nothing and reports `speaker_mismatch`, so your earlier turns stay yours. Agent claims are never promoted into your own takes by
-the consolidate phase and are not linked to entity pages as your statements.
+nothing and reports `speaker_mismatch`, so your earlier turns stay yours. Agent claims never
+become your own takes and are not linked to entity pages as your statements.
 
 Facts saved as yours before this marker existed can be re-attributed:
 `gbrain doctor` (`agent_session_facts`) counts them and `gbrain repair

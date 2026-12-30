@@ -59,6 +59,18 @@ export interface CredentialSecret {
   token?: string;
 }
 
+/** One GitHub source's yes. It is for the source created at that time, not for a later one with the same id, and for private repositories by GitHub's own number, not by a name another one can take over. */
+export interface GitHubSourceYes { source_created_at: string; private_repos: Array<{ id: number; name: string }> }
+
+/** A key or login GBrain Connect saved: the one address it may go to, and where a login renews and ends. */
+export interface ServiceLogin {
+  service_url: string;
+  token_endpoint?: string;
+  token_endpoint_auth_methods?: string[];
+  revocation_endpoint?: string;
+  resource?: string;
+}
+
 export interface CredentialMetaFields {
   /** Account identity, e.g. the Google account email. */
   account?: string;
@@ -82,6 +94,10 @@ export interface CredentialMetaFields {
   use_allowed_at?: string;
   /** When the owner last said no to that. It stays through a replacement or an import until they say yes. */
   use_declined_at?: string;
+  /** `github:default` only: the owner's yes per source (core/github-saved-key.ts). It lasts while the key stays switched on. */
+  github_sources?: Record<string, GitHubSourceYes & { allowed_at: string }>;
+  /** When the owner typed this key with the wish that GBrain uses it before a key from the environment or config.json, and the provider accepted it. A replacement needs the wish again. */
+  use_first_at?: string;
   last_refresh_ok_at?: string;
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
@@ -103,6 +119,8 @@ export interface CredentialMetaFields {
   last_verified_at?: string;
   /** ISO 8601 timestamp of the last observed use. */
   last_used_at?: string;
+  /** Present only on keys and logins saved by `gbrain services login`. */
+  service_login?: ServiceLogin;
 }
 
 export interface CredentialEntry {
@@ -627,16 +645,14 @@ export async function withVaultLockAsync<T>(
 const LEASE_WAIT_MS = 30_000;
 const LEASE_STALE_MS = 120_000;
 
-function readLease(leasePath: string): { pid?: number; nonce?: string } | null {
-  try { return JSON.parse(readFileSync(leasePath, 'utf-8')) as { pid?: number; nonce?: string }; } catch { return null; } // silent-read-ok: a lease file that is gone or half-written has no holder to judge; the caller retries the create
-}
-
 /**
  * The per-grant refresh lease: a lock file beside the vault, recording pid,
  * generation and a nonce, held across the network refresh so two refreshes,
  * in this process or another, never rotate one refresh token at once. It is
  * separate from the vault lock, which is never held across a network call.
- * A holder in this same process is waited for, never taken over.
+ * A holder in this same process is waited for, never taken over. A dead holder's
+ * lease is taken over under the same guard as the vault lock, so two waiters
+ * can't both remove it and both refresh.
  */
 async function acquireRefreshLease(vaultPath: string, id: string, generation: number): Promise<() => void> {
   const leasePath = `${vaultPath}.${createHash('sha256').update(id).digest('hex').slice(0, 12)}.lease`;
@@ -647,19 +663,16 @@ async function acquireRefreshLease(vaultPath: string, id: string, generation: nu
     try {
       const fd = openSync(leasePath, 'wx', 0o600);
       try { writeSync(fd, JSON.stringify({ pid: process.pid, generation, nonce, at: Date.now() })); } finally { closeSync(fd); }
-      return () => { if (readLease(leasePath)?.nonce === nonce) rmSync(leasePath, { force: true }); };
+      return () => { if (readLockOwner(leasePath)?.nonce === nonce) rmSync(leasePath, { force: true }); };
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST') throw new CredentialError('refresh_lease_busy', ` (${code ?? 'unknown error'})`, e);
     }
-    const holder = readLease(leasePath);
-    let age = 0;
-    try { age = Date.now() - statSync(leasePath).mtimeMs; } catch { continue; }
-    const dead = typeof holder?.pid === 'number' && holder.pid !== process.pid && !pidAlive(holder.pid);
-    if (dead || age > LEASE_STALE_MS) {
-      if (readLease(leasePath)?.nonce === holder?.nonce) rmSync(leasePath, { force: true });
-      continue;
-    }
+    const holder = readLockOwner(leasePath);
+    let mtimeMs = 0;
+    try { mtimeMs = statSync(leasePath).mtimeMs; } catch { continue; }
+    const dead = holder !== null && holder.pid !== process.pid && !pidAlive(holder.pid);
+    if ((dead || Date.now() - mtimeMs > LEASE_STALE_MS) && stealStaleLock(leasePath, holder, mtimeMs)) continue;
     if (Date.now() > deadline) throw new CredentialError('refresh_lease_busy', ` for ${id}`);
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -693,12 +706,13 @@ function usedKeysOrNull(vaultPath: string): Record<string, string> | null {
 
 export const OWNER_DETAILS = ['url', 'username', 'title', 'saved_as'] as const;
 
-/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key, and so do the details they saved with this one. */
+/** Writes `entry` (or, null, removes `id`). The owner's no carries over to the next key, and so do the details they saved with this one and the GitHub sources they allowed when both keys are switched on. */
 function setEntry(shape: VaultFileShape, id: string, entry: CredentialEntry | null): void {
   if (!entry) { delete shape.credentials[id]; return; }
   const before = shape.credentials[id]?.meta;
   const kept: Partial<CredentialMetaFields> = {};
   if (before?.use_declined_at && !entry.meta.use_allowed_at) kept.use_declined_at = before.use_declined_at;
+  if (before?.use_allowed_at && entry.meta.use_allowed_at && before.github_sources) kept.github_sources = before.github_sources;
   for (const field of OWNER_DETAILS) if (before?.[field] !== undefined) kept[field] = before[field];
   shape.credentials[id] = { ...entry, meta: { ...kept, ...entry.meta } };
 }
@@ -905,7 +919,8 @@ export class FileVaultBackend implements GrantVault {
     id: string,
     provider: string,
     account: string,
-    purgeClient: boolean,
+    /** 'account' removes only this account's own client and leaves provider-wide ones alone. */
+    purgeClient: boolean | 'account',
     expectedGeneration?: number | null,
   ): Promise<{ disconnected: boolean; purgedClient: boolean; removed: CredentialEntry | null }> {
     const acct = account.trim().toLowerCase();
@@ -947,7 +962,7 @@ export class FileVaultBackend implements GrantVault {
         shape.clients = shape.clients.filter((c) => {
           if (c.provider !== provider) return true;
           if (c.account === acct) return false;
-          if (c.account) return true;
+          if (c.account || purgeClient === 'account') return true;
           if (hasUnbound) return true;
           if (removedWideId) return c.client_id !== removedWideId || referencedWideIds.has(c.client_id);
           if (removed) return referencedWideIds.size > 0;
@@ -1042,12 +1057,14 @@ export class FileVaultBackend implements GrantVault {
   }
 
   /**
-   * Lets GBrain call the provider with a saved key, or stops it and keeps the key. Returns null when there is no such
-   * entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
+   * Lets GBrain call the provider with a saved key, or stops it and keeps the key. A stop also ends every GitHub
+   * source's yes. Returns null when there is no such entry. Counts as a new generation, so a save prepared before the switch is refused; `expectedGeneration` refuses a
    * yes that was given for a key replaced since.
    */
   setProviderKeyUse(id: string, allowed: boolean, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
-    return this.changeMeta(id, ({ use_allowed_at: _allowed, use_declined_at: _declined, ...meta }) => ({ ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString() }), expectedGeneration);
+    return this.changeMeta(id, ({ use_allowed_at: on, use_declined_at: _declined, github_sources, ...meta }) => ({
+      ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), ...(allowed && on && github_sources ? { github_sources } : {}),
+    }), expectedGeneration);
   }
 
   /** Changes what is saved about an entry and never its secret. Same generation rules as `setProviderKeyUse`; null when there is no such entry. */
@@ -1066,6 +1083,36 @@ export class FileVaultBackend implements GrantVault {
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       await this.write(shape, assertHeld);
       return entry;
+    });
+  }
+
+  /**
+   * The owner's yes or no (null) to one GitHub source reading with the saved key. A yes also switches the key on, for
+   * this source only. Returns null when no GitHub key is saved. Counts as a new generation; `expectedGeneration` refuses
+   * a yes that was being given while the key or any source's yes changed.
+   */
+  async setGitHubSourceUse(sourceId: string, yes: GitHubSourceYes | null, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
+    const id = 'github:default';
+    return this.locked(async (assertHeld) => {
+      const shape = await this.read();
+      const current = shape.credentials[id];
+      if (!current) return null;
+      const currentGen = grantGeneration(current);
+      if (expectedGeneration !== undefined && currentGen !== expectedGeneration) {
+        throw new CredentialError('vault_generation_changed', ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`);
+      }
+      const next = Math.max(currentGen ?? 0, shape.grant_generations?.[id] ?? 0) + 1;
+      const { [sourceId]: _before, ...others } = (current.meta.use_allowed_at && current.meta.github_sources) || {};
+      const now = new Date().toISOString();
+      const meta: CredentialMetaFields = { ...current.meta, github_sources: yes ? { ...others, [sourceId]: { ...yes, allowed_at: now } } : others, grant_generation: next };
+      if (yes && !meta.use_allowed_at) {
+        delete meta.use_declined_at;
+        meta.use_allowed_at = now;
+      }
+      shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
+      shape.credentials[id] = { ...current, meta };
+      await this.write(shape, assertHeld);
+      return shape.credentials[id]!;
     });
   }
 

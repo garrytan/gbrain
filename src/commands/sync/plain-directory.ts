@@ -4,6 +4,7 @@
  * brain, where the database is the record. There are no commits to diff, so a file removed from the directory keeps
  * its page (`gbrain delete` removes one), and no commit bookmark is written.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -95,11 +96,11 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     if (unreadable.report() > 0) return { ...empty, status: 'blocked_by_failures', added: files.length, failedFiles: unreadable.failures.length };
     return { ...empty, status: 'dry_run', added: files.length };
   }
-  const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  const keyless = tryLoadConfig()?.embedding_disabled === true || await readSwitch(engine, 'embedding_disabled', false);
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],
-      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), noticeRun: 'sync', syncedBefore: !firstSync, ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
+      { signal: opts.signal, sourceId, strategy: opts.strategy, exclude, includeHidden: opts.includeHidden, noExtract: opts.noExtract || Boolean(deferredSlugs), ...(deferredSlugs ? { onImportedSlugs: slugs => { for (const s of slugs) deferredSlugs.push(s); } } : {}), syncedBefore: !firstSync, ...(managed ? { plainDirectorySync: true, heldPaths: { has: isReservedSkillBundlePath } } : {}) });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
     // #7819: a --timeout stop is a resumable partial, as in the full Git import (sync/full.ts).
@@ -117,6 +118,5 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     const attribution = await maintenanceAttribution(engine);
     await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1', [sourceId]), attribution));
   }
-  return { ...empty, status: 'synced', ...(firstSync ? { firstSync: true } : {}), added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
-    ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}) };
+  return { ...empty, status: 'synced', ...(firstSync ? { firstSync: true } : {}), added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}) };
 }

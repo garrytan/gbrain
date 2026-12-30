@@ -1,3 +1,4 @@
+import { readSwitch, switchWord } from '../config-switches.ts';
 import { observationDateLine, observationDateRule } from '../ai/date-grounding.ts';
 import { isSpendHookStop } from '../spend-hook/setting.ts';
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
@@ -85,7 +86,7 @@ import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
 import { closedSlugs, privateTranscripts, withPrivateSources } from './dream-visibility.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { adoptHeldChild, childrenWithoutOutcome, drainPastRefresh, heldSynthesis, refreshPutOff, resumeHeldSynthesis, withRefreshHold } from './synthesize-held.ts';
-import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
+import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix, synthV2ChunkSuffixes } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
 // allow-list loader to filing-rules.ts (#2397); patterns.ts and the
@@ -101,6 +102,7 @@ import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
 import { PAGE_SLUG_SEG } from '../cjk.ts';
+import { charLimitForTokens, estimateTokens } from '../search/token-budget.ts';
 import { withChatPhase, estimateChatCostUsd } from '../ai/chat-usage.ts';
 import { verifyAndRepairDreamPages, normForGrounding, readVerifyEpoch, loadChildWriteEpochs, isDreamOwnedPage, type QuoteVerifyStats, type TranscriptForVerify } from './synthesize-verify.ts';
 import { loadDreamBreaker, synthBreakerRefusal } from './dream-breaker.ts';
@@ -109,6 +111,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
+import { pastedTextRule } from '../transcripts/pasted-turns.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
 // Slug grammar from validatePageSlug — shared via PAGE_SLUG_SEG (#738).
@@ -237,8 +240,9 @@ function warnUnknownModelOnce(model: string): void {
 // ── Hash-deterministic transcript chunker (D9) ────────────────────────
 
 /**
- * Split content into chunks at most maxChars long, picking boundaries via a
- * 3-tier ladder lifted from PR #748:
+ * Split content into chunks at most maxChars long and at most the tokens that
+ * budget stands for (maxChars / CHARS_PER_TOKEN, by estimateTokens; #12685).
+ * Boundaries come from a 3-tier ladder lifted from PR #748:
  *   1. `## Topic:` separators (matches the daily-aggregated transcript shape)
  *   2. `---` markdown HR markers
  *   3. nearest `\n` newline
@@ -267,26 +271,25 @@ function submitFailedReason(e: unknown): string {
 export function splitTranscriptByBudget(
   content: string,
   contentHash: string,
-  maxChars: number,
+  maxChars: number, maxTokens = Math.ceil(maxChars / CHARS_PER_TOKEN),
 ): string[] {
   if (maxChars <= 0) {
     throw new Error(`splitTranscriptByBudget: maxChars must be > 0, got ${maxChars}`);
   }
-  if (content.length <= maxChars) return [content];
-
   const hashInt = parseHashOffset(contentHash);
-  // Jitter window is the next 10% of budget after the 50% midpoint.
-  const jitterRange = Math.max(1, Math.floor(maxChars * 0.1));
-  const searchStart = Math.floor(maxChars * 0.5) + (hashInt % jitterRange);
-
   const out: string[] = [];
   let remaining = content;
-  while (remaining.length > maxChars) {
-    const split = findBoundary(remaining, maxChars, searchStart);
+  for (;;) {
+    const limit = charLimitForTokens(remaining, maxChars, maxTokens);
+    if (remaining.length <= limit) break;
+    // Jitter window is the next 10% of budget after the 50% midpoint.
+    const jitterRange = Math.max(1, Math.floor(limit * 0.1));
+    const searchStart = Math.floor(limit * 0.5) + (hashInt % jitterRange);
+    const split = findBoundary(remaining, limit, searchStart) || (remaining.codePointAt(0)! > 0xffff ? 2 : 1);
     out.push(remaining.slice(0, split));
     remaining = remaining.slice(split);
   }
-  if (remaining.length > 0) out.push(remaining);
+  if (remaining.length > 0 || !out.length) out.push(remaining);
   return out;
 }
 
@@ -799,7 +802,7 @@ async function runPhaseSynthesizeInner(
           for (const job of completedChildren?.get(t.filePath) ?? []) {
             children.push({ id: job.id, origin: 'reattached' });
             jobRawSource.set(job.id, t.filePath);
-            const chunk = job.idempotency_key.match(/:c(\d+)of\d+$/);
+            const chunk = job.idempotency_key.match(/:c(\d+)of\d+(?:t\d+)?$/);
             if (chunk) chunkInfo.set(job.id, { idx: Number(chunk[1]), hash6 });
           }
           continue;
@@ -815,7 +818,9 @@ async function runPhaseSynthesizeInner(
 
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
-      const chunks = splitTranscriptByBudget(synthesisText(t, maxCharsPerChunk), t.contentHash, maxCharsPerChunk);
+      const text = synthesisText(t, maxCharsPerChunk);
+      const chunks = splitTranscriptByBudget(text, t.contentHash, maxCharsPerChunk);
+      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(text, t.contentHash, maxCharsPerChunk, Infinity));
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget
@@ -841,9 +846,8 @@ async function runPhaseSynthesizeInner(
       // and must not be stranded for the rest of the 24h window.
       if (capActive && submittedToday + chunks.length > dailyCap) {
         const fileKeys = chunks.length > 1
-          ? chunks.map((_, i) =>
-              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
-              `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}:c${i}of${chunks.length}`)
+          ? chunkSuffixes.map(suffix =>
+              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}${suffix}`)
           : [`dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
               `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`];
         let existingKeys = 0;
@@ -916,13 +920,13 @@ async function runPhaseSynthesizeInner(
         config.originalsPrefix,
         config.mode,
         summaryDate,
-        config.attributionRules, config.dateGrounding,
+        config.attributionRules, config.dateGrounding, pastedTextRule(t.content, chunks, i, config.attributionRules ? 9 : 8),
       ));
       // One atomic check for the whole chunk set, priced per request so aggregate tokens never trigger long_prompt.
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
       const spend = synthMeter.check(buildBatchSubmitEstimate(
         subagentModel,
-        prompts.map(p => ({ estimatedInputTokens: Math.ceil(p.length / 4), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
+        prompts.map(p => ({ estimatedInputTokens: estimateTokens(p), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
         `synthesize:${basename(t.filePath)}`,
       ));
       if (!spend.allowed) {
@@ -958,7 +962,7 @@ async function runPhaseSynthesizeInner(
           `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
           `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
         const idempotency_key = isChunked
-          ? `${synthesisKey}:c${i}of${chunks.length}`
+          ? `${synthesisKey}${chunkSuffixes[i]}`
           : synthesisKey;
         // #4168 red-team: the phase is a FAN-OUT and children drain
         // sequentially with claim-time-anchored kill switches, so a single
@@ -1649,11 +1653,11 @@ export async function loadDreamNamespaces(
 }
 
 export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig> {
-  const enabledRaw = await engine.getConfig('dream.synthesize.enabled');
+  const enabledSetting = switchWord('dream.synthesize.enabled', await engine.getConfig('dream.synthesize.enabled'));
   const corpusDir = await engine.getConfig('dream.synthesize.session_corpus_dir');
   // v2: enabled defaults to true when corpus dir is configured, false otherwise.
   // Explicit enabled=false still wins for pausing synthesis without removing corpus config.
-  const enabled = enabledRaw === 'false' ? false : (enabledRaw === 'true' || !!corpusDir || await conversationPagesOptedIn(engine));
+  const enabled = enabledSetting ?? (!!corpusDir || await conversationPagesOptedIn(engine));
   const meetingTranscriptsDir = await engine.getConfig('dream.synthesize.meeting_transcripts_dir');
   const excludeStr = await engine.getConfig('dream.synthesize.exclude_patterns');
   // v0.28: resolveModel() unifies CLI flag > new key > deprecated key > models.default > env > fallback
@@ -1725,12 +1729,10 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
   // misconfigured pool can never self-starve the provider bucket.
   const inlineConcurrency = Math.max(1, Math.min(8,
     Math.floor(await getNumberConfig(engine, 'dream.synthesize.inline_concurrency', 1)) || 1));
-  // #4216: manifest default ON; only an explicit 'false'/'0'/'off' disables.
-  const linkManifestRaw = (await engine.getConfig('dream.synthesize.link_manifest'))?.trim().toLowerCase();
-  const linkManifest = !(linkManifestRaw === 'false' || linkManifestRaw === '0' || linkManifestRaw === 'off');
+  // #4216: manifest default ON; only an explicit off word disables.
+  const linkManifest = await readSwitch(engine, 'dream.synthesize.link_manifest', true);
   // F1b kill switch (same off-spelling contract as link_manifest).
-  const quoteVerifyRaw = (await engine.getConfig('dream.synthesize.quote_verify'))?.trim().toLowerCase();
-  const quoteVerify = !(quoteVerifyRaw === 'false' || quoteVerifyRaw === '0' || quoteVerifyRaw === 'off');
+  const quoteVerify = await readSwitch(engine, 'dream.synthesize.quote_verify', true);
   // #4216: mode default 'oneshot' (D1=A). loadOutputRoot pattern: unknown
   // values warn to stderr and fall back to the default rather than failing.
   const modeRaw = (await engine.getConfig('dream.synthesize.mode'))?.trim().toLowerCase();
@@ -1791,7 +1793,7 @@ export async function loadSynthConfig(engine: BrainEngine): Promise<SynthConfig>
     maxSubmissionsPerSourcePerDay,
     budgetUsd: parseBudgetUsd(await engine.getConfig('dream.synthesize.budget_usd'), DEFAULT_SYNTH_BUDGET_USD),
     allowUnpriced: await loadAllowUnpriced(engine),
-    attributionRules: (await engine.getConfig('dream.synthesize.attribution_rules'))?.trim() === 'true',
+    attributionRules: await readSwitch(engine, 'dream.synthesize.attribution_rules', false),
     dateGrounding: await isConsumerDateGroundingOn(engine, 'synthesis'),
     cooldownHours,
     maxPromptTokens,
@@ -2277,14 +2279,14 @@ export interface ParsedSynthV2Key {
 }
 
 /**
- * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>]`
+ * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t<split>]]`
  * idempotency key. Returns null on anything outside the grammar (including
  * malformed percent-encoding) — retriage treats unparseable keys as
  * unmatched, never cancels on a guess. Lives next to the producer above so
  * the grammar can't drift.
  */
 export function parseSynthV2Key(key: string): ParsedSynthV2Key | null {
-  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+))?$/.exec(key);
+  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+)(?:t\d+)?)?$/.exec(key);
   if (!m) return null;
   try {
     const source = decodeURIComponent(m[1]);
@@ -2882,7 +2884,7 @@ function buildSynthesisPrompt(
   attributionRules = false,
   // extraction.date_grounding: the transcript's own date is the observation date;
   // the cycle date is never used to resolve relative references.
-  dateGrounding = false,
+  dateGrounding = false, pasteRule = '', // pasteRule: pastedTextRule (#13335)
 ): string {
   const dateHint = t.inferredDate ?? cycleDate;
   const dateContextLine = !dateGrounding
@@ -2934,7 +2936,7 @@ OUTPUT POLICY (ALL of these are required)
 5. Self-contained opening: begin every new page's body with a 2-3 sentence summary that a reader unfamiliar with this transcript could understand on its own, before any quotes or detail. Do not assume the reader has the source conversation for context.
 6. Preserve concrete facts: carry the specific numbers, dates, dollar amounts, names, and who-decided-what OF the salient content you write about, exactly as the transcript states them. Do not add routine logistics for their own sake.
 7. Ground every claim in the transcript. Attribute speculation as speculation ("the user wondered whether..."), and never state a completion state or outcome the transcript does not show.${attributionRules ? `
-${SYNTH_ATTRIBUTION_RULE}` : ''}
+${SYNTH_ATTRIBUTION_RULE}` : ''}${pasteRule}
 
 TASKS
 A. Reflections (self-knowledge, pattern recognition, emotional processing):
@@ -3193,9 +3195,9 @@ async function writeSummaryPage(
     }
   }
 
-  const fileWriteRaw = (await engine.getConfig('dream.synthesize.summary_file_write'))?.trim().toLowerCase();
+  const fileWrite = await readSwitch(engine, 'dream.synthesize.summary_file_write', true);
   const noCheckout = brainDir === null && !maintenance?.binding;
-  const fileWriteEnabled = !(noCheckout || fileWriteRaw === 'false' || fileWriteRaw === '0' || fileWriteRaw === 'off');
+  const fileWriteEnabled = !noCheckout && fileWrite;
   let dbOnlyTier = false;
   if (fileWriteEnabled && brainDir !== null) {
     try {

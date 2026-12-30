@@ -112,7 +112,14 @@ impl Engine {
     }
 
     pub fn with(dir: &Path, o: &Options) -> Result<Self> {
-        let mut store = Store::open_with(dir, o.cache_bytes, o.io.clone())?;
+        Self::on(Store::open_with(dir, o.cache_bytes, o.io.clone())?, dir, o)
+    }
+    /// `None` if there is no store here, or one that was begun and never finished. In a big brain a store takes long to open, so this looks and opens in one.
+    pub fn if_whole(dir: &Path, o: &Options) -> Result<Option<Self>> {
+        let store = Store::if_whole(dir, o.cache_bytes, o.io.clone())?;
+        store.map(|s| Self::on(s, dir, o)).transpose()
+    }
+    fn on(mut store: Store, dir: &Path, o: &Options) -> Result<Self> {
         store.answers_kept = o.answers_kept;
         store.pages.clone_from(&o.pages);
         let mut applied = store.snapshot()?.applied;
@@ -161,14 +168,7 @@ impl Engine {
             }
         }
         // The store knows which of them are in Git by now.
-        let v = store.snapshot()?;
-        for (lsn, mut w) in std::mem::take(&mut waiting) {
-            if let Some(held) = v.unchecked().waits_for_git(&w.saving.save.id)? {
-                w.held = held;
-                waiting.insert(lsn, w);
-            }
-        }
-        drop(v);
+        store.snapshot()?.unchecked().still_wait(&mut waiting)?;
         let inner = Arc::new(Inner {
             store,
             log,
@@ -508,16 +508,34 @@ impl Inner {
     /// Everything of a brain following Git that Git doesn't have, in one file: the saves that wait, private pages among them, who is in, and what was
     /// purged. With it and the repositories, `Rebuild::from_copy` makes the brain again.
     pub fn copy_beside(&self, to: &Path) -> Result<()> {
-        if self.beside.is_none() {
+        let Some(dir) = self.beside.as_deref().and_then(Path::parent) else {
             return refuse("no_files_here: this brain doesn't follow Git");
-        }
-        let ours = |b: Beside| b.brain().is_ok_and(|b| b == self.store.id());
-        if to.exists() && !Beside::read(to).is_ok_and(|b| b.is_some_and(ours)) {
-            return refuse(format!("not_a_backup: {} is another file or of another brain, and stays as it is", to.display()));
+        };
+        // A link stays one, and leads to the new copy.
+        let to = &to.canonicalize().unwrap_or_else(|_| to.into());
+        let line = beside::restored_as(dir)?;
+        if to.exists() {
+            let there = Beside::read(to).ok().flatten();
+            let ours = there.filter(|b| b.brain().is_ok_and(|b| b == self.store.id()));
+            let Some(there) = ours else {
+                return refuse(format!(
+                    "not_a_backup: {} is another file or of another brain, and stays as it is",
+                    to.display()
+                ));
+            };
+            if there.line != line {
+                return refuse(format!(
+                    "backup_of_another_machine: {} is a backup of this brain as it is on another machine, or was before it was restored here, and can have what this one lacks. It stays as it is. Give another file, or remove this one if you are sure that nobody needs it",
+                    to.display()
+                ));
+            }
         }
         let _one = self.checkpointing.lock().unwrap();
         // The log isn't there to make up for it, so no save may be between the store and those that wait.
-        let all = self.store.between_saves(|| Beside::of(&self.store, || self.waiting.lock().unwrap().clone()))?;
+        let mut all = self
+            .store
+            .between_saves(|| Beside::of(&self.store, || self.waiting.lock().unwrap().clone()))?;
+        all.line = line;
         // Then only a restart, which reads the log, knows what was saved.
         if self.stopped.load(SeqCst) {
             return Err(Error::Storage("stopped after a disk error".into()));
@@ -546,9 +564,12 @@ impl Inner {
         for w in waiting.values().filter(|w| h.since.is_some() && landed(w)) {
             has_all_of(&w.saving, &h.files)?;
         }
-        let read = self.read_from_git(&*pages, h);
+        let mut read = self.read_from_git(&*pages, h);
         self.with_git(|s| {
             s.with_git(|w, lsn| {
+                if h.since.is_some() {
+                    files::come_now(&mut read);
+                }
                 let save = saves_of(&self.waiting.lock().unwrap(), h);
                 w.follow_head(h, read, |p| save.get(p).copied().unwrap_or(0), &*pages, lsn)
             })
@@ -615,6 +636,9 @@ impl Inner {
         self.with_git(|s| {
             s.with_git(|w, lsn| {
                 let mut waiting = self.waiting.lock().unwrap();
+                // Once Git has taken the page out of its old source, others can have made one of that name there.
+                let is_there = |w: &beside::Waiting| w.held.is_none() && w.saving.after == id;
+                let is_back = waiting.values().any(is_there);
                 let Some((&n, it)) = waiting.iter_mut().find(|w| w.1.saving.save.id == id) else {
                     return Ok(None);
                 };
@@ -629,6 +653,7 @@ impl Inner {
                 };
                 let newer = saves_of(&waiting, &here);
                 // Git's text is private again, unless a later save opens it as well.
+                let moved = waiting[&n].saving.clone();
                 let mut closed = waiting[&n].saving.opens.clone();
                 closed.retain(|_| waiting[&n].saving.after.is_empty());
                 let mut later = waiting.clone();
@@ -638,6 +663,9 @@ impl Inner {
                 drop(waiting);
                 for slug in closed.iter().filter_map(|p| pages.slug(p)) {
                     w.closes(source, &slug, lsn)?;
+                }
+                if is_back {
+                    w.comes_back(&moved, &*pages, lsn)?;
                 }
                 let mut now = now.to_vec();
                 now.retain(|f| !newer.contains_key(&f.path));

@@ -1,7 +1,7 @@
 //! What goes on by itself: saves go to Git, the store follows Git, and Git is pushed.
 
 use crate::{Inner, Push, Source, gone, itself, made_from, names};
-use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, hash};
+use gbrain_git::{Base, By, Bytes, Changed, File, InGit, Pushed, Remote, Save, Times, hash};
 use gbrain_records::beside::{self, AllWaiting, Held};
 use gbrain_records::date_and_time;
 use gbrain_records::files::{Head, OnDisk, Pages, Text, Went};
@@ -89,10 +89,11 @@ pub fn names_since(
     Ok(out)
 }
 /// Notes their names in `all` too.
-pub fn on_disk(some: Vec<(String, Vec<u8>)>, all: &mut Vec<String>) -> Vec<OnDisk> {
+pub fn on_disk(some: Vec<(String, Vec<u8>)>, all: &mut Vec<String>, times: &Times) -> Vec<OnDisk> {
     all.extend(some.iter().map(|f| f.0.clone()));
     some.into_iter()
         .map(|(path, b)| OnDisk {
+            times: times.of(&path),
             path,
             bytes: Some(b),
             ..OnDisk::default()
@@ -135,8 +136,8 @@ impl Source {
 pub fn came_later(s: &Source, r: &Rebuild, head: &str) -> Result<BTreeSet<String>> {
     let all = r.waiting();
     let source = &s.place.source;
-    let paths: Vec<String> = (beside::gone(all, source).into_iter())
-        .map(|g| g.path)
+    let paths: Vec<String> = (beside::gone(all, source).iter())
+        .map(|g| g.path.clone())
         .collect();
     let mut out = BTreeSet::new();
     for (path, there) in paths.iter().zip(s.repo.read_all(head, &paths)?) {
@@ -163,19 +164,42 @@ pub fn came_later(s: &Source, r: &Rebuild, head: &str) -> Result<BTreeSet<String
     Ok(out)
 }
 
-pub fn start(inner: &Arc<Inner>, every: Duration, push: Duration) -> Vec<JoinHandle<()>> {
-    let mut threads = Vec::new();
-    for name in inner.sources.keys() {
-        let (me, source) = (inner.clone(), name.clone());
-        threads.push(std::thread::spawn(move || me.commit_all(&source, every)));
-        let (me, source) = (inner.clone(), name.clone());
-        threads.push(std::thread::spawn(move || {
-            while me.sleep(push) {
-                let _ = me.push(&source);
-            }
-        }));
+pub fn start(inner: &Arc<Inner>, name: &str, every: Duration, push: Duration) -> [JoinHandle<()>; 2] {
+    let (me, source) = (inner.clone(), name.to_string());
+    let commits = std::thread::spawn(move || me.commit_all(&source, every));
+    let (me, source) = (inner.clone(), name.to_string());
+    let pushes = std::thread::spawn(move || {
+        while me.sleep(push) {
+            let _ = me.push(&source);
+        }
+    });
+    [commits, pushes]
+}
+
+/// What `Inner::sync` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Synced {
+    /// Why the remote's commits aren't here, if so. `None` if nobody asked for them.
+    pub pulled: Option<std::result::Result<(), String>>,
+    /// The commits the store was at and is at.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// How many files of pages are different between them.
+    pub added: usize,
+    pub changed: usize,
+    pub deleted: usize,
+}
+/// Why the two sides aren't together, if they aren't.
+fn not_there(remote: &Remote, done: Pushed) -> std::result::Result<(), String> {
+    match done {
+        Pushed::Done(_) | Pushed::Nothing => Ok(()),
+        Pushed::Waits(why) => Err(why),
+        Pushed::Conflict(files) => Err(format!(
+            "changed here and in {}, merge them with git: {}",
+            remote.name,
+            files.join(", ")
+        )),
     }
-    threads
 }
 
 impl Inner {
@@ -208,8 +232,12 @@ impl Inner {
 
     /// Follows what others have committed, and commits what waits and can go. `true` if something went.
     pub fn round(&self, source: &str) -> Result<bool> {
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
         let _one = s.one.lock().unwrap();
+        self.round_of(s)
+    }
+    /// Whoever calls has its `one`.
+    pub(crate) fn round_of(&self, s: &Source) -> Result<bool> {
         let done = self.try_round(s);
         s.now.lock().unwrap().trouble = done.as_ref().err().map(ToString::to_string);
         done
@@ -226,8 +254,12 @@ impl Inner {
             )));
         }
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
+            if let Some(at) = &at {
+                s.knows(at)?;
+            }
             self.follow(s, at.as_deref(), head)?;
         }
+        *s.older.lock().unwrap() = None;
         self.free(s)?;
         Ok(head)
     }
@@ -286,12 +318,11 @@ impl Inner {
         };
         let (numbers, all) = self.engine.look(|all| {
             let private = beside::private(all, source);
-            let ours = all.iter().filter(|(n, _)| private.contains(n));
-            let numbers: Vec<u64> = ours.clone().map(|w| *w.0).collect();
-            let what = (at.to_string(), numbers);
+            let what = (at.to_string(), private.clone());
             if s.hides.lock().unwrap().0 == what {
                 return (what, Vec::new());
             }
+            let ours = private.iter().filter_map(|n| all.get(n));
             // A brain can have thousands of private pages, and most have one save. Only the others are worth a look at all that waits.
             let mut saves: HashMap<&String, usize> = HashMap::new();
             let not_held = all.values().filter(|w| w.held.is_none());
@@ -313,7 +344,7 @@ impl Inner {
                 (w.saving.save.id.clone(), names, base)
             };
             let of = &of;
-            let all = ours.flat_map(|(_, w)| w.saving.save.files.iter().map(move |f| of(w, f)));
+            let all = ours.flat_map(|w| w.saving.save.files.iter().map(move |f| of(w, f)));
             (what, all.collect())
         });
         let mut seen = s.hides.lock().unwrap();
@@ -345,11 +376,34 @@ impl Inner {
 
     /// Files that become pages now, because the one that had their name is gone.
     fn read_unread(&self, s: &Source, at: Option<&str>) -> Result<()> {
+        let source = &s.place.source;
         let v = self.engine.store.snapshot()?;
-        let paths = v.unchecked().can_be_read_now(&s.place.source)?;
+        let r = v.unchecked();
+        let mut paths = r.can_be_read_now(source)?;
+        let gone = self.engine.look(|all| beside::gone(all, source));
+        let gone = gone.iter().map(|g| g.path.clone()).collect();
+        // Once for each commit, because each time starts a program.
+        let now = (at.unwrap_or_default().to_string(), gone);
+        if *s.deleted.lock().unwrap() != now {
+            for path in &now.1 {
+                if let Some(slug) = self.pages.slug(path)
+                    && r.page_at(source, &slug)?.is_none()
+                {
+                    let there = self.of_others(s, at, path)?.into_iter().map(|f| f.0);
+                    paths.extend(there.filter(|p| p == path));
+                }
+            }
+        }
+        self.read_now(s, at, &paths)?;
+        *s.deleted.lock().unwrap() = now;
+        Ok(())
+    }
+    pub(crate) fn read_now(&self, s: &Source, at: Option<&str>, paths: &[String]) -> Result<()> {
         let Some(at) = at.filter(|_| !paths.is_empty()) else {
             return Ok(());
         };
+        let paths: BTreeSet<&String> = paths.iter().collect();
+        let paths: Vec<String> = paths.into_iter().cloned().collect();
         let mut h = s.head(None, at, Vec::new());
         for (path, bytes) in paths.iter().zip(s.repo.read_all(at, &paths)?) {
             h.files.push(OnDisk {
@@ -368,7 +422,7 @@ impl Inner {
         if self.for_private().contains(source) {
             return Ok(());
         }
-        for g in self.engine.look(|all| beside::gone(all, source)) {
+        for g in &*self.engine.look(|all| beside::gone(all, source)) {
             let v = self.engine.store.snapshot()?;
             let page = (self.pages.slug(&g.path))
                 .map(|slug| v.unchecked().page_from(source, &slug, &g.path));
@@ -377,7 +431,7 @@ impl Inner {
                 continue;
             }
             let has_text = g.said.is_some();
-            let file = g.said.map(|said| File {
+            let file = g.said.clone().map(|said| File {
                 path: g.path.clone(),
                 bytes: Some(said),
                 base: Base::Nothing,
@@ -404,7 +458,7 @@ impl Inner {
                 } else {
                     Vec::new()
                 },
-                frees: vec![(g.path, g.by)],
+                frees: vec![(g.path.clone(), g.by.clone())],
                 ..Saving::new(source, save)
             })?;
         }
@@ -428,10 +482,11 @@ impl Inner {
     fn ready(&self, s: &Source, at: Option<&str>) -> Vec<Save> {
         let go = self.for_private();
         self.engine.look(|all| {
-            let mut private = beside::private(all, &s.place.source);
-            if go.contains(&s.place.source) {
-                private.clear();
-            }
+            let private = if go.contains(&s.place.source) {
+                Arc::default()
+            } else {
+                beside::private(all, &s.place.source)
+            };
             let ours = all.iter().filter(|(n, w)| {
                 let goes = w.saving.source == s.place.source && w.held.is_none();
                 goes && !private.contains(n) && !beside::goes_later(all, &w.saving, &go)
@@ -634,8 +689,9 @@ impl Inner {
             if !moved.is_empty() {
                 self.engine.will_be_called(source, &moved)?;
             }
+            let times = s.repo.times(None, to)?;
             let odd = s.repo.each_file(to, |some| {
-                h.files = on_disk(some, &mut h.all);
+                h.files = on_disk(some, &mut h.all, &times);
                 self.engine.read_files(&h)
             })?;
             h.odd = odd.into_iter().map(|p| (p, true)).collect();
@@ -657,8 +713,10 @@ impl Inner {
             .into_iter()
             .map(|(from, to)| (to, from))
             .collect();
+        let times = s.repo.times(since, to)?;
         for (path, bytes) in changed.files {
             h.files.push(OnDisk {
+                times: times.of(&path),
                 from: from.get(&path).cloned(),
                 was: changed.was.remove(&path),
                 was_private: private.contains(&path),
@@ -868,20 +926,61 @@ impl Inner {
             .hold(&s.place.source, id, &now, &crate::work::now())
     }
 
+    /// The store is at the branch's newest commit once this returns. `pull` takes in what the remote has first, and sends the source's own commits only if
+    /// its place says so. Without a remote there is nothing to pull, and it's no trouble.
+    pub fn sync(&self, source: &str, pull: bool) -> Result<Synced> {
+        let s = &*self.source(source)?;
+        let before = self.followed(source)?;
+        if pull {
+            // What waits goes along.
+            self.round(source)?;
+        }
+        let pulled = match pull && !s.repo.remotes()?.is_empty() {
+            true if s.place.push == Push::Never => Some(match s.repo.upstream()? {
+                Ok(remote) => {
+                    let _away = s.away.lock().unwrap();
+                    let done = s.repo.pull(&remote).map_err(|e| e.to_string());
+                    done.and_then(|p| not_there(&remote, p))
+                }
+                Err(why) => Err(why),
+            }),
+            true => {
+                self.push(source)?;
+                Some(s.now.lock().unwrap().push.clone().map_or(Ok(()), Err))
+            }
+            false => None,
+        };
+        self.round(source)?;
+        let after = self.followed(source)?;
+        let mut done = Synced { pulled, added: 0, changed: 0, deleted: 0, before, after };
+        if let Some(to) = done.after.as_ref().filter(|to| done.before.as_ref() != Some(to)) {
+            for (path, was, is) in s.repo.names_between(done.before.as_deref(), to)? {
+                if self.pages.slug(&path).is_some() {
+                    match (was, is) {
+                        (false, _) => done.added += 1,
+                        (_, true) => done.changed += 1,
+                        _ => done.deleted += 1,
+                    }
+                }
+            }
+        }
+        Ok(done)
+    }
+
     /// Sends the source's commits to its remote, and takes in the ones there.
     pub fn push(&self, source: &str) -> Result<()> {
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
+        let _away = s.away.lock().unwrap();
+        // Not held while it's pushed: that takes long, and a hook can ask for a new source.
+        let all = self.sources.read().unwrap().clone();
         let mut why = match s.find_remote() {
             Ok(None) => None,
             Err(why) => Some(why),
-            Ok(Some(remote)) => match s.repo.push(&remote) {
-                Ok(Pushed::Done(_) | Pushed::Nothing) => None,
-                Ok(Pushed::Waits(why)) => Some(why),
-                Ok(Pushed::Conflict(files)) => Some(format!(
-                    "changed here and in {}, merge them with git: {}",
-                    remote.name,
-                    files.join(", ")
-                )),
+            Ok(Some(remote)) => match self.pushed_alike(&all, s) {
+                Ok(()) => match s.repo.push(&remote) {
+                    Ok(done) => not_there(&remote, done).err(),
+                    Err(e) => Some(e.to_string()),
+                },
                 Err(e) => Some(e.to_string()),
             },
         };

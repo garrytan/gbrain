@@ -70,6 +70,7 @@ import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
 import { deleteSettledFiles, hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
+import type { DroppedFile } from './stored-files.ts';
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
 import { retireAliasUnderLivePage } from '../engine-sql/links-fence-targets.ts';
 import { refreshRelationshipsForPages } from '../link-relationships.ts';
@@ -166,6 +167,8 @@ export interface PublicationHooks {
    * write without this hook, awaits afterCommit before the publication returns.
    */
   projectionPending?(done: WriteRequest, afterCommit: () => Promise<void>): void;
+  /** #295631: the user's Git hook already refused this very write in its group of one; it is not asked twice about one save. */
+  hookRefusal?: OperationError;
 }
 /** SHA-256 of the file at `path` read in pieces (large-file.ts), null when absent. */
 const fileHash = hashFile;
@@ -452,12 +455,12 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     return (await getWriteRequestById(engine, row.id))!;
   }
   await hideDerivedOfErased(engine, row, failure.code);
-  let files: string[] = [];
+  let files: DroppedFile[] = [];
   const done = await engine.transaction(async tx => {
     files = await settleOrderedRequest(tx, row, failure.code);
     return completeWrite(tx, row, failureState(failure.code), {}, failure);
   });
-  await deleteSettledFiles(engine, files);
+  await deleteSettledFiles(engine, row.source_id, files);
   return done;
 }
 
@@ -831,6 +834,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       decoratePublicationOutcome(row, prepared, outcome, final, files.length, skill);
       await recordPublicationFenceTrend(tx, row, outcome);
       // G2: a strict source's file is committed before its row; its Git effect only pushes.
+      if (door && hooks.hookRefusal) throw hooks.hookRefusal;
       if (door) Object.assign(outcome.persistence as object, { git_state: 'committed', git_commit: await commitThroughDoor(door.root,
         doorFiles.map((record, index) => {
           const f = files[index] as PageMutationFile | undefined;

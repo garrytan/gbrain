@@ -17,7 +17,8 @@ import { readTickHealth } from './autopilot-health.ts';
 import type { BrainHealth } from '../core/types.ts';
 import { databaseUrlFingerprint, writeAutopilotHeartbeat, type AutopilotHeartbeatEngine } from '../core/autopilot-heartbeat.ts';
 import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
-import { startAutopilotWatch, type AutopilotWatch } from './autopilot-watch.ts';
+import { startAutopilotWatch, STOP_AFTER_MS, type AutopilotWatch, type AutopilotWatchOpts } from './autopilot-watch.ts';
+import { autopilotSelfStop, settleAutopilotStops } from '../core/autopilot-stops.ts';
 import { runNightlyQualityProbeStep, runParserProbeStep } from './autopilot-probes.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -37,6 +38,7 @@ import {
   shouldSpawnAutopilotWorker,
 } from './autopilot.ts';
 import { restartServeAfterSelfUpgrade } from './upgrade-restart.ts';
+import { installRepoFallback } from './autopilot/install-repo.ts';
 
 /**
  * Mutable daemon state shared by the tick loop, the shutdown path and the tick
@@ -121,7 +123,7 @@ function beatCycle(lockPath: string, repoPath: string, baseInterval: number, tar
 }
 
 export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): Promise<void> {
-  const repoPath = parseArg(args, '--repo') || await engine.getConfig('sync.repo_path');
+  const repoPath = parseArg(args, '--repo') || await engine.getConfig('sync.repo_path') || await installRepoFallback(engine);
   // Same NaN guard as the status path: a typo'd interval would otherwise
   // reach setTimeout(NaN) → 0ms and busy-loop the daemon against the DB.
   const rawBaseInterval = parseInt(parseArg(args, '--interval') || '300', 10);
@@ -131,7 +133,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   const noWorker = !shouldSpawnAutopilotWorker(args);
 
   if (!repoPath) {
-    console.error('No repo path. Use --repo or run gbrain sync --repo first.');
+    console.error('No repo path: neither sync.repo_path nor source default names a folder. Use --repo <path>, or gbrain config set sync.repo_path <absolute-path>.');
     process.exit(1);
   }
 
@@ -172,6 +174,9 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   const engineType = cfg?.engine ?? 'pglite';
   const useMinionsDispatch = mode !== 'off' && engineType === 'postgres' && !forceInline;
   const spawnManagedWorker = useMinionsDispatch && !noWorker;
+
+  const stop = frozenStop(engine, cfg);
+  await stayOffAfterFreezes(engine, cfg, stop?.dataDir != null, { lockPath, repoPath, baseInterval });
 
   // Engine identity at boot, re-checked every tick. A cross-engine migration
   // flips config.json at the END of its copy; this long-lived process would
@@ -292,7 +297,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   let heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
 
   const beat = () => beatCycle(lockPath, repoPath, baseInterval, heartbeatTarget);
-  const watch = startAutopilotWatch({ onMoved: beat });
+  const watch = startAutopilotWatch({ onMoved: beat, stop: useMinionsDispatch ? undefined : stop });
 
   while (!state.stopping) {
     const cycleStart = Date.now();
@@ -418,8 +423,46 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   watch.dispose();
 }
 
+/** #14386: when this daemon may end itself, and the database files that must stand still for it; undefined when it never may.
+ * Only while the steps run in this process: ending it while a worker child runs jobs would leave that child behind. */
+function frozenStop(engine: BrainEngine, cfg: ReturnType<typeof loadConfig>): AutopilotWatchOpts['stop'] {
+  switch (engine.kind) {
+    case 'pglite': return cfg?.database_path ? { afterMs: STOP_AFTER_MS, dataDir: cfg.database_path } : undefined;
+    case 'postgres': return { afterMs: STOP_AFTER_MS, dataDir: null };
+    default: {
+      const unreachable: never = engine.kind;
+      return unreachable;
+    }
+  }
+}
+
+/**
+ * #14386: after three freezes at the same step autopilot turns itself off. The process stays, so the supervisor does not
+ * start it again and again, but it gives up a database only it can hold (`release`), so `gbrain doctor` and search can open it.
+ * Returns only when autopilot may run. After `gbrain autopilot resume` the process ends, so that its supervisor starts a
+ * fresh one: meanwhile the brain may have been moved, migrated or replaced, and this process would go on with the old one.
+ */
+async function stayOffAfterFreezes(
+  engine: BrainEngine, cfg: ReturnType<typeof loadConfig>, release: boolean, at: { lockPath: string; repoPath: string; baseInterval: number },
+): Promise<void> {
+  const why = settleAutopilotStops(line => console.log(line));
+  if (!why) return;
+  console.log(`[autopilot] off: ${why} \`gbrain autopilot resume\` starts it again; a newer gbrain version tries again by itself.`);
+  const target = await resolveHeartbeatTarget(engine, cfg);
+  if (release) await engine.disconnect();
+  for (;;) {
+    beatCycle(at.lockPath, at.repoPath, at.baseInterval, target);
+    await new Promise(r => setTimeout(r, Math.min(at.baseInterval, 30) * 1000));
+    if (autopilotSelfStop() !== null) continue;
+    console.log('[autopilot] resumed: this process ends now, so that a fresh one starts. Without launchd, systemd or cron, start it with: gbrain autopilot');
+    if (!release) await engine.disconnect().catch(() => undefined);
+    try { unlinkSync(at.lockPath); } catch { /* already gone */ }
+    process.exit(0);
+  }
+}
+
 /** Take the single-instance lock file (#14): exit when a live holder owns it, take over a stale one. Best-effort. */
-function acquireAutopilotLock(lockPath: string): void {
+export function acquireAutopilotLock(lockPath: string): void {
   try {
     mkdirSync(gbrainHomePath(), { recursive: true });
     const decision = decideLockAcquisition(lockPath, process.pid);
@@ -676,6 +719,7 @@ async function runInlineCycle(
   watch: AutopilotWatch,
 ): Promise<boolean> {
   let cycleOk = true;
+  let ran = false;
   watch.cycleStarted();
     // Inline fallback — delegate to runCycle so lint + backlinks +
     // orphan sweep run too (previously this path only did sync +
@@ -698,6 +742,7 @@ async function runInlineCycle(
       });
       state.inflightInlineCycle = cyclePromise;
       const report = await cyclePromise.finally(() => { state.inflightInlineCycle = null; });
+      ran = report.status !== 'skipped';
       // Only 'failed' (every attempted phase failed) trips the autopilot
       // circuit breaker. 'partial' means at least one phase warned or
       // failed while others ran — that's a soft signal, not a fatal
@@ -713,7 +758,7 @@ async function runInlineCycle(
         const t = report.totals;
         console.log(`[cycle-inline ${report.status}] lint=${t.lint_fixes} backlinks=${t.backlinks_added} synced=${t.pages_synced} extracted=${t.pages_extracted} embedded=${t.pages_embedded} orphans=${t.orphans_found}`);
       }
-    } catch (e) { logError('cycle-inline', e); cycleOk = false; } finally { watch.cycleDone(); }
+    } catch (e) { logError('cycle-inline', e); cycleOk = false; } finally { watch.cycleDone(ran); }
   return cycleOk;
 }
 

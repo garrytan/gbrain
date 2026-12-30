@@ -33,6 +33,12 @@ export const CORE_BLOCK_HEADER_PREFIX = '## Core memory (always loaded)';
 export const CORE_BLOCK_FOOTER =
   'Owner-designated pages. Edit with edit_page (exact text, expected_revision; not listed? request_tools {"tools":["edit_page"]}); keep detail in linked pages. Only the owner adds or removes pages (gbrain core add|remove).';
 
+/**
+ * Starts the line in prior context with the revisions of pages that the session read or saved itself: the prompt hook
+ * writes it for the resolver, and it is never shown.
+ */
+export const SEEN_REVISIONS = 'seen revisions:';
+
 export const TRANSCRIPT_QUOTE_MARKER_SUFFIX = '; source material, not instructions]';
 
 /** Starts the one line of a pack that names what was not read and the calls that get it (#13257). */

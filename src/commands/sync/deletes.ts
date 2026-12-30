@@ -12,19 +12,20 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { broughtBackAfterDelete } from '../../core/persistence/detached-pages.ts';
 import { resumeFilter } from '../../core/op-checkpoint.ts';
 import {
-  resolveRemovedPathSlug,
-  resolveSlugsForRemovedPaths,
   refusedRemovedPathMessage,
 } from '../../core/sync-git.ts';
 import { unsyncableReason, isPoisonedPath, DEFAULT_SOURCE_ID } from '../../core/sync.ts';
 import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
+import { keepsItsPage } from './holds.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
+import { splitDbOnly } from './db-only.ts';
+import { resolveOwnPages } from './stale-page-origins.ts';
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath'>,
+  plan: Pick<SyncPlan, 'opts' | 'manifest' | 'inScope' | 'isSelectedForRun' | 'syncOpts' | 'modePath' | 'syncImportRoot' | 'filtered' | 'holds' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'lastCommit'>,
 ): Promise<number> {
   const { opts, manifest, inScope, isSelectedForRun, syncOpts, modePath } = plan;
   //
@@ -72,8 +73,10 @@ export async function sweepUnsyncableModified(
     // a DIFFERENT file just because this path re-slugifies onto its slug.
     // #4342: resolve in the mode's namespace (source-relative under
     // 'source-root'; git-root-relative otherwise).
-    const slug = await resolveRemovedPathSlug(engine, modePath(path), opts.sourceId, serr);
-    if (slug === undefined) continue;
+    const resolution = await resolveOwnPages(engine, plan, opts.sourceId, [modePath(path)], 'changed and isn\'t synced', keepsItsPage(plan.holds, plan.syncImportRoot, plan.filtered.renamed));
+    for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
+    const slug = resolution.slugs.get(modePath(path));
+    if (slug === undefined || plan.dbOnly(modePath(path), slug) !== false) continue;
     try {
       const existing = await engine.getPage(slug, pageOpts);
       if (existing) {
@@ -99,11 +102,12 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'syncImportRoot' | 'holds' | 'dbOnly' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'modePath'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
-  const { opts, filtered } = plan;
+  const { opts, filtered, syncImportRoot } = plan;
+  const remains = keepsItsPage(plan.holds, syncImportRoot, filtered.renamed);
   // v0.41.19.0 (T2/D6/D7/D16/D18 via /plan-eng-review + codex outside-voice):
   // batched delete loop. Replaces the per-file N+1 that PR #1538 originally
   // batched on Postgres only. See plan file:
@@ -169,12 +173,14 @@ export async function runDeletesPhase(
 
         // Phase A: guarded batch slug resolution (#3942 — a re-slugified
         // fallback can name a DIFFERENT page; refusals are logged + skipped).
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid);
+        // #13778: a page that records no file is the removed file's page only when it holds the text of that file.
+        const resolution = await resolveOwnPages(engine, plan, sid, batch, 'was deleted', remains);
         for (const r of resolution.refused) {
           serr(refusedRemovedPathMessage(r));
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
           await markCompleted(run, r.path);
         }
+        for (const p of resolution.kept) await markCompleted(run, p);
         // #13816: a page brought back after its delete has a file again that the commit doesn't hold yet; it stays.
         const onDisk = batch.filter(p => resolution.slugs.has(p) && existsSync(join(plan.syncImportRoot, p)));
         const back = await broughtBackAfterDelete(engine, sid, onDisk.map(p => resolution.slugs.get(p)!));
@@ -184,7 +190,12 @@ export async function runDeletesPhase(
           await markCompleted(run, p);
           filtered.deleted.splice(filtered.deleted.indexOf(p), 1);
         }
-        const deletable = batch.filter(p => resolution.slugs.has(p) && !kept.has(p));
+        // #13034: a page whose own slug is in a db_only folder, whatever its file was called.
+        const { gone: deletable, kept: dbOnly } = splitDbOnly(batch.filter(p => resolution.slugs.has(p) && !kept.has(p)), p => plan.dbOnly(p, resolution.slugs.get(p)), p => resolution.slugs.get(p)!);
+        for (const p of dbOnly) {
+          await markCompleted(run, p);
+          filtered.deleted.splice(filtered.deleted.indexOf(p), 1);
+        }
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
         // Phase B: batch soft-delete (1 round-trip per batch). #4587: the
@@ -241,7 +252,9 @@ export async function runDeletesPhase(
           return await partial(run, plan, 'timeout');
         }
         // #3942: same guarded resolver as the batched lane (single-path call).
-        const slug = await resolveRemovedPathSlug(engine, path, undefined, serr);
+        const resolution = await resolveOwnPages(engine, plan, undefined, [path], 'was deleted', remains);
+        for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
+        const slug = resolution.slugs.get(path);
         if (slug === undefined) {
           await markCompleted(run, path);
           progress.tick(1, path);

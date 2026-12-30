@@ -464,7 +464,7 @@ fn an_older_snapshot_gives_nothing_closed_since() {
         ] {
             assert_eq!(gate.page(page).unwrap().is_some(), readable);
             assert_eq!(gate.body(page).unwrap().is_some(), readable);
-            assert_eq!(!gate.passages(page).unwrap().is_empty(), readable);
+            assert_eq!(gate.passage(page, 0).unwrap().is_some(), readable);
         }
         // It gave the old text of a page that has another one now.
         assert_eq!(gate.unchanged().unwrap(), None);

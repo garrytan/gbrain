@@ -4,8 +4,8 @@
 //! the same rows, so a log can be replayed.
 
 use crate::access::is_id;
-use crate::facts::{Made, withdrawn};
-use crate::load::with_copied;
+use crate::facts::{Made, exactly, sha256, withdrawn};
+use crate::load::{is_copied, with_copied};
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
     TimelineEntry, Version,
@@ -65,6 +65,21 @@ pub(crate) fn purged_there(names: &Names, source: &str, content_hash: &str) -> V
     let hash = names.hash(&["content hash", source, content_hash]);
     key(PURGED, &[&hash])
 }
+/// The mail thread, contact or event that a service made this page for, as the other engines note it when they purge one (`purgedItemMarks`). Its text is
+/// another one with its next message. A page of somebody's own that only names the item isn't its page.
+fn items_of(page: &Page) -> Vec<String> {
+    let end = page.slug.rsplit('-').next().unwrap_or_default();
+    let of = |key: &str| {
+        let id = page.frontmatter.get(key)?.as_str()?;
+        let is_its = (8..=10).contains(&end.len()) && sha256(id).starts_with(end)
+            || key == "google_contact_id" && page.kind == "person";
+        is_its.then(|| format!("item:{}", sha256(&json!({ key: id }).to_string())))
+    };
+    ["google_contact_id", "event_id", "thread_id"]
+        .into_iter()
+        .filter_map(of)
+        .collect()
+}
 pub(crate) fn names_of(page: &Page) -> impl Iterator<Item = &String> {
     std::iter::once(&page.slug).chain(page.other_names.iter().map(|n| &n.slug))
 }
@@ -93,15 +108,25 @@ impl<T: Tables> Reader<T> {
         }
         Ok(out)
     }
-    /// What a purge would note of the text that the live page of this name has, unless it's `except`. Of a page made from another one, the other can have
-    /// that one's first name and text.
-    pub fn said_now(&self, source: &str, slug: &str, except: u64) -> Result<Vec<Vec<u8>>> {
-        let Some(id) = self.page_at(source, slug)?.filter(|p| *p != except) else {
-            return Ok(Vec::new());
-        };
-        let page = self.get::<Page>(id, 0)?.unwrap_or_default();
-        let body = self.get::<Body>(id, 0)?.unwrap_or_default();
-        Ok(purged_text(&self.names, &page, &body.truth, &body.timeline))
+    /// What a purge would note of the text that the page of this name has, unless it's `except`. Of a page made from another one, the other can have that
+    /// one's first name and text. `also_deleted`: the same of those that had the name when they were deleted, since they can still be restored.
+    pub fn said_by_others(
+        &self,
+        source: &str,
+        slug: &str,
+        except: u64,
+        also_deleted: bool,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        for (id, how) in self.called(source, slug)? {
+            if id != except && (how == Called::Now || also_deleted && how == Called::Deleted) {
+                let page = self.get::<Page>(id, 0)?.unwrap_or_default();
+                let body = self.get::<Body>(id, 0)?.unwrap_or_default();
+                let said = purged_text(&self.names, &page, &body.truth, &body.timeline);
+                out.extend(said);
+            }
+        }
+        Ok(out)
     }
     /// Whether `load_withdrawn` or a withdrawal here has noted these words for this subject. `*` is everybody.
     pub fn is_noted_withdrawn(&self, source: &str, subject: &str, print: &str) -> Result<bool> {
@@ -261,7 +286,7 @@ impl Writer<'_> {
             }
             Change::PutFact { fact, page, about } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
-                let fact = self.as_saved(fact, page, about.as_deref())?;
+                let fact = self.as_saved(fact, page, about.as_deref(), &|_, _| true)?;
                 let id = self.save_fact(&fact, page, about.as_deref(), &[], lsn)?;
                 Ok(json!({ "fact": id, "lsn": lsn }))
             }
@@ -273,7 +298,7 @@ impl Writer<'_> {
                 at,
             } => {
                 let page = self.now_at(&fact.source, page.as_deref())?;
-                let fact = self.as_saved(fact, page, about.as_deref())?;
+                let fact = self.as_saved(fact, page, about.as_deref(), &|_, _| true)?;
                 let id = self.save_fact(&fact, page, about.as_deref(), replaces, lsn)?;
                 for old in replaces {
                     self.end_fact(*old, (id, &fact.valid_from), at, lsn)?;
@@ -368,6 +393,7 @@ impl Writer<'_> {
             words_purged: false,
             ..new.clone()
         };
+        times(&mut new, old.as_ref(), at);
         let mut text = old.is_none();
         // What a private page of this name has said is private, also on a page that is open or new.
         let is_named = (old.as_ref()).is_some_and(|o| o.slug == new.slug && o.deleted_at.is_none());
@@ -389,6 +415,20 @@ impl Writer<'_> {
             }
             let was = self.r.get::<Body>(page, 0)?.unwrap_or_default();
             text = was != *body;
+            // On an open page the time is for all who read it, so a line that they don't see doesn't move it.
+            let is_open = !o.is_private() && !new.is_private();
+            let shown = |b: &Body| b.open.clone().filter(|_| is_open).unwrap_or_else(|| (b.truth.clone(), b.timeline.clone()));
+            // A file can call open what is private here, and that isn't shown either.
+            let private = if is_open { self.r.private_on(page)? } else { Default::default() };
+            let now = if private.is_empty() || self.pages.is_none() {
+                shown(body)
+            } else {
+                self.still_open(&new, body, &|c| private.contains(&exactly(c))).open
+            };
+            let says = |p: &Page| (p.title.clone(), p.kind.clone(), p.frontmatter.clone(), p.slug.clone());
+            if shown(&was) == now && says(o) == says(&new) {
+                new.updated_at.clone_from(&o.updated_at);
+            }
             if !o.is_private() && new.is_private() {
                 for slug in names_of(o) {
                     self.said_in_private(&o.source, slug, o, &was)?;
@@ -441,6 +481,21 @@ impl Writer<'_> {
         }
         Ok(other)
     }
+    /// A copied page that came from another source has links to pages there. The same name in its text still means those.
+    fn links_elsewhere(
+        &self,
+        had: &[(u64, Link)],
+        source: &str,
+        slug: &str,
+    ) -> Result<Option<u64>> {
+        for (_, l) in had.iter().filter(|(_, l)| l.to != 0 && is_copied(&l.kept)) {
+            let to = self.r.get::<Page>(l.to, 0)?;
+            if to.is_some_and(|p| p.source != source && names_of(&p).any(|n| n == slug)) {
+                return Ok(Some(l.to));
+            }
+        }
+        Ok(None)
+    }
     pub(crate) fn put_links(
         &mut self,
         page: u64,
@@ -455,7 +510,11 @@ impl Writer<'_> {
         let had = self.r.children::<Link>(page)?;
         let mut wanted: Vec<Link> = Vec::new();
         for (slug, link) in links {
-            let to = match self.r.page_meant(&new.source, slug, false)? {
+            let to = match self.links_elsewhere(&had, &new.source, slug)? {
+                None => self.r.page_meant(&new.source, slug, false)?,
+                to => to,
+            };
+            let to = match to {
                 // A link that is there stays, also to a page that is deleted, or else to one that had this name before.
                 None => (self.r.called(&new.source, slug)?.into_iter())
                     .filter(|c| had.iter().any(|(_, h)| h.to == c.0))
@@ -517,7 +576,7 @@ impl Writer<'_> {
         self.note(&at, 0)
     }
     /// By which it's found from where it points at.
-    fn link_note(&self, page: u64, id: u64, link: &Link, source: &str) -> Vec<u8> {
+    pub(crate) fn link_note(&self, page: u64, id: u64, link: &Link, source: &str) -> Vec<u8> {
         if link.to != 0 {
             return link_key(link.to, page, id);
         }
@@ -687,7 +746,7 @@ impl Writer<'_> {
         }
         self.unnote(&self.r.private_name(source, slug))
     }
-    fn put_saved(&mut self, id: u64, now: Option<Saved>) -> Result<()> {
+    pub(crate) fn put_saved(&mut self, id: u64, now: Option<Saved>) -> Result<()> {
         let was = self.r.saved(id)?;
         if was == now {
             return Ok(());
@@ -714,8 +773,11 @@ impl Writer<'_> {
             texts.extend(purged_text(&self.r.names, &was, &v.truth, &v.timeline));
         }
         for slug in names_of(page) {
-            let said = self.r.said_now(&page.source, slug, id)?;
+            let said = self.r.said_by_others(&page.source, slug, id, false)?;
             texts.retain(|k| !said.contains(k));
+        }
+        for item in items_of(page) {
+            texts.push(purged_there(&self.r.names, &page.source, &item));
         }
         texts.iter().try_for_each(|k| self.note(k, lsn))
     }
@@ -759,6 +821,14 @@ impl Writer<'_> {
     }
     /// Its names, its text and what is on it. A link to it goes to the page that has its name now. If there is none, it stays as a name, or goes too.
     pub(crate) fn take_out(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
+        self.leaves_its_names(id, old, links_stay)?;
+        self.drop_rows(id)?;
+        self.changed.insert(small(id));
+        self.put_saved(id, None)?;
+        self.purge_facts_of(id)
+    }
+    /// Nothing finds it by its names any more.
+    pub(crate) fn leaves_its_names(&mut self, id: u64, old: &Page, links_stay: bool) -> Result<()> {
         for slug in names_of(old) {
             let name = self.r.names.name(&old.source, slug);
             self.unnote(&key(NAME, &[&name, &id.to_be_bytes()]))?;
@@ -789,10 +859,7 @@ impl Writer<'_> {
                 }
             }
         }
-        self.drop_rows(id)?;
-        self.changed.insert(small(id));
-        self.put_saved(id, None)?;
-        self.purge_facts_of(id)
+        Ok(())
     }
     /// A page is purged. Links it stated, and facts, entries and takes that the brain made from its words, go, wherever they are, and so does what it made from those pages it
     /// made from it, however far. The pages may hold what a person wrote as well, so they are only deleted, and can't be restored.
@@ -944,6 +1011,24 @@ impl Writer<'_> {
         match self.r.get(page, 0)? {
             Some(p) => Ok(p),
             None => refuse(format!("no_such_page: {page}")),
+        }
+    }
+}
+
+/// When a page was made and last changed. One that is there keeps the first, and nothing makes the last earlier. A page from a time when the store didn't keep
+/// them says nothing of when it was made.
+fn times(new: &mut Page, old: Option<&Page>, at: &str) {
+    for t in [&mut new.created_at, &mut new.updated_at] {
+        if t.is_empty() {
+            *t = at.into();
+        }
+    }
+    if let Some(o) = old {
+        if new.created_at > o.created_at {
+            new.created_at.clone_from(&o.created_at);
+        }
+        if new.updated_at < o.updated_at {
+            new.updated_at.clone_from(&o.updated_at);
         }
     }
 }

@@ -14,6 +14,7 @@
  * READ ONLY` transaction and `I⋈P` is one set-based statement read through a cursor; PGLite admits one transaction at a
  * time, so there they run as bounded statements of at most 2,000 rows with writers between them.
  */
+import { readSwitch } from '../config-switches.ts';
 import { lstatSync, realpathSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -37,12 +38,14 @@ import { FILE_DRIFT_VERSION, fileDriftSide, holdBasisMoved, holdRescreenDue, rea
 import { UNSETTLEABLE_DELETION_HOLD_CODES, type DeletionCandidate } from './sync-hold-delete.ts';
 import { movedDriftHolds, sameParser } from './sync-prescreen.ts';
 import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
-import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
+import { pairMovedWrites } from './sync-moved-writes.ts';
+import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readStagedRenames, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
 import { classifySyncPath, proofMatters, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
 import { buildConvergenceReceipt, readOnlySameContentScreen, type ConvergenceReceipt, type ConvergenceScreen } from './sync-convergence.ts';
 import { readManagedMode } from './ownership.ts';
+import { foreignCheckout } from './git-durability-policy.ts';
 import { MANAGED_SYNC_PASS_OP, SYNC_ORIGIN_DELETED_OP, type SyncSelection } from './sync-pass-row.ts';
 import { faultPoint } from './fault-points.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
@@ -279,6 +282,20 @@ function levelReader(mode: 'committed' | 'working', tree: Map<string, GitTreeEnt
   };
 }
 
+/**
+ * Working mode, a path with no level: whether Git still has its file with nothing to import yet, so its page stays as it is.
+ * That is a path the index keeps off disk (skip-worktree) that is only staged or is no regular file, and the old path of an
+ * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one. While
+ * it pairs such a file with no page of the source (`paged`), the file may be any removed one's: a copy that is staged too can
+ * take the pair of the note that moved. Every page whose file left the index then waits for the commit.
+ */
+async function hiddenKept(gitRoot: string, head: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean, paged: (path: string) => boolean): Promise<(path: string) => boolean> {
+  const staged = new Set<string>(), movedFrom = new Set<string>();
+  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && absent(path)) staged.add(path);
+  if (staged.size) for (const [to, from] of await readStagedRenames(gitRoot, head)) if (paged(from) && staged.delete(to)) movedFrom.add(from);
+  return path => index.get(path)?.hidden === true || (!index.has(path) && (staged.size > 0 || movedFrom.has(path)));
+}
+
 export interface ShadowLevel {
   sourceId: string; incarnation: string; root: string; gitRoot: string; scope: string; slugMode: 'git-root' | 'source-root';
   mode: 'committed' | 'working'; head: string; baselineCommit: string | null; full: boolean;
@@ -411,7 +428,7 @@ async function withRoundSnapshot<T>(engine: BrainEngine, fn: (exec: Exec) => Pro
  * stretch of about a second and held every raw row at once. `cursor_tuple_fraction = 1` keeps the whole-result plan.
  * PGLite reads bounded keyset statements so writers interleave.
  */
-async function readPages(exec: Exec, kind: 'postgres' | 'pglite', sourceId: string, incarnation: string, expected: SyncImportParser,
+async function readPages(exec: Exec, kind: 'postgres' | 'pglite', sourceId: string, incarnation: string, expected: SyncImportParser, recheckTags: boolean,
   only?: { table: PageTable; ids: string[]; slots: Map<string, number> }, step: LoopYield = loopYield()): Promise<{ pages: PageTable; statements: number } | null> {
   // A record's fields usually repeat the page's (origin = source_path, disk = blob, revision = the page's), so those come back
   // as a flag instead of a second copy of the string, and so does the parser when it is the Markdown one the level expects
@@ -432,11 +449,11 @@ async function readPages(exec: Exec, kind: 'postgres' | 'pglite', sourceId: stri
       CASE WHEN c.parser IS DISTINCT FROM $4::jsonb THEN c.parser::text END AS rec_parser, c.parser = $4::jsonb AS rec_parser_expected,
       c.full_episode AS rec_full_episode, c.working AS rec_working,
       (p.page_kind = 'markdown' AND p.chunker_version = ${MARKDOWN_CHUNKER_VERSION} AND p.body_storage IS DISTINCT FROM 'segmented'
-        AND p.text_projection_revision IS NOT DISTINCT FROM p.knowledge_revision AND p.contextual_retrieval_mode IS NOT NULL) AS derived_current,
+        AND p.text_projection_revision IS NOT DISTINCT FROM p.knowledge_revision AND p.contextual_retrieval_mode IS NOT NULL${recheckTags ? ' AND (c.file_tags IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id))' : ''}) AS derived_current,
       CASE WHEN p.deleted_at IS NOT NULL THEN ${syncDeleteReturns('p')} ELSE false END AS sync_deleted
     FROM pages p LEFT JOIN (SELECT fingerprint, completed_keys->0->>'origin' AS origin, completed_keys->0->>'blob_oid' AS blob_oid,
         completed_keys->0->>'disk_blob_oid' AS disk_blob_oid, completed_keys->0->>'revision' AS revision,
-        completed_keys->0->'parser' AS parser, completed_keys->0->>'full_episode' AS full_episode, (completed_keys->0->'working')::text AS working
+        completed_keys->0->'parser' AS parser, completed_keys->0->>'full_episode' AS full_episode, (completed_keys->0->'working')::text AS working${recheckTags ? ", completed_keys->0->'file_tags' AS file_tags" : ''}
       FROM op_checkpoints WHERE op=$2${kind === 'postgres' && !only ? ' OFFSET 0' : ''}) c ON c.fingerprint=$3||p.id::text
     WHERE p.source_id=$1 AND p.source_path IS NOT NULL`;
   const params = [sourceId, SYNC_IMPORT_PROVENANCE_OP, `${sourceId}:${incarnation}:`, JSON.stringify(expected)];
@@ -673,7 +690,7 @@ export async function workingIdleChange(context: Pick<ManagedSyncContext, 'root'
   const scope = relative(realpathSync.native(context.gitRoot), realpathSync.native(context.root)).split(sep).join('/');
   const [untracked, index] = await Promise.all([readUntracked(context.gitRoot, scope), readIndexLevel(context.gitRoot)]);
   const inScope = (path: string) => !scope || path.startsWith(`${scope}/`);
-  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)]);
+  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)], index);
   return { changed: checked.cache === null || checked.changed.length > 0, cache: checked.cache };
 }
 
@@ -742,7 +759,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   const settings = await readLevelSettings(engine, context, scope, input);
   timings.setup = t();
   if (!settings) return null;
-  const { slugMode, exclude, pack, mirror, strategy, includeHidden, keepDbPrefixes, storage, dbOnlyUnknown, workingConfig, metafilePages, strict } = settings;
+  const { slugMode, exclude, pack, mirror, strategy, includeHidden, keepDbPrefixes, storage, dbOnlyUnknown, workingConfig, metafilePages, strict, recheckTags } = settings;
   const sourceRelative = (gitPath: string) => (scope ? gitPath.slice(scope.length + 1) : gitPath);
   let metafilePage: (gitPath: string) => boolean = () => false;
   // Eligibility of a path outside the cached tree (every path of the tree is eligible); origins validate per call: a
@@ -764,7 +781,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   t = timer();
   const current = await readLevelHead(gitRoot, sourceId), head = input.pass?.at ?? current.head, detached = current.detached;
   // G3: a strict source's level is its commit, a detached HEAD's too; the working tree never enters it.
-  const working = !strict && (detached || (input.workingTree ?? workingConfig === 'true'));
+  const working = !strict && (detached || (input.workingTree ?? workingConfig));
   const mode: 'committed' | 'working' = working ? 'working' : 'committed';
   timings.rev_parse = t();
   const levelMetafiles = levelMetafilePages(metafilePages, gitRoot, [head, context.source.last_commit], working ? nativeGitRoot : null, scope);
@@ -798,11 +815,13 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       mode === 'working' ? timed('X', () => readIndexLevel(gitRoot, step, passSignal)) : Promise.resolve(new Map<string, GitIndexEntry>()),
       timed('U', async () => (mode === 'working' ? (await readUntracked(gitRoot, scope, passSignal)).filter(eligible) : []))]),
     // Issued together, the snapshot's statements pipeline on its one connection (PGLite runs them in turn).
-    timed('I⋈P', () => readRoundSnapshot(engine, { kind: engineKind, sourceId, incarnation, worktreeId: context.binding.worktree_id, parser: syncImportParser(pack?.identity ?? null), step, signal: passSignal,
+    timed('I⋈P', () => readRoundSnapshot(engine, { kind: engineKind, sourceId, incarnation, worktreeId: context.binding.worktree_id, parser: syncImportParser(pack?.identity ?? null), recheckTags, step, signal: passSignal,
       reuse: cache && input.pass?.passId ? { cache, passId: input.pass.passId, recorded: input.pass.recorded, working: mode === 'working', head } : undefined }, timed)),
     timed('H', () => readLevelHolds(engine, sourceId, incarnation, input.pass?.retryConsumed)),
   ]);
   timings.reads = t();
+  // #13712: a strict source commits a write before its row, so with HEAD unmoved `T` holds every write the pages show.
+  const writesInHead = strict && await revParse(gitRoot, 'HEAD') === head;
   const [{ tree: eligibleT, colon: colonTree, indexDelta }, index, untrackedPaths] = gitLevel;
   const colon = await windowsColonRefusals(engine, { sourceId, gitRoot, from: context.source.last_commit, head, colonTree, pages: snapshot.pages, selected,
     gitPathOf: origin => slugMode === 'source-root' && scope ? `${scope}/${origin}` : origin, sourcePathOf: gitPath => (slugMode === 'source-root' ? sourceRelative(gitPath) : gitPath) });
@@ -839,11 +858,12 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
 
   // Working mode rehashes every path (the full round's unconditional rehash); committed mode probes candidates only.
   t = timer();
-  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree) : null;
+  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree, { index }) : null;
   const probes = hashed?.probes ?? new Map();
   timings.Dp = t();
 
   const levelOf = levelReader(mode, tree, root, scope);
+  const keptHidden = mode === 'working' ? await hiddenKept(gitRoot, head, index, tree, path => inLevel(path) && levelOf(path, probes.get(path)) === null, path => byOrigin.has(path) && !pages.deleted(byOrigin.get(path)!)) : null;
   // `A` only matters where the file or the database moved (no row settles on `fileSame ∧ dbSame` with a proof): read it
   // for those pages alone, so a converged source reads none. The same walk finds whether any path needs the baseline tree.
   t = timer();
@@ -901,7 +921,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     const origin = originOf(path);
     // Presence decides only rows 4-6 (a level of absent); a committed path in T is not read here (Dp covers it).
     const record = row && pages.hasRecord(at), recordRevision = row ? pages.recordRevisionOf(at) : undefined;
-    const presentNow = mode === 'working' ? level !== null : level === null ? row ? stillPresent(path, at) : readPresent(root, path, scope) : true;
+    const presentNow = mode === 'working' ? level !== null || keptHidden!(path) : level === null ? row ? stillPresent(path, at) : readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
@@ -925,7 +945,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
         : input.full === true && live,
       derivedCurrent: live && pages.derivedCurrent(at!), fullObligation: input.pass ? !!input.pass.episodeFullId : input.full === true, ...(removedFile.has(path) ? { removedFile: true as const } : {}),
       keepDb: !mirror && keepDbPrefixes.length > 0 && row && isKeepDbSlug(pages.slug[at!]!, keepDbPrefixes), dbOnly: row && dbOnlyOf(at),
-      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin),
+      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin), ...(writesInHead ? { writesInHead: true as const } : {}),
     };
     return { state, ...(row ? { at } : {}), ...(legacyPageless ? { legacyPageless } : {}) };
   };
@@ -1020,6 +1040,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     }
     timings.level_bytes = t();
   }
+  await pairMovedWrites(engine, paths, { sourceId, gitRoot, strict, maxBytes: LEVEL_BLOB_MAX_BYTES, slugOf: path => resolveSlugForPath(originOf(path)), step });
   if (strict && input.pass?.conversion) bindConversion(paths, scope, input.pass.conversion);
   const kind = syncPassKind({ converged: null, head, parserFp: '', pack: pack?.identity ?? null, selectionFp: '', now: Date.now(), openEpisode: input.full === true, owedTail: false,
     retryRow: retry.size > 0, notConvergedStreak: 0, mismatchStreak: 0, requestNewer: false, openAtStampFinished: false, workingChange: false,
@@ -1073,23 +1094,25 @@ async function eligibleListing(gitRoot: string, head: string, scope: string, opt
   return { tree, colon, reuse: listed.reuse };
 }
 
-async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContext, scope: string, input: { workingTree?: boolean; pass?: PassLevelInput }) {
+async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContext, scope: string, input: { full?: boolean; workingTree?: boolean; pass?: PassLevelInput }) {
   const { sourceId, root } = context;
-  const [company, slugModeRead, excludeRead, includeHiddenRead, workingRead, packRead, mirrorRead, metafilePagesRead] = await Promise.allSettled([
+  const [company, slugModeRead, excludeRead, includeHiddenRead, workingRead, packRead, mirrorRead, metafilePagesRead, foreignRead] = await Promise.allSettled([
     currentCompanyBrainSync(sourceId) ? Promise.resolve(true) : getCompanyBrainProfile(engine, sourceId).then(profile => !!profile),
     scope && input.pass?.slugMode ? Promise.resolve(input.pass.slugMode) : scope ? resolveSlugRootMode(engine, { sourceId, explicitGitRoot: false, slugPrefix: resolveSlugForPath(join(scope, 'x.md')).slice(0, -2), dryRun: true }) : Promise.resolve('git-root' as const),
     syncExcludePatterns(engine, [...input.pass?.exclude ?? []]),
     engine.getConfig('sync.include_hidden'),
-    input.workingTree === undefined ? engine.getConfig('sync.include_working_tree') : Promise.resolve(null),
+    input.workingTree === undefined ? readSwitch(engine, 'sync.include_working_tree', false) : Promise.resolve(false),
     input.pass?.noSchemaPack ? Promise.resolve(null) : loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null),
     sourceMirrorReadOnly(engine, sourceId),
     readMetafilePagesMode(engine),
+    // #13300: a full pass reads a tagged page of a checkout nothing on this host commits again until an import checked its tags.
+    (input.pass ? !!input.pass.episodeFullId : input.full === true) ? foreignCheckout(engine, sourceId, context.binding) : Promise.resolve(false),
   ]);
   const settled = <T>(read: PromiseSettledResult<T>): T => { if (read.status === 'rejected') throw read.reason; return read.value; };
   if (settled(company)) return null;
   let storageInvalid = false;
   const storage = (() => { try { return loadStorageConfig(root); } catch { storageInvalid = true; return null; } })();
-  return { slugMode: settled(slugModeRead), exclude: settled(excludeRead), pack: settled(packRead), mirror: settled(mirrorRead), workingConfig: settled(workingRead),
+  return { slugMode: settled(slugModeRead), exclude: settled(excludeRead), pack: settled(packRead), mirror: settled(mirrorRead), workingConfig: settled(workingRead), recheckTags: settled(foreignRead),
     metafilePages: settled(metafilePagesRead), strict: context.source.config?.canonical === 'git', strategy: input.pass?.strategy ?? (context.source.config?.strategy as string | undefined) ?? 'markdown',
     includeHidden: [...new Set([...input.pass?.includeHidden ?? [], ...(settled(includeHiddenRead) ?? '').split(/[\n,]/).map(v => v.trim()).filter(Boolean)].map(v => v.endsWith('/') ? `${v}**` : v))],
     keepDbPrefixes: storage?.keep_db ?? [], storage, dbOnlyUnknown: storageInvalid || hasUnresolvedDbOnlyDeclaration(root, storage) };
@@ -1105,13 +1128,13 @@ const confirmGuard = <T>(read: Promise<T>) => read.catch((error: unknown) => { t
  * same key reuses the last `I⋈P` when sync-pass-confirm.ts proves it (else reads it whole). The proof never throws: a
  * failed mark, proof or delta read reads the round again, whole and unmarked.
  */
-async function readRoundSnapshot(engine: BrainEngine, input: { kind: 'postgres' | 'pglite'; sourceId: string; incarnation: string; worktreeId: string; parser: SyncImportParser; step: LoopYield; signal?: AbortSignal;
+async function readRoundSnapshot(engine: BrainEngine, input: { kind: 'postgres' | 'pglite'; sourceId: string; incarnation: string; worktreeId: string; parser: SyncImportParser; recheckTags: boolean; step: LoopYield; signal?: AbortSignal;
   reuse?: { cache: PassLevelCache; passId: string; recorded?: ReadonlySet<number>; working: boolean; head: string } }, timed: <T>(key: string, read: () => Promise<T>) => Promise<T>) {
-  const { kind, sourceId, incarnation, worktreeId, reuse } = input;
+  const { kind, sourceId, incarnation, worktreeId, recheckTags, reuse } = input;
   // Reused at the same worktree and parser, in committed mode: working mode always reads `I⋈P` whole. A pass's own round at the same
   // commit proves the previous round's table with attribution; GST-3534: one at a later commit (HEAD moved under the pass), like the
   // next pass's first round, proves it `across` (every changed row re-read, any writer's), since `I⋈P` holds no Git state.
-  const key = JSON.stringify([sourceId, incarnation, worktreeId, reuse?.head, input.parser]), acrossKey = JSON.stringify([sourceId, incarnation, worktreeId, input.parser]);
+  const key = JSON.stringify([sourceId, incarnation, worktreeId, reuse?.head, input.parser, recheckTags]), acrossKey = JSON.stringify([sourceId, incarnation, worktreeId, input.parser, recheckTags]);
   const cached = reuse?.cache.pages;
   const across = cached && (cached.across || cached.key !== key) ? true as const : undefined;
   const keyed = cached && (cached.across ? cached.key === acrossKey : cached.acrossKey === acrossKey);
@@ -1129,13 +1152,13 @@ async function readRoundSnapshot(engine: BrainEngine, input: { kind: 'postgres' 
     const others = Promise.all([timed('open_work', () => readOpenWork(exec, sourceId, incarnation, worktreeId)), timed('markers', () => readMarkers(exec, sourceId, incarnation)),
       timed('pass_row', () => readPassRow(exec, sourceId, incarnation))]);
     others.catch(() => undefined);
-    const confirmed = proof ? await confirmPages(exec, { kind, sourceId, incarnation, parser: input.parser, prior: prior!, proof }, timed) : null;
+    const confirmed = proof ? await confirmPages(exec, { kind, sourceId, incarnation, parser: input.parser, recheckTags, prior: prior!, proof }, timed) : null;
     // Read whole, the round holds one `I⋈P`, not the reused one beside it.
     if (!confirmed?.read) prior = undefined;
     // A failed mark fails what was pipelined after it: the mark's failure is the one to report.
-    const read = confirmed?.read ?? await timed('pages', () => readPages(exec, kind, sourceId, incarnation, input.parser, undefined, input.step)).catch(async (error: unknown) => { await marked; throw error; });
+    const read = confirmed?.read ?? await timed('pages', () => readPages(exec, kind, sourceId, incarnation, input.parser, recheckTags, undefined, input.step)).catch(async (error: unknown) => { await marked; throw error; });
     const mark = confirmed?.mark ?? (marked ? await marked : null);
-    if (confirmed?.read && levelReuseVerify()) await verifyReusedPages(exec, { kind, sourceId, incarnation, parser: input.parser, table: confirmed.read.pages, how: !across ? 'in a pass' : cached!.across ? 'across passes' : 'in a pass at a later commit' });
+    if (confirmed?.read && levelReuseVerify()) await verifyReusedPages(exec, { kind, sourceId, incarnation, parser: input.parser, recheckTags, table: confirmed.read.pages, how: !across ? 'in a pass' : cached!.across ? 'across passes' : 'in a pass at a later commit' });
     const [work, markers, passRow] = await others;
     if (reuse && mark) reuse.cache.pages = { key, acrossKey, mark, table: read!.pages };
     const confirm = confirmed?.confirm ?? unkeyed;
@@ -1159,8 +1182,8 @@ async function readRoundSnapshot(engine: BrainEngine, input: { kind: 'postgres' 
 const LEVEL_REUSE_DELTA_MIN = 2_000;
 
 /** GBRAIN_SYNC_LEVEL_REUSE_VERIFY: the reused `I⋈P` against a whole read in the same snapshot, page by page (sync-tree-reuse.ts). */
-async function verifyReusedPages(exec: Exec, input: { kind: 'postgres' | 'pglite'; sourceId: string; incarnation: string; parser: SyncImportParser; table: PageTable; how: string }): Promise<void> {
-  const whole = (await readPages(exec, input.kind, input.sourceId, input.incarnation, input.parser))!.pages;
+async function verifyReusedPages(exec: Exec, input: { kind: 'postgres' | 'pglite'; sourceId: string; incarnation: string; parser: SyncImportParser; recheckTags: boolean; table: PageTable; how: string }): Promise<void> {
+  const whole = (await readPages(exec, input.kind, input.sourceId, input.incarnation, input.parser, input.recheckTags))!.pages;
   const rows = (table: PageTable) => new Map(Array.from({ length: table.length }, (_, i) => {
     const { arm1: _a, attested_hash: _h, ...row } = table.row(i);
     return [String(row.id), JSON.stringify(row)] as const;
@@ -1170,7 +1193,7 @@ async function verifyReusedPages(exec: Exec, input: { kind: 'postgres' | 'pglite
     : [...fresh].find(([id, row]) => reused.get(id) !== row)?.[0]);
 }
 
-async function confirmPages(exec: Exec, input: { kind: 'postgres' | 'pglite'; sourceId: string; incarnation: string; parser: SyncImportParser;
+async function confirmPages(exec: Exec, input: { kind: 'postgres' | 'pglite'; sourceId: string; incarnation: string; parser: SyncImportParser; recheckTags: boolean;
   prior: NonNullable<PassLevelCache['pages']>; proof: Promise<ConfirmProof> }, timed: <T>(key: string, read: () => Promise<T>) => Promise<T>) {
   const proof = await input.proof, { table } = input.prior, across = input.prior.across ? { across: input.prior.across } : {};
   if (!proof.ok) return { read: null, mark: proof.mark, confirm: { taken: false, reason: proof.reason, rows: 0, ...across } };
@@ -1188,7 +1211,7 @@ async function confirmPages(exec: Exec, input: { kind: 'postgres' | 'pglite'; so
   table.attested.clear();
   // What the re-read replaces, for the classification reuse: the rewritten slots' previous origins, and where new slots start.
   const changed = { rewritten: [...slots.values()].map(slot => ({ slot, sourcePath: table.sourcePath[slot]!, slug: table.slug[slot]! })), from: table.length };
-  const read = proof.pages.length ? await confirmGuard(timed('pages', () => readPages(exec, input.kind, input.sourceId, input.incarnation, input.parser, { table, ids: proof.pages, slots })))
+  const read = proof.pages.length ? await confirmGuard(timed('pages', () => readPages(exec, input.kind, input.sourceId, input.incarnation, input.parser, input.recheckTags, { table, ids: proof.pages, slots })))
     : { pages: table, statements: 0 };
   if (!read) return { read: null, mark: proof.mark, confirm: { taken: false, reason: 'page_left_level', rows: 0, ...across } };
   if (!countsMatch(input.prior.mark, proof, { pages: read.pages.length, newRecords })) return { read: null, mark: proof.mark, confirm: { taken: false, reason: 'counts', rows: 0, ...across } };
@@ -1235,7 +1258,7 @@ export function passFoldBase(cache: PassLevelCache): { mark: LevelMark; pages: n
 export async function passWritesMatched(exec: Exec, input: { kind: 'postgres' | 'pglite'; sourceId: string; incarnation: string; pack: string | null; scope: string;
   slugMode: 'git-root' | 'source-root'; episodeFullId: string | null; ids: string[] }): Promise<boolean> {
   const parser = syncImportParser(input.pack);
-  const read = await readPages(exec, input.kind, input.sourceId, input.incarnation, parser, { table: new PageTable(parser), ids: input.ids, slots: new Map() });
+  const read = await readPages(exec, input.kind, input.sourceId, input.incarnation, parser, false, { table: new PageTable(parser), ids: input.ids, slots: new Map() });
   if (!read || read.pages.length !== input.ids.length) return false;
   const writers = new Map((await exec.executeRaw<{ id: string; level: string | null; path: string | null }>(`SELECT p.id::text AS id, r.intent->>'level' AS level, r.intent->>'path' AS path
     FROM pages p JOIN persistence_requests r ON r.id=p.revision_write_request_id WHERE p.source_id=$1 AND p.id = ANY($2::bigint[])`, [input.sourceId, input.ids])).map(row => [row.id, row]));

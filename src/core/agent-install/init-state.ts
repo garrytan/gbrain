@@ -1,7 +1,7 @@
 /** File-plane init guards: ambient connection/provider values must never become persisted state. */
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { configPath, gbrainPath, isThinClient, loadConfigFileOnly } from '../config.ts';
+import { configPath, gbrainPath, isThinClient, loadConfigFileForSave } from '../config.ts';
 import { privateWrite, readFileConfigState } from './state.ts';
 import { hostedOptionMuted, writeHostedOption } from '../onboard/hosted-option.ts';
 import { shellQuote } from '../agent-output.ts';
@@ -56,7 +56,7 @@ export function preserveConversionConfig(nextRemote: boolean): void {
 export function inspectRemoteInitState(force: boolean, fail: (reason: string, message: string, extra?: Record<string, unknown>) => never) {
   const state = readFileConfigState(configPath());
   if (state.kind === 'invalid') fail('invalid_existing_config', 'Existing configuration is malformed; repair it before initialization.');
-  const existing = loadConfigFileOnly();
+  const existing = loadConfigFileForSave();
   if (isThinClient(existing) && !force) {
     const url = existing!.remote_mcp!.mcp_url;
     fail('thin_client_config_present', `Thin-client config already present at ${configPath()} (remote_mcp.mcp_url=${url}).\nRe-running --mcp-only would overwrite. Use --force to refresh.`, { mcp_url: url });

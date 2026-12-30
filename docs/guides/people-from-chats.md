@@ -94,4 +94,6 @@ ones included, and for which sources, and records your consent to exactly that. 
 recreated source sends nothing until you turn it on again, and turning it off stops a run that is already going
 before its next call. Guest sources are never included. Spend is capped at $0.25 a day
 (`cycle.synthesize_people.max_daily_cost_usd`). Pick the model with `cycle.synthesize_people.model`.
+An answer the step cannot read is bought at most three times for the same notes; the candidate is then held and the step
+reports `warn`. A held candidate is asked about again when its notes change or when you turn the check on again.
 `cycle.synthesize_people.route batch` asks for the batch lane, which this build does not have, so the step skips.

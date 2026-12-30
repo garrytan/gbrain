@@ -9,6 +9,15 @@ triggers:
   - "create a skill"
   - "new skill"
   - "improve this skill"
+  - "build a skill for"
+  - "make a skill that"
+  - "scaffold a skill"
+  - "teach the agent a procedure"
+  - "whenever I do this, always"
+  - "every time this happens, do"
+  - "learn this routine"
+  - "set up a workflow so whenever"
+  - "create a routine"
 tools:
   - search
   - list_pages

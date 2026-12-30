@@ -1,6 +1,6 @@
 /**
- * Dedupe v2 (GST-3609): opt-in Exa web search for pairs that would otherwise wait. Off unless the user sets EXA_API_KEY
- * and turns `dedupe.exa` on; without both, nothing leaves the machine and the X classes never fire.
+ * Dedupe v2 (GST-3609): opt-in Exa web search for pairs that would otherwise wait. Off unless there is an Exa key (EXA_API_KEY,
+ * or the saved one while its owner allows it) and the user turns `dedupe.exa` on; without both, nothing leaves the machine and the X classes never fire.
  *
  * What leaves the machine: one "<name> <clue>" query per page, sent to Exa's Lite people search (one result, no contents).
  * The clue is the existing company or job title, otherwise an alternate work field, the registrable label of an
@@ -19,6 +19,7 @@
  * profile. For a pair: X1 both pages, searched with different queries, resolve to the same profile; X2 they resolve
  * to different profiles; X0 the two queries are the same, which is no evidence.
  */
+import { readSwitch } from '../../config-switches.ts';
 import { createHash } from 'node:crypto';
 import { isAIInvocationPolicyError, withSpendHook } from '../../ai/invocation-guard.ts';
 import type { BrainEngine } from '../../engine.ts';
@@ -77,7 +78,7 @@ const num = (v: string | null, fallback: number) => { const n = Number(v); retur
 
 export async function exaSettings(engine: Pick<BrainEngine, 'getConfig'>, env: Record<string, string | undefined>): Promise<ExaSettings> {
   return {
-    enabled: String(await engine.getConfig(EXA_SWITCH_KEY) ?? '').trim().toLowerCase() === 'on',
+    enabled: await readSwitch(engine, EXA_SWITCH_KEY, false),
     hasKey: !!env.EXA_API_KEY?.trim(),
     runCap: Math.floor(num(await engine.getConfig(EXA_RUN_CAP_KEY), DEFAULT_EXA_RUN_CAP)),
     totalCapUsd: num(await engine.getConfig(EXA_TOTAL_CAP_KEY), DEFAULT_EXA_TOTAL_CAP_USD),
@@ -141,7 +142,7 @@ interface Cached { url: string | null }
  * from Exa within both caps. Returns the answers it has, cached ones included.
  */
 export async function resolveExa(engine: BrainEngine, queries: ExaQuery[], blocked: ExaReport['blocked'],
-  opts: { mode: ExaMode; settings: ExaSettings; apiKey?: string; fetch?: typeof fetch; recheck?: (query: string) => Promise<boolean> }): Promise<{ hits: Map<string, string | null>; report: ExaReport }> {
+  opts: { mode: ExaMode; settings: ExaSettings; apiKey?: string | (() => string | null); fetch?: typeof fetch; recheck?: (query: string) => Promise<boolean> }): Promise<{ hits: Map<string, string | null>; report: ExaReport }> {
   const unique = [...new Map(queries.map(q => [q.query, q])).values()].sort((x, y) => (x.query < y.query ? -1 : x.query > y.query ? 1 : 0));
   const hits = new Map<string, string | null>();
   const todo: ExaQuery[] = [];
@@ -173,12 +174,14 @@ export async function resolveExa(engine: BrainEngine, queries: ExaQuery[], block
       if (!live) { report.sent++; spent += EXA_COST_PER_QUERY_USD; report.cost_usd += EXA_COST_PER_QUERY_USD; continue; }
       await lock!.refresh();
       if (opts.recheck && !(await opts.recheck(q.query))) { report.withdrawn = (report.withdrawn ?? 0) + 1; continue; }
+      const apiKey = typeof opts.apiKey === 'function' ? opts.apiKey() : opts.apiKey ?? '';
+      if (apiKey === null) { report.stopped = 'no_key'; break; }
       let body: { results?: Array<{ title?: unknown; url?: unknown }>; costDollars?: { total?: unknown } };
       try {
         const res = await withSpendHook({ operation: 'exa.search', kind: 'web_search', model: `exa:${EXA_SEARCH_TYPE}`, estimatedCostUsd: perQuery },
           () => (opts.fetch ?? fetch)(EXA_SEARCH_URL, {
           method: 'POST',
-          headers: { 'x-api-key': opts.apiKey ?? '', 'content-type': 'application/json' },
+          headers: { 'x-api-key': apiKey, 'content-type': 'application/json' },
           body: JSON.stringify({ query: q.query, type: EXA_SEARCH_TYPE, category: 'people', numResults: 1 }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         }), res => res.ok ? { inputTokens: 0, outputTokens: 0 } : null);

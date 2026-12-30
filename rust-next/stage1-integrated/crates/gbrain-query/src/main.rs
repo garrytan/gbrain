@@ -36,7 +36,12 @@ gbrain-engine waiting <dir>       how many pages and vectors are saved, indexed 
 gbrain-engine finish <dir>       returns once all of them are indexed, and fails with their names if any can't be
 gbrain-engine stop <dir>       returns once it has stopped
 gbrain-engine copy <dir>       makes a brain from the lines on its input, or goes on with one that was begun
+gbrain-engine change <dir>       brings a copy that nobody uses yet up to date with the lines on its input
 gbrain-engine compare <dir>       says in what the brain differs from the lines on its input
+gbrain-engine compare-some <dir>       the same for the pages and facts on its input alone
+gbrain-engine count-copy <dir>      how many rows of each kind a copy has
+gbrain-engine tidy-copy <dir>       makes a copy's own repositories forget what they had before it was brought up to date
+gbrain-engine back <dir>       says what isn't as it was copied, asked line by line, and closes the brain once the other one has it
 gbrain-engine backup <dir> --to <file>       all that the repositories don't have, also while the brain is served
 gbrain-engine restore <dir> --from <file> --columns <json> --sources <file>       makes the brain again from a backup and the repositories
 gbrain-engine version";
@@ -56,6 +61,7 @@ const STAYS: Duration = Duration::from_secs(10);
 const CANT_WRITE: &str = "The disk with the brain didn't take what was written last, so nothing can be saved for some seconds. What was confirmed is safe.";
 /// One at a time tries whether there is room, and the program doesn't end meanwhile and leave the file.
 static TRYING: Mutex<()> = Mutex::new(());
+const NEXT_BACKUPS: &str = "This brain's own backups need another file than the one it was restored from. `gbrain-engine backup` leaves that one alone, because the machine it's from may still write to it.";
 const PROTOCOL: u32 = 1;
 const TICK: Duration = Duration::from_millis(500);
 const FLUSH_SAVES: u64 = 1000;
@@ -69,11 +75,15 @@ struct Who {
     member: Option<String>,
     /// He wants to hear of these sources alone.
     only: Option<BTreeSet<String>>,
+    /// Nothing that is marked private, not even what is his.
+    open: bool,
+    /// With `open`: the brain's owner gets it all the same.
+    but_the_owner: bool,
 }
 
 impl Who {
     fn caller(&self, brain: &Brain) -> Caller {
-        let he = self.whoever(brain);
+        let he = Caller { open: self.open, but_the_owner: self.but_the_owner, ..self.whoever(brain) };
         match &self.only {
             Some(only) => he.only(only),
             None => he,
@@ -132,9 +142,44 @@ enum Request {
         slug: String,
     },
     Status,
+    /// Which program answers. The gbrain of a later release stops it and starts its own.
+    Version,
     /// Whether a member is in the brain, before anything is done for him.
     Knows {
         caller: Who,
+    },
+    /// Every source, and how it's doing.
+    Sources,
+    /// Follows one more repository. Without `open` only the brain's owner reads it.
+    AddSource {
+        place: Place,
+        open: bool,
+        #[serde(default)]
+        is_older: bool,
+    },
+    /// Hides one or shows it again, opens it to everybody in the brain or keeps it to the owner.
+    ChangeSource {
+        source: String,
+        archived: Option<bool>,
+        open: Option<bool>,
+    },
+    /// What a service filled a source with.
+    Filled {
+        source: String,
+        of: Vec<String>,
+        #[serde(default)]
+        with: Vec<String>,
+        slug: Option<String>,
+    },
+    /// Whether these were purged.
+    Purged {
+        source: String,
+        hashes: Vec<String>,
+    },
+    /// Takes in what is new in the repositories, and with `pull` in their remotes.
+    Sync {
+        source: Option<String>,
+        pull: bool,
     },
     Waiting,
     /// The next passages without an embedding, for the one connection whose turn it is until nothing is left or it closes.
@@ -156,6 +201,12 @@ enum Request {
         made: Vec<Made>,
     },
     Finish,
+    /// In a copy: what isn't as it was copied, after this number.
+    Changed {
+        #[serde(default)]
+        after: u64,
+        most: usize,
+    },
     Stop,
 }
 
@@ -189,6 +240,8 @@ struct Vector {
     sha256: String,
     vector: Vec<f32>,
 }
+
+const FROM_THE_BACKUP: &str = "Who is in, who reads which source and what was purged are as they were when the backup was made. If the owner has taken access from somebody or purged something since, he has to do it again, before anybody else connects.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -236,6 +289,13 @@ fn run(args: &[String]) -> Result<()> {
                 e => e,
             })?;
         }
+        (Some("back"), Some(dir)) => {
+            gbrain_query::back::back(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+        }
         (Some("backup"), Some(dir)) => {
             let to = std::path::absolute(need("--to")?)?;
             println!("{}", with(Path::new(dir), |ask| ask(&json!({ "op": "backup", "to": to })))?);
@@ -247,7 +307,7 @@ fn run(args: &[String]) -> Result<()> {
             // Private pages and saves of such a source are here, and the rest of it isn't.
             let elsewhere: Vec<_> = brain.records.engine().store.newest().access.sources.iter().map(|s| s.id.clone()).filter(|id| places.iter().all(|p| p.source != *id)).collect();
             let missing = brain.columns().keys().map(|c| Ok((c.clone(), brain.left(c)?))).collect::<Result<BTreeMap<_, _>>>()?;
-            let mut said = json!({ "restored": dir, "sources_without_a_repository": elsewhere, "embeddings_missing": missing, "status": brain.status()? });
+            let mut said = json!({ "restored": dir, "sources_without_a_repository": elsewhere, "embeddings_missing": missing, "status": brain.status()?, "from_the_backup": FROM_THE_BACKUP, "next_backups": NEXT_BACKUPS });
             if let Some(most) = missing.values().max_by_key(|l| l.passages).filter(|l| l.passages > 0) {
                 said["notice"] = format!(
                     "Passages without an embedding: {}, about {} tokens. They are found only by their words until they have one. `gbrain embed --dry-run` says what making them costs, and `gbrain embed` makes them. \
@@ -289,6 +349,27 @@ fn run(args: &[String]) -> Result<()> {
                 &mut std::io::stdout().lock(),
             )?;
         }
+        (Some("change"), Some(dir)) => {
+            gbrain_query::copy::change(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+        }
+        (Some("compare-some"), Some(dir)) => {
+            gbrain_query::copy::compare_some(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+        }
+        (Some("count-copy"), Some(dir)) => {
+            println!("{}", gbrain_query::copy::counted(Path::new(dir))?);
+        }
+        (Some("tidy-copy"), Some(dir)) => {
+            gbrain_query::copy::tidy(Path::new(dir))?;
+            println!("{}", json!({ "tidy": true }));
+        }
         (Some("compare"), Some(dir)) => {
             gbrain_query::copy::compare(
                 Path::new(dir),
@@ -306,7 +387,7 @@ fn run(args: &[String]) -> Result<()> {
 
 /// Which program this is. It goes out with every answer.
 fn engine() -> Value {
-    json!({ "name": "gbrain-engine", "version": env!("CARGO_PKG_VERSION"), "commit": env!("GBRAIN_ENGINE_COMMIT"), "protocol": PROTOCOL })
+    json!({ "name": "gbrain-engine", "release": env!("GBRAIN_RELEASE"), "version": env!("CARGO_PKG_VERSION"), "commit": env!("GBRAIN_ENGINE_COMMIT"), "protocol": PROTOCOL })
 }
 
 fn failure(e: &Error) -> Value {
@@ -644,6 +725,7 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
             said
         }
         Request::Knows { caller } => {
+            caller.check(brain)?;
             json!({ "caller_known": gate::knows(brain.records.store(), &caller.caller(brain)) })
         }
         Request::Save { change, embeddings } => {
@@ -652,6 +734,12 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Purge { source, slug } => {
             serde_json::to_value(brain.purge(&source, &slug)?)?
         }
+        Request::Sources => json!({ "sources": brain.all_sources()? }),
+        Request::AddSource { place, open, is_older } => brain.add_source(dir, &place, open, is_older)?,
+        Request::ChangeSource { source, archived, open } => brain.change_source(&source, archived, open)?,
+        Request::Filled { source, of, with, slug } => json!({ "filled": brain.filled(&source, &of, &with, slug.as_deref())? }),
+        Request::Purged { source, hashes } => json!({ "purged": brain.were_purged(&source, &hashes)? }),
+        Request::Sync { source, pull } => json!({ "synced": brain.sync(source.as_deref(), pull)? }),
         Request::Waiting => json!({ "waiting": brain.waiting()? }),
         Request::Unembedded { column, most, skip } => match brain.unembedded(&column, most, &skip, turn)? {
             // What the model makes of them couldn't be kept, and would be paid for again.
@@ -662,6 +750,15 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         Request::Backup { to } => {
             brain.back_up(&to)?;
             let mut said = json!({ "backed_up": to, "bytes": std::fs::metadata(&to)?.len() });
+            let status = brain.status()?;
+            let sources = status["sources"].as_object().into_iter().flatten();
+            let only_here: Vec<_> = sources.filter(|s| s.1["pushes"] == false || !s.1["not_pushed_because"].is_null()).map(|s| s.0).collect();
+            if !only_here.is_empty() {
+                said["commits_only_on_this_machine"] = json!({
+                    "sources": only_here,
+                    "why": "GBrain doesn't push the commits of these sources, and they aren't in this file. If this machine is lost, whatever nobody pushed or copied is lost with it. Push after each backup.",
+                });
+            }
             let most = brain.embeddings();
             if most > 0 {
                 said["embeddings_not_in_it"] = most.into();
@@ -675,8 +772,10 @@ fn act<'a>(brain: &'a Brain, dir: &Path, request: Request, turn: &mut Option<Tur
         }
         Request::Left { column } => json!({ "left": brain.left(&column)? }),
         Request::Embedded { column, made } => json!({ "taken": brain.embedded(&column, &made)? }),
+        Request::Changed { after, most } => gbrain_query::back::changed(brain, after, most)?,
         Request::Finish => json!({ "finished": brain.finish()? }),
         Request::Status => json!({ "status": brain.status()? }),
+        Request::Version => json!({ "engine": engine() }),
         Request::Stop => json!({ "stopping": true }),
     })
 }

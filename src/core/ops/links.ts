@@ -4,6 +4,7 @@ import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { resolveLinksFenceTargets } from '../engine-sql/links-fence-targets.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { howManyFit, LISTING_AROUND_BYTES, listingBytes } from '../search/answer-size.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, readLinkPageStatus, withLinkPageStatus } from './backlinks-paged.ts';
@@ -109,7 +110,7 @@ const add_link: Operation = {
     link_type: { type: 'string', description: 'Link type (e.g., invested_in, works_at). When the active schema pack declares a link vocabulary, an explicit link_type must be one of its declared verbs (undeclared verbs are rejected, also under dry_run). Omitted = untyped edge.' },
     context: { type: 'string', description: 'Context for the link' },
     link_source: { type: 'string', description: "Provenance tag (kebab-case, e.g. 'citation-graph'). Defaults to 'manual'. Reconciliation-managed built-ins (markdown/frontmatter/mentions/wikilink-resolved) are rejected." },
-    valid_from: { type: 'string', description: 'When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in.' },
+    valid_from: { type: 'string', description: 'When the relationship started (YYYY-MM-DD), for dated relations such as works_at or invested_in. Dates of another period (left and rejoined) are kept beside the earlier ones.' },
     valid_until: { type: 'string', description: 'When it ended (YYYY-MM-DD, exclusive). Re-run add_link with valid_until to record that a relationship ended.' },
   },
   mutating: true,
@@ -162,10 +163,11 @@ const add_link: Operation = {
     await requireWritablePage(ctx, p.to as string, 'add_link', 'to');
     // G5: on a managed brain the edge is a row of the from page's links fence, written through the page-mutation door.
     if (await managedPersistenceEnabled(ctx.engine)) {
-      await submitPageMutation(ctx, { operation: 'add_link', params: { ...(p.request_id !== undefined ? { request_id: p.request_id } : {}),
+      const result = await submitPageMutation(ctx, { operation: 'add_link', params: { ...(p.request_id !== undefined ? { request_id: p.request_id } : {}),
         slug: p.from, to: p.to, link_type: linkType, link_source: linkSource, context: (p.context as string) || '',
         ...(dates?.validFrom ? { valid_from: dates.validFrom } : {}), ...(dates?.validUntil ? { valid_until: dates.validUntil } : {}) } });
-      return { status: 'ok' };
+      return { status: 'ok', ...(typeof result.link_source === 'string' ? { link_source: result.link_source } : {}),
+        ...(result.replaced_dates ? { replaced_dates: result.replaced_dates } : {}), ...(typeof result.period_message === 'string' ? { message: result.period_message } : {}) };
     }
     try {
       if (!dates) await ctx.engine.addLink( // gbrain-allow-direct-insert: add_link MCP op is the explicit canonical surface for manual link creation; auto-link reconciliation runs separately via auto_link post-hook
@@ -392,27 +394,36 @@ async function readLinkEdges(
   // member pin, the temporal shape check) is never returned while the
   // listing continues: a bare empty array cannot carry its cursor.
   const kept: Link[] = [];
+  const countHidden = async (from: number | undefined, throughId: number | undefined) => {
+    const counted = await read({ ...(linkType ? { linkType } : {}), ...(fromType ? { fromType } : {}), afterId: from, throughId, relationship: { policy: temporal, keep: 'hidden' }, count: true });
+    return counted.streams.reduce((n, stream) => n + Number((stream[0] as Link & { link_total?: number } | undefined)?.link_total ?? 0), 0);
+  };
   let hidden = 0;
   let afterId = listing.afterId;
   let nextId: number | undefined;
   do {
     const { streams, rows } = await read({ ...base, afterId, limit: listing.limit + 1, ...(filtering ? { relationship: { policy: temporal, keep: 'match' as const } } : {}) });
     const page = cutLinkPage(streams, rows, listing.limit);
-    if (filtering) {
-      const counted = await read({ ...(linkType ? { linkType } : {}), ...(fromType ? { fromType } : {}), afterId, throughId: page.nextId, relationship: { policy: temporal, keep: 'hidden' }, count: true });
-      for (const stream of counted.streams) hidden += Number((stream[0] as Link & { link_total?: number } | undefined)?.link_total ?? 0);
-    }
+    if (filtering) hidden += await countHidden(afterId, page.nextId);
     const shaped = filterTemporalLinks(page.rows, temporal);
     kept.push(...shaped.kept);
     hidden += shaped.hidden;
     nextId = page.nextId;
     afterId = nextId;
   } while ((listing.all || kept.length === 0) && nextId !== undefined);
+  // #12456: each reads the kept rows alone, so the two go out together.
+  const [all, pageStatus] = await Promise.all([worldLinkContexts(ctx.engine, ctx.remote, kept, storedEdge), direction === 'in' ? readLinkPageStatus(ctx, policy, kept) : undefined]);
+  // #13137: rows that no agent's client would show wait for the next page.
+  const most = await listingBytes(ctx);
+  const fit = most === null ? all.length : howManyFit(pageStatus ? withLinkPageStatus(pageStatus, all) : all, most - LISTING_AROUND_BYTES);
+  const links = all.slice(0, fit);
+  if (fit < all.length) {
+    nextId = linkId(kept[fit - 1]!);
+    if (filtering) hidden = await countHidden(listing.afterId, nextId);
+  }
   reportTemporal(ctx, opName, p, temporal, hidden);
   if (kept.length === 0 && hidden === 0 && listing.afterId === undefined && !fromType) await hintScopedLinkMiss(ctx, p, requested, policy, direction);
-  // #12456: each reads the kept rows alone, so the two go out together.
-  const [links, pageStatus] = await Promise.all([worldLinkContexts(ctx.engine, ctx.remote, kept, storedEdge), direction === 'in' ? readLinkPageStatus(ctx, policy, kept) : undefined]);
-  return { links, pageStatus, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: kept.length, nextId }) };
+  return { links, pageStatus, nextCursor: reportLinkPage(ctx, opName, p, listing, { returned: links.length, nextId }) };
 }
 
 /**
@@ -619,10 +630,20 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const fix = chainFix(slug, status, rawHops, readScopeArgs(p), diagnostics.empty_hop);
   if (status !== 'fired' && fix) ctx.emitNotice?.({ code: 'relational_chain', kind: 'degraded', why: fix.why, fix });
   const ignored = (['depth', 'link_type', 'direction'] as const).filter(k => p[k] !== undefined);
+  const all = answers.map(r => ({
+    answer: { slug: r.slug, source_id: r.source_id, path_count: r.path_count, score: r.score },
+    path: { nodes: r.best_path.nodes, edges: r.best_path.edges.map(e => edge({ ...e, context: contexts[next++] ?? null })) },
+  }));
+  const most = await listingBytes(ctx);
+  const shown = most === null ? all : all.slice(0, howManyFit(all, most - LISTING_AROUND_BYTES));
+  if (shown.length < all.length) {
+    ctx.emitNotice?.({ code: 'relational_chain', kind: 'degraded',
+      why: `Answers 1-${shown.length} of ${all.length} are here, best first; the others did not fit in one answer. Start from a more specific page or use fewer hops for the rest.` });
+  }
   return {
     anchor: slug,
-    answers: answers.map(r => ({ slug: r.slug, source_id: r.source_id, path_count: r.path_count, score: r.score })),
-    paths: answers.map(r => ({ nodes: r.best_path.nodes, edges: r.best_path.edges.map(e => edge({ ...e, context: contexts[next++] ?? null })) })),
+    answers: shown.map(r => r.answer),
+    paths: shown.map(r => r.path),
     diagnostics,
     ...(ignored.length ? { set_aside: { ignored, note: `Walked the hops chain; ignored ${ignored.length > 1 ? `${ignored.slice(0, -1).join(', ')} and ${ignored[ignored.length - 1]}` : ignored[0]}: each hop names its link type and direction (toward), and the chain length is the number of hops.` } } : {}),
   };
@@ -717,7 +738,18 @@ const traverse_graph: Operation = {
     // Cap hit: the walk stopped at TRAVERSE_WALK_ROW_CAP visited pages or the
     // output at TRAVERSE_PATH_ROW_CAP edge rows, dropping the deepest edges.
     // The stderr note stays; a per-call notice (GBRA-200 stamps it) tells MCP callers, so the GraphPath[] wire shape stays unchanged.
-    if (truncated) {
+    const rows = await worldLinkContexts(ctx.engine, ctx.remote, paths, storedEdge);
+    const most = await listingBytes(ctx);
+    const shown = most === null ? rows : rows.slice(0, howManyFit(rows, most - LISTING_AROUND_BYTES));
+    if (shown.length < rows.length) {
+      // #13137: links come level by level, so all levels before the one that was cut are whole.
+      const whole = rows[shown.length]!.depth - 1;
+      const { depth: _depth, ...rest } = p;
+      const why = `Links 1-${shown.length} of ${rows.length} are here, nearest first; the others did not fit in one answer. ${truncated ? `The walk itself stopped at its cap (${TRAVERSE_WALK_ROW_CAP} pages, ${TRAVERSE_PATH_ROW_CAP} edge rows), so farther ones are missing too. ` : ''}Narrow with link_type or direction, walk fewer steps, or read what links to a page part by part with get_backlinks.`;
+      const mcp = whole > 0 ? { tool: 'traverse_graph', arguments: { ...rest, slug, direction, depth: whole } }
+        : direction === 'out' ? { tool: 'get_links', arguments: { slug, ...readScopeArgs(p) } } : { tool: 'get_backlinks', arguments: { slug, ...readScopeArgs(p) } };
+      ctx.emitNotice?.({ code: 'graph_walk_truncated', kind: 'degraded', why, fix: readFix(why, { mcp }) });
+    } else if (truncated) {
       ctx.logger.warn(
         `[gbrain] traverse_graph output truncated (walk cap ${TRAVERSE_WALK_ROW_CAP} pages, ${TRAVERSE_PATH_ROW_CAP} edge rows; shallowest first). ` +
         `Lower depth or narrow with link_type/direction for a complete walk.`,
@@ -730,7 +762,7 @@ const traverse_graph: Operation = {
       }) : undefined;
       ctx.emitNotice?.({ code: 'graph_walk_truncated', kind: 'degraded', why, ...(fix ? { fix } : {}) });
     }
-    return worldLinkContexts(ctx.engine, ctx.remote, paths, storedEdge);
+    return shown;
   },
   scope: 'read',
   cliHints: { name: 'graph', positional: ['slug'] },

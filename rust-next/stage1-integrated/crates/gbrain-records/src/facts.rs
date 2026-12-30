@@ -109,7 +109,7 @@ fn lower(c: char) -> char {
 fn is_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
 }
-fn sha256(text: &str) -> String {
+pub(crate) fn sha256(text: &str) -> String {
     hex(&Sha256::digest(text))
 }
 
@@ -128,7 +128,7 @@ fn fact_print(names: &Names, source: &str, fingerprint: &str) -> Vec<u8> {
     key(FACT_TEXT, &[&hash])
 }
 /// A withdrawal in a file can have the newer print of the words or the older one.
-fn text_notes(names: &Names, f: &Fact, id: u64) -> BTreeSet<Vec<u8>> {
+pub(crate) fn text_notes(names: &Names, f: &Fact, id: u64) -> BTreeSet<Vec<u8>> {
     let both = [fingerprint(&f.text), first_fingerprint(&f.text)];
     let note = |print: &String| {
         let text = fact_print(names, &f.source, print);
@@ -140,7 +140,7 @@ fn text_notes(names: &Names, f: &Fact, id: u64) -> BTreeSet<Vec<u8>> {
 pub(crate) struct Subject {
     /// Also deleted ones of the same name.
     pages: BTreeSet<u64>,
-    names: BTreeSet<String>,
+    pub(crate) names: BTreeSet<String>,
 }
 impl Subject {
     /// Two pages are two, also if one has a name that the other had.
@@ -167,6 +167,10 @@ impl<T: Tables> Reader<T> {
             }
         }
         Ok(None)
+    }
+    /// The page of its own source that a fact is about.
+    pub(crate) fn subject_page(&self, f: &Fact) -> Result<Option<u64>> {
+        Ok(self.page_about(&f.source, f.about_whom())?.map(|p| p.0))
     }
     /// The page that a subject stands for, and all names of it, so that `carol`, `people/carol` and the name that page has since are one.
     pub(crate) fn subject(&self, source: &str, subject: &str) -> Result<Subject> {
@@ -477,23 +481,36 @@ impl Writer<'_> {
     }
     /// `by` is what replaced it and when that began, or 0.
     pub(crate) fn end_fact(&mut self, id: u64, by: (u64, &str), at: &str, lsn: u64) -> Result<()> {
+        let page = self.end_fact_alone(id, by, at, lsn)?;
+        self.file_waits(page, lsn)
+    }
+    /// The same for a fact that its page's file doesn't have, so that file goes on as it was. Gives the page.
+    pub(crate) fn end_fact_alone(
+        &mut self,
+        id: u64,
+        by: (u64, &str),
+        at: &str,
+        lsn: u64,
+    ) -> Result<u64> {
         let mut f = self.believed(id)?;
         (f.expired_at, f.superseded_by, f.updated_lsn) = (at.into(), by.0, lsn);
         end_by(&mut f, at);
         end_by(&mut f, by.1);
         self.put(id, 0, &f)?;
-        self.file_waits(f.page, lsn)
+        Ok(f.page)
     }
 
-    /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on.
+    /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on. `is_it` says which of them this one can be. Any other is a fact of its own: whoever says the same for everybody may not know of the private one, and must not find out.
     pub(crate) fn as_saved(
         &self,
         fact: &Fact,
         page: Option<(&str, u64)>,
         about: Option<&str>,
+        is_it: &dyn Fn(u64, &Fact) -> bool,
     ) -> Result<Fact> {
         let subject = self.r.subject_said(fact, about)?;
-        let same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
+        let mut same = self.r.facts_saying(&fact.source, &fact.text, &subject)?;
+        same.retain(|s| is_it(s.0, &s.1));
         let was = page.map_or(Ok(false), |p| self.r.was_private(&fact.source, p.0))?;
         let mut f = Fact {
             about: 0,
@@ -532,7 +549,7 @@ impl Writer<'_> {
             let left = page.is_none_or(|p| p.1 != old.page);
             let was = left && self.r.saved(old.page)?.is_some_and(|s| s.private);
             let left = old.source != f.source;
-            let was = was || left && self.access.private_to(&old.source).is_some();
+            let was = was || left && self.access.read_by_one(&old.source).is_some();
             if was || old.is_private() {
                 f.visibility = "private".into();
             }
@@ -584,14 +601,14 @@ impl Writer<'_> {
         };
         self.made_from_page(made, page)
     }
-    fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
+    pub(crate) fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
         if f.about == 0 {
             let page = self.r.page_about(&f.source, f.about_whom())?;
             f.about = page.map_or(0, |p| p.0);
         }
         Ok(())
     }
-    fn wait_for_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
+    pub(crate) fn wait_for_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
         if f.about == 0 {
             for name in names_of_subject(f.about_whom()) {
                 let name = self.r.names.name(&f.source, &name);
@@ -625,21 +642,37 @@ impl Writer<'_> {
     /// The page is purged. The facts on it go, and those that are only about it stay.
     pub(crate) fn purge_facts_of(&mut self, page: u64) -> Result<()> {
         for id in self.r.facts_of(page)? {
-            let Some(mut f) = self.r.get::<Fact>(id, 0)? else {
+            let Some(f) = self.r.get::<Fact>(id, 0)? else {
                 continue;
             };
             if f.page == page {
                 self.drop_fact(id)?;
-            } else {
-                self.unnote(&fact_of(page, id))?;
-                f.about = 0;
-                self.look_for_subject(&mut f)?;
-                if f.about != 0 {
-                    self.note(&fact_of(f.about, id), 0)?;
-                }
-                self.put(id, 0, &f)?;
-                self.wait_for_subject(id, &f)?;
             }
+        }
+        self.leaves_facts_about(page)
+    }
+    /// Facts on other pages that are about this one aren't about it any more, but about whoever has its name.
+    pub(crate) fn leaves_facts_about(&mut self, page: u64) -> Result<()> {
+        for id in self.r.facts_of(page)? {
+            let Some(mut f) = self.r.get::<Fact>(id, 0)?.filter(|f| f.page != page) else {
+                continue;
+            };
+            self.unnote(&fact_of(page, id))?;
+            f.about = 0;
+            self.look_for_subject(&mut f)?;
+            if f.about != 0 {
+                self.note(&fact_of(f.about, id), 0)?;
+            }
+            self.put(id, 0, &f)?;
+            self.wait_for_subject(id, &f)?;
+        }
+        Ok(())
+    }
+    /// A page that gets a name of its subject isn't what it's about.
+    pub(crate) fn forgets_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
+        for name in names_of_subject(f.about_whom()) {
+            let name = self.r.names.name(&f.source, &name);
+            self.unnote(&key(FACT_ABOUT_NAME, &[&name, &id.to_be_bytes()]))?;
         }
         Ok(())
     }
@@ -664,6 +697,25 @@ impl Writer<'_> {
             self.file_waits(f.page, lsn)?;
         }
         Ok(facts.len())
+    }
+    /// What was withdrawn in the brain this is a copy of has no file. So the notes of these words go where their page goes.
+    pub(crate) fn stay_withdrawn(
+        &mut self,
+        f: &Fact,
+        whom: &Subject,
+        to: &str,
+        lsn: u64,
+    ) -> Result<()> {
+        let text = &f.text;
+        for print in [exactly(text), fingerprint(text), first_fingerprint(text)] {
+            for whom in (whom.names.iter().map(String::as_str)).chain(["*", SOMEBODY]) {
+                let was = withdrawn(&self.r.names, &f.source, whom, &print);
+                if self.r.found(&was)?.is_some() {
+                    self.note_once(&withdrawn(&self.r.names, to, whom, &print), lsn.max(1))?;
+                }
+            }
+        }
+        Ok(())
     }
     /// A file says so, from a save or from Git.
     pub(crate) fn withdrawn_in_file(&mut self, w: &Withdrawal) -> Result<()> {
@@ -733,7 +785,7 @@ impl Writer<'_> {
     }
 }
 
-fn fact_of(page: u64, fact: u64) -> Vec<u8> {
+pub(crate) fn fact_of(page: u64, fact: u64) -> Vec<u8> {
     key(FACT_OF_PAGE, &[&page.to_be_bytes(), &fact.to_be_bytes()])
 }
 

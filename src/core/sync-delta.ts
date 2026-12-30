@@ -248,10 +248,16 @@ function splitNul(out: Buffer): Buffer[] {
   return fields;
 }
 
-/** Parses `git diff --raw -z -M` output. Status letters map as `buildSyncManifest` maps them; a gitlink (mode 160000) never enters the manifest. */
+/** Parses `git diff --raw --no-abbrev -z -M` output. Status letters map as `buildSyncManifest` maps them; a gitlink (mode 160000) never enters the manifest.
+ * Git names no rename onto a file that was there before, only a delete and a change; when the change is exactly the deleted text, it is one (#13241). */
 export function parseRawDiffZ(out: Buffer): LosslessDelta {
   const delta: LosslessDelta = { manifest: { added: [], modified: [], deleted: [], renamed: [] }, unsupported: [], gone: [], gitlinks: [] };
   const { manifest } = delta;
+  const deletedAt = new Map<string, string[]>(), changedTo = new Map<string, string[]>();
+  const at = (paths: Map<string, string[]>, oid: string, raw: Buffer) => {
+    const parsed = classifyGitPathBytes(raw);
+    if ('path' in parsed && !/^0*$/.test(oid)) paths.set(oid, [...paths.get(oid) ?? [], parsed.path]);
+  };
   const present = (raw: Buffer, list: string[]) => {
     const parsed = classifyGitPathBytes(raw);
     if ('path' in parsed) list.push(parsed.path);
@@ -270,7 +276,7 @@ export function parseRawDiffZ(out: Buffer): LosslessDelta {
   for (let i = 0; i < fields.length;) {
     const header = fields[i++]!.toString('latin1');
     if (!header.startsWith(':')) continue;
-    const [oldMode, newMode, , , status = ''] = header.slice(1).split(' ');
+    const [oldMode, newMode, oldOid = '', newOid = '', status = ''] = header.slice(1).split(' ');
     const action = status[0];
     const first = fields[i++];
     if (!first) break;
@@ -296,8 +302,15 @@ export function parseRawDiffZ(out: Buffer): LosslessDelta {
     }
     if (oldLink && newLink) continue;
     if (action === 'A') present(first, manifest.added);
-    else if (action === 'M' || action === 'T' || action === 'U') present(first, manifest.modified);
-    else if (action === 'D' && !oldLink) left(first);
+    else if (action === 'M' || action === 'T' || action === 'U') { present(first, manifest.modified); if (action === 'M') at(changedTo, newOid, first); }
+    else if (action === 'D' && !oldLink) { left(first); at(deletedAt, oldOid, first); }
+  }
+  for (const [oid, from] of deletedAt) {
+    const to = changedTo.get(oid);
+    if (from.length !== 1 || to?.length !== 1) continue;
+    manifest.deleted.splice(manifest.deleted.indexOf(from[0]!), 1);
+    manifest.modified.splice(manifest.modified.indexOf(to[0]!), 1);
+    manifest.renamed.push({ from: from[0]!, to: to[0]!, similarity: 100 });
   }
   return delta;
 }
@@ -312,7 +325,7 @@ export async function computeLosslessSyncDelta(repoPath: string, fromCommit: str
   }
   let out: Buffer;
   try {
-    out = await run(repoPath, ['diff', '--raw', '-z', '-M', `${fromCommit}..${toCommit}`]);
+    out = await run(repoPath, ['diff', '--raw', '--no-abbrev', '-z', '-M', `${fromCommit}..${toCommit}`]);
   } catch {
     return { status: 'unavailable', reason: 'diff_failed' };
   }
@@ -322,7 +335,7 @@ export async function computeLosslessSyncDelta(repoPath: string, fromCommit: str
 /** `buildDetachedWorkingTreeManifest` read as bytes (classic sync): tracked changes against HEAD plus untracked files. */
 export async function buildLosslessWorkingTreeManifest(repoPath: string): Promise<LosslessDelta> {
   const run = _gitBytesRunner;
-  const delta = parseRawDiffZ(await run(repoPath, ['diff', '--raw', '-z', '-M', 'HEAD']));
+  const delta = parseRawDiffZ(await run(repoPath, ['diff', '--raw', '--no-abbrev', '-z', '-M', 'HEAD']));
   let othersOut: Buffer;
   let unreadableDirs: UncheckablePath[] = [];
   if (run === DEFAULT_GIT_BYTES_RUNNER) {

@@ -12,6 +12,7 @@ import { CHECKPOINT_MOVED_MESSAGE } from './sync-slug-mode.ts';
 import { PAGE_CHANGED_AFTER_READ_MESSAGE, PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from '../page-state/types.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readsPageInPieces } from '../page-body/page-shape.ts';
+import { FILE_NOT_UTF8_MESSAGE } from '../lossy-rewrite.ts';
 import { codeEntry, ERROR_CATALOGUE } from '../error-catalogue.ts';
 import { CHECKOUT_REFUSAL_ORIGINS, SOURCE_CHECKOUT_MISSING, type CheckoutRefusalOrigin } from './publication-failure.ts';
 import { confirmFolderFix, ownershipRecordNotPrivateError, physicalRootDirectoryChangedError, PHYSICAL_ROOT_MOVED_MESSAGE } from './physical-root-record.ts';
@@ -143,6 +144,9 @@ export function writeFailureDiagnostic(code: string, message?: string | null): {
       reason: 'canonical_file_missing', message: 'The canonical file is missing; the database page was not overwritten.',
       suggestion: 'Review the deletion and recover the intended canonical file or import the intended deletion before retrying. Reconciliation does not restore missing files. To narrow who reads the page without restoring its file, add a page rule: gbrain access rule add --slug <slug> --readers <member> --source <source>.',
     };
+    if (message === FILE_NOT_UTF8_MESSAGE) return {
+      reason: 'file_not_utf8', message, suggestion: 'Ask the user to save the file as UTF-8 in its editor. Rewriting it here would lose the letters gbrain cannot read.',
+    };
     if (message === 'An unindexed file already occupies the canonical page path.') return {
       reason: 'canonical_path_occupied', message: 'An unindexed file already occupies this page path; it was not overwritten.',
       suggestion: 'Review and import the existing file before retrying the intended page write.',
@@ -270,7 +274,7 @@ const MEMORY_REFUSAL_SUGGESTION: Record<string, string> = {
   replaces_entity_mismatch: 'Pass the same entity as the fact being replaced, or forget the old fact and remember the new one separately.',
   replaces_cross_page: 'Forget the old fact, then remember the new one.',
   replaces_cross_page_derived: 'Re-extract the conversation page named here to change its facts: preview with gbrain extract-conversation-facts --slugs <page> --force --dry-run, then run it with --max-cost-usd <n> (paid).',
-  replaces_duplicate: 'Forget the replaced fact if it is no longer true; the existing fact named here already says the new claim.',
+  replaces_duplicate: 'If the user says that this claim replaces the older fact, pass content_origin: "user_said" with replaces; the existing fact named here already says the new claim.',
 };
 
 /** A memory verb's `wait_ms` (wireWaitLeft), refused in the frozen v1 vocabulary. */

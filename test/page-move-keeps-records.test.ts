@@ -1,6 +1,6 @@
 /**
- * When a page moves to another row (a sync rename that fell back to a new page, and `gbrain repair rename-identity`),
- * every record of the page moves along. The old row is soft-deleted and purged later, and the purge takes whatever is
+ * When a page moves to another row (a sync rename that fell back to a new page, a duplicate page that is merged into the
+ * page that stays, and `gbrain repair rename-identity`), every record of the page moves along. The old row is soft-deleted and purged later, and the purge takes whatever is
  * still on it. engine-sql/page-move.ts lists every table that names a page; the first test compares that list with the
  * database's own tables, so a new table cannot be forgotten.
  *
@@ -23,8 +23,12 @@ import { renderTakesFence, type ParsedTake } from '../src/core/takes-fence.ts';
 import { SLUG_STORES } from '../src/core/engine-sql/purge-slug-stores.ts';
 import { edgePairHash, refreshRelationships } from '../src/core/link-relationships.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
+import { sameReaders } from '../src/core/persistence/same-readers.ts';
+import { mergeTwinInto } from '../src/core/persistence/twin-merge.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -86,6 +90,9 @@ const PURGED_BY_SLUG = ['retrieval_event_pages', 'retrieval_event_links', 'retri
 /** Moved by their own functions, or covered by a test of their own below. */
 const SEEDED_ELSEWHERE = ['slug_aliases', 'slug_rename_history', 'page_aliases', 'page_body_manifest'];
 
+type Way = 'rename' | 'merge';
+const WAYS = [['rename', ''], ['merge', ' (a merge of duplicates)']] as const;
+
 for (const kind of testBackends()) describe(`a page's records move with it (${kind})`, () => {
   let engine: BrainEngine, close: (() => Promise<void>) | undefined;
   beforeAll(async () => {
@@ -99,14 +106,19 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
   const put = async (source: string, slug: string, type = 'person') =>
     Number((await engine.putPage(slug, { type, title: slug, compiled_truth: `${slug} body.` }, { sourceId: source })).id);
 
-  /** A source with an old page, the page it became, and two pages that stay. */
-  async function pair(): Promise<Ids & { now: number; nowSlug: string; move: () => Promise<unknown>; purge: () => Promise<void> }> {
+  /** A source with an old page, the page it became, and two pages that stay. `merge` puts the old page into the other one as a duplicate, which deletes it. */
+  async function pair(way: Way = 'rename'): Promise<Ids & { now: number; nowSlug: string; move: () => Promise<unknown>; purge: () => Promise<void> }> {
     const source = `mv-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     await rows("INSERT INTO sources (id, name, config) VALUES ($1, $1, '{}')", [source]);
     const ids = { source, oldSlug: 'people/old-example', nowSlug: 'people/new-example', peer: await put(source, 'people/peer-example'), old: await put(source, 'people/old-example'),
       other: await put(source, 'companies/other-example', 'company'), now: 0 };
     ids.now = await put(source, ids.nowSlug);
-    const move = () => carryRenameIdentity(engine, source, ids.oldSlug, ids.nowSlug);
+    const merge = () => maintenanceTransaction(engine, async tx => {
+      await tx.lockPageKeys([{ sourceId: source, slug: ids.nowSlug }, { sourceId: source, slug: ids.oldSlug }]);
+      const [row] = await tx.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [source]);
+      return mergeTwinInto(tx, { sourceId: source, incarnation: row!.incarnation, survivor: { page_id: ids.now, slug: ids.nowSlug }, twin: { page_id: ids.old, slug: ids.oldSlug } });
+    });
+    const move = () => way === 'merge' ? merge() : carryRenameIdentity(engine, source, ids.oldSlug, ids.nowSlug);
     const purge = async () => {
       await engine.softDeletePage(ids.oldSlug, { sourceId: source });
       await run("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id = $1", [ids.old]);
@@ -150,8 +162,8 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     for (const entry of Object.values(PAGE_MOVE_TABLES)) expect(entry.why.length).toBeGreaterThan(10);
   });
 
-  test('one record in every table that moves: all of it is on the surviving page, and is still there after the old page is purged', async () => {
-    const p = await pair();
+  for (const [way, by] of WAYS) test(`one record in every table that moves: all of it is on the surviving page, and is still there after the old page is purged${by}`, async () => {
+    const p = await pair(way);
     const unseeded: string[] = [];
     for (const [table, seed] of Object.entries(SEEDS)) await run(...seed(p)).catch(error => unseeded.push(`${table}: ${error.message}`));
     expect(unseeded).toEqual([]);
@@ -205,8 +217,8 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     expect(await added(p.now)).toEqual([]);
   }, 120_000);
 
-  test('both pages hold the same record: it stays one record, and nothing is set aside', async () => {
-    const p = await pair();
+  for (const [way, by] of WAYS) test(`both pages hold the same record: it stays one record, and nothing is set aside${by}`, async () => {
+    const p = await pair(way);
     for (const table of ['links', 'link_transitions', 'timeline_entries', 'takes', 'raw_data', 'tags', 'learning_items', 'trust_proposals', 'guest_promotions', 'page_label_guards', 'needs_rederive', 'derivation_inputs', 'take_proposals'] as const) {
       await run(...SEEDS[table]!(p));
       await run(...SEEDS[table]!({ ...p, old: p.now, oldSlug: p.nowSlug }));
@@ -223,8 +235,214 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     expect(await n("trust_proposals WHERE target_table = 'pages' AND target_id = $1")).toBe(1);
     expect(await n('guest_promotions WHERE guest_page_id = $1')).toBe(1);
     expect(await added(p.now)).toEqual([]);
+    if (way === 'merge') return;
     await p.move();
     expect(await n('takes WHERE page_id = $1')).toBe(1);
+  }, 120_000);
+
+  const factsText = (claims: Record<number, string>) => renderFactsTable(Object.entries(claims).map(([n, claim]) => ({ rowNum: Number(n), claim, kind: 'fact' as const, confidence: 1, visibility: 'world' as const, notability: 'medium' as const, source: 'test', active: true })));
+  const addFact = async (source: string, page: string | null, row: number | null, fact: string, extra: Row = {}) => {
+    const set = Object.entries({ source_id: source, entity_slug: page, source_markdown_slug: page, row_num: row, fact, visibility: 'world', source: 'test', valid_from: '2024-01-01', ...extra });
+    return Number((await run(`INSERT INTO facts (${set.map(([k]) => k).join(', ')}) VALUES (${set.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`, set.map(([, v]) => v)))[0]!.id);
+  };
+  const factsOn = async (source: string, page: string) => (await rows('SELECT id, row_num AS n, fact, expired_at IS NULL AS active, superseded_by AS by FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 ORDER BY id', [source, page]))
+    .map((r): Row => ({ ...r, id: Number(r.id), by: r.by === null ? null : Number(r.by) }));
+
+  for (const [way, by] of WAYS) {
+    test(`facts: two pages use the same row number for different facts, and both facts stay${by}`, async () => {
+      const p = await pair(way);
+      await setText(p.now, `Text.\n\n${factsText({ 1: 'Lives in Lisbon', 4: 'Speaks Greek' })}`);
+      const theirs = await addFact(p.source, p.oldSlug, 1, 'Runs the design team');
+      const ended = await addFact(p.source, p.oldSlug, 2, 'Ran the sales team', { expired_at: '2024-02-01' });
+      const free = await addFact(p.source, p.oldSlug, 3, 'Plays the cello');
+      const kept = await addFact(p.source, p.nowSlug, 1, 'Lives in Lisbon');
+      const second = await addFact(p.source, p.nowSlug, 2, 'Has two children');
+      await p.move();
+      await p.purge();
+      expect(await factsOn(p.source, p.nowSlug)).toEqual([
+        { id: theirs, n: 5, fact: 'Runs the design team', active: true, by: null },
+        { id: ended, n: null, fact: 'Ran the sales team', active: false, by: null },
+        { id: free, n: 3, fact: 'Plays the cello', active: true, by: null },
+        { id: kept, n: 1, fact: 'Lives in Lisbon', active: true, by: null },
+        { id: second, n: 2, fact: 'Has two children', active: true, by: null },
+      ]);
+      const seen = JSON.stringify(await dispatchToolCall(engine, 'recall', { entity: p.nowSlug }, { remote: true, sourceId: p.source, takesHoldersAllowList: ['world'] } as never));
+      for (const fact of ['Runs the design team', 'Lives in Lisbon', 'Has two children', 'Plays the cello']) expect(seen).toContain(fact);
+    }, 120_000);
+
+    test(`facts: the same fact on both pages stays one, with everything that refers to either${by}`, async () => {
+      const p = await pair(way);
+      const theirs = await addFact(p.source, p.oldSlug, 1, 'Lives in Lisbon'), kept = await addFact(p.source, p.nowSlug, 1, 'Lives in Lisbon');
+      const older = await addFact(p.source, null, null, 'Lives in Porto', { expired_at: '2024-02-01' }), other = await addFact(p.source, p.nowSlug, 2, 'Works from home');
+      const [gone, stays] = [kept, theirs];
+      await run('UPDATE facts SET superseded_by = $2 WHERE id = $1', [older, gone]);
+      await run("INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, status, detector, fact_id) VALUES ($1, 'k', 'commitment_owed_by_me', 'Visit', 'open', 'manual', $2)", [p.source, gone]);
+      await run("INSERT INTO question_evidence (question_id, answer_revision, sentence_id, kind, source_id, item_id) VALUES (1, 1, 's1', 'fact', $1, $2)", [p.source, gone]);
+      await run("INSERT INTO learning_items (run_id, source_id, kind, target_table, target_id, state, decided_by) VALUES ($1::uuid, $2, 'duplicate_to_confirm', 'facts', $3, 'kept', 'owner')", [randomUUID(), p.source, gone]);
+      await run("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1::int::text, 'facts', $2::int::text, $3)", [p.peer, gone, p.source]);
+      await run("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', $1::int::text)", [gone]);
+      await run("INSERT INTO people_candidate_labels (source_id, candidate_id, evidence_hash, label, model, fact_ids) VALUES ($1, 'c', 'h', 'person', 'm', ARRAY[$2, $3]::bigint[])", [p.source, gone, other]);
+      await run("INSERT INTO fact_relink_attempts (source_id, fact_id, outcome) VALUES ($1, $2, 'no_match')", [p.source, gone]);
+      await run("INSERT INTO decide_sweep_deferred (source_id, fact_id, slot, reason) VALUES ($1, $2, 's', 'r')", [p.source, gone]);
+      await run(`INSERT INTO decide_proposals (source_id, sweep_id, pair_index, new_fact_id, old_fact_id, direction, p_supersede, threshold, proposal_floor, status)
+        VALUES ($1, 'claim_conflicts:' || $1, 1, $2, $3, 'new_supersedes_old', 0.9, 0.8, 0.5, 'rejected'), ($1, 'claim_conflicts:' || $1, 2, $2, $4, 'new_supersedes_old', 0.9, 0.8, 0.5, 'pending')`, [p.source, gone, other, stays]);
+      await p.move();
+      await p.purge();
+      expect(await factsOn(p.source, p.nowSlug)).toEqual([{ id: stays, n: 1, fact: 'Lives in Lisbon', active: true, by: null }, { id: other, n: 2, fact: 'Works from home', active: true, by: null }]);
+      const at = async (sql: string, params: unknown[] = [p.source]) => (await rows<{ id: string }>(sql, params)).map(r => Number(r.id));
+      expect(await at('SELECT superseded_by AS id FROM facts WHERE id = $1', [older])).toEqual([stays]);
+      expect(await at('SELECT fact_id AS id FROM open_loops WHERE source_id = $1')).toEqual([stays]);
+      expect(await at("SELECT item_id AS id FROM question_evidence WHERE source_id = $1 AND kind = 'fact'")).toEqual([stays]);
+      expect(await at("SELECT target_id AS id FROM learning_items WHERE source_id = $1 AND target_table = 'facts'")).toEqual([stays]);
+      expect(await at("SELECT input_id AS id FROM derivation_inputs WHERE source_id = $1 AND input_table = 'facts'")).toEqual([stays]);
+      expect(await at("SELECT row_id AS id FROM owner_only_marks WHERE row_table = 'facts' AND row_id = $1::int::text", [stays])).toEqual([stays]);
+      expect(await at('SELECT unnest(fact_ids) AS id FROM people_candidate_labels WHERE source_id = $1')).toEqual([stays, other]);
+      expect(await at('SELECT fact_id AS id FROM fact_relink_attempts WHERE source_id = $1')).toEqual([stays]);
+      expect(await at('SELECT fact_id AS id FROM decide_sweep_deferred WHERE source_id = $1')).toEqual([stays]);
+      expect((await rows('SELECT new_fact_id AS a, old_fact_id AS b, status FROM decide_proposals WHERE source_id = $1', [p.source])).map(r => [Number(r.a), Number(r.b), r.status])).toEqual([[stays, other, 'rejected']]);
+    }, 120_000);
+
+    test(`facts: a private one stays private and a forgotten one stays forgotten${by}`, async () => {
+      const p = await pair(way);
+      await addFact(p.source, p.oldSlug, 1, 'Lives in Lisbon', { visibility: 'private' });
+      await addFact(p.source, p.nowSlug, 1, 'Lives in Lisbon', { visibility: 'world' });
+      const forgotten = await addFact(p.source, p.oldSlug, 2, 'Has a peanut allergy');
+      const copy = await addFact(p.source, p.nowSlug, 7, 'Has a peanut allergy');
+      await recordFactWithdrawal(engine, forgotten, p.source);
+      await p.move();
+      await p.purge();
+      const all = await factsOn(p.source, p.nowSlug);
+      expect(all.filter(f => f.fact === 'Has a peanut allergy').map(f => [f.id, f.active])).toEqual([[forgotten, false], [copy, false]]);
+      const seen = JSON.stringify(await dispatchToolCall(engine, 'recall', { entity: p.nowSlug }, { remote: true, sourceId: p.source, takesHoldersAllowList: ['world'] } as never));
+      expect(seen).not.toContain('peanut');
+      expect(all.filter(f => f.fact === 'Lives in Lisbon' && f.active)).toHaveLength(1);
+      expect(await rows("SELECT visibility FROM facts WHERE source_id = $1 AND fact = 'Lives in Lisbon'", [p.source])).toEqual([{ visibility: 'private' }]);
+    }, 120_000);
+
+    test(`facts: a claim purged under the surviving name neither comes back nor stops the move${by}`, async () => {
+      const p = await pair(way);
+      await addFact(p.source, p.oldSlug, 1, 'Has a peanut allergy');
+      await addFact(p.source, p.oldSlug, 2, 'Lives in Lisbon');
+      await addFact(p.source, p.nowSlug, 1, 'Plays the cello');
+      await run("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Has a peanut allergy')), ($1, 'world', $2, gbrain_fact_fingerprint('Has a peanut allergy'))", [p.source, p.nowSlug]);
+      await p.move();
+      expect((await factsOn(p.source, p.nowSlug)).filter(f => f.active).map(f => f.fact).sort()).toEqual(['Lives in Lisbon', 'Plays the cello']);
+      await p.purge();
+      const seen = JSON.stringify(await dispatchToolCall(engine, 'recall', { entity: p.nowSlug }, { remote: true, sourceId: p.source, takesHoldersAllowList: ['world'] } as never));
+      expect(seen).not.toContain('peanut');
+    }, 120_000);
+
+    test(`facts: two observations of one value stay two when they say different things${by}`, async () => {
+      const p = await pair(way);
+      const slot = { dimension: 'employer', value: 'widget-co', value_hash: 'w' };
+      const theirs = await addFact(p.source, p.oldSlug, null, 'Joined widget-co as a designer', slot), kept = await addFact(p.source, p.nowSlug, null, 'Works at widget-co', slot);
+      const about = await addFact(p.source, p.oldSlug, null, 'Met at widget-co', { ...slot, source_markdown_slug: 'people/peer-example' });
+      const aboutNow = await addFact(p.source, p.nowSlug, null, 'Seen at widget-co', { ...slot, source_markdown_slug: 'people/peer-example' });
+      await p.move();
+      await p.purge();
+      expect((await rows('SELECT id, fact, dimension FROM facts WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL ORDER BY id', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([
+        { id: theirs, fact: 'Joined widget-co as a designer', dimension: null }, { id: kept, fact: 'Works at widget-co', dimension: 'employer' },
+        { id: about, fact: 'Met at widget-co', dimension: null }, { id: aboutNow, fact: 'Seen at widget-co', dimension: 'employer' }]);
+    }, 120_000);
+
+    test(`facts: a private one with its own context is not opened by the same claim in the surviving text${by}`, async () => {
+      const p = await pair(way);
+      await setText(p.now, `Text.\n\n${factsText({ 1: 'Lives in Lisbon', 2: 'Works at widget-co' })}`);
+      await setText(p.old, `Text.\n\n${factsText({ 2: 'Works at widget-co' })}`);
+      const own = await addFact(p.source, p.oldSlug, 1, 'Lives in Lisbon', { visibility: 'private', context: 'Said over dinner' }), open = await addFact(p.source, p.nowSlug, 1, 'Lives in Lisbon');
+      const stated = await addFact(p.source, p.oldSlug, 2, 'Works at widget-co', { visibility: 'private', context: 'Said over lunch' }), openToo = await addFact(p.source, p.nowSlug, 2, 'Works at widget-co');
+      await p.move();
+      await p.purge();
+      expect((await rows('SELECT id, row_num AS n, visibility, context, expired_at IS NULL AS active FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 ORDER BY id', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([
+        { id: own, n: 3, visibility: 'private', context: 'Said over dinner', active: true }, { id: open, n: 1, visibility: 'world', context: null, active: true },
+        { id: stated, n: null, visibility: 'private', context: 'Said over lunch', active: false }, { id: openToo, n: 2, visibility: 'world', context: null, active: true }]);
+      const seen = JSON.stringify(await dispatchToolCall(engine, 'recall', { entity: p.nowSlug }, { remote: true, sourceId: p.source, takesHoldersAllowList: ['world'] } as never));
+      expect(seen).toContain('Lives in Lisbon');
+      expect(seen).not.toContain('Said over');
+    }, 120_000);
+
+    test(`facts: the same words about two people stay two facts${by}`, async () => {
+      const p = await pair(way);
+      await setText(p.now, `Text.\n\n${factsText({ 1: 'Lives in Lisbon' })}`);
+      await setText(p.old, `Text.\n\n${factsText({ 1: 'Lives in Lisbon' })}`);
+      const theirs = await addFact(p.source, p.oldSlug, 1, 'Lives in Lisbon', { entity_slug: 'people/peer-example' }), own = await addFact(p.source, p.nowSlug, 1, 'Lives in Lisbon');
+      await p.move();
+      await p.purge();
+      expect((await rows('SELECT id, row_num AS n, entity_slug AS about FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL ORDER BY id', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([
+        { id: theirs, n: 2, about: 'people/peer-example' }, { id: own, n: 1, about: p.nowSlug }]);
+    }, 120_000);
+
+    test(`facts: one that stays with the old page takes nothing from the surviving page${by}`, async () => {
+      const p = await pair(way);
+      const slot = { dimension: 'employer', value: 'widget-co', value_hash: 'w' };
+      await addFact(p.source, p.oldSlug, null, 'Works at widget-co', { ...slot, visibility: 'private', source_markdown_slug: 'people/peer-example' });
+      const kept = await addFact(p.source, p.nowSlug, null, 'Works at widget-co', { ...slot, expired_at: '2024-02-01', source_markdown_slug: 'people/peer-example' });
+      await run("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Works at widget-co'))", [p.source, p.nowSlug]);
+      await p.move();
+      await p.purge();
+      expect((await rows('SELECT id, dimension FROM facts WHERE source_id = $1 AND entity_slug = $2', [p.source, p.nowSlug])).map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([{ id: kept, dimension: 'employer' }]);
+    }, 120_000);
+
+    test(`facts: a private one purged under the surviving name takes no open one with it${by}`, async () => {
+      const p = await pair(way);
+      const theirs = await addFact(p.source, p.oldSlug, 1, 'Has a peanut allergy', { visibility: 'private' }), kept = await addFact(p.source, p.nowSlug, 1, 'Has a peanut allergy');
+      await run("INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Has a peanut allergy'))", [p.source, p.nowSlug]);
+      await p.move();
+      expect((await factsOn(p.source, p.oldSlug)).map(f => f.id)).toEqual([theirs]);
+      await p.purge();
+      expect(await factsOn(p.source, p.nowSlug)).toEqual([{ id: kept, n: 1, fact: 'Has a peanut allergy', active: true, by: null }]);
+    }, 120_000);
+
+    test(`facts: one that still holds is not marked as replaced because its double was${by}`, async () => {
+      const p = await pair(way);
+      const slot = { dimension: 'employer', value: 'widget-co', value_hash: 'w' };
+      const holds = await addFact(p.source, p.oldSlug, null, 'Works at widget-co', slot), next = await addFact(p.source, p.nowSlug, null, 'Works at acme-example');
+      const ended = await addFact(p.source, p.nowSlug, null, 'Works at widget-co', { ...slot, expired_at: '2024-02-01' });
+      await run('UPDATE facts SET superseded_by = $2 WHERE id = $1', [ended, next]);
+      await p.move();
+      await p.purge();
+      expect((await factsOn(p.source, p.nowSlug)).map(f => [f.id, f.active, f.by])).toEqual([[holds, true, null], [next, true, null], [ended, false, next]]);
+    }, 120_000);
+
+    test(`a link between the two pages is still there, and the page is found as before${by}`, async () => {
+      const p = await pair(way);
+      await run("INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'supersedes', 'the newer note', 'manual')", [p.old, p.now]);
+      await run("INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer) VALUES ($3, $1, $2, 'supersedes', 'start', '2020-03-01', 'manual')", [p.old, p.now, p.source]);
+      await p.move();
+      await p.purge();
+      expect(await rows('SELECT context FROM links WHERE from_page_id = $1', [p.now])).toEqual([{ context: 'the newer note' }]);
+      expect(await rows('SELECT occurred_on::text AS day FROM link_transitions WHERE from_page_id = $1', [p.now])).toEqual([{ day: '2020-03-01' }]);
+      const found = JSON.stringify(await dispatchToolCall(engine, 'get_page', { slug: p.oldSlug }, { remote: true, sourceId: p.source, takesHoldersAllowList: ['world'] } as never));
+      expect(found).toContain(p.nowSlug);
+    }, 120_000);
+  }
+
+  test('a page hidden by what it was made from, or by a folder being closed, has other readers than an open one', async () => {
+    const p = await pair();
+    const same = () => sameReaders(engine, p.old, p.now);
+    const madeFrom = (page: number, from: string | null) => run("UPDATE pages SET frontmatter = CASE WHEN $2::text IS NULL THEN frontmatter - 'derived_from' ELSE frontmatter || jsonb_build_object('derived_from', $2::text) END WHERE id = $1", [page, from]);
+    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.peer]);
+    expect(await same()).toBe(true);
+    await madeFrom(p.old, 'companies/other-example');
+    expect(await same()).toBe(true);
+    await madeFrom(p.old, 'people/peer-example');
+    expect(await same()).toBe(false);
+    await madeFrom(p.now, 'people/peer-example');
+    expect(await same()).toBe(false);
+    await madeFrom(p.old, null);
+    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.old]);
+    expect(await same()).toBe(false);
+    await run("UPDATE pages SET frontmatter = frontmatter || '{\"visibility\": \"private\"}' WHERE id = $1", [p.now]);
+    expect(await same()).toBe(true);
+    await run("UPDATE pages SET frontmatter = '{}' WHERE id = ANY($1::int[])", [[p.old, p.now]]);
+    expect(await same()).toBe(true);
+    await rows("UPDATE pages SET frontmatter = '{\"readable_by\": [\"alice-example\"]}' WHERE id = $1", [p.other]);
+    await madeFrom(p.old, 'companies/other-example'); await madeFrom(p.now, 'companies/other-example');
+    expect(await same()).toBe(false);
+    await madeFrom(p.old, null); await madeFrom(p.now, null);
+    await run('INSERT INTO access_policy_state (source_id) VALUES ($1)', [p.source]);
+    await run("INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, $2, 'pending', 1), ($1, $3, 'pending', 1)", [p.source, p.oldSlug, p.nowSlug]);
+    expect(await same()).toBe(false);
   }, 120_000);
 
   test('both pages hold a different record under one key: both are still there after the purge', async () => {

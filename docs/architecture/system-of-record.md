@@ -141,7 +141,9 @@ until a worker rebuilds them. See [concurrent writes](../guides/concurrent-write
 for receipts, capacity, activation and transfer commands.
 
 The rebuild contract above applies only to knowledge actually preserved in
-canonical files. DB-only pages, unresolved facts not written to a fence, audit
+canonical files. The plain list of what a rebuild loses is
+[what lives only in the database](../guides/where-your-memory-lives.md#only-in-the-database).
+DB-only pages, unresolved facts not written to a fence, audit
 history, and site-local credentials are not recoverable from Markdown alone.
 Keep an appropriate database backup before any destructive recovery, and do
 not delete historical unmatched facts or generate empty pages to make them
@@ -239,10 +241,10 @@ or a physical projection that leaves attribution untouched):
 
 <!-- write-attribution-covered:start -->
 - `src/commands/extract-timeline-db.ts` (2): `gbrain extract timeline --source db` commits one `maintenanceTransaction` per 100-row batch on unmanaged brains; managed brains publish per page through a maintenance request.
+- `src/commands/migrate-access.ts` (1): engine copy puts a page that is deleted on the source in the target's trash with the same deletion time, or takes it out, right after copying it on the unmanaged target.
 - `src/commands/migrate-engine.ts` (5): engine copy keeps the source rows' attribution values verbatim.
 - `src/commands/migrate-takes.ts`: engine copy keeps takes and their linked rows verbatim, apart from page and timeline ids, and only adds them to a target that has none.
 - `src/commands/migrate-needs-rederive.ts` (3): engine migration seeds marked `takes` rows the copy didn't bring, re-syncs plain `life-chronicle:event:*` rows, and copies event timeline rows preserving `event_page_id` on the unmanaged target.
-- `src/commands/sync/holds.ts` (1): a full sync's move of a held rename (`updateSlug` and its `source_path`) runs in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/commands/sync/rename-collision.ts` (2): the legacy sync rename (`updateSlug`, and the tombstone re-key when the destination slug is a soft-deleted row, #5431) runs with its `source_path` repair in one `maintenanceTransaction`; managed sources publish renames through the sync request preparer.
 - `src/core/calibration/undo-wave.ts` (1): the calibration wave undo of take resolutions runs in `maintenanceTransaction`. On a managed brain it publishes each page without the grade instead (`takes_resolve` with `undo_wave`, local callers only).
 - `src/core/company-brain/profile.ts` (1): legacy sync soft deletes (`softDeleteSyncPages`) run in `maintenanceTransaction`, inside the company-brain source check when one is active.
@@ -254,7 +256,6 @@ or a physical projection that leaves attribution untouched):
 - `src/core/cycle/extract-takes.ts` (1): one projected-takes writer stamps each page's tier and runs the write gate: inside a receipted `managed_maintenance_takes_reextract` request per changed page on managed brains, one `maintenanceTransaction` per page tier for the unmanaged batch upsert.
 - `src/core/cycle/grade-takes.ts` (1): unmanaged take auto-resolution runs in `maintenanceTransaction`; managed brains publish a `takes_resolve` request.
 - `src/core/cycle/phantom-redirect.ts` (2): the unmanaged phantom fact move and phantom soft delete run in `maintenanceTransaction` (the canonical body refresh goes through `facts/file-body-guard.ts`); the managed redirect moves facts inside its coordinated write.
-- `src/core/cycle/phases/consolidate.ts` (4): unmanaged consolidation's take insert or re-promotion, consolidation marks and valid_until writeback run in one `derivedMaintenanceTransaction` per cluster at the cluster's derived tier; managed brains submit a maintenance consolidation request.
 - `src/core/embedding-dim-check.ts` (1): embedding columns only (physical projection).
 - `src/core/enrichment-service.ts` (2): the enrichment stub fallback write and its auto-timeline entry run in `maintenanceTransaction` at the source page's derived tier (the stub import is lowered to it afterwards).
 - `src/core/extract-timeline-from-meetings.ts` (2): on an unmanaged brain each meeting timeline batch runs in `maintenanceTransaction`, one meeting tier per batch; a managed brain publishes receipted `managed_maintenance_meeting_timeline` requests instead, whose preparer (`prepareMeetingTimeline`) inserts the rows inside the coordinated publication (#6273).
@@ -269,7 +270,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/facts/fence-write.ts` (1): the markdown-first fence reconcile insert runs in `maintenanceTransaction` (its page body mirror goes through `facts/file-body-guard.ts`).
 - `src/core/facts/file-body-guard.ts` (2): the #6982 checked body mirror (`replaceStoredBody`: the page_versions row and the body refresh, under the page row lock) runs in its caller's `maintenanceTransaction` (fence write, unfenced-facts fence, phantom redirect, forget, proposal supersede).
 - `src/core/facts/forget.ts` (3): the legacy fence expiry, withdrawal and strike-through each run in `maintenanceTransaction` (nested inside a caller's coordinated write, they keep its actor); fence and body rewrites run only after the transaction commits the expiry.
-- `src/core/facts/ontology-rekey.ts` (2): B-10's duplicate-observation drop runs in its caller's transaction immediately before the caller's re-key: the rename's `maintenanceTransaction`, the `relink_facts` publication, the phantom redirect's fact move and `repair facts-rehome`'s move; every caller is attributed.
+- `src/core/facts/ontology-rekey.ts` (1): B-10's duplicate-observation drop, which takes the ontology slot from facts that say more than the one it keeps and folds the others into it, runs in its caller's transaction immediately before the caller's re-key: the rename's `maintenanceTransaction`, the `relink_facts` publication, the phantom redirect's fact move and `repair facts-rehome`'s move; every caller is attributed.
 - `src/core/facts/owner-relink.ts` (1): `gbrain facts relink --owner` and `--move-entity`: `managed_maintenance_owner_relink` and `managed_maintenance_owner_move` requests on managed brains; unmanaged relinks and moves run in `writeDerivedFacts` (`maintenanceTransaction`).
 - `src/core/facts/proposal-supersede.ts` (4): unmanaged `decide` proposal accept and undo run in one `maintenanceTransaction` each; managed brains publish a `decide_proposal` request.
 - `src/core/facts/purge.ts` (3): `purge_fact` rewrites purged pages' bodies, redacts their versions and replaces those versions' change reasons with `[purged]` inside `withCoordinatedWrite` with the purge request's attribution. Its saved-version rewrite (`rewriteVersionBodies`) also removes moved held rows from the saved versions of the holding page they leave (`heldRowsInVersions` in `fence-fact-append.ts`), inside the held-move publication's after-effects, attributed to the move request.
@@ -288,10 +289,11 @@ or a physical projection that leaves attribution untouched):
 - `src/core/page-body/segment-rewrite.ts` (2): a segmented page's fence rewrite (the soft-delete `deleted_at` restore after its generation flip, and the purged version's `page_versions` hash redaction) runs in its caller's transaction: `forget`'s `maintenanceTransaction`, the withdrawal inside the `forget` request's coordinated write, and `purge_fact`'s `withCoordinatedWrite`.
 - `src/core/page-body/streamed-import.ts` (1): the streamed segmented import's pre-replace version snapshot runs in its `maintenanceTransaction`.
 - `src/core/page-state/materialize.ts` (1): coordinated maintenance.
-- `src/core/page-state/rename-alias.ts` (2): the fact slug rewrite runs inside its caller's `updateSlug` transaction, and `movePageIdReferences` (#5431: every record of the page, through `src/core/engine-sql/page-move.ts`, moved to the row that materialized under a fallback rename) runs inside `carryPageRecords` (`src/core/page-state/carry-records.ts`), called from `carryRenameIdentity`'s and `hideGonePages`'s `maintenanceTransaction` and from a managed connector delete's publication; every caller is attributed.
+- `src/core/page-state/page-facts.ts` (4): the facts of two pages that become one get one set of row numbers, readers and ended marks inside the caller's transaction (`mergeSlugBindings` in `src/core/page-state/rename-alias.ts`), whose attribution they carry.
+- `src/core/page-state/rename-alias.ts` (3): the fact slug rewrite runs inside its caller's `updateSlug` transaction, and `movePageIdReferences` (#5431: every record of the page, through `src/core/engine-sql/page-move.ts`, moved to the row that materialized under a fallback rename) runs inside `carryPageRecords` (`src/core/page-state/carry-records.ts`), called from `carryRenameIdentity`'s and `hideGonePages`'s `maintenanceTransaction` and from a managed connector delete's publication; every caller is attributed.
 - `src/core/page-state/versions.ts` (2): `createVersion` itself and its segmented-page twin (pruned-history marks delegate to `engine-sql/version-prune.ts`); the caller's scope supplies the actor.
 - `src/core/people/moves.ts` (2): an owner-approved people promote or undo moves fact rows between entity keys in its `maintenanceTransaction`, or through the managed `managed_maintenance_people_move` request on a managed brain.
-- `src/core/persistence/canonical-projections.ts` (7): fence projection inside the request's publication.
+- `src/core/persistence/canonical-projections.ts` (9): fence projection inside the request's publication.
 - `src/core/persistence/change-reason.ts` (1): stamps a page write's `reason` on the snapshot its publication archived, inside that request's publication apply.
 - `src/core/persistence/connector-fact-retirement.ts` (1): the `retire_connector_facts` preparer expires a connector's own facts rows inside the page's coordinated publication.
 - `src/core/persistence/connector-google-receipts.ts` (2): request preparer.
@@ -313,7 +315,8 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/page-move.ts` (1): the version kept of a page before it moves to another source, inside the coordinator publication of that move request.
 - `src/core/persistence/page-prepare.ts` (14): page request preparer (including the restore of a guest note (GBRA-504), which versions and restores the page inside its publication transaction, the restore of a segmented page over 24 MiB, which flips `deleted_at` without re-serializing, and the tag flip of a segmented page, which versions it and changes its tag rows and `content_hash` without re-serializing).
 - `src/core/persistence/page-purge.ts` (2): the purge's in-transaction recheck (GST-2689) versions and soft-deletes a live page whose derived page was written mid-purge; it runs inside the `delete_page` request's coordinated publication (`page-prepare.ts` apply) and carries that request.
-- `src/core/persistence/prepared-maintenance.ts` (6): managed maintenance request preparer (consolidation closes an unfenced fact in the database and a fenced one from its published fence cell; a held move clears the row number of the struck held rows it removes from their holding page). A held fact about a page a connector writes gets that page's name and no row position, in the held-move publication.
+- `src/core/persistence/prepared-maintenance.ts` (3): managed maintenance request preparer (a held move clears the row number of the struck held rows it removes from their holding page). A held fact about a page a connector writes gets that page's name and no row position, in the held-move publication.
+- `src/core/persistence/removed-tags.ts` (2): the managed sync import saves the page's version and takes off the tags its file lost, inside its coordinated publication.
 - `src/core/persistence/semantic-pages.ts` (1): `add_timeline_entry` request preparer.
 - `src/core/persistence/sync-delete-tombstones.ts` (1): `hideGonePages`, the pages of an unmanaged connector whose items are gone at their source, kept for review during a classic sync under a claim (#13375); the soft delete and its records run in one `maintenanceTransaction`.
 - `src/core/persistence/sync-image.ts` (2): managed sync image request preparer; a Git rename retires the old page inside the same publication.
@@ -321,14 +324,14 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/sync-rename-tombstone.ts` (2): vacates a soft-deleted destination tombstone onto its purge-style slug inside a managed rename's coordinated publication (`sync-prepare.ts`, `sync-streamed.ts`, `file-repair.ts`), preserving its preimage version, trust tier, and tombstone-owned slug stores/facts (`source_markdown_slug`) (#13015).
 - `src/core/persistence/sync-streamed.ts` (1): the streamed sync of a file over the single-string ceiling moves a renamed page (`updateSlug`) in its request's apply, inside the coordinated publication.
 - `src/core/persistence/takes-prepare.ts` (4): takes request preparer.
-- `src/core/persistence/twin-merge.ts` (5): the #6948 twin merge runs in the `managed_maintenance_resolve_origin_twin` preparer's coordinated transaction on managed brains and in one `maintenanceTransaction` on unmanaged brains (`gbrain repair origin-twins` and the post-sync heal); `gbrain repair legacy-twins` calls it from a receipted `managed_maintenance_merge_legacy_twin` request on managed brains and from one `maintenanceTransaction` under both page locks on unmanaged brains.
+- `src/core/persistence/twin-merge.ts` (2): the #6948 twin merge runs in the `managed_maintenance_resolve_origin_twin` preparer's coordinated transaction on managed brains and in one `maintenanceTransaction` on unmanaged brains (`gbrain repair origin-twins` and the post-sync heal); `gbrain repair legacy-twins` calls it from a receipted `managed_maintenance_merge_legacy_twin` request on managed brains and from one `maintenanceTransaction` under both page locks on unmanaged brains.
 - `src/core/repair/hidden-derived-pages.ts` (1): the unmanaged `gbrain repair hidden-derived-pages` apply restores a preview-approved wrongly-hidden derived page in one `maintenanceTransaction` under the page lock after rechecking; managed brains publish a `managed_maintenance_restore_hidden_derived_page` request instead.
 - `src/core/repair/atoms-restore.ts` (3): the unmanaged `gbrain repair atoms-restore` apply archives the retired atom's version, restores it and drops its `retired_by`/`retired_at` stamp in one `maintenanceTransaction`; managed brains publish a `managed_maintenance_restore_reextract_atom` request instead.
 - `src/core/repair/consolidate-ties.ts` (1): `gbrain repair consolidate-ties` reopens facts inside `coordinatedDatabaseWrite` on managed brains (the `relink_facts` operation) and in one `maintenanceTransaction` per fact on unmanaged brains.
 - `src/core/repair/conversation-labels.ts` (4): a request on managed brains; the unmanaged label retirement runs in `maintenanceTransaction`.
+- `src/core/repair/conversation-run.ts` (8): `gbrain repair conversation-run` takes a conversation extraction back as a group, and undoes that: a `managed_maintenance_conversation_run` request per batch of pages on managed brains, one `maintenanceTransaction` under the page locks per batch on unmanaged ones; no page, file or take changes.
 - `src/core/repair/frontmatter.ts` (1): a `managed_file_repair` request on managed sources; the unmanaged rename runs in `maintenanceTransaction`.
 - `src/core/repair/ghost-pages.ts` (2): `gbrain repair ghost-pages` retirement: a receipted `managed_maintenance_retire_ghost_page` request (a prepared `delete_page` with no file bytes) on managed brains; the unmanaged version and soft delete run in `maintenanceTransaction` after the same recheck.
-- `src/core/repair/moved-pages.ts` (1): `gbrain repair moved-pages` fold: a receipted `managed_maintenance_fold_moved_page` request on the old page that also holds the moved page's key, on managed brains; the unmanaged fold runs in `maintenanceTransaction` under both page locks after the same recheck.
 - `src/core/repair/open-facts.ts` (2): `gbrain repair open-facts` (#8194) changes the visibility of preview-approved facts in place: a `managed_maintenance_open_fact_visibility` request (database-only rows) or the keep_trust maintenance page publication naming `open_facts` (fence rows) on managed brains; on unmanaged brains the database-only UPDATE runs in `maintenanceTransaction`, and the fence-row UPDATE runs inside the label write's `maintenanceTransaction` (importAtRevision) before any checkout file is written.
 - `src/core/repair/redacted-facts.ts` (1): a `managed_maintenance_restore_redacted_facts` request on managed brains; the unmanaged restore of database-only and conversation-extractor fact text runs in `maintenanceTransaction`.
 - `src/core/repair/rename-identity.ts` (5): `gbrain repair rename-identity` carry, unmanaged brains only (a managed brain refuses `managed_remedy_unavailable` before writing); the fence-row merge, the provisional page's retirement, the slug move and the import run in one `maintenanceTransaction` under both page locks after the plan-hash recheck.
@@ -347,11 +350,15 @@ or a physical projection that leaves attribution untouched):
 - `src/core/takes-write.ts` (7): the takes file helpers' DB mirror (add, append, update, supersede, resolve and its self-heal) runs in `maintenanceTransaction`; managed brains publish through the takes request preparer.
 - `src/core/timeline-dedup-repair.ts` (1): runs only from schema migration v139, before migration v193 adds the attribution columns, so it has no actor to record.
 - `src/core/timeline-write-through.ts` (2): the timeline write-through's page row splice and entry insert run in one `maintenanceTransaction`.
-- `src/core/trust/fence-guard.ts` (2): the guarded fence re-projection detaches or moves higher-tier fact rows inside the page's coordinated publication.
+- `src/core/trust/claim-origin-rows.ts` (1): the lower trust a `## Facts` cell names is set on the rows just inserted, inside the page's coordinated publication or `extract_facts`' own maintenance transaction.
+- `src/core/trust/fence-guard.ts` (3): the guarded fence re-projection detaches, moves or gives back higher-tier fact rows inside the page's coordinated publication.
 - `src/core/trust/held-removals.ts` (1): an owner accept of a held take or timeline removal re-projects the row as the page says in a coordinated (managed) or attributed (unmanaged) transaction under the page key.
 - `src/core/trust/owner-actions.ts` (1): an owner release inserts the held fact database-only at user_confirmed in an attributed transaction (unmanaged) or, on a managed brain, in a coordinated one only for a hold with no entity slug or whose page is missing; every other managed fact release is a journaled `trust_release` publication (`src/core/trust/release-publish.ts`) that writes the fence row to the file first; an index-existing release binds the cell's previewed fields and refuses `preview_changed` when the cell moved, and the database-only release re-checks the approval on the locked hold.
 - `src/core/trust/supersede-handlers.ts` (4): owner accept/undo of a trust proposal re-tiers the new fact (or take) inside the checked supersede's (or takes publication's) transaction; the accept of a held share (GST-2897 B) widens the held fact's visibility in its own attributed transaction.
 - `src/core/trust/timeline-projection.ts` (2): `gbrain extract` timeline walks (file, incremental, stale) and the per-entry fallback write through it: one `maintenanceTransaction` per page tier.
+- `src/core/brain-copy/bring-back.ts` (5): the way back from the Rust engine adds the older versions a page got there, takes the old file and the name on the way from a page that was renamed there, gives a fact of a page that holds facts about others its subject and private mark, and ends a fact that was forgotten or isn't valid there any more. All run in `writeRows`, one transaction in `withCoordinatedWrite` with maintenance attribution, on managed and unmanaged brains.
+- `src/core/brain-copy/bring-check.ts` (1): an older version that is private on the Rust engine and still open here is marked private in the same `writeRows`.
+- `src/core/brain-copy/bring-close.ts` (3): the way back first marks the pages, facts and older versions private that are private in one of the two brains, in `writeRows`.
 <!-- write-attribution-covered:end -->
 
 Unattributed (on unmanaged brains these would write with `NULL` attribution).
@@ -411,6 +418,22 @@ Strikethrough has two semantics distinguished by context:
 Both encodings retain history in Markdown. Withdrawal removes a fact from active
 memory; history, source material and private backups may remain. Editing a fence
 does not erase the withdrawal ledger or promise physical erasure.
+
+The context cell also says who made a claim the owner didn't write. GBrain ends
+the cell of every such row with one of these, after ` \| ` when there is other
+text:
+
+| Last part of `context` | Trust of the row after a rebuild |
+|---|---|
+| `origin: outside text` | `external_content` |
+| `origin: agent` | `agent_inferred` |
+| `origin: user, told to an agent` | `agent_written` |
+
+A row without a note takes the page's trust, as before, and a note can only
+lower a row below its page. So a file copied from someone else can't raise its
+own claims. Confirming a fact (`gbrain trust confirm f<id>`) removes the note.
+Claims saved before the notes existed have none, and GBrain doesn't add one to
+them. A version that doesn't know the notes reads them as plain context text.
 
 ### Withdrawals in Git
 

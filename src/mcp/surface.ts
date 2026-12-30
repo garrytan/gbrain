@@ -413,6 +413,9 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     cursor: NEXT_PART,
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',
+    include_undated: 'gbrain recall --today and --since-last-run send it from a thin client; it only keeps facts with no event date, which a recall without since already returns.',
+    since_by: 'gbrain recall --since-last-run sends it from a thin client; it picks which date of a fact the since window is measured on, and keeps a value that a later one ended, with its end date, so no page skips it; the fact passes every other filter.',
+    after_fact_id: 'gbrain recall --since-last-run sends back the resume_after of a since_by page; it only skips facts of that window.',
     source_ids: NARROW,
     max_chars: 'Only cuts the reply to whole facts and results within the cap, so a client with a response size limit can bound it; it reads nothing more.',
     libraries: 'Narrows recall reference-library evidence to specific authorized attached library slugs.',
@@ -452,7 +455,7 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   find_conflicts: { source_id: THIN_SOURCE, limit: 'Caps conflicts returned at 100; it only narrows the view the caller can already read.' },
   entity_timeline: { source_id: THIN_SOURCE, limit: 'Caps events returned at 200; it only narrows the view the caller can already read.' },
   context_pack: {
-    source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE,
+    source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE, source_ids: NARROW,
     profile: 'The brain-ops skill names it and gbrain profile on a thin client sends it; it adds only the caller\'s own profile, read at the caller\'s scope.',
   },
   request_tools: {

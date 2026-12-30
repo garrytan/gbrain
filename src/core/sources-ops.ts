@@ -38,8 +38,10 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
  * out of the confine.
  */
 
-import { existsSync, mkdirSync, renameSync, rmSync, lstatSync, realpathSync } from 'fs';
+import { existsSync, mkdirSync, renameSync, rmdirSync, rmSync, lstatSync, realpathSync } from 'fs';
 import { join, dirname, basename, isAbsolute, resolve as resolvePath } from 'path';
+import { loadAllSources } from './sources-load.ts';
+import { backupForRemote, formatBackup, type BackupStillOn, type RemoteBackup } from './backup-still-on.ts';
 import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath } from './path-confine.ts';
 import { mkdirPrivate } from './atomic-write.ts';
 import { randomBytes } from 'crypto';
@@ -47,6 +49,9 @@ import type { BrainEngine } from './engine.ts';
 import {
   parseRemoteUrl,
   cloneRepo,
+  detectDefaultBranch,
+  isRepoTopLevel,
+  recordedOriginUrl,
   validateRepoState,
   inGitCheckout,
   hasTrackedContent,
@@ -73,6 +78,7 @@ import {
 } from './url-clone.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from './source-config-sql.ts';
 import { hookSessionCwd } from './session-cwd.ts';
+import { hasSyncedCommit } from './synced-history.ts';
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
@@ -89,6 +95,7 @@ export type SourceOpErrorCode =
   | 'clone_dir_outside_gbrain'
   | 'symlink_escape'
   | 'unmanaged_path'
+  | 'clone_kept'
   | 'not_a_git_repo';
 
 export class SourceOpError extends Error {
@@ -391,9 +398,47 @@ export function unownedHint(
     `Source "${src.id}" has config.remote_url set but local_path ${path} is not a clone ` +
     `gbrain created and is not a usable git repo (state: ${state}). gbrain will NOT ` +
     `re-clone over it (it is your working tree, not a gbrain-managed mirror). Restore the ` +
-    `directory yourself, or remove + re-add the source with --url to let gbrain manage the ` +
-    `clone.`
+    `directory yourself, then sync again. Don't remove the source to fix this: that deletes ` +
+    `its pages and facts.`
   );
+}
+
+/** Clone states with no repository left in place; in every other state there is a clone to keep (#13585). */
+export function cloneIsGone(state: RepoState): boolean {
+  return state === 'missing' || state === 'no-git' || state === 'not-a-dir';
+}
+
+/**
+ * Why gbrain keeps a clone it can't use, and the command that repairs it.
+ * Shared by `gbrain sync` and `gbrain sources restore`. Never names the
+ * removal of the source, which deletes its pages and facts for good.
+ */
+export function keptCloneHint(src: Pick<SourceRow, 'id' | 'local_path' | 'config'>, path: string, state: RepoState, remoteUrl: string): string {
+  const { id } = src;
+  const at = shellQuote(path);
+  const url = shellQuote(remoteUrl);
+  const again = `gbrain sync --source ${id}`;
+  const startOver = isOwnedClone(src)
+    ? ` To start over from ${remoteUrl} instead, move that folder somewhere else and run ${again}: gbrain then clones it again.` : '';
+  if (!isRepoTopLevel(path)) {
+    return `Source "${id}": Git can't read the clone at ${path}, so gbrain doesn't sync it. The clone is kept as it is. See what Git says:\n` +
+      `  git -C ${at} status\n${startOver.trim()}`;
+  }
+  if (state === 'url-drift' && recordedOriginUrl(path) === remoteUrl) {
+    return `Source "${id}": a url.<base>.insteadOf rule in your Git settings sends ${remoteUrl} to another repository, another host or an address gbrain doesn't use, ` +
+      `so gbrain doesn't sync the clone at ${path}. The clone is kept as it is. Correct the rule and run ${again}.`;
+  }
+  if (state === 'url-drift') {
+    return `Source "${id}": origin of the clone at ${path} isn't ${remoteUrl}, so gbrain doesn't sync it. The clone is kept as it is. ` +
+      `If it's a clone of the same repository, set the address back:\n` +
+      `  git -C ${at} remote set-url origin ${url}\n` +
+      `and run ${again}. To push to another address, set only that one: git -C ${at} remote set-url --push origin <address>.${startOver}`;
+  }
+  return `Source "${id}": the clone at ${path} has no origin, so gbrain doesn't sync it. The clone is kept as it is. Add it again:\n` +
+    `  git -C ${at} remote add origin ${url}\n` +
+    `  git -C ${at} fetch origin\n` +
+    `  git -C ${at} branch -u ${shellQuote(`origin/${detectDefaultBranch(path)}`)}\n` +
+    `and run ${again}.${startOver}`;
 }
 
 // ── addSource ───────────────────────────────────────────────────────────────
@@ -995,6 +1040,8 @@ export interface RemoveResult {
   clone_skipped_reason?: 'relative_path';
   /** GST-3022: chat-day files under .gbrain-owned/<id>/ the removal takes out in one commit (or keeps, with keepStorage). */
   owned_files?: number;
+  /** #13111: the source is gone, but commits in its repository are still pushed (or gbrain could not tell). */
+  backup_still_on?: BackupStillOn | RemoteBackup;
   episode_blocked?: boolean;
   episode_enrollments?: SourceEpisodeEnrollment[];
   episode_remedy?: string;
@@ -1113,9 +1160,18 @@ export async function removeSource(
       removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
   );
 
-  if (deleted && opts.remote === false) {
-    const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
-    await teardownDeletedSourceDurability(opts.id, src.local_path);
+  let backup: RemoveResult['backup_still_on'];
+  if (deleted) {
+    const { backupStillOn, rememberBackup, teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
+    const knownSources = await loadAllSources(engine, { includeArchived: true });
+    if (opts.remote === false) {
+      const left = await teardownDeletedSourceDurability(opts.id, src.local_path, undefined, knownSources);
+      if (left) { console.error(formatBackup(left)); backup = left; }
+    } else {
+      // A remote caller never changes the host's repository, and learns nothing about its other sources (#13111).
+      const found = backupStillOn(src.local_path, opts.id, { knownSources });
+      if (found) { rememberBackup(found); backup = backupForRemote(found) ?? undefined; }
+    }
   }
 
   if (cloneSkippedReason === 'relative_path' && src.local_path) {
@@ -1156,6 +1212,7 @@ export async function removeSource(
     clone_path: src.local_path,
     ...(ownedFiles ? { owned_files: ownedFiles } : {}),
     ...(cloneSkippedReason ? { clone_skipped_reason: cloneSkippedReason } : {}),
+    ...(backup ? { backup_still_on: backup } : {}),
     dryRun: false,
   };
 }
@@ -1218,7 +1275,9 @@ export function lfsDownloadsOff(config: unknown): boolean {
  * Re-clone a source's remote_url into its local_path if the clone is
  * missing on disk. Used by `gbrain sources restore` after an operator
  * autopurged $GBRAIN_HOME/clones/. Idempotent: returns false (didn't clone)
- * if the clone is already there.
+ * if the clone is already there. A clone that is there but can't be used
+ * (another `origin`, none, or unreadable Git data) may hold unpushed work, so
+ * it's kept and `clone_kept` names the repair (#13585).
  *
  * Throws SourceOpError on clone failure. Does NOT touch the DB row.
  */
@@ -1232,7 +1291,11 @@ export async function recloneIfMissing(
     const remoteUrl=getRemoteUrl(src.config);
     if(!remoteUrl||!src.local_path)return false;
     const binding=await (await import('./persistence/ownership.ts')).getWorktreeBinding(engine,id);
-    if(binding?.local_path&&existsSync(binding.local_path)&&validateRepoState(binding.local_path,remoteUrl)==='healthy')return false;
+    if(binding?.local_path&&existsSync(binding.local_path)){
+      const state=validateRepoState(binding.local_path,remoteUrl);
+      if(state==='healthy')return false;
+      if(!cloneIsGone(state))throw new SourceOpError('clone_kept',keptCloneHint(src,binding.local_path,state,remoteUrl));
+    }
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
     const result=await runManagedSourceLifecycle(engine,{operation:'reclone',sourceId:id});
     (await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);return true;
@@ -1267,6 +1330,7 @@ export async function recloneIfMissing(
   if (!isOwnedClone(src) || !isInsideManagedClonesDir(targetPath)) {
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
   }
+  if (!cloneIsGone(state)) throw new SourceOpError('clone_kept', keptCloneHint(src, targetPath, state, remoteUrl));
 
   // EXDEV-safe atomic reclone. Clone into a SIBLING temp of targetPath inside
   // the managed clones directory, then swap: move old aside → move new in →
@@ -1285,6 +1349,8 @@ export async function recloneIfMissing(
     }
     throw e;
   }
+  // #13778: the next sync diffs from the commit last synced, which a clone one commit deep may lack.
+  if (src.last_commit) await hasSyncedCommit(tempDir, src.last_commit, id);
 
   // TOCTOU re-check immediately before the destructive move: reject any
   // symlink leaf swapped in after the entry check and re-confirm canonicalized
@@ -1299,6 +1365,13 @@ export async function recloneIfMissing(
   if (!isOwnedClone(src) || !isInsideManagedClonesDir(targetPath)) {
     rmSync(tempDir, { recursive: true, force: true });
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
+  }
+  const arrived = validateRepoState(targetPath, remoteUrl);
+  if (!cloneIsGone(arrived)) {
+    // Someone put a clone back while this one was downloading: theirs stays.
+    rmSync(tempDir, { recursive: true, force: true });
+    if (arrived === 'healthy') return false;
+    throw new SourceOpError('clone_kept', keptCloneHint(src, targetPath, arrived, remoteUrl));
   }
   let aside: string | null = null;
   try {
@@ -1336,13 +1409,12 @@ export async function recloneIfMissing(
       e,
     );
   }
-  // Final defense-in-depth containment check before recursive deletion:
-  // recloneIfMissing must NEVER rmSync outside GBrain's managed clones dir.
+  // What stood there may be the only copy of an edited file, so only an empty folder is removed; anything else stays aside.
   if (aside) {
-    if (isInsideManagedClonesDir(aside) && !isSymlinkLeaf(aside)) {
-      rmSync(aside, { recursive: true, force: true });
-    } else {
-      console.warn(`[gbrain] WARN: retained old checkout at ${aside}: failed post-swap managed-clones containment check.`);
+    try {
+      rmdirSync(aside);
+    } catch {
+      console.warn(`[gbrain] What was at ${targetPath} had no Git repository but wasn't empty. It's kept at ${aside}. Delete it once you've checked it.`);
     }
   }
   return true;

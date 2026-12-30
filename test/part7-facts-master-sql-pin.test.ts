@@ -4,6 +4,7 @@
  */
 import { expect, test } from 'bun:test';
 import * as facts from '../src/core/engine-sql/part7-facts.ts';
+import { factProvenanceSlugSql } from '../src/core/facts/provenance-slug-sql.ts';
 
 type Call = { text: string; params: unknown[] };
 function recorder(rows: unknown[][] = []): { exec: Parameters<typeof facts.expireFactInPlace>[0]; calls: Call[] } {
@@ -86,14 +87,16 @@ test('conversation publication leaves preserve master lock, outcome, move, stamp
     { text: `UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($3::text::jsonb) AS r(k text, w jsonb)
     WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = r.k`, params: ['src', 'notes/a', JSON.stringify([{ k: '1:2:sha', w: { occurrence_id: 2, window_ordinal: 4, window_text_sha: 'next' } }])] },
     { text: `UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($1::text::jsonb) AS r(id bigint, w jsonb) WHERE f.id = r.id`, params: [JSON.stringify([{ id: 8, w: { occurrence_id: 2, window_ordinal: 4, window_text_sha: 'next' } }])] },
-    { text: `UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
+    { text: `UPDATE facts SET visibility='private', write_origin=COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('narrowed', now()) WHERE source_id=$1 AND source_markdown_slug=$2
     AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, params: ['src', 'notes/a', ['private fact']] },
     { text: 'SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', params: ['src', 'notes/a'] },
   ]);
 });
 
-// #13276 added the last condition of each expiring statement: a fact a person confirmed stays.
+// #13276 added the last condition of each expiring statement: a fact a person confirmed stays. The expiring statements also
+// keep the slot of a replaced fact in write_origin, so `gbrain repair conversation-run` can give it back.
+const replacedOrigin = "COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('at', now(), 'dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status)))";
 test('conversation clear variants retain master statement order, whitespace, and repeated bind vectors', async () => {
   const window = { keys: ['1:2:sha'], keep: true, unanchored: false };
   const { exec: windowExec, calls: windowCalls } = recorder([[], [{ count: '3' }]]);
@@ -102,7 +105,7 @@ test('conversation clear variants retain master statement order, whitespace, and
   const windowParams = ['src', 'notes/a', auditSources, false, ['1:2:sha'], true];
   expect(windowCalls).toEqual([
     { text: `UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params: windowParams },
-    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=${replacedOrigin}, dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
       WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1) SELECT COUNT(*)::text AS count FROM up`, params: windowParams },
   ]);
   const { exec: pageExec, calls: pageCalls } = recorder([[], [{ count: '2' }], [{ count: '4' }]]);
@@ -112,7 +115,7 @@ test('conversation clear variants retain master statement order, whitespace, and
     { text: `UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params: pageParams },
     { text: `WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) RETURNING 1)
     SELECT COUNT(*)::text AS count FROM del`, params: pageParams },
-    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
+    { text: `WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=${replacedOrigin}, dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
     WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1)
     SELECT COUNT(*)::text AS count FROM up`, params: pageParams },
   ]);
@@ -131,7 +134,7 @@ test('facts read and relink leaves retain their master statements and bind vecto
        LIMIT 1`, params: ['src', ['(^|/)alice(-|$)'], ['ali']] },
     { text: 'UPDATE facts SET expired_at = now() WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NULL RETURNING id', params: ['src', [1, 2]] },
     { text: `SELECT f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
-  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
+  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.trust_tier, f.write_origin, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
     EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NOT NULL) AS page_deleted FROM facts f
     WHERE f.source_id=$1 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.entity_slug NULLS FIRST, f.id`, params: ['src'] },
     { text: 'UPDATE facts SET entity_slug=$3, source_markdown_slug=$3, row_num=$4::integer, context=$5 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id', params: ['src', 8, 'people/a', 3, 'c'] },
@@ -175,12 +178,18 @@ test('embedding census, batch, and both vector install variants pin master PR #1
   // Master commit 17838ef5cb (#11350/#11356): one anti-join per fingerprint behind an OFFSET 0
   // lateral (factFingerprintsLateralSql), so Postgres never recomputes gbrain_fact_fingerprint*
   // per (fact, withdrawal) pair; the batch row carries not_withdrawn for the caller's filter.
+  // #13533: a page the owner marked embed_skip counts like a deleted one, and so does the page a fact records as its origin.
+  const marked = (alias: string) => `(COALESCE(${alias}.frontmatter, '{}'::jsonb) ? 'embed_skip' AND ${alias}.frontmatter->'embed_skip'->>'reason' IS DISTINCT FROM 'oversized')`;
+  const unsentPage = `(p.deleted_at IS NOT NULL OR ${marked('p')}))`;
+  const unsentOrigin = `
+  AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id=f.source_id
+    AND o.slug=${factProvenanceSlugSql('f')} AND ${marked('o')})`;
   const censusText = `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp WHERE f.source_id = $1 AND f.expired_at IS NULL AND f.superseded_by IS NULL
   AND (f.valid_until IS NULL OR f.valid_until>now())
   AND NOT (f.source = ANY($2::text[]))
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+    AND p.slug=f.source_markdown_slug AND ${unsentPage}${unsentOrigin} AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int) AND (NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility IS NOT DISTINCT FROM f.visibility AND (w.subject = ANY(ARRAY['*', COALESCE(f.entity_slug, '*'), f.source_markdown_slug]) AND (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
     ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = fp.fp) AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility IS NOT DISTINCT FROM f.visibility AND (w.subject = ANY(ARRAY['*', COALESCE(f.entity_slug, '*'), f.source_markdown_slug]) AND (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
     ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = fp.fp_v1)
@@ -197,7 +206,7 @@ test('embedding census, batch, and both vector install variants pin master PR #1
   AND NOT (f.source = ANY($2::text[]))
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+    AND p.slug=f.source_markdown_slug AND ${unsentPage}${unsentOrigin} AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int) AND f.id > $5::bigint AND f.id <= $6::bigint
           ORDER BY f.id LIMIT $7
        )
@@ -222,7 +231,7 @@ test('embedding census, batch, and both vector install variants pin master PR #1
     ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = gbrain_fact_fingerprint_v1(f.fact))))
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+    AND p.slug=f.source_markdown_slug AND ${unsentPage}${unsentOrigin} AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;
   const auditSources = ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'];
   const guardConfig = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";

@@ -124,16 +124,16 @@ for (const kind of testBackends()) {
       expect(await count()).toBe(before);
     });
 
-    test('the same text with a claim enriches an untyped copy; a typed copy keeps its claim and says so', async () => {
+    test('the same text with a claim enriches an untyped copy; another value is its own fact, and the same one again is a duplicate', async () => {
       const plain = await remember({ fact: 'Acme revenue was 1.2M in Q1' });
       const typed = await remember({ fact: 'Acme revenue was 1.2M in Q1', claim_metric: 'revenue', claim_value: 1_200_000, claim_unit: 'USD', claim_period: 'quarterly' });
       expect(typed).toMatchObject({ status: 'superseded', superseded_fact_id: plain.id, claim_metric: 'revenue' });
       expect(await row(plain.id)).toMatchObject({ expired: true, superseded_by: Number(typed.id) });
       const again = await remember({ fact: 'Acme revenue was 1.2M in Q1', claim_metric: 'revenue', claim_value: 1_300_000, claim_unit: 'USD', claim_period: 'quarterly' });
-      expect(again).toMatchObject({ status: 'duplicate', id: typed.id, claim_value: 1_200_000, claim_ignored: 'existing_claim' });
+      expect(again).toMatchObject({ status: 'inserted', claim_value: 1_300_000 });
+      expect(await row(typed.id)).toMatchObject({ expired: false, claim_value: 1_200_000 });
       const same = await remember({ fact: 'Acme revenue was 1.2M in Q1', claim_metric: 'revenue', claim_value: 1_200_000, claim_unit: 'USD', claim_period: 'quarterly' });
-      expect(same.status).toBe('duplicate');
-      expect(same.claim_ignored).toBeUndefined();
+      expect(same).toMatchObject({ status: 'duplicate', id: typed.id });
     });
 
     test('write-time supersession stays inside a claim slot: a monthly series is history, the same month supersedes, untyped writes behave as before', async () => {
@@ -144,10 +144,15 @@ for (const kind of testBackends()) {
       expect(await row(march.id)).toMatchObject({ expired: false });
       const otherMetric = await remember({ fact: 'SAME-CLAIM Acme ARR 540k', claim_metric: 'arr', claim_unit: 'USD', claim_value: 540000, valid_from: '2026-04-02' });
       expect(otherMetric.status).toBe('inserted');
-      const aprilFix = await remember({ fact: 'SAME-CLAIM Acme MRR 46k', ...claim, claim_value: 46000, valid_from: '2026-04-20', content_origin: 'user_said' });
+      // Two values the user stated may both be true, so only naming the older one ends it. The reply names no fact of another slot.
+      const second = await remember({ fact: 'SAME-CLAIM Acme MRR 46k', ...claim, claim_value: 46000, valid_from: '2026-04-20', content_origin: 'user_said' });
+      expect(second).toMatchObject({ status: 'inserted', similar_fact_ids: [april.id] });
+      const aprilFix = await remember({ fact: 'SAME-CLAIM Acme MRR 46k', ...claim, claim_value: 46000, valid_from: '2026-04-20', content_origin: 'user_said', replaces: april.id });
       expect(aprilFix).toMatchObject({ status: 'superseded', superseded_fact_id: april.id });
       const untyped = await remember({ fact: 'SAME-CLAIM Acme MRR is about 46k', content_origin: 'user_said' });
-      expect(untyped.status).toBe('superseded');
+      expect(untyped.status).toBe('inserted');
+      const named = await remember({ fact: 'SAME-CLAIM Acme MRR is about 46k', content_origin: 'user_said', replaces: untyped.similar_fact_ids[0] });
+      expect(named).toMatchObject({ status: 'superseded', superseded_fact_id: untyped.similar_fact_ids[0] });
     });
 
     test('a held claim keeps its fields when the owner releases it', async () => {

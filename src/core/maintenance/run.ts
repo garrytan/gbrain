@@ -18,6 +18,7 @@
  * a repo-less brain. The runner never throws to its caller: every skip and
  * failure comes back as an outcome with a code and a fix.
  */
+import { readSwitch } from '../config-switches.ts';
 import { existsSync } from 'fs';
 import { isAbsolute } from 'path';
 import type { BrainEngine } from '../engine.ts';
@@ -80,7 +81,7 @@ export const AUTOPILOT_OWNS_WITHIN_MS = 48 * 60 * 60 * 1000;
 export const MAINTAIN_SAFE_PHASES: readonly CyclePhase[] = [
   'lint', 'backlinks', 'sync', 'fence_repair', 'content_repair', 'unindexed_files',
   'extract', 'extract_facts', 'resolve_symbol_edges', 'recompute_emotional_weight',
-  'consolidate', 'orphans', 'schema-suggest',
+  'orphans', 'schema-suggest',
 ];
 
 /** Which providers a safe phase would call on this brain; those phases are held back. */
@@ -361,7 +362,7 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   const embed = (spent: number) => ({ spent_today_usd: Math.round(spent * 1e6) / 1e6, cap_usd: cap });
   if (await paidStepOff(engine, MAINTENANCE_EMBED_SWITCH)) return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_off' }, embed: embed(spentBefore) };
   if (cap <= 0) return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_cap_off' }, embed: embed(spentBefore) };
-  if (await engine.getConfig('embedding_disabled').catch(() => null) === 'true') {
+  if (await readSwitch(engine, 'embedding_disabled', false).catch(() => false)) {
     return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embedding_disabled' }, embed: embed(spentBefore) };
   }
   const remaining = cap - spentBefore;

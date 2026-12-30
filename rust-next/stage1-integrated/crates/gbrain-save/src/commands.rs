@@ -4,10 +4,10 @@ use crate::facts::{as_the_store, shown_to_others};
 use crate::host::{Check, Host};
 use crate::page::{Edit, Section, is_open, revision};
 use crate::{Result, refuse};
-use gbrain_git::{File, Save};
+use gbrain_git::{Base, File, Save};
 use gbrain_records::access::{Access, Caller, Rights};
 use gbrain_records::beside::Held;
-use gbrain_records::rows::{Page, Source};
+use gbrain_records::rows::{Body, Loose, Page, Source};
 use gbrain_sources::{Known, Newest, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,6 +100,12 @@ pub(crate) struct Params {
     pub visibility: Option<String>,
     pub content_origin: Option<String>,
     pub replaces: Option<Value>,
+    pub asked_as: Option<String>,
+    pub date: Option<String>,
+    pub summary: Option<String>,
+    pub detail: Option<String>,
+    /// From whom or what an entry in a timeline is, and never a source of the brain.
+    pub source: Option<String>,
     pub fact_id: Option<Value>,
     pub id: Option<Value>,
     /// The save that waits to be merged and that this one gives up.
@@ -115,7 +121,7 @@ pub(crate) struct Lines {
 
 type Run = fn(&Ask) -> Result<Value>;
 /// Each command with the parameters it takes.
-const COMMANDS: [(&str, &[&str], Run); 12] = [
+const COMMANDS: [(&str, &[&str], Run); 15] = [
     (
         "get_page",
         &[
@@ -133,6 +139,21 @@ const COMMANDS: [(&str, &[&str], Run); 12] = [
         &[
             "slug",
             "content",
+            "expected_revision",
+            "force",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.put_page(),
+    ),
+    // For a text that has the time in it: `asked_as` says what was asked, so that the same call is known again.
+    (
+        "capture",
+        &[
+            "slug",
+            "content",
+            "asked_as",
             "expected_revision",
             "force",
             "source_id",
@@ -204,6 +225,22 @@ const COMMANDS: [(&str, &[&str], Run); 12] = [
         ],
         |a| a.remember(),
     ),
+    (
+        "add_timeline_entry",
+        &[
+            "slug",
+            "date",
+            "summary",
+            "detail",
+            "source",
+            "expected_revision",
+            "source_id",
+            "request_id",
+            "reason",
+        ],
+        |a| a.add_timeline_entry(),
+    ),
+    ("fact", &["fact_id"], |a| a.where_a_fact_is()),
     ("forget", &["fact_id", "id", "reason", "request_id"], |a| {
         a.forget()
     }),
@@ -289,7 +326,7 @@ pub(crate) struct Shown {
 impl Shown {
     /// What the store knows, and what the file says that it may not have been able to read.
     pub fn is_private(&self) -> bool {
-        self.page.is_private() || !is_open(&self.file)
+        self.page.is_private() || !self.path.is_empty() && !is_open(&self.file)
     }
 }
 
@@ -300,6 +337,8 @@ pub(crate) struct Plan {
     pub files: Vec<File>,
     /// It holds something that only an owner of the source can read.
     pub is_private: bool,
+    /// Facts of a copy that no file has, and what becomes of them.
+    pub loose: Option<Loose>,
     pub answer: Value,
 }
 
@@ -335,16 +374,21 @@ impl Ask<'_> {
         let rights = self.rights()?;
         let member = self.who.caller.member.as_ref();
         let owner = &access.settings.owner;
-        let mut reads: Vec<&str> = (access.sources.iter())
-            .filter(|s| !s.archived && access.reads(&rights, &s.id))
-            .map(|s| &*s.id)
-            .collect();
-        reads.sort_unstable();
+        let mut all: BTreeSet<String> = access.sources.iter().map(|s| s.id.clone()).collect();
+        if self.who.caller.local {
+            // One that nothing was ever set for has no row.
+            all.extend(self.host.sources());
+        }
+        let reads = |s: &&String| !access.is_archived(s) && access.reads(&rights, s);
+        let reads: Vec<&String> = all.iter().filter(reads).collect();
+        let owns: Vec<&String> = all.iter().filter(|s| self.owns(&access, s)).collect();
         let writes = self.usual(&access);
         Ok(json!({
             "member": member,
             "is_owner": self.who.caller.local || member == Some(owner),
-            "shared": access.members.values().any(|m| !m.disabled && m.id != *owner),
+            "shared": access.is_shared(),
+            "own_source": self.own_target().ok().flatten(),
+            "owns": owns,
             "write_source": writes.filter(|s| self.may_write(&access, s).is_ok()),
             "read_sources": reads,
         }))
@@ -500,7 +544,13 @@ impl Ask<'_> {
         let one = |mut all: Vec<String>| if all.len() == 1 { all.pop() } else { None };
         let usual = self.who.source.clone();
         if self.who.caller.local || self.is_unnamed() {
-            let all = self.host.sources();
+            let mut all = self.host.sources();
+            // Whoever has no name isn't told by a missing answer that there are more than he can read.
+            if !self.who.caller.local {
+                let rights = access.rights(&self.who.caller);
+                let reads = |s: &str| rights.as_ref().is_some_and(|r| access.reads(r, s));
+                all.retain(|s| reads(s) && access.is_everybodys(s) && !access.is_archived(s));
+            }
             return usual
                 .or_else(|| all.iter().find(|s| *s == "default").cloned())
                 .or_else(|| one(all));
@@ -556,6 +606,19 @@ impl Ask<'_> {
             "world"
         }
     }
+    /// At the terminal anything can be saved as private, also where that is for somebody else.
+    pub fn say_who_reads(&self, plan: &mut Plan) {
+        let access = self.access();
+        let who = access.owners_of(&plan.source);
+        let is_his = who.is_empty() || who.contains(&access.settings.owner);
+        if !self.who.caller.local || !plan.is_private || is_his {
+            return;
+        }
+        let said = format!("What is private in the source {} is for {}, and also for their agents. No agent of the brain's owner reads it there. To keep it for the owner, save it in a source of the owner's.", plan.source, who.join(" and "));
+        let mut all = plan.answer["notices"].as_array().cloned().unwrap_or_default();
+        all.push(notice("private_for_others", &said));
+        plan.answer["notices"] = all.into();
+    }
     /// What he is told if only an owner of the source could read what he saves.
     pub fn check_private(&self, access: &Access, source: &str) -> Result<()> {
         if self.owns(access, source) {
@@ -600,17 +663,58 @@ impl Ask<'_> {
     }
     /// A copy of another brain has pages whose names no file can have, such as `people/müller`. Whoever names one doesn't mean `people/muller`.
     fn is_not_without_a_file(&self, source: &str, given: &str) -> Result<()> {
+        let found = self.unsayable(source, given)?;
+        found.map_or(Ok(()), |(_, page)| without_a_file(source, &page))
+    }
+    fn unsayable(&self, source: &str, given: &str) -> Result<Option<(u64, Page)>> {
         let given: String = given.trim().nfc().collect();
-        let now = self.host.store().snapshot()?;
         for name in BTreeSet::from([given.to_lowercase(), given]) {
-            if let Some(number) = now.unchecked().page_at(source, &name)?
-                && let Some(page) = now.read_page(&self.who.caller, number)?
-                && page.path.is_empty()
-            {
-                return without_a_file(source, &page);
+            let found = self.number_of(&name, source, false)?;
+            if let Some(found) = found.filter(|f| f.1.path.is_empty()) {
+                return Ok(Some(found));
             }
         }
-        Ok(())
+        Ok(None)
+    }
+    /// The page that he names so, if it has no file.
+    pub fn without_file(&self, source: &str, given: &str) -> Result<Option<Page>> {
+        Ok(self.no_file_at(source, given)?.map(|f| f.1))
+    }
+    fn no_file_at(&self, source: &str, given: &str) -> Result<Option<(u64, Page)>> {
+        if let Some(found) = self.unsayable(source, given)? {
+            return Ok(Some(found));
+        }
+        let Ok(slug) = normal(given) else {
+            return Ok(None);
+        };
+        let called = self.number_of(&slug, source, true)?;
+        Ok(called.filter(|f| f.1.path.is_empty()))
+    }
+    /// A page without a file, as the store has it for him. It has the text and the rights of every other page, so it's read like one.
+    fn in_store(&self, source: &str, given: &str) -> Result<Option<(Shown, Body)>> {
+        let Some((number, page)) = self.no_file_at(source, given)? else {
+            return Ok(None);
+        };
+        let now = self.host.store().snapshot()?;
+        let Some(body) = now.read_body(&self.who.caller, number)? else {
+            return Ok(None);
+        };
+        let kept = now.unchecked().get::<Page>(number, 0)?;
+        let file = text_of_row(&page, &kept.unwrap_or_default().kept, &body);
+        let shown = Shown {
+            source: source.into(),
+            number,
+            page,
+            path: String::new(),
+            seen: file.clone(),
+            file,
+            newest: Newest {
+                bytes: None,
+                base: Base::Nothing,
+                state: State::Over,
+            },
+        };
+        Ok(Some((shown, body)))
     }
     fn number_of(&self, name: &str, source: &str, also: bool) -> Result<Option<(u64, Page)>> {
         let now = self.host.store().snapshot()?;
@@ -684,18 +788,21 @@ impl Ask<'_> {
         )
     }
     /// The page in the named source, or in the first that has it, his own first.
-    pub fn find(&self, name: &str) -> Result<Option<Shown>> {
-        for source in self
-            .p
-            .source_id
-            .clone()
-            .map_or_else(|| self.in_order(), |s| vec![s])
-        {
-            if let Some(found) = self.page_called(&source, name)? {
-                return Ok(Some(found));
+    /// With it comes its text, if it has no file.
+    pub fn find(&self, given: &str) -> Result<Option<(Shown, Option<Body>)>> {
+        let name = normal(given);
+        let only = self.p.source_id.clone();
+        for source in only.map_or_else(|| self.in_order(), |s| vec![s]) {
+            if let Some((page, body)) = self.in_store(&source, given)? {
+                return Ok(Some((page, Some(body))));
+            }
+            if let Ok(name) = &name
+                && let Some(page) = self.page_called(&source, name)?
+            {
+                return Ok(Some((page, None)));
             }
         }
-        Ok(None)
+        name.map(|_| None)
     }
     fn in_order(&self) -> Vec<String> {
         let access = self.access();
@@ -830,18 +937,21 @@ impl Ask<'_> {
 
     /// Saves what `make` finishes, once. It's asked again if somebody was quicker.
     pub fn save(&self, make: impl Fn() -> Result<Plan>) -> Result<Value> {
-        self.save_with(make, |source, save, answer, check| {
-            self.host.save(source, save, answer, check)
+        self.save_with(make, |plan, save, check| {
+            (self.host).save(&plan.source, save, plan.loose.clone(), plan.answer.clone(), check)
         })
     }
     pub fn save_with(
         &self,
         make: impl Fn() -> Result<Plan>,
-        write: impl Fn(&str, Save, Value, &Check) -> Result<Known>,
+        write: impl Fn(&Plan, Save, &Check) -> Result<Known>,
     ) -> Result<Value> {
         let request = self.need("request_id", self.p.request_id.as_ref())?;
         let mut asked = self.asked.clone();
         asked["request_id"] = Value::Null;
+        if let Some(said) = &self.p.asked_as {
+            asked = said.clone().into();
+        }
         let (number, asked) = (self.number(request), hash(&[self.name, &asked.to_string()]));
         for _ in 0..TRIES {
             if let Some(known) = self.host.known(&number)? {
@@ -862,7 +972,9 @@ impl Ask<'_> {
                 return self.receipt(&known, request);
             }
             let before = self.access();
-            let plan = make()?;
+            let mut plan = make()?;
+            self.say_who_reads(&mut plan);
+            self.check_rules(&plan)?;
             let check = |access: &Access| {
                 // What he may do was looked up while the save was made.
                 if *access != *before {
@@ -876,7 +988,7 @@ impl Ask<'_> {
                 }
             };
             let save = self.finished(&number, &asked, &plan)?;
-            match write(&plan.source, save, plan.answer.clone(), &check) {
+            match write(&plan, save, &check) {
                 Err(e) if e.code == "changed_meanwhile" => {}
                 // The other file may be one that he can't read.
                 Err(e)
@@ -1035,15 +1147,47 @@ pub(crate) fn name_taken<T>() -> Result<T> {
 }
 
 /// Only a copy of another brain has such pages.
-fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
+pub(crate) fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
     refuse(
         "engine_capability_missing",
         format!(
-            "{} in the source {source} came into this copy without a file, so it can be found, but not opened or changed. Nothing was changed.",
+            "{} in the source {source} came into this copy without a file, so it can be found and read, but not changed. Nothing was changed.",
             page.slug
         ),
-        "gbrain engine compare says why. Open it in the brain that this is a copy of.",
+        "gbrain engine compare says why. Change it in the brain that this is a copy of.",
     )
+}
+
+/// The row of a page without a file, written like one. Each field is one line that is JSON and YAML too.
+fn text_of_row(page: &Page, kept: &Value, body: &Body) -> String {
+    let mut fields = page.frontmatter.as_object().cloned().unwrap_or_default();
+    let tags = tags_of_row(page, kept);
+    if !tags.is_empty() {
+        fields.insert("tags".into(), tags.into());
+    }
+    for (name, value) in [("type", &page.kind), ("title", &page.title)] {
+        fields.insert(name.into(), value.as_str().into());
+    }
+    let head = fields.iter().fold(String::new(), |all, (name, value)| {
+        format!("{all}{}: {value}\n", Value::from(name.as_str()))
+    });
+    let timeline = match &*body.timeline {
+        "" => String::new(),
+        t => format!("\n\n<!-- timeline -->\n\n{t}"),
+    };
+    format!("---\n{head}---\n\n{}{timeline}\n", body.truth)
+}
+/// Such a page has its tags in the rows that came with it.
+pub(crate) fn tags_of_row(page: &Page, kept: &Value) -> Vec<String> {
+    if let Some(all) = page.frontmatter["tags"].as_array() {
+        return all.iter().filter_map(|t| t.as_str().map(Into::into)).collect();
+    }
+    let rows = kept["rows"]["tags"].as_array();
+    let tag = |row: &Value| {
+        let row: Value = serde_json::from_str(row.as_str()?).ok()?;
+        row["tag"].as_str().map(Into::into)
+    };
+    rows.into_iter().flatten().filter_map(tag).collect()
 }
 
 /// A page's name as the brain reads it from its file: `Café` is `cafe`.

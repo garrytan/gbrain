@@ -21,7 +21,7 @@ import { existingHostIdFor, hostIdentityPathsFor, readMachineId } from './identi
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { acquireNativeLock } from './native-lock.ts';
 import type { WorktreeBinding } from './ownership.ts';
-import { assertNoPhysicalRootOverlap, assertPhysicalRoot, coordinationPathInsideRoot, describeForeignPhysicalRoot, describeMovedPhysicalRoot, readMovedPhysicalRootRecords, readPhysicalRootReservation, readPhysicalRootStamp, relocatePhysicalRoot, samePhysicalBirth, takenOverElsewhere,
+import { assertNoPhysicalRootOverlap, assertPhysicalRoot, coordinationPathInsideRoot, describeForeignPhysicalRoot, describeMovedPhysicalRoot, readMovedPhysicalRootRecords, readRecordedPhysicalRootReservation, readPhysicalRootReservation, readPhysicalRootStamp, relocatePhysicalRoot, samePhysicalBirth, takenOverElsewhere,
   type PhysicalRootReservation, type PhysicalRootStamp } from './physical-root-record.ts';
 import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, resolveContainedCheckoutDir, type LivePhysicalRootRebindSnapshot } from './physical-root-recovery.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
@@ -304,7 +304,7 @@ function movedCandidate(path: string, recorded: string, brainId: string, worktre
     const root = realpathSync(path);
     if (root === recorded) return null;
     const ours = (record: { brainId: string; worktreeId: string } | null) => record?.brainId === brainId && record.worktreeId === worktreeId;
-    const stamp = readPhysicalRootStamp(root), current = readPhysicalRootReservation(recorded);
+    const stamp = readPhysicalRootStamp(root), current = readRecordedPhysicalRootReservation(recorded);
     if (stamp && current && ours(stamp) && ours(current) && stamp.token === current.token) return { root, records: { reservation: current, stamp } };
     const moved = describeMovedPhysicalRoot(root), records = moved ? readMovedPhysicalRootRecords(moved) : null;
     if (moved && records) return moved.recorded === recorded && ours(moved) ? { root, records } : null;
@@ -341,7 +341,8 @@ async function adoptMovedCheckout(engine: BrainEngine, binding: WorktreeBinding,
   if (coordinationPathInsideRoot(moved.root, lockPath) || describeForeignPhysicalRoot(moved.root, brainId)) return null;
   assertNoPhysicalRootOverlap(moved.root);
   const lock = await acquireNativeLock(lockPath, { timeoutMs: 5_000 });
-  if (!lock) return null;
+  if (!lock) throw opError('write_pending', `Another gbrain process is working in the folder of source ${binding.source_id}. Nothing was changed.`,
+    `Run gbrain sources set-path ${binding.source_id} ${moved.root} again once it has finished.`);
   try {
     const adoption = await engine.transaction(async tx => {
       const interrupted = await lockOwnership(tx, binding, hostId);
@@ -376,7 +377,7 @@ export async function confirmCopiedCheckout(engine: BrainEngine, sourceId: strin
   try {
     assertPhysicalRoot(path, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path });
     if (!takenOverElsewhere(binding)) return null;
-  } catch (error) { if (!(error instanceof OperationError) || error.code !== 'recovery_required' || EXACT_DIRECTORY_REFUSALS.includes(error.detail ?? '')) return null; }
+  } catch (error) { if (!(error instanceof OperationError) || error.code !== 'recovery_required' || EXACT_DIRECTORY_REFUSALS.includes(error.detail ?? '') && !takenOverElsewhere(binding)) return null; }
   const lock = await acquireNativeLock(binding.coordination_path, { timeoutMs: 5_000 });
   if (!lock) return null;
   try {

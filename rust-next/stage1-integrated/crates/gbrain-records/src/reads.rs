@@ -5,10 +5,12 @@
 
 use crate::access::{Access, Caller, Rights};
 use crate::facts::names_of_subject;
+use crate::load::{FOUND, is_as_copied};
 use crate::rows::{Body, Chunk, Fact, Kept, Link, Page, Take, TimelineEntry, Version};
 use crate::saved::{Saved, State};
 use crate::store::{Called, ReadTables, Reader, Result, Snapshot};
 use serde::Deserialize;
+use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -71,6 +73,9 @@ pub struct Turn {
     /// The page that says so.
     #[serde(rename = "origin_page_id")]
     pub origin: Option<u64>,
+    /// Which of several links of this type it is about, if that's known.
+    #[serde(default)]
+    pub link_source: Option<String>,
 }
 
 /// What a fact says about where it is from. Whoever reads all it was made from may know that too.
@@ -116,14 +121,19 @@ impl Look<'_> {
             *row.kept() = serde_json::Value::Null;
         }
         if let Some(from) = row.taken_from().filter(|_| !self.rights.is_local()) {
-            let mut may = Vec::new();
+            let (mut may, mut hides) = (Vec::new(), false);
             for o in std::mem::take(from) {
                 let page = self.now.page_meant(&o.source, &o.slug, false)?;
                 if page.map_or(Ok(false), |p| self.page(p))? {
                     may.push(o);
+                } else {
+                    hides = true;
                 }
             }
             *from = may;
+            if hides {
+                *row.kept() = serde_json::Value::Null;
+            }
         }
         Ok(row)
     }
@@ -134,6 +144,10 @@ impl Look<'_> {
     fn owns(&self, page: u64) -> Result<bool> {
         let source = self.now.saved(page)?.unwrap_or_default().source;
         Ok(self.access.may_read(&self.rights, &source, true))
+    }
+    /// A row of another brain that showed it to nobody but the owner. That stays so when its page is opened or goes to another source.
+    fn shows(&self, page: u64, kept: &Value) -> Result<bool> {
+        Ok(kept.get("private") != Some(&Value::Bool(true)) || self.owns(page)?)
     }
     /// What is on the page.
     fn on(&self, page: u64) -> Result<bool> {
@@ -205,14 +219,14 @@ impl Look<'_> {
         }
         Ok(all)
     }
-    /// A row as it was in this snapshot, if it's still there.
+    /// A row as it was in this snapshot, if it's still there and he may read it.
     fn both<R: Kept>(&self, owner: u64, id: u64) -> Result<Option<R>> {
-        let is_there = self.now.get::<R>(owner, id)?.is_some();
-        if is_there {
-            self.then.get(owner, id)
-        } else {
-            Ok(None)
+        if let Some(mut now) = self.now.get::<R>(owner, id)?
+            && self.shows(owner, now.kept())?
+        {
+            return self.then.get(owner, id);
         }
+        Ok(None)
     }
     fn fact(&self, id: u64) -> Result<Option<Fact>> {
         let (Some(now), Some(mut f)) =
@@ -361,12 +375,23 @@ impl Snapshot<'_> {
         })
     }
     pub fn read_chunks(&self, caller: &Caller, id: u64) -> Result<Vec<Chunk>> {
+        self.chunks(caller, id, || Ok(self.reader.children::<Chunk>(id)?.into_iter().map(|(_, c)| c).collect()))
+    }
+    /// One of them, by its place from 0. A long chat has thousands.
+    pub fn read_chunk(&self, caller: &Caller, id: u64, place: u64) -> Result<Option<Chunk>> {
+        Ok(self.chunks(caller, id, || Ok(self.reader.get::<Chunk>(id, place)?.into_iter().collect()))?.pop())
+    }
+    fn chunks(&self, caller: &Caller, id: u64, read: impl Fn() -> Result<Vec<Chunk>>) -> Result<Vec<Chunk>> {
         self.looking(caller, |look| {
             if !look.page(id)? {
                 return Ok(Vec::new());
             }
-            let all = self.reader.children::<Chunk>(id)?.into_iter();
-            all.map(|(_, c)| look.give(c)).collect()
+            // The passages of a page that he couldn't read then may hold lines that it no longer has.
+            let was = self.reader.saved(id)?.unwrap_or_default();
+            if !look.access.may_read(&look.rights, &was.source, was.private) {
+                return Ok(Vec::new());
+            }
+            read()?.into_iter().map(|c| look.give(c)).collect()
         })
     }
     /// The texts a page had before. One that was private then is for whoever owns the page, also if that is open today.
@@ -377,7 +402,13 @@ impl Snapshot<'_> {
             }
             let owns = look.owns(id)?;
             let mut all = self.reader.children::<Version>(id)?;
-            all.retain(|(_, v)| owns || !v.is_private());
+            if !owns {
+                // It may have become private since.
+                let now = look.now.children::<Version>(id)?;
+                let open = now.iter().filter(|(_, v)| !v.is_private());
+                let open: Vec<u64> = open.map(|(n, _)| *n).collect();
+                all.retain(|(n, v)| !v.is_private() && open.contains(n));
+            }
             for (_, v) in &mut all {
                 if let Some(open) = v.open.take().filter(|_| !owns) {
                     (v.truth, v.timeline) = open;
@@ -523,11 +554,25 @@ impl Snapshot<'_> {
             if !look.on(page)? {
                 return Ok(out);
             }
-            let kept = self.reader.get::<Page>(page, 0)?.unwrap_or_default().kept;
-            let rows = kept["rows"]["link_transitions"].as_array();
+            let now = look.now.get::<Page>(page, 0)?.unwrap_or_default();
+            if !look.shows(page, &now.kept)? {
+                return Ok(out);
+            }
+            let row = self.reader.get::<Page>(page, 0)?.unwrap_or_default();
+            let rows = row.kept["rows"]["link_transitions"].as_array();
+            // A line of its links table that is another one by now has its own days.
+            let mut links = Vec::new();
+            if rows.is_some() && !row.path.is_empty() {
+                links = self.reader.children::<Link>(page)?;
+            }
+            let holds = |t: &Turn| {
+                let is_line = !row.path.is_empty() && t.producer == "manual" && t.origin == Some(page);
+                let is_it = |l: &Link| !FOUND.contains(&&*l.source) && (l.to, &l.kind, l.origin) == (t.to, &t.link, page) && t.link_source.as_ref().is_none_or(|s| *s == l.source);
+                !is_line || links.iter().any(|(_, l)| is_it(l) && (l.stays || is_as_copied(&l.kept)))
+            };
             for row in rows.into_iter().flatten().filter_map(|r| r.as_str()) {
                 let turn: Turn = serde_json::from_str(row)?;
-                if look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.on(o))? {
+                if holds(&turn) && look.on(turn.to)? && turn.origin.map_or(Ok(true), |o| look.on(o))? {
                     out.push(turn);
                 }
             }
@@ -553,8 +598,10 @@ impl Snapshot<'_> {
         self.looking(caller, |look| {
             let mut out = Vec::new();
             if look.on(page)? {
-                for (id, x) in self.reader.children::<R>(page)? {
-                    if look.now.get::<R>(page, id)?.is_some() && is_shown(look, &x)? {
+                for (id, _) in self.reader.children::<R>(page)? {
+                    if let Some(x) = look.both::<R>(page, id)?
+                        && is_shown(look, &x)?
+                    {
                         out.push(look.give(x)?);
                     }
                 }

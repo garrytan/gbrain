@@ -10,7 +10,7 @@
 
 use gbrain_records::access::Caller;
 use gbrain_records::rows::{Body, Page};
-use gbrain_records::store::{Part, Replaced, Result, Snapshot, Store};
+use gbrain_records::store::{Part, Replaced, Result, Snapshot, Store, Way};
 use gbrain_search::Pages;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,6 +34,11 @@ struct Given {
     /// The save each page's text is from. None if the caller was told that there is no such page.
     pages: HashMap<u32, Option<u64>>,
     replaced: Vec<(u32, usize, Part<Replaced>)>,
+    superseded: Vec<(u32, bool)>,
+}
+
+fn is_superseded(at: &Snapshot, caller: &Caller, page: u32) -> Result<bool> {
+    Ok(!at.read_links(caller, u64::from(page), Way::To, &["supersedes"], 1)?.items.is_empty())
 }
 
 /// Whether this caller is somebody the brain knows, and not disabled.
@@ -92,16 +97,23 @@ impl<'a> Gate<'a> {
         self.snapshot.read_body(self.caller, u64::from(page))
     }
 
-    /// The page's passages by number.
-    pub fn passages(&self, page: u32) -> Result<Vec<String>> {
+    /// One of the page's passages, by number.
+    pub fn passage(&self, page: u32, number: u32) -> Result<Option<String>> {
         self.note(page)?;
-        Ok(self.snapshot.read_chunks(self.caller, u64::from(page))?.into_iter().map(|c| c.text).collect())
+        Ok(self.snapshot.read_chunk(self.caller, u64::from(page), u64::from(number))?.map(|c| c.text))
     }
 
     /// Facts of a page that another one replaced.
     pub fn replaced(&self, page: u32, max: usize) -> Result<Part<Replaced>> {
         let found = self.snapshot.read_replaced(self.caller, u64::from(page), max)?;
         self.given.borrow_mut().replaced.push((page, max, found.clone()));
+        Ok(found)
+    }
+
+    /// Whether a page that the caller may read says that it `supersedes` this one.
+    pub fn superseded(&self, page: u32) -> Result<bool> {
+        let found = is_superseded(&self.snapshot, self.caller, page)?;
+        self.given.borrow_mut().superseded.push((page, found));
         Ok(found)
     }
 
@@ -116,6 +128,11 @@ impl<'a> Gate<'a> {
         }
         for (page, max, found) in &given.replaced {
             if now.read_replaced(self.caller, u64::from(*page), *max)? != *found {
+                return Ok(None);
+            }
+        }
+        for (page, found) in &given.superseded {
+            if is_superseded(&now, self.caller, *page)? != *found {
                 return Ok(None);
             }
         }

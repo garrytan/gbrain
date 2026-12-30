@@ -28,7 +28,8 @@ A page is extracted automatically when all of these hold:
 
 - Its type is `meeting`, `conversation` or `calendar-event`, or its slug starts
   with `meetings/`, `conversations/`, `cal/` or `calendar/`.
-- Its body has at least 80 characters. Dream-generated pages, diary pages
+- Its body has at least 80 characters; a calendar page with a title, `start` and
+  `end` needs no body. Dream-generated pages, diary pages
   (`life/diary/`) and event pages themselves are never extracted.
 - It was written or changed while automatic extraction was active on the brain
   (v0.60.45.0 or later). History is never swept automatically.
@@ -105,7 +106,15 @@ the brain timezone (`chronicle.tz`, default UTC), and `<hash>` is derived from
 who, what and the source page, so re-extracting the same content updates the
 same page.
 
+To correct an event, save its page with a new `event.what` or `event.when`. The
+day view shows the new text, and moves the event to the day `event.when` names
+(a time counts on its day in `chronicle.tz`). Extraction leaves an edited event
+alone. A page corrected before this release still has its old line in the day
+view; save it once more, unchanged, to refresh it.
+
 When sync recognizes a rename, the page keeps its events and timeline entries.
+If an earlier release renamed the page, the first nightly run after the upgrade
+moves its events to the new name before it removes anything.
 The event pages keep the source slug they were written with. The next complete
 extraction writes new event pages under the new slug and retires the old ones. A
 partial extraction, for example of a page too long to read whole, can add events
@@ -154,6 +163,9 @@ purged.
    `chronicle_backstop: { "pending": "next_cycle", "daily_remaining": <n> }`.
    A skip carries `chronicle_backstop: { "skipped": "<code>", "why": ..., "fix": ... }`
    (codes below). Ordinary notes have no `chronicle_backstop` field.
+   A tag, link, timeline entry or lint fix before the phase runs keeps the page
+   in the queue. Earlier releases dropped it; `gbrain doctor` names such pages
+   of the last 30 days under `auto_chronicle`, with the backfill that reads them.
 2. Wait for the next autopilot cycle, or run the phase now (paid):
    ```bash
    gbrain dream --phase chronicle
@@ -174,17 +186,15 @@ long conversations; it changes nothing.
 
 ## After upgrading
 
-Automatic extraction is on by default from v0.60.45.0. On a brain upgraded
-from an earlier release, doctor shows `auto_chronicle_default_on` (info) until
-you answer, and the advisor shows the same finding with `ask_user: true`. The agent relays the cost to you, then records
-your answer:
+Automatic extraction is on by default from v0.60.45.0. The upgrade says so once,
+with the cost. Nothing asks again. To settle it either way:
 
 ```bash
 gbrain config set auto_chronicle true    # keep it
 gbrain config set auto_chronicle false   # opt out
 ```
 
-A brain that already had `auto_chronicle true` sees the notice too, because
+A brain that already had `auto_chronicle true` sees that notice too, because
 that setting had no effect before v0.60.45.0.
 
 An upgrade that changes how events are extracted raises the extractor version,
@@ -204,8 +214,11 @@ gbrain chronicle-backfill --since 2026-09-01 --limit 50 --dry-run
 gbrain chronicle-backfill --since 2026-09-01 --limit 50 --yes
 ```
 
-`--since` filters on the page's last update, not its own date, and its day starts
-at midnight UTC. Re-running is safe: content already extracted is not paid for again.
+`--since` filters on the page's last update, and its day starts at midnight UTC;
+`--dated-since` filters on the page's own date. Both take `YYYY-MM-DD`, a time or
+an age such as `7d`; a date gbrain can't read, or a blank one, is refused before
+anything is queued. Re-running is safe: content
+already extracted is not paid for again.
 
 ### Bound the spend with `--max-usd`
 
@@ -318,7 +331,9 @@ changes nothing extraction reads (for example only a long conversation's
 newest messages, past the window) makes no call at all and records
 `judge_input_unchanged`, and text the judge keeps failing on is paid for at
 most the attempt limit across revisions (`judge_input_failed`). An extraction
-that dropped proposals over `chronicle.max_events_per_page` is asked again
-when that setting changes, and one that dropped proposals dated after the
+that dropped proposals over `chronicle.max_events_per_page` is asked again when
+the page changes, or when you set a higher limit and run `chronicle-backfill`
+(set it also to go back to the default; a page that had exactly as many events
+as the old limit is asked again too), and one that dropped proposals dated after the
 page's last day is asked again once that day moves. Text past the
 first 12,000 characters is not extracted yet.

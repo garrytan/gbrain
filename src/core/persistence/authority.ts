@@ -41,10 +41,11 @@ function liveDelegation(row: Record<string, unknown>, jobId: unknown): readonly 
   const key = jobNamespaceKey(jobId);
   return mode === 'job' && listed === null && key !== undefined ? [`wiki/agents/${key}/*`] : [];
 }
-/** GST-2091: the page writes the brain owner's own credential may make to a private page it reads. */
-const OWNER_PRIVATE_WRITES = new Set(['put_page', 'capture', 'edit_page', 'append_page']);
+/** GST-2091, #14840: the changes the brain owner's own credential may make to a live private page it reads. */
+const OWNER_PRIVATE_WRITES = new Set(['put_page', 'capture', 'edit_page', 'append_page', 'add_tag', 'remove_tag', 'add_link', 'remove_link',
+  'add_timeline_entry', 'takes_add', 'takes_update', 'takes_resolve', 'takes_supersede', 'loops_close']);
 /** The writes whose page would be embedded and read for facts right after they are saved. */
-const SAVES_PAGE_TEXT = new Set([...OWNER_PRIVATE_WRITES, 'put_pages']);
+const SAVES_PAGE_TEXT = new Set(['put_page', 'put_pages', 'capture', 'edit_page', 'append_page']);
 function skillWrite(operation: string): boolean {
   return ['put_skill', 'delete_skill', 'adopt_skillpack'].includes(canonicalSkillOperation(operation));
 }
@@ -162,11 +163,11 @@ export function storedAuthorizationReads(engine: AuthorityEngine, rows: readonly
  * principal, delegation, scopes, holders and autoLinkTrusted, for the same
  * source incarnation, re-authorized against the live grant (a revoked or
  * narrowed grant refuses here and again at publication). Admission recomputes
- * the database-only reason; published-take bookkeeping is not carried.
+ * the database-only reason; published-take and kept-fact bookkeeping is not carried.
  */
 async function replayedAuthority(engine: AuthorityEngine, stored: WriteAuthority, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
   if (stored.sourceId !== sourceId || stored.sourceIncarnation !== sourceIncarnation) deny('The source was removed and re-added since the original write.');
-  const { databaseOnlyReason: _reason, takeHoldersUsed: _used, ...kept } = stored;
+  const { databaseOnlyReason: _reason, takeHoldersUsed: _used, factsKept: _kept, ...kept } = stored;
   const a: WriteAuthority = structuredClone(kept);
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
   await authorizeWrite(engine, a, operation, slug);

@@ -82,6 +82,38 @@ agent to offer one thing it found in the brain, then one more import.
 `--no-suggestion` turns it off at install time (`gbrain onboarding off` later),
 and `--json` reports it as the `suggestion` marker next to `history`.
 
+## GSkills
+
+[GSkills](https://github.com/garrytan/gskills) is a set of skills an agent runs
+when you ask: research, fact checks, saved web pages, book and meeting notes. On
+a new install, once gbrain is connected and checked, `gbrain setup claude-code`
+or `codex` adds them for that one program. They start nothing by themselves and
+block nothing. `gskills more` lists further ones to add.
+
+- **It can't break setup.** Download and install together get 60 seconds, and
+  Ctrl-C skips them. When it doesn't work, setup still succeeds and one line says
+  why and how to try again.
+- **Only one checked release.** gbrain names a GSkills release and its SHA-256 in
+  its own source and runs nothing else.
+- **An existing install** gets one line, once, after an upgrade or a setup run.
+  Add them with `gbrain setup claude-code --gskills` (or `codex`), which changes
+  nothing else about your setup.
+- **`--no-hooks` or `--skill-loading off`** gets that line too instead of the
+  skills, because GSkills adds a hook of its own that finds the right skill.
+- **Leave them out for good:** `--no-gskills`, or later
+  `gbrain config set gskills.install off`. For one run: `GBRAIN_NO_GSKILLS=1`.
+- **Not added** in CI, on Windows, with `--scope project`, or when GSkills is
+  already on the computer.
+- **Removed with `gskills uninstall`:** setup doesn't add them again. It says so
+  and names the command that does.
+- **Usage counts** of GSkills start only on a really new gbrain install and
+  follow the same rule as [gbrain's own](telemetry.md); its notice is shown
+  after gbrain's. Everybody else's stay off.
+
+`--json` reports it as `gskills`: `status` (`installed`, `current`, `skipped`,
+`failed`, `offered`, `planned`), `reason`, `message`, and `command` to add them.
+Remove them with `gskills uninstall`.
+
 ## States
 
 Setup reports how far the wiring is proven:
@@ -137,7 +169,12 @@ table with its `trusted_hash`, otherwise Codex lists it and silently skips it.
 - the top-level `mcp_optional_startup_grace_ms = 0`, only when the key is
   unset, so Codex 0.151 and newer wait for gbrain to start instead of leaving
   its tools out of the session after one second ([Codex guide](../mcp/CODEX.md)).
-  A value you set is kept, and `--remove` deletes the key only while it is still setup's `0`.
+  A value you set is kept, and `--remove` deletes the key only while it is still setup's `0`;
+- `mcp_lazy_stdio_startup = false` under `[features]`, by the same rules, so
+  Codex 0.180 and newer start gbrain with the session and its hooks can answer
+  the first prompt. Setup asks the installed `codex` for its version first:
+  Codex before 0.169 doesn't know the setting, so setup leaves it out there and
+  takes its own line out again.
 
 Each of these entries is owned by its sha256 fingerprint (canonical JSON of the
 exact parsed entry), stored per entry in
@@ -247,6 +284,17 @@ already names a member, one a plugin serves, or one on a host running OpenClaw o
 Hermes; `--no-stdio-member` leaves the entry unbound. With `--transcripts`, setup
 prints one line per imported call with its readers, and each name it could not
 match with the `gbrain repair visibility` command that adds a reader.
+<a id="own-agent"></a>
+**On a brain only you use, your agent reads what is marked private.** When setup creates the brain, it
+names you the owner (your login name as a member id) and ties the entry to you, so your agent finds
+private pages, also the ones it saved itself. A harness you add later on that brain is tied too. On a
+brain you already have, setup changes nothing by itself and prints a note:
+`gbrain setup claude-code --as-owner` (or `codex`) is your yes. Setup never does this where OpenClaw,
+Hermes or a Claude Code chat-channel plugin runs, where a gbrain plugin serves the harness, or on a brain
+with other members; `--no-stdio-member` leaves the entry bound to nobody. If you let other people talk to
+that harness later, for example through a chat channel, run setup again with `--no-stdio-member`. A tied entry always opens the
+brain it was set up for, so if you later mount other brains, name one with `--brain` to reach it.
+
 For a Claude Code or Codex install only one person uses, bind that harness alone:
 `gbrain setup claude-code --stdio-member <member>` (or `codex`) writes
 `serve --stdio-member <member>` into that harness's MCP entry, so its sessions read
@@ -254,7 +302,7 @@ as that member, including pages only that member may read. Other harnesses on th
 machine, and other machines that open the same brain (PGLite or Postgres), are
 unchanged. The member must be enabled (or one of `--members` in the same run).
 Re-runs, `gbrain post-upgrade` and doctor fixes keep the entry's member and never
-add one outside that company case; `--no-stdio-member` removes it, also on a brain that serves several
+add one outside these cases; `--no-stdio-member` removes it, also on a brain that serves several
 people. Setup refuses `--stdio-member` where OpenClaw or Hermes is installed,
 because those harnesses serve several people, and `gbrain serve` refuses to start
 with the flag there too: a bot that answers several people runs

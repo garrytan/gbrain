@@ -22,7 +22,7 @@ import { agentFix } from '../check-fix.ts';
 import { readGenerationsConfig } from '../../../core/generations/config.ts';
 import type { HeldReason } from '../../../core/generations/contract.ts';
 import { listHeldGenerationsForInspect, listOrphanedOriginHoldRows, ORPHANED_ORIGIN_KINDS } from '../../../core/engine-sql/generation-holds.ts';
-import { FENCE_GENERATION_KINDS, fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
+import { answeredFenceHolds, FENCE_GENERATION_KINDS, fenceHoldEntries, fenceOwnerKey, listFenceHolds, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
 import { scanLostFenceGenerations } from '../../../core/generations/fence-lost.ts';
 import { evaluateHeldRefusals, generationsPreviewArgv } from '../../../core/generations/repair.ts';
 import { listOrphanCandidates, listPendingMembers } from '../../../core/generations/managed.ts';
@@ -44,28 +44,31 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
        WHERE g.source_id=ANY($1::text[]) AND g.state='live' AND g.created_at >= now() - interval '1 day' * $2 AND g.kind <> ALL($3::text[]) AND g.restore_of IS NULL
          AND EXISTS (SELECT 1 FROM derived_generations p WHERE p.superseded_by=g.id AND p.state='superseded')
        GROUP BY g.source_id, g.kind ORDER BY g.source_id, g.kind`, [sources, restoreDays, [...FENCE_GENERATION_KINDS]]);
-    const bySource: Array<(typeof rows)[number] & { reworded?: number }> = rows.map(row => ({ ...row, keys: Number(row.keys), items: Number(row.items) }));
+    const bySource: Array<(typeof rows)[number] & { reworded?: number; ambiguous?: number }> = rows.map(row => ({ ...row, keys: Number(row.keys), items: Number(row.items) }));
     for (const kind of FENCE_GENERATION_KINDS) {
       const lost = await scanLostFenceGenerations(engine, kind, sources, ` AND g.created_at >= now() - interval '1 day' * $3`, [restoreDays]);
       for (const [source_id, pages] of Map.groupBy(lost, page => page.source_id)) {
         const withRows = pages.filter(page => page.rows.length);
         const reworded = pages.reduce((sum, page) => sum + page.reworded, 0);
+        const ambiguous = withRows.reduce((sum, page) => sum + (page.why === 'in_code' ? 0 : page.rows.length), 0);
         bySource.push({ source_id, kind, keys: withRows.length, items: withRows.reduce((sum, page) => sum + page.rows.length, 0),
-          oldest: withRows.map(page => page.created_at).sort()[0] ?? null, ...(reworded ? { reworded } : {}) });
+          oldest: withRows.map(page => page.created_at).sort()[0] ?? null, ...(reworded ? { reworded } : {}), ...(ambiguous ? { ambiguous } : {}) });
       }
     }
     bySource.sort((a, b) => a.source_id.localeCompare(b.source_id) || a.kind.localeCompare(b.kind));
     const rewordedRows = bySource.reduce((sum, row) => sum + (row.reworded ?? 0), 0);
     const rewordedNote = rewordedRows ? ` ${rewordedRows} fact or take row(s) were reworded in place and are not counted as lost.` : '';
+    const ambiguousRows = bySource.reduce((sum, row) => sum + (row.ambiguous ?? 0), 0);
+    const ambiguousNote = ambiguousRows ? ` ${ambiguousRows} of them are fact or take row(s) that somebody may have removed on purpose: the preview lists them as ambiguous, and they come back only with --include-ambiguous.` : '';
     const items = bySource.reduce((sum, row) => sum + row.items, 0);
     const details = { items, keys: bySource.reduce((sum, row) => sum + row.keys, 0), restore_days: restoreDays, by_source: bySource, repair: 'generations', docs: DOCS };
     if (!items) return { name: 'generation_retirements', status: 'ok', details, message: `No live generation retired items in the last ${restoreDays} day(s).${rewordedNote}` };
     const groups = bySource.filter(row => row.items);
     const previews = groups.map(row => generationsPreviewArgv({ kind: row.kind, sourceId: row.source_id }).join(' '));
     return { name: 'generation_retirements', status: 'ok', details,
-      message: `${items} derived item(s) were retired by ${details.keys} live generation(s) in the last ${restoreDays} day(s) `
+      message: `${items} derived item(s) were retired by ${details.keys} generation(s) in the last ${restoreDays} day(s) `
         + `(${groups.map(row => `${row.source_id}/${row.kind}: ${row.items}`).join('; ')}); each is restorable until the purge hold ends. `
-        + `Preview a restore with ${previews.join(' ; ')} (read-only); each preview names what comes back and what would end.${rewordedNote}` };
+        + `Preview a restore with ${previews.join(' ; ')} (read-only); each preview names what comes back and what would end.${ambiguousNote}${rewordedNote}` };
   } catch (error) {
     return { name: 'generation_retirements', status: 'warn', details: { items: 'unknown' },
       message: `Generation retirements could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
@@ -75,13 +78,17 @@ export async function generationRetirementsCheck(engine: BrainEngine, sourceIds?
 export async function generationHeldCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
   try {
     const sources = await activeSources(engine, sourceIds);
-    const heldRows = await listHeldGenerationsForInspect(engine.executeRaw.bind(engine), sources);
+    const answered = await answeredFenceHolds(engine, await listFenceHolds(engine, sources));
+    const answeredKeys = new Set(answered.map(hold => `${hold.source_id}\u0000${hold.kind}\u0000${fenceOwnerKey(hold.slug)}`));
+    const heldRows = (await listHeldGenerationsForInspect(engine.executeRaw.bind(engine), sources))
+      .filter(row => !answeredKeys.has(`${row.source_id}\u0000${row.kind}\u0000${row.owner_key}`));
     if (!heldRows.length) {
       return {
         name: 'generation_held',
         status: 'ok',
-        details: { count: 0, releasable: 0, by_reason: [], repair: 'generations', docs: DOCS },
-        message: 'No derived generation is held.',
+        details: { count: 0, releasable: 0, by_reason: [], ...(answered.length ? { answered_fence_holds: answered.length } : {}), repair: 'generations', docs: DOCS },
+        message: answered.length ? `No derived generation waits on you; ${answered.length} held fence result(s) clear when their page, which has the section, is next written or extracted.`
+          : 'No derived generation is held.',
       };
     }
     const config = await readGenerationsConfig(engine);
@@ -116,7 +123,7 @@ export async function generationHeldCheck(engine: BrainEngine, sourceIds?: strin
     const details = { count, releasable: releasableRows.length, by_reason: byReason, repair: 'generations', docs: DOCS };
 
     const orphanedFences = await listOrphanedFenceHolds(engine, sources);
-    const fences = await fenceHoldEntries(engine, sources, { excludeOrphaned: true });
+    const fences = await fenceHoldEntries(engine, sources);
     const orphanedOrigins = await listOrphanedOriginHoldRows(engine.executeRaw.bind(engine), sources, ORPHANED_ORIGIN_KINDS);
     const orphanDetails = {
       ...(orphanedFences.length ? {

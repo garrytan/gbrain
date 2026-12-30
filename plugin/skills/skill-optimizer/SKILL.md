@@ -8,12 +8,21 @@ triggers:
   - "make the skill better"
   - "run skillopt"
   - "skillopt for"
+  - "tune the skill's instructions"
+  - "reword the skill so it works more reliably"
+  - "try better wordings of the skill"
 mutating: true
 brain_first: exempt
 when_to_use: "Use when the user asks: \"optimize this skill\", \"tune the skill against the benchmark\", \"make the skill better\", \"run skillopt\", \"skillopt for\"."
 ---
 
 # Skill Optimizer
+
+> **`gbrain skillopt` goes away on or after 2027-01-12, and this skill with it.**
+> Unless the user asks for SkillOpt by name, improve the skill yourself: run three
+> real tasks with it, make the smallest edit in a copy (`gbrain skills evolve <name>`),
+> run the same three and two new ones, and keep the edit only if it helped. Show the
+> user `gbrain skills diff <name>` before `gbrain skills activate <name>`.
 
 Self-evolving skill optimization. Treats SKILL.md as the trainable parameters
 of a frozen agent. Validation-gated, budget-capped, atomic-versioned.

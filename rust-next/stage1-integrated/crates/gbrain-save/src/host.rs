@@ -4,6 +4,7 @@ use crate::commands::name_taken;
 use crate::{Refusal, Result};
 use gbrain_git::Save;
 use gbrain_records::access::{Access, Caller};
+use gbrain_records::rows::Loose;
 use gbrain_records::store::{self, Error, Store};
 use gbrain_sources::{Brain, Known, Move, Newest, Now};
 use serde_json::Value;
@@ -30,6 +31,7 @@ impl From<Error> for Refusal {
             "name_taken" if about.starts_with("a private page was") => return name_taken::<()>().unwrap_err(),
             // Of a page that goes to another source.
             "private_fact" if about.contains("Take the fact out") => ("visibility_not_applied", format!("{about}. Nothing was moved."), "Change the page with put_page, then move it.".into()),
+            "git_waits" => ("writer_busy", format!("Git can't take the page into its new source now: {about}. Nothing was moved."), "Finish or commit in that source's folder what is in the way, then move the page again.".into()),
             "is_held" => ("revision_conflict", format!("A save of this page waits to be merged: {about}. Nothing was moved."), "list_write_conflicts shows it. Merge it into the page and cancel it, then move the page.".into()),
             "private_fact" => (
                 "visibility_not_applied",
@@ -84,6 +86,10 @@ impl Host<'_> {
     pub fn last(&self, source: &str, path: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.brain.last(source, path)?)
     }
+    /// Whether it isn't deleted, but in another source.
+    pub fn went_elsewhere(&self, source: &str, path: &str) -> Result<bool> {
+        Ok(self.brain.went_elsewhere(source, path)?)
+    }
     pub fn known(&self, number: &str) -> Result<Option<Known>> {
         Ok(self.brain.known(number)?)
     }
@@ -95,10 +101,11 @@ impl Host<'_> {
         &self,
         source: &str,
         save: Save,
+        loose: Option<Loose>,
         answer: Value,
         check: &Check,
     ) -> Result<Known> {
-        checked(check, |ask| self.brain.save(source, save, answer, ask))
+        checked(check, |ask| self.brain.save_and_end(source, save, loose, answer, ask))
     }
     pub(crate) fn restore(
         &self,

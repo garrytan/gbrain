@@ -163,7 +163,8 @@ describe('extractCandidatesFromWindow — weak threading (v0.46.15)', () => {
     const strongIdx = out.findIndex((c) => c.query === 'Galewright');
     expect(strongIdx).toBe(0); // recent weak noise never outranks an older strong candidate
     expect(out.filter((c) => !c.weak).length).toBeLessThanOrEqual(MAX_CANDIDATES);
-    expect(out.filter((c) => c.weak).length).toBeLessThanOrEqual(MAX_WEAK_CANDIDATES);
+    expect(out.filter((c) => c.weak && !c.multiToken).length).toBe(MAX_WEAK_CANDIDATES);
+    expect(out.filter((c) => c.multiToken).length).toBe(MAX_WEAK_NGRAM_CANDIDATES); // #6195: their own cap, as in one turn
   });
 });
 

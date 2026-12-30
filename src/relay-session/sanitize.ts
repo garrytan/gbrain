@@ -7,12 +7,13 @@
  * environment variables, and its credential paths. Text that only looks like somebody's key passes, unless the caller
  * sets `blockLikelyKeys` (the text goes to another agent or a git remote).
  *
- * Uses ONLY allowlisted engine-free helpers (src/core/secret-scan.ts and
- * src/core/url-redact.ts). Zero imports from src/relay/.
+ * Uses ONLY allowlisted engine-free helpers (src/core/secret-scan.ts,
+ * src/core/url-redact.ts and src/core/creds/vault-seal.ts). Zero imports from src/relay/.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, normalize, posix, resolve, sep } from 'node:path';
+import { openHere, parseSealedVault } from '../core/creds/vault-seal.ts';
 import { scanText, scanTextSpans } from '../core/secret-scan.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 import { resolveGbrainHomeForRelayV2 } from './paths.ts';
@@ -106,7 +107,7 @@ const FORBIDDEN_PATH_RES: readonly RegExp[] = [
 const SENSITIVE_QUERY_KEY_RE = /(?:key|token|secret|pass|auth|sig|cred|cookie)/i;
 
 function needleForms(value: string): string[] {
-  const forms = [value, encodeURIComponent(value)];
+  const forms = [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)];
   const bytes = Buffer.from(value, 'utf8');
   const b64 = bytes.toString('base64');
   forms.push(b64, b64.replace(/=+$/, ''), bytes.toString('base64url'));
@@ -243,6 +244,13 @@ function hostFileSecrets(name: string, text: string): string[] {
   return out.filter((value) => !/^[a-z]{1,15}$/i.test(value));
 }
 
+/** The text of one of GBrain's own files. The saved keys can be encrypted; null while this computer's machine key doesn't open them. */
+function readHostFile(file: string, name: string): string | null {
+  const text = readFileSync(file, 'utf8');
+  const sealed = name === 'credentials.json' ? parseSealedVault(text) : null;
+  return sealed ? openHere(sealed)?.text ?? null : text;
+}
+
 /** The keys and logins in GBrain's own files on this machine, as needles; a changed file is read again within two seconds. */
 function hostFileNeedles(env: Record<string, string | undefined>, gbrainHome?: string): readonly string[] {
   const base = gbrainHome ?? env.GBRAIN_HOME;
@@ -278,7 +286,9 @@ function hostFileNeedles(env: Record<string, string | undefined>, gbrainHome?: s
   const needles = new Set<string>();
   for (const file of readable) {
     try {
-      for (const value of hostFileSecrets(posix.basename(file.replace(/\\/g, '/')), readFileSync(file, 'utf8'))) {
+      const name = posix.basename(file.replace(/\\/g, '/')), text = readHostFile(file, name);
+      if (text === null) stamp = ''; // the machine key can come back without a change to this file, so look again
+      else for (const value of hostFileSecrets(name, text)) {
         addNeedleValue(needles, value.slice(0, HOST_VALUE_MAX_CHARS));
       }
     } catch { // silent-read-ok: an unreadable or broken settings file holds no login GBrain can use

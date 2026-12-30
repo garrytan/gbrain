@@ -335,13 +335,16 @@ for (const older of [false, true]) {
       expect(statSync(note(here)).mode & 0o111).toBe(0);
     });
 
-    test('the whole history rewritten there from its first commit: the push goes on', () => {
+    test('the whole history rewritten there from its first commit: the push waits, and goes on once the owner chose the old history too', () => {
       start(PLAN);
       write(here, done(1)); commit(here, 'here'); push(here);
       git(there, 'fetch', '-q', 'origin'); git(there, 'checkout', '-q', '-B', 'main', 'origin/main');
       git(there, '-c', 'user.name=Bob Example', 'rebase', '-q', '--root', '--reset-author-date'); git(there, 'push', '-q', '--force', 'origin', 'main');
       writeFileSync(join(here, 'other.md'), 'mine\n'); commit(here, 'other');
-      pushOnly();
+      const rewritten = git(bare, 'rev-parse', 'main').trim();
+      expect(() => commitAndPush({ repo: here, pushOnly: true, cwd: here })).toThrow(expect.objectContaining({ code: 'upstream_rewritten' }));
+      expect(git(bare, 'rev-parse', 'main').trim()).toBe(rewritten);
+      expect(commitAndPush({ repo: here, pushOnly: true, cwd: here, expectRemote: rewritten }).outcome).toBe('pushed');
       expect(onRemote()).toBe(done(1)(PLAN));
       expect(onRemote('other.md')).toBe('mine\n');
     });

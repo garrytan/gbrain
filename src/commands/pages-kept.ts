@@ -3,11 +3,13 @@
  * `show` prints one, `restore` brings its page back and `erase` deletes copies for good.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { strictArgsRefusal } from '../cli/strict-args.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { loadConfig } from '../core/config.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
 import { dropKeptPages, listKeptPages, readKeptRows, type KeptPage } from '../core/persistence/kept-pages.ts';
+import { describeKeptFiles, settleDroppedFiles, sortDroppedFiles, type KeptFiles } from '../core/persistence/stored-files.ts';
 
 const USAGE = `Usage: gbrain pages kept [<slug>] [--source <id>] [--json]
        gbrain pages kept show <id> [--json]
@@ -53,7 +55,7 @@ export async function runPagesKept(engine: BrainEngine, args: string[]): Promise
   }
   if (first === 'restore') {
     const { restoreKeptPage } = await import('../core/persistence/kept-restore.ts');
-    const ctx: OperationContext = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
+    const ctx: OperationContext = { engine, config: loadConfig() ?? { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default', writeWaitMs: currentCliWriteWait().waitMs,
       logger: { info: console.error, warn: console.warn, error: console.error } };
     const result = await restoreKeptPage(ctx, keptId(rest[0]), flag(args, '--to'));
     return say(result, `Restored ${String(result.source_id)}/${String(result.slug)}.${result.visibility ? ' It is private.' : ''}${leftText(result)}`);
@@ -67,14 +69,18 @@ export async function runPagesKept(engine: BrainEngine, args: string[]): Promise
       user_message: `Erase the kept copies of ${names} for good? Only a backup can bring them back.`, argv: [...argv, '--yes'], preview_argv: ['gbrain', 'pages', 'kept', '--json'], args }, { json });
     if (!authorized) return;
     let copies = 0;
-    const blobs: string[] = [];
+    const left: string[] = [], keptFiles: KeptFiles = { stored: [], folder: [] };
+    const ctx = { engine, config: loadConfig() ?? { engine: engine.kind } };
     for (const k of kept) {
       const gone = await engine.transaction(tx => dropKeptPages(tx, k.source_id, { ids: [k.id] }));
-      copies += gone.copies; blobs.push(...gone.blobs);
+      copies += gone.copies;
+      const settled = await settleDroppedFiles(ctx, k.source_id, sortDroppedFiles(gone.files));
+      left.push(...settled.left); keptFiles.stored.push(...settled.kept.stored); keptFiles.folder.push(...settled.kept.folder);
+      if (settled.kept.unchecked) keptFiles.unchecked = true;
     }
-    const { deleteStoredFiles } = await import('../core/persistence/page-purge.ts');
-    const left = await deleteStoredFiles({ engine, config: loadConfig() ?? { engine: engine.kind } }, blobs);
-    return say({ erased: copies, ...(left.length ? { files_left: left } : {}) }, `Erased ${copies} kept cop${copies === 1 ? 'y' : 'ies'}.${left.length ? ` Not deleted from storage: ${left.join(', ')}` : ''}`);
+    const { said, next } = describeKeptFiles(keptFiles);
+    return say({ erased: copies, ...(left.length ? { files_left: left } : {}), ...(keptFiles.stored.length ? { files_kept: keptFiles.stored } : {}), ...(keptFiles.folder.length ? { folder_files: keptFiles.folder } : {}), ...(next.length ? { message: said.join(' '), next } : {}) },
+      [`Erased ${copies} kept cop${copies === 1 ? 'y' : 'ies'}.${left.length ? ` Not deleted from storage: ${left.join(', ')}` : ''}`, ...said, ...next].join('\n'));
   }
   const kept = await listKeptPages(engine, { slug: first, sourceId: flag(args, '--source') });
   say({ kept }, kept.length ? [...kept.map(k => `${k.id}  ${k.source_id}/${k.slug}  deleted ${day(k.deleted_at)}${k.restored_at ? `, restored ${day(k.restored_at)}` : ''}`),

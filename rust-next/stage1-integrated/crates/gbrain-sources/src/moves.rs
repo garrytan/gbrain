@@ -1,13 +1,14 @@
 //! A page goes from one source to another, which has a repository of its own. It's one save for everybody who reads, and two in Git: the page is in its
 //! new source first, and then it goes from the old one. That one's history keeps its text.
 
-use crate::{Inner, Known, names, refuse};
+use crate::{Inner, Known, names, newest_save, refuse};
 use gbrain_git::{Base, Bytes, File, Save, hash};
 use gbrain_records::access::{Access, Caller};
 use gbrain_records::files::Text;
 use gbrain_records::rows::{Body, Saving};
 use gbrain_records::store::{Error, Result};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// Which page, and where it goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,10 +25,65 @@ pub struct Move {
     pub seen: Option<Vec<u8>>,
 }
 
+/// Why the old file goes, as its commit says it.
+fn why(path: &str) -> String {
+    format!("{path} is in another source now")
+}
+/// The save that took this file to another source, if a commit with this message has it. Everything that waits goes into one commit, so it can have
+/// deleted other pages as well. Each save has a line there, with its reason if there are several. That of a single one is the first line.
+fn takes_out<'a>(message: &'a str, path: &str) -> Option<&'a str> {
+    let why = why(path);
+    let alone = message.lines().next() == Some(&*why);
+    let end = format!(": {}", why.replace(['<', '>'], " "));
+    let mut lines = message.lines().filter(|l| alone || l.ends_with(&end));
+    lines.find_map(|l| {
+        let id = l.strip_prefix("Gbrain-Save: ")?.split(' ').next()?;
+        id.strip_suffix(":out")
+    })
+}
+
 impl Inner {
+    /// Whether this file is gone because its page went to another source, under this name or one that somebody gave the file later in Git. Then it isn't a
+    /// deleted page of this source, and what `last` says of it is for nobody here.
+    pub fn went_elsewhere(&self, source: &str, path: &str) -> Result<bool> {
+        let s = self.source(source)?;
+        let (mut path, mut asked) = (path.to_string(), BTreeSet::new());
+        loop {
+            let at = self.followed(source)?;
+            let waits = self.engine.look(|all| {
+                let (_, w, bytes) = newest_save(all, source, &path)?;
+                Some(bytes.is_none() && !w.saving.after.is_empty())
+            });
+            if let Some(went) = waits {
+                return Ok(went);
+            }
+            // A save can have gone to Git in between, and would be in neither.
+            if self.followed(source)? != at {
+                continue;
+            }
+            let Some(at) = at.filter(|_| asked.insert(path.clone())) else {
+                return Ok(false);
+            };
+            if s.repo.read_all(&at, std::slice::from_ref(&path))?[0].is_some() {
+                return Ok(false);
+            }
+            let Some(gone) = s.repo.gone(&at, &path)? else {
+                return Ok(false);
+            };
+            if let Some(id) = takes_out(&s.repo.message(&gone)?, &path) {
+                // A brain that was made again from an older backup can have it nowhere else. Then this history is all that's left of it.
+                return Ok(self.known(id)?.is_some());
+            }
+            let Some(next) = s.repo.renamed(&gone, &path)? else {
+                return Ok(false);
+            };
+            path = next;
+        }
+    }
+
     /// Whether Git's newest commit of the source has this file. Its history keeps it, also if the page goes to another source.
     pub fn is_in_git(&self, source: &str, path: &str) -> Result<bool> {
-        let s = self.source(source)?;
+        let s = &*self.source(source)?;
         let at = self.followed(source)?;
         let there = at.map(|at| s.repo.read_all(&at, &[path.into()]));
         Ok(there.transpose()?.is_some_and(|b| b[0].is_some()))
@@ -40,7 +96,7 @@ impl Inner {
         save: Save,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Vec<u8>> {
-        let from = self.source(&m.from)?;
+        let from = &*self.source(&m.from)?;
         self.ask(check)?;
         let _one = from.one.lock().unwrap();
         let at = self.catch_up(from)?;
@@ -60,21 +116,54 @@ impl Inner {
         answer: Value,
         check: &dyn Fn(&Access) -> Result<()>,
     ) -> Result<Known> {
-        let from = self.source(&m.from)?;
+        let (from, to) = (&*self.source(&m.from)?, &*self.source(&m.to)?);
         self.ask(check)?;
         if save.asked.is_empty() {
             let what = (&m.from, &m.path, &m.to, &m.new_path, m.opens, &save.settles);
             save.asked = hash(&serde_json::to_vec(&what)?)[..16].into();
         }
         // Otherwise a save of the old file could be on its way to Git, or be there and not in the store.
-        let _one = from.one.lock().unwrap();
+        let mut both = vec![from];
+        both.extend((m.from != m.to).then_some(to));
+        both.sort_by_key(|s| &s.place.source);
+        let _both: Vec<_> = both.iter().map(|s| s.one.lock().unwrap()).collect();
         let at = self.catch_up(from)?;
         let _locks = self.lock([(&*m.from, &*m.path), (&m.to, &m.new_path)].into_iter());
         if let Some(known) = self.asked_before(&m.to, &save)? {
             return Ok(known);
         }
+        // What came with a copied page is in no file, so it has nothing to come back from. Git takes that move now, or there is none: nobody gets in between.
+        if !self.is_from_a_copy(m)? {
+            let (it, with) = self.moved(m, save, answer, at.as_deref())?;
+            return self.write(&it, &with, check);
+        }
+        // What waits there goes first.
+        let there = self.round_of(to).and_then(|_| self.followed(&m.to));
+        let there = there.or_else(|why| refuse(format!("git_waits: {why}")))?;
         let (it, with) = self.moved(m, save, answer, at.as_deref())?;
-        self.write(&it, &with, check)
+        if it.private.is_empty() || self.for_private().contains(&m.to) {
+            // The save that takes an older page of that name away may still wait for another source, and would take this one.
+            let path = std::slice::from_ref(&m.new_path);
+            let old = there.as_ref().map(|at| to.repo.read_all(at, path));
+            if old.transpose()?.is_some_and(|b| b[0].is_some()) {
+                return refuse(format!("git_waits: Git still has another {}", m.new_path));
+            }
+            let waits = to.repo.would_wait(&it.save, there.as_deref());
+            if let Some(why) = waits.unwrap_or_else(|why| Some(why.to_string())) {
+                return refuse(format!("git_waits: {why}"));
+            }
+        }
+        let known = self.write(&it, &with, check)?;
+        self.round_of(to).ok();
+        Ok(self.known(&known.id)?.unwrap_or(known))
+    }
+    fn is_from_a_copy(&self, m: &Move) -> Result<bool> {
+        let Some(slug) = self.pages.slug(&m.path) else {
+            return Ok(false);
+        };
+        let v = self.engine.store.snapshot()?;
+        let page = v.unchecked().page_from(&m.from, &slug, &m.path)?;
+        page.map_or(Ok(false), |(id, p)| v.unchecked().is_from_a_copy(id, &p))
     }
 
     /// The save that puts the page into its new source, and those that go with it. Whoever calls has both files locked.
@@ -85,7 +174,7 @@ impl Inner {
         answer: Value,
         at: Option<&str>,
     ) -> Result<(Saving, Vec<Saving>)> {
-        let (from, to) = (self.source(&m.from)?, self.source(&m.to)?);
+        let (from, to) = (&*self.source(&m.from)?, &*self.source(&m.to)?);
         if m.from == m.to || !save.files.is_empty() {
             return refuse("not_a_move: within a source, save the file with its new path");
         }
@@ -148,7 +237,10 @@ impl Inner {
         let of_one = self.for_private();
         // The mark may have been taken out of its file by hand. Only its row says so then, and where it goes nobody would know.
         let has_lost_it = !is_marked && page.is_some_and(|p| p.1.is_private());
-        let leaves = of_one.contains(&m.from) && !of_one.contains(&m.to);
+        let access = self.engine.store.newest().access.clone();
+        let whose = access.read_by_one(&m.from);
+        let leaves =
+            whose.is_some() && whose != access.read_by_one(&m.to) && !of_one.contains(&m.to);
         if m.opens && is_marked {
             return refuse(format!("still_marked: {} says it's private", m.path));
         }
@@ -206,7 +298,7 @@ impl Inner {
                 Save {
                     id: format!("{}:out", save.id),
                     files: gone,
-                    why: format!("{} is in another source now", m.path),
+                    why: why(&m.path),
                     settles: Vec::new(),
                     ..save.clone()
                 },

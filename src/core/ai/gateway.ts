@@ -35,6 +35,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { z } from 'zod';
 
+import { embedRunBreaker } from '../embed-run-breaker.ts';
 import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, runAdmittedEmbedBatches, splitEmbedHalf, truncateEmbedInputs, withAdmittedEmbedBatch } from './embed-batch-plan.ts';
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
@@ -77,8 +78,8 @@ import { getProviderCapabilities } from './capabilities.ts';
 import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.ts';
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
-import { mergedProviderEnv } from './provider-env.ts';
-import { savedKeySnapshot, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
+import { mergedProviderEnv, serverProviderKeys } from './provider-env.ts';
+import { forgetGatewayKeys, savedKeySnapshot, seenGatewayKeys, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
 import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
@@ -165,7 +166,7 @@ function configFor(recipe: Recipe, touchpoint: string): AIGatewayConfig {
   return requireConfig();
 }
 /** #5137: provider auth errors echo keys; scrub every key in effect before the text leaves the gateway. */
-const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv(), ...seenSavedKeys() });
+const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv(), ...seenGatewayKeys(), ...seenSavedKeys() });
 
 /**
  * Materialize `applyResolveAuth`'s SDK-shaped result ({apiKey}|{headers}) into
@@ -490,7 +491,7 @@ export function configureGateway(config: AIGatewayConfig): void {
   processState.savedKeys = savedKeySnapshot(processState.config.env);
   _discoverySettings = _discovery = null;
   clearGatewayModelSources();
-  stashGatewayAnthropicKeyFromEnv(config.env ?? {}); // #2119: filter + rationale in anthropic-key.ts
+  stashGatewayAnthropicKeyFromEnv({ ...config.env, ...config.server_keys }, !config.server_keys); // #2119: filter + rationale in anthropic-key.ts
   setThinkingOffBaseUrls(config.base_urls);
   processState.modelCache.clear();
   clearQueryEmbedCache();
@@ -527,6 +528,7 @@ function gatewayConfigOf(config: AIGatewayConfig): AIGatewayConfig {
     base_urls: config.base_urls,
     provider_chat_options: config.provider_chat_options,
     env: config.env,
+    ...(config.server_keys ? { server_keys: config.server_keys } : {}),
   };
 }
 
@@ -552,7 +554,7 @@ export function refreshGatewayEnvFromFilePlane(): void {
   // boot fold installed from provider_base_urls.{anthropic,openai}. File-plane
   // only (cfg is loadConfig() here), preserving the mount-safety rule that
   // DB-plane base_urls never steer native keys.
-  processState.config = { ...processState.config, env: foldNativeBaseUrlsFromFilePlane(cfg, mergedProviderEnv(cfg, process.env)) };
+  processState.config = { ...processState.config, env: foldNativeBaseUrlsFromFilePlane(cfg, mergedProviderEnv(cfg, process.env)), server_keys: serverProviderKeys(cfg, process.env) };
   processState.savedKeys = savedKeySnapshot(processState.config.env, processState.savedKeys?.modelsStale);
   processState.modelCache.clear();
   clearQueryEmbedCache();
@@ -776,7 +778,7 @@ export function __setGatewayResetBaselineForTests(
 /** Clear every piece of module state. Shared by both reset flavors. */
 function clearGatewayState(): void {
   processState.config = null;
-  processState.savedKeys = null; setRedirectedKeys([]);
+  processState.savedKeys = null; setRedirectedKeys([]); forgetGatewayKeys();
   setThinkingOffBaseUrls(undefined);
   _discoverySettings = null;
   _discovery = null;
@@ -1859,6 +1861,7 @@ async function embedSubBatch(
     if (widthError) throw widthFailure(gw().widthChecks, `${servedModel}:${expectedDims}`, widthError);
 
     recordSubBatchSuccess(recipe);
+    embedRunBreaker()?.settled();
     return embeddings.map((e: number[]) => new Float32Array(e));
   } catch (err) {
     if (isAIInvocationPolicyError(err)) throw err;
@@ -1867,6 +1870,7 @@ async function embedSubBatch(
     // batch to make forward progress without dropping work.
     if (isTokenLimitError(err) && texts.length > MIN_SUB_BATCH) {
       shrinkOnMiss(recipe);
+      embedRunBreaker()?.settled();
       return splitEmbedHalf(texts, slice => embedSubBatch(slice, model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts));
     }
     reportEmbeddingAuthFailure(recipe, err);

@@ -8,11 +8,11 @@ use crate::rows::{
     Body, Chunk, Fact, FollowedTo, Link, Loading, Page, Row, Saving, Settings, Take, TimelineEntry,
     Version,
 };
-use crate::store::{Reader, Result, STORE, Snapshot, Store, Tables, Writer, refuse};
+use crate::store::{COPIED_TO, Called, Reader, Result, STORE, Snapshot, Store, Tables, Writer, refuse};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// A page and all that it owns. The numbers are those of the other database.
@@ -31,7 +31,7 @@ pub struct Whole {
 pub const COPIED_AT: u64 = 1;
 
 /// Whether the row came from another database, which has written it into `kept` as it was.
-pub(crate) fn is_copied(kept: &Value) -> bool {
+pub fn is_copied(kept: &Value) -> bool {
     kept.get("postgres").is_some()
 }
 /// What the other database said about it stays with it, also if the file has it in other words.
@@ -44,13 +44,13 @@ pub(crate) fn keep_copied(new: &mut Value, old: &Value) {
     }
 }
 /// The words alone, however they are spaced.
-fn words(text: &str) -> String {
+pub(crate) fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// In `kept` of a copied row: a print of what the file said of it when it was copied. As long as the file says that, the row stays as the other database had it.
 const SAID: &str = "said";
-fn print(row: &impl Serialize) -> Result<Value> {
+pub(crate) fn print(row: &impl Serialize) -> Result<Value> {
     let all = Sha256::digest(serde_json::to_vec(row)?);
     Ok(all[..8]
         .iter()
@@ -61,6 +61,13 @@ fn print(row: &impl Serialize) -> Result<Value> {
 /// Whether the file still says of this row what it said when it was copied.
 pub(crate) fn still_says(kept: &Value, print: &Value) -> bool {
     is_copied(kept) && kept.get(SAID) == Some(print)
+}
+/// Whether it's still as it was copied, and the file says of it what it did then.
+pub(crate) fn is_as_copied(kept: &Value) -> bool {
+    is_copied(kept) && has_print(kept)
+}
+pub(crate) fn has_print(kept: &Value) -> bool {
+    kept.get(SAID).is_some()
 }
 fn note(kept: &mut Value, print: Value) {
     if let Some(kept) = kept.as_object_mut() {
@@ -73,7 +80,7 @@ fn unnote(kept: &mut Value) {
     }
 }
 /// The number of a row in the table of its page, as the file or the other database has it.
-pub(crate) fn row_num(kept: &Value) -> Option<u64> {
+pub fn row_num(kept: &Value) -> Option<u64> {
     if let Some(n) = kept.get("row_num") {
         return n.as_u64();
     }
@@ -98,6 +105,8 @@ pub(crate) trait OnPage: Row {
     fn is(&self, other: &Self) -> bool;
     /// Whether the other database can have made this row from that in the file.
     fn is_from(&self, said: &Self) -> bool;
+    /// Whether it's also from that very place, where the file has several that `is_from` takes for it.
+    fn is_right_there(&self, said: &Self) -> bool;
     /// Several rows can come from one place in the file.
     const SHARE: bool;
     /// Whether this copied row and that in the file have the same number in the table of the page. Both databases go by those.
@@ -108,11 +117,14 @@ pub(crate) trait OnPage: Row {
     fn kept_of(&mut self) -> &mut Value;
     /// Without what only the store knows.
     fn bare(&self) -> Self;
+    /// Whoever reads the page's file learns nothing from it. `said` is what the file says of it, and `text` its words.
+    fn says_no_more(&self, said: &Self, text: &str) -> bool;
     /// This one is from the file, and `had` is what was copied.
     fn goes_on(&mut self, had: &Self);
 }
 macro_rules! on_page {
-    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr) => {
+    ($name:ty, $share:literal, |$a:ident, $b:ident| $same:expr, $from:expr, $there:expr, $number:expr, $covers:expr, |$c:ident| $bare:expr,
+     |$t:pat_param| $over:expr, $more:expr) => {
         impl OnPage for $name {
             const SHARE: bool = $share;
             fn is(&self, other: &Self) -> bool {
@@ -122,6 +134,10 @@ macro_rules! on_page {
             fn is_from(&self, said: &Self) -> bool {
                 let ($a, $b) = (self, said);
                 $from
+            }
+            fn is_right_there(&self, said: &Self) -> bool {
+                let ($a, $b) = (self, said);
+                $there
             }
             fn same_number(&self, said: &Self) -> Option<bool> {
                 let same: fn(&Self, &Self) -> Option<bool> = $number;
@@ -136,6 +152,10 @@ macro_rules! on_page {
             }
             fn kept_of(&mut self) -> &mut Value {
                 &mut self.kept
+            }
+            fn says_no_more(&self, said: &Self, text: &str) -> bool {
+                let ($a, $b, $t) = (self, said, text);
+                $over && $more.iter().all(|(a, b)| a.is_empty() || a == b)
             }
             fn bare(&self) -> Self {
                 let mut $c = self.clone();
@@ -159,26 +179,51 @@ on_page!(
     Link,
     true,
     |a, b| (a.to, &a.to_slug, &a.kind) == (b.to, &b.to_slug, &b.kind),
-    // The two don't call each kind the same.
-    FOUND.contains(&&*a.source) && (a.to, &a.to_slug) == (b.to, &b.to_slug),
+    // The two don't call each kind the same. What is in the table of links is there as it was written, and one from elsewhere names another page that says it, or none.
+    if [a, b].iter().all(|l| FOUND.contains(&&*l.source)) { (a.to, &a.to_slug) == (b.to, &b.to_slug) } else { a.is(b) && a.source == b.source && a.origin != 0 && [0, a.origin].contains(&b.origin) },
+    (a.source == "frontmatter") == (b.source == "frontmatter"),
     |_, _| None,
     // What somebody wrote into the table of links is always there.
     |a, b| a.is(b) && a.past == b.past && FOUND.contains(&&*b.source),
-    |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0)
+    |c| (c.to, c.to_slug, c.origin) = (0, String::new(), 0),
+    |text| a.past == b.past,
+    [
+        (&a.kind, &b.kind),
+        // What the text around it was.
+        (
+            &a.context,
+            if text.contains(&words(&a.context)) {
+                &a.context
+            } else {
+                &b.context
+            }
+        ),
+        (&a.start, &b.start),
+        (&a.end, &b.end),
+        (&a.stated_on, &b.stated_on)
+    ]
 );
 on_page!(
     TimelineEntry,
     false,
     |a, b| a.date == b.date && words(&a.summary) == words(&b.summary),
     a.is(b),
+    (&a.detail, &a.source) == (&b.detail, &b.source),
     |_, _| None,
-    |a, b| a.is(b) && (&a.detail, &a.source) == (&b.detail, &b.source),
-    |c| c.event_page = 0
+    |a, b| a.is(b) && a.is_right_there(b),
+    |c| c.event_page = 0,
+    |_| true,
+    [
+        (&a.detail, &b.detail),
+        (&a.source, &b.source),
+        (&a.event, &b.event)
+    ]
 );
 on_page!(
     Take,
     false,
     |a, b| a.holder == b.holder && words(&a.claim) == words(&b.claim),
+    a.is(b),
     a.is(b),
     |a, b| match (row_num(&a.kept), row_num(&b.kept)) {
         (Some(a), Some(b)) => Some(a == b),
@@ -186,8 +231,19 @@ on_page!(
     },
     // What the file says of a take counts, whatever stays beside it.
     |_, _| false,
-    |c| c.replaced_by = 0
+    |c| c.replaced_by = 0,
+    |_| true,
+    [
+        (&a.kind, &b.kind),
+        (&a.since, &b.since),
+        (&a.until, &b.until)
+    ]
 );
+
+/// The save that has a page's file and isn't in Git.
+pub fn copied_save(page: u64) -> String {
+    format!("copied-{page}")
+}
 
 type Numbered<T> = Vec<(u64, T)>;
 /// Those that a new text can take away, and what it says besides those that stay.
@@ -247,7 +303,7 @@ pub(crate) fn with_copied<T: OnPage + Clone>(
 }
 
 /// Links that a program finds in a text. The two don't call each kind the same.
-const FOUND: [&str; 5] = [
+pub(crate) const FOUND: [&str; 5] = [
     "frontmatter",
     "markdown",
     "mentions",
@@ -274,28 +330,31 @@ impl Said {
             .count()
     }
 }
-/// Each place in the file stands for one row, or for all that can have been made from it.
-fn found<T: OnPage>(rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
+/// Each place in the file stands for one row, or for all that can have been made from it. One that is right there goes before one that is only like it.
+fn found<T: OnPage>(mut rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Print)>> {
+    rows.retain_mut(|r| !*r.1.stays());
     let mut left: Vec<Option<&T>> = said.iter().map(Some).collect();
-    let mut out = Vec::new();
-    for (n, mut r) in rows {
-        if *r.stays() {
-            continue;
+    let mut from: Vec<Option<&T>> = vec![None; rows.len()];
+    for (same, right_there) in [(true, true), (true, false), (false, true), (false, false)] {
+        for ((_, r), from) in rows.iter().zip(&mut from).filter(|r| r.1.is_none()) {
+            let can_be = |s: &T| {
+                r.is_from(s)
+                    && r.same_number(s).unwrap_or(true)
+                    && (!same || r.is(s))
+                    && (!right_there || r.is_right_there(s))
+            };
+            let at = left.iter().position(|s| s.is_some_and(can_be));
+            *from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
         }
-        let at = |by: fn(&T, &T) -> bool| left.iter().position(|s| s.is_some_and(|s| by(&r, s)));
-        let at = if T::SHARE {
-            at(|r, s| r.is_from(s) && r.is(s)).or_else(|| at(T::is_from))
-        } else {
-            at(|r, s| r.is_from(s) && r.same_number(s).unwrap_or(true))
-        };
-        let from = at.and_then(|i| if T::SHARE { left[i] } else { left[i].take() });
-        out.push((n, from.map(|s| print(&s.bare())).transpose()?));
     }
-    Ok(out)
+    let print = |((n, _), from): (&(u64, T), Option<&T>)| {
+        Ok((*n, from.map(|s| print(&s.bare())).transpose()?))
+    };
+    rows.iter().zip(from).map(print).collect()
 }
 
 impl Writer<'_> {
-    fn is_loading(&self) -> Result<()> {
+    pub(crate) fn is_loading(&self) -> Result<()> {
         if self.r.get::<Loading>(STORE, 0)?.is_none() {
             return refuse("a_brain_is_there: only one that was begun is loaded");
         }
@@ -312,6 +371,10 @@ impl Writer<'_> {
     }
     /// Links and entries go by the numbers they have, and those pages can come later.
     pub fn load_page(&mut self, id: u64, w: &Whole) -> Result<()> {
+        self.load_page_at(id, w, COPIED_AT)
+    }
+    /// `text` is the number that the indexes have its words under.
+    pub fn load_page_at(&mut self, id: u64, w: &Whole, text: u64) -> Result<()> {
         self.is_loading()?;
         if id == 0 || id >= u64::from(u32::MAX) {
             return refuse(format!("number_too_high: page {id}"));
@@ -323,7 +386,7 @@ impl Writer<'_> {
         self.put_chunks(id, &w.chunks)?;
         let page = Page {
             updated_lsn: COPIED_AT,
-            text_lsn: COPIED_AT,
+            text_lsn: text,
             versions: w.versions.len() as u64,
             ..w.page.clone()
         };
@@ -401,17 +464,36 @@ impl Writer<'_> {
     /// Everything is in. Unlike `whole`, it changes no fact and no mark: the other database has settled those.
     pub fn copied(&mut self) -> Result<()> {
         self.is_loading()?;
+        // From now on it's noted which of them change.
+        let last = self.counter("number")?;
+        self.count(COPIED_TO, last.max(1))?;
+        self.forget_touched();
         self.drop_row::<Loading>(STORE, 0).map(|_| ())
     }
 }
 
+/// A page or fact that isn't as it was copied any more, or has come since.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Now {
+    Page(Box<Page>),
+    Fact(Box<Fact>),
+    /// Purged, or dropped with what it was on.
+    Gone,
+}
+
 /// Notes the saves that keep private pages out of Git, and writes all that Git doesn't have beside the store. Their numbers are those that `load_file` was
-/// given: from `COPIED_AT + 1` on, in the order they come in.
-pub fn write_beside(store: &Store, dir: &Path, at: u64, all: Vec<Saving>) -> Result<()> {
-    let mut waiting = AllWaiting::new();
+/// given: from `after + 1` on, in the order they come in. `waiting` is what is there already and stays.
+pub fn write_beside(
+    store: &Store,
+    dir: &Path,
+    at: u64,
+    after: u64,
+    mut waiting: AllWaiting,
+    all: Vec<Saving>,
+) -> Result<()> {
     store.write(redb::Durability::Immediate, |w| {
         w.is_loading()?;
-        let mut lsn = COPIED_AT;
+        let mut lsn = after;
         for saving in all {
             lsn += 1;
             w.waits_for_git_as(&saving.save.id)?;
@@ -432,6 +514,7 @@ impl<T: Tables> Reader<T> {
             links.push(Link {
                 to: to.unwrap_or(0),
                 to_slug: to.map_or(slug.clone(), |_| String::new()),
+                origin: page,
                 ..link.clone()
             });
         }
@@ -537,9 +620,78 @@ impl<T: Tables> Reader<T> {
             ("settings", all::<Settings, T>(self)?),
         ]))
     }
+    /// The same for these pages with all that is on them, and for these facts. `counted` reads the whole brain.
+    pub fn counted_of(&self, ids: &BTreeSet<u64>) -> Result<BTreeMap<&'static str, u64>> {
+        fn on<R: Row, T: Tables>(r: &Reader<T>, id: u64) -> Result<u64> {
+            let mut n = 0;
+            r.scan::<R>((id, 0), Some(id), |_, _, _| {
+                n += 1;
+                Ok(true)
+            })?;
+            Ok(n)
+        }
+        let (mut all, mut facts) = (BTreeMap::new(), BTreeSet::new());
+        for id in ids {
+            for (kind, n) in [
+                ("pages", on::<Page, T>(self, *id)?),
+                ("chunks", on::<Chunk, T>(self, *id)?),
+                ("versions", on::<Version, T>(self, *id)?),
+                ("links", on::<Link, T>(self, *id)?),
+                ("entries", on::<TimelineEntry, T>(self, *id)?),
+                ("takes", on::<Take, T>(self, *id)?),
+            ] {
+                *all.entry(kind).or_default() += n;
+            }
+            for f in self.facts_of(*id)?.into_iter().chain([*id]) {
+                let fact = self.get::<Fact>(f, 0)?;
+                if fact.is_some_and(|fact| f == *id || fact.page == *id) {
+                    facts.insert(f);
+                }
+            }
+        }
+        all.insert("facts", facts.len() as u64);
+        Ok(all)
+    }
+    /// The last page of this name, if it's deleted and came with the copy, or 0. What its file doesn't say is only on that one.
+    pub(crate) fn copied_and_deleted(&self, source: &str, slug: &str) -> Result<u64> {
+        let mut last = (0, 0);
+        let mut was_copied = false;
+        for (page, how) in self.called(source, slug)? {
+            let Some(row) = self
+                .get::<Page>(page, 0)?
+                .filter(|_| how == Called::Deleted)
+            else {
+                continue;
+            };
+            if (row.updated_lsn, page) > last {
+                last = (row.updated_lsn, page);
+                was_copied = is_copied(&row.kept) && !row.words_purged;
+            }
+        }
+        Ok(if was_copied { last.1 } else { 0 })
+    }
 }
 
 impl Snapshot<'_> {
+    /// The highest number that a page or fact came with, if this is a copy that notes what changes in it.
+    pub fn copied_to(&self) -> Result<Option<u64>> {
+        Ok(Some(self.counter(COPIED_TO)?).filter(|n| *n > 0))
+    }
+    /// The next of them after this number, in their order. A row can be as it was all the same: somebody may have put it back.
+    pub fn touched_after(&self, number: u64, most: usize) -> Result<Vec<(u64, Now)>> {
+        let mut all = Vec::new();
+        for id in self.reader.touched_after(number, most)? {
+            let now = if let Some(p) = self.reader.get::<Page>(id, 0)? {
+                Now::Page(Box::new(p))
+            } else if let Some(f) = self.reader.get::<Fact>(id, 0)? {
+                Now::Fact(Box::new(f))
+            } else {
+                Now::Gone
+            };
+            all.push((id, now));
+        }
+        Ok(all)
+    }
     /// The highest number a page or fact has. Pages come before facts, and both in the order of their numbers, so a load goes on after it.
     pub fn numbered_to(&self) -> Result<u64> {
         self.counter("number")

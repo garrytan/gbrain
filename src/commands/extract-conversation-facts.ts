@@ -106,6 +106,7 @@ import { writeReceipt } from '../core/extract/receipt-writer.ts';
 import { upsertExtractRollup, classifyRunStop } from '../core/extract/rollup-writer.ts';
 import { ALLOWED_TYPES, ALLOWED_TYPE_ALIASES, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag, type AllowedType } from '../core/facts/conversation-types.ts';
 import { TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE } from '../core/facts/audit-sources.ts';
+import { dateFilter } from '../core/date-filter.ts';
 import { resolveDefaultVisibility, tightenToStoredPage, type FactVisibility } from '../core/facts/visibility.ts';
 import { formatSaveTimeResolutionCounts } from '../core/entities/resolve-on-save.ts';
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
@@ -244,14 +245,18 @@ import {
   type ParseConversationOpts as OrchestratorParseOpts,
 } from '../core/conversation-parser/parse.ts';
 import { ConversationBodyTooLargeError, CONVERSATION_BODY_MAX_BYTES, readConversationInput } from '../core/conversation-parser/body.ts';
+import { pasteCarriedInto } from '../core/transcripts/pasted-turns.ts';
 import { CONVERSATION_WINDOW_BYTES, type ConversationWindow } from '../core/page-body/segment-conversation.ts';
 import { setExtractionReceiptChecked, type InputTruncated } from '../core/extraction-watermark.ts';
 import { clearCompletedRetry, conversationFallbackModel, isRetry, notePaused, noteSavedSections, recordWindowFailure, refuseCorruptReceipt, retryGate, retryReceipts, retrySettings, skipSavedSections, type RetryGate, type RetryRun } from '../core/facts/conversation-retry.ts';
 import { conversationSkip } from '../core/facts/conversation-skip.ts';
 import { runLlmFallback } from '../core/conversation-parser/llm-fallback.ts';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
+import { UnsavedPages } from '../core/facts/conversation-unsaved-pages.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { intFlagValue } from '../cli/flag-values.ts';
+import { databaseInstant } from '../core/repair/conversation-run.ts';
+import { shellQuote } from '../core/shell-quote.ts';
 
 const ECF_HELP_HINT = 'Run `gbrain extract-conversation-facts --help` for the accepted flags and examples.';
 
@@ -917,8 +922,9 @@ async function processPage(
   // a frontmatter conversation_segment_gap_minutes still wins.
   const gapMinutes = pageSegmentGapMinutes(page) ??
     (parseResult.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined);
-  const allSegments = splitIntoSegments(messages, { gapMinutes, pageTitle: page.title || page.slug });
-  const segments = splitIntoSegments(messages, { gapMinutes, sinceIso, pageTitle: page.title || page.slug });
+  const pasteCarry = snapshot.window ? null : await pasteCarriedInto(state.engine, page, body); // a page's newest window starts after its first messages
+  const allSegments = splitIntoSegments(messages, { gapMinutes, pageTitle: page.title || page.slug, pasteCarry });
+  const segments = splitIntoSegments(messages, { gapMinutes, sinceIso, pageTitle: page.title || page.slug, pasteCarry });
   if (segments.length === 0) {
     state.result.pages_skipped++;
     if (!declinedUnrecognizedSpeaker && !skip) {
@@ -1191,6 +1197,7 @@ export async function runExtractConversationFactsCore(
      * up; the pool's onError='continue' captures it into failures[].
      */
     const claims = new ConversationRunClaims();
+    const unsaved = new UnsavedPages(result);
     const processPageWithLock = (page: Page) => processLockedPage(state, opts, claims, page);
 
     // Expand logical types (conversation/meeting/slack/email) to the concrete
@@ -1218,7 +1225,9 @@ export async function runExtractConversationFactsCore(
           await processPageWithLock(page);
         } catch (error) {
           if (signal?.aborted || isAbortError(error) || error instanceof BudgetExhausted || stopsRun(error)) throw error;
+          const stop = unsaved.add(error);
           recordPageFailure(result, sourceId, slug, error);
+          if (stop) throw stop;
         }
       }
     } else if (opts.slug) {
@@ -1269,7 +1278,7 @@ export async function runExtractConversationFactsCore(
             workers,
             signal,
             onItem: (page) => processPageWithLock(page),
-            onError: (error) => (signal?.aborted || isAbortError(error) || stopsRun(error) ? 'abort' : 'continue'),
+            onError: (error) => (signal?.aborted || isAbortError(error) || stopsRun(error) || unsaved.add(error) ? 'abort' : 'continue'),
             failureLabel: (page) => page.slug,
           });
           const cancellation = poolResult.failures.find((failure) =>
@@ -1278,6 +1287,7 @@ export async function runExtractConversationFactsCore(
           if (cancellation) throw cancellation.error;
           rethrowIfAborted(signal, 'caller cancelled');
           for (const failure of poolResult.failures) recordPageFailure(result, sourceId, failure.label, failure.error);
+          if (unsaved.stop) throw unsaved.stop;
 
           processedPagesCount += claimable.length;
 
@@ -1486,7 +1496,7 @@ export function parseArgs(args: string[]): ParsedArgs {
       continue;
     }
     if (a === '--source-id') { out.sourceId = args[++i]; continue; }
-    if (a === '--since') { out.sinceIso = args[++i]; continue; }
+    if (a === '--since') { out.sinceIso = dateFilter('--since', args[++i]); continue; }
     if (a === '--types') {
       const v = args[++i] ?? '';
       const parts = v.split(',').map((s) => s.trim()).filter(Boolean);
@@ -1527,12 +1537,6 @@ export function parseArgs(args: string[]): ParsedArgs {
   }
   if (out.retryPaused && out.force) out.error = 'Choose either --force or --retry-paused.';
   if (out.grammar !== undefined && (!out.slug || out.slugs?.length)) out.error = '--grammar chooses the format of one page: pass it with --slug <slug>';
-  if (out.sinceIso) {
-    const ms = Date.parse(out.sinceIso);
-    if (!Number.isFinite(ms)) {
-      out.error = `Invalid --since: ${out.sinceIso}`;
-    }
-  }
   return out;
 }
 
@@ -1698,6 +1702,10 @@ export async function runExtractConversationFacts(
     : parsed.sourceId ? [parsed.sourceId] : (await listSources(engine)).map((s) => s.id);
   progress.start('extract.conversation_facts', sourceIds.length);
 
+  // Read on the database's clock, which stamps the rows: what `gbrain repair conversation-run` takes this run's facts back by.
+  const startedAt = parsed.dryRun ? null : await databaseInstant(engine, { floor: true });
+  const takeBack = (until: string | null) => `gbrain repair conversation-run --since ${startedAt}${until ? ` --until ${until}` : ''}${parsed.sourceId ? ` --source ${shellQuote(parsed.sourceId)}` : ''}`;
+  if (startedAt) process.stderr.write(`[extract-conversation-facts] To take back what this run saves, also if it is stopped: ${takeBack(null)}\n`);
   try {
     for (const sourceId of sourceIds) {
       const perSource = await runExtractConversationFactsCore(engine, {
@@ -1792,6 +1800,8 @@ export async function runExtractConversationFacts(
     error.detail = JSON.stringify(paused);
     throw error;
   }
+  // A page still pending is saved after the run ends, so its command names no end.
+  const takeBackCommand = startedAt && (aggregate.facts_inserted > 0 || aggregate.pages_pending) ? takeBack(aggregate.pages_pending ? null : await databaseInstant(engine)) : null;
   const estimate = parsed.dryRun ? await conversationRunEstimate(engine, aggregate.segments_processed) : null;
   if (parsed.json) {
     console.log(JSON.stringify({
@@ -1803,6 +1813,7 @@ export async function runExtractConversationFacts(
       sources: sourceIds,
       dry_run: parsed.dryRun ?? false,
       outcome,
+      ...(takeBackCommand ? { take_back_command: takeBackCommand } : {}),
       spent_usd: totalSpent,
       budget_exhausted: anyBudgetExhausted,
       no_pricing_models: [...unpricedModels],
@@ -1883,6 +1894,7 @@ export async function runExtractConversationFacts(
           : `  Budget cap reached. Re-run with a higher --max-cost-usd to continue.`);
       for (const g of pricingGuidance.values()) console.log(`  ${noPricingMessage(g)}`);
     }
+    if (takeBackCommand) console.log(`  To take back what this run saved (preview first, nothing is deleted): ${takeBackCommand}`);
   }
 
   // v0.41.15.0 (codex #3): pages skipped due to lock-busy AND no hard

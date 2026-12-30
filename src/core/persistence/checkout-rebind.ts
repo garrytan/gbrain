@@ -11,7 +11,7 @@ import { trustedCliRequired } from '../ops/op-fix.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { acquireNativeLock } from './native-lock.ts';
-import { assertPhysicalRoot } from './physical-root-record.ts';
+import { assertPhysicalRoot, REPAIRED_BY_WRITE } from './physical-root-record.ts';
 import { applyLocalCheckoutRebind, hasLegacyDurabilityHookSafe, inspectLivePhysicalRootForRebind, matchesExpectedCheckoutFile, resolveContainedCheckoutDir } from './physical-root-recovery.ts';
 import type { SyncAuthority } from './sync-authority.ts';
 import type { ManagedSyncContext } from './sync-discovery.ts';
@@ -339,7 +339,7 @@ export async function maybeRebindLocalCheckout(
     return { rebound: false };
   } catch (error) {
     if (error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
-    if (!explicit && error instanceof OperationError && error.detail === 'physical_root_device_changed') return { rebound: false };
+    if (!explicit && error instanceof OperationError && REPAIRED_BY_WRITE.includes(error.detail ?? '')) return { rebound: false };
     if (!explicit && storedStrategy !== 'code') return { rebound: false };
   }
 
@@ -368,7 +368,7 @@ export async function maybeRebindLocalCheckout(
       return { rebound: false };
     } catch (error) {
       if (error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
-      if (!explicit && error instanceof OperationError && error.detail === 'physical_root_device_changed') return { rebound: false };
+      if (!explicit && error instanceof OperationError && REPAIRED_BY_WRITE.includes(error.detail ?? '')) return { rebound: false };
     }
 
     let snapshot;

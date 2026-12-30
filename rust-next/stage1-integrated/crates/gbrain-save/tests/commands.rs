@@ -3,8 +3,10 @@
 mod common;
 
 use common::{Test, by_agent, local, member, new_page, with};
-use gbrain_records::rows::{Change, Source};
+use gbrain_records::row_num;
+use gbrain_records::rows::{Change, Chunk, Fact, Source};
 use gbrain_save::commands::Who;
+use gbrain_save::memory::fact_id;
 use gbrain_save::page::revision;
 use serde_json::{Value, json};
 
@@ -1512,4 +1514,357 @@ fn a_source_that_is_private_as_a_whole_is_in_git_and_for_one_person() {
         ),
         "page_not_found"
     );
+}
+
+/// What nobody is named for gathers on one page. The time of a save may grow with it, but not with its square.
+#[test]
+fn a_fact_is_saved_as_fast_on_a_long_page_as_its_length_allows() {
+    let took = |rows: usize| {
+        let b = Test::new(&format!("long-{rows}"));
+        let head = "| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|--|--|--|--|--|--|--|--|--|--|\n";
+        let all: String = (1..=rows)
+            .map(|n| format!("| {n} | it was seen {n} times | fact | 1.0 | world | medium |  |  | chat |  |\n"))
+            .collect();
+        b.write(
+            "team",
+            "memory/unattributed",
+            &format!("## Facts\n\n<!--- gbrain:facts:begin -->\n\n{head}{all}<!--- gbrain:facts:end -->\n"),
+        );
+        let save = |n: usize| {
+            let fact = json!({ "fact": format!("new {n}"), "provenance": "chat", "share": true, "request_id": format!("f{n}") });
+            let began = std::time::Instant::now();
+            assert_eq!(
+                b.ok(&member("bob", "team"), "remember", fact)["status"],
+                "inserted"
+            );
+            began.elapsed()
+        };
+        let took = (0..3).map(save).min().unwrap();
+        let text = b.text("team", "memory/unattributed").unwrap();
+        assert!(text.contains(&format!("| {} | new 2 |", rows + 3)));
+        took
+    };
+    let (short, long) = (took(2000), took(16_000));
+    assert!(
+        long < short * 24,
+        "{short:?} with 2,000 facts and {long:?} with 16,000"
+    );
+}
+
+#[test]
+fn a_forgotten_fact_is_gone_from_every_row_that_says_it() {
+    let mut b = Test::new("every-row");
+    let bob = member("bob", "team");
+    for slug in ["projects/gate", "projects/lane"] {
+        b.write("team", slug, "text\n");
+    }
+    let mut asked = 0;
+    let mut say = |b: &Test, fact: &str, on: &str, more: Value| {
+        asked += 1;
+        let r = format!("r{asked}");
+        let p = json!({ "fact": fact, "entity": on, "provenance": "chat", "share": true, "request_id": r });
+        b.ok(&bob, "remember", with(&p, more))["id"].clone()
+    };
+    let forget = |b: &Test, id: &Value| {
+        let p = json!({ "fact_id": id, "reason": "wrong", "request_id": format!("forget {id}") });
+        b.ok(&bob, "forget", p)
+    };
+    let rows = |b: &Test, on: &str, word: &str| {
+        let text = b.text("team", on).unwrap();
+        let has = |l: &&str| l.starts_with("| ") && l.to_lowercase().contains(word);
+        text.lines()
+            .filter(has)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let gone = |b: &Test, on: &str, word: &str, n: usize| {
+        let all = rows(b, on, word);
+        assert_eq!(all.len(), n, "{all:?}");
+        for row in all {
+            assert!(
+                row.contains("~~ |") && row.contains("| forgotten: wrong"),
+                "{row}"
+            );
+        }
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let page = now.unchecked().page_at("team", on).unwrap().unwrap();
+        let seen = now.unchecked().children::<Chunk>(page).unwrap();
+        assert!(
+            !format!("{seen:?}").to_lowercase().contains(word),
+            "{seen:?}"
+        );
+    };
+
+    // Another fact had taken its place.
+    let old = say(&b, "The code is violet", "projects/gate", json!({}));
+    say(
+        &b,
+        "The code is orange",
+        "projects/gate",
+        json!({ "replaces": old }),
+    );
+    forget(&b, &old);
+    gone(&b, "projects/gate", "violet", 1);
+    assert!(rows(&b, "projects/gate", "violet")[0].contains("superseded by #2"));
+    assert!(!rows(&b, "projects/gate", "orange")[0].contains("~~"));
+
+    // It was said again, in other capitals too, and either one is forgotten.
+    for (word, first) in [("crimson", false), ("amber", true)] {
+        let claim = format!("The door is {word}");
+        let old = say(&b, &claim, "projects/gate", json!({}));
+        let other = say(
+            &b,
+            "The door is ochre",
+            "projects/gate",
+            json!({ "replaces": old }),
+        );
+        let again = claim.to_uppercase() + ".";
+        let new = say(&b, &again, "projects/gate", json!({ "replaces": other }));
+        forget(&b, if first { &old } else { &new });
+        gone(&b, "projects/gate", word, 2);
+    }
+
+    // The same words about something else are another fact, until they are forgotten for everybody.
+    let gate = say(&b, "The roof is indigo", "projects/gate", json!({}));
+    say(&b, "The roof is indigo", "projects/lane", json!({}));
+    forget(&b, &gate);
+    gone(&b, "projects/gate", "indigo", 1);
+    assert!(!rows(&b, "projects/lane", "indigo")[0].contains("~~"));
+    say(&b, "The wall is teal", "projects/lane", json!({}));
+    let nobody = b.ok(
+        &bob,
+        "remember",
+        json!({ "fact": "The wall is Teal.", "provenance": "chat", "share": true, "request_id": "nobody" }),
+    );
+    let a = forget(&b, &nobody["id"]);
+    assert_eq!(a["notices"][0]["code"], "forgotten_everywhere");
+    gone(&b, "projects/lane", "teal", 1);
+    b.rebuilt();
+    for (on, word) in [
+        ("gate", "violet"),
+        ("gate", "crimson"),
+        ("gate", "amber"),
+        ("lane", "teal"),
+    ] {
+        let on = format!("projects/{on}");
+        let n = rows(&b, &on, word).len();
+        gone(&b, &on, word, n);
+    }
+}
+
+/// Told first, and then told again as the correction of another: the row it has takes the other's place, and nothing is on the page twice.
+#[test]
+fn a_correction_in_two_calls_is_as_one_in_one() {
+    let b = Test::new("two-calls");
+    let bob = member("bob", "team");
+    let mut asked = 0;
+    let mut say = |fact: &str, on: &str, more: Value| {
+        asked += 1;
+        let p = json!({ "fact": fact, "entity": on, "provenance": "chat", "share": true, "request_id": format!("r{asked}") });
+        b.ok(&bob, "remember", with(&p, more))
+    };
+    let rows = |on: &str| {
+        let text = b.text("team", on).unwrap();
+        let all = text.lines().filter(|l| l.contains("Lives in "));
+        all.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (n, begins) in [json!({ "valid_from": "2026-03-01" }), json!({})]
+        .into_iter()
+        .enumerate()
+    {
+        for (again, more) in [("same", begins.clone()), ("bare", json!({}))] {
+            let on = format!("people/{again}-{n}");
+            b.write("team", &on, "text\n");
+            let old = say(
+                "Lives in Lisbon",
+                &on,
+                json!({ "valid_from": "2026-01-01" }),
+            );
+            let new = say("Lives in Porto", &on, begins.clone());
+            let told = say(
+                "Lives in Porto",
+                &on,
+                with(&more, json!({ "replaces": old["id"] })),
+            );
+            assert_eq!(
+                (&told["status"], &told["replaced"], &told["id"]),
+                (&json!("superseded"), &old["id"], &new["id"])
+            );
+            let all = rows(&on);
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert!(
+                all[0].contains("~~Lives in Lisbon~~") && all[0].contains("superseded by #2"),
+                "{all:?}"
+            );
+            assert_eq!(n == 0, all[0].contains("| 2026-01-01 | 2026-03-01 |"));
+            assert!(all[1].starts_with("| 2 | Lives in Porto |"), "{all:?}");
+            // Lisbon again ends Porto, and Porto with another day is a new row.
+            let back = say("Lives in Lisbon", &on, json!({ "replaces": new["id"] }));
+            assert_eq!(
+                (&back["status"], rows(&on).len()),
+                (&json!("superseded"), 3)
+            );
+        }
+    }
+    // The old one is on another page, and the same words with another day replace themselves.
+    b.write("team", "people/eve", "text\n");
+    let loose = say("Lives in Lisbon", "", json!({}));
+    let new = say("Lives in Porto", "people/eve", json!({}));
+    let told = say(
+        "Lives in Porto",
+        "people/eve",
+        json!({ "replaces": loose["id"] }),
+    );
+    assert_eq!(told["id"], new["id"]);
+    assert_eq!(rows("people/eve").len(), 1);
+    assert!(rows("memory/unattributed")[0].contains("superseded by a fact on people/eve"));
+    let dated = say(
+        "Lives in Porto",
+        "people/eve",
+        json!({ "replaces": new["id"], "valid_from": "2026-03-01" }),
+    );
+    assert_eq!(dated["status"], "superseded");
+    let all = rows("people/eve");
+    assert!(
+        all.len() == 2 && all[0].contains("superseded by #2") && all[1].contains("| 2026-03-01 |"),
+        "{all:?}"
+    );
+}
+
+/// A page got another name, and somebody else has the old one. A fact is forgotten where it is, and nobody else loses his.
+#[test]
+fn a_fact_is_forgotten_only_of_whom_it_is_about() {
+    let mut b = Test::new("other-name");
+    let bob = member("bob", "team");
+    b.write("team", "people/dan", "Dan the elder.\n");
+    let mut asked = 0;
+    let mut say = |b: &Test, on: &str| {
+        asked += 1;
+        let r = format!("r{asked}");
+        let p = json!({ "fact": "Likes tea", "entity": on, "provenance": "chat", "share": true, "request_id": r });
+        b.ok(&bob, "remember", p)["id"].clone()
+    };
+    let old = say(&b, "people/dan");
+    b.commit("team");
+    b.git("team", &["mv", "people/dan.md", "people/daniel.md"]);
+    b.git("team", &["commit", "-q", "-m", "renamed"]);
+    b.commit("team");
+    b.write("team", "people/dan", "Dan the younger.\n");
+    say(&b, "people/dan");
+    let p = json!({ "fact_id": old, "request_id": "forget" });
+    b.ok(&bob, "forget", p);
+    for made_again in [false, true] {
+        if made_again {
+            b.commit("team");
+            b.rebuilt();
+        }
+        let is_struck = |on: &str| b.text("team", on).unwrap().contains("~~Likes tea~~");
+        assert!(is_struck("people/daniel") && !is_struck("people/dan"));
+        let now = b.brain().engine().store.snapshot().unwrap();
+        for (on, n) in [("people/daniel", 0), ("people/dan", 1)] {
+            let p = now.unchecked().page_at("team", on).unwrap().unwrap();
+            let all = now.read_facts(&bob.caller, p, 9).unwrap().items;
+            let all = all.iter().filter(|f| f.1.expired_at.is_empty());
+            assert_eq!(all.count(), n, "{on}");
+        }
+    }
+    assert_eq!(
+        b.code(
+            &bob,
+            "remember",
+            json!({ "fact": "Likes tea", "entity": "people/daniel", "provenance": "chat", "share": true, "request_id": "again" })
+        ),
+        "invalid_params"
+    );
+}
+
+/// On the page for facts without one, rows of several people can say the same. Each goes for itself, and a row that is there twice goes whole.
+#[test]
+fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
+    const ON: &str = "memory/unattributed";
+    let head = "## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+    let table = |rows: &[(u64, &str, &str)]| {
+        let row = |r: &(u64, &str, &str)| {
+            format!(
+                "| {} | {} | fact | 1.0 | world | medium |  |  | {} |  | {} |\n",
+                r.0,
+                r.1,
+                ["chat", "mail"][usize::from(r.0 > 2)],
+                r.2
+            )
+        };
+        head.to_owned() + &rows.iter().map(row).collect::<String>() + "<!--- gbrain:facts:end -->\n"
+    };
+    let bob = member("bob", "team");
+    let struck = |b: &Test| {
+        let text = b.text("team", ON).unwrap();
+        let all = text.lines().filter(|l| l.contains("~~"));
+        all.map(|l| l[2..3].parse::<u64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let forget = |b: &Test, row: u64| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let p = now.unchecked().page_at("team", ON).unwrap().unwrap();
+        let mut all =
+            (1..60).filter_map(|n| Some((n, now.unchecked().get::<Fact>(n, 0).unwrap()?)));
+        let is_it = |f: &(u64, Fact)| f.1.page == p && row_num(&f.1.kept) == Some(row);
+        let (n, f) = all.find(is_it).unwrap();
+        let id = fact_id(&b.brain().engine().store, n, &f);
+        let p = json!({ "fact_id": id, "request_id": format!("forget {row}") });
+        b.ok(&bob, "forget", p);
+    };
+
+    let b = Test::new("twice");
+    b.write(
+        "team",
+        ON,
+        &table(&[
+            (1, "The wall is teal", ""),
+            (2, "The wall is teal", ""),
+            (3, "Other", ""),
+        ]),
+    );
+    forget(&b, 1);
+    assert_eq!(struck(&b), [1, 2]);
+
+    // Dan's page has another name now, or is gone, and somebody else has the old one.
+    for (n, gone) in [false, true].into_iter().enumerate() {
+        let mut b = Test::new(&format!("reused-{n}"));
+        b.write("team", "people/dan", "Dan the elder.\n");
+        let row = |n| {
+            let on = ["people/dan", "People/Dan"][usize::from(n == 2)];
+            (n, "Likes tea", on)
+        };
+        b.write("team", ON, &table(&[row(1), row(2)]));
+        b.commit("team");
+        b.git("team", &["mv", "people/dan.md", "people/daniel.md"]);
+        b.git("team", &["commit", "-q", "-m", "renamed"]);
+        b.commit("team");
+        if gone {
+            b.git("team", &["rm", "-q", "people/daniel.md"]);
+            b.git("team", &["commit", "-q", "-m", "gone"]);
+            b.commit("team");
+        }
+        b.write("team", "people/dan", "Dan the younger.\n");
+        let p = json!({ "fact": "Likes tea", "entity": "people/dan", "provenance": "chat", "share": true, "request_id": "r1" });
+        b.ok(&bob, "remember", p);
+        b.write("team", ON, &table(&[row(1), row(2), row(3)]));
+        forget(&b, 1);
+        for made_again in [false, true] {
+            if made_again {
+                b.commit("team");
+                b.rebuilt();
+            }
+            assert_eq!(struck(&b), [1, 2], "{gone}");
+            assert!(!b.text("team", "people/dan").unwrap().contains("~~"));
+            let now = b.brain().engine().store.snapshot().unwrap();
+            let p = now
+                .unchecked()
+                .page_at("team", "people/dan")
+                .unwrap()
+                .unwrap();
+            let all = now.read_facts(&bob.caller, p, 9).unwrap().items;
+            assert_eq!(all.iter().filter(|f| f.1.expired_at.is_empty()).count(), 2);
+        }
+    }
 }

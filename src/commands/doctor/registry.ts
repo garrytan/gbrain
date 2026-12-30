@@ -48,6 +48,7 @@ import {
   connectionEntry,
   connectionGateEntry,
 } from './checks/db-connection.ts';
+import { rustEngineEntry } from './checks/rust-engine.ts';
 import { ipcSocketPathEntry } from './checks/local-ipc.ts';
 import { functionSearchPathEntry } from './checks/function-search-path.ts';
 import { guardLedgerChecksEntry } from './checks/guard-ledger-checks.ts';
@@ -131,11 +132,13 @@ import { runtimeBuildSkewEntry } from './checks/runtime-build-skew.ts';
 import { cliSocketRefusalsEntry } from './checks/cli-socket-refusals.ts';
 import { gitConvergenceEntry } from './checks/git-convergence.ts';
 import { gitWriterEntry } from './checks/git-writer.ts';
+import { backupStillOnEntry } from './checks/backup-still-on.ts';
 import { foreignWritersEntry } from './checks/foreign-writers.ts';
 import { retrievalFeedbackEntry } from './checks/retrieval-feedback.ts';
 import { transcriptSecretExposureEntry } from './checks/transcript-secrets.ts';
 import { secretStoreEntry } from './checks/secret-store.ts';
 import { autoChronicleEntry } from './checks/auto-chronicle.ts';
+import { configSwitchWordsEntry } from './checks/config-switch-words.ts';
 import { factsDrainEntry } from './checks/facts-drain.ts';
 import { wakeshiftEntry } from './checks/wakeshift.ts';
 import { wakeshiftOpenclawEntry } from './checks/wakeshift-openclaw.ts';
@@ -208,6 +211,7 @@ import { derivedOriginParkedEntry, purgeParkedPagesEntry } from './checks/purge-
 import { purgeMirrorEntry } from './checks/purge-mirror.ts';
 import { derivationPurgeSweepsEntry } from './checks/derivation-purge-sweeps.ts';
 import { missingRecordedFilesEntry } from './checks/missing-recorded-files.ts';
+import { storedFilePointersEntry } from './checks/stored-file-pointers.ts';
 import { uncommittedSyncDeletionsEntry } from './checks/uncommitted-sync-deletions.ts';
 import { overwrittenEditsEntry } from './checks/overwritten-edits.ts';
 import { rowsBehindEntry } from './checks/rows-behind.ts';
@@ -270,6 +274,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   pgliteDataDirEntry,
   ipcSocketPathEntry,
   projectionResidentEntry,
+  rustEngineEntry,
   offlineConnectionEntry,
   dbChecksGateEntry,
   connectionEntry,
@@ -374,6 +379,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   commitNotifierEntry,
   gitConvergenceEntry,
   gitWriterEntry,
+  backupStillOnEntry,
   foreignWritersEntry,
   decideHealthEntry,
   learningNoteEntry,
@@ -386,6 +392,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   unlinkedFactsEntry,
   edgeValidityEntry,
   autoChronicleEntry,
+  configSwitchWordsEntry,
   factsDrainEntry,
   wakeshiftEntry,
   wakeshiftOpenclawEntry,
@@ -427,6 +434,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   purgeMirrorEntry,
   derivationPurgeSweepsEntry,
   missingRecordedFilesEntry,
+  storedFilePointersEntry,
   unindexedFilesEntry,
   overwrittenEditsEntry,
   rowsBehindEntry,
@@ -531,8 +539,11 @@ function selected(entry: DoctorEntry, only: ReadonlySet<string> | null | undefin
 function onlyResult(checks: Check[], only: ReadonlySet<string>, unrun: ReadonlySet<string>, stopped: boolean): Check[] {
   const missing = [...only].filter((n) => !checks.some((c) => c.name === n));
   const kept = checks.filter((c) => only.has(c.name) || (stopped && missing.length > 0 && c.name === 'connection'));
+  const rustNext = checks.some((c) => c.name === 'connection' && c.details?.engine === 'rust-next');
   for (const name of missing) {
-    if (stopped) {
+    if (rustNext) {
+      kept.push(infoCheck(name, 'This check is for a brain in a database. This one is on the opt-in Rust engine.', 'not_applicable'));
+    } else if (stopped) {
       kept.push({ name, status: 'warn', message: 'Not run: the database checks stopped early (see the connection check).', details: { health: 'unknown' }, fix_unavailable_reason: 'check_errored' });
     } else if (unrun.has(name)) {
       kept.push({ name, status: 'warn', message: 'Not run: no entry checked this name with the selected options.', details: { health: 'unknown', exact: false }, fix_unavailable_reason: 'check_errored' });

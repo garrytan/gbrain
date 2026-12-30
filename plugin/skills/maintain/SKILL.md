@@ -26,6 +26,9 @@ triggers:
   - "what patterns did you see"
   - "did the dream cycle run"
   - "consolidate yesterday's conversations"
+  - "what needs cleaning up in my brain"
+  - "check the whole brain"
+  - "find old claims and broken links"
 tools:
   - get_health
   - get_brain_health
@@ -86,7 +89,7 @@ gbrain doctor --remediate --yes --include-repairs --expect <plan_hash> --target-
 ```
 
 `--remediation-plan` prints a dependency-ordered list of job steps (sync before
-extract, embed after consolidate, etc.) with per-step `est_seconds` and
+extract, embed after extract, etc.) with per-step `est_seconds` and
 `est_usd_cost`, and, independent of the score target, the PROTECTED repair steps
 for every `gbrain repair` kind with pending items. Each step carries the exact
 command that applies it, and the plan ends with one combined command.

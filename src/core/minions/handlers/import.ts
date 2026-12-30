@@ -4,6 +4,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { opError } from '../../ops/contract.ts';
 import type { MinionHandler } from '../types.ts';
+import { withEmbedRunBreaker } from '../../embed-run-breaker.ts';
 
 export function makeImportHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
@@ -18,8 +19,8 @@ export function makeImportHandler(engine: BrainEngine): MinionHandler {
     if (job.data.noEmbed) importArgs.push('--no-embed');
     // Kept here, because the database can stay away for the rest of the run too, and any other error would run the job again.
     let unknown: string | undefined;
-    const result = await runImport(engine, importArgs, { signal: job.signal, sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined,
-      onOutcomeUnknown: message => { unknown ??= message; } }).catch((error: unknown) => { if (!unknown) throw error; return null; });
+    const result = await withEmbedRunBreaker(() => runImport(engine, importArgs, { signal: job.signal, sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined,
+      onOutcomeUnknown: message => { unknown ??= message; } })).catch((error: unknown) => { if (!unknown) throw error; return null; });
     if (unknown || !result) {
       throw opError('write_outcome_unknown', `${result ? `${result.imported} file(s) imported, ${result.errors} failed. ` : ''}${unknown}`,
         'gbrain does not run this import again by itself, because that could pay for embeddings twice. If the user agrees, submit the same import again; it skips every file already saved.',

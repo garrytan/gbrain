@@ -9,7 +9,7 @@
  *    that was restored and deleted again, or of a page nobody purged, goes with it.
  * 3. Real seams: performSync on a Git checkout, the nightly cleanup, delete_page, `gbrain pages kept`, on PGLite and Postgres.
  */
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,6 +17,7 @@ import { copyMigrationKeptPages } from '../src/commands/migrate-kept-pages.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { runPhantomRedirectPass } from '../src/core/cycle/phantom-redirect.ts';
+import { __runPhantomRequestsForTests } from '../src/core/persistence/prepared-maintenance.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { dropKeptPages } from '../src/core/persistence/kept-pages.ts';
@@ -27,6 +28,9 @@ import { age } from './helpers/concept-rebuild-9653.ts';
 import { CLAIM, git, gitSetup, keptBrain, note, type KeptBrain } from './helpers/kept-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 const OLD = 'people/alice', NEW = 'people/bob';
 const person = (body: string) => `---\ntype: person\ntitle: Alice\n---\n\n${body}\n`;
@@ -196,7 +200,7 @@ for (const backend of testBackends()) {
     const [twin, survivor] = [await at.id(OLD), await at.id(NEW)];
     await at.raw(() => at.engine.transaction(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: 'x', twin: { page_id: twin, slug: OLD } as never, survivor: { page_id: survivor, slug: NEW } as never })));
     await later(at, OLD);
-    expect(await left(at)).toEqual([`copy ${OLD} page_versions`, `copy ${OLD} pages`]);
+    expect(await left(at)).toEqual([`copy ${OLD} pages`, 'version 2']);
     await purge(at, NEW);
     expect(await left(at)).toEqual([]);
   }), 240_000);

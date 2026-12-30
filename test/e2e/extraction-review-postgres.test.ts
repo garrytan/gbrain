@@ -66,7 +66,7 @@ d('extraction quarantine lane (live Postgres)', () => {
   test('SQL source-boost guard: unverified stub loses the people/ 1.2x in searchKeyword', async () => {
     await engine.upsertChunks('people/pg-fake', [{ chunk_index: 0, chunk_text: 'flurbo synergy report alpha', chunk_source: 'compiled_truth', token_count: 4 }]);
     await engine.upsertChunks('people/pg-real', [{ chunk_index: 0, chunk_text: 'flurbo synergy report bravo', chunk_source: 'compiled_truth', token_count: 4 }]);
-    const rows = await engine.searchKeyword('flurbo', { limit: 10 });
+    const rows = await engine.searchKeyword('flurbo', { limit: 10, source_boosts: { 'people/': 1.2 } });
     const fake = rows.find((r) => r.slug === 'people/pg-fake')!;
     const real = rows.find((r) => r.slug === 'people/pg-real')!;
     expect(fake).toBeDefined();
@@ -85,7 +85,7 @@ d('extraction quarantine lane (live Postgres)', () => {
     basis[7] = 1.0;
     await engine.upsertChunks('people/pg-fake', [{ chunk_index: 1, chunk_text: 'vec alpha', chunk_source: 'compiled_truth', embedding: basis, token_count: 2 }]);
     await engine.upsertChunks('people/pg-real', [{ chunk_index: 1, chunk_text: 'vec bravo', chunk_source: 'compiled_truth', embedding: basis, token_count: 2 }]);
-    const rows = await engine.searchVector(basis, { limit: 10 });
+    const rows = await engine.searchVector(basis, { limit: 10, source_boosts: { 'people/': 1.2 } });
     const fake = rows.find((r) => r.slug === 'people/pg-fake')!;
     const real = rows.find((r) => r.slug === 'people/pg-real')!;
     expect(fake).toBeDefined();

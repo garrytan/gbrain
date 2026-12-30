@@ -6,6 +6,7 @@
  * fallbacks, up_to_date, dry run); otherwise the immutable `SyncPlan` the
  * phases drain.
  */
+import { readSwitch } from '../../core/config-switches.ts';
 import { existsSync, realpathSync } from 'fs';
 import { dirname, resolve as pathResolve, join, posix } from 'path';
 import { chunkerStamp } from '../../core/chunkers/code.ts';
@@ -26,7 +27,7 @@ import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, 
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
-import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { confirmRangeRenames, confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
   isWithinRoot,
@@ -57,10 +58,13 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
+import { editedBeforeLeavingGit, splitDbOnly } from './db-only.ts';
+import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
+import { skippedFilesOfFreedSlugs } from './slug-collisions.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { type BlockedFiles } from '../../core/git/fast-forward.ts';
@@ -68,6 +72,7 @@ import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
 import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { formatUpstreamNotice, readCheckoutUpstream, settleUpstreamAfterPull, type CheckoutUpstream } from '../../core/sync-upstream-rewrite.ts';
+import { hasSyncedCommit, isShallow } from '../../core/synced-history.ts';
 import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other-host-guard.ts';
 
 export type PreflightOutcome = { readonly done: SyncResult; readonly connector?: true } | { readonly plan: SyncPlan };
@@ -147,14 +152,17 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     try {
       await gitAsync(gitContextRoot, ['cat-file', '-t', lastCommit]);
     } catch {
-      objectPresent = false;
+      // #13778: a clone made again after the old one was lost holds only the newest commit.
+      objectPresent = !company && !opts.dryRun && !opts.noPull &&
+        await hasSyncedCommit(gitContextRoot, lastCommit, opts.sourceId ?? DEFAULT_SOURCE_ID, opts.signal);
     }
     if (!objectPresent) {
       // Object gc'd after a history rewrite — nothing to diff against, so fall
       // back to the authoritative full reconcile (which now also purges stale
       // pages for deleted files; see performFullSync's delete-reconcile pass).
-      serr(`Sync anchor ${lastCommit.slice(0, 8)} object missing (gc'd after history rewrite). Running full reimport.`);
-      return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
+      serr(`Sync anchor ${lastCommit.slice(0, 8)} object missing (${isShallow(gitContextRoot) ? 'this clone holds only part of the history' : "gc'd after history rewrite"}). Running full reimport.`);
+      // The history was asked for above; `noPull` keeps the full sync from waiting for it again.
+      return { done: await performFullSync(engine, fullSyncRoots, headCommit, { ...opts, noPull: true }, holds) };
     }
 
     // Observability only — NOT control flow. A non-ancestor bookmark is still
@@ -211,11 +219,19 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
           return { ...u, path: scopeRel(u.path) };
         })
       : workingTreeUncheckable;
-    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: holdUnreadableDirs, selected: path => {
+    const holdRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
+    await markUndoneRenames(engine, holds, holdRoot, opts.dryRun);
+    planHoldRescreen(holds, { root: holdRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: holdUnreadableDirs, selected: path => {
       const gitPath = sourceRootMode ? `${syncScopeRelPath}/${path}` : path;
       return inScope(gitPath) ? !excluded(gitPath) && isSelectedForRun(gitPath, syncOpts) : null;
     } });
   }
+  // Under --working-tree the files are the ones on disk, uncommitted ones included.
+  const pageFiles = async () => (await gitAsync(gitContextRoot, importWorkingTree ? ['ls-files', '-z', '--cached', '--others', '--exclude-standard'] : ['ls-tree', '-r', '-z', '--name-only', pin], { raw: true })).split('\0')
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a path Git listed, joined to its own checkout only to see whether it exists
+    .filter(path => path && inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) && (!importWorkingTree || existsSync(join(gitContextRoot, path))))
+    .map(path => sourceRootMode ? scopeRel(path) : path);
+  if (holds) holds.pageFiles = pageFiles;
   const holdWork = !!holds && holds.rescreen.length + holds.gone.length + holds.retryTaken.length > 0;
   const touchLastSyncAt = async () => {
     if (opts.sourceId && !opts.dryRun) {
@@ -326,14 +342,13 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const delta = await computeFilteredDelta(engine, opts, {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    metafileBackfill, syncScopeRelPath, pageFiles,
   });
   if ('done' in delta) return delta;
-  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
+  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, dbOnly, heldRenames, bytePaths } = delta;
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
-    await markUndoneRenames(engine, holds, syncImportRoot);
     // GBRA-133 S-51: a pair whose identity the database refused waits as a hold; one held earlier is decided again
     // once its file changes or a retry asks for it, before the hold replay turns it into a rename.
     if (!opts.dryRun) {
@@ -352,7 +367,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     return { done: {
       ...baseDryRun,
       ...(dryRunCandidates > 0 ? { modified: baseDryRun.modified + dryRunCandidates } : {}),
-      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack)),
+      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack, filtered.renamed)),
     } };
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
@@ -361,7 +376,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     plan: {
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
-      uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
+      uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, dbOnly, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
@@ -493,12 +508,12 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
   // v0.28: source-aware re-clone branch. When the source has a remote_url
   // recorded (i.e. it was registered via `sources add --url`), the on-disk
   // clone is auto-managed. validateRepoState classifies the on-disk state;
-  // we recover from missing/no-git/not-a-dir by re-cloning, refuse on
-  // url-drift or corruption with structured hints.
+  // we recover from missing/no-git/not-a-dir by re-cloning, and on url-drift
+  // or corruption refuse, keep the clone and name the repair.
   if (opts.sourceId) {
     serr(`[gbrain phase] sync.validate_repo_state`);
     const { validateRepoState } = await import('../../core/git-remote.ts');
-    const { recloneIfMissing, isOwnedClone, unownedHint } = await import(
+    const { recloneIfMissing, isOwnedClone, unownedHint, keptCloneHint } = await import(
       '../../core/sources-ops.ts'
     );
     const sourceRow = await engine.getSource(opts.sourceId);
@@ -550,25 +565,17 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
           if (!isOwnedClone(ownSrc)) {
             throw new Error(unownedHint(ownSrc, state));
           }
+          if (opts.dryRun) {
+            throw new Error(`Source "${opts.sourceId}" has no usable clone at ${repoPath} (state: ${state}), so there is nothing to preview. A sync without --dry-run clones it again.`);
+          }
           serr(
             `[gbrain] auto-recovery: re-cloning "${opts.sourceId}" (clone state: ${state}).`,
           );
           await recloneIfMissing(engine, opts.sourceId);
           break;
         case 'corrupted':
-          throw new Error(
-            `Source "${opts.sourceId}" clone at ${repoPath} is corrupted ` +
-              `(\`git remote get-url origin\` failed). Run: ` +
-              `gbrain sources remove ${opts.sourceId} --confirm-destructive && ` +
-              `gbrain sources add ${opts.sourceId} --url ${remoteUrl}`,
-          );
         case 'url-drift':
-          throw new Error(
-            `Source "${opts.sourceId}" clone at ${repoPath} has a remote ` +
-              `that differs from config.remote_url=${remoteUrl}. ` +
-              `Re-clone with: gbrain sources rebase-clone ${opts.sourceId} ` +
-              `(if available, else: sources remove + sources add).`,
-          );
+          throw new Error(keptCloneHint(ownSrc, repoPath, state, remoteUrl));
       }
     }
   }
@@ -1021,7 +1028,7 @@ async function resolveWorkingTreeScope(
   let workingTreeResolved = opts.workingTree;
   if (workingTreeResolved === undefined) {
     try {
-      workingTreeResolved = (await engine.getConfig('sync.include_working_tree')) === 'true';
+      workingTreeResolved = await readSwitch(engine, 'sync.include_working_tree', false);
     } catch { workingTreeResolved = false; }
   }
   const importWorkingTree = !company && (detachedHead || workingTreeResolved === true);
@@ -1159,16 +1166,18 @@ async function computeFilteredDelta(
     /** GBRA-150: the source has not applied `sync.metafile_pages typed`: its tree's metafile-named files join the delta once. */
     metafileBackfill: boolean;
     syncScopeRelPath: string;
+    /** The source's files, by page path. */
+    pageFiles: () => Promise<string[]>;
   },
 ): Promise<
   | { done: SyncResult }
-  | { manifest: SyncManifest; filtered: SyncManifest; malformedSkipped: string[]; syncImportRoot: string; modePath: (p: string) => string; totalChanges: number;
+  | { manifest: SyncManifest; filtered: SyncManifest; malformedSkipped: string[]; syncImportRoot: string; modePath: (p: string) => string; dbOnly: SyncPlan['dbOnly']; totalChanges: number;
       heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths }
 > {
   const {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    metafileBackfill, syncScopeRelPath, pageFiles,
   } = input;
   // Diff using git diff (net result, not per-commit). v0.42.x (#1794): diff
   // against the PINNED target, not live HEAD. With a fixed (lastCommit, pin)
@@ -1197,7 +1206,7 @@ async function computeFilteredDelta(
     );
     return { done: await performFullSync(engine, fullSyncRoots, headCommit, opts, holds) };
   }
-  const confirmed = await confirmRenameIdentities(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
+  const confirmed = await confirmRangeRenames(engine, gitContextRoot, lastCommit, pin, delta.manifest, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable: !!holds?.active });
   const manifest = importWorkingTree ? mergeSyncManifests(confirmed, workingTreeManifest) : confirmed;
   if (company) {
     manifest.added.push(...manifest.renamed.map(rename => rename.to));
@@ -1240,9 +1249,10 @@ async function computeFilteredDelta(
   // imported as a new page. A pair whose identity could not be read needs no hold then either.
   const enters = (pair: { from: string }) => sourceRootMode && !inScope(pair.from);
   const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])];
+  const imported = (p: string) => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts);
   const filtered: SyncManifest = {
-    added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
-    modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+    added: manifest.added.filter(imported),
+    modified: manifest.modified.filter(imported),
     deleted: unique([
       // 'malformed-path' deletions MUST still process: the classifier makes
       // junk filenames unsyncable, but their previously-ingested DB rows are
@@ -1253,7 +1263,7 @@ async function computeFilteredDelta(
         (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
     ]),
-    renamed: [...manifest.renamed, ...heldPairs.filter(enters)].filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),
+    renamed: [...manifest.renamed, ...heldPairs.filter(enters)].filter(r => imported(r.to)),
   };
 
   // Surface malformed-filename skips: they were silently dropped from the
@@ -1286,6 +1296,12 @@ async function computeFilteredDelta(
     filtered.renamed = filtered.renamed.map(r => enters(r) ? { from: posix.relative(syncScopeRelPath, r.from), to: scopeRel(r.to) }
       : { ...r, from: scopeRel(r.from), to: scopeRel(r.to) });
   }
+
+  // A company source follows its own manifest.
+  const dbOnly = company ? () => false : classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, syncScopeRelPath, !sourceRootMode);
+  const split = splitDbOnly(filtered.deleted, path => dbOnly(path), path => path);
+  filtered.deleted = split.gone;
+  filtered.modified = unique([...filtered.modified, ...editedBeforeLeavingGit(gitContextRoot, lastCommit, pin, split.kept, path => sourceRootMode ? `${syncScopeRelPath}/${path}` : path)]);
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
   // full-reconcile valve (#2828), but the hazard is the same — a transient
@@ -1346,17 +1362,23 @@ async function computeFilteredDelta(
     }
   }
 
+  if (!company) {
+    const waiting = await skippedFilesOfFreedSlugs(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, filtered, pageFiles);
+    filtered.added.push(...waiting.added);
+    for (const path of [...waiting.added, ...waiting.edited]) holds?.waiting.add(path);
+  }
+
   const totalChanges = filtered.added.length + filtered.modified.length +
     filtered.deleted.length + filtered.renamed.length;
   // GBRA-133 S-51: pairs the identity confirmation could not read, in this run's scope, by the mode's page paths.
   const heldRenames = heldPairs
-    .filter(pair => !enters(pair) && inScope(pair.to) && !excluded(pair.to) && isSelectedForRun(pair.to, syncOpts))
+    .filter(pair => !enters(pair) && imported(pair.to))
     .map(pair => ({ from: modePath(pair.from), to: modePath(pair.to), gitTo: pair.to, cause: pair.cause }));
   const bytePaths = company ? NO_BYTE_PATHS : selectBytePaths({
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],
     gone: [...delta.gone, ...(importWorkingTree ? workingTreeBytes.gone : [])], gitlinks: delta.gitlinks,
   }, { inScope, excluded, selected: p => isSelectedForRun(p, syncOpts), modeRel: modePath });
-  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths };
+  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, dbOnly, totalChanges, heldRenames, bytePaths };
 }
 
 function dryRunResult(input: {

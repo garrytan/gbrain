@@ -82,7 +82,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { extractRoot, indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -290,6 +290,8 @@ interface ExtractResult {
   timeline_refused?: number;
   /** #10926: pages skipped by extract-ner because their body is stored in segments (present when non-zero). */
   skipped_segmented?: number;
+  /** #13596: typed links the table refused or a failed write left out; the command exits non-zero. */
+  links_lost?: number;
 }
 
 // --- Shared walker ---
@@ -1196,19 +1198,12 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
   // FS source needs a brain dir. When --dir wasn't passed, resolve from
   // sources(local_path) — same path `gbrain sync` uses — instead of
   // silently walking cwd. See the brainDir comment above for the footgun.
+  let folderSourceId: string | undefined;
   if (source === 'fs' && !explicitDir) {
-    const { getDefaultSourcePath } = await import('../core/source-resolver.ts');
-    const configured = await getDefaultSourcePath(engine);
-    if (configured) {
-      brainDir = configured;
-    } else {
-      console.error(
-        `No brain directory configured. Pass --dir <path> explicitly, or use --source db ` +
-        `to extract from already-synced pages. To register a brain dir as the default, ` +
-        `run: gbrain sources add default --path <brain-dir>`,
-      );
-      process.exit(1);
-    }
+    const root = await extractRoot(engine, { sourceId: sourceIdFilter, mode: subcommand, dryRun });
+    if ('refusal' in root) { console.error(root.refusal); process.exit(1); }
+    brainDir = root.dir;
+    folderSourceId = root.sourceId;
   }
 
   // DB source ignores --dir.
@@ -1296,6 +1291,11 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
             result.skipped_segmented = (result.skipped_segmented ?? 0) + r.skipped_segmented;
             if (!jsonMode) console.log(`Note: skipped ${r.skipped_segmented} segmented page(s) (page_body_segmented).`);
           }
+          if (r.links_lost) {
+            result.links_lost = r.links_lost;
+            console.error(`${r.links_lost} link(s) not written: ${r.link_error}. Run the same command again once the cause is fixed.`);
+            setCliExitVerdict(1);
+          }
           result.links_created += r.created;
           // pages already counted by by-mention if both ran; else count here.
           if (!byMention) result.pages_processed += r.pages;
@@ -1311,8 +1311,10 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
       // honors --source-id, then GBRAIN_SOURCE / .gbrain-source /
       // registered-path / sole-non-default, mirroring the source-aware
       // inline hooks (extractLinksForSlugs) that #1204 confirmed correct.
-      const { resolveSourceId } = await import('../core/source-resolver.ts');
-      const resolvedSourceId = await resolveSourceId(engine, sourceIdFilter, brainDir);
+      // A folder's pages belong to the source whose folder it is, so with --dir that source comes before GBRAIN_SOURCE.
+      const { resolveSourceForRepoPath, resolveSourceId } = await import('../core/source-resolver.ts');
+      const resolvedSourceId = folderSourceId ?? (sourceIdFilter ? undefined : (await resolveSourceForRepoPath(engine, brainDir))?.source_id)
+        ?? await resolveSourceId(engine, sourceIdFilter, brainDir);
       result = await runExtractCore(engine, {
         mode: subcommand as 'links' | 'timeline' | 'all',
         dir: brainDir,
@@ -2512,7 +2514,7 @@ async function extractMentionsFromDb(
   let processed = 0;
   let created = 0;
   let removed = 0;
-  const batch: LinkBatchInput[] = [];
+  const batch: LinkBatchInput[] = [], failedPages = new Set<string>(); // pages a failed batch held rows for: never checkpointed, so a resume rescans them
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('extract.by_mention.scan', remaining.length);
@@ -2522,11 +2524,12 @@ async function extractMentionsFromDb(
     try {
       created += await engine.addLinksBatch(batch, { auditSite: 'extract.by_mention' }); // gbrain-allow-direct-insert: gbrain extract --by-mention — canonical auto-link write from body-text mention scan
     } catch (e) {
+      for (const row of batch) failedPages.add(`${row.from_source_id}::${row.from_slug}`); // the page key the scan loop stages
       const msg = e instanceof Error ? e.message : String(e);
       if (jsonMode) {
         process.stderr.write(JSON.stringify({ event: 'batch_error', size: batch.length, error: msg }) + '\n');
       } else {
-        console.error(`  batch error (${batch.length} link rows lost): ${msg}`);
+        console.error(`  batch error (${batch.length} link rows lost; their pages will be retried on resume): ${msg}`);
       }
     } finally {
       batch.length = 0;
@@ -2549,7 +2552,7 @@ async function extractMentionsFromDb(
 
   async function flushAndCheckpoint(force = false): Promise<void> {
     await flushBatch();
-    for (const key of pendingForFlush) completed.add(key);
+    for (const key of pendingForFlush) if (!failedPages.has(key)) completed.add(key);
     pendingForFlush.length = 0;
     if (dryRun) return;
     const now = Date.now();

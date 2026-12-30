@@ -15,7 +15,8 @@
  * request that the owner of the old source finishes; its sync leaves the path alone until then.
  *
  * The page's text never opens by moving: pages that are private only through it are marked private first (origin-carry.ts),
- * and a page that leaves someone's private source without a mark of its own gets one, unless the caller opens it on purpose.
+ * and a page that leaves someone's private source, or gets readers it didn't have (readersGained), gets a mark of its own
+ * unless the caller opens it on purpose.
  * The old repository's history keeps the text: nothing here rewrites commits.
  */
 import { randomUUID } from 'node:crypto';
@@ -24,6 +25,8 @@ import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
+import { readersGained } from '../grants/shared-exposure.ts';
+import { parseSourceConfig } from '../sources-load.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
@@ -51,7 +54,7 @@ import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { TERMINAL_STATES, type WriteAuthority, type WriteRequest } from './model.ts';
 import { bindOrigin } from './origin-guard.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
-import { moveCounts, rehomeRows, sharedSecret, targetLeftovers, type MoveCounts, type MoveKeys } from './page-move-rows.ts';
+import { moveCounts, nearFacts, rehomeRows, sharedSecret, targetLeftovers, type MoveCounts, type MoveKeys } from './page-move-rows.ts';
 import { prepareFileTarget } from './page-prepare.ts';
 import { headBlob } from './pending-import.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -65,7 +68,7 @@ export const PAGE_MOVE_LIMIT = 200;
 interface MoveSource { id: string; incarnation: string; config: Record<string, unknown>; kind: string | null; binding: WorktreeBinding | null; root: string | null }
 /** The page's file in its old source: `path` below the source's folder, its bytes at plan time. */
 interface OldFile { path: string; hash: string }
-export type MarkReason = 'leaves_private_source' | 'origin_stays';
+export type MarkReason = 'leaves_private_source' | 'more_readers' | 'origin_stays';
 
 export interface MovePlanPage {
   slug: string;
@@ -90,6 +93,8 @@ export interface MovePlanPage {
 export interface MoveBlock { slug: string; code: string; why: string; fix: string }
 export interface MovePlan {
   from: string; to: string; open: boolean;
+  /** Who reads `to` and not `from` (readersGained), when somebody does. */
+  new_readers: string | null;
   pages: MovePlanPage[];
   blocked: MoveBlock[];
   /** Pages of an earlier run that already are in the target. */
@@ -145,12 +150,19 @@ async function madeOnlyFrom(engine: BrainEngine, from: string, to: string, slug:
   return (await engine.executeRaw<{ slug: string }>(DERIVED_SQL, [from, names])).map(row => row.slug);
 }
 
-const keysOf = (from: MoveSource, to: MoveSource, page: { slug: string; page_id: number }, open: boolean): MoveKeys =>
-  ({ opens: open && leavesPrivate(from, to), from: from.id, to: to.id, from_incarnation: from.incarnation, to_incarnation: to.incarnation, slug: page.slug, page_id: page.page_id });
+const keysOf = (from: MoveSource, to: MoveSource, page: { slug: string; page_id: number }, opens: boolean): Omit<MoveKeys, 'near'> =>
+  ({ opens, from: from.id, to: to.id, from_incarnation: from.incarnation, to_incarnation: to.incarnation, slug: page.slug, page_id: page.page_id });
 
 /** Does a page go out of somebody's private source into one that isn't theirs? */
 const leavesPrivate = (from: Pick<MoveSource, 'config'>, to: Pick<MoveSource, 'config'>): boolean =>
   privateSourceOwner(from.config) !== null && privateSourceOwner(from.config) !== privateSourceOwner(to.config);
+
+/** Can more people read a page of `from` once it is in `to`? Read again in the transaction: a source can be opened, and a connection made, after the plan. */
+async function widens(tx: BrainEngine, from: string, to: string): Promise<boolean> {
+  const rows = await tx.executeRaw<{ id: string; config: unknown }>('SELECT id, config FROM sources WHERE id IN ($1, $2)', [from, to]);
+  const [old, next] = [from, to].map(id => ({ id, config: parseSourceConfig(rows.find(row => row.id === id)?.config) })) as [Pick<MoveSource, 'id' | 'config'>, Pick<MoveSource, 'id' | 'config'>];
+  return leavesPrivate(old, next) || await readersGained(tx, old, next) !== null;
+}
 
 const textOf = ({ page, tags }: PageSnapshot): string => {
   const { visibility: _, ...frontmatter } = page.frontmatter ?? {};
@@ -191,7 +203,7 @@ async function unfinishedMoves(engine: BrainEngine, from: string, to: string, sl
   return new Map(rows.map(row => [row.slug, row]));
 }
 
-async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, slug: string, madeFrom: string | null, open: boolean): Promise<MovePlanPage | MoveBlock | 'already_moved'> {
+async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, slug: string, madeFrom: string | null, { open, new_readers }: Pick<MovePlan, 'open' | 'new_readers'>): Promise<MovePlanPage | MoveBlock | 'already_moved'> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: from.id });
   const there = await engine.readPageSnapshot(slug, { sourceId: to.id, includeDeleted: true });
   if (!snapshot) {
@@ -200,7 +212,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
   }
   if (there) return block(slug, 'slug_taken', there.page.deleted_at ? `${to.id} still holds a deleted page with this name.` : `${to.id} already has a page with this name.`,
     there.page.deleted_at ? `Restore it (gbrain restore ${slug} --source ${to.id}) or wait until it is gone for good, 72 hours after it was deleted.` : 'Bring the two texts together in one page and delete the other, then try again.');
-  const page = snapshot.page, pageId = Number(page.id), keys = keysOf(from, to, { slug, page_id: pageId }, open);
+  const page = snapshot.page, pageId = Number(page.id);
   if (isSegmentedPage(page)) return block(slug, 'page_too_large', 'The page is stored in pieces because it is over 1 MiB; such a page can\'t move yet.', 'Leave it where it is, or split it.');
   const [state] = await engine.executeRaw<{ rules: boolean; purged: boolean; git: boolean; content_hash: string | null }>(`SELECT ${RULED_SQL} AS rules,
     EXISTS (SELECT 1 FROM page_purges x WHERE x.source_id=$2 AND x.content_hash=p.content_hash) AS purged,
@@ -209,6 +221,8 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
   if (state!.rules) return block(slug, 'access_rule', `Only some readers may read this page, or the page it was made from, and that limit doesn't move with it.`, `Take the limit off first: readable_by in the page, or a rule (gbrain access rule list --source ${from.id}).`);
   if (state!.purged) return block(slug, 'purged_content', `This text was erased from ${to.id} for good, so it can't be saved there again.`, `gbrain pages unpurge ${slug} --source ${to.id}`);
   if (state!.git) return block(slug, 'git_pending', 'The page\'s last change is still being committed.', 'Try again in a minute.');
+  const leaving = leavesPrivate(from, to), wider = leaving || new_readers !== null;
+  const planned = keysOf(from, to, { slug, page_id: pageId }, open && wider), keys = { ...planned, near: await nearFacts(engine, planned) };
   const leftovers = await targetLeftovers(engine, keys);
   if (leftovers.length) return block(slug, 'target_leftovers', `${to.id} still holds ${leftovers.join(' and ')} under this name, from a page that is gone.`, `Rename the page before moving it, or clear them: gbrain doctor --json`);
   if (await sharedSecret(engine, keys)) return block(slug, 'shared_secret', 'The page holds a hidden key that another page or commit holds too.', 'Take the key out of the page first.');
@@ -222,8 +236,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
     return block(slug, 'file_uncommitted', 'The page\'s file isn\'t committed yet.', `Commit it in ${from.root}, then try again.`);
   }
   const markedPrivate = await withoutCallerAccess(() => privacyClassOf(engine, from.id, { id: pageId, slug, type: page.type, frontmatter: page.frontmatter }));
-  const leaving = leavesPrivate(from, to);
-  const willBePrivate = markedPrivate !== null || (leaving && !open);
+  const willBePrivate = markedPrivate !== null || (wider && !open);
   // A strict source that is nobody's private source keeps a private page in the database only, so the page has no file there.
   const withheld = willBePrivate && to.binding!.canonical_git === true && privateSourceOwner(to.config) === null;
   const newPath = !withheld && !isSourceDbOnlySlug(to.root!, slug, 'refuse') && (old !== null || !isNeverFiledDerivedPage(slug, page)) ? targetPath(slug, old) : null;
@@ -234,7 +247,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
   return { slug, page_id: pageId, revision: snapshot.revision, text: textOf(snapshot), old_file: old, new_path: newPath, made_from: madeFrom, origins: originsOf(page.frontmatter), private: willBePrivate,
     life_event: page.type === 'event' && String(page.frontmatter?.captured_via ?? '').startsWith('life-chronicle:'),
     // Private only through the page it was made from, which the target doesn't have.
-    marks_private: markedPrivate === 'lineage_private' ? 'origin_stays' : leaving && !open && markedPrivate !== 'private' ? 'leaves_private_source' : null, counts: await moveCounts(engine, keys) };
+    marks_private: markedPrivate === 'lineage_private' ? 'origin_stays' : wider && !open && markedPrivate !== 'private' ? leaving ? 'leaves_private_source' : 'more_readers' : null, counts: await moveCounts(engine, keys) };
 }
 
 /** What a move would do, page by page. Read-only. */
@@ -247,9 +260,13 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     'gbrain sources writer activate --dry-run shows what turning them on does. Nothing was moved.');
   assertMovable(from, 'from'); assertMovable(to, 'to');
   for (const source of [from, to]) if (await sourceMirrorReadOnly(engine, source.id)) throw opError('invalid_params', `Source ${source.id} is a read-only copy of another repository.`, 'GBrain writes and removes no files there. Nothing was moved.');
-  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [] };
-  const unfinished = await unfinishedMoves(engine, from.id, to.id, slugs);
+  const plan: Omit<MovePlan, 'hash'> = { from: from.id, to: to.id, open: input.open === true, new_readers: leavesPrivate(from, to) ? null : await readersGained(engine, from, to), pages: [], blocked: [], already_moved: [], unfinished: [], old_files: [] };
+  const unfinished = await unfinishedMoves(engine, from.id, to.id, slugs), opposite = await unfinishedMoves(engine, to.id, from.id, slugs);
   const add = async (slug: string, madeFrom: string | null) => {
+    if (opposite.has(slug)) {
+      plan.blocked.push(block(slug, 'move_unfinished', `An earlier move of this page the other way, from ${to.id} to ${from.id}, isn't finished.`, `Finish it first: gbrain pages move ${slug} --from ${to.id} --to ${from.id}`));
+      return false;
+    }
     const started = unfinished.get(slug);
     if (started) {
       const page = (await engine.readPageSnapshot(slug, { sourceId: from.id }))?.page;
@@ -257,7 +274,7 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
       plan.unfinished.push({ slug, request_id: started.request_id, private: marked });
       return false;
     }
-    const entry = await planPage(engine, from, to, slug, madeFrom, plan.open);
+    const entry = await planPage(engine, from, to, slug, madeFrom, plan);
     if (entry === 'already_moved') { plan.already_moved.push(slug); plan.old_files.push(...await leftFile(engine, from, to, slug)); }
     else if ('code' in entry) plan.blocked.push(entry);
     else plan.pages.push(entry);
@@ -269,6 +286,7 @@ export async function planPageMove(engine: BrainEngine, input: { from: string; t
     if (!await add(slug, null) && !plan.already_moved.includes(slug)) continue;
     const children = (await madeOnlyFrom(engine, from.id, to.id, slug)).filter(child => !slugs.includes(child));
     for (const [child, row] of await unfinishedMoves(engine, from.id, to.id, children)) unfinished.set(child, row);
+    for (const [child, row] of await unfinishedMoves(engine, to.id, from.id, children)) opposite.set(child, row);
     for (const child of children) await add(child, slug);
   }
   const pageNamed = new Map((await namesOf(engine, from.id, to.id, plan.pages.map(page => page.slug))).map(row => [row.name, row.page]));
@@ -331,7 +349,7 @@ export async function applyPageMove(engine: BrainEngine, plan: MovePlan, onPage:
       const source = await maintenancePreflight(engine, plan.from, undefined, { requireOwner: now.file !== null });
       if (!target || !source || (now.file && !source.binding)) throw opError('owner_unavailable', 'One of the two sources has no writer on this host.', `gbrain sources writer status --source ${plan.from} --json`);
       const intent: MoveIntent = { kind: PAGE_MOVE_INTENT, expected_revision: null, path: page.new_path,
-        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file }, opens: plan.open && leavesPrivate(from, to),
+        from: { source_id: plan.from, incarnation: from.incarnation, page_id: page.page_id, revision: now.revision, file: now.file }, opens: plan.open && (leavesPrivate(from, to) || plan.new_readers !== null),
         cleanup: now.file ? { request_id: randomUUID(), authority: source.writer, worktree_id: source.binding!.worktree_id, topology_generation: String(source.binding!.topology_generation) } : null };
       const receipt = await ifSettled(bound ? submitMaintenanceIntent(engine, target, page.slug, intent, requestId) : submitDatabaseMaintenanceIntent(engine, target, page.slug, intent, requestId));
       if (receipt?.state !== 'committed') { lost.add(page.slug); outcomes.push({ slug: page.slug, status: 'pending', request_id: requestId, new_path: page.new_path, git_state: null }); continue; }
@@ -355,7 +373,7 @@ async function currentPin(engine: BrainEngine, sourceId: string, page: MovePlanP
   return { revision: snapshot.revision, file: drift.path && drift.file_hash ? { path: drift.path, hash: drift.file_hash } : null };
 }
 
-const cleanupIntent = (file: OldFile, movedTo: string) =>
+export const cleanupIntent = (file: OldFile, movedTo: string) =>
   ({ kind: PAGE_MOVE_CLEANUP_INTENT, expected_revision: null, path: file.path, target: { path: file.path, hash: file.hash, moved_to: movedTo } });
 
 /** The file a moved page left in its old source because its removal failed: at the same path and still byte for byte the page's. */
@@ -415,6 +433,9 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
   const publicationId = randomUUID(), beliefs = { appended: 0 };
   const attribution = publicationAttribution(row);
   const old = { sourceId: from.source_id, slug: row.slug };
+  const keys = moveKeys(row, intent);
+  // The transaction reads the facts of both sources itself. Read here first, they are in the database's memory by then, and the read there is short.
+  await nearFacts(engine, keys);
   return {
     // Its vectors move with it, and a page that has none yet is left to the backfill: nobody asked to pay for it here.
     observedRevision: null, file, embeddingCurrent: true, additionalPageKeys: [old],
@@ -423,17 +444,19 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
       if (!source || source.archived || source.incarnation !== from.incarnation) throw changedSince(row, 'its source was archived or replaced');
       const { page } = await readMoving(tx, row, intent);
       // The plan marks a page that is private only through its origin; one still unmarked here turned private since, and the target doesn't know the origin.
-      if (await withoutCallerAccess(() => privacyClassOf(tx, from.source_id, { ...page, id: from.page_id })) === 'lineage_private') throw changedSince(row, 'the page it was made from is private now');
+      const privacy = await withoutCallerAccess(() => privacyClassOf(tx, from.source_id, { ...page, id: from.page_id }));
+      if (privacy === 'lineage_private') throw changedSince(row, 'the page it was made from is private now');
       if ((await tx.executeRaw(`SELECT 1 FROM pages p WHERE p.id=$1 AND ${RULED_SQL}`, [from.page_id])).length) throw changedSince(row, 'an access rule covers it now');
-      const keys = moveKeys(row, intent);
-      if ((await targetLeftovers(tx, keys)).length || await sharedSecret(tx, keys)) throw changedSince(row, 'the target source got rows with its name');
+      if (privacy === null && !intent.opens && await widens(tx, from.source_id, row.source_id)) throw changedSince(row, `it isn't private, and somebody who couldn't read it before could read it in ${row.source_id}`);
+      const now = { ...keys, near: await nearFacts(tx, keys) };
+      if ((await targetLeftovers(tx, now)).length || await sharedSecret(tx, now)) throw changedSince(row, 'the target source got rows with its name');
     },
     apply: tx => withCoordinatedWrite(tx, [row.source_id, from.source_id], () => withBeliefBatch(tx, { sourceId: from.source_id, slugs: [row.slug], publicationId, op: PAGE_MOVE_INTENT, remote: false, report: beliefs,
       cause: { moved_to: row.source_id } }, () => withTrustKeep(tx, ['pages', 'facts'], async () => {
       await tx.createVersion(row.slug, { sourceId: from.source_id });
       const links = await touchedLinks(tx, from.page_id);
       const [sealed] = await tx.executeRaw<{ sealed: boolean }>('SELECT text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed FROM pages WHERE id=$1', [from.page_id]);
-      const { facts } = await rehomeRows(tx, moveKeys(row, intent));
+      const { facts } = await rehomeRows(tx, keys);
       await (await import('../chronicle/execute.ts')).rebindJudgedInput(tx, { id: from.page_id, slug: row.slug }, row.source_id, from.incarnation);
       if (file) await bindOrigin(tx, { sourceId: row.source_id, pageId: from.page_id, sourcePath: scannerSourcePath(file.root, file.path, await scannerSlugRootMode(tx, row.source_id, file.root)) });
       await refreshRelationships(tx, links);
@@ -452,7 +475,7 @@ export async function preparePageMove(engine: BrainEngine, row: WriteRequest): P
   };
 }
 
-const moveKeys = (row: WriteRequest, intent: MoveIntent): MoveKeys => ({ from: intent.from.source_id, to: row.source_id, from_incarnation: intent.from.incarnation,
+const moveKeys = (row: WriteRequest, intent: MoveIntent): Omit<MoveKeys, 'near'> => ({ from: intent.from.source_id, to: row.source_id, from_incarnation: intent.from.incarnation,
   to_incarnation: String(row.source_incarnation), slug: row.slug, page_id: intent.from.page_id, opens: intent.opens === true });
 
 /** The old file's own bytes when the page has one, so the move changes nothing in it; else the page as GBrain writes it. */
@@ -485,7 +508,13 @@ export async function preparePageMoveCleanup(engine: BrainEngine, row: WriteRequ
   const present = existsSync(path);
   if (present && sha256(readFileSync(path)) !== pin.hash) throw opError('source_changed', `${pin.path} was edited after ${row.slug} moved to ${pin.moved_to}, so it was left in ${row.source_id}.`,
     `Put the edit into the page in ${pin.moved_to}, then delete the file, or keep it: the next sync of ${row.source_id} reads it as a page of its own.`);
+  const recorded = scannerSourcePath(root, path, await scannerSlugRootMode(engine, row.source_id, root));
+  const unclaimed = async (tx: BrainEngine) => {
+    const [lives] = await tx.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND source_path=$2 AND deleted_at IS NULL', [row.source_id, recorded]);
+    if (lives) throw opError('source_changed', `${pin.path} belongs to the page ${lives.slug} in ${row.source_id} again, so it was left there.`, 'Nothing to do: the page came back after it moved away.');
+  };
+  await unclaimed(engine);
   const committed = await headBlob(root, path) !== null;
-  return { observedRevision: null, ...(present || committed ? { file: { root, path, content: null, expectedBeforeHash: present ? pin.hash : null } } : { noop: true }),
+  return { observedRevision: null, ...(present || committed ? { file: { root, path, content: null, expectedBeforeHash: present ? pin.hash : null } } : { noop: true }), validate: unclaimed,
     apply: async () => ({ status: present || committed ? 'old_file_removed' : 'old_file_already_gone', slug: row.slug, source_id: row.source_id, path: pin.path, moved_to: pin.moved_to }) };
 }

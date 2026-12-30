@@ -51,6 +51,7 @@
  * 0600 set before readiness is announced) — no network surface.
  */
 
+import type { OwnSessionClaim } from './own-session.ts';
 import net from 'node:net';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -63,6 +64,7 @@ import {
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { configDir } from '../config.ts';
+import { isRustNext } from '../rust-next/kind.ts';
 import { assertValidPgliteDatabasePathForConfig, inspectPgliteDatabasePath } from '../pglite-path-inspect.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe, localIpcSocketPath, prepareLocalIpcPath, unixSocketProbeState } from './ipc-path.ts';
 import type { EntityCandidate } from './entity-salience.ts';
@@ -199,6 +201,8 @@ export interface TurnContextRequest {
    * pre-feedback-loop status quo).
    */
   channel?: string;
+  /** Additive: the hook's claim that this is the brain owner's own session (own-session.ts); the serve decides. An older serve ignores it. */
+  ownSession?: OwnSessionClaim;
 }
 
 /**
@@ -210,8 +214,8 @@ export interface TurnContextRequest {
  *   - bankOnly: PreCompact banking — extract entities from `window`, merge
  *     them into the session row's standing set, return an empty block. The
  *     post-compaction SessionStart (source=compact) then serves a warm pack.
- * Same secret + source-binding posture as turn_context. World-only ALWAYS
- * (the push path never widens — include_private is a pull-verb affordance).
+ * Same secret + source-binding posture as turn_context. World-only unless the
+ * hook claims the brain owner's own session (`ownSession`) and the serve agrees.
  */
 export interface ContextPackRequest {
   kind: 'context_pack';
@@ -277,6 +281,10 @@ export interface ContextPackRequest {
   sections?: string[];
   /** Onboarding PR 2 (additive): the harness whose hook asks (claude-code, codex), for the import the section names. */
   harness?: string;
+  /** Additive: the hook's claim that this is the brain owner's own session (own-session.ts); the serve decides. An older serve ignores it. */
+  ownSession?: OwnSessionClaim;
+  /** Additive: the hook can't tell whose session this is, so a session start says that private notes were left out. */
+  ownSessionUnsure?: boolean;
   /**
    * Onboarding PR 2 (additive, bankOnly companion): the emission receipt for a section the hook's final payload
    * still held after trimming and wrote. An older serve ignores it.
@@ -552,6 +560,8 @@ export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined
     const sourceKey = kind !== 'persistence' && sourceId ? `-${hash12(sourceId)}` : '';
     return localIpcSocketPath(join(ipcRunDir(), `${kind}-${hash12(cfg.database_url)}${sourceKey}.sock`));
   }
+  // One serve answers for every source: the request names the one to look in first.
+  if (isRustNext(cfg) && cfg.database_path && kind === 'resolve') return localIpcSocketPath(join(ipcRunDir(), `resolve-${hash12(cfg.database_path)}.sock`));
   return null;
 }
 
@@ -587,6 +597,7 @@ export function ipcSecretPathForConfig(cfg: IpcPathConfig | null | undefined): s
   if (cfg.engine === 'postgres' && typeof cfg.database_url === 'string' && cfg.database_url) {
     return join(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
   }
+  if (isRustNext(cfg) && cfg.database_path) return join(ipcRunDir(), `secret-${hash12(cfg.database_path)}`);
   return null;
 }
 

@@ -15,7 +15,7 @@ const USAGE = 'gbrain pages move <slug...> --from <source> --to <source> [--open
 
 type PageFacts = Pick<MovePlanPage, 'slug' | 'old_file' | 'new_path' | 'made_from' | 'private'> & { marks_private: MovePlanPage['marks_private'] | 'mark_missing'; counts: Partial<MovePlanPage['counts']> };
 /** What a preview shows and binds. Each engine makes its own. */
-export type ShownPlan = Pick<MovePlan, 'from' | 'to' | 'open' | 'blocked' | 'already_moved' | 'unfinished' | 'old_files' | 'hash'> & { pages: PageFacts[] };
+export type ShownPlan = Pick<MovePlan, 'from' | 'to' | 'open' | 'blocked' | 'already_moved' | 'unfinished' | 'old_files' | 'hash'> & { pages: PageFacts[]; new_readers?: string | null; notes?: string[] };
 /** How an engine looks at the pages, and moves them. */
 export interface Mover<P extends ShownPlan> { plan: (args: MoveArgs) => Promise<P>; apply: (plan: P, tick: (slug: string) => void) => Promise<MoveOutcome[]> }
 
@@ -48,6 +48,7 @@ export function parseMoveArgs(args: readonly string[]): MoveArgs {
 const command = (a: MoveArgs) => ['gbrain', 'pages', 'move', ...a.slugs, '--from', a.from, '--to', a.to, ...(a.open ? ['--open'] : [])];
 const historyNote = (from: string) => `The commits of ${from} so far still hold these texts, and so does every copy of that repository.`;
 const movable = (plan: ShownPlan): boolean => plan.pages.length + plan.unfinished.length + plan.old_files.length > 0;
+const gained = (plan: ShownPlan) => `${plan.new_readers![0]!.toUpperCase()}${plan.new_readers!.slice(1)} ${plan.to}, but not ${plan.from}.`;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function describePlan(plan: ShownPlan, args: MoveArgs): string {
@@ -57,11 +58,15 @@ function describePlan(plan: ShownPlan, args: MoveArgs): string {
       ...(page.counts.facts ? [plural(page.counts.facts, 'fact')] : []), ...(page.private ? ['private'] : []), ...(page.made_from ? [`made from ${page.made_from}`] : [])];
     lines.push(`  ${page.slug} (${notes.join(', ')})`);
     if (page.marks_private === 'leaves_private_source') lines.push(`    gets visibility: private first, because ${plan.from} is a private source; --open leaves it without the mark`);
+    if (page.marks_private === 'more_readers') lines.push('    gets visibility: private first');
     if (page.marks_private === 'mark_missing') lines.push('    gets visibility: private first, because it is private and its file no longer says so');
     if (page.marks_private === 'origin_stays') lines.push('    gets visibility: private first, because it is private only through the page it was made from');
     if (page.counts.facts_elsewhere) lines.push(`    ${plural(page.counts.facts_elsewhere, 'fact')} about it that ${page.counts.facts_elsewhere === 1 ? 'isn\'t' : 'aren\'t'} on the page ${page.counts.facts_elsewhere === 1 ? 'stays' : 'stay'} in ${plan.from}`);
     if (page.counts.loops_kept) lines.push(`    ${plural(page.counts.loops_kept, 'open loop')} already in ${plan.to} stay as they are`);
   }
+  if (plan.new_readers && plan.pages.some(page => page.marks_private === 'more_readers')) lines.push(`${gained(plan)} So a page without a private mark gets visibility: private first; --open leaves it without the mark.`);
+  if (plan.new_readers && args.open && plan.pages.some(page => !page.private)) lines.push(`${gained(plan)} With --open they can read ${plan.pages.length === 1 ? 'this page' : 'these pages, except the private ones,'} afterwards.`);
+  if (plan.notes) lines.push(...plan.notes);
   if (plan.blocked.length) lines.push(`Can't move ${plural(plan.blocked.length, 'page')}:`, ...plan.blocked.map(b => `  ${b.slug}: ${b.why} ${b.fix}`));
   if (plan.unfinished.length) lines.push(`Would finish the move an earlier run started: ${plan.unfinished.map(move => move.slug).join(', ')}. Run this once more afterwards for what was made from ${plan.unfinished.length === 1 ? 'it' : 'them'}.`);
   if (plan.already_moved.length) lines.push(`Already in ${plan.to}: ${plan.already_moved.join(', ')}`);

@@ -279,7 +279,7 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     await retireOrphanedChronicleEvents(engine, 'default');
     await move(engine, ['meetings/one', 'meetings/renamed', 'meetings/hidden'], 'private', 'default');
     expect([await homes(), await seen()]).toEqual([slugs.map(() => ['default']), open]);
-  }, { private: { private_to: null } }), 300_000);
+  }, { private: { private_to: null, federated: true } }), 300_000);
 
   test('facts about the page that stay behind don\'t open, and facts the private source remembered on its own don\'t leave with it', () => twoSources(databaseUrl, async ({ engine, put }) => {
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example'), ('alice-example')");
@@ -417,8 +417,11 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
       await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, full: true }).catch(() => null);
       expect(await where(engine, 'notes/waiting')).toMatchObject([{ source_id: 'private' }]);
     } finally { release(); installFaultHook(undefined); restore(); }
-    for (let i = 0; i < 100 && existsSync(join(root, 'notes/waiting.md')); i++) await Bun.sleep(100);
-    for (const source of SOURCES) await settleManagedGitEffects(engine, source);
+    // The file goes before the database records the commit still to make, so wait for both.
+    for (let i = 0; i < 100 && (existsSync(join(root, 'notes/waiting.md')) || atHead(root, 'notes/waiting.md') !== null); i++) {
+      await Bun.sleep(100);
+      for (const source of SOURCES) await settleManagedGitEffects(engine, source);
+    }
     expect([existsSync(join(root, 'notes/waiting.md')), atHead(root, 'notes/waiting.md')]).toEqual([false, null]);
     expect(await where(engine, 'notes/waiting')).toMatchObject([{ source_id: 'private' }]);
   }), 240_000);

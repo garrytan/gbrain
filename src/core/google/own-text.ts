@@ -1,25 +1,27 @@
 /**
- * Text somebody wrote on a Google page. The page's mail, event or contact is rendered again whenever it changes, and that
+ * Text somebody wrote on a connector's page. The page's mail, chat, event, contact or issue is rendered again whenever it changes, and that
  * render never has this text, so every write moves it into one section at the end and carries the section along.
  *
  * What somebody wrote is what the page holds and the text the connector last wrote does not. The page's origin says whether
  * that text is still there as written; otherwise the saved version with a connector origin that the page goes back to has
- * it, which after a revert is an older one and not the newest. A page from
- * before origins were recorded is compared with its oldest version of the same messages and with the new render. Without
+ * it, which after a revert is an older one and not the newest. A Google page from
+ * before origins were recorded is compared with its oldest version of the same messages and with the new render; on the other
+ * connectors, whose pages don't name their messages, the versions that no page write is on record for are the connector's. Without
  * any version to compare with, all the new render lacks is kept, unless a message is gone: its text must not come back as a
  * note, and the version saved before this write still has what somebody wrote.
  */
 import type { BrainEngine } from '../engine.ts';
 import { stripFactsFence } from '../facts-fence.ts';
-import type { ParsedMarkdown } from '../markdown.ts';
+import { parseMarkdown, serializePageToMarkdown, type ParsedMarkdown } from '../markdown.ts';
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import type { ConnectorKind } from '../persistence/connector-kinds.ts';
+import { CONNECTOR_AUTHOR_PREFIX, CONNECTOR_NOTES_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import type { Page } from '../types.ts';
 import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
-import { connectorOriginSql, connectorTextSql, LABELS } from '../connectors/owner-labels.ts';
+import { connectorOriginSql, connectorTextSql, LABELS, pagesLeftFor } from '../connectors/owner-labels.ts';
 import { OWN_TEXT_BEGIN, OWN_TEXT_END, OWN_TEXT_HEADING, splitOwnText, withoutMarkLines } from './own-text-section.ts';
 
 type Rendered = Pick<ParsedMarkdown, 'compiled_truth' | 'title' | 'frontmatter'>;
@@ -59,15 +61,27 @@ function addedFields(page: Rendered, known: Rendered[]): string {
 }
 
 /**
+ * SQL: the row `alias`, a page (`p`) or a version of one, is the connector's render. Google's say so. On the others, until every
+ * render recorded it, one had no origin, or an import's, and no page write's request; once a page has a version that says so, only that counts.
+ */
+const renderedSql = (alias: string, connector: ConnectorKind): string => {
+  if (connector === 'google') return connectorOriginSql(alias);
+  const [request, older] = alias === 'p' ? ['p.revision_write_request_id', 'o.page_id = p.id'] : [`${alias}.write_request_id`, `o.page_id = ${alias}.page_id AND o.id < ${alias}.id`];
+  return `(${connectorOriginSql(alias)} OR COALESCE(${alias}.write_origin->>'channel', 'import') = 'import'
+    AND (${request} IS NULL OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.id = ${request} AND r.operation = 'submit_job' AND COALESCE(r.intent->>'kind', 'connector_v2_import') = 'connector_v2_import'))
+    AND NOT EXISTS (SELECT 1 FROM page_versions o WHERE ${older} AND ${connectorOriginSql('o')}))`;
+};
+
+/**
  * The saved version with a connector origin that the page's text was made from, or null. A page or version that a revert
  * wrote goes on from the older version with its text; any other one goes on from the version before it, also when somebody
  * wrote the same text as an older version has: that is a correction.
  */
-async function renderBelow(engine: BrainEngine, pageId: number): Promise<number | null> {
+async function renderBelow(engine: BrainEngine, pageId: number, connector: ConnectorKind): Promise<number | null> {
   // A page in several rows holds none of its text here.
   const saved = (alias: string) => `CASE WHEN ${alias}.body_storage = 'segmented' THEN NULL ELSE md5(${alias}.compiled_truth) END AS body, md5(concat_ws(' ', ${alias}.title, ${alias}.frontmatter::text)) AS header, coalesce(${alias}.write_origin->>'channel', '') LIKE '%:revert_version' AS reverted`;
   const rows = await engine.executeRaw<{ id: number | null; sure: boolean; body: string | null; header: string; reverted: boolean }>(`SELECT NULL::int AS id, false AS sure, ${saved('p')} FROM pages p WHERE p.id = $1
-    UNION ALL SELECT v.id, ${connectorOriginSql('v')}, ${saved('v')} FROM page_versions v WHERE v.page_id = $1 ORDER BY id DESC NULLS FIRST`, [pageId]);
+    UNION ALL SELECT v.id, ${renderedSql('v', connector)}, ${saved('v')} FROM page_versions v WHERE v.page_id = $1 ORDER BY id DESC NULLS FIRST`, [pageId]);
   let at = 0;
   while (at < rows.length && !rows[at]!.sure) {
     const { body, header, reverted } = rows[at]!;
@@ -79,35 +93,46 @@ async function renderBelow(engine: BrainEngine, pageId: number): Promise<number 
 }
 
 /** The text the connector last wrote. 'page': the stored page is it. `sure`: an origin says so. Null: no version tells. */
-async function lastRender(engine: BrainEngine, page: Page): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
-  const sameMessages = ['message_ids', 'message_id', 'message_count'].map(key => `v.frontmatter->'${key}' IS NOT DISTINCT FROM p.frontmatter->'${key}'`).join(' AND ');
+async function lastRender(engine: BrainEngine, page: Page, connector: ConnectorKind): Promise<{ sure: boolean; text: Rendered } | 'page' | null> {
+  const sameMessages = connector !== 'google' ? 'false' : ['message_ids', 'message_id', 'message_count'].map(key => `v.frontmatter->'${key}' IS NOT DISTINCT FROM p.frontmatter->'${key}'`).join(' AND ');
   const [stored] = await engine.executeRaw<{ rendered: boolean; no_origin: boolean }>(
-    `SELECT ${connectorTextSql('p')} OR ${connectorOriginSql('p')} AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM page_versions WHERE page_id = p.id ORDER BY id DESC LIMIT 1) h
-          WHERE h.compiled_truth = p.compiled_truth AND NOT ${connectorOriginSql('h')}) AS rendered,
+    `SELECT ${connectorTextSql('p')} OR ${renderedSql('p', connector)} AND NOT EXISTS (SELECT 1 FROM (SELECT * FROM page_versions WHERE page_id = p.id ORDER BY id DESC LIMIT 1) h
+          WHERE h.compiled_truth = p.compiled_truth AND NOT ${renderedSql('h', connector)}) AS rendered,
         p.write_origin IS NULL AND p.version_history_gap_at IS NULL AS no_origin FROM pages p WHERE p.id = $1`, [page.id]);
   if (!stored || stored.rendered) return 'page';
+  const byConnector = renderedSql('v', connector);
   const [row] = await engine.executeRaw<{ sure: boolean; compiled_truth: string | null; title: string | null; frontmatter: unknown; segmented: boolean; body_generation: number | string | null }>(
-    `SELECT ${connectorOriginSql('v')} AS sure, v.compiled_truth, v.title, v.frontmatter, v.body_storage = 'segmented' AS segmented, v.body_generation
-      FROM pages p JOIN page_versions v ON v.page_id = p.id AND (${connectorOriginSql('v')} OR p.version_history_gap_at IS NULL AND ${sameMessages})
-      WHERE p.id = $1 ORDER BY ${connectorOriginSql('v')} DESC, v.id = $2 DESC, CASE WHEN ${connectorOriginSql('v')} THEN -v.id ELSE v.id END LIMIT 1`, [page.id, await renderBelow(engine, Number(page.id))]);
+    `SELECT ${byConnector} AS sure, v.compiled_truth, v.title, v.frontmatter, v.body_storage = 'segmented' AS segmented, v.body_generation
+      FROM pages p JOIN page_versions v ON v.page_id = p.id AND (${byConnector} OR p.version_history_gap_at IS NULL AND ${sameMessages})
+      WHERE p.id = $1 ORDER BY ${byConnector} DESC, v.id = $2 DESC, CASE WHEN ${byConnector} THEN -v.id ELSE v.id END LIMIT 1`, [page.id, await renderBelow(engine, Number(page.id), connector)]);
   // No writer was recorded and no other text was ever saved for these messages: nobody has written on the page.
-  if (!row) return stored.no_origin ? 'page' : null;
+  if (!row) return stored.no_origin && connector === 'google' ? 'page' : null;
   const compiled = row.segmented ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id, { generation: Number(row.body_generation) })).compiled_truth : row.compiled_truth;
   return { sure: row.sure, text: { compiled_truth: compiled ?? '', title: row.title ?? '', frontmatter: ((typeof row.frontmatter === 'string' ? JSON.parse(row.frontmatter) : row.frontmatter) ?? {}) as Record<string, unknown> } };
 }
 
 const messageIds = (frontmatter: Record<string, unknown> | undefined) => [frontmatter?.message_ids].flat().filter(id => typeof id === 'string');
 
-/** What somebody wrote on a stored page that `render` replaces. */
-async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered): Promise<string[]> {
-  const { provider, section } = split(bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth ?? '');
-  const last = await lastRender(engine, page);
+/** What somebody wrote on `page` that `render` replaces. `last`: the text the connector last wrote ('page': `page` is it). */
+export function ownTextBeside(page: Rendered, render: Rendered, last: { sure: boolean; text: Rendered } | 'page' | null): string[] {
+  const { provider, section } = split(page.compiled_truth ?? '');
   const found: string[] = [];
   if (last !== 'page' && (last || messageIds(page.frontmatter).every(id => messageIds(render.frontmatter).includes(id)))) {
     const known = [...(last ? [last.text] : []), ...(last?.sure ? [] : [render])];
-    found.push(...added(provider, known.map(k => split(k.compiled_truth).provider)), addedFields(page as Rendered, last?.sure ? [last.text, render] : known));
+    found.push(...added(provider, known.map(k => split(k.compiled_truth).provider)), addedFields(page, last?.sure ? [last.text, render] : known));
   }
   return [section, ...found].filter(Boolean);
+}
+
+async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered, connector: ConnectorKind): Promise<string[]> {
+  const compiled_truth = bodyUnread(page) ? (await materializeSegmentedBody(engine, Number(page.id), page.source_id)).compiled_truth : page.compiled_truth;
+  return ownTextBeside({ ...page, compiled_truth } as Rendered, render, await lastRender(engine, page, connector));
+}
+
+/** `body` with `own` in one section at its end. */
+export function withOwnTextSection(body: string, own: string[]): string {
+  const text = withoutMarkLines([...new Set(own)].join('\n\n'));
+  return text ? `${body.trimEnd()}\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\n${text}\n${OWN_TEXT_END}` : body;
 }
 
 /**
@@ -116,19 +141,31 @@ async function ownTextOf(engine: BrainEngine, page: Page, render: Rendered): Pro
  * the page it leaves, which is deleted next. An item that comes back takes it from its hidden page. `leftFor`: those
  * pages (pagesLeftFor); not read while a live page is stored here.
  */
-export async function carryOwnText(engine: BrainEngine, sourceId: string, slug: string, stored: Page | null | undefined, render: Rendered, body: string, leftFor: readonly string[]): Promise<string> {
+export async function carryOwnText(engine: BrainEngine, connector: ConnectorKind, sourceId: string, slug: string, stored: Page | null | undefined, render: Rendered, body: string, leftFor: readonly string[]): Promise<string> {
   const pages = stored && !stored.deleted_at ? [stored] : [];
   if (!pages.length) for (const left of leftFor) {
     const page = await engine.getPage(left, { sourceId, includeDeleted: true });
     if (page) pages.push(page);
   }
   const own: string[] = [];
-  for (const page of pages) own.push(...await ownTextOf(engine, page, render));
-  const text = withoutMarkLines([...new Set(own)].join('\n\n'));
-  return text ? `${body.trimEnd()}\n\n${OWN_TEXT_HEADING}\n\n${OWN_TEXT_BEGIN}\n${text}\n${OWN_TEXT_END}` : body;
+  for (const page of pages) own.push(...await ownTextOf(engine, page, render, connector));
+  return withOwnTextSection(body, own);
+}
+
+/**
+ * `markdown`, a render that a connector without managed writes is about to store, with the page's own text, and the author its import declares.
+ * `existing`: the live page at `slug`.
+ */
+export async function renderWithOwnText(engine: BrainEngine, connector: ConnectorKind, sourceId: string, slug: string, relPath: string, existing: Page | null | undefined, markdown: string, leftFor?: readonly string[]): Promise<{ markdown: string; content_author: string | null }> {
+  const parsed = parseMarkdown(markdown, relPath);
+  const text = await carryOwnText(engine, connector, sourceId, slug, existing, parsed, parsed.compiled_truth, leftFor ?? (existing ? [] : await pagesLeftFor(engine, sourceId, parsed.frontmatter, slug)));
+  if (text === parsed.compiled_truth) return { markdown, content_author: `${CONNECTOR_AUTHOR_PREFIX}${connector}` };
+  markdown = serializePageToMarkdown({ ...existing, ...parsed, compiled_truth: text, type: parsed.typeExplicit || !existing ? parsed.type : existing.type } as Page, parsed.tags);
+  // Read back: a note can hold a timeline mark of its own.
+  return { markdown, content_author: parseMarkdown(markdown, relPath).timeline?.trim() ? null : `${CONNECTOR_NOTES_AUTHOR_PREFIX}${connector}` };
 }
 
 /** Records that a write the managed gate doesn't stamp was the connector's. */
-export async function markRendered(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
-  await tx.executeRaw(`UPDATE pages SET write_origin = jsonb_build_object('channel', '${CONNECTOR_AUTHOR_PREFIX}google') WHERE source_id = $1 AND slug = $2 AND NOT ${connectorOriginSql('pages')}`, [sourceId, slug]);
+export async function markRendered(tx: Pick<BrainEngine, 'executeRaw'>, connector: ConnectorKind, sourceId: string, slug: string): Promise<void> {
+  await tx.executeRaw(`UPDATE pages SET write_origin = jsonb_build_object('channel', '${CONNECTOR_AUTHOR_PREFIX}' || $3::text) WHERE source_id = $1 AND slug = $2 AND NOT ${connectorOriginSql('pages')}`, [sourceId, slug, connector]);
 }

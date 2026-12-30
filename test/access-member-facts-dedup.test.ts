@@ -111,6 +111,7 @@ describe('member-page facts never crowd the dedup candidate cap (pglite, repo-le
     __resetPrivateVisibilityCacheForTests();
     await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
     for (const id of [...CROWD, 'bob-example']) await addMember(engine, id);
+    await engine.setConfig('facts.dedup_veto', 'off'); // the world fact is worded differently, which by default keeps both (#13216)
     await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
     await importFromContent(engine, ACME, '---\ntype: company\ntitle: Acme Example\n---\n# Acme Example\n\nAcme example builds harbor ledgers.', { sourceId: SRC });
     for (const who of [...CROWD, 'bob-example']) {
@@ -171,6 +172,9 @@ describe('a member updates its own facts whatever other members saved (pglite, r
     for (const member of CROWD) expect((await remember(member, { fact: 'Acme Example plans a harbor sale soon ' + member, entity: ACME })).isError).toBe(false);
     const out = await remember('bob-example', { fact: 'Acme Example plans a harbor sale this quarter canarynewbob', entity: ACME, content_origin: 'user_said' });
     expect(out.isError).toBe(false);
+    const [old] = await active('canaryoldbob');
+    expect(out.json.similar_fact_ids.map(String)).toEqual([old]); // #14809: a save names a fact that sounds alike, and `replaces` ends it
+    expect((await remember('bob-example', { fact: 'Acme Example plans a harbor sale this quarter canarynewbob', entity: ACME, content_origin: 'user_said', replaces: old })).isError).toBe(false);
     expect(await active('canaryoldbob')).toEqual([]);
     expect(await active('canarynewbob')).toHaveLength(1);
   }, 120_000);

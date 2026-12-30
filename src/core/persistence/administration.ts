@@ -406,6 +406,10 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       unsupported_maintenance: [...UNSUPPORTED_MANAGED_BULK_WRITERS],
       ...(params.dry_run ? { dry_run: true, action: operation } : {}) };
   }
+  if (operation === 'writer_release') {
+    keys(params, ['dry_run', 'admin_intent', 'expected_state', 'lost_owner']);
+    return { ...await (await import('./lost-owner.ts')).runLostOwnerRelease(engine, params, config), ...(params.dry_run ? { dry_run: true } : {}) };
+  }
   if (operation === 'writer_deactivate') {
     if (params.source_id !== undefined) throw invalid('Deactivate is brain-wide: it converts every source of this brain back to classic mode. Omit the <source> argument.',
       'Run gbrain sources writer deactivate with no source; --dry-run first lists every source it converts and each blocker.',

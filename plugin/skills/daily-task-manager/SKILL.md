@@ -2,16 +2,28 @@
 name: daily-task-manager
 version: 2.0.0
 audience: owner
-description: |
-  Task lifecycle management with stable task IDs. Add, complete, defer, remove,
-  and review tasks with deterministic action routing and fail-closed ambiguity
-  handling. Maintains a running task list as a brain page.
+description: 'Keep the user''s task list: add, finish, defer, remove and review tasks, each with a fixed ID. Use for to-dos, deadlines and what''s still open.'
 triggers:
   - "add task"
   - "complete task"
   - "what are my tasks"
   - "task list"
   - "defer task"
+  - "remind me to"
+  - "add it to my to-do list"
+  - "make it a checklist item"
+  - "mark the task done"
+  - "cross it off"
+  - "what is still mine to do"
+  - "what am I waiting on"
+  - "mark it blocked"
+  - "put the task back in progress"
+  - "move the deadline"
+  - "cross it off the list"
+  - "what's due Friday"
+  - "what do I still need to do before"
+  - "errands this weekend"
+  - "what's on my list"
 tools:
   - search
   - get_page

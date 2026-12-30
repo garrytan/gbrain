@@ -8,7 +8,7 @@ import { VERSION } from '../../version.ts';
 import { PGLiteEngine } from '../pglite-engine.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { RESTORE_HOLD_PREFIX } from '../autopilot-paths.ts';
-import { configDir, getDbUrlSource, type GBrainConfig } from '../config.ts';
+import { configDir, getDbUrlSource, namesDefaultPglitePath, type GBrainConfig } from '../config.ts';
 import { loadGbrainEnvFile } from '../gbrain-env-file.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
@@ -20,12 +20,15 @@ import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
 import { checkedSchemaPacks, collectSchemaPacks, restoreSchemaPacks, secretStoreLeftOut, type ArchivedSchemaPack } from './beside-the-database.ts';
 import { checkedSourceNames, collectOutsideFiles, giveBackNames, publishWithOutside, recordRestoredSources, restoredSourceLines, type ArchivedSource, type SourceFileOptions } from './source-files.ts';
-import { hasUnfinishedRecovery, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
+import { hasUnfinishedRecovery, holdsSharedSkillAuthority, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { suppressConnectRootRefresh } from '../persistence/filesystem-guard.ts';
 import { protectNewBackupPath } from './private-path.ts';
+import { recordFullBackup } from './status-file.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
-import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
+import { adoptSourceIncarnations } from '../engine-sql/facts-purge.ts';
+import { finalizeReplayedPurgeRestore, laterIncarnations, PURGE_MIRROR_FILE, purgeReplayNotes, readPurgeMirror, readPurgeRecord, replayPurgesInRestore, purgeLinesFromDatabase, startPurgeRecord, markExistingRecord, type PurgeMirrorLine, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { inspectLockHolder } from '../pglite-lock.ts';
 import { sealedForBackup } from '../creds/vault-seal.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
@@ -195,7 +198,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     if (state.kind === 'present' && !state.config.remote_mcp && (state.config.engine === 'postgres' || state.config.database_url)) throw postgresBackupRefusal();
     throw new AgentInstallError('pglite_required', 'Full local snapshots require an existing file-configured PGLite brain.');
   }
-  const dbPath = state.config.database_path;
+  const dbPath = namesDefaultPglitePath(state.config) ? join(root, '.gbrain', 'brain.pglite') : state.config.database_path;
   if (typeof dbPath !== 'string' || !existsSync(dbPath)) {
     throw new AgentInstallError('unmanaged_database_path', 'This recovery format requires .gbrain/brain.pglite within the selected root.');
   }
@@ -214,6 +217,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     // The engine holds its real PGLite writer lock until publication completes.
     await engine.connect({ engine: 'pglite', database_path: dbPath });
     const restore_blockers = await restoreBlockers(engine);
+    const brainId = await engine.readPersistenceBrainId().catch(() => null); // silent-read-ok: an older schema has no brain id; the backup is whole, only the check can't count it
     // A record from before there were markers gets its own now, while the database that knows every purge is open.
     await markExistingRecord(engine, join(root, '.gbrain'));
     const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
@@ -272,6 +276,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
         ...outside.files,
       ]);
     });
+    if (brainId && !restore_blockers.length) recordFullBackup(root, { brain_id: brainId, created_at: (manifest as unknown as BackupMetadata).created_at, archive: output });
     return { archive: output, manifest, restore_blockers, ...(kept ? { kept_pages: kept } : {}) };
   } finally {
     try { await engine.disconnect(); } finally {
@@ -321,6 +326,26 @@ function isRetiredRustArchive(archive: string): boolean {
 }
 
 /**
+ * An archive keeps the schema of the GBrain that made it, and the quarantine and the purge replay read today's tables and
+ * columns, so the staged copy is upgraded first, as its first normal open would do. It still carries the original brain's
+ * id and folders: nothing about them is recorded on this machine. `sources`: what a source from before sources had an
+ * incarnation is called in the purges made since, which would not find it under a new one.
+ */
+async function upgradeStagedCopy(engine: PGLiteEngine, config: GBrainConfig, sources: ReadonlyArray<{ id: string; incarnation: string }>): Promise<void> {
+  suppressConnectRootRefresh(engine);
+  await adoptSourceIncarnations((sql, params) => engine.executeRaw(sql, params), sources);
+  const { embedding_dimensions: dimensions, embedding_model: model } = config;
+  await engine.initSchema(dimensions && model ? { embedding: { dimensions, model } } : {});
+}
+
+/** The refusal of an archive whose database could not be upgraded. Nothing is published, and the archive stays as it is. */
+function schemaUpgradeFailed(metadata: BackupMetadata, cause: unknown): AgentInstallError {
+  // A backup made as the first command after an update names the new version, while its database is still the old one.
+  const maker = metadata.gbrain_version === VERSION ? null : metadata.gbrain_version;
+  return new AgentInstallError('backup_schema_upgrade_failed', `The database in this archive has schema ${metadata.schema_version}${maker ? `, from gbrain ${maker},` : ''} and could not be upgraded to the current one: ${cause instanceof Error ? cause.message : String(cause)}. The archive is unchanged. Restore it with ${maker ? `gbrain ${maker} (bun install -g github:garrytan/gbrain#v${maker})` : 'the gbrain version you used before the last update'}, then update gbrain and open the restored brain.`);
+}
+
+/**
  * `purgeMirror` names a copy of the original brain's purge mirror when its root is gone (default:
  * `<original_root>/.gbrain/purge-events.jsonl`); the restore replays the purges recorded there after the archive.
  */
@@ -367,7 +392,13 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     if (!Number.isInteger(databaseSchema) || databaseSchema !== metadata.schema_version) {
       throw new AgentInstallError('backup_schema_mismatch', 'The archived database schema does not match the backup inventory. Preserve the archive and use a verified backup.');
     }
-    // No initSchema, migration, sync, provider request, or worker is run here.
+    const mirror = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
+    // A brain whose embedding model is unknown can't be upgraded before its owner migrates the embeddings: it restores as it is.
+    if (databaseSchema < LATEST_VERSION && (await engine.getConfig('embedding_model'))?.trim()) {
+      await holdsSharedSkillAuthority(engine, mode);
+      await upgradeStagedCopy(engine, state.config, laterIncarnations(readPurgeMirror(mirror), metadata.created_at)).catch(cause => { throw schemaUpgradeFailed(metadata, cause); });
+    }
+    // No sync, provider request, or worker is run here.
     // Restore changes are committed in ONE database transaction.
     let quarantined = 0;
     let execution: RestoreQuarantine;
@@ -387,7 +418,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       // W1 (BELIEF_LEDGER.md 8): purges made after the archive are replayed before the root is published; coverage.restored names the archive time.
       const mirror = options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE);
       purgeReplay = await replayPurgesInRestore(tx, {
-        lines: readPurgeMirror(mirror),
+        lines: readPurgeMirror(mirror), // read again: the original brain may have purged something during the upgrade
         record: readPurgeRecord(mirror),
         confirmed: options.recordConfirmed,
         ...(live ? { live } : {}),

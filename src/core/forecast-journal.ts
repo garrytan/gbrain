@@ -190,7 +190,8 @@ async function readForecastJournalInternal(
     ? new Map<number, NonNullable<JournalEntry['grade']>>()
     : new Map((await engine.executeRaw<{ take_id: number | string; verdict: string; confidence: number | string; applied: boolean; judge_model_id: string; prompt_version: string; graded_at: string | Date }>(
       `SELECT DISTINCT ON (take_id) take_id, verdict, confidence, applied, judge_model_id, prompt_version, graded_at
-         FROM take_grade_cache WHERE take_id = ANY($1::bigint[]) ORDER BY take_id, graded_at DESC`,
+         FROM take_grade_cache WHERE take_id = ANY($1::bigint[])
+         ORDER BY take_id, graded_at DESC, prompt_version COLLATE "C", judge_model_id COLLATE "C", evidence_signature COLLATE "C"`,
       [takeIds])).map(g => [Number(g.take_id), {
         verdict: g.verdict, confidence: Number(g.confidence), applied: g.applied, judge_model_id: g.judge_model_id,
         judge_measured: gradeJudgeMeasured(g.judge_model_id, g.prompt_version), graded_at: iso(g.graded_at)!,

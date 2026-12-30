@@ -426,6 +426,8 @@ export interface TakesListOpts extends PageReadPolicy {
   page_slug?: string;       // resolved via JOIN
   holder?: string;
   kind?: TakeKind;
+  /** Leave out `fact` takes: the cohort the scorecard, the calibration curve and the forecast journal read. */
+  excludeFacts?: boolean;
   active?: boolean;         // default true (only active rows)
   resolved?: boolean;       // true = only resolved; false = only unresolved; undefined = both
   /** Per-token MCP allow-list. Server applies AND holder = ANY($takesHoldersAllowList) when set. */
@@ -1050,9 +1052,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /**
    * Run `fn` with a dedicated connection (Postgres: reserved backend; PGLite: pass-through). See `ReservedConnection`
    * for semantics and usage constraints. Release is automatic. `route: 'ordinary'` skips the direct route. `selfContained`:
-   * `fn` uses only `conn` and never waits on the pool (like a transaction), so a one-connection ordinary pool may lend it.
+   * `fn` uses only `conn` and never waits on the pool (like a transaction), so a one-connection ordinary pool may lend it. `indexBuild`: no statement limit where a direct connection allows it.
    */
-  withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; signal?: AbortSignal }): Promise<T>;
+  withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; indexBuild?: boolean; signal?: AbortSignal }): Promise<T>;
 
   // Pages CRUD
   /**
@@ -1401,12 +1403,6 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   listSourceRecords(): Promise<SourceRecordRow[]>;
   /** The active sources with their raw config, by id (the read that scopes a legacy remote caller). */
   listActiveSourceConfigs(): Promise<ActiveSourceConfigRow[]>;
-  /**
-   * Live pages of one source, by slug or updated since a database timestamp, that carry a privacy label gbrain does not
-   * recognize and no visibility key (`ignoredPrivacyLabelSql`), at most `limit` (default 100,000), in no set order.
-   */
-  readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string },
-    opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }): Promise<IgnoredLabelPageRow[]>;
   /** The type and frontmatter of the live page at `slug` in the source, or null; `timeoutMs` bounds Postgres (default 1 s). */
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<IgnoredLabelPageRow | null>;
   /** Whether this connection's role owns the gbrain tables (so it can apply migrations); false only when it provably does not. */

@@ -14,7 +14,7 @@ import { parseMarkdown } from '../../core/markdown.ts';
 import { isPrivatePage } from '../../core/search/private-visibility.ts';
 import { createProgress } from '../../core/progress.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests } from '../../core/sync-delta.ts';
-import { confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, workingTreeHead, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
+import { confirmRangeRenames, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, workingTreeHead, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import { DEFAULT_SOURCE_ID, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdUnreadableRenames, screenLegacyFile, type LegacyHolds } from './holds.ts';
@@ -51,11 +51,10 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
   if (!previousCommit || delta?.status !== 'ok') return { failedFiles: [], ...await followUnchangedText(engine, sourceId, input) };
 
   const modePath = (path: string) => pagePath(path) ?? path;
-  const confirm = (base: string, target: string | null, manifest: SyncManifest) => confirmRenameIdentities(engine, gitContextRoot, base, target, manifest,
-    { sourceId, sourcePathOf: modePath, holdUnreadable: !!holds?.active });
-  const committed = await confirm(previousCommit, headCommit, delta.manifest);
+  const confirmOpts = { sourceId, sourcePathOf: modePath, holdUnreadable: !!holds?.active };
+  const committed = await confirmRangeRenames(engine, gitContextRoot, previousCommit, headCommit, delta.manifest, confirmOpts);
   // The walk reads the working tree, so an uncommitted rename counts too.
-  const uncommitted: ConfirmedManifest = await confirm('HEAD', null, (await buildLosslessWorkingTreeManifest(gitContextRoot)).manifest);
+  const uncommitted: ConfirmedManifest = await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, (await buildLosslessWorkingTreeManifest(gitContextRoot)).manifest, confirmOpts);
   const later = new Map(uncommitted.renamed.map(pair => [pair.from, pair]));
   for (const pair of committed.renamed) {
     const next = later.get(pair.to);
@@ -69,20 +68,20 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
     return from !== null && to !== null && selected(to) ? [{ ...pair, from, to }] : [];
   });
   if (holds?.active) await holdUnreadableRenames(engine, holds, pageRoot, toPages([...committed.heldRenames ?? [], ...uncommitted.heldRenames ?? []]));
-  const renamed = await stillRenamed(engine, sourceId, pageRoot, await input.pages(), toPages(manifest.renamed));
+  const renamed = await stillRenamed(engine, sourceId, pageRoot, await input.pages(), toPages(manifest.renamed), holds);
   if (!renamed.length) return nothing;
   const run = createSyncRun(engine, { ckptPaths: null, onProgress: opts.onProgress, completedPaths: [], checkpointEvery: Infinity, swept: 0 });
   const done = await runRenamesPhase(run, { opts, filtered: { added: [], modified: [], deleted: [], renamed }, manifest, lastCommit: previousCommit, pin: headCommit,
-    gitContextRoot, modePath, syncImportRoot: pageRoot, syncActivePack: input.syncActivePack, holds }, createProgress(cliOptsToProgressOptions(getCliOptions())), true);
+    gitContextRoot, modePath, syncImportRoot: pageRoot, syncActivePack: input.syncActivePack, holds, company: undefined, syncScopeRelPath: '' }, createProgress(cliOptsToProgressOptions(getCliOptions())), true);
   return { ...(done ? { done } : {}), renamed: run.pagesAffected.length, failedFiles: run.failedFiles, unclear: [] };
 }
 
 /**
  * The pairs that still hold for the files on disk, which are what the walk imports: the old file is gone, the page records
- * exactly that file, the new file isn't another note, and no live page or other renamed file has the new name. The walk handles the rest as if
- * they weren't renames, and the delete limits count the pages that lose their file.
+ * exactly that file, the new file isn't another note, and no live page or other renamed file has the new name. One held for a limited page's
+ * name is still a rename, so that its page waits with it. The walk handles the rest as if they weren't renames, and the delete limits count the pages that lose their file.
  */
-async function stillRenamed<T extends { from: string; to: string }>(engine: BrainEngine, sourceId: string, pageRoot: string, rows: Array<{ slug: string; source_path: string }>, pairs: T[]): Promise<T[]> {
+async function stillRenamed<T extends { from: string; to: string }>(engine: BrainEngine, sourceId: string, pageRoot: string, rows: Array<{ slug: string; source_path: string }>, pairs: T[], holds: LegacyHolds | null): Promise<T[]> {
   const slugs = new Map(rows.map(row => [row.source_path, row.slug]));
   const names = pairs.map(pair => resolveSlugForPath(pair.to));
   const kept: T[] = [];
@@ -93,7 +92,8 @@ async function stillRenamed<T extends { from: string; to: string }>(engine: Brai
     if (slug === undefined || existsSync(join(pageRoot, pair.from))) continue;
     const page = await engine.getPage(slug, { sourceId });
     const holder = await engine.getPage(name, { sourceId });
-    if (!page || (holder && holder.id !== page.id) || explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, pair.to)).id, pageIdentity(page))) continue;
+    const isHeld = holds?.heldPaths.includes(pair.to) && (await holds.limitedPages)?.has(name);
+    if (!page || (holder && holder.id !== page.id && !isHeld) || explicitIdVeto(frontmatterIdentity(workingTreeHead(pageRoot, pair.to)).id, pageIdentity(page))) continue;
     kept.push(pair);
   }
   return kept;

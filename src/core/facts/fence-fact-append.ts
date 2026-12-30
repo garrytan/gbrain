@@ -72,6 +72,7 @@ import { rewriteVersionBodies } from './purge.ts';
 import { carriesClaimSql, claimNeedles } from './purge-verify.ts';
 import { dropFactsFenceRows, withdrawnFact } from './withdrawal-overlay.ts';
 import { isConnectorPage } from './connector-pages.ts';
+import { claimOriginOf, type ClaimOrigin } from './claim-origin.ts';
 
 /**
  * @internal The forced probe of the segmented remember cost test (test/large-pages/remember-cost.test.ts): every fence
@@ -156,10 +157,10 @@ async function insertFenceFactRow(tx: BrainEngine, row: WriteRequest, rowNum: nu
     { fix: requestReceiptFix(row) });
 }
 
-/** One fact as its fence cell at `rowNum` (`fenceRowOf`, the one renderer); on a holding page a held fact names its entity (GST-2492). */
-function fenceCellFor(fact: FenceFactAppendInput['fact'], rowNum: number, slug: string): ReturnType<typeof fenceRowOf> {
+/** One fact as its fence cell at `rowNum` (`fenceRowOf`, the one renderer), with who made the claim (claim-origin.ts); on a holding page a held fact names its entity (GST-2492). */
+function fenceCellFor(fact: FenceFactAppendInput['fact'], rowNum: number, slug: string, origin: ClaimOrigin | undefined): ReturnType<typeof fenceRowOf> {
   const entity = isHoldingSlug(slug) && fact.entity_slug ? { entity: fact.entity_slug } : {};
-  return { ...entity, ...fenceRowOf({ kind: (fact.kind ?? 'fact') as FenceRowInput['kind'], visibility: fact.visibility ?? 'private', context: fact.context ?? null, valid_from: fact.valid_from,
+  return { ...entity, ...(origin ? { origin } : {}), ...fenceRowOf({ kind: (fact.kind ?? 'fact') as FenceRowInput['kind'], visibility: fact.visibility ?? 'private', context: fact.context ?? null, valid_from: fact.valid_from,
     valid_until: fact.valid_until ?? null, source: fact.source, claim_metric: fact.claim_metric ?? null, claim_value: fact.claim_value ?? null,
     claim_unit: fact.claim_unit ?? null, claim_period: fact.claim_period ?? null, attributed_to: fact.attributed_to ?? null,
     notability: fact.notability ?? null, confidence: fact.confidence ?? null }, rowNum, fact.fact) };
@@ -177,7 +178,7 @@ export async function prepareFenceFactCreate(engine: BrainEngine, row: WriteRequ
   const indexedMax = await engine.maxFenceRowNum(row.source_id, row.slug);
   const rowNum = indexedMax + 1;
   const { expected_revision: _ignored, ...intent } = row.intent ?? {};
-  const content = `${input.frontmatter}\n${upsertFactRow(`${input.heading}\n`, fenceCellFor(input.fact, rowNum, row.slug)).body}`;
+  const content = `${input.frontmatter}\n${upsertFactRow(`${input.heading}\n`, fenceCellFor(input.fact, rowNum, row.slug, claimOriginOf(input.pendingTier, row.intent?.content_origin))).body}`;
   const prepared = await withPendingFenceRows({ ...page, rowNums: [rowNum], tier: input.pendingTier },
     () => preparePageMutation(engine, { ...row, intent: { ...intent, content, force: false } }, config, undefined, signal, { unprojected: true, ...(input.multiPageTargets ? { multiPageTargets: true } : {}) }));
   if (prepared.observedRevision !== null) {
@@ -249,7 +250,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   const section = factsFenceSection(target.page);
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
   const rowNum = Math.max(indexedMax, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, page).facts.map(f => f.rowNum))) + 1;
-  const cell = fenceCellFor(fact, rowNum, row.slug);
+  const cell = fenceCellFor(fact, rowNum, row.slug, claimOriginOf(input.pendingTier, row.intent?.content_origin));
   const unfenced = snapshot ? (await withHeldFactsFence(engine, row.source_id, row.slug, fenced))[section] : fenced[section];
   // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
   // A person's own text in its table refuses it too, except on a holding page: the caller never named that page, and one line there would stop every save (#13031).
@@ -376,7 +377,10 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   // #6188 / #6385 R12, as the append: the stored fence is normalized first and a residual refuses typed instead of losing the rows it skipped.
   const target = await normalizeTargetFences(engine, { sourceId: row.source_id, slug, kind: 'facts', page: base });
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
-  const section = (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active)));
+  // Both sides of the timeline marker can use one number (#13338), so the section that holds a named fact comes first.
+  const holds = (f: ParsedFact) => (retire.facts ?? []).some(fact => fact.row_num === f.rowNum && rowHoldsFact(f, fact, slug));
+  const sectionWith = (wanted: (f: ParsedFact) => boolean) => (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(wanted));
+  const section = sectionWith(f => f.active && holds(f)) ?? sectionWith(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active));
   if (!section) return null;
   const parsed = parseFactsFenceFor(fenced[section], { slug });
   for (const planned of retire.drop ?? []) {

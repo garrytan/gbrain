@@ -42,9 +42,12 @@ export const EDGES = "pg_catalog.to_regclass('public.derivation_inputs')";
 /** The schema has the function and this role may call it. */
 export const callableSql = (fn: string) => `COALESCE(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('${fn}'), 'EXECUTE'), false)`;
 
+/** Page row `p` is private or limited to some readers: by its own mark, its readers, a folder rule, its origins, or as a member's own page. Owner-only data is judged apart. */
+export const limitedPageSql = (p: string) => `(${derivationPrivateSql(p)} OR NOT ${privacyPartSql(p)} OR NOT ${originAllowedSql(p)} OR ${p}.page_readers IS NOT NULL
+    OR starts_with(${p}.slug, '${MEMBER_PAGE_PREFIX}'))`;
+
 /** No label, privacy or access rule of page row `p`, its origins included, keeps a fact derived from it from any reader. Owner-only data is judged apart. */
-export const openToEveryReaderSql = (p: string) => `(NOT ${derivationPrivateSql(p)} AND ${privacyPartSql(p)} AND ${originAllowedSql(p)} AND ${p}.page_readers IS NULL
-    AND NOT starts_with(${p}.slug, '${MEMBER_PAGE_PREFIX}') AND NOT COALESCE(${p}.frontmatter ? 'quarantine', false)
+export const openToEveryReaderSql = (p: string) => `(NOT ${limitedPageSql(p)} AND NOT COALESCE(${p}.frontmatter ? 'quarantine', false)
     AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = ${p}.id::text))`;
 
 /** A page that goes, with the slug its facts name it by. */
@@ -177,8 +180,8 @@ const lockSources = (tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[]
 /**
  * Makes the `world` facts among the judged `private`, so they keep the readers a page about to
  * go or to give up its slug left them, and the owner keeps reading them. One whose claim was
- * purged or withdrawn as `private` stays as it is: a delete never hides a fact from the owner. A claim withdrawn as `world`
- * keeps that label, which its withdrawal matches by.
+ * purged or withdrawn as `private` keeps its label: a delete never hides a fact from the owner. So does a claim withdrawn as `world`,
+ * which its withdrawal matches by. Those record the page as closed instead, which keeps them with the owner (`sharedFromClosedPageSql`).
  *
  * The facts are locked first, whatever their label: a write that is making one `world` commits before they are read, or
  * waits and then finds the page gone. So `judge` is asked again until every fact it names is locked. `going` are the pages that go, and `leaving` the source whose facts
@@ -197,6 +200,7 @@ async function narrowJudgedFacts(tx: Pick<BrainEngine, 'executeRaw'>, judge: () 
   await withSourcesWritable(tx, [...sources], async () => {
     if (record) await tx.executeRaw(record, [judged.ids, judged.pages, leaving ?? null, ...recordParams]);
     await narrowFacts(tx, judged.ids, leaving, going);
+    if (record) await tx.executeRaw(recordJudgedSql(LEFT_SHARED_KEY_SQL), [judged.ids, judged.pages, leaving ?? null]);
   });
 }
 
@@ -224,6 +228,9 @@ const memberReadsPageSql = (p: string, slug: string, ownerOnly: string) => {
 const readerKeysSql = (ownerOnly: string, key = 'j.page::text', closed = false) => `SELECT ${key} UNION ALL SELECT ${closedInputKeySql('p.id::text')} FROM pages p
         WHERE p.id = j.page AND starts_with(f.source_markdown_slug, '${MEMBER_PAGE_PREFIX}') AND (${closed} OR p.source_id <> f.source_id OR COALESCE(p.frontmatter ? 'quarantine', false)
           OR NOT COALESCE(${memberReadsPageSql('p', 'f.source_markdown_slug', ownerOnly)}, false))`;
+
+/** The key of a judged fact that is still `world`. One on a member's page has its own (`readerKeysSql`): the member may have been able to read the page that goes. */
+const LEFT_SHARED_KEY_SQL = `SELECT ${closedInputKeySql('j.page::text')} WHERE f.visibility = 'world' AND NOT starts_with(COALESCE(f.source_markdown_slug, ''), '${MEMBER_PAGE_PREFIX}')`;
 
 /** What `narrowJudgedFacts` reads besides the pages and facts themselves. */
 const NARROWING_TABLES = ['needs_rederive', 'fact_withdrawals', 'fact_purges'] as const;
@@ -268,11 +275,13 @@ async function narrowFactsOfPagesOnOlderSchema(tx: Pick<BrainEngine, 'executeRaw
  * see and change every such fact is refused, and the pages stay, unless every page it is about to delete is open to every reader. `retiredKey` is the `source:slug` key a page that stays behind, deleted, moves
  * to: the facts record that key, because its own purge later takes what names it by id; `formerSlug` is the slug it had, which the facts name, when it has moved already. `shared` names facts that stay as they are, because
  * the purge a restore repeats left them open to everyone; it never comes with `retiredKey`. `closed`: that purge found the pages not open to
- * everyone, whatever they are here. Returns whether one of the pages is not open to everyone.
+ * everyone, whatever they are here. Returns whether one of the pages is not open to everyone. Every permanent deletion of pages
+ * comes through here, so the links they state are settled here too (`dropTwinLinks`).
  */
 export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: { ids: readonly number[]; leaving?: undefined; retiredKey?: string; formerSlug?: string; shared?: readonly number[]; closed?: boolean } | { ids?: undefined; leaving: string; retiredKey?: undefined; formerSlug?: undefined; shared?: undefined; closed?: undefined }): Promise<boolean> {
   const { ids, leaving, retiredKey, formerSlug, shared = [], closed = false } = pages;
   if (ids && !ids.length) return false;
+  if (!retiredKey) await dropTwinLinks(tx, ids, leaving);
   const tables = [...new Set([...GUARD_TABLES, ...NARROWING_TABLES])].map(t => `'public.${t}'`).join(',');
   const [schema] = await tx.executeRaw<{ missing: string[] | null }>(
     `SELECT array_agg(t) AS missing FROM pg_catalog.unnest(ARRAY[${tables}]::text[]) AS t WHERE pg_catalog.to_regclass(t) IS NULL`);
@@ -309,6 +318,19 @@ export async function keepFactReadersWithoutPages(tx: Pick<BrainEngine, 'execute
       record: recordJudgedSql(readerKeysSql(ownerOnly, retiredKey === undefined ? undefined : '$4::text', closed)) });
     return gone.length > 0;
   });
+}
+
+/**
+ * Pages `ids`, or every page of source `leaving`, are about to be deleted. A link one of them states between two other
+ * pages stays without its origin (`ON DELETE SET NULL`), and `links` holds one such row per link, so of the rows that
+ * would become equal only one stays. Rows are removed only when there are any: a login that may not change links can still delete.
+ */
+async function dropTwinLinks(tx: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[] | undefined, leaving: string | undefined): Promise<void> {
+  const going = (column: string) => (ids ? `${column} = ANY($1::int[])` : `${column} IN (SELECT p.id FROM pages p WHERE p.source_id = $1::text)`);
+  const twins = await tx.executeRaw<{ id: number }>(`SELECT l.id FROM links l WHERE ${going('l.origin_page_id')} AND EXISTS (SELECT 1 FROM links o
+    WHERE o.from_page_id = l.from_page_id AND o.to_page_id = l.to_page_id AND o.link_type = l.link_type AND o.link_source IS NOT DISTINCT FROM l.link_source
+      AND (o.origin_page_id IS NULL OR (o.id < l.id AND ${going('o.origin_page_id')})))`, [ids ? [...ids] : leaving]);
+  if (twins.length) await tx.executeRaw('DELETE FROM links WHERE id = ANY($1::int[])', [twins.map(t => Number(t.id))]);
 }
 
 /**

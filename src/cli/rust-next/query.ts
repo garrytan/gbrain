@@ -11,23 +11,27 @@ import type { SearchResult } from '../../core/types.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { ALL_SOURCES, resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { SAVED_FACTS_NOTICE_MAX_CHARS, wholeItemsWithin } from '../../mcp/saved-facts-notice.ts';
+import { paidModelBlocked } from '../../core/paid-calls-off.ts';
+import { rerankerReadiness } from '../../core/ai/reranker-readiness.ts';
+import { isReranker, searchSettings } from '../../core/rust-next/search-settings.ts';
+import type { RerankerOpts } from '../../core/search/rerank.ts';
+import { resolveEffectiveRerankerOpts } from '../../core/search/reranker-depth.ts';
 import { ask, rustNextConfig } from './client.ts';
 
 /** Who asks, as the host has verified it: the command line on the brain's own machine, a member, or nobody. Never from a request's text. */
-export type Caller = ({ local: true } | { member?: string }) & { /** He wants to hear of these sources alone. */ only?: string[] };
+export type Caller = ({ local: true } | { member?: string }) & { /** He wants to hear of these sources alone. */ only?: string[]; /** Nothing that is marked private, not even what is his. */ open?: true };
 export type Arms = 'hybrid' | 'keyword' | 'vector';
 
 const DEFAULT_LIMIT = 10;
 const DEFAULT_SEARCH_LIMIT = 20;
 const LIMIT_MOST = 100;
 const EMBED_MS = 8_000;
-const RERANK_MS = 5_000;
 const PARAMS = ['query', 'limit', 'offset', 'types', 'since', 'until', 'fields', 'explain', 'include_meta', 'token_budget', 'snippet_chars', 'expand', 'cross_modal', 'source_id', 'source_ids'];
 
 interface Vote { arm: 'vector' | 'keyword'; /** The other name of what the question names, if the page was found by that. */ called?: string; [k: string]: unknown }
 interface Row {
   citation: { source: string; slug: string; revision: string; content_hash: string; chunk: number; part: string | null; bytes: { start: number; end: number } | null };
-  title: string; type: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
+  title: string; type: string; trust_tier: string; text: string; score: number; votes: Vote[]; title_matched: boolean;
   /** The day or moment the page is about, as written. */
   date?: string;
   /** Saved facts of the page that another one replaced, with the one that holds now. */
@@ -37,7 +41,7 @@ interface Replaced { fact: string; valid_from: string; superseded_by: { fact: st
 /** For a request with types or dates: how many pages they name, how many of those are in the answer, and why not all. */
 interface List { set: string; total: number; shown: number; why: string[] }
 interface Answer {
-  mode: Arms | 'none'; asked: Arms; degraded: Array<{ stage: string; reason: string }>; results: Row[]; names?: object[]; rerank: object;
+  mode: Arms | 'none'; asked: Arms; degraded: Array<{ stage: string; reason: string }>; results: Row[]; names?: object[]; passages?: Passage[];
   /** The search ran to its end. Whether every page of the types and dates is here, `complete` says. */
   finished: boolean; complete?: boolean; list?: List;
 }
@@ -65,15 +69,45 @@ export function stagesOf(config: GBrainConfig, env: Record<string, string | unde
   return stage === 'none' ? [] : [stage];
 }
 
-const RERANKER = 'llama-server-reranker:';
+/** The model that reads the first results again, and how many of them. */
+export type Reranker = Pick<RerankerOpts, 'topNIn' | 'timeoutMs'> & { model: string };
 
-/** `search_rerank` in config.json or GBRAIN_SEARCH_RERANK names a model on a llama-server, on this machine or another, and it reads the first results again. Off if unset. */
-export function rerankOf(config: GBrainConfig, env: Record<string, string | undefined> = process.env): { url: string; name: string; wait_ms: number } | undefined {
-  const given = env.GBRAIN_SEARCH_RERANK || (config as { search_rerank?: string }).search_rerank;
-  if (given === undefined || given === 'none') return undefined;
-  if (typeof given !== 'string' || !given.startsWith(RERANKER) || given === RERANKER) throw opError('config_error', `search_rerank must be none, or ${RERANKER} and the name of a model.`, 'Correct search_rerank in config.json, or GBRAIN_SEARCH_RERANK.');
-  const base = env.LLAMA_SERVER_RERANKER_BASE_URL || config.provider_base_urls?.['llama-server-reranker'] || 'http://127.0.0.1:8081/v1';
-  return { url: `${base.replace(/\/+$/, '')}/rerank`, name: given.slice(RERANKER.length), wait_ms: RERANK_MS };
+/** As the search settings say, for an answer of `limit` results. `search_rerank` in config.json or GBRAIN_SEARCH_RERANK stands above them: `none`, or a model. */
+export function rerankOf(config: GBrainConfig, limit: number, env: Record<string, string | undefined> = process.env): Reranker | undefined {
+  const given = env.GBRAIN_SEARCH_RERANK || (config as { search_rerank?: unknown }).search_rerank;
+  if (given === 'none') return undefined;
+  if (given !== undefined && (typeof given !== 'string' || !isReranker(given))) throw opError('config_error', 'search_rerank must be none, or a reranker as provider:model.', 'Correct search_rerank in config.json, or GBRAIN_SEARCH_RERANK.');
+  const { knobs, overrides } = searchSettings(config, given === undefined ? undefined : { reranker: given });
+  const { enabled, topNIn, timeoutMs, model } = resolveEffectiveRerankerOpts({ opts: undefined, resolvedMode: knobs, limit, modeInput: { overrides } });
+  return enabled ? { topNIn, timeoutMs, model: model ?? knobs.reranker_model } : undefined;
+}
+
+/** What became of it: `done`, `kept` (the first order stands), or `off`. */
+interface Reranked { state: 'off' | 'done' | 'kept'; why?: string; model?: string; /** So many passages went to the model. */ read?: number }
+interface Passage { id: string; title: string; text: string; date?: string | null }
+
+/** Whether the model can be called at all. Without its key nothing is asked for it. */
+async function canRead(reranker: Reranker): Promise<boolean> {
+  const { requireConfig } = await import('../../core/ai/gateway.ts');
+  const { env, base_urls: baseUrlOverrides } = requireConfig();
+  return !paidModelBlocked(reranker.model, 'rerank') && rerankerReadiness(reranker.model, env ?? {}, { baseUrlOverrides }).ready;
+}
+
+/** The order that the model gives them, or why there is none. It never fails: the first order is an answer too. */
+async function ordered(question: string, passages: Passage[], reranker: Reranker, degraded: Answer['degraded']): Promise<{ order?: string[]; said: Reranked }> {
+  const { model } = reranker;
+  if (passages.length < 2) return { said: { state: 'kept', why: 'too_few', model } };
+  let why: string | undefined;
+  const not = (stage: string) => (reason: string) => { why = reason; degraded.push({ stage, reason }); };
+  const rows = passages.map(({ id, title, text, date }) => ({ slug: id, title, chunk_text: text, score: 0, ...(date ? { effective_date: date, effective_date_source: 'date' } : {}) }));
+  const { applyReranker } = await import('../../core/search/rerank.ts');
+  const sorted = await applyReranker(question, rows as unknown as SearchResult[], { ...reranker, enabled: true, topNOut: null,
+    onSkip: not('reranker_skipped'), onFailure: not('rerank_failed'), onPassThrough: not('rerank_passthrough') });
+  // Some servers give the scores in the order of the passages. What the model left out comes after the rest, as on the other engines.
+  const scored = sorted.filter(r => r.rerank_score !== undefined).sort((a, b) => b.rerank_score! - a.rerank_score!);
+  const order = [...scored, ...sorted.filter(r => r.rerank_score === undefined)].map(r => r.slug);
+  if (why !== undefined || scored.length === 0) return { said: { state: 'kept', why: why ?? 'no_order', model } };
+  return { order, said: { state: 'done', model, read: passages.length } };
 }
 
 /** The moments at which the zone's offset changes, until 2100, as [seconds since 1970, minutes ahead of UTC]. A page may be about a day to come. */
@@ -175,6 +209,8 @@ export function checkKnown(caller: Caller, reply: Record<string, unknown>): void
   if (member !== undefined && reply.caller_known !== true) throw opError('access_member_disabled', `There is no enabled member "${member}" in this brain.`, 'Ask the brain\'s owner to add or enable this member.');
 }
 
+const canEmbed = (config: GBrainConfig) => !config.embedding_disabled && !!config.embedding_model && !!config.embedding_dimensions;
+
 /** The question goes to the embedding model as it is, with no instruction before it. */
 async function embedded(config: GBrainConfig, text: string): Promise<Embedded> {
   if (config.embedding_disabled) return { column: '', missing: 'embedding_disabled' };
@@ -225,8 +261,21 @@ const NOT_ALL: Record<string, (p: { limit: number }) => string> = {
   token_budget: () => 'the token budget left some out (ask again with a higher token_budget)',
   no_such_type: () => 'no page has one of these types',
   not_finished: () => 'the search did not finish',
+  other_parts: () => 'the others are in another part of this answer',
   undated_pages: () => 'some pages have no date, so they could belong here',
 };
+
+/** The answer with only these of its rows, when it goes out in parts. */
+export function partOf(answer: QueryAnswer, rows: QueryRow[]): QueryAnswer {
+  const { list, saved_facts: facts, saved_facts_more: more, returned_count: count, ...meta } = answer.meta as { list?: List; saved_facts?: SavedFact[]; saved_facts_more?: string[]; returned_count?: number };
+  const here = new Set(rows.map(r => `${r.source_id}:${r.slug}`));
+  const isAll = rows.length >= answer.rows.length;
+  return { ...answer, rows, meta: {
+    ...meta, ...(list && !isAll ? { complete: false } : {}), ...(list ? { list: { ...list, shown: here.size, why: isAll ? list.why : [...list.why, 'other_parts'] } } : {}),
+    ...(facts ? { saved_facts: facts.filter(f => here.has(`${f.source_id}:${f.slug}`)) } : {}), ...(more ? { saved_facts_more: more.filter(page => here.has(page)) } : {}),
+    ...(count === undefined ? {} : { returned_count: rows.length }),
+  } };
+}
 
 /** What an agent must read next to the results. Most of them never show `_meta` to the model. */
 export function noticesOf(answer: QueryAnswer): string[] {
@@ -264,27 +313,48 @@ export async function runRustNextQuery(config: GBrainConfig, given: Caller, para
   const stages = stagesOf(config);
   const days = daysOf(config, params);
   const lists = !p.text.trim();
-  const rerank = rerankOf(config);
-  // Nothing is sent to an embedding model for somebody who isn't in the brain.
-  if ('member' in caller && caller.member !== undefined) checkKnown(caller, await ask(engine, { op: 'knows', caller }));
+  const reads = rerankOf(config, p.limit);
+  // Nothing is sent to an embedding model for somebody who isn't in the brain, or for a source that he can't read.
+  if (caller.only || 'member' in caller && caller.member !== undefined) checkKnown(caller, await ask(engine, { op: 'knows', caller }));
   const embedAt = performance.now();
   const question: Embedded = arms === 'keyword' || lists ? { column: '' } : await (shared.question ??= embedded(config, p.text));
   const embeddedAt = performance.now();
-  const reply = await ask(engine, { op: 'query', caller, ask: {
-    text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...days, ...(stages ? { stages } : {}), ...(rerank ? { rerank } : {}),
-    ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
-  } });
-  checkKnown(caller, reply);
-  const answer = reply.answer as Answer;
-  const took = reply.took_us as { vector: number; keyword: number; total: number };
+  // As on the other engines, a search by words alone sends nothing to a model, and neither does a brain without embeddings.
+  const words = lists || only === 'keyword' || !canEmbed(config);
+  const reranker = words ? undefined : reads;
+  const readable = reranker !== undefined && await canRead(reranker);
+  const search = async (rerank?: { first: number; order?: string[] }) => {
+    const reply = await ask(engine, { op: 'query', caller, ask: {
+      text: p.text, mode: arms, limit: p.limit, offset: p.offset, kinds: p.types, column: question.column, ...days, ...(stages ? { stages } : {}), ...(rerank ? { rerank } : {}),
+      ...(question.vector ? { vector: question.vector } : {}), ...(question.missing ? { vector_missing: question.missing } : {}),
+    } });
+    checkKnown(caller, reply);
+    return { reply, answer: reply.answer as Answer, took: reply.took_us as { vector: number; keyword: number; total: number } };
+  };
+  let { reply, answer, took } = await search(readable ? { first: reranker.topNIn } : undefined);
+  let readMs = 0;
+  const failed: Answer['degraded'] = [];
+  let reranked: Reranked = { state: 'off', ...(reranker && !readable ? { why: 'no_key', model: reranker.model } : {}) };
+  if (readable && answer) {
+    // The model sees only what this caller's search found, and the engine puts nothing in its order that he may not read by then.
+    const readAt = performance.now();
+    const { order, said } = await ordered(p.text, answer.passages ?? [], reranker, failed);
+    readMs = Math.round(performance.now() - readAt);
+    reranked = said;
+    if (order) {
+      const before = took;
+      ({ reply, answer, took } = await search({ first: reranker.topNIn, order }));
+      took = { vector: before.vector + took.vector, keyword: before.keyword + took.keyword, total: before.total + took.total };
+    }
+  }
   // The engine names itself. An answer that doesn't say where it comes from isn't one.
   const from = reply.engine as { name?: string; commit?: string } | undefined;
   if (!from?.name || !from.commit || !answer) throw opError('internal_error', 'The rust-next engine sent an answer without its name and commit.', 'Check that gbrain and gbrain-engine are of the same release.');
-  const degraded = answer.degraded.map(d => (d.stage === 'embed_unavailable' && d.reason === 'timeout' ? { ...d, stage: 'embed_timeout' } : d));
+  const degraded = answer.degraded.map(d => (d.stage === 'embed_unavailable' && d.reason === 'timeout' ? { ...d, stage: 'embed_timeout' } : d)).concat(failed);
   let rows: QueryRow[] = answer.results.map(r => {
     const alias = r.votes.every(v => v.called) ? r.votes[0]?.called : undefined;
     return {
-      slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source, ...(r.date ? { effective_date: r.date } : {}),
+      slug: r.citation.slug, title: r.title, type: r.type, chunk_text: r.text, score: r.score, source_id: r.citation.source, trust_tier: r.trust_tier, origin: 'unrecorded', ...(r.date ? { effective_date: r.date } : {}),
       citation: { source: r.citation.source, slug: r.citation.slug, revision: r.citation.revision, chunk: r.citation.chunk, part: r.citation.part, bytes: r.citation.bytes ? [r.citation.bytes.start, r.citation.bytes.end] : null },
       ...(p.full ? { chunk_index: r.citation.chunk, content_hash: r.citation.content_hash, title_matched: r.title_matched } : {}),
       ...(alias ? { matched_alias: alias } : {}),
@@ -305,12 +375,12 @@ export async function runRustNextQuery(config: GBrainConfig, given: Caller, para
   const counts = { vector: gave('vector'), keyword: gave('keyword') };
   if (!p.full && !p.explain) for (const r of rows) delete r.votes;
   const ms = (us: number) => Math.round(us / 1000);
-  const took_ms = { embed: Math.round(embeddedAt - embedAt), vector: ms(took.vector), lexical: ms(took.keyword), response: ms(took.total - took.vector - took.keyword) };
+  const took_ms = { embed: Math.round(embeddedAt - embedAt), vector: ms(took.vector), lexical: ms(took.keyword), ...(readMs > 0 ? { rerank: readMs } : {}), response: ms(took.total - took.vector - took.keyword) };
   const total = Math.round(performance.now() - started);
   const timings: SearchTimingsMeta = { total_ms: total, stages_ms: took_ms, other_ms: Math.max(0, total - Object.values(took_ms).reduce((a, b) => a + b, 0)) };
   return { rows, limit: p.limit, timings, meta: {
     engine: from, asked: answer.asked, mode: answer.mode, finished: answer.finished, ...list, degraded, vector_enabled: status('vector') === 'ok',
-    ...replacedFacts(answer, rows), ...(answer.names ? { names: answer.names } : {}), rerank: answer.rerank,
+    ...replacedFacts(answer, rows), ...(answer.names ? { names: answer.names } : {}), rerank: reranked,
     ...(p.meta ? { arm_statuses: { vector: status('vector'), keyword: status('keyword') }, rrf: { arms: counts }, returned_count: rows.length,
       ...(question.receipt ? { query_vector: question.receipt } : {}), ...(budget ? { token_budget: budget } : {}) } : {}),
   } };

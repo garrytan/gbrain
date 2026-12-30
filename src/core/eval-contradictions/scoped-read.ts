@@ -16,7 +16,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { parseDateLoose } from '../effective-date.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
+import { dropHeldFenceRows, stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
 import type { Contested } from '../eligibility/labels.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { ownerOnlyTakeAllowedSql } from '../search/private-visibility.ts';
@@ -54,8 +54,9 @@ const finiteIds = (values: Array<number | null | undefined>) =>
 async function loadChunks(engine: Pick<BrainEngine, 'executeRaw' | 'listLiveChunksByIds' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells'>, ids: number[], policy: PageReadPolicy, floor: TrustTier | undefined) {
   if (!ids.length) return new Map<number, LabeledChunk>();
   const rows = await engine.listLiveChunksByIds(ids, policy, floor);
-  const live = rows.map(r => ({ ...r, id: Number(r.id), page_id: Number(r.page_id), judged_text: r.chunk_text } as LiveChunk & { judged_text: string; trust_tier?: string; origin?: string; unconfirmed?: true; contested?: Contested }));
-  const stamped = await stampPageTrust(engine, live, floor);
+  // The probe judges a chunk without the rows of forgotten claims (runner.ts), so its text is compared without them.
+  const live = (await dropHeldFenceRows(engine, rows, false, false)).map(r => ({ ...r, id: Number(r.id), page_id: Number(r.page_id), judged_text: r.chunk_text } as LiveChunk & { judged_text: string; trust_tier?: string; origin?: string; unconfirmed?: true; contested?: Contested }));
+  const stamped = await stampPageTrust(engine, live, floor, undefined, 'checked');
   return new Map(stamped.map((r): [number, LabeledChunk] => [r.id, { ...r, trust_tier: storedTrustTier(r.trust_tier), origin: r.origin ?? 'unrecorded' }]));
 }
 

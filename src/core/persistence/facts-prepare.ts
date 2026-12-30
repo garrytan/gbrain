@@ -7,15 +7,17 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
+import { claimOriginOf } from '../facts/claim-origin.ts';
 import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
 import { factRowEditor, rowHoldsFact } from '../facts/fence-in-place.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
-import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { assertFactNotWithdrawn, decideSingleFact, extractedDecision, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
+import { isReplacedClaim, originPageKeys } from '../facts/settled-claims.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
@@ -115,10 +117,15 @@ async function checkManagedOriginalDuplicate(
   });
 }
 
+/**
+ * The subject under which this claim was forgotten or purged, or null. Automatic extraction (`skip`) leaves the claim out
+ * and keeps the rest of its group; every other writer refuses. `prepared` is the locked check of facts already written
+ * into the page's table: a purge committed since then refuses them all, typed `purged_content`.
+ */
 async function managedWithdrawal(engine: BrainEngine, sourceId: string, fact: SingleFactIntent, originalSubject: string | null,
-  policy: ManagedFactIntent['withdrawn']): Promise<SingleFactIntent | null> {
+  policy: ManagedFactIntent['withdrawn'], prepared = false): Promise<SingleFactIntent | null> {
   const subjects = originalSubject && originalSubject !== fact.entity_slug ? [fact, { ...fact, entity_slug: originalSubject }] : [fact];
-  if (policy === 'skip' || subjects.length > 1) {
+  if (policy === 'skip' ? prepared : subjects.length > 1) {
     for (const subject of subjects) await assertFactNotPurged(engine, sourceId, subject);
   }
   for (const subject of subjects) {
@@ -299,8 +306,8 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   // held rows are recorded at publication, rejected rows are counted and skipped.
   const gateCfg = taint ? await derivedGateConfig(engine) : null;
   const blocked: GatedRowDecision[] = [];
-  // #6506: automatic extraction skips a claim forgotten at any visibility and keeps the rest of the group; a purge
-  // tombstone still refuses the group, as it does for every writer; explicit writers (no flag) refuse the forgotten claim.
+  // #6506, #13259: automatic extraction skips a claim forgotten or purged at any visibility, or replaced by the user since
+  // this page said it, and keeps the rest of the group; explicit writers (no flag) refuse a forgotten or purged one.
   let withdrawnSkipped = 0;
   // #6333 shadow (managed mirror of the backstop's counter): a same-page rewording is counted on the entity outcome
   // and named on stderr; nothing is dropped. The count is frozen in the receipt, so a replay reports it, not recounts it.
@@ -308,25 +315,28 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   let dedupVetoed = 0;
   const dedupVetoMode = await readDedupVetoMode(engine);
   const dropOnly = p.supersede !== true;
+  const own = p.extracted ? extractedDecision(p.extracted) : {};
   const hasOriginalSubjects = facts.some(item => item.originalSubject && item.originalSubject !== item.fact.entity_slug);
   const canReadPrivatePrepare = hasOriginalSubjects ? await canReadManagedOriginalPrivate(engine, row.authority) : false;
   const lockKeys = { keys: additionalPageKeys, seen: new Set(additionalPageKeys.map(key => `${key.sourceId}\0${key.slug}`)) };
   const restrictedCache = new Map<string, boolean>();
   // #10288: a filed fact with no event date keeps an empty cell and is indexed at the page's fact date, as its projection is.
   const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
+  const originPages = p.origin ? originPageKeys(row.source_id, { id: p.origin.pageId, slug: p.origin.slug }) : [];
   for (const { fact, originalSubject } of facts) {
-    if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
+    if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)
+      || p.withdrawn === 'skip' && await isReplacedClaim(engine, row.source_id, fact, originalSubject, originPages)) { withdrawnSkipped++; continue; }
     const key = JSON.stringify([fact.fact, fact.visibility, fact.entity_slug]);
     const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to)
       && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
     if (earlier !== undefined) { entries.push({ fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
     seen.set(key, [...(seen.get(key) ?? []), entries.length]);
-    const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
+    const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, ...own, onVeto: () => { dedupVetoed++; } });
     const originalDuplicateId = decision.candidate ? null
       : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
     const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
     if (shadow) { wouldDedupSamePage++; warnSamePageShadow(fact.source_session ?? null, shadow.id, shadow.score); }
-    const replaced = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
+    const replaced = (p.supersede === true || p.extracted && decision.candidate?.id === p.extracted.updates) && decision.status === 'superseded' ? decision.candidate! : undefined;
     // As for remember: a fact taken from less trusted text ends no more trusted one, and a guess ends nothing the user said.
     const kept = replaced && taint && (supersessionGuarded(taint.trust.tier, replaced.trust_tier)
       || guessKeepsFact(taint.trust.origin?.content_origin, replaced.write_origin)) ? replaced : undefined;
@@ -346,6 +356,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       claimMetric: fact.claim_metric ?? undefined, claimValue: fact.claim_value ?? undefined,
       claimUnit: fact.claim_unit ?? undefined, claimPeriod: fact.claim_period ?? undefined,
       ...(fact.attributed_to ? { attributedTo: fact.attributed_to } : {}),
+      origin: claimOriginOf(taint?.trust.tier ?? 'unknown'),
       ...(fact.entity_slug && fact.entity_slug !== row.slug ? { entity: fact.entity_slug } : {}) }));
     // Strike the superseded row in this page's fence, as the remember mutation does (#6686: in the section that holds it).
     // #13266: a row that says something else took the number since the fact was indexed, and is left alone.
@@ -398,7 +409,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
         // #6506 (R15): under `withdrawn: 'skip'` a claim forgotten between preparation and this locked validation is a
         // terminal revision_conflict whose detail names the withdrawal (the fence body is already rendered, and an
         // extract_facts request is never re-prepared); an input-keyed batch recovers through its follow-up batch.
-        const withdrawn = await managedWithdrawal(tx, row.source_id, entry.fact, entry.originalSubject, p.withdrawn);
+        const withdrawn = await managedWithdrawal(tx, row.source_id, entry.fact, entry.originalSubject, p.withdrawn, true);
         if (withdrawn) {
           const refusal = factsRefusal('revision_conflict', 'A claim was forgotten after these facts were prepared.', row,
             `A claim in this group was forgotten in source ${row.source_id} after the facts were prepared, so none of these facts were published; the forgotten claim stays withdrawn.`);
@@ -407,7 +418,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
           throw refusal;
         }
         if (entry.duplicateOf !== undefined) continue;
-        const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
+        const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode, ...own });
         const currentMatchId = current.candidate?.id
           ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
         if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? entry.kept?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,

@@ -77,16 +77,50 @@ export const KEYWORD_RANKED_ROWS_CTE = `ranked_rows AS (
           FROM pages pg WHERE pg.id = rc.page_id LIMIT 1) p
       )`;
 
-export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean | undefined): { from: string; match: string; modality: string } {
+/**
+ * Which words of an any-word retry each returned row's passage holds, as `words_held`, and its page's title, as `title_words`.
+ * `rankParam` is the retry's full OR text (`a OR b OR c`), whatever narrower text it matched with. Read only for the
+ * rows that leave the statement, so its cost follows the answer's size, never the number of matches
+ * (search/keyword-or-rarity.ts turns it into the order and the vote). A strict run has no such words and skips it.
+ */
+export function wordsHeldSql(ftsLang: string, rankParam: string | null, rows: string): { cte: string; column: string } {
+  if (!rankParam) return { cte: '', column: '' };
+  return {
+    cte: `,
+       asked_words AS MATERIALIZED (
+        SELECT u.word, websearch_to_tsquery('${ftsLang}', u.word) AS q FROM unnest(string_to_array(${rankParam}, ' OR ')) AS u(word)
+      )`,
+    // chunk-visibility-ok: reads by id the words of rows the statement already returns under its visibility clause
+    column: `, ARRAY(SELECT a.word FROM content_chunks hc JOIN asked_words a ON numnode(a.q) > 0 AND hc.search_vector @@ a.q WHERE hc.id = ${rows}.chunk_id) AS words_held,
+        ARRAY(SELECT a.word FROM (SELECT to_tsvector('${ftsLang}', COALESCE(${rows}.title, '')) AS words LIMIT 1) t JOIN asked_words a ON numnode(a.q) > 0 AND t.words @@ a.q) AS title_words`,
+  };
+}
+
+/** Dates that keep at most this many pages also bound the match itself (buildKeywordChunkMatch). */
+const DATED_MATCH_PAGES = 10_000;
+
+/**
+ * `dates` (the statement's date clauses on `p`): behind the fence the planner can't see them, and read every chunk of
+ * the brain that matches to keep the few of one week. When they keep few pages, the match runs with those pages inside
+ * the fence, where the planner starts from whichever side is smaller. A one-time filter leaves the other arm unread.
+ */
+export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean | undefined, dates = ''): { from: string; match: string; modality: string } {
   const tsq = `websearch_to_tsquery('${ftsLang}', $1)`;
   if (!excludePrivate) return { from: 'content_chunks cc', match: `cc.search_vector @@ ${tsq}`, modality: `AND cc.modality = 'text'` };
-  return {
-    // chunk-visibility-ok: the outer search statement applies buildVisibilityClause(..., { chunkAlias: 'cc' }) to the generation columns this subquery projects
-    from: `(
+  // chunk-visibility-ok: the outer search statement applies buildVisibilityClause(..., { chunkAlias: 'cc' }) to the generation columns this subquery projects
+  const fenced = (filter = '') => `(
           SELECT id, page_id, chunk_index, chunk_text, chunk_source, search_vector, language, symbol_type, body_generation, occurrence_id
           FROM content_chunks
-          WHERE search_vector @@ ${tsq} AND modality = 'text'
+          WHERE search_vector @@ ${tsq} AND modality = 'text'${filter}
           OFFSET 0
+        )`;
+  if (!dates.trim()) return { from: `${fenced()} cc`, match: 'true', modality: '' };
+  const few = `(SELECT count(*) <= ${DATED_MATCH_PAGES} FROM (SELECT 1 FROM pages p WHERE true ${dates} LIMIT ${DATED_MATCH_PAGES + 1}) dated)`;
+  return {
+    from: `(
+        SELECT * FROM ${fenced(` AND page_id IN (SELECT p.id FROM pages p WHERE true ${dates})`)} near WHERE ${few}
+        UNION ALL
+        SELECT * FROM ${fenced()} far WHERE NOT ${few}
         ) cc`,
     match: 'true',
     modality: '',

@@ -527,6 +527,8 @@ async function main() {
     await runPull(null, subArgs.slice(1));
     return;
   }
+  // The same for the workspace push the hooks start: it needs no brain, and a new cloud session has none (#13412).
+  if (command === 'sources' && subArgs[0] === 'push' && subArgs.includes('--path') && !enforcedClass && !helpRequested) return (await import('../commands/sources.ts')).runPush(null, subArgs.slice(1));
 
   if (cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && (['search', 'query', 'get', 'recall'].includes(command) || (command === 'episodes' && subArgs[0] === 'query' && !helpRequested)) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)) return; // warm serve socket (opt-in)
   // CLI-only commands
@@ -1915,6 +1917,7 @@ async function dispatchConnectedCommand(command: string, engine: BrainEngine, ar
  */
 async function handleCliOnly(command: string, args: string[]) {
   if (await routeCliOnlyBeforeTable(command, args)) return;
+  (await import('../core/moving-to-agent.ts')).noteMovingCommand(command, args);
   if (await dispatchPreConnectCommand(command, args)) return;
   if (await routeEngineFreeSubcommands(command, args)) return;
   if (await routeEngineFreeHelp(command, args)) return;
@@ -1964,6 +1967,15 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
       refuseThinClient(command, cfg!.remote_mcp!.mcp_url);
     }
   }
+
+  if ((command === 'sources' || command === 'sync') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    const { runRustNextSources, runRustNextSync } = await import('./rust-next/sources.ts');
+    await (command === 'sync' ? runRustNextSync : runRustNextSources)(loadConfig()!, args); return true;
+  } catch (e) { exitCliError(e, command); }
+
+  if (command === 'auth' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/auth.ts')).runRustNextAuth(loadConfig()!, args); return true;
+  } catch (e) { exitCliError(e, command); }
 
   // Local deferred connections must not bypass the remote installation route.
   if (command === 'capture' || command === 'forget' || command === 'call' || command === 'sources' && ['writer', 'reconcile', 'add', 'remove', 'archive', 'restore', 'purge', 'set-path', 'reclone'].includes(args[0]) || command === 'takes' && ['add', 'update', 'supersede', 'resolve', 'remove', 'rebuild'].includes(args[0]) && !hasHelpFlag(args)) {
@@ -2518,6 +2530,20 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   if (command === 'recall' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     await (await import('./rust-next/recall.ts')).runRustNextRecallCommand(loadConfig()!, args); return null;
   } catch (e) { exitCliError(e, command); }
+  if (command === 'transcripts' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/archive.ts')).runRustNextTranscripts(loadConfig()!, args); return null;
+  } catch (e) { exitCliError(e, command); }
+  if (command === 'autopilot' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    await (await import('./rust-next/autopilot.ts')).runRustNextAutopilot(loadConfig()!, args); return null;
+  } catch (e) { exitCliError(e, command); }
+  if (command === 'correct' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') {
+    const { runRustNextCorrect } = await import('./rust-next/command.ts');
+    await (await import('../commands/correct.ts')).runCorrectCli(null, args, params => runRustNextCorrect(loadConfig()!, params, getCliOptions())); return null;
+  }
+  if (command === 'salience' && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
+    const { runRustNextSalience } = await import('./rust-next/command.ts');
+    await (await import('../commands/salience.ts')).runSalience(null, args, params => runRustNextSalience(loadConfig()!, params, getCliOptions())); return null;
+  } catch (e) { exitCliError(e, command); }
   if ((command === 'serve' || command === 'embed') && isRustNext(tryLoadConfig()) && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host') try {
     if (command === 'serve') return await (await import('./rust-next/serve.ts')).runRustNextServe(loadConfig()!, args);
     await (await import('./rust-next/embed.ts')).runRustNextEmbed(loadConfig()!, args); return null;
@@ -2731,6 +2757,16 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
   return handle.engine;
 }
 
+/** #12353: a local brain this home opened before is never replaced by a new empty one when it is not at its path. */
+async function openRecordedBrain(path: string | undefined, mount: string | undefined, connect: () => Promise<BrainEngine>): Promise<BrainEngine> {
+  if (typeof path !== 'string') return connect();
+  const { openedBrainIsGone, recordOpenedDatastore } = await import('../core/opened-datastores.ts');
+  if (openedBrainIsGone(path)) (await import('../commands/doctor/missing-brain.ts')).assertOpenedBrainIsThere(path, dispatchedCommand || 'cli', mount);
+  const engine = await connect();
+  recordOpenedDatastore(path);
+  return engine;
+}
+
 async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> {
   // Brain axis: resolve WHICH DATABASE this invocation targets before touching
   // the host engine. --brain (global flag) / GBRAIN_BRAIN_ID / .gbrain-mount /
@@ -2740,7 +2776,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // and the search-dashboard path), so routing lands here once.
   const { resolveOpenedBrain } = await import('../core/brain-storage.ts');
   const cliOpts = getCliOptions(), brainId = resolveOpenedBrain(cliOpts.brain); noteResolvedBrain(brainId);
-  if (brainId !== 'host') { const mountKind = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId)?.engine; const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mountKind); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
+  if (brainId !== 'host') { const mount = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId); const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mount?.engine); if (!mOpts?.oneShotRead && !mOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => openRecordedBrain(mount?.engine === 'pglite' ? mount.database_path : undefined, brainId, () => connectMountEngine(brainId, mOpts))); }
 
   const config = loadConfig();
   if (!config) {
@@ -2765,7 +2801,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
   const effectiveOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, config.engine);
-  if (!effectiveOpts?.oneShotRead && !effectiveOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, effectiveOpts));
+  if (!effectiveOpts?.oneShotRead && !effectiveOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => openRecordedBrain(config.engine === 'pglite' ? config.database_path : undefined, undefined, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, effectiveOpts)));
 }
 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */

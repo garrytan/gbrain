@@ -70,6 +70,19 @@ describe.skipIf(!url)('JIT off for statements past the JIT cost thresholds (#627
     }, { databaseUrl: url });
   }, 180_000);
 
+  test('#14919: a page read for a reader without private access runs with JIT off without alias resolution too, and the owner keeps the server setting', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await put(ctx, 'people/alice-example', 'Alice Example');
+      await disposePersistenceConsumer(engine);
+      const watch = watchJit(/WITH chosen AS/);
+      try {
+        expect((await engine.getPage('people/alice-example', { sourceId: 'default', excludePrivate: true }))?.slug).toBe('people/alice-example');
+        expect(watch.seen).toEqual(['off']);
+        expect(((await engine.executeRaw("SELECT current_setting('jit') AS jit", [])) as Array<{ jit: string }>)[0]!.jit).toBe('on');
+      } finally { watch.restore(); }
+    }, { databaseUrl: url });
+  }, 180_000);
+
   test('search backlink counts run with JIT off, alone and inside a caller transaction that keeps its setting', async () => {
     await managedBrain(async ({ engine, ctx }) => {
       await put(ctx, 'notes/jit-target', 'JIT target');

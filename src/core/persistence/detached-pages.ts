@@ -9,7 +9,8 @@
  * sync, or restore with `detach: true`, which clears the page's `source_path`
  * in the publication and stamps `pages.database_only_reason='detached'`, so no
  * sync sweeps it. A transient absence (an unpulled checkout, another machine)
- * never turns a page database-only by itself. Doctor `missing_recorded_files`
+ * turns a page database-only only in a full sync that finds the last synced
+ * commit in no branch (`detachPages`); the file's return undoes it. Doctor `missing_recorded_files`
  * (`scanMissingRecordedFiles`) lists the live pages a full sync would delete
  * that way on a brain without managed persistence (`ghost_pages` covers
  * managed sources on their owner host).
@@ -30,6 +31,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { classicDbOnlyVerdict } from './source-storage.ts';
 import { readGitSourceHolds, SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
@@ -121,6 +123,12 @@ export async function detachRestoredPage(tx: SqlEngine, row: Pick<WriteRequest, 
   if (row.operation !== 'restore_page' || row.intent?.detach !== true) return;
   await tx.executeRaw('UPDATE pages SET source_path=NULL, database_only_reason=$3 WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL',
     [row.source_id, row.slug, DETACHED_REASON]);
+}
+
+/** Classic full sync: pages whose file is gone keep their text and forget the file, so no later sync deletes them or writes them to a checkout. An import of the file links it again. */
+export async function detachPages(engine: SqlEngine, sourceId: string, slugs: readonly string[]): Promise<void> {
+  await engine.executeRaw('UPDATE pages SET source_path=NULL, database_only_reason=$3 WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL',
+    [sourceId, [...slugs], DETACHED_REASON]);
 }
 
 /**
@@ -228,8 +236,9 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const skipWorktree = gitRoot ? listSkipWorktreePaths(root) : null;
   if ((inGit || gitRoot) && (!gitRoot || skipWorktree === null)) return result;
   const heldOrigins = await heldRenameOriginPaths(engine, sourceId);
+  const dbOnly = classicDbOnlyVerdict(gitRoot ?? root, root, gitRoot ? relative(gitRoot, realpathSync(root)).split('\\').join('/') : '', mode === 'git-root');
   for (const row of candidates) {
-    if (heldOrigins.has(row.source_path)) continue;
+    if (heldOrigins.has(row.source_path) || dbOnly(row.source_path, row.slug) !== false) continue; // #13034: no sync deletes a db_only page
     const absFile = fileOf(row);
     const rel = relative(root, absFile);
     if (rel !== '' && !relativeEscapesRoot(rel) && !isAbsolute(rel)) {

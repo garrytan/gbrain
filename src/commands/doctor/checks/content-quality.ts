@@ -7,6 +7,7 @@
  * src/commands/doctor/registry.ts and src/core/doctor-categories.ts.
  */
 
+import { onOffWord } from '../../../core/config-switches.ts';
 import { lstatSync } from 'node:fs';
 import { EMBED_SKIP_FILTER_FRAGMENT } from '../../../core/embed-skip.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
@@ -107,11 +108,11 @@ async function resolveSettlementBytesWarn(engine: BrainEngine): Promise<{ bytesW
   const rows = keysToRead.length ? await engine.getConfigValues(keysToRead) : [];
   const disabled = rows.find(row => row.key === 'content_sanity.disabled')?.value;
   const warn = rows.find(row => row.key === 'content_sanity.bytes_warn')?.value;
-  if (disabled && disabled !== 'true' && disabled !== 'false') throw new Error('Invalid content_sanity.disabled');
+  if (disabled && onOffWord(disabled) === undefined) throw new Error('Invalid content_sanity.disabled');
   if (warn && (!/^[1-9]\d*$/.test(warn.trim()) || !Number.isFinite(Number(warn)))) throw new Error('Invalid content_sanity.bytes_warn');
   return {
     bytesWarn: localWarn ?? (warn ? Number(warn) : DEFAULT_BYTES_WARN),
-    disabled: localDisabled ?? (disabled === 'true'),
+    disabled: localDisabled ?? onOffWord(disabled) === true,
   };
 }
 
@@ -302,9 +303,9 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
 
   progress.heartbeat('scraper_junk_pages');
   try {
-    const { assessContentSanity } = await import('../../../core/content-sanity.ts');
-    const { loadOperatorLiterals } = await import('../../../core/content-sanity-literals.ts');
-    const literals = loadOperatorLiterals();
+    const { assessContentSanity, skippedJunkPatterns } = await import('../../../core/content-sanity.ts');
+    const { loadImportSanityConfig } = await import('../../../core/import-screen.ts');
+    const { cs, extraLiterals: literals } = await loadImportSanityConfig(engine);
     const scanLimit = fullContentAudit ? null : 1000;
     // #1871: engine.executeRaw, not the dead-on-PGLite postgres singleton.
     const rows = scanLimit
@@ -344,6 +345,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
         bytes_warn: Number.MAX_SAFE_INTEGER, // we ONLY care about junk-pattern hits here
         bytes_block: Number.MAX_SAFE_INTEGER,
         extra_literals: literals,
+        disabled_patterns: skippedJunkPatterns(cs),
       });
       if (sanity.shouldHardBlock) {
         hits.push({
@@ -365,7 +367,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       checks.push(withSkippedSegmented({
         name: 'scraper_junk_pages',
         status: 'warn',
-        message: `${hits.length} page(s) match junk patterns. Top: ${top}. ${scanLimit ? '(scanned 1000 most-recent; rerun with --content-audit for full scan)' : '(full audit)'} New ingests with these shapes are now hard-blocked; existing inventory should be cleaned at source.`,
+        message: `${hits.length} page(s) match junk patterns. Top: ${top}. ${scanLimit ? '(scanned 1000 most-recent; rerun with --content-audit for full scan)' : '(full audit)'} A page like these is hidden from search when it is saved: gbrain quarantine list.`,
       }, segmentedScanned));
     }
   } catch (err) {

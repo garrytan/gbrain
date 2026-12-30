@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { codexArchivedSessionsDir, codexSessionsDir } from '../bootstrap/host-specs.ts';
 import { isPathContained } from '../path-confine.ts';
 import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from './claude-code-jsonl.ts';
-import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
+import { capToolCallInput, gbrainBlockFrom, revisionsIn, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
 import { isOtherCodexClient, isRepeatedCodexUserTurn, mapCodexLine, type CodexUserLine } from './codex.ts';
 import { LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
@@ -159,6 +159,8 @@ export function parseCodexHookTranscript(
   const toolCalls: ToolCallRecord[] = [];
   const toolCallTurnIndexes: number[] = [];
   const boundaryTurnIndexes: number[] = [];
+  const injectedContextBlocks: string[] = [];
+  const seenRevisions = new Set<string>();
   let sessionId = '';
   let cwd: string | undefined;
   let parsedLines = 0;
@@ -188,6 +190,9 @@ export function parseCodexHookTranscript(
     }
     parsedLines++;
     library.observe(entry);
+    const injected = codexInjectedBlock(entry);
+    if (injected) injectedContextBlocks.push(injected);
+    if (t.includes('_output"')) for (const r of revisionsIn(t)) seenRevisions.add(r);
     const mapped = mapCodexLine(entry);
     switch (mapped.kind) {
       case 'session':
@@ -223,6 +228,8 @@ export function parseCodexHookTranscript(
         break;
       case 'boundary':
         boundaryTurnIndexes.push(turns.length);
+        injectedContextBlocks.length = 0; // the model no longer holds them
+        seenRevisions.clear();
         break;
       case 'skip':
         if (isCodexBookkeeping(entry)) headerLines++; // #8016: recognized, carries no turn
@@ -233,7 +240,8 @@ export function parseCodexHookTranscript(
   return {
     turns,
     genuineUserTurnIndexes,
-    injectedContextBlocks: [], // codex's injected context is dropped at mapCodexLine, not surfaced
+    injectedContextBlocks,
+    seenRevisions: [...seenRevisions],
     bytesRead,
     parsedLines,
     skippedLines,
@@ -247,6 +255,17 @@ export function parseCodexHookTranscript(
     ...(library.marked ? { libraryMarked: true as const } : {}),
     recognizedOnly: parsedLines > 0 && skippedLines === 0 && headerLines === parsedLines,
   };
+}
+
+/**
+ * The gbrain block Codex recorded for a SessionStart or UserPromptSubmit hook: its `additionalContext` is kept as a
+ * `developer` message. mapCodexLine skips those rows, so the text never becomes a turn.
+ */
+function codexInjectedBlock(entry: unknown): string | null {
+  const e = entry as { type?: unknown; payload?: { type?: unknown; role?: unknown; content?: unknown } | null } | null;
+  if (e?.type !== 'response_item' || e.payload?.type !== 'message' || e.payload.role !== 'developer' || !Array.isArray(e.payload.content)) return null;
+  const text = (e.payload.content as Array<{ text?: unknown } | null>).map((b) => (typeof b?.text === 'string' ? b.text : '')).join('\n');
+  return gbrainBlockFrom(text);
 }
 
 /** Total directory entries the discovery walk may touch — a hard cap, not a

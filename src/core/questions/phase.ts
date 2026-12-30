@@ -9,6 +9,8 @@
  * the current `cycle.standing_questions.max_output_tokens` (#7306) is skipped
  * and reported blocked until the cap is raised. Inactive and draft-only pins follow their own rules
  * (inactive: never refreshed; draft: refreshed, not served by context_pack).
+ * A pin whose source is archived waits for a restore, and one whose source is
+ * gone is never read (#12599): neither page can be published.
  *
  * The phase also brings question pages in line with their pins (materializes
  * pages for pins made over MCP or imported from dream.auto_think, archives
@@ -17,6 +19,7 @@
  * `cycle.standing_questions.enabled=false`; `cycle.standing_questions.refresh=false`
  * stops only the model refreshes and keeps the free page sync.
  */
+import { readSwitch } from '../config-switches.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from '../cycle/budget-meter.ts';
@@ -43,8 +46,7 @@ async function numberConfig(engine: BrainEngine, key: string, fallback: number):
 }
 
 export async function runPhaseStandingQuestions(engine: BrainEngine, opts: StandingQuestionsPhaseOpts): Promise<PhaseResult> {
-  const enabled = await engine.getConfig('cycle.standing_questions.enabled').catch(() => null);
-  if (enabled === 'false') {
+  if (!await readSwitch(engine, 'cycle.standing_questions.enabled', true).catch(() => true)) {
     return { phase: 'standing_questions', status: 'skipped', duration_ms: 0, summary: 'cycle.standing_questions.enabled is false', details: { reason: 'disabled' } };
   }
   const maxPerCycle = Math.max(1, Math.floor(await numberConfig(engine, 'cycle.standing_questions.max_per_cycle', 5)));
@@ -52,10 +54,10 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
   const budgetUsd = parseBudgetUsd(await engine.getConfig('cycle.standing_questions.budget_usd'), DEFAULT_BUDGET_USD);
   const meter = new BudgetMeter({
     budgetUsd, phase: 'standing_questions', pricingOverrides: await loadPricingOverrides(engine),
-    allowUnpriced: (await engine.getConfig('cycle.standing_questions.allow_unpriced')) === 'true' || await loadAllowUnpriced(engine),
+    allowUnpriced: await readSwitch(engine, 'cycle.standing_questions.allow_unpriced', false) || await loadAllowUnpriced(engine),
   });
   const ctx = { engine, config: { engine: engine.kind } as never, remote: false as const };
-  const pins = await listPins(engine, { includeArchived: true });
+  const pins = await listPins(engine, { includeArchived: true, liveSource: true });
   let pagesSynced = 0;
   for (const pin of pins) {
     if (opts.dryRun) break;
@@ -92,6 +94,8 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
   for (const { pin, needsFull } of candidates.slice(0, maxPerCycle)) {
     opts.signal?.throwIfAborted();
     if (opts.dryRun) { outcomes.push({ id: pinId(pin), status: 'dry_run' }); continue; }
+    // Its source was removed or archived while an earlier question was being answered.
+    if (!(await listPins(engine, { sourceIds: [pin.source_id], liveSource: true })).some(p => p.id === pin.id)) { outcomes.push({ id: pinId(pin), status: 'skipped' }); continue; }
     if (budgetExhaustedSeen) {
       const mode = isFullRefresh(pin, needsFull) ? 'full' : 'incremental';
       const estModel = await resolveQuestionModel(engine, pin, { mode });

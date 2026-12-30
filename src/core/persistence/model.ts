@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
+import type { TrustTier } from '../trust/tier.ts';
 
 export type Principal = { kind: 'oauth_client' | 'legacy_token' | 'local_cli' | 'local_stdio' | 'application'; id: string };
 /** `deferred` (PR B, docs/designs/REFRESH_WRITE_BARRIER.md): admitted during a worktree refresh, unclaimable until it is released. */
@@ -15,6 +16,8 @@ export interface WriteAuthority {
   remote: boolean;
   /** Original page-visibility ceiling; current policy can only narrow it. */
   excludePrivate?: boolean;
+  /** The connection's read floor (`--min-trust`, `trust.read_policy`) when it sent an edit_page, whose answer shows page text (page-edit.ts editsBelowReadFloor). */
+  readFloor?: TrustTier;
   /**
    * GBRA-231: the audience a shared agent asserted for the write (normalized member:<id>, group:<g>, guest). Preparation
    * and publication re-resolve it against the principal's live may_act_for and members, never the principal's own member.
@@ -48,7 +51,7 @@ export interface WriteAuthority {
   heldFor?: string;
   /**
    * GST-2091: the brain owner (`member:<id>`) whose own credential, with write scope and speaking for itself, made this
-   * page write (put_page, capture, edit_page or append_page; put_pages and page uploads store those). Preparation and publication
+   * page write (authority.ts OWNER_PRIVATE_WRITES; put_pages and page uploads store put_page, edit_page or append_page). Preparation and publication
    * lift the privacy part of the writer's read policy only while storedOwnerWrite still holds; member access always applies.
    */
   ownerWrite?: string;
@@ -73,6 +76,8 @@ export interface WriteAuthority {
   takesHolders?: string[] | null;
   /** Actual holders touched by a published take mutation; retained after intent compaction. */
   takeHoldersUsed?: string[];
+  /** Ids of the added facts a page save put back (kept-facts.ts); no receipt of any version serves the authority. */
+  factsKept?: number[];
 }
 /** GST-2492: the slug a write is authorized as: a held remember's entity in place of the holding page, else the page itself. */
 export function authorizedSlug(authority: Pick<WriteAuthority, 'heldFor'>, slug: string): string {

@@ -39,7 +39,8 @@ import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-js
 import type { EchoDictionary, RedactOpts, redactFindings } from '../secret-scan.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
-import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { classifyNoiseTurn, holdsCommandText, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { parseCorpusTurns } from './corpus-turns.ts';
 import { LibraryMarkTracker, withheldText } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
@@ -602,7 +603,7 @@ export async function bankCompactSegment(
   opts: {
     remainingMs: () => number; minScanMs: number; minWriteMs: number; maxTurns?: number;
     /** #6091: runs before the segment is renamed into place (capture-time consent record); a throw banks nothing. */
-    beforeWrite?: (file: string, text: string) => void;
+    beforeWrite?: (file: string, text: string, turns: WindowTurn[]) => void;
     /** #6268: the session's source stamp (spool writers always pass one). */
     stamp?: string | null;
   },
@@ -617,7 +618,7 @@ export async function bankCompactSegment(
     if (!rendered) return { segment: 'scan_unavailable' };
     if (!rendered.text.trim()) return { segment: 'empty_window' };
     if (opts.remainingMs() < opts.minWriteMs) return { segment: 'deadline_write' };
-    opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text);
+    opts.beforeWrite?.(join(dir, segmentFileName(sessionId, segmentHash(rendered.text), opts.stamp)), rendered.text, windowTurns);
     const w = writeSegment(dir, sessionId, rendered.text, opts.stamp);
     const ordinal = appendSegmentLedger(dir, sessionId, w.hash);
     return {
@@ -940,19 +941,40 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
+/** #13131: no build dropped the text typed after a slash command before this day. */
+const COMMAND_TEXT_DROPPED_SINCE_MS = Date.UTC(2026, 11, 7);
+
+/**
+ * #13131: whether a finished file holds text typed after a slash command that no build is known to have read. A turn
+ * read with that text says so in `.progress` (`command_text`), and nothing else counts: the records of a file retired
+ * because capture is off cannot say whether an older build had read it before. Read errors throw.
+ */
+function holdsUnreadCommandText(full: string, mark: { ingested_at?: string; skipped?: string }, progress: CorpusProgress | null | undefined): boolean {
+  if (Date.parse(mark.ingested_at ?? '') < COMMAND_TEXT_DROPPED_SINCE_MS || mark.skipped === 'self_capture' || mark.skipped === 'dream_output') return false;
+  const raw = readFileSync(full, 'utf8');
+  if (!raw.includes('<command-args>')) return false;
+  const read = new Set(progress?.turns.filter((t) => t.command_text).map((t) => t.sha256));
+  return parseCorpusTurns(raw).some((t) => t.role === 'user' && !read.has(t.sha256) && holdsCommandText(t.body));
+}
+
 /** Whether the records beside a finished file bear it out. A damaged one counts as finished elsewhere, but no file is deleted on its word (#13603). */
-function recordsBearOutFinish(full: string): boolean {
+function recordsBearOutFinish(full: string, name: string): boolean {
+  let mark: { ingested_at?: string; skipped?: string } | null;
   try {
-    if (!JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8'))) return false;
+    mark = JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8'));
   } catch { return false; } // silent-read-ok: the file stays
-  return !CORPUS_NON_TERMINAL_SKIPS.includes(readCorpusProgressFile(full)?.skipped_reason ?? '');
+  if (!mark) return false;
+  const progress = readCorpusProgressFile(full);
+  if (CORPUS_NON_TERMINAL_SKIPS.includes(progress?.skipped_reason ?? '')) return false;
+  return !!parseWbFileName(name) || !holdsUnreadCommandText(full, mark, progress);
 }
 
 /**
  * Retention GC for corpus turn files: a finished file (corpusFileCompletion
  * 'done' or 'legacy') goes at `retentionMs`; one with a part nobody has read
  * (no sidecar, a non-terminal skip such as `chat_unavailable` #6786, windows
- * still pending, or rewritten since) stays (#13603). Whether facts are switched
+ * still pending, or rewritten since) stays (#13603), and so does one read without the text typed after a slash
+ * command (#13131). Whether facts are switched
  * off is in the database, which this cleanup's hook never opens, so it cannot
  * tell a file that is still to be read from one that is not.
  * Best-effort per file; never throws.
@@ -964,7 +986,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       const p = join(dir, name);
       try {
         const checked = statSync(p);
-        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p)) continue;
+        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p, name)) continue;
         // A resumed session renames its new text onto the same name. Nothing here waits between this check and the delete.
         const last = statSync(p);
         if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs) rmSync(p, { force: true });

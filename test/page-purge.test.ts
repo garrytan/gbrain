@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { operations, OperationError, type OperationContext } from '../src/core/operations.ts';
-import { importFromContent } from '../src/core/import-file.ts';
+import { importCodeFile, importFromContent } from '../src/core/import-file.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
@@ -56,6 +56,17 @@ beforeEach(async () => {
 });
 
 describe('page purge', () => {
+  test('a code file whose call graph the database refused stays purged when the same file is imported again', async () => {
+    const code = 'export function alpha() { return beta(); }\n\nexport function beta() { return 1; }\n';
+    await engine.executeRaw(`CREATE FUNCTION refuse_edge() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refused' USING ERRCODE='40001'; END $f$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_edge BEFORE INSERT ON code_edges_symbol FOR EACH ROW EXECUTE FUNCTION refuse_edge()');
+    try { await expect(importCodeFile(engine, 'src/x.ts', code, { noEmbed: true })).rejects.toMatchObject({ code: '40001' }); }
+    finally { await engine.executeRaw('DROP FUNCTION refuse_edge() CASCADE'); }
+    expect(await purgePage('src-x-ts')).toMatchObject({ status: 'purged' });
+    expect(await errorText(importCodeFile(engine, 'src/x.ts', code, { noEmbed: true }))).toContain('purged_content');
+    expect(await engine.getPage('src-x-ts')).toBeNull();
+  });
+
   test('sweeps every page-keyed store, deletes the blob after commit and reports counts', async () => {
     await importFromContent(engine, SLUG, CONTENT, { noEmbed: true, sourceId: 'default' });
     await runExtractFacts(engine, { slugs: [SLUG] });
@@ -71,8 +82,8 @@ describe('page purge', () => {
     await engine.executeRaw(`INSERT INTO open_loops(source_id,dedup_key,loop_type,summary,page_slug,status,detector,confidence)
       VALUES ('default','k1','commitment_owed_by_me','Rotate the key',$1,'open','manual',0.9)`, [SLUG]);
     await engine.executeRaw(`INSERT INTO core_edit_notices(source_id,slug,base_text,actor) VALUES ('default',$1,'old body','agent')`, [SLUG]);
-    await engine.executeRaw(`INSERT INTO files(source_id,page_slug,page_id,filename,storage_path,mime_type,size_bytes,content_hash)
-      VALUES ('default',$1,$2,'leaked.png','notes/leaked.png','image/png',10,'fh')`, [SLUG, page.id]);
+    await engine.executeRaw(`INSERT INTO files(source_id,page_slug,page_id,filename,storage_path,mime_type,size_bytes,content_hash,metadata)
+      VALUES ('default',$1,$2,'leaked.png','notes/leaked.png','image/png',10,'fh','{"storage":"local","attached_sha256":"fh"}')`, [SLUG, page.id]);
     const result = await purgePage();
     expect(result.status).toBe('purged');
     expect(result.purge.removed).toMatchObject({ facts: 1, take_proposals: 1, open_loops: 1, core_edit_notices: 1, files: 1, takes: 1, page_versions: 1 });

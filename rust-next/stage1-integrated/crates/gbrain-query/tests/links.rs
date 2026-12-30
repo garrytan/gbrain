@@ -3,6 +3,7 @@
 mod team;
 
 use gbrain_query::links::{Ask, Backlinks, Graph, Told, Ways};
+use gbrain_records::rows::{Change, Source};
 use gbrain_records::store::Error;
 use serde_json::{Value, json};
 use team::{Test, caller};
@@ -104,10 +105,12 @@ fn a_list_goes_on_where_it_stopped() {
 
     let by_page = |limit, after| t.links("bob", &Ask::Backlinks(Backlinks { by_page: true, limit, after, ..to("companies/acme-example") }));
     let told = by_page(10, None);
-    let rows: Vec<_> = told.rows.iter().map(|r| (text(r, "slug"), text(r, "date"), text(r, "preview"))).collect();
-    assert_eq!((told.total, rows[0]), (3, ("meetings/kickoff", "2026-03-01", "About [Acme](../companies/acme-example.md).")));
-    assert_eq!(rows[1..], [("people/alice-example", "-", "She met [[people/bob-example]] in Lisbon."), rows[2]]);
-    assert!(rows[2].0 == "people/bob-example" && rows[2].2.starts_with("Builds things. "), "{:?}", rows[2]);
+    let row = |slug: &str| told.rows.iter().find(|r| r["slug"] == slug).unwrap();
+    // The day a page has of its own, or else the one it was made on.
+    assert_eq!((told.total, &told.rows[2], text(row("meetings/kickoff"), "date"), text(row("meetings/kickoff"), "date_source")), (3, row("meetings/kickoff"), "2026-03-01", "date"));
+    assert!(text(row("people/alice-example"), "date") > "2026-03-01" && row("people/alice-example")["date_source"] == "fallback", "{:?}", told.rows);
+    assert_eq!((text(row("meetings/kickoff"), "preview"), text(row("people/alice-example"), "preview")), ("About [Acme](../companies/acme-example.md).", "She met [[people/bob-example]] in Lisbon."));
+    assert!(text(row("people/bob-example"), "preview").starts_with("Builds things. "));
     let first = by_page(1, None);
     assert_eq!((first.total, &first.rows[..]), (3, &told.rows[..1]));
     assert_eq!(by_page(10, first.next).rows, told.rows[1..]);
@@ -211,6 +214,13 @@ fn what_cannot_be_asked_is_refused() {
 fn everybody_can_ask_who_he_is() {
     let t = Test::new("whoami");
     let who = |who: &str| t.run(who, "whoami", &json!({}))["answer"].clone();
-    assert_eq!(who("bob"), json!({ "member": "bob", "is_owner": false, "shared": true, "write_source": "bob", "read_sources": ["bob", "team"] }));
-    assert_eq!(who("olga"), json!({ "member": "olga", "is_owner": true, "shared": true, "write_source": "team", "read_sources": ["alice", "bob", "team"] }));
+    assert_eq!(who("bob"), json!({ "member": "bob", "is_owner": false, "shared": true, "own_source": "bob", "owns": ["bob"], "write_source": "bob", "read_sources": ["bob", "team"] }));
+    assert_eq!(who("olga"), json!({ "member": "olga", "is_owner": true, "shared": true, "own_source": "team", "owns": ["team"], "write_source": "team", "read_sources": ["alice", "bob", "team"] }));
+    // The one that he can read, and nothing of the two that he can't.
+    assert_eq!(who("nobody"), json!({ "member": null, "is_owner": false, "shared": true, "own_source": null, "owns": [], "write_source": "team", "read_sources": ["team"] }));
+    // Once only the owner reads that one, nothing names it.
+    t.set(&Change::PutSource(Source { id: "team".into(), owner_only: true, ..Source::default() }));
+    assert_eq!(who("nobody")["read_sources"], json!([]));
+    let said = t.run("nobody", "put_page", &json!({ "slug": "x", "content": "y", "request_id": "r" })).to_string();
+    assert!(said.contains("refused") && !said.contains("team"), "{said}");
 }

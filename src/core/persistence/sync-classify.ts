@@ -41,7 +41,7 @@ export interface SyncPathState {
   tree: string | null;
   /** `L(p)`: committed mode `T[p]`; working mode the physical bytes' blob id (CRLF-folded / LFS-resolved to `T[p]` when clean); null = absent. */
   level: string | null;
-  /** `workingTreeFilePresent`; committed mode, `L = absent`: false for a page whose import provenance is the Git blob (`keptWorkingTreePages`). */
+  /** `workingTreeFilePresent`; committed mode, `L = absent`: false for a page whose import provenance is the Git blob (`keptWorkingTreePages`); working mode, `L = absent`: true for a file only the index still holds. */
   present: boolean;
   /** Committed mode, `p ∈ T`: the candidate dirtiness; null when the pass did not probe it (only paths settled without it). */
   dirty: SyncDirtiness | null;
@@ -106,12 +106,19 @@ export interface SyncPathState {
   dbOnly?: boolean | 'unknown';
   /** Open work on the page or path (a queued/running/recovering request, a pending Git effect). */
   openWork: boolean;
+  /** Strict sources: HEAD did not move while the pages were read, so `T` holds the commit of every finished write they show. */
+  writesInHead?: true;
   /**
    * #7130 (sync-origin-evidence.ts): for a live page whose file is absent, whether Git ever committed the file. Read only
    * for those paths; undefined until read. Anything but `committed` is no deletion evidence, so the page is held.
    */
   originEvidence?: 'committed' | 'never_committed' | 'ignored' | 'unknown';
+  /** #13358: for a live page whose file is absent, the blob of the one new path that holds the bytes gbrain last wrote for it (sync-moved-writes.ts). */
+  movedTo?: string;
 }
+
+/** The blobs a page whose file left is known by at a new path: the one its last write went to, else those its import recorded. */
+export const leavingBlobs = (state: SyncPathState): readonly string[] => state.movedTo ? [state.movedTo] : state.record?.blobOids ?? [];
 
 export interface SyncClassified {
   cls: SyncClass;
@@ -207,7 +214,7 @@ export function proofMatters(page: { live: boolean; level: string | null; dbOnly
   return page.level !== null || (page.live && page.dbOnly() !== true && !page.present());
 }
 
-function afterHold(s: SyncPathState): Matched {
+function afterHold(s: SyncPathState, strict = false): Matched {
   const live = s.page?.live === true;
   const tombstone = s.page !== null && !s.page.live;
   const fileSame = s.level !== null && !!s.record && s.record.blobOids.includes(s.level);
@@ -222,11 +229,11 @@ function afterHold(s: SyncPathState): Matched {
   }
   if (s.mode === 'committed' && s.tree === null && !live) return { cls: 'untracked', settled: true, action: 'none' };
   if (live && s.level === null) {
-    if (s.mode === 'committed' && s.present) return { cls: 'kept', settled: true, action: 'none' };
+    if (s.present) return { cls: 'kept', settled: true, action: 'none' };
     if (!s.present) {
       if (s.dbOnly === true) return { cls: 'kept', settled: true, action: 'none' };
       if (s.dbOnly === 'unknown') return { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone', uncommitted: 'storage_invalid' };
-      if (s.originEvidence && s.originEvidence !== 'committed') return { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone',
+      if (s.originEvidence && s.originEvidence !== 'committed' && !s.movedTo) return { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone',
         uncommitted: s.originEvidence === 'unknown' ? 'origin_unknown' : s.originEvidence };
       return proof ? { cls: 'delete', settled: false, action: 'delete' } : { cls: 'delete_drift', settled: false, action: 'hold', side: 'deleted', state: 'file_gone' };
     }
@@ -268,6 +275,11 @@ function afterHold(s: SyncPathState): Matched {
       // database-side drift, whose import runs only when the file holds the page; otherwise it is held again. A pending door
       // write and a storage.db_only page keep the database copy, so their retried hold stays db_ahead.
       if (s.hold?.retried && !keepDbWrite && sub !== 'pending' && !s.dbOnly) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
+      // #13300: the page's last write was in this file and the clean checkout has the last imported bytes back: someone undid
+      // the write there (`git restore`) and the page still holds it. While its work is open the path is in flight, never settled:
+      // work that finishes before the pass is stamped would leave no later pass a reason to look.
+      const undone = !strict && !s.dbOnly && s.mode === 'committed' && (CLEAN.has(s.dirty) || s.dirty === 'deleted') && !!s.attested?.hash && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash;
+      if (undone) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
       return { cls: 'db_ahead', settled: true, action: keepDbWrite ? 'keep_db' : 'none', sub,
         ...(keepDbWrite ? { keepDbWrite: true as const } : {}), ...(s.episodeUnsatisfied && sub !== 'pending' ? { fullSkipped: true as const } : {}) };
     }
@@ -285,7 +297,10 @@ function afterHold(s: SyncPathState): Matched {
  * every path in `T` is clean with no disk bytes, a path absent from `T` is absent from disk, and keep_db does not apply.
  */
 export function committedOnlyState(s: SyncPathState): SyncPathState {
-  return { ...s, present: s.tree !== null, dirty: s.tree === null ? null : 'clean', diskOid: null, published: false, keepDb: false };
+  // #13712: `T` holds the page's last write and yet has the file of its last import: a later commit undid the write, so it no longer proves the page.
+  const undone = s.writesInHead === true && !s.openWork && s.attested?.hash != null && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash
+    && s.level !== null && !!s.record?.blobOids.includes(s.level);
+  return { ...s, present: s.tree !== null, dirty: s.tree === null ? null : 'clean', diskOid: null, published: false, keepDb: false, ...(undone ? { attested: null } : {}) };
 }
 
 /**
@@ -297,12 +312,12 @@ export function committedOnlyState(s: SyncPathState): SyncPathState {
  */
 function gitWins(s: SyncPathState): Matched {
   const verdict = gitVerdict(committedOnlyState(s));
-  const before = afterHold(s).cls;
+  const before = afterHold(s, true).cls;
   return verdict.cls === before ? verdict : { ...verdict, gitWins: before };
 }
 
 function gitVerdict(state: SyncPathState): Matched {
-  const rest = afterHold(state);
+  const rest = afterHold(state, true);
   const wins = (match: Matched): Matched => match;
   switch (rest.cls) {
     // G8a: a page no import record proves (legacy_unverified, typically the unknown side of a held drift) takes the commit too.
@@ -315,7 +330,7 @@ function gitVerdict(state: SyncPathState): Matched {
     case 'db_ahead': return rest.sub === 'pending' || state.dbOnly === true ? rest : wins({ cls: 'import', settled: false, action: 'import' });
     case 'delete': case 'delete_drift':
       if (state.originEvidence === undefined || rest.uncommitted === 'storage_invalid') return rest;
-      if (state.originEvidence !== 'committed') return wins({ cls: 'kept', settled: true, action: 'none' });
+      if (state.originEvidence !== 'committed' && !state.movedTo) return wins({ cls: 'kept', settled: true, action: 'none' });
       return rest.cls === 'delete' ? rest : wins({ cls: 'delete', settled: false, action: 'delete' });
     default: return rest;
   }

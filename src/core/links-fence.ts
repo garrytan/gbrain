@@ -195,17 +195,48 @@ function absorbRow(row: LinksFenceRow, other: LinksFenceRow): LinksFenceRow | nu
 /** Whether a row under one of the target's old names is a link to the target (`oldNameLinks`), not to a later page of that name. */
 type SameLink = (row: LinksFenceRow) => boolean;
 
+/** Whether `row`'s dates name another period than `stored` holds: one after its end, one before its start, or, for an event, another day. */
+function namesAnotherPeriod(stored: LinksFenceRow, row: LinksFenceRow, event: boolean): boolean {
+  if (row.validFrom && row.validFrom === stored.validFrom) return false;
+  if (event && row.validFrom && stored.validFrom) return true;
+  if (row.validFrom && stored.validUntil && row.validFrom >= stored.validUntil) return true;
+  return !!row.validUntil && !!stored.validFrom && (row.validFrom ? row.validUntil <= stored.validFrom : row.validUntil < stored.validFrom);
+}
+
+/**
+ * The stored row `row` updates, or undefined when its dates name another period than each stored one (#13059). A row
+ * holds one period; a further one has the source `manual-2`, `manual-3`. Of several that fit, the last that started by
+ * the given day. A row under an old name of the target is one only when the result states all it did (`absorbRow`).
+ */
+function periodRow(rows: readonly LinksFenceRow[], row: LinksFenceRow, toTarget: SameLink, event: boolean): LinksFenceRow | undefined {
+  const numbered = (source: string) => source.startsWith(`${row.source}-`) && /^([2-9]|[1-9]\d+)$/.test(source.slice(row.source.length + 1));
+  const fits = rows.filter(r => toTarget(r) && r.type === row.type && (r.source === row.source || numbered(r.source))
+    && !namesAnotherPeriod(r, row, event) && (r.to === row.to || absorbRow(row, r)))
+    .sort((a, b) => (a.validFrom ?? '').localeCompare(b.validFrom ?? '') || Number(a.to === row.to) - Number(b.to === row.to));
+  const day = row.validFrom ?? row.validUntil;
+  if (day) return fits.findLast(r => (r.validFrom ?? '') <= day) ?? fits[0];
+  return fits.find(r => r.to === row.to && r.source === row.source) ?? fits.find(r => r.source === row.source) ?? fits.at(-1);
+}
+
 /**
  * Add the row keyed (to, type, source), or update it: an empty context or an omitted date keeps the stored one.
  * A row under one of the target's old names (`aliases`) is the same link: it takes the new values when no row has the
  * current name, and is folded into the written row, as long as that row then states everything it did. One that states
  * another period or note stays as it is, beside the row this writes.
- * An identical row leaves the body unchanged (`changed` false).
+ * Dates of another period than the stored one go into a row of their own (`periodRow`); the returned row has its source.
+ * An identical row leaves the body unchanged (`changed` false). `replaced` holds the stored dates the given ones took the place of.
  */
-export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true): { body: string; changed: boolean; row: LinksFenceRow } {
+export function upsertLinksFenceRow(body: string, given: LinksFenceRow, aliases: readonly string[] = [], sameLink: SameLink = () => true, event = false): { body: string; changed: boolean; row: LinksFenceRow; replaced?: Pick<LinksFenceRow, 'validFrom' | 'validUntil'> } {
   const rows = rewritableRows(body);
-  const matches = rows.filter(r => (r.to === row.to || (aliases.includes(r.to) && sameLink(r))) && r.type === row.type && r.source === row.source);
-  const existing = matches.find(r => r.to === row.to) ?? matches.find(r => absorbRow(row, r));
+  const toTarget = (r: LinksFenceRow) => r.to === given.to || (aliases.includes(r.to) && sameLink(r));
+  const existing = periodRow(rows, given, toTarget, event);
+  const others = rows.filter(r => r !== existing && toTarget(r) && r.type === given.type);
+  let source = existing?.source ?? given.source;
+  if (others.some(r => r.to === given.to && r.source === source)) {
+    for (let n = 2; others.some(r => r.source === source); n++) source = `${given.source}-${n}`;
+  }
+  const row = { ...given, source };
+  const matches = rows.filter(r => toTarget(r) && r.type === row.type && r.source === row.source);
   const validFrom = row.validFrom ?? existing?.validFrom;
   const validUntil = row.validUntil ?? existing?.validUntil;
   let next: LinksFenceRow = { to: row.to, type: row.type, source: row.source, context: row.context || existing?.context || '',
@@ -214,14 +245,16 @@ export function upsertLinksFenceRow(body: string, row: LinksFenceRow, aliases: r
   if (problem) throw new LinksFenceRewriteRefusal([`LINKS_ROW_INVALID: ${problem}`]);
   const folded = new Set<LinksFenceRow>();
   for (const other of matches) {
-    const merged = other === existing ? null : absorbRow(next, other);
+    const merged = other === existing || namesAnotherPeriod(other, next, event) ? null : absorbRow(next, other);
     if (!merged) continue;
     next = merged;
     folded.add(other);
   }
   if (existing && !folded.size && renderLinksFence([existing]) === renderLinksFence([next])) return { body, changed: false, row: next };
   const updated = existing ? rows.flatMap(r => (r === existing ? [next] : folded.has(r) ? [] : [r])) : [...rows, next];
-  return { body: replaceOrInsertLinksFence(body, renderLinksFence(updated)), changed: true, row: next };
+  const replaced = { ...(existing?.validFrom && existing.validFrom !== next.validFrom ? { validFrom: existing.validFrom } : {}),
+    ...(existing?.validUntil && existing.validUntil !== next.validUntil ? { validUntil: existing.validUntil } : {}) };
+  return { body: replaceOrInsertLinksFence(body, renderLinksFence(updated)), changed: true, row: next, ...(Object.keys(replaced).length ? { replaced } : {}) };
 }
 
 /** Remove the rows to `to` (or its unshadowed `aliases`, optionally only one type and/or source). The fence stays, empty, when no row is left. */
@@ -240,6 +273,12 @@ export function maskLinksFence(body: string): string {
   const at = locateLinksFence(body);
   if (!at) return body;
   return body.slice(0, at.start) + body.slice(at.start, at.end).replace(/[^\n]/g, ' ') + body.slice(at.end);
+}
+
+/** The body without its `## Links` section: the fence and the heading right above it. */
+export function stripLinksSection(body: string): string {
+  const at = locateLinksFence(body);
+  return at ? body.slice(0, at.start).replace(/(^|\n)##[ \t]+Links[ \t]*\r?\n\s*$/i, '$1') + body.slice(at.end) : body;
 }
 
 /** The page section that holds the fence: compiled_truth, unless only the timeline has one. */

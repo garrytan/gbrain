@@ -17,14 +17,14 @@ const LIMIT_MOST = 100;
 const PARAMS = ['entity', 'question', 'query', 'since', 'until', 'include_undated', 'include_expired', 'grep', 'limit', 'budget_tokens', 'budget_policy', 'max_chars', 'source_id', 'source_ids', 'include_meta'];
 
 /** A fact as the engine tells it. What it says about where it is from is there only for whoever may read all that it was made from. */
-interface Told {
-  fact_id: string; fact: string; kind: string; source_id: string; entity_slug: string | null; page: string | null; visibility: string; confidence: number;
+export interface Fact {
+  fact_id: string; fact: string; kind: string; source_id: string; entity_slug: string | null; page: string | null; visibility: string; confidence: number; trust_tier: string;
   valid_from: string | null; valid_until: string | null; expired_at: string | null; created_at: string | null; superseded_by: string | null;
   said: { source?: string; context?: string; notability?: string; attributed_to?: string } | null; relevance?: number;
 }
-interface Recalled { facts: Told[]; could_be?: Array<{ source_id: string; entity_slug: string }>; no_words?: boolean }
+interface Recalled { facts: Fact[]; could_be?: Array<{ source_id: string; entity_slug: string }>; no_words?: boolean }
 
-export interface RecallAnswer { answer: Record<string, unknown> & { facts: ReturnType<typeof shown>[] }; notices: string[]; meta?: Record<string, unknown> }
+export interface RecallAnswer { answer: Record<string, unknown> & { facts: ReturnType<typeof shown>[] }; notices: string[]; /** The pages in it, as `query` gives them. */ pages?: QueryAnswer; meta?: Record<string, unknown> }
 
 /** A day or a moment without a zone is in UTC, as the engine reads it. */
 export function iso(text: string | null): string | null {
@@ -33,7 +33,7 @@ export function iso(text: string | null): string | null {
   return Number.isNaN(at.getTime()) ? text : at.toISOString();
 }
 
-function shown({ said, valid_from, valid_until, expired_at, created_at, ...f }: Told) {
+function shown({ said, valid_from, valid_until, expired_at, created_at, ...f }: Fact) {
   const source = said?.source ?? null;
   return {
     id: f.fact_id, ...f, notability: said?.notability ?? null, valid_from: iso(valid_from), valid_until: iso(valid_until), expired_at: iso(expired_at), created_at: iso(created_at),
@@ -130,7 +130,8 @@ export async function runRustNextRecall(config: GBrainConfig, given: Caller, par
   // Only what is about a page that is still there.
   const there = new Set(left.map(key));
   const facts_of = (all?.meta.saved_facts as Array<{ source_id: string; slug: string }> | undefined)?.filter(f => there.has(`${f.source_id}\n${f.slug}`));
-  return { answer: kept, notices: all ? noticesOf({ ...all, rows: left, meta: { ...all.meta, saved_facts: facts_of, saved_facts_more: undefined } }) : [], ...(all ? { meta: all.meta } : {}) };
+  const found = all && { ...all, rows: left, meta: { ...all.meta, saved_facts: facts_of, saved_facts_more: undefined } };
+  return { answer: kept, notices: found ? noticesOf(found) : [], ...(found ? { pages: found } : {}), ...(all ? { meta: all.meta } : {}) };
 }
 
 /** `gbrain recall`, with the flags that this engine can answer. The others are refused by name. */

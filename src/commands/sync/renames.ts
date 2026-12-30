@@ -13,11 +13,10 @@ import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { carryPageRecords } from '../../core/page-state/carry-records.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
+import { sameReaders } from '../../core/persistence/same-readers.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
-  resolveSlugsForRemovedPaths,
   refusedRemovedPathMessage,
-  resolveRemovedPathSlug,
   isPathSafe,
 } from '../../core/sync-git.ts';
 import {
@@ -31,8 +30,9 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
+import { resolveOwnPages } from './stale-page-origins.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, holdRefusedImport, holdRenameDestination, holdPagelessRename, keepsItsPage, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -41,7 +41,7 @@ import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
 
-type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'company' | 'syncScopeRelPath'>;
 
 type RenameContext = {
   renameOpts: { sourceId: string } | undefined;
@@ -175,7 +175,8 @@ export async function runRenamesPhase(
           return await partial(run, plan, 'timeout');
         }
         const batch = fromPaths.slice(i, i + DELETE_BATCH_SIZE);
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid);
+        // #13778: nor does a page move that records no file and has another text than the renamed file.
+        const resolution = await resolveOwnPages(engine, plan, sid, batch, 'was renamed', keepsItsPage(plan.holds, plan.syncImportRoot, filtered.renamed));
         for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
         for (const [p, s] of resolution.slugs) fromSlugByPath.set(p, s);
       }
@@ -205,6 +206,13 @@ export async function runRenamesPhase(
 
 /** #12406: a from-path outside the source's folder (preflight.ts spells it `../…`) names no page of the source. */
 const outsideSource = (from: string): boolean => from.startsWith('../');
+
+/** The page of a renamed file in the default source. */
+async function ownPage(engine: BrainEngine, plan: RenamePlan, from: string): Promise<string | undefined> {
+  const { slugs, refused } = await resolveOwnPages(engine, plan, DEFAULT_SOURCE_ID, [from], 'was renamed');
+  for (const r of refused) serr(refusedRemovedPathMessage(r));
+  return slugs.get(from);
+}
 
 /** One rename: cheap updateSlug, destination re-import, reconcile, sentinel and checkpoint bookkeeping. */
 async function applyRename(
@@ -238,9 +246,12 @@ async function applyRename(
   // could otherwise return a DIFFERENT source's row sharing this
   // source_path, licensing the wrong (or a foreign) slug for a
   // default-scoped rename.
-  const oldSlug = outsideSource(from) ? undefined : opts.sourceId
+  const fromSlug = outsideSource(from) ? undefined : opts.sourceId
     ? fromSlugByPath.get(from)
-    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr);
+    : await ownPage(engine, plan, from);
+  // #12522: the deleted page of another file at that name is not this file's: this file was skipped and has no page.
+  const named = fromSlug === undefined ? null : await engine.getPage(fromSlug, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, includeDeleted: true });
+  const oldSlug = named?.deleted_at && named.source_path && named.source_path !== from ? undefined : fromSlug;
   // The new path doesn't yet have a row, so resolve from path only.
   const newSlug = resolveSlugForPath(to);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `to` is a git-diff rename path; the joined path is read only after the same isPathSafe(filePath, gitContextRoot) realpath containment check the import below applies
@@ -259,9 +270,9 @@ async function applyRename(
   // is screened before the old page's slug or origin moves; it is held with its
   // pending rename origin and revision guard intact, and the old page stays whole.
   if (await holdRenameDestination(engine, holds, {
-    from, to, filePath, oldSlug, activePack: syncActivePack,
+    from, to, root: syncImportRoot, filePath, oldSlug, activePack: syncActivePack,
     classicDest, isPathSafe: isPathSafe(filePath, gitContextRoot),
-  })) {
+  }) || (holds && (!named || oldSlug === undefined) && await holdPagelessRename(engine, holds, syncImportRoot, from, to))) {
     await markCompleted(run, to);
     progress.tick(1, newSlug);
     return undefined;
@@ -413,7 +424,7 @@ async function holdUnexpectedReconcileFailure(engine: BrainEngine, holds: Legacy
  */
 async function reconcileRenameFallback(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'holds'>,
+  plan: Pick<SyncPlan, 'opts' | 'holds' | 'manifest' | 'modePath'>,
   ctx: Pick<RenameContext, 'slugLiveness' | 'renameOldSlugs' | 'renameSentinelAlreadyOpen'>,
   from: string,
   to: string,
@@ -433,7 +444,8 @@ async function reconcileRenameFallback(
   //      `imported`, or an errorless `skipped` AT the new slug. Identity
   //      dedup can skip against the OLD row (result.slug === oldSlug),
   //      in which case nothing landed at newSlug and deleting the old
-  //      row would destroy the only copy.
+  //      row would destroy the only copy. A `slug_collision` skip names the
+  //      new slug too, but another live file owns the page there (#12522).
   //   2. Locate the stale row POSITIVELY by `source_path = from`, never
   //      by the oldSlug guess — after a collision, a path-derived
   //      fallback slug could name an unrelated (e.g. manually curated)
@@ -451,7 +463,7 @@ async function reconcileRenameFallback(
   let reconcileFailed = false;
   if (!renameApplied && importResult !== undefined) {
     const destMaterialized = importResult.status === 'imported' ||
-      (importResult.status === 'skipped' && !importResult.error && importResult.slug === newSlug);
+      (importResult.status === 'skipped' && !importResult.error && importResult.slug === newSlug && importResult.skip_reason !== 'slug_collision');
     if (destMaterialized) {
       // Hoisted above the try so the failure record can name the exact
       // row `gbrain delete` should remove when the DELETE itself failed
@@ -554,14 +566,19 @@ async function reconcileRenameFallback(
             // #5431: the stale row is the renamed page's old identity; its
             // edges, timeline and versions move to the row that materialized
             // at the destination (deduplicated on the links key) before the
-            // row itself is soft-deleted.
-            const movedOn = await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug);
+            // row itself is soft-deleted. They stay on it, past the cleanup, when the two pages have different readers.
+            const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+            const [stale, fresh] = [await engine.getPage(s, { sourceId }), await engine.getPage(newSlug, { sourceId })];
+            const apart = stale && fresh && !await sameReaders(engine, stale.id, fresh.id);
+            const movedOn = apart ? undefined : await carryRenameIdentity(engine, sourceId, s, newSlug);
             // #4587: soft-delete the stale claimant (72h recovery) —
             // candidates come from activeSlugsBySourcePath, so every s
             // is an ACTIVE row and the flip always applies. Same scope
             // fallback updateSlug/renameOpts use ('default' when the
             // caller threads no sourceId).
-            await softDeleteSyncPages(engine, [s], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, movedOn });
+            await softDeleteSyncPages(engine, [s], { sourceId, movedOn, ...(apart ? { keep: true } : {}) });
+            const pair = apart ? plan.manifest.renamed.find(pair => plan.modePath(pair.from) === from && plan.modePath(pair.to) === to) : undefined;
+            if (pair) (plan.manifest.downgradedRenames ??= []).push({ from: pair.from, to: pair.to, similarity: pair.similarity ?? 100, reason: 'access_differs' });
             deletedSlugs.add(s); // never hand a deleted slug to auto-embed
             serr(`  [sync] rename reconciled: soft-deleted stale row ${s} (recoverable 72h; ${from} -> ${to} fell back to add).`);
           }

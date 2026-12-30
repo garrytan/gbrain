@@ -13,10 +13,11 @@ import { assertFenceRewritable, escapeFenceCell, FenceRewriteRefusal, isSeparato
 import { locateOutsideCode } from '../fence-scan.ts';
 import {
   FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
-  HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
+  HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replacedFact, replaceOrInsertFactsFence, upsertFactRow,
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import type { ClaimOrigin } from './claim-origin.ts';
 import { strikeFactsFenceRows } from './withdrawal-overlay.ts';
 
 type NumberedRow = NewFactRow & { rowNum: number };
@@ -95,6 +96,31 @@ export function setFactRowVisibility(body: string, rowNum: number, to: (fact: Pa
   const next = body.slice(0, beginIdx) + lines.join('\n') + body.slice(endIdx);
   const after = parseFactsFenceFor(next, opts);
   return after.warnings.length === 0 && after.facts.length === parsed.facts.length && sameRows(parsed.facts.map(fact => fact === target ? { ...fact, visibility } : fact), after, new Set()) ? next : null;
+}
+
+/**
+ * `endFactRow` on the section of `page` that holds the fact: above the `<!-- timeline -->` marker, else below it
+ * (#13338). Both tables can use the number, so the row has to state the fact. Null when no section holds it.
+ */
+export function endFactRowInPage<T extends { compiled_truth: string | null; timeline?: string | null }>(page: T, rowNum: number, end: (fact: ParsedFact) => ParsedFact,
+  opts: FactsFenceParseOpts & { fact: IndexedFact }): T | null {
+  for (const key of ['compiled_truth', 'timeline'] as const) {
+    const next = endFactRow(page[key] ?? '', rowNum, end, opts);
+    if (next !== null) return { ...page, [key]: next };
+  }
+  return null;
+}
+
+/** `body` with the note of row `rowNum` naming `origin`, or none (claim-origin.ts); every other line and cell stays. Null when the table cannot be read or no longer holds the row. */
+export function noteFactRow(body: string, rowNum: number, origin: ClaimOrigin | undefined, opts?: FactsFenceParseOpts): string | null {
+  const parsed = parseFactsFenceFor(body, opts);
+  const target = parsed.facts.find(fact => fact.rowNum === rowNum);
+  if (parsed.warnings.length > 0 || !target || hasRepeatedSectionFactsFence(body)) return null;
+  const { beginIdx, endIdx } = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  const blockEnd = endIdx + FACTS_FENCE_END.length;
+  const next = body.slice(0, beginIdx) + strikeFactsFenceRows(body.slice(beginIdx, blockEnd), new Map([[rowNum, { ...target, origin }]]), true) + body.slice(blockEnd);
+  const after = parseFactsFenceFor(next, opts);
+  return after.warnings.length === 0 && after.facts.find(fact => fact.rowNum === rowNum)?.origin === origin && sameRows(parsed.facts, after, new Set([rowNum])) ? next : null;
 }
 
 /** `body` with `rows` added after the last line of its facts table, which holds other text too. Throws `FenceRewriteRefusal` when that cannot keep the rows it has. */
@@ -192,7 +218,7 @@ export function factRowEditor<T extends { compiled_truth: string; timeline: stri
         const parsed = parseFactsFenceFor(current[key], opts);
         if (!parsed.facts.some(fact => fact.rowNum === rowNum)) continue;
         const next = hasRepeatedFactsFenceMarker(current[key]) ? null : endFactRow(current[key], rowNum,
-          fact => ({ ...fact, active: false, ...(by === null ? { context: 'superseded' } : { supersededBy: by, context: `superseded by #${by}` }), ...(validUntil ? { validUntil } : {}) }), opts);
+          fact => replacedFact(fact, by, validUntil), opts);
         if (next === null) throw new FenceRewriteRefusal('facts', parsed.warnings);
         current = { ...current, [key]: next };
         return;

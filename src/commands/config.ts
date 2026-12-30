@@ -1,3 +1,5 @@
+import { switchWord } from '../core/config-switches.ts';
+import { paidSwitchLine, switchValueOrExit } from './config/switch-value.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, loadConfigWithEngine } from '../core/config.ts';
@@ -79,6 +81,7 @@ const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   'migrate.graduation', 'doctor.default_budget_ms', // #6803: the CLI doctor reads it pre-connect (commands/doctor/default-budget.ts)
   'minions.terminal_hook', // #7242: a command the worker runs; local file plane only, never the shared DB plane (minions/terminal-hook.ts)
   'spend.hook', // a program every paid model call asks first; local file plane only (core/spend-hook/setting.ts)
+  'gskills.install', // setup and post-upgrade read it engine-free (commands/setup-gskills.ts)
   'mcp_surface', 'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: serve / setup read them engine-free
   // GST-3849: the Google token socket reads them engine-free; the broker's own uid owns this file (core/google-socket/config.ts)
   'google.mint_socket', 'google.broker_act', 'google.broker_allow_root_gateway', 'google.socket_peers', 'google.broker_joint_probe',
@@ -212,9 +215,9 @@ async function effectiveEmbeddingDisabled(engine: BrainEngine): Promise<{ value:
   const file = (await hostBrainSelected()) ? loadConfig()?.embedding_disabled : undefined;
   const db = await engine.getConfig(EMBEDDING_DISABLED_KEY);
   if (file === undefined && db === null) return null;
-  const value = file === true || db === 'true';
+  const value = file === true || switchWord(EMBEDDING_DISABLED_KEY, db) === true;
   const planes = `file: ${file === undefined ? 'unset' : String(file)}, db: ${db ?? 'unset'}`;
-  const agree = db === null || file === undefined || String(file === true) === db;
+  const agree = db === null || file === undefined || (file === true) === switchWord(EMBEDDING_DISABLED_KEY, db);
   return { value, note: agree
     ? `effective value (${planes}); either plane's true turns embedding off`
     : `planes disagree (${planes}); embedding stays off while either says true. Re-sync: gbrain config set ${EMBEDDING_DISABLED_KEY} <true|false>` };
@@ -292,8 +295,8 @@ export function redactConfigValue(key: string, value: string): string {
   // Both scheme spellings — the old local regex only matched postgresql://,
   // so a postgres:// DSN's password echoed in the clear. redactPgUrl is the
   // canonical single home (drops the whole userinfo, both schemes).
-  if (/postgres(ql)?:\/\//.test(value)) return redactPgUrl(value);
   if (isSensitiveConfigKey(key)) return '***';
+  if (/postgres(ql)?:\/\//i.test(value)) return redactPgUrl(value);
   // #8920: userinfo (user:pass@) in a URL of any other scheme; an `@` after the host (a path, query or fragment) is not userinfo.
   return value.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi, '$1***@');
 }
@@ -341,9 +344,10 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
     process.exit(1);
   }
+  (await import('./config/host-connection-keys.ts')).refuseHostConnectionKeyForMount(key);
   const { configPath, isThinClient, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  const cfg = (readConfigFileStrict(configPath) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
+  const cfg = (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
     console.error('[config] this machine is a thin client (remote MCP) — a local database_url would conflict with the remote setup.');
     console.error('[config] To convert it to a local brain deliberately: gbrain init --url <conn> --force');
@@ -386,6 +390,7 @@ export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
   (await import('./config/extra-words.ts')).refuseExtraConfigWords(args);
   if (args[1]?.startsWith('skills.resolver.') || args[1]?.startsWith('skills.follow.') || args[1] === 'skills.save_dir') return runSkillResolverKey(args);
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return true;
+  if (/^(search|context)\./.test(args[1] ?? '') && await hostBrainSelected() && await (await import('../cli/rust-next/config.ts')).runRustNextConfig(args)) return true;
   if (args[0] !== 'set') return false;
   const key = args[1];
   const value = args.slice(2).find((a) => !a.startsWith('-'));
@@ -433,12 +438,9 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   if (key.startsWith('loops.')) (await import('./config/loops-values.ts')).refuseInvalidLoopsConfigValue(key, value);
   if (key === 'mcp.answer_bytes') { const err = (await import('../core/search/answer-size.ts')).answerBytesValueProblem(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'mcp.paid_calls_off') { const err = await (await import('./config/paid-calls-off-value.ts')).paidCallsOffValueRefusal(engine, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
-  if (key === 'google.gmail.redact_credentials') { const err = (await import('../core/google/gmail-redact.ts')).gmailRedactValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
-  if (key === 'google_contacts.identity_links') { const err = (await import('../core/google/contact-identity.ts')).googleContactsIdentityLinksValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'dream.claim_conflicts.mode') { const err = (await import('../core/facts/claim-conflicts.ts')).claimConflictsModeRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key.startsWith('recall.')) { const err = (await import('../core/facts/recall-config.ts')).recallConfigValueRefusal(key, value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'sync.slug_conflicts.auto_remove') { const err = (await import('../core/repair/slug-autoheal.ts')).slugAutoRemoveValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
-  if (key === 'sync.origin_twins.auto_resolve') { const err = (await import('../core/repair/origin-twins-heal.ts')).originAutoResolveValueRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'sync.repo_path') { const err = (await import('../core/sync-config-keys.ts')).syncRepoPathRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key === 'cycle.purge.mcp_request_log_retention_days') { const err = (await import('../core/mcp-request-log-retention.ts')).mcpLogRetentionRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   if (key.startsWith('search.')) (await import('./config/keyword-timeout-value.ts')).refuseInvalidKeywordTimeoutValue(key, value);
@@ -476,12 +478,12 @@ async function refuseInvalidChronicleValue(key: string, value: string, force: bo
 }
 
 /**
- * #5876: an explicit `config set auto_chronicle` answers the default-on change, which clears the
- * durable doctor/advisor `auto_chronicle_default_on` notice. Best-effort: the value already persisted.
+ * #5876: an explicit `config set auto_chronicle` answers the default-on change, so the one-time
+ * upgrade notice does not print. Best-effort: the value already persisted.
  */
 async function acknowledgeAutoChronicle(engine: BrainEngine, value: string): Promise<void> {
   const { CHRONICLE_ACK_KEY, autoChronicleSetting } = await import('../core/chronicle/config.ts');
-  try { await engine.setConfig(CHRONICLE_ACK_KEY, new Date().toISOString()); } catch { /* the notice stays; harmless */ }
+  try { await engine.setConfig(CHRONICLE_ACK_KEY, new Date().toISOString()); } catch { /* the notice prints once; harmless */ }
   if (autoChronicleSetting(value) === 'on') {
     console.log('Automatic event extraction is on: each eligible new or changed meeting, conversation or calendar page gets one paid chat call, bounded by chronicle.job_budget_usd per page and chronicle.auto_daily_limit per day.');
     console.log('To turn it off: gbrain config set auto_chronicle false');
@@ -509,7 +511,7 @@ async function setFileWriteWait(cfg: GBrainConfig, value: string, saveConfig: (c
 async function loadConfigStrictForWrite() {
   const { configPath, saveConfig } = await import('../core/config.ts');
   const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
-  return { cfg: (readConfigFileStrict(configPath) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
+  return { cfg: (readConfigFileStrict(configPath, { emptyIsAbsent: true }) ?? { engine: 'pglite' }) as unknown as Parameters<typeof saveConfig>[0], saveConfig };
 }
 
 async function setFilePlaneKey(key: string, value: string, tail: string[]): Promise<void> {
@@ -605,6 +607,14 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
       process.exit(1);
     }
     cfg.secrets = { ...(cfg.secrets ?? {}), on_write: value };
+    saveConfig(cfg);
+    console.log(`Set ${key} = ${value} (file plane: ~/.gbrain/config.json)`);
+  } else if (key === 'gskills.install') {
+    if (value !== 'on' && value !== 'off') {
+      console.error(`[config] ${key} must be on (the default: a new install gets GSkills, an existing one is offered it once) or off (gbrain never adds or offers it)`);
+      process.exit(1);
+    }
+    cfg.gskills = { ...(cfg.gskills ?? {}), install: value };
     saveConfig(cfg);
     console.log(`Set ${key} = ${value} (file plane: ~/.gbrain/config.json)`);
   } else if (key === 'backup.check_enabled') {
@@ -1066,7 +1076,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       console.error(`[config] Nothing was written.`);
       process.exit(1);
     }
-    const value = tail.find(a => !a.startsWith('-')) ?? args[2];
+    const value = switchValueOrExit(key, tail.find(a => !a.startsWith('-')) ?? args[2]);
 
     // Bootstrap hook-lane keys are FILE-plane canonical: they are read by
     // engine-free processes (the harness hook children and the detached
@@ -1179,7 +1189,9 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         // mount must not opt the host's conversations into banking.
         console.log(`[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only; the mount's serve reads the DB plane).`);
       }
+      let wasOff = false;
       try {
+        wasOff = await engine.getConfig('memory.auto_writeback') === 'off';
         await engine.setConfig(key, normalized);
       } catch (e) {
         // Non-zero exit (adversarial review, this wave): the serve-side gate
@@ -1195,6 +1207,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       if (key === 'memory.auto_writeback' && normalized !== 'off') {
         console.log('Ambient writeback enabled. Running stdio serves pick it up on restart; HTTP serves on the next request.');
         console.log('To install the managed harness instruction blocks: gbrain bootstrap harness --yes');
+        if (wasOff) console.log((await import('../core/facts/writeback-config.ts')).WRITEBACK_OPEN_SESSION_NOTE);
       }
       if (key === 'memory.auto_writeback' && normalized === 'off') {
         // The off switch gates instructions + extraction immediately, but
@@ -1343,14 +1356,6 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         );
         process.exit(1);
       }
-    }
-
-    // #5363: the consolidate phase falls back to 0.85 on a malformed value;
-    // refuse it here, where the operator can fix it.
-    if (key === 'cycle.consolidate.cluster_threshold') {
-      const { parseClusterThreshold } = await import('../core/cycle/phases/consolidate.ts');
-      try { parseClusterThreshold(value); }
-      catch (error) { console.error(`[config] ${(error as Error).message}`); process.exit(1); }
     }
 
     // #5461: think falls back to the default budget on a malformed value (and warns); refuse it here.
@@ -1525,6 +1530,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     if (isLegacyModelKey(key)) await reportLegacyModelWrite(engine, key, value, tail.includes('--json'));
     else console.log(`Set ${key} = ${redactConfigValue(key, value)}`);
     await reportPaidSwitch();
+    const paid = paidSwitchLine(key, value);
+    if (paid) console.log(paid);
     if (key === 'facts.default_visibility') await restampVisibilityPosture(value);
 
     // v0.40.3.0 (D3 + Phase 2B): mode-switch UX. Fires only on

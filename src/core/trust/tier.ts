@@ -165,22 +165,14 @@ export function guessKeepsFact(writerOrigin: unknown, targetWriteOrigin: unknown
   return isGuessOrigin(writerOrigin) && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
 }
 /**
- * The same for one `remember`, where a save that names no origin may be a guess too. It ends such a fact only when it
- * names it (`replaces`), or repeats a claim that names no origin either (it links or types the copy). `user_said` ends any.
+ * The same for one `remember`: two facts that only sound alike may both be true, so what the user may have said ends only
+ * when the save names it (`replaces`). A save of the same claim takes its place when the user says it, or when neither names an origin.
  */
 export function saveKeepsFact(save: { origin: unknown; named: boolean; sameClaim: boolean }, targetWriteOrigin: unknown): boolean {
-  if (save.origin === 'user_said') return false;
+  if (save.origin === 'user_said') return !save.named && !save.sameClaim && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
   if (guessKeepsFact(save.origin, targetWriteOrigin)) return true;
   const target = storedContentOrigin(targetWriteOrigin);
   return !isGuessOrigin(save.origin) && !isGuessOrigin(target) && !save.named && !(save.sameClaim && target === null);
-}
-/** The same between two stored rows, for the nightly consolidation. A row of a page's own table, or one gbrain derived or synced, still dates the older one's end. */
-export function laterRowKeepsFact(laterWriteOrigin: unknown, targetWriteOrigin: unknown): boolean {
-  const later = storedContentOrigin(laterWriteOrigin);
-  if (guessKeepsFact(later, targetWriteOrigin)) return true;
-  const stored = typeof laterWriteOrigin === 'string' ? safeJson(laterWriteOrigin) : laterWriteOrigin;
-  const channel = (stored as { channel?: unknown } | null | undefined)?.channel;
-  return later === null && typeof channel === 'string' && /^(?:mcp|cli):remember$/.test(channel) && !isGuessOrigin(storedContentOrigin(targetWriteOrigin));
 }
 function safeJson(text: string): unknown { try { return JSON.parse(text); } catch { return null; } }
 /** `guessKeepsFact` in SQL for row `alias`, with the writer's origin read from the transaction's declared write origin. */
@@ -207,6 +199,10 @@ export interface WriteOrigin {
   connector?: string;
   source_uri?: string;
   request_id?: string;
+  /** The write whose page row stated this fact, saved before it had a page (facts/adopt-stated-facts.ts). */
+  stated_by?: string;
+  /** The configured model that read the conversation (`extract-conversation-facts`), so its facts can be taken back by model. */
+  model?: string;
   /** #7656: an index-existing trust release whose preview showed and bound the cell fields it raised (doctor trust_release_unpreviewed_fields). */
   fields_previewed?: true;
   taint_inputs?: TaintInput[];

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, HOLDING_FACTS_COLUMNS, factsHeaderLayout, factsRowProblem, parseFactsFence, parseFactsFenceFor, renderFactsTable, type FactsFenceColumn, type ParsedFact } from '../facts-fence.ts';
-import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells, plainDecimal } from '../fence-shared.ts';
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
+import { joinClaimOrigin } from './claim-origin.ts';
 
 export const WITHDRAWAL_MARKER_LIMIT = 16_384;
 export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, smallSourceChunks: 20_000, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
@@ -186,10 +187,10 @@ export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>):
 }
 
 /**
- * Strike the rows in `strikeRows` inside a facts fence that parses without warnings, keeping every other line, such as a
+ * Strike the rows in `strikeRows` (with `keepActive`, rewrite those that are still active) inside a facts fence that parses without warnings, keeping every other line, such as a
  * person's note, byte for byte. So does a row that is struck already, whose padding would otherwise set a page apart from its file.
  */
-export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
+export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>, keepActive = false): string {
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
@@ -255,11 +256,11 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
     if (!struck) { kept.push(line); continue; }
     const cr = line.endsWith('\r') ? '\r' : '';
     const before = cells.map(c => escapeFenceCell(c)), escaped = [...before];
-    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = keepActive && struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
-    if (contextCol >= 0 && struck.context !== undefined) {
+    if (contextCol >= 0 && (struck.context !== undefined || (keepActive && struck.active))) {
       while (escaped.length <= contextCol) escaped.push('');
-      escaped[contextCol] = escapeFenceCell(struck.context);
+      escaped[contextCol] = escapeFenceCell(joinClaimOrigin(struck.context, struck.origin));
     }
     kept.push(escaped.length === before.length && escaped.every((cell, at) => cell === before[at]) ? line : `| ${escaped.join(' | ')} |${cr}`);
   }
@@ -270,15 +271,9 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
 export function renderFactsFences(body: string): string {
   if (!body.includes('gbrain:facts:begin')) return body;
   for (const block of withdrawalFenceBlocks(body).reverse()) {
-    if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts) + body.slice(block.end);
+    if (!block.parsed.warnings.length) body = body.slice(0, block.start) + renderFactsTable(block.parsed.facts, { plainNumbers: true }) + body.slice(block.end);
   }
   return body;
-}
-
-/** `1.0` and `1.00` as `1`. Compared as text, because a number would round digits a person typed. */
-function plainDecimal(cell: string): string {
-  const text = cell.trim();
-  return /^\d+\.\d+$/.test(text) ? text.replace(/\.?0+$/, '') : text;
 }
 
 /** Every value of a facts fence by row and column, or null when it holds anything else, such as a note or a column gbrain doesn't know. */

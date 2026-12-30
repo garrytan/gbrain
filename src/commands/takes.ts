@@ -17,6 +17,7 @@
  * retains read/maintenance command parsing and presentation.
  */
 
+import { readSwitch } from '../core/config-switches.ts';
 import { normalizeSlug } from '../core/utils.ts';
 import { isWriteTargetContained, isHostAbsolutePath, msysToNativePath } from '../core/path-confine.ts';
 import { resolveSourceLocalFilePath } from '../core/markdown.ts';
@@ -431,7 +432,7 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
          JOIN takes t ON t.id = g.take_id
          JOIN pages p ON p.id = t.page_id
         WHERE p.deleted_at IS NULL
-        ORDER BY g.take_id, g.graded_at DESC
+        ORDER BY g.take_id, g.graded_at DESC, g.prompt_version COLLATE "C", g.judge_model_id COLLATE "C", g.evidence_signature COLLATE "C"
      ) latest
      WHERE ($1::text IS NULL OR verdict = $1)
        AND ($2::real IS NULL OR confidence >= $2)
@@ -785,8 +786,7 @@ async function cmdExtract(engine: BrainEngine, rest: string[]): Promise<void> {
   }
 
   // A12 consent gate.
-  const bootstrapEnabledCfg = await engine.getConfig('takes.bootstrap_enabled');
-  const bootstrapEnabled = bootstrapEnabledCfg === 'true' || bootstrapEnabledCfg === '1';
+  const bootstrapEnabled = await readSwitch(engine, 'takes.bootstrap_enabled', false);
   if (!bootstrapEnabled) {
     process.stderr.write(
       `takes-bootstrap is opt-in. Enable with:\n  gbrain config set takes.bootstrap_enabled true\nThen run it again with the user's approval (--yes).\n`,
@@ -954,7 +954,7 @@ async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
     process.stderr.write('Usage: gbrain takes revisit <slug>\n');
     process.exit(1);
   }
-  const { existsSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { appendFileSync, existsSync, readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
   const { execFileSync, spawnSync } = await import('node:child_process');
   const { loadConfig } = await import('../core/config.ts');
@@ -982,7 +982,7 @@ async function cmdRevisit(engine: BrainEngine, rest: string[]): Promise<void> {
   const existing = readFileSync(filePath, 'utf8');
   const marker = '\n<!-- gbrain:revisit -->\n';
   if (!existing.includes('<!-- gbrain:revisit -->')) {
-    writeFileSync(filePath, existing + marker);
+    appendFileSync(filePath, marker);
   }
   const editor = process.env.EDITOR || process.env.VISUAL || 'vi';
   process.stderr.write(`Opening ${filePath} in ${editor}...\n`);
@@ -1018,9 +1018,11 @@ async function cmdHorizon(engine: BrainEngine, args: string[]): Promise<void> {
       return;
     }
     for (const p of scan.proposed) console.log(`  take ${p.take_id}: ${p.horizon_date} (${p.basis}, "${p.phrase}")${p.replaces ? ` replaces ${p.replaces}` : ''}  ${p.claim}`);
+    for (const r of scan.retracted) console.log(`  take ${r.take_id}: remove ${r.horizon_date}, the claim states no such deadline  ${r.claim}`);
+    const removal = !scan.retracted.length ? '' : apply ? ` Removed ${scan.cleared} the claim does not state.` : ` ${scan.retracted.length} stored one(s) to remove.`;
     const tail = `${scan.kept_owner} owner horizon(s) kept, ${scan.unparsed} take(s) state no single deadline.`;
-    if (apply) console.log(`Wrote ${scan.written} stated horizon(s). ${tail}`);
-    else console.log(`${scan.proposed.length} stated horizon(s) to write. ${tail}${scan.proposed.length ? ' Write them with: gbrain takes horizon scan --apply' : ''}`);
+    if (apply) console.log(`Wrote ${scan.written} stated horizon(s).${removal} ${tail}`);
+    else console.log(`${scan.proposed.length} stated horizon(s) to write.${removal} ${tail}${scan.proposed.length || scan.retracted.length ? ' Write them with: gbrain takes horizon scan --apply' : ''}`);
     return;
   }
 

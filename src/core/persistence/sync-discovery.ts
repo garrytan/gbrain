@@ -1,3 +1,4 @@
+import { readSwitch } from '../config-switches.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
@@ -27,7 +28,7 @@ import { unboundBindCommand } from './unbound-source.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
-import { ownerUnavailableReason } from './owner-refusal.ts';
+import { lostOwnerHint, ownerUnavailableReason } from './owner-refusal.ts';
 import { sha256 } from './digest.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
 import { ERROR_CATALOGUE } from '../error-catalogue.ts';
@@ -61,6 +62,8 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   unownedDeletion?: boolean;
   /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
   keepWithTwin?: boolean;
+  /** #13241: Git renamed the deleted file onto the name of this live page, which gets everything that hangs on the deleted one. */
+  movedTo?: { slug: string; pageId: number; sourcePath: string; blobOid: string };
   /** #13015: live page whose deletion waits on this undone-rename revival (not a rename move). */
   undoneFrom?: SyncRename;
   /** G3: a strict source's entry; the freeze reads its commit alone and publication never compares the working tree. */
@@ -329,7 +332,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
       unbound
         ? `Source ${sourceId} has a checkout path (${source.local_path}) but no canonical owner, so it is database-only and there is no checkout to sync; nothing changed. `
           + `To make this host its owner (a brain-wide change: ask the user first), preview with gbrain sources writer claim ${sourceId} --path ${source.local_path} --dry-run --json, then ${unboundBindCommand(sourceId, source.local_path)}; afterwards run gbrain sync --no-pull --source ${sourceId}.`
-        : `Source ${sourceId} is archived, re-registered, or not bound to an active worktree owned by this host. Run its sync on the owner host that gbrain sources writer status --source ${sourceId} --json names; do not claim or transfer the source to make this host the owner.`,
+        : `Source ${sourceId} is archived, re-registered, or not bound to an active worktree owned by this host. Run its sync on the owner host that gbrain sources writer status --source ${sourceId} --json names; do not claim or transfer the source to make this host the owner.${reason === 'host_mismatch' ? ` ${lostOwnerHint(binding?.owner_host_id)}` : ''}`,
       { ...(reason ? { reason } : {}), ...(deterministic ? { retryable: false } : {}),
         fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Shows the owning host, binding state and incarnation of the source.' } });
@@ -534,7 +537,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const slicing = stage?.slice ?? null;
   const detached = !company && syncGit(gitRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).trim() === 'HEAD';
   // #6349: a staged run stops at a commit, so uncommitted working-tree changes wait for the stage that reaches HEAD.
-  const working = !company && !stage && (detached || (opts.workingTree ?? (await engine.getConfig('sync.include_working_tree') === 'true')));
+  const working = !company && !stage && (detached || (opts.workingTree ?? await readSwitch(engine, 'sync.include_working_tree', false)));
   // GBRA-150: a metafile is judged by the bytes this run imports (the target's blob, the checkout in working mode) or,
   // deleted, by the blob it was last synced from.
   const { scope, slugMode, nativeRoot, nativeGitRoot, eligible, excluded, includeHidden, sourcePath, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source }, opts, !!company,
@@ -737,8 +740,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (!slug && entry.action === 'import') slug = parseMarkdown(readSyncContent(discovered, entry), '').slug;
     if (!slug) throw opError('invalid_params', 'The imported file has no usable page slug.',
       `${entry.sourcePath} in ${sourceId} yields no page slug from its path or frontmatter; nothing was written. Rename the file or set a frontmatter slug and commit, then run gbrain sync --no-pull --source ${sourceId}.`);
-    if (!company && entry.action === 'import' && !origin && !isCodeFilePath(entry.sourcePath)) {
-      slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
+    if (!company && entry.action === 'import' && !origin) {
+      if (!isCodeFilePath(entry.sourcePath)) slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
       entry.slug = slug;
       claims.set(slug, [...(claims.get(slug) ?? []), entry]);
       continue;
@@ -848,7 +851,7 @@ async function matchDiscoveryLiveRename(
 ): Promise<boolean> {
   const { from, identityHead } = ctx.renamedFrom.get(ctx.gitPath(entry)) ?? {};
   const deletion = from === undefined ? undefined : [...ctx.deletions.values()].find(item => !ctx.retired.has(item) && ctx.gitPath(item) === from);
-  const moved = deletion?.pageId == null ? undefined : ctx.identities.find(page => page.id === deletion.pageId);
+  const moved = deletion?.pageId == null || deletion.unownedDeletion ? undefined : ctx.identities.find(page => page.id === deletion.pageId);
   const undone = async (pageId: number) => deletedId !== undefined && await undoesRename(ctx.engine, ctx.level, deletedId, pageId);
   if (deletion && moved && !ctx.deleted.has(moved.id) && moved.source_path != null) {
     if (await undone(moved.id)) return false;

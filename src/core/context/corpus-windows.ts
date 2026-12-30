@@ -34,7 +34,7 @@ import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { parseCorpusTurns, type CorpusTurn } from './corpus-turns.ts';
-import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { classifyNoiseTurn, holdsCommandText, projectSpansOntoSlice, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
@@ -83,7 +83,7 @@ export interface CorpusProgress {
   version: 1;
   generation: number;
   /** Every turn read so far, never shortened: a turn missing here is read and paid for again on every sweep. */
-  turns: Array<{ start: number; end: number; sha256: string }>;
+  turns: Array<{ start: number; end: number; sha256: string; /** #13131: the text typed after its slash command was read too. */ command_text?: true }>;
   continuation: { turn_sha256: string; stripped_offset: number } | null;
   windows_done: number;
   /** Stat of the snapshot whose every window finished; null while windows remain. */
@@ -307,7 +307,10 @@ async function readInSessionFile(full: string, turns: CorpusTurn[], source?: Cor
     if (!progress || (source && progress.source && (progress.source.id !== source.id || progress.source.incarnation !== source.incarnation))) continue;
     const saved = parseCorpusTurns(await readFile(file, 'utf8').catch(() => ''));
     const read = saved.slice(0, resumePoint(saved, { ...rewindNonTerminal(progress), generation: 0 }).turn);
-    if (read.length > 0 && read.length <= turns.length && read.every((t, i) => t.sha256 === turns[i].sha256)) return { turns: mergeTurns([], read), entity_slugs: progress.entity_slugs };
+    if (read.length > 0 && read.length <= turns.length && read.every((t, i) => t.sha256 === turns[i].sha256)) {
+      const whole = new Set(progress.turns.filter((t) => t.command_text).map((t) => t.sha256));
+      return { turns: mergeTurns([], read).map((t) => whole.has(t.sha256) ? { ...t, command_text: true } : t), entity_slugs: progress.entity_slugs };
+    }
   }
   return null;
 }
@@ -773,14 +776,18 @@ export async function runCorpusWindows(opts: {
   const now = Date.now();
   let sourceChanged = false;
   const turns = parseCorpusTurns(opts.raw);
-  const read = await readCorpusProgress(full) ? null : await readInSessionFile(full, turns, source);
+  const had = await readCorpusProgress(full);
+  // A progress that holds only turns captured under off has read nothing yet.
+  const read = had && had.turns.length > retiredTurns(had).size ? null : await readInSessionFile(full, turns, source);
   let state = await updateProgress(full, (cur) => {
     if (source && cur?.source && (cur.source.id !== source.id || cur.source.incarnation !== source.incarnation)) {
       sourceChanged = true;
       return null;
     }
     if (cur?.lease && cur.lease.owner !== owner && now - cur.lease.at < CORPUS_PROGRESS_LEASE_STALE_MS) return null;
-    return { ...(cur ? rewindNonTerminal(cur) : { ...freshProgress(), ...read }), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
+    const held = cur ? rewindNonTerminal(cur) : freshProgress();
+    const off = new Set(held.retired_turns);
+    return { ...held, ...(read && { ...read, turns: [...held.turns, ...read.turns.filter((t) => !off.has(t.sha256))] }), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
   });
   const scrubOpts = { scrubberMode: opts.scrubberMode ?? ('on' as const) };
   if (!state) {
@@ -790,7 +797,10 @@ export async function runCorpusWindows(opts: {
   }
 
   let cursor = resumePoint(turns, state);
-  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts);
+  const retired = retiredTurns(state);
+  /** The turn an earlier run stopped in: that run may have dropped its start (#13131). */
+  const begun = cursor.offset > 0 ? turns[cursor.turn] : null;
+  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retired, scrubOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
   let shadowWouldSkip = 0;
@@ -830,7 +840,8 @@ export async function runCorpusWindows(opts: {
         const slugs = r ? [...new Set([...cur.entity_slugs, ...r.entity_slugs])].slice(-MAX_ENTITY_SLUGS) : cur.entity_slugs;
         return {
           ...cur,
-          turns: [...cur.turns, ...finishedTurns.map(({ start, end, sha256: h }) => ({ start, end, sha256: h }))],
+          turns: [...cur.turns, ...finishedTurns.map((t) => ({ start: t.start, end: t.end, sha256: t.sha256,
+            ...(t.role === 'user' && t !== begun && !retired.has(t.sha256) && holdsCommandText(t.body) ? { command_text: true as const } : {}) }))],
           continuation: win.endOffset === null ? null : { turn_sha256: turns[win.endTurn].sha256, stripped_offset: win.endOffset },
           windows_done: cur.windows_done + (r ? 1 : 0),
           finished: isLast ? fileStat : null,

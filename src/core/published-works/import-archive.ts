@@ -667,12 +667,15 @@ export async function runWorksImport(
             entityIndex,
             onExisting: semantics.on_existing,
             snapshotOnly: true,
+            supplied: { ...(row.guests ? { guests: row.guests } : {}), ...(row.topics ? { topics: row.topics } : {}), ...(row.tags ? { tags: row.tags } : {}) },
             nowIso: nowIso(),
           });
 
           const rec = state.works[workKey];
           const r: ImportRowReceipt = outcome === 'skipped_existing'
             ? { row_index: row.row_index, work_key: workKey, status: 'skipped', reason: 'existing_page_collision' }
+            : outcome === 'kept_edited'
+              ? { row_index: row.row_index, work_key: workKey, status: 'skipped', reason: 'edited_page_kept', slug: rec?.slug }
             : { row_index: row.row_index, work_key: workKey, status: 'imported', slug: rec?.slug };
           checkpoint.completed_rows[row.row_index] = r;
           stateBoundRows.push(row.row_index);

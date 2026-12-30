@@ -783,6 +783,40 @@ for (const backend of testBackends()) describe(`[${backend}] G8a: sources canoni
   }, { databaseUrl, setup }), 180_000);
 
   /**
+   * Value: protects=an editor save that lands while the apply reads a group's pages from the database is kept, and a new
+   * preview takes over whatever the stopped group had written; fails_when=adoptGroups writes a file without looking at it
+   * again after the reads; why_new=every other moved-file test changes the file before the group's first check or in
+   * withholdGroups; seam=the conversion:adopt_group fault point; no_claim=a save in the instant between the last look and the rename
+   */
+  test('gbrain#14295: a file saved while its group is read refuses preview_changed, keeps the save and writes nothing', () => managedBrain(async brain => {
+    const { engine, root } = brain;
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    const edited = ['notes/ahead', 'notes/legacy', 'notes/same'];
+    for (const slug of edited) await databaseOnlyEdit(engine, slug, `The database's newer body of ${slug}.`);
+    const onDisk = () => Object.fromEntries(edited.map(slug => [slug, readFileSync(join(root, `${slug}.md`), 'utf8')]));
+    const before = onDisk(), base = git(root, 'rev-parse', 'HEAD');
+    const { preview } = await planGitConversion(engine, 'default');
+    expect(preview).toMatchObject({ adopt: { count: 3 }, discard: { count: 0 } });
+    const saved = note('notes/same', 'Saved by an editor while the conversion ran.');
+    installFaultHook((point, details) => { if (point === 'conversion:adopt_group' && details?.round === 1) writeFileSync(join(root, 'notes/same.md'), saved); });
+    try { await expect(applyGitConversion(engine, 'default', preview.preview_hash, PROCESSING)).rejects.toMatchObject({ code: 'preview_changed' }); }
+    finally { installFaultHook(undefined); }
+    expect(onDisk()).toEqual({ ...before, 'notes/same': saved });
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(base);
+    expect(await strict(engine)).toBe(false);
+    expect((await planGitConversion(engine, 'default')).preview).toMatchObject({ adopt: { count: 2 }, discard: { count: 1, by: { uncommitted_edit: 1 } } });
+    const [key] = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM pages WHERE source_id='default' AND slug='notes/ahead'");
+    // A group stopped after some of its files: those already hold the database's bytes, and the next apply commits them.
+    writeFileSync(join(root, 'notes/same.md'), before['notes/same']!);
+    writeFileSync(join(root, 'notes/ahead.md'), inlineExportMarkdown(await readExportPage(engine, { id: key!.id, source_id: 'default', slug: 'notes/ahead' }, await readExportWithdrawals(engine, 'default'))));
+    const again = (await planGitConversion(engine, 'default')).preview;
+    expect(again).toMatchObject({ adopt: { count: 3 }, discard: { count: 0 } });
+    expect(await applyGitConversion(engine, 'default', again.preview_hash, PROCESSING)).toMatchObject({ committed: { pages: 3 } });
+    for (const slug of edited) expect(readFileSync(join(root, `${slug}.md`), 'utf8')).toContain(`The database's newer body of ${slug}.`);
+    expect(await strict(engine)).toBe(true);
+  }, { databaseUrl, setup }), 180_000);
+
+  /**
    * Value: protects=the text preview and receipt name the withheld page and a push that did not land, with the command that
    * pushes it; fails_when=describeGitPreview or describeResult drops the Withhold line, the withheld count or the push-pending
    * line; why_new=only JSON fields and the By-cause line were asserted; seam=none; no_claim=wording beyond the asserted fragments

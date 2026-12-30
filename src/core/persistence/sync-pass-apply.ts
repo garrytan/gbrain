@@ -54,7 +54,7 @@ import { movedDeletes, recordedPath } from './sync-moved-deletes.ts';
 import { clearDeletesWithheld, deleteSetHash, MOVED_DELETES_READ, readDeletesWithheld, readOriginDeletedMarker, retireOriginDeletedMarker, writeDeletesWithheld, type DeletesWithheld } from './sync-markers.ts';
 import { isCompactMatched, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { SETTLE_MISMATCH_STREAK, type ManagedSyncPassValue, type PassRoundSummary } from './sync-pass-row.ts';
-import { syncClassAction, type SyncClassAction } from './sync-classify.ts';
+import { leavingBlobs, syncClassAction, type SyncClassAction } from './sync-classify.ts';
 import type { SyncAdmission } from './sync-admission.ts';
 import type { Action } from '../agent-output.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
@@ -134,14 +134,14 @@ export interface PassApplyState {
   /** #13015: undone-rename destinations deferred in the current round (dest gitPath -> live origin SyncRename). */
   undoneOrigins: Map<string, SyncRename>;
   /** #13015: live origin gitPaths whose undone-rename destination revived or waited in this pass (preserve keepWithTwin on Round 2 delete). */
-  undoneDeleteOrigins: Set<string>;
+  undoneDeleteOrigins: Map<string, string>;
   /** #13015/#14041: whether the round's initial delete-valve pass deferred pending moves (keeps prior limit-trip baseline across carried batch checks). */
   waitingMoves: boolean;
 }
 
 export function newPassApplyState(priorWithheld: string | null = null): PassApplyState {
   return { markersRetired: 0, holds: { file_gone: 0, tombstone_edited: 0, purged_differs: 0, settle_mismatch: 0, origin_conflict: 0, page_identity_changed: 0, uncommitted: 0 }, settleMismatch: [], adopted: 0,
-    passed: null, unpaired: { head: '', paths: new Set(), arrivals: new Set() }, letThrough: new Map(), swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), unmatchedPromoted: new Set(), pausedRenames: 0, undoneOrigins: new Map(), undoneDeleteOrigins: new Set(), waitingMoves: false };
+    passed: null, unpaired: { head: '', paths: new Set(), arrivals: new Set() }, letThrough: new Map(), swept: { screened: 0, recorded: 0, paths: new Set() }, sweptAll: false, withheld: null, priorWithheld, withheldCount: 0, keepDb: { admitted: 0, pending: 0, paused: 0, refused: {} }, keepDbTaken: [], originHeld: new Set(), matchedSlugs: new Set(), classes: {}, summary: null, recorded: new Set(), heldDeletions: newHeldDeletionState(), dangling: { skipped: new Set(), released: 0 }, promotedTombstones: new Set(), unmatchedPromoted: new Set(), pausedRenames: 0, undoneOrigins: new Map(), undoneDeleteOrigins: new Map(), waitingMoves: false };
 }
 
 export interface PassApplyInput {
@@ -183,10 +183,13 @@ function gitPathOfOrigin(level: Pick<ShadowLevel, 'scope' | 'slugMode'>, origin:
 
 const settleAs = (entry: ShadowPath, patch: Partial<SyncClassified>) => { entry.result = { ...entry.result, inFlight: false, ...patch }; };
 
+/** Whether the path's level is bytes on disk; working mode reads a file the index keeps off disk from its commit. */
+const levelOnDisk = (level: ShadowLevel, entry: ShadowPath) => level.mode === 'working' && (entry.state.levelSha256 !== null || entry.state.level !== entry.state.tree);
+
 /** The hold meta that pins a hold to the path's level `L` in its own domain (sync-pass.ts `holdAtLevel`). */
 function levelMeta(level: ShadowLevel, entry: ShadowPath): Partial<GitHoldMeta> {
   if (entry.state.level === null) return { deleted: true };
-  if (level.mode === 'working') return { working: true, ...(entry.state.levelSha256 ? { working_hash: entry.state.levelSha256 } : {}) };
+  if (levelOnDisk(level, entry)) return { working: true, ...(entry.state.levelSha256 ? { working_hash: entry.state.levelSha256 } : {}) };
   return { blob_oid: entry.state.level };
 }
 
@@ -214,7 +217,9 @@ export function readPassGitRenames(engine: BrainEngine, level: ShadowLevel): Pro
     if (level.mode === 'working') manifests.push(await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm));
     if (!manifests.length) return { map: null, downgrades: [] };
     const downgrades = manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: passEntryPaths(level, pair.from).sourcePath, to: passEntryPaths(level, pair.to).sourcePath }));
-    const map = new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
+    const map = new Map<string, { from: string; identityHead?: string }>();
+    // #14001: a file moved in a commit and again on disk comes from where the commit moved it.
+    for (const { renamed } of manifests) for (const [to, pair] of renamed.map(({ from, to, identityHead }) => [to, { from: map.get(from)?.from ?? from, ...(identityHead ? { identityHead } : {}) }] as const)) map.set(to, pair);
     return { map, downgrades };
   })();
   holder[PASS_GIT_RENAMES] = promise;
@@ -458,7 +463,7 @@ async function resolveTombstoneRenameTargets(
   const candidatePaths = new Set(candidates.map(c => c.entry.path));
   const { twinsAt, directImportSlugs, slugClaimants, slugWinners, losingClaimPaths, pathByPath } = buildTombstoneArbitration(level, input, candidatePaths, resolvedSlugs);
   const leavingAt = new Map<string, ShadowPath[]>();
-  for (const gone of leavingByPath.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
+  for (const gone of leavingByPath.values()) for (const oid of new Set(leavingBlobs(gone.state))) {
     const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
   }
   const hasLiveHeldRename = async (entry: ShadowPath, tombstoneId?: number | null): Promise<boolean> => {
@@ -655,7 +660,7 @@ export async function deferInFlightRenameDeletes(engine: BrainEngine, level: Sha
   if (!deletes.length || !arriving.length) return deferred;
   const leavingByPath = new Map(deletes.map(entry => [entry.path, entry]));
   const leavingAt = new Map<string, ShadowPath[]>();
-  for (const gone of deletes) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
+  for (const gone of deletes) for (const oid of new Set(leavingBlobs(gone.state))) {
     const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
   }
   const gitMap = (await readPassGitRenames(engine, level)).map;
@@ -705,7 +710,7 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
   for (const path of promotedPaths) state.promotedTombstones.add(path);
   for (const [destPath, origin] of undoneOrigins) {
     state.undoneOrigins.set(destPath, origin);
-    state.undoneDeleteOrigins.add(gitPathOfOrigin(level, origin.sourcePath));
+    state.undoneDeleteOrigins.set(gitPathOfOrigin(level, origin.sourcePath), destPath);
   }
   for (const path of deferredOrigins) confirmedRenameOrigins.add(path);
   if (input.heldDeletions && !input.remote && input.admission === 'normal') await applyHeldDeletions(engine, level, input.context, state.heldDeletions, input.passId);
@@ -866,7 +871,7 @@ async function applyDeleteValve(
   const moving = (entry: ShadowPath) => {
     if (known.has(entry.path)) return false;
     if (confirmedRenameOrigins.has(entry.path) || sameSlugRenameOrigins.has(entry.path) || heldRenameOrigins.has(syncOriginPath(passEntryPaths(level, entry.path).sourcePath))) { moves++; return true; }
-    const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0 && (tombstoneTwins.get(blob) ?? 0) === 0);
+    const oid = leavingBlobs(entry.state).find(blob => (arriving.get(blob) ?? 0) > 0 && (tombstoneTwins.get(blob) ?? 0) === 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
     moves++;
@@ -1136,7 +1141,7 @@ async function writeHolds(engine: BrainEngine, level: ShadowLevel, input: Pick<P
 async function passOriginConflict(engine: BrainEngine, level: ShadowLevel, entry: ShadowPath, path: string, sourcePath: string): Promise<OriginConflict> {
   const claimants = await readOriginClaimants(engine, level.sourceId, entry.ambiguousOrigin!.ids);
   const oid = entry.state.level;
-  const bytes = oid === null ? null : level.mode === 'working' ? readSyncFile(level.root, path)
+  const bytes = oid === null ? null : levelOnDisk(level, entry) ? readSyncFile(level.root, path)
     : (await readBlobs(level.gitRoot, [oid], LEVEL_BLOB_MAX_BYTES).catch(() => new Map<string, Buffer>())).get(oid) ?? null;
   let fileId: string | null | undefined;
   try { fileId = bytes === null ? undefined : frontmatterIdentity(bytes.toString('utf8')).id; } catch { fileId = undefined; }
@@ -1164,7 +1169,11 @@ async function writeRecords(engine: BrainEngine, level: ShadowLevel, writes: Rec
   });
 }
 
-/** Row 13: adopt the level into the page's record, keeping `r.parser` (arm 1: revision only, on `fileSame`). */
+/**
+ * Row 13: adopt the level into the page's record, keeping `r.parser` (arm 1: revision only, on `fileSame`). By hash the level is
+ * the file of a later write, so the record names that file alone: the fingerprints of the file imported before it would make that
+ * file read as the page's when it comes back.
+ */
 async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: PassApplyState): Promise<void> {
   const adopt = await filterYielding(level.paths, entry => entry.result.cls === 'adopt' && entry.pageId !== null && entry.revision !== null && entry.state.level !== null);
   if (!adopt.length) return;
@@ -1172,9 +1181,11 @@ async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: Pass
   const writes = adopt.map((entry): RecordWrite => {
     const prior = records.get(entry.pageId!);
     const { sourcePath } = passEntryPaths(level, entry.path);
-    const base: Omit<SyncImportProvenance, 'recorded_at' | 'validated'> = prior ? (({ recorded_at: _r, validated: _v, ...rest }) => rest)(prior)
+    const base: Omit<SyncImportProvenance, 'recorded_at' | 'validated'> = prior ? (({ recorded_at: _r, validated: _v, file_tags, ...rest }) => file_tags && prior.blob_oid === entry.state.level ? { ...rest, file_tags } : rest)(prior)
       : { source_id: level.sourceId, incarnation: level.incarnation, page_id: entry.pageId!, origin: sourcePath, raw_sha256: entry.state.levelSha256 ?? '', gbrain_version: VERSION, working: level.mode === 'working' };
-    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, blob_oid: entry.state.level!, disk_blob_oid: entry.state.diskOid ?? prior?.disk_blob_oid ?? entry.state.level!, revision: entry.revision! } };
+    const written = entry.state.attested?.hash != null && entry.state.levelSha256 === entry.state.attested.hash ? entry.state.attested.hash : null;
+    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, ...(written !== null ? { raw_sha256: written, disk_sha256: written } : {}), blob_oid: entry.state.level!,
+      disk_blob_oid: entry.state.diskOid ?? (written === null ? prior?.disk_blob_oid : null) ?? entry.state.level!, revision: entry.revision! } };
   });
   state.adopted += (await writeRecords(engine, level, writes, state.recorded)).size;
 }

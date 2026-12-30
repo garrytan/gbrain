@@ -125,6 +125,9 @@ pub fn place(source: &str, root: &Path) -> Place {
         root: root.into(),
         branch: "main".into(),
         push: Push::Never,
+        stay_out: Vec::new(),
+        left: Default::default(),
+        remote_had: Vec::new(),
     }
 }
 /// Does nothing by itself.

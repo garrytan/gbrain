@@ -209,6 +209,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
       date: day,
       id: frontmatterId,
       ...(input.readableBy ? { readable_by: input.readableBy } : {}),
+      ...(part.frontmatter.visibility ? { visibility: part.frontmatter.visibility } : {}),
       transcript_import: { ...imported, layout: 'day', day },
       transcript_archive: archive,
       ...(part.frontmatter[SPEAKER_OWNER_KEY] ? { [SPEAKER_OWNER_KEY]: part.frontmatter[SPEAKER_OWNER_KEY] } : {}),

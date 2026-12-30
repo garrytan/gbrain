@@ -28,11 +28,12 @@ import { tierRaiseFix } from './confirm.ts';
 import { releaseSuppressedFields, suppressedFields } from '../belief/purge.ts';
 import { decideTrustProposal } from './decide.ts';
 import { heldLabelsText } from './page-write.ts';
+import { isWaitingLine, readWaitingLine, waitingLineName } from './deleted-lines.ts';
 import { resolveContestedFactOnConfirm } from './supersede-handlers.ts';
 import { getTrustProposal, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProposalRef, type TrustDecisionResult, type TrustProposalRow } from './proposals.ts';
 import {
   confirmPage, latestPageVersionId, lowerPageState, readPageTrustState, readPageVersion, revertLoweredPage, revertPageToVersion,
-  setRowTier, versionTier, type PageActionResult,
+  setRowTier, settleClaimOrigins, versionTier, type PageActionResult,
 } from './page-handlers.ts';
 import { formatTrustRef, pageRef, parseTrustRef, resolvePageRef, type TrustRef } from './refs.ts';
 import { storedTrustTier, trustLabel, type TrustTier } from './tier.ts';
@@ -350,7 +351,14 @@ async function pendingProposal(engine: BrainEngine, id: number): Promise<TrustPr
   return p;
 }
 
-function proposalSummary(p: TrustProposalRow, verb: 'Accept' | 'Dismiss' | 'Revert'): string {
+type WaitingLine = Awaited<ReturnType<typeof readWaitingLine>>;
+const waitingLine = async (engine: BrainEngine, p: TrustProposalRow): Promise<WaitingLine | null> => isWaitingLine(p) ? readWaitingLine(engine, p.id) : null;
+
+function proposalSummary(p: TrustProposalRow, verb: 'Accept' | 'Dismiss' | 'Revert', line: WaitingLine | null = null): string {
+  if (line) {
+    const what = `the ${waitingLineName(p)} ${quoted(line.text)}${line.slug ? ` of ${pageRef(p.source_id, line.slug)}` : ''}`;
+    return verb === 'Accept' ? `Delete ${what}, which its file no longer has` : `Dismiss ${trustProposalRef(p.id)}: keep ${what}; it can be written back into the file`;
+  }
   if (p.action === 'lower_page') {
     const s = lowerPageState(p);
     const page = pageRef(p.source_id, s.slug);
@@ -376,9 +384,9 @@ function proposalSummary(p: TrustProposalRow, verb: 'Accept' | 'Dismiss' | 'Reve
     : `Dismiss ${trustProposalRef(p.id)}: do not ${what}`;
 }
 
-async function proposalBinding(engine: BrainEngine, p: TrustProposalRow): Promise<string> {
+async function proposalBinding(engine: BrainEngine, p: TrustProposalRow, line: WaitingLine | null = null): Promise<string> {
   const page = p.action === 'lower_page' ? await readPageTrustState(engine, p.source_id, lowerPageState(p).slug) : null;
-  return bindingOf({ id: p.id, status: p.status, updated_at: p.updated_at, page: page?.revision ?? null });
+  return bindingOf({ id: p.id, status: p.status, updated_at: p.updated_at, page: page?.revision ?? null, ...(line ? { line } : {}) });
 }
 
 async function previewConfirm(engine: BrainEngine, ref: TrustRef, input: OwnerActionInput): Promise<OwnerActionPreview> {
@@ -406,9 +414,11 @@ async function previewConfirm(engine: BrainEngine, ref: TrustRef, input: OwnerAc
       summary: `Raise page ${label} from "${trustLabel(state.tier)}" to "confirmed by you"${state.hasMarker ? ' and remove its trust_tier marker' : ''}` };
   }
   if (ref.kind === 'proposal') {
-    const p = await pendingProposal(engine, ref.id);
+    const p = await pendingProposal(engine, ref.id), line = await waitingLine(engine, p);
+    if (line?.back) throw opError('invalid_params', `The note has the ${waitingLineName(p)} of ${trustProposalRef(p.id)} again, and deleting goes by what a fact says, so it would delete that one too; nothing was changed.`,
+      `Close this item with gbrain trust drop ${trustProposalRef(p.id)}; to delete the fact after all, delete its line and sync first.`);
     return { action: 'confirm', ref: trustProposalRef(p.id), token: trustProposalRef(p.id), command: trustCommand('confirm', trustProposalRef(p.id)),
-      raises: true, binding: await proposalBinding(engine, p), target_tier: 'user_confirmed', summary: proposalSummary(p, 'Accept') };
+      raises: true, binding: await proposalBinding(engine, p, line), target_tier: 'user_confirmed', summary: proposalSummary(p, 'Accept', line) };
   }
   if (ref.kind === 'hold') return previewHold(engine, ref.id, 'release');
   throw unsupported('confirm', ref);
@@ -471,9 +481,9 @@ export async function previewOwnerAction(engine: BrainEngine, input: OwnerAction
       const ref = requireRef(input);
       if (ref.kind === 'hold') return previewHold(engine, ref.id, 'drop');
       if (ref.kind !== 'proposal') throw unsupported('drop', ref);
-      const p = await pendingProposal(engine, ref.id);
+      const p = await pendingProposal(engine, ref.id), line = await waitingLine(engine, p);
       return { action: 'drop', ref: trustProposalRef(p.id), token: trustProposalRef(p.id), command: trustCommand('drop', trustProposalRef(p.id)),
-        raises: false, binding: await proposalBinding(engine, p), summary: proposalSummary(p, 'Dismiss') };
+        raises: false, binding: await proposalBinding(engine, p, line), summary: proposalSummary(p, 'Dismiss', line) };
     }
     case 'revert': return previewRevert(engine, requireRef(input), input);
     case 'allow': {
@@ -567,6 +577,7 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
           expect: async tx => (await read(tx, ref.id))?.binding === opts.binding,
           also: async (tx, publicationId) => { released = await releaseSuppressedFields(tx, row.table, row.id, publicationId); } });
         if (!ok) throw opError('preview_changed', `${preview.ref} changed after you approved it; nothing was changed.`, 'Run the command again.');
+        if (row.table === 'facts') await settleClaimOrigins(engine, [row.id], { confirmation, by, config: opts.config, ctx: opts.ctx });
         return { action: input.action, ref: preview.ref, status: 'confirmed', tier: 'user_confirmed', prior_tier: row.tier, ...(released.length ? { detail: { released_redactions: released } } : {}) };
       }
       if (ref?.kind === 'page') {
@@ -576,10 +587,15 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
       }
       if (ref?.kind === 'proposal') return fromDecision('confirm', await decideTrustProposal(engine, ref.id, 'accept', decision));
       if (ref?.kind === 'hold') {
+        const hold = await holdStore.get(engine, ref.id);
         const released = await holdStore.publish?.(engine, ref.id, principalLabel(by), opts.config, opts.binding)
           ?? await engine.transaction(tx => holdStore.release(tx, ref.id, principalLabel(by),
             async row => holdBinding(row, (await releaseCellOf(tx, row))?.fields ?? null) === opts.binding));
         if (!released) throw opError('preview_changed', `h${ref.id} was decided meanwhile; nothing was changed.`, 'Run gbrain trust review.');
+        if (typeof hold?.payload.row_num === 'number') {
+          const facts = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 AND expired_at IS NULL', [hold.source_id, hold.slug, hold.payload.row_num]);
+          await settleClaimOrigins(engine, facts.map(f => Number(f.id)), { confirmation, by, config: opts.config, ctx: opts.ctx });
+        }
         const detail = await databaseOnlyDetail(engine, ref.id);
         return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier, ...(detail ? { detail } : {}) };
       }

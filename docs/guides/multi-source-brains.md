@@ -135,7 +135,8 @@ pass the write source as `source_id`. An open page in another source stops
 nothing, and a caller who can't read the private page isn't told about it.
 
 In addition, an unsourced local mutating CLI command (`put`, `edit`,
-`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+`append`, `call`, `correct`, `rules approve`, `rules retire`,
+`questions pin`, or `sync`) run from a secondary clone (full or sparse) that
 shares a normalized Git `origin` with a registered canonical source—and
 explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
 `repo` targeting such a clone or linked worktree—refuses before writing with
@@ -220,11 +221,16 @@ and `--apply` finishes that one instead of starting another.
 **Who can read it.** A move opens nothing. When a page is private only because
 of the page it was made from, and the two get separated, it gets
 `visibility: private` first. A page that leaves a private source gets that mark
-too, unless you pass `--open`. With `--open`, what the private source remembers
-about it besides the page stays there.
+too, and so does a page that would get new readers: the new source is federated
+and the old one isn't, the old one belongs to one member, or a connection may
+read the new one and not the old one. The preview says who they are, and a move
+stops when somebody gets access after it. `--open`
+moves the page without the mark; what the old source remembers about it besides
+the page then stays there. Between two sources with the same readers nothing
+is marked.
 
 **Facts saved later.** When you save a fact in another source about somebody
-whose page is private here, `remember` saves it private and says so. To keep it
+whose page here is private or limited to some people, `remember` saves it private and says so. To keep it
 with the page, pass this source as `source_id`; to share it, pass
 `visibility: "world"`. `gbrain repair visibility --class other-source` lists the
 open facts other sources already hold about such pages.
@@ -234,7 +240,8 @@ usual. A link from a page in the default source to a moved page disappears
 from the graph the next time that page is saved, unless
 `link_resolution.cross_source` is on.
 
-**What it refuses,** with the reason and the way out: a name that is taken in
+**What it refuses,** with the reason and the way out: a page whose move the
+other way isn't finished, a name that is taken in
 the other source (also by a page deleted less than 72 hours ago), a file with
 changes that aren't imported yet, a path the other repository ignores, a page
 that only some readers may read (`readable_by` or an access rule), a source
@@ -466,7 +473,9 @@ who may read it, before any member's bot connects:
   local CLI); rewriting it without `readable_by` keeps those readers, and the
   member shares it by naming readers (`readable_by: [alice-example,
   group:team-a]`). An edit to an existing page that names no readers leaves it
-  shared. `POST /ingest` refuses such a credential. Pages derived from such a
+  shared. A member's credential may add readers to a page and take itself out,
+  never anyone else: only the owner's credential does, or a member's in a
+  source bound to that member (`gbrain access member source`). `POST /ingest` refuses such a credential. Pages derived from such a
   page (extracted atoms, chronicle events, `derived_from` pages, and a
   synthesized concept that uses it) are readable by no remote caller, the
   writer included. A page teammates should read (a shared `people/` or
@@ -889,6 +898,11 @@ hand. `gbrain sync` detects an unreachable or non-ancestor anchor
 automatically and recovers: either a full reimport (anchor object missing)
 or a direct tree-to-tree diff against the orphaned bookmark (anchor present
 but rewritten), advancing the anchor to the new HEAD when it completes.
+When the anchor is missing only because the clone was made again and holds
+just the newest commit, sync fetches the full history first, so notes deleted
+or renamed upstream are deleted and renamed here too. If the history can't be
+fetched, or upstream no longer has that commit, sync keeps the pages whose
+file is gone, names them and writes no file for them.
 
 ## Sources in a Git subfolder
 
@@ -1005,7 +1019,8 @@ gbrain sources harden wiki --pat-file ~/.secrets/wiki-pat
 # Pull on demand (the cron calls the --path form, which never opens the DB):
 gbrain sources pull wiki
 
-# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`):
+# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`).
+# From then on no gbrain hook pushes this repository, also when another brain shares its hooks folder; harden takes it up again:
 gbrain sources unharden wiki
 ```
 
@@ -1066,6 +1081,40 @@ credential helper is reused when present), and it never appears in the repo,
 the remote URL, logs, or the JSON report. For a self-hosted git server
 reachable only over a filesystem path, set `GBRAIN_GIT_ALLOW_FILE_TRANSPORT=1`
 (default is HTTPS-only).
+
+### Backup stays on after a source is removed
+
+The push hook and the saved credential belong to the whole Git repository. When a
+source is a folder inside a larger repository, or when anyone else could be using
+the hook, `gbrain sources remove`, `unharden`, `purge` and `set-path` change neither.
+The first line says that commits there are still pushed, or that gbrain couldn't
+tell. The rest names the hook, the credential and the folder, lists the other
+sources that use them, and gives the commands to turn them off with what each one
+does. With `--json`, `remove`, `unharden` and `set-path` return the same as
+`backup_still_on`; its `fix.next` is `ask_user`.
+
+- **Nobody else uses it:** the commands move the hook to `post-commit.gbrain-off`,
+  so a copy stays, and take gbrain's credential out of the repository's Git config.
+- **Another source uses it:** one command takes only this folder out of what gets
+  pushed (`gbrain.sourceRoot`), and the other source's backup stays on. If someone
+  later commits a change in that folder, gbrain holds back that push and the ones
+  after it until you decide.
+- **The other source is in a linked worktree of the same repository:** there is no
+  command, because the worktrees share these Git settings and a change for one
+  could change what the other pushes.
+- **The hook is in a folder other repositories share** (`core.hooksPath`): there is
+  no command, because moving the hook would turn it off for them too. When the source
+  is the whole repository and gbrain knows no other source that uses the hook, the hook
+  stays and skips this repository from then on, until you run `gbrain sources harden`.
+  When it does know one, you can do the same by hand in the repository:
+  `git config --local gbrain.unhardened true`.
+
+gbrain can't see other brains or tools that rely on the hook, so ask before you run
+the commands. `gbrain doctor` shows `backup_still_on` until it's off.
+
+When the source is the whole repository and gbrain knows nobody else who uses it,
+removing it turns backup off, as before. A pull script or macOS job that isn't what
+this gbrain version writes is kept as `<file>.removed`.
 
 ## Upgrading an existing brain
 

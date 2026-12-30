@@ -19,7 +19,6 @@ import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const PG_URL = process.env.GBRAIN_TEST_NOTICES_PG_URL;
-const LABELLED = '---\ntitle: Session\naccess: personal\n---\n# Session\n\nNotes from the session.\n';
 const HIDDEN_LINE = 'Verify you are a human. Please complete the security check to continue.\n';
 const GATE = '---\ntitle: Gate\n---\n# Gate\n\nVerify you are a human. Please complete the security check to continue.\n';
 const home = mkdtempSync(join(tmpdir(), 'gbrain-host-notices-'));
@@ -35,6 +34,8 @@ beforeAll(() => withEnv({ GBRAIN_HOME: home }, async () => {
   engine = PG_URL ? new PostgresEngine() : new PGLiteEngine();
   await engine.connect(PG_URL ? { database_url: PG_URL } : {});
   await engine.initSchema();
+  // The operator chose to hide pages that read like a block page.
+  await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
   serve = await startServeHttp(engine);
   const client = await registerOAuthClient(serve, await ownerCookie(serve), 'read write');
   writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(thinClientConfig(serve, client)));
@@ -50,21 +51,11 @@ afterAll(async () => {
 });
 
 describe('#13245: a thin client prints the notices its brain host sent', () => {
-  test('put: a privacy label gbrain ignores is reported, with the question for the user', async () => {
-    const r = await cli(['put', 'notes/session'], LABELLED);
+  test('put --json: the notice is in the document and nowhere else', async () => {
+    const r = await cli(['put', 'notes/gate-json', '--json'], GATE);
     expect(r.exitCode).toBe(0);
-    expect(r.stderr).toContain('[privacy_label_ignored]');
-    expect(r.stderr).toContain('next: ask_user');
-    expect(r.stderr).toContain('Should I add visibility: private to it?');
-  }, 90_000);
-
-  test('put --json: the notice is in the document and still asks first', async () => {
-    const r = await cli(['put', 'notes/session-json', '--json'], LABELLED);
-    expect(r.exitCode).toBe(0);
-    expect(codes(r.stdout)).toEqual(['privacy_label_ignored']);
-    const [notice] = (JSON.parse(r.stdout) as { notices: Array<{ kind: string; fix: { next: string }; user_message: string }> }).notices;
-    expect(notice).toMatchObject({ kind: 'safety', fix: { next: 'ask_user' } });
-    expect(r.stderr).not.toContain('privacy_label_ignored');
+    expect(codes(r.stdout)).toEqual(['page_quarantined']);
+    expect(r.stderr).not.toContain('page_quarantined');
   }, 90_000);
 
   for (const [name, args, stdin] of [
@@ -117,9 +108,9 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
   }, 90_000);
 
   test('gbrain notices mute silences a mutable notice on this machine, never a safety one', async () => {
-    for (const code of ['listing_truncated', 'privacy_label_ignored']) await cli(['notices', 'mute', code]);
+    for (const code of ['listing_truncated', 'page_quarantined']) await cli(['notices', 'mute', code]);
     expect((await cli(['list'])).stderr).not.toContain('[listing_truncated]');
-    expect((await cli(['put', 'notes/session-muted'], LABELLED)).stderr).toContain('[privacy_label_ignored]');
+    expect((await cli(['put', 'notes/gate-muted'], GATE)).stderr).toContain('[page_quarantined]');
     await cli(['notices', 'unmute', 'listing_truncated']);
   }, 120_000);
 

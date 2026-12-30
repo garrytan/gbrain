@@ -28,6 +28,7 @@ import {
   readJson,
   setup,
   toml,
+  TIED_ENV,
 } from './helpers/setup-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -104,6 +105,7 @@ describe('gbrain setup codex (CLI end-to-end): preserves [mcp_servers.<name>.too
       '# user env block',
       '[mcp_servers.gbrain.env]',
       `GBRAIN_HOME = ${JSON.stringify(b.gbrainHome)}`,
+      `GBRAIN_BRAIN_ID = "${TIED_ENV.GBRAIN_BRAIN_ID}"`,
       'USER_CUSTOM_FLAG = "keep-me"',
       '',
     ].join('\n');
@@ -126,6 +128,7 @@ describe('gbrain setup codex (CLI end-to-end): preserves [mcp_servers.<name>.too
     expect(toml(b).mcp_servers.gbrain.env).toEqual({
       GBRAIN_HOME: b.gbrainHome,
       GBRAIN_SOURCE: 'default',
+      ...TIED_ENV,
       USER_CUSTOM_FLAG: 'keep-me',
     });
     expect(toml(b).mcp_servers.gbrain.tools).toEqual({

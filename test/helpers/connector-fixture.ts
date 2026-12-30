@@ -62,8 +62,7 @@ export async function sourceCheckpoint(engine: BrainEngine, id: string) {
   return engine.executeRaw("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint IN (SELECT intent->>'checkpointKey' FROM persistence_requests WHERE source_id=$1)", [id]);
 }
 
-export function createConnectorFixture() {
-  const backends = testBackends();
+export function createConnectorFixture(backends = testBackends()) {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-connector-parity-'));
   const engines: BrainEngine[] = [];
   let closePostgres: (() => Promise<void>) | undefined;

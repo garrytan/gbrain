@@ -45,6 +45,7 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
+import { EXACT_JSON } from './exact-json.ts';
 import { MainPoolCrossCheckError, isDirectDatabaseMismatch, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
 import { addressKey, addressOf, atKeptAddress, dropBeside, keepAddress, type Place } from './pg-address.ts';
 
@@ -107,6 +108,16 @@ const DDL_IDLE_TX_TIMEOUT_MS = 5 * 60 * 1000; // 5min
 
 /** Bulk pool default maintenance_work_mem (P1). 256MB safe on Supabase. */
 const BULK_MAINTENANCE_WORK_MEM = '256MB';
+
+/** Supabase's pooler host in session mode (port 5432, or none named). */
+function isSupabaseSessionPooler(url: string): boolean {
+  try {
+    const { hostname, port } = new URL(url.replace(/^postgres(ql)?:\/\//, 'http://'));
+    return hostname.endsWith('.pooler.supabase.com') && (port === '5432' || port === '');
+  } catch {
+    return false;
+  }
+}
 
 /** True when the URL targets Supavisor transaction mode (port 6543). */
 function isTransactionPoolerUrl(url: string): boolean {
@@ -343,7 +354,7 @@ export class ConnectionManager {
       connect_timeout: resolveUrlConnectTimeout(this.opts.url),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),
-      types: { bigint: postgres.BigInt },
+      types: { bigint: postgres.BigInt, json: EXACT_JSON },
       onnotice: process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {},
       shared_types: resolveSharedTypes(this.opts.url),
       array_types: resolveArrayTypes(this.opts.url),
@@ -512,7 +523,7 @@ export class ConnectionManager {
       connect_timeout: resolveUrlConnectTimeout(this._directUrl),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),
-      types: { bigint: postgres.BigInt },
+      types: { bigint: postgres.BigInt, json: EXACT_JSON },
       // Always use prepared statements on the direct pool — no PgBouncer
       // here, so the prepare-cache invalidation issue doesn't apply.
       prepare: true,
@@ -589,11 +600,12 @@ export class ConnectionManager {
    * Open a dedicated single-connection direct client for long-running out-of-tx DDL
    * (e.g. CREATE/DROP INDEX CONCURRENTLY) so `ddl()` (max=1 on non-resident CLI commands)
    * stays free for cycle-lock heartbeats and `pg_cancel_backend` abort signals.
-   * Returns null when only a transaction-mode pooler is available.
+   * Returns null when only a transaction-mode pooler is available. `statementTimeoutMs` replaces the route's own limit (0: none).
+   * `ownSession`: the address keeps one backend per client, so a session SET reaches no one else.
    */
   async openDedicatedDdlClient(
-    clientOpts?: { skipStartupWorkMem?: boolean },
-  ): Promise<{ sql: Sql; close: () => Promise<void>; startupWorkMem?: boolean } | null> {
+    clientOpts?: { skipStartupWorkMem?: boolean; statementTimeoutMs?: number },
+  ): Promise<{ sql: Sql; close: () => Promise<void>; startupWorkMem?: boolean; ownSession: boolean } | null> {
     const targetPool = await this.ddl();
     if (targetPool.options?.prepare === false) return null;
     const useDirect = this.isDirectRouteConfigured() && Boolean(this._directUrl);
@@ -605,7 +617,7 @@ export class ConnectionManager {
       idle_timeout: 5,
       connect_timeout: resolveUrlConnectTimeout(targetUrl),
       max_lifetime: resolveMaxLifetimeSeconds(),
-      types: { bigint: postgres.BigInt },
+      types: { bigint: postgres.BigInt, json: EXACT_JSON },
       onnotice: this.resolveOnNotice(),
       shared_types: resolveSharedTypes(targetUrl),
       array_types: resolveArrayTypes(targetUrl),
@@ -613,7 +625,7 @@ export class ConnectionManager {
     if (useDirect) {
       opts.prepare = true;
       opts.connection = {
-        statement_timeout: String(DDL_STMT_TIMEOUT_MS),
+        statement_timeout: String(clientOpts?.statementTimeoutMs ?? DDL_STMT_TIMEOUT_MS),
         idle_in_transaction_session_timeout: String(DDL_IDLE_TX_TIMEOUT_MS),
         ...(injectWorkMem ? { maintenance_work_mem: BULK_MAINTENANCE_WORK_MEM } : {}),
         application_name: gbrainApplicationName(),
@@ -623,14 +635,15 @@ export class ConnectionManager {
       // maintenance_work_mem as a startup parameter (08P01); mirror getReadPool()
       // while preserving application_name (accepted by PgBouncer by default).
       const timeouts = resolveSessionTimeouts();
-      opts.connection = { ...timeouts, application_name: gbrainApplicationName() };
+      const limit = clientOpts?.statementTimeoutMs === undefined ? {} : { statement_timeout: String(clientOpts.statementTimeoutMs) };
+      opts.connection = { ...timeouts, ...limit, application_name: gbrainApplicationName() };
       const prepare = resolvePrepare(targetUrl);
       if (typeof prepare === 'boolean') opts.prepare = prepare;
     }
     Object.assign(opts, addressOf(targetPool));
     const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
-    return { sql: client, close: () => endPoolBounded(client), startupWorkMem: injectWorkMem };
+    return { sql: client, close: () => endPoolBounded(client), startupWorkMem: injectWorkMem, ownSession: useDirect || isSupabaseSessionPooler(targetUrl) };
   }
 
   /**

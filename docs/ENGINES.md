@@ -75,11 +75,16 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 
 **Recovery ladder:**
 
-1. **Auto-repair (default):** `PGLiteEngine.connect()` backs up `pg_wal/` and `pg_control` to `<dataDir>.wal-repair-backup-<ts>/` (last 3 retained), resets the WAL in place, and retries once. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
-2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain).
+1. **Auto-repair (default):** `PGLiteEngine.connect()` copies the whole brain folder to `<dataDir>.wal-repair-backup-<ts>/` (last 3 kept; on macOS and other file systems that clone, a copy takes almost no space), resets the WAL in place, and retries once. Then it rebuilds every index but the vector ones from the rows, moves the id counters past the stored ids, and reads every row once: what can't be read is named and stays as it is. Without room for the copy it changes nothing and says so. If the command is cut short, the next one goes on from there. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
+2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain). The next command that opens the brain rebuilds the indexes. To undo it, stop gbrain, move the brain folder aside and move the backup folder to its place.
 3. **Restore a backup** if you have an archive from `gbrain backup create`: `gbrain backup restore <archive> --into <new folder>`.
 4. **Start over (catalog corruption / 58P01 without a backup):** `gbrain reinit-pglite` moves the brain to `brain.pglite.bak`, never deletes it, and creates an empty one. It imports nothing: it lists the note folders it could still find, says what may come back when you add them (pages you purged, files your old rules kept out), prints the next commands and a way back, and exits 1. A brain that can still be read is left alone; use `gbrain migrate embeddings` to change its model or width.
 5. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
+
+<a id="native-lock-addon-refused"></a>
+### When the operating system refuses the writer-lock addon
+
+PGLite keeps to one writer with a small native addon (`native/locks/prebuilds/`). Windows 11 with Smart App Control or another Application Control policy may refuse to load it (`ERR_DLOPEN_FAILED`). Reinstalling the same version brings the same file, which is refused again. What helps: run GBrain in WSL2, or allow the file in your policy. A Postgres brain opens without this lock, but `gbrain export`, `gbrain git commit-push` and shared skills still use it.
 
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)
@@ -258,7 +263,7 @@ GBrain had an experimental first Rust engine (`"engine": "rust"`, a native addon
 - **To get a brain made on it out**, follow [Recover an old Rust brain](guides/recover-old-rust-brain.md). The script reads the store or a backup of it without the old release.
 - **If shadow mode was ever on**, your PostgreSQL or PGLite brain is still the real one and keeps working. `gbrain doctor` names what shadow mode left behind; `gbrain engine shadow stop` removes its database triggers and tables, and `gbrain engine shadow stop --delete` also removes its folder on this machine.
 
-The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it.
+The next Rust engine is developed separately in [`rust-next/`](../rust-next/README.md) ([roadmap](architecture/rust-roadmap.md)). To try it on your own Postgres brain, [copy it](guides/copy-to-rust-engine.md). A copy isn't a move: what you change in it stays in it. To go on with the new engine, and return with all you saved, [move the brain](guides/move-to-rust-engine.md).
 
 ## Internals and contributor reference
 

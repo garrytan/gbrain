@@ -14,8 +14,10 @@ export function makeExtractNerHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     const { extractNerLinks } = await import('../../extract-ner.ts');
     const data = (job.data ?? {}) as { sourceId?: string };
-    return await extractNerLinks(engine, {
+    const result = await extractNerLinks(engine, {
       sourceIdFilter: data.sourceId,
     });
+    if (result.links_lost) throw new Error(`extract-ner: ${result.links_lost} link(s) not written (${result.created} new ones were): ${result.link_error}`);
+    return result;
   };
 }

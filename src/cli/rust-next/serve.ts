@@ -14,14 +14,15 @@ import { redirectStdoutLoggingToStderr } from '../../core/console-prefix.ts';
 import { parseStdioMemberFlag } from '../../core/stdio-member-flag.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs } from '../../mcp/stdio-lifecycle.ts';
 import { VERSION } from '../../version.ts';
-import { hold, rustNextConfig } from './client.ts';
+import { httpTokens } from './auth.ts';
+import { hold, rustNextConfig, START_MS, stillStarting, type RustNextConfig } from './client.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { keepEmbedded, lacksEmbeddings } from './embed.ts';
 import { commandTools, isCommand, isRead, runRustNextCommand, type Key } from './save.ts';
-import { budgetMcpRecallResult } from '../../mcp/recall-inline-budget.ts';
-import { DEFAULT_ANSWER_BYTES, MAX_ANSWER_BYTES, namesSize } from '../../core/search/answer-size.ts';
-import { armsOf, noticesOf, pinnedSource, runRustNextQuery, runRustNextSearch, type Caller } from './query.ts';
+import { fitCommand, fitRecall, fitSearch, takePlace } from './fit.ts';
+import { armsOf, pinnedSource, runRustNextQuery, runRustNextSearch, type Caller } from './query.ts';
 import { runRustNextRecall } from './recall.ts';
+import { answerHooks } from './hooks.ts';
 import { isLinksOp, runRustNextLinks, runRustNextWhoami } from './links.ts';
 import { toolResultWithNotices, type Transport } from '../../core/agent-output.ts';
 
@@ -30,7 +31,9 @@ const SOURCES = {
   source_id: { type: 'string', description: 'Only this source. __all__: every one you can read.' },
   source_ids: { type: 'array', items: { type: 'string' }, description: 'Only these sources.' },
 };
+const cursor = { type: 'string', description: 'From the "Next part" line.' };
 const FOUND = {
+  cursor,
   offset: { type: 'integer', description: 'Results to skip.' },
   types: { type: 'array', items: { type: 'string' }, description: 'Only pages of these types.' },
   since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. Turn "last year" into since and until.' },
@@ -71,6 +74,20 @@ const TOOLS = [
     budget_tokens: { type: 'integer', description: 'Most tokens of facts and pages.' },
     budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'What the budget goes to first. Default facts_first.' },
     max_chars: { type: 'integer', description: 'Most characters of the whole answer.' },
+    cursor,
+    ...SOURCES,
+  }),
+  reads('list_pages', 'The pages you can read, by when they changed or by name, without their text. What changed lately: leave out sort. To walk all of them: sort: "updated_asc", and then the updated_at_iso, slug and source_id of the last row.', {
+    type: { type: 'string', description: 'Only pages of this type.' },
+    tag: { type: 'string', description: 'Only pages with this tag.' },
+    slug_prefix: { type: 'string', description: 'Only pages whose slug begins with this, such as deals/.' },
+    where: { type: 'object', description: 'Only pages with these fields, such as {"status": "active"}. A list matches any of its values.' },
+    sort: { type: 'string', enum: ['updated_desc', 'updated_asc', 'created_desc', 'slug'], description: 'Default updated_desc: the last changed first.' },
+    updated_after: { type: 'string', description: 'Only pages changed after this time: 2026-08-11T00:00:00Z.' },
+    updated_after_slug: { type: 'string', description: 'With updated_after: the slug of the last row, to go on after it.' },
+    updated_after_source_id: { type: 'string', description: 'With updated_after_slug: the source_id of the last row.' },
+    limit: { type: 'integer', description: 'Most rows, up to 100. Default 50.' },
+    offset: { type: 'integer', description: 'How many rows to leave out first.' },
     ...SOURCES,
   }),
   reads('resolve_slugs', 'Find the page that a part of a slug or title means. Returns up to 5 slugs, the likeliest first.', {
@@ -93,6 +110,49 @@ const TOOLS = [
     direction: { type: 'string', enum: ['in', 'out', 'both'], description: 'Default both.' },
     source_id: SOURCES.source_id,
   }, ['slug']),
+  reads('entity', 'Who or what somebody or something is, at a glance: a card with how the page begins, what is open, relationships with their dates, and the newest facts. Read the page before you state its details. found: false comes with the names that are most alike.', {
+    name: { type: 'string', description: 'A name, an alias or a slug.' },
+    names: { type: 'array', items: { type: 'string' }, description: 'Up to 50 names, for a short row each.' },
+    include_meta: { type: 'boolean', description: 'true: also the pages that link to it, and the text around each link.' },
+    source_id: { type: 'string', description: 'Only this source. Default: yours first, then every one you can read.' },
+    prefer_source_id: { type: 'string', description: 'The source to look in first.' },
+  }),
+  reads('entity_timeline', 'What happened to somebody or something, and when: timeline entries, also on pages that link there and name it, and facts with a date. The oldest first, each with where it is from.', {
+    slug: { type: 'string', description: 'The page, such as people/alice-example.' },
+    after: { type: 'string', description: 'From this day on: YYYY-MM-DD.' },
+    before: { type: 'string', description: 'Up to this day: YYYY-MM-DD.' },
+    limit: { type: 'integer', description: 'Most events, up to 200. The newest are kept. Default 50.' },
+    source_id: SOURCES.source_id,
+  }, ['slug']),
+  reads('get_recent_salience', 'Pages that were changed lately, with those first that somebody holds a take on.', {
+    days: { type: 'number', description: 'How far back. Default 14.' },
+    limit: { type: 'integer', description: 'Most pages, up to 100. Default 20.' },
+    slugPrefix: { type: 'string', description: 'Only pages whose slug begins with this.' },
+    source_id: SOURCES.source_id,
+  }),
+  reads('context_pack', 'What to know at the start of a session: cards of the people and projects it is about, what is open with them, and the newest facts, also as one text. Nothing in it is marked private.', {
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names or slugs.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text.' },
+    since: { type: 'string', description: 'Only what is open since this time: 2026-08-11T00:00:00Z.' },
+    session_id: { type: 'string', description: 'Any name for the session. It changes nothing here.' },
+    source_id: { type: 'string', description: 'Only this source. Default: yours first, then every one you can read.' },
+    entity_refs: { type: 'array', items: { type: 'object', properties: { source_id: { type: 'string' }, slug: { type: 'string' } }, required: ['source_id', 'slug'] }, description: 'Pages of one source each: [{"source_id": "wiki", "slug": "people/alice-example"}].' },
+    prefer_source_id: { type: 'string', description: 'The source to look in first.' },
+  }),
+  reads('delta', 'What is new since you last asked: changed pages and saved facts, the oldest first, also as one text. With the same session_id each time it goes on by itself. Nothing in it is marked private.', {
+    session_id: { type: 'string', description: 'A name that stays the same, such as agent-main. The first call says where it starts.' },
+    cursor: { type: 'string', description: 'next_cursor.cursor of the last answer, to go on without a session.' },
+    since: { type: 'string', description: 'What came after this time: 2026-08-11T00:00:00Z.' },
+    entities: { type: 'array', items: { type: 'string' }, description: 'Up to 8 names, for what is open with them too.' },
+    budget_tokens: { type: 'integer', description: 'Most tokens of the text. What has no room comes with the next call.' },
+    source_id: SOURCES.source_id,
+  }),
+  reads('synthesize', 'An answer to a broad question, made from many pages and saved facts by a model, with the page of each claim. Slow, and each answer costs money. For one name or fact use entity or recall.', {
+    question: { type: 'string', description: 'The question.' },
+    since: { type: 'string', description: 'Only what is from this day on: 2026-08-11.' },
+    until: { type: 'string', description: 'Only what is up to this day.' },
+    source_id: SOURCES.source_id,
+  }, ['question']),
   reads('whoami', 'Who you are to this brain, where your saves go and what you can read.', {}),
 ];
 
@@ -104,7 +164,13 @@ let running = 0;
 /** Tells whoever embeds that there may be something to do. */
 let unembedded = () => {};
 
-function server(config: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned }: { transport: Transport; header?: string; pinned?: string }): Server {
+/** What a running server reads again for each call: a reranker that was turned off costs nothing from then on, and private notes stay out of the next brief. */
+function current(config: GBrainConfig): GBrainConfig {
+  const now = loadConfigFileOnly();
+  return now ? { ...config, search: now.search, context: now.context } : config;
+}
+
+function server(started: GBrainConfig, caller: Caller, key: Key, { transport, header, pinned, keyed }: { transport: Transport; header?: string; pinned?: string; keyed?: string }): Server {
   const mcp = new Server({ name: 'gbrain', version: VERSION }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...TOOLS, ...commandTools(key)] }));
   mcp.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -114,8 +180,12 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
       if (!isSearch && !isCommand(params.name)) throw rustNextRefusal(`the tool ${params.name}`);
       const others = header ?? FOR_OTHERS.find(name => name in (params._meta ?? {}));
       if (others) throw rustNextRefusal(`a request that names other people or a room (${others})`);
+      await ready();
+      const config = current(started);
       if (!isSearch) {
-        const answer = await runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, params.arguments ?? {});
+        const run = (args: Record<string, unknown>) => runRustNextCommand(config, caller, { program: mcp.getClientVersion()?.name, ...key }, params.name, args);
+        const asked = params.arguments ?? {};
+        const answer = await fitCommand(params.name, asked, await run(asked), run);
         if (params.name === 'remember' && pinned !== undefined && answer.source_id !== pinned) {
           answer.notices = [...(answer.notices as object[] | undefined ?? []), { code: 'saved_elsewhere', why: `This fact is in the source ${answer.source_id}, and questions here go only to ${pinned}. To find it, ask with source_id: ${answer.source_id}.` }];
         }
@@ -123,25 +193,23 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
         return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
       }
       if (params.name === 'recall') {
-        const { answer, notices, meta } = await runRustNextRecall(config, caller, params.arguments ?? {}, pinned);
-        if (meta && lacksEmbeddings(meta)) unembedded();
-        // As on the other engines, an answer is as long as a client shows it.
-        const asked = params.arguments ?? {};
-        const room = (namesSize(asked) ? MAX_ANSWER_BYTES : DEFAULT_ANSWER_BYTES) - notices.reduce((n, text) => n + Buffer.byteLength(text), 1_000);
-        const shown = budgetMcpRecallResult(answer, asked, { remote: true, maxBytes: room, wholeRows: namesSize(asked) });
-        return { content: [JSON.stringify(shown), ...notices].map(text => ({ type: 'text' as const, text })), ...(meta ? { _meta: { retrieval: meta } } : {}) };
+        const { params: asked, at } = takePlace('recall', params.arguments ?? {});
+        const recalled = await runRustNextRecall(config, caller, asked, pinned);
+        if (recalled.meta && lacksEmbeddings(recalled.meta)) unembedded();
+        return { ...fitRecall(recalled, asked, at) };
       }
       if (params.name === 'whoami') {
         return { content: [{ type: 'text' as const, text: JSON.stringify(await runRustNextWhoami(config, caller, key, params.arguments ?? {}, transport)) }] };
       }
       if (isLinksOp(params.name)) {
-        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned);
+        const { answer, notices, meta } = await runRustNextLinks(config, caller, params.name, params.arguments ?? {}, transport, pinned, { source: key.source, keyed });
         const result = toolResultWithNotices(answer, notices, { transport, isCallable: name => TOOLS.some(t => t.name === name), preapproved: () => false });
         return { ...result, _meta: { ...result._meta, ...meta } };
       }
-      const answer = await (params.name === 'search' ? runRustNextSearch : runRustNextQuery)(config, caller, params.arguments ?? {}, pinned);
+      const { params: asked, at } = takePlace(params.name, params.arguments ?? {});
+      const answer = await (params.name === 'search' ? runRustNextSearch : runRustNextQuery)(config, caller, asked, pinned);
       if (lacksEmbeddings(answer.meta)) unembedded();
-      return { content: [JSON.stringify(answer.rows), ...noticesOf(answer)].map(text => ({ type: 'text' as const, text })), _meta: { retrieval: answer.meta } };
+      return { ...fitSearch(params.name, answer, asked, at) };
     } catch (e) {
       if (!(e instanceof OperationError)) process.stderr.write(`[gbrain serve] ${params.name} failed: ${(e as Error).message}\n`);
       const error = e instanceof OperationError ? e : opError('internal_error', `${params.name} failed.`, 'Try again. The server log says why it failed.');
@@ -153,34 +221,24 @@ function server(config: GBrainConfig, caller: Caller, key: Key, { transport, hea
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 
-/** `http_tokens` in config.json: the SHA-256 of each token, the one member it belongs to, and if the owner likes a name for it, the source it writes to and that it only reads. */
-function tokens(config: GBrainConfig): Array<{ hash: Buffer; member: string; key: Key }> {
-  const given = (config as { http_tokens?: unknown }).http_tokens;
-  const list = (Array.isArray(given) ? given : []) as Array<{ sha256?: unknown; member?: unknown; name?: unknown; source?: unknown; read_only?: unknown }>;
-  if (list.length === 0) throw opError('config_error', '`gbrain serve --http` needs http_tokens on a rust-next brain.', 'Add one entry for each token to http_tokens in config.json: its SHA-256 in sha256, and a member\'s id in member.');
-  return list.map(t => {
-    if (typeof t.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(t.sha256) || typeof t.member !== 'string' || !t.member) throw opError('config_error', 'An entry of http_tokens isn\'t {"sha256", "member"}.', 'Correct http_tokens in config.json.');
-    const { name, source, read_only, sha256: _hash, member: _member, ...other } = t;
-    // A misspelled read_only would leave the key able to save.
-    if (Object.keys(other).length > 0) throw opError('config_error', `An entry of http_tokens has ${Object.keys(other).join(', ')}. It takes sha256, member, name, source and read_only.`, 'Correct http_tokens in config.json.');
-    if ([name, source].some(v => v !== undefined && typeof v !== 'string') || (read_only !== undefined && typeof read_only !== 'boolean')) throw opError('config_error', 'name and source of an entry in http_tokens are text, and read_only is true or false.', 'Correct http_tokens in config.json.');
-    return { hash: Buffer.from(t.sha256, 'hex'), member: t.member, key: { name, source, read_only } as Key };
-  });
-}
+/** The keys of `gbrain auth create`, for comparing. */
+const tokens = (config: GBrainConfig | null) => httpTokens(config).map(({ sha256: hash, member, ...key }) => ({ hash: Buffer.from(hash, 'hex'), caller: member === null ? {} : { member }, key: key as Key }));
 
 async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
-  tokens(config);
+  if (tokens(config).length === 0) throw opError('config_error', '`gbrain serve --http` has no key that opens it.', 'Make one for each agent: gbrain auth create <name>.');
   const http = createServer(async (req, res) => {
     try {
+      // For whoever watches the server. It says nothing about the brain.
+      if (req.url === '/health' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok', version: VERSION, engine: 'rust-next' })); return; }
       // Read for every request: a token that was taken out of config.json opens nothing from then on.
-      const known = tokens(loadConfigFileOnly() ?? {} as GBrainConfig);
+      const known = tokens(loadConfigFileOnly());
       const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
       const hash = bearer ? sha256(bearer) : null;
       const token = hash ? known.find(t => timingSafeEqual(t.hash, hash)) : undefined;
       if (!token) { res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' }).end('{"error":"invalid_token"}'); return; }
       if (req.url?.split('?')[0] !== '/mcp') { res.writeHead(404).end(); return; }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
-      const mcp = server(config, { member: token.member }, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers) });
+      const mcp = server(config, token.caller, token.key, { transport: 'http', header: FOR_OTHERS_HEADERS.find(name => name in req.headers), keyed: token.hash.toString('hex') });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void transport.close(); void mcp.close(); });
       await mcp.connect(transport as unknown as Parameters<typeof mcp.connect>[0]);
@@ -192,6 +250,42 @@ async function serveHttp(config: GBrainConfig, port: number): Promise<void> {
   });
   await new Promise<void>((resolve, reject) => { http.once('error', reject); http.listen(port, '127.0.0.1', resolve); });
   process.stderr.write(`[gbrain serve] rust-next engine, http://127.0.0.1:${port}/mcp\n`);
+}
+
+/** An engine that opens at once, or a config that can't work, is known by then. Some clients wait only 10 seconds for a server. */
+const FIRST_MS = 3000;
+/** Until the engine is ready, however long that takes: each try starts the program again. */
+const TRY_MS = 3_600_000;
+const PAUSE_MS = 10_000;
+/** What a tool waits for before it asks the engine. */
+let ready = async () => {};
+
+/** Keeps the engine running. If it needs long to start, the server answers meanwhile, and its tools say that they wait for it. */
+async function holdWhenReady(engine: RustNextConfig, begin: () => void): Promise<() => void> {
+  const first = hold(engine, TRY_MS);
+  let letGo = await Promise.race([first, Bun.sleep(FIRST_MS)]);
+  if (letGo) { begin(); return letGo; }
+  process.stderr.write('[gbrain serve] The rust-next engine is still getting this brain ready. Until then the tools say so.\n');
+  let isOpen = true, failure: OperationError | null = null;
+  const held = (async () => {
+    for (let now = first; isOpen; now = hold(engine, TRY_MS)) {
+      try {
+        letGo = await now;
+        if (!isOpen) return letGo();
+        ready = async () => {};
+        return begin();
+      } catch (e) {
+        failure = (e as OperationError).code === 'rust_engine_starting' ? null : e as OperationError;
+        if (failure) process.stderr.write(`[gbrain serve] ${failure.message}\n`);
+      }
+      await Bun.sleep(PAUSE_MS);
+    }
+  })();
+  ready = async () => {
+    if (failure) throw failure;
+    await Promise.race([held, Bun.sleep(START_MS).then(() => { throw failure ?? stillStarting(); })]);
+  };
+  return () => { isOpen = false; letGo?.(); };
 }
 
 /** `--save-to` names the source that saves go to if they name none. `--surface`, `--advertise` and `--fail-fast` change nothing here: every tool is shown, and it never starts half open. */
@@ -218,10 +312,13 @@ export async function runRustNextServe(config: GBrainConfig, args: string[]): Pr
   const { configureGateway } = await import('../../core/ai/gateway.ts');
   configureGateway((await import('../../core/ai/build-gateway-config.ts')).buildGatewayConfig(config));
   const engine = rustNextConfig(config);
-  const letGo = await hold(engine);
-  const embedding = keepEmbedded(config);
-  unembedded = embedding.wake;
-  const release = () => { embedding.close(); letGo(); };
+  let stopEmbedding = () => {};
+  const letGo = await holdWhenReady(engine, () => {
+    const embedding = keepEmbedded(config, () => current(config));
+    [unembedded, stopEmbedding] = [embedding.wake, embedding.close];
+  });
+  const hooks = answerHooks(() => current(config), () => ready());
+  const release = () => { hooks.close(); stopEmbedding(); letGo(); };
 
   if (values.has('--http')) {
     if (values.has('--stdio-member')) throw opError('invalid_params', '--stdio-member is for stdio.', 'Over HTTP the token names the member: see http_tokens in config.json.');

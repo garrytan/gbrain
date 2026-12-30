@@ -23,7 +23,7 @@ import { capabilitiesForEngineKind } from '../core/engine-capabilities.ts';
 import { isSqlEngineKind } from '../core/sql-engine-kind.ts';
 import type { ManagedFilesystemRoot } from '../core/persistence/filesystem-guard.ts';
 import { guardStatus, installGuard, uninstallGuard } from '../core/git/commit-guard.ts';
-import { appendPushLog } from '../core/brain-repo-durability.ts';
+import { appendPushLog, isUnhardened } from '../core/brain-repo-durability.ts';
 import { opError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -64,9 +64,9 @@ Flags:
                       commit, for more paragraphs (a second -m <trailer> is the body).
   --push-only         Publish commits already on the branch; commit nothing.
   --branch <name>     With --push-only: publish HEAD to this remote branch (one exact name).
-  --keep-checkout     With --push-only: never move the checkout and skip its pre-push hook. The one
-                      publish allowed in a managed canonical worktree (its Git effects' integrate_conflict
-                      fix); gbrain sources refresh brings the merged remote files in afterwards.
+  --keep-checkout     With --push-only: never move the checkout. The one publish allowed in a
+                      managed canonical worktree (its Git effects' integrate_conflict fix); gbrain
+                      sources refresh brings the merged remote files in afterwards.
   --scan-secrets      Accepted for older scripts: every push scans what the unpublished commits add
                       (messages, added lines, merge resolutions) and refuses publish_secret_found on a finding.
   --scan-timeout <s>  The secret scan's time budget in seconds (default 300); a first push of a long
@@ -278,11 +278,12 @@ async function refreshLegacyManagedRoots(
 
 async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
   let registered = registeredManagedRootRecords(false, true);
-  if (!registered.length) {
+  const unhardened = opts.fromHook === true && isUnhardened(repo);
+  if (!registered.length || unhardened) {
     // One core.hooksPath for every repository: Git runs that hook in all of them, and it pushes only those harden set up.
-    if (!opts.fromHook || hasBrainGitConfig(repo, repo) || existsSync(join(repo, 'scripts', 'brain-commit-push.sh'))) return undefined;
+    if (!opts.fromHook || !unhardened && (hasBrainGitConfig(repo, repo) || existsSync(join(repo, 'scripts', 'brain-commit-push.sh')))) return undefined;
     appendPushLog('not-set-up', '', '', repo); // the hook's own output goes to /dev/null
-    throw opError('checkout_not_a_source', `${repo} was not set up with gbrain sources harden, so the post-commit hook pushed nothing.`,
+    throw opError('checkout_not_a_source', `${repo} ${unhardened ? 'was taken back with gbrain sources unharden, or its source was removed' : 'was not set up with gbrain sources harden'}, so the post-commit hook pushed nothing.`,
       'Nothing to do if this repository is not a brain. If it is one, run gbrain sources harden <source-id>. To push it by hand, leave out --require-clean or name the repository with --path.');
   }
   const top = canonicalFilesystemPath(repo);
@@ -503,7 +504,7 @@ async function withLocalBrain<T>(fn: (engine: BrainEngine, signal: AbortSignal) 
  */
 async function runRedactUnpushed(p: Parsed): Promise<number> {
   const { redactUnpushed, spoolSealer } = await import('../core/git/redact-unpushed.ts');
-  const { allowedLocally } = await import('../core/secret-store/spool.ts');
+  const { restoredMatcher } = await import('../core/secret-store/spool.ts');
   if (p.apply && !p.expect) throw opError('commit_paths_invalid', '--apply needs --expect <hash> from the preview.', `Preview first: gbrain git redact-unpushed ${p.source ? `--source ${p.source}` : '--path <dir>'}`);
   let dir = p.path;
   if (!dir && p.source) {
@@ -516,7 +517,7 @@ async function runRedactUnpushed(p: Parsed): Promise<number> {
   try { base = execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', '@{upstream}'], { stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv({ ...GIT_ENV }) }).toString().trim(); } catch { /* no upstream: every unreached commit is unpushed */ }
   const target = p.source ? ['--source', p.source] : ['--path', repo];
   if (!p.apply) {
-    const preview = redactUnpushed(repo, { base, allowed: allowedLocally, sourceId: p.source ?? null });
+    const preview = redactUnpushed(repo, { base, allowed: restoredMatcher(repo, { unplaced: true }), sourceId: p.source ?? null });
     if (!preview) { emit(p.json, { repo, base, redact: false }, `nothing to redact: the unpushed commits in ${repo} hold no value the scan names`); return 0; }
     const apply = ['gbrain', 'git', 'redact-unpushed', ...target, '--apply', '--expect', preview.hash];
     emit(p.json, { ...preview, apply }, [`${preview.commits} unpushed commit(s) on ${preview.branch} would be rebuilt (preview ${preview.hash}); nothing was written`,
@@ -659,7 +660,7 @@ export async function runGit(args: string[]): Promise<number> {
       } catch { /* best-effort */ }
     }
     if (failed.code === 'push_unconfirmed' || failed.code === 'integrate_conflict' || failed.code === 'commit_outside_source_root'
-      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused') {
+      || failed.code === 'publish_secret_found' || failed.code === 'publish_scan_unreadable' || failed.code === 'push_credential_refused' || failed.code === 'git_hook_refused' || failed.code === 'upstream_rewritten') {
       try {
         const bi = args.indexOf('--branch');
         const branch = bi !== -1 && args[bi + 1] ? args[bi + 1].replace(/^refs\/heads\//, '') : currentBranchOf(args);
@@ -667,7 +668,8 @@ export async function runGit(args: string[]): Promise<number> {
           const d = JSON.parse(String(failed.detail ?? '{}')) as { commit?: string; kind?: string; username?: string | null; helpers?: Array<{ helper: string; answered: boolean }> };
           const answered = d.helpers?.find(h => h.answered);
           appendPushLog('refused', branch, d.commit ?? '', `push_credential_refused: the host refused the credential git used (${d.kind === 'not_found' ? 'repository not found, HTTP 404' : 'HTTP 403'}${answered ? `, from ${answered.helper}${d.username ? ` for ${d.username}` : ''}` : ''})`);
-        } else if (failed.code.startsWith('publish_')) appendPushLog('refused', branch, '', failed.code);
+        } else if (failed.code === 'git_hook_refused') appendPushLog('refused', branch, '', `git_hook_refused: ${String(failed.detail ?? '').replace(/\s+/g, ' ')}`);
+        else if (failed.code.startsWith('publish_') || failed.code === 'upstream_rewritten') appendPushLog('refused', branch, '', failed.code);
         else appendPushLog(failed.code === 'integrate_conflict' ? 'conflict' : 'local-only', branch, failed.detail ?? '');
       } catch { /* best-effort */ }
     }

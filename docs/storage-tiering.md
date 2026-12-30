@@ -8,7 +8,7 @@ GBrain supports storage tiering to separate version-controlled content from bulk
 
 ## Configuration
 
-Add a `storage` section to your `gbrain.yml` file in the brain repository root:
+Add a `storage` section to your `gbrain.yml` file in the brain repository root. A source rooted in a folder below it, such as `brain/`, can declare its own directories in `brain/gbrain.yml`:
 
 ```yaml
 storage:
@@ -34,8 +34,9 @@ storage:
 
 Path requirements:
 
-- Each directory must end with `/` for canonical form. The validator auto-normalizes missing trailing slashes (one-time info note shows what changed).
-- A tier may also be a one-line flow list, `db_only: [media/x/, 'media/articles/']`. A flow list split over several lines, a nested list, an unquoted value holding a space (a missing comma: `[a/ b/]`), or a `db_only` key outside `storage:`, resolves no directory (a refused `db_only` or `supabase_only` line counts even when another key resolves): `gbrain storage status` names it, and until it is fixed a managed sync keeps every live page whose file is gone (held as `file_drift` with reason `storage_invalid`) instead of deleting it, because it cannot tell which pages are database-only (#8007). A tier overlap holds them the same way. A deprecated `supabase_only` list next to canonical keys is ignored (canonical keys win), so the pages under its directories that `db_only` does not also list are held the same way until you move those directories under `db_only`; `gbrain storage status` names them. `gbrain repair file-drift --prefer file` and `sync.apply_held_deletions` skip these pages while the config stays invalid. Fix `gbrain.yml`, commit it and sync again; the holds clear and each page is decided under the fixed config.
+- Each directory must end with `/` for canonical form. The validator auto-normalizes missing trailing slashes (one-time info note shows what changed) and drops `./` or `/` in front.
+- Write a folder as it is named on disk. A name with a space, `&`, an accent or capitals also covers the slugs its pages get: `Meeting Notes/` covers `meeting-notes/card`, and `media/` covers a folder `Media/`. `drafts/*` and `drafts/**` mean `drafts/`. Every part of the path needs a letter or digit: the pages of `notes/★/` get slugs beside the folder, so rename it.
+- A tier may also be a one-line flow list, `db_only: [media/x/, 'media/articles/']`. A flow list split over several lines, a nested list, an unquoted value holding a space (a missing comma: `[a/ b/]`), or a `db_only` key outside `storage:`, resolves no directory (a refused `db_only` or `supabase_only` line counts even when another key resolves): `gbrain storage status` names it, and until it is fixed `gbrain sync` keeps every live page whose file is gone instead of deleting it, because it cannot tell which pages are database-only (#8007, #13034): a managed sync holds it as `file_drift` with reason `storage_invalid`, a sync without managed writes names it, and there `gbrain sync --full` decides about it once the file is fixed. A tier overlap holds them the same way. A deprecated `supabase_only` list next to canonical keys is ignored (canonical keys win), so the pages under its directories that `db_only` does not also list are held the same way until you move those directories under `db_only`; `gbrain storage status` names them. `gbrain repair file-drift --prefer file` and `sync.apply_held_deletions` skip these pages while the config stays invalid. Fix `gbrain.yml`, commit it and sync again; the holds clear and each page is decided under the fixed config.
 - A directory cannot appear in both tiers — that's a tier-overlap error and `loadStorageConfig` throws `StorageConfigError`. Edit `gbrain.yml` to remove the overlap and try again.
 - Any other key under `storage:` is ignored with a warning naming it (a typo such as `kep_db` used to be ignored silently).
 
@@ -53,8 +54,9 @@ storage:
 
 When storage configuration is present, `gbrain sync` automatically manages `.gitignore` entries on every successful sync:
 
-- Adds missing `db_only` directory patterns to `.gitignore`.
-- A file under a `db_only` directory that git already tracked before the declaration stays tracked and shows as modified once the database updates it; untrack it with `gbrain git commit-push --untrack -m "<msg>" -- <dir>`, which keeps the files on disk ([untrack](guides/shared-checkout-git.md#untrack)). While it stays tracked, a label repair on its page sticks, and a commit to the file never widens the page: a privacy label the row holds and the file does not state is kept (a label the file states applies). A managed sync never soft-deletes a live page under a declared `db_only` directory because its file left Git (untracked, ignored or gone): the database copy is canonical (#7324).
+- Adds missing `db_only` directory patterns to `.gitignore`: the name as you wrote it, the name gbrain saves new pages under when that differs (`meeting-notes/` for `Meeting Notes/`), and every folder on disk whose pages belong to it (`Media/` for `media/`). Afterwards a note typed by hand into such a folder reaches the brain only with `gbrain sync --include-gitignored`.
+- Asks Git afterwards whether each `db_only` folder on disk is ignored and whether files from it are in Git, and prints a warning when one is not ignored or has files there. It never untracks a file or changes history; `gbrain git commit-push --untrack` takes files out of the next commit.
+- A file under a `db_only` directory that git already tracked before the declaration stays tracked and shows as modified once the database updates it; untrack it with `gbrain git commit-push --untrack -m "<msg>" -- <dir>`, which keeps the files on disk ([untrack](guides/shared-checkout-git.md#untrack)). While it stays tracked, a label repair on its page sticks, and a commit to the file never widens the page: a privacy label the row holds and the file does not state is kept (a label the file states applies). `gbrain sync`, managed or not, never soft-deletes a live page under a declared `db_only` directory because its file left Git (untracked, ignored or gone): the database copy is canonical (#7324, #13034).
 - Re-importing (`gbrain import`) or syncing (`gbrain sync`, managed or unmanaged) an inline Markdown file under a declared `storage.db_only` path preserves omitted DB-managed fences (`## Takes`, `## Facts`, `## Links`) and omitted stored privacy labels from the stored database page (#11182). Incoming content is compared outside omitted managed fences, so an unchanged file skips as a no-op (preserving `content_hash`, `knowledge_revision`, and active rows with zero `generation_held`) and a genuine edit outside those fences carries the stored fences onto the updated database page without writing DB-managed fences back to disk. If the incoming file supplies any marker for a fence kind outside Markdown code (including an explicit empty fence to retire rows), that kind is owned by the incoming file; if an omitted stored fence is unbalanced or malformed, the import fails closed with `invalid_fence` (`unparseable`) so the stored fence is not overwritten. File imports resolve `storage.db_only` from the destination source's configured checkout root (`sources.local_path` or `sync.repo_path`) first, consulting an external import directory's `gbrain.yml` only when the destination source has no configured root.
 - Idempotent — re-running adds no duplicate entries.
 - Stable comment header so the managed block is grep-able.
@@ -118,6 +120,10 @@ The `--restore-only` flag:
 - Resolves repoPath via the chain `--repo` → typed `sources.getDefault()` → hard error.
   Never falls through to the current directory.
 - Only exports pages that match `db_only` patterns AND are missing from disk.
+- Writes them back into the repository, each at the path its page records, and never over a file that is there.
+  `--dir <path>` writes them to that directory instead.
+- Leaves out a private page whose file Git doesn't ignore, and names it: the next commit would take the page along.
+  Add its folder to `.gitignore` and run the restore again.
 - Ideal for container restart recovery and fresh clones.
 
 ### 3. `gbrain storage status` — storage-tier health dashboard
@@ -321,8 +327,18 @@ Normal export without `--source` includes every source, including archived sourc
 environment/dotfile defaults do not silently narrow it. An explicit source must be
 active and registered. Restore-only selects one source, uses its storage tiering
 configuration and checks the recorded file path before deciding a page is missing.
-An ambiguous repo requires an explicit source. Restore-only writes to `--dir`, not
-implicitly to `--repo`.
+An ambiguous repo requires an explicit source.
+
+Without `--dir`, restore-only writes back into that source's repository. It leaves
+no `.gbrain-export-status` and no raw-data sidecar there. It lists a page whose
+recorded file name is not portable, and it leaves out a page gbrain keeps in the
+database without a file; `--dir <fresh directory>` writes both. If it stops
+part-way, check the files it wrote, delete the repository's
+`.gbrain-export-status` and run the same command again.
+
+The file of a page without a date of its own gets the page's date as its
+modification time, because an import dates such a page by its file. A copy that
+sets new file times, such as `git clone`, loses that date.
 
 Source selection, page enumeration, canonical withdrawal overlays, tags and raw
 sidecars share one repeatable-read transaction. A withdrawal committed before the

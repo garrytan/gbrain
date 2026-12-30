@@ -8,7 +8,7 @@ use gbrain_records::access::{Access, Caller, Rights};
 use gbrain_records::rows::Fact;
 use gbrain_records::store::{Error, Remembered, Result};
 use gbrain_save::facts::without_row_numbers;
-use gbrain_save::memory::fact_id;
+use gbrain_save::memory::{fact_id, number_of};
 use gbrain_save::time::instant;
 use gbrain_search::{Pages, words};
 use gbrain_steps::day::Day;
@@ -74,6 +74,7 @@ pub struct Told {
     pub page: Option<String>,
     pub visibility: &'static str,
     pub confidence: f32,
+    pub trust_tier: String,
     pub valid_from: Option<String>,
     pub valid_until: Option<String>,
     pub expired_at: Option<String>,
@@ -103,13 +104,33 @@ struct Held {
     undated: Pages,
 }
 
-/// What `Held` has of a fact, to take it out again.
-struct Item {
+/// What `Held` has of a fact, also to take it out again. Making it takes most of the time, and nobody has to wait for it.
+pub struct Item {
     source: Arc<str>,
     at: i64,
+    /// When it was saved.
+    saved: i64,
     words: Box<[u64]>,
     names: Vec<String>,
     page: u32,
+    private: bool,
+    over: bool,
+    undated: bool,
+}
+impl Item {
+    pub fn new(f: &Fact) -> Self {
+        Self {
+            source: f.source.as_str().into(),
+            at: time(f),
+            saved: instant(&f.created_at).unwrap_or(i64::MIN),
+            words: hashes(&[&*f.text, &f.subject, &f.about_name].join(" ")),
+            names: names(f),
+            page: u32::try_from(f.about).unwrap_or_default(),
+            private: f.is_private(),
+            over: is_over(f),
+            undated: instant(&f.valid_from).is_none(),
+        }
+    }
 }
 
 fn hashes(text: &str) -> Box<[u64]> {
@@ -145,34 +166,11 @@ fn take<K: std::hash::Hash + Eq>(all: &mut HashMap<K, Pages>, key: &K, fact: u32
 
 impl Facts {
     pub fn put(&self, id: u32, f: &Fact) {
-        let page = u32::try_from(f.about).unwrap_or_default();
-        let item = Item {
-            source: f.source.as_str().into(),
-            at: time(f),
-            words: hashes(&[&*f.text, &f.subject, &f.about_name].join(" ")),
-            names: names(f),
-            page,
-        };
+        self.fill([(id, Item::new(f))]);
+    }
+    pub fn fill(&self, facts: impl IntoIterator<Item = (u32, Item)>) {
         let mut held = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        held.forget(id);
-        held.by_time.insert((item.at, id));
-        held.by_source.entry(item.source.clone()).or_default().insert(id);
-        for word in &item.words {
-            held.by_word.entry(*word).or_default().insert(id);
-        }
-        for name in &item.names {
-            held.by_name.entry(name.clone()).or_default().insert(id);
-        }
-        if page != 0 {
-            held.by_page.entry(page).or_default().insert(id);
-        }
-        let Held { private, over, undated, .. } = &mut *held;
-        for (set, is_in) in [(private, f.is_private()), (over, is_over(f)), (undated, instant(&f.valid_from).is_none())] {
-            if is_in {
-                set.insert(id);
-            }
-        }
-        held.of.insert(id, item);
+        facts.into_iter().for_each(|(id, fact)| held.put(id, fact));
     }
 
     pub fn forget(&self, id: u32) {
@@ -190,6 +188,27 @@ fn is_over(f: &Fact) -> bool {
 }
 
 impl Held {
+    fn put(&mut self, id: u32, item: Item) {
+        self.forget(id);
+        self.by_time.insert((item.at, id));
+        self.by_source.entry(item.source.clone()).or_default().insert(id);
+        for word in &item.words {
+            self.by_word.entry(*word).or_default().insert(id);
+        }
+        for name in &item.names {
+            self.by_name.entry(name.clone()).or_default().insert(id);
+        }
+        if item.page != 0 {
+            self.by_page.entry(item.page).or_default().insert(id);
+        }
+        for (set, is_in) in [(&mut self.private, item.private), (&mut self.over, item.over), (&mut self.undated, item.undated)] {
+            if is_in {
+                set.insert(id);
+            }
+        }
+        self.of.insert(id, item);
+    }
+
     fn forget(&mut self, id: u32) {
         let Some(item) = self.of.remove(&id) else { return };
         self.by_time.remove(&(item.at, id));
@@ -224,6 +243,18 @@ impl Held {
             return Box::new(some.into_iter().rev().map(|(_, id)| id));
         }
         Box::new(self.by_time.iter().rev().map(|(_, id)| *id).filter(|id| within.contains(*id)))
+    }
+
+    /// Those that were saved after this moment, or after this fact of the same one, the oldest first.
+    fn saved_after(&self, within: &Pages, at: i64, last: u32, most: usize) -> Vec<u32> {
+        let saved = |id: u32| Some((self.of.get(&id)?.saved, id));
+        let mut all: Vec<(i64, u32)> = within.iter().filter_map(saved).filter(|of| *of > (at, last)).collect();
+        if most < all.len() {
+            all.select_nth_unstable(most);
+            all.truncate(most);
+        }
+        all.sort_unstable();
+        all.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Those that share enough words with the question, the best first and then the newest. Nothing here goes by how many other facts have a
@@ -331,6 +362,65 @@ impl Brain {
         Ok(out)
     }
 
+    /// The facts that hold and were saved after this moment, the oldest first. `after` is one of that same moment that he has already. If that one is gone, he
+    /// gets those of its moment again.
+    pub(crate) fn saved_since(&self, caller: &Caller, at: i64, after: Option<&str>, limit: usize, now: u64) -> Result<Vec<Told>> {
+        let access = self.records.store().newest().access.clone();
+        let Some(rights) = access.rights(caller) else { return Ok(Vec::new()) };
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
+        let store = self.records.store();
+        let snapshot = store.snapshot()?;
+        let last = match after.map(|id| (id, number_of(store, id))) {
+            None => u32::MAX,
+            Some((id, Some(n))) if snapshot.read_remembered(caller, [u64::from(n)], 1, |f| fact_id(store, n.into(), f) == id)?.len() == 1 => n,
+            Some(_) => 0,
+        };
+        let held = self.facts.held();
+        let mut within = held.open_to(&access, &rights);
+        within -= &held.over;
+        let holds = |f: &Fact| !is_over(f) && instant(&f.valid_until).is_none_or(|end| end > now);
+        let (mut out, mut last, mut at) = (Vec::new(), last, at);
+        // Some of them may not be for him, or have ended.
+        while out.len() < limit {
+            let some = held.saved_after(&within, at, last, limit);
+            let Some(end) = some.last().copied() else { break };
+            (at, last) = (held.of[&end].saved, end);
+            for r in snapshot.read_remembered(caller, some.iter().map(|n| u64::from(*n)), limit - out.len(), holds)? {
+                out.push(self.told(&access, caller, r, None)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// What is remembered about this page, the newest first, with what he has of his own about the same one. `over`: also what no longer holds. Empty
+    /// for a name that is only in facts, unless they are from this source.
+    pub(crate) fn remembered_of(&self, caller: &Caller, of: &Name, over: bool, now: u64) -> Result<Vec<Remembered>> {
+        let access = self.records.store().newest().access.clone();
+        let Some(rights) = access.rights(caller) else { return Ok(Vec::new()) };
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
+        let held = self.facts.held();
+        let mut within = held.open_to(&access, &rights);
+        if !over {
+            within -= &held.over;
+        }
+        let mut all = self.about(&held, &access, caller, &of.entity_slug, &within)?;
+        if !is_one(&access, &all) {
+            all.retain(|a| a.name == *of);
+        }
+        let within = all.into_iter().fold(Pages::new(), |some, a| some | a.facts);
+        let holds = |f: &Fact| over || !is_over(f) && instant(&f.valid_until).is_none_or(|end| end > now);
+        self.records.store().snapshot()?.read_remembered(caller, held.newest(&within).map(u64::from), usize::MAX, holds)
+    }
+    /// The sources in which facts are about this name, page or not.
+    pub(crate) fn sources_with(&self, caller: &Caller, slug: &str) -> Result<Vec<Name>> {
+        let access = self.records.store().newest().access.clone();
+        let Some(rights) = access.rights(caller) else { return Ok(Vec::new()) };
+        let held = self.facts.held();
+        let within = held.open_to(&access, &rights);
+        let all = self.about(&held, &access, caller, slug, &within)?;
+        Ok(all.into_iter().filter(|a| a.name.entity_slug == slug && !a.facts.is_empty()).map(|a| a.name).collect())
+    }
+
     /// Whom the caller can mean by this name: a page that has it as its slug, or else every page that is called so, and what facts are about that have no page.
     fn about(&self, held: &Held, access: &Access, caller: &Caller, entity: &str, within: &Pages) -> Result<Vec<About>> {
         let key = name_key(entity);
@@ -388,7 +478,7 @@ impl Brain {
         Ok(all)
     }
 
-    fn told(&self, access: &Access, caller: &Caller, r: Remembered, relevance: Option<f64>) -> Result<Told> {
+    pub(crate) fn told(&self, access: &Access, caller: &Caller, r: Remembered, relevance: Option<f64>) -> Result<Told> {
         let snapshot = self.records.store().snapshot()?;
         let some = |text: &str| Some(text.to_owned()).filter(|t| !t.is_empty());
         let f = &r.fact;
@@ -409,6 +499,7 @@ impl Brain {
             page: on.map(|p| p.slug),
             visibility: if is_private { "private" } else { "world" },
             confidence: f.confidence,
+            trust_tier: if f.trust.is_empty() { "unknown".into() } else { f.trust.clone() },
             valid_from: some(&f.valid_from),
             valid_until: some(&f.valid_until),
             expired_at: some(&f.expired_at),

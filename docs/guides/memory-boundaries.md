@@ -56,6 +56,8 @@ false`.
 `gbrain config set facts.page_write_notability_filter medium-and-up` keeps
 only high- and medium-notability facts from page writes (`high-only` keeps the
 high tier, as sync does; `all`, the default, keeps every tier). Image OCR, when turned on (`embedding_image_ocr`), runs before the save.
+Text that comes from an image isn't checked like other imported text; image
+import is off by default (`embedding_multimodal`).
 Set `GBRAIN_AI_CALL_LOG=<path>` to record every model call a process makes (kind,
 model, tokens, duration, and the write request, job or cycle phase it served; no
 prompt or response text).
@@ -117,6 +119,32 @@ with `entity: <slug>` and `source_id` looks up the facts filed under that entity
 adds a new `private` row with a different statement adds its replacement. `forget_fact` refuses a fact on or
 about a private page and a row more trusted than remote writes; for those, use the local CLI (`gbrain forget <id>`),
 which also writes a page as given.
+
+<a id="page-saves-and-filed-facts"></a>
+## Whole-page saves and the facts already on a page
+
+`put_page`, `put_pages` and `capture` replace a page's text, but facts can reach the page without the writer knowing:
+automatic extraction adds them, and so do `remember` and edits to the file.
+
+- **Automatic facts** go when the text they were extracted from goes. A page saved again without a `## Facts` table
+  drops the ones whose sentence or number is no longer in it. New line breaks, list marks, bold or links around the
+  same words drop nothing. The next extraction adds the new ones. A fact that was ever more trusted than the writer
+  stays, even after a less trusted save lowered it with the page; `forget` it when it is outdated.
+- **Facts someone added** are removed only by a writer that had them in front of it. When a save brings its own table
+  without them, gbrain puts them back on their old row numbers, and the reply says so in `facts_kept`. It gives each
+  fact's text, id and `forget` command, or only a message when the caller may not read the fact. Secrets in it are redacted as in every other read.
+
+A writer counts as having seen the page's facts when its table is empty (the section with no rows) or still states a
+row that automatic extraction, `remember` or a file edit put there: the same words with the same `source`, whatever its
+row number. If the only such row is the one you removed, it comes back with the notice. With `force: true` only an empty
+table counts, because the writer's read may be old. A row whose `source` label also
+appears in the sent table counts as that program's own and is replaced as before, unless `remember` or a file edit
+added it.
+
+A save whose table has text between its rows, so that the kept facts can't be written into it, is refused with
+`invalid_fence` and changes nothing. Move the text out of the table, or add the page's own facts to it, and save again.
+
+To remove a fact for certain, use `gbrain forget <id>` (the `forget` tool) or delete its row in the page's file.
 
 <a id="large-pages"></a>
 ## Large pages
@@ -540,7 +568,8 @@ and verify a restore into a separate location:
   The dump holds no files: copy each source's folder, a local attachment store and
   `~/.gbrain/schema-packs` as well.
   The restored brain's sources still name the original's content folders, so keep
-  only one of the two brains writing to them. For a planned server cutover using a fresh,
+  only one of the two brains writing to them. On a new computer, saves wait for the old one until you
+  [release it](move-to-postgres.md#lost-computer). For a planned server cutover using a fresh,
   quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow
   [Moving between Postgres servers](move-to-postgres.md#moving-between-postgres-servers);
   for inspecting or rehearsing an older backup copy alongside a live brain, see
@@ -632,15 +661,18 @@ Only the database backup has them. A page write or sync of a struck row imports
 an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
-pages, the sweep) skips a candidate whose exact claim was forgotten in that
-source, at either visibility,
+pages, the sweep) skips a candidate whose exact claim was forgotten or purged in
+that source, at either visibility, or that you replaced (`remember` with
+`replaces`) since the same page said it,
 and still saves the other facts it found about the same entity; the entity and
 completion write receipts and the extraction result count the skips as
-`withdrawn_skipped`, and a group of only forgotten claims completes with nothing
-inserted. A conversation page whose new extraction finds only such claims keeps
+`withdrawn_skipped`, and a group of only such claims completes with nothing
+inserted. A replaced claim is saved again when another page says it, when the
+page now gives it a later date, or once its correction was forgotten or ran out.
+A conversation page whose new extraction finds only such claims keeps
 the facts it already had. Explicitly remembering the forgotten claim still refuses with
-`fact_withdrawn`, and a purge tombstone still refuses the whole write with
-`purged_content`. A claim forgotten after an extraction's facts were prepared
+`fact_withdrawn`, and a purged one with `purged_content`; so does a purge that
+lands after an extraction's facts were prepared. A claim forgotten after an extraction's facts were prepared
 refuses that entity's write with `revision_conflict` and a detail naming the
 withdrawal; nothing is published. An extraction keyed by its input alone (sync
 import or the sweep, which have no request id) recovers on its next run from
@@ -786,7 +818,8 @@ the page and prints the command with its `--expected-revision`; without that, or
 when the page changed since, the purge is refused, also with `--force`. It removes
 facts filed on
 it (tombstoned), its takes, take proposals, open loops, core notices, stored
-write intents, attached file records and blobs, and the page row with its
+write intents, its file records with the files that were attached to it
+([which files stay](#purge-stored-files)), and the page row with its
 chunks, versions, timeline, links and raw data. It also strips derived fact rows
 from target entity pages' `## Facts` fences, writes scoped `fact_purges`
 tombstones for derived claims with no surviving live input or independent
@@ -832,12 +865,28 @@ restore names that file. Delete it before you connect the folder.
 | 19 | `last_commit_not_updated` | the text is still in the last commit (`last_commit`) or staged for the next one (`staged`). Run the printed Git command: it takes out only the purged files and leaves your other changes alone. GBrain commits page files itself only where Git durability is on |
 | 19 | `page_file_present` | a file is still at the page's path; delete it if it is the purged page's. Or a file of another page that was edited by hand still has a fact made from the purged one (`held_files`); take it out by hand |
 | 19 | `page_folder_not_checked` | Git is missing or could not read the folder (`not_checked` says why), so look there yourself |
-| 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there if no other page uses it. GBrain does not look again, so it stays listed |
+| 19 | `attached_file_present` | a file attached to the page is still in the file storage; delete it there with the printed `gbrain files remove` command if no other page uses it. GBrain does not look again, so it stays listed |
+| 19 | `stored_file_kept` | GBrain kept a stored file that may be the only copy (`kept_files`); see [which files stay](#purge-stored-files) |
 
 `--status --continue` never deletes a page or an attached file, and with
 `--dry-run` it changes nothing and only says whether there is work to do. A page
 purge that kept the
 page (`purge_held`) exits 19 too.
+
+<a id="purge-stored-files"></a>
+**Which files a page purge deletes.** It deletes the stored files that were
+attached to the page with `gbrain files upload` or the `file_upload` tool. It
+keeps a file that belongs to your notes folder: one stored with `gbrain files
+sync`, `upload-raw`, `mirror` or `redirect` may be the only copy. It also
+keeps a file when GBrain can't tell, which is so for every file stored before
+this rule existed. The answer names each file it kept in the storage
+(`purge.blobs_kept`) with the command that deletes it for good:
+`gbrain files remove <storage-path>`. That command refuses a file that a page or
+a kept copy of a deleted page still has, and asks first. Files that lie in the
+notes folder itself are named under `purge.folder_files`; delete them there.
+`gbrain pages kept erase` follows the same rule.
+`gbrain doctor` names files moved to the storage that are no longer there
+(`stored_file_pointers`).
 
 The automatic purge of expired deleted pages does the same for the write journal on a brain without a write owner, in the transaction that deletes the page: the page's timeline entry text, edit diffs and stored write intents are removed from its journal entries, including entries written while the brain had a write owner. A write still pending keeps its intent and then fails on the missing page. Other pages' journal entries that quote the purged text are not swept. An explicit `gbrain delete --purge` now also removes the diff kept in the page's compacted edit receipts.
 

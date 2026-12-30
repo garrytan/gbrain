@@ -10,6 +10,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { admitsTrust, compareTrust, minTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { chunkFenceMarker, FENCE_TRUST_ORIGIN, fenceTrustMarker, heldRowSql, lowestFenceTrustMarker } from './fence-overlay.ts';
+import { KIND_VALUES } from '../facts-fence.ts';
 import { decodeFenceCell, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { needsDataEnvelope, parseContested, renderTrustedText, trustFields, type Contested, type TrustFields } from './labels.ts';
 import { activationSuppressedSql, contestedRefSql } from './sql.ts';
@@ -36,7 +37,7 @@ interface PageRef {
 }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
-type HeldExec = Pick<BrainEngine, 'listHeldFenceCells'>;
+type HeldExec = Pick<BrainEngine, 'executeRaw' | 'listHeldFenceCells'>;
 type TrustExec = Pick<BrainEngine, 'executeRaw' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells'>;
 
 const key = (source: string | null | undefined, slug: string) => `${source ?? 'default'}\u0000${slug}`;
@@ -75,12 +76,13 @@ export async function loadPageTrust(engine: TrustExec, refs: readonly PageRef[],
  * the backstop for rows a stage adds by slug (exact lookup, alias hop, graph
  * walk), so no row below the floor leaves the operation. `pageTrust` is
  * `loadPageTrust` started early over the rows these rows were copied from.
- * `hideHeld` (worldOnlyFacts for the caller) also drops the fence rows held from the caller (`dropHeldFenceRows`).
+ * The fence rows of forgotten claims are dropped for every caller, and with `hideHeld` (worldOnlyFacts for the caller) the
+ * rows held from the caller too (`dropHeldFenceRows`). `'checked'`: the text went through that check already, whole.
  */
 export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows: T[], floor?: TrustTier,
-  pageTrust?: ReturnType<typeof loadPageTrust>, hideHeld = false, hasDateHeader = false): Promise<T[]> {
+  pageTrust?: ReturnType<typeof loadPageTrust>, hideHeld: boolean | 'checked' = false, hasDateHeader = false): Promise<T[]> {
+  if (hideHeld !== 'checked' && rows.length) rows = await dropHeldFenceRows(engine, rows, hasDateHeader, hideHeld);
   if (rows.length === 0) return rows;
-  if (hideHeld) rows = await dropHeldFenceRows(engine, rows, hasDateHeader);
   const factRows = rows.filter(row => typeof row.fact_row?.id === 'number');
   const factTrust = factRows.length ? await stampRowTrust(engine, 'facts', factRows, row => row.fact_row!.id) : [];
   factRows.forEach((row, i) => Object.assign(row, factTrust[i]));
@@ -103,6 +105,27 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
   return floor ? rows.filter(row => admitsTrust(row.trust_tier as TrustTier, floor)) : rows;
 }
 
+/** The most the column of row numbers holds. A longer number, such as a barcode in another table, is no fact's. */
+const MAX_ROW_NUMBER = 2_147_483_647;
+
+interface FenceRowLine {
+  line: number; rowNum: number; claim: string; partial: boolean;
+  /** Shown struck out (`~~claim~~`), so it does not read as current. */
+  struck: boolean;
+  /** The claim's cell is there from start to end. */
+  whole: boolean;
+  /** It stops before the visibility cell is there, and reads as a fact up to that point. */
+  early: boolean;
+}
+
+/** Whether `rest`, a line's cells after the claim's, is a fact's row that stops before its visibility. `closed`: the last cell ends in a pipe. */
+function stopsEarly(rest: readonly string[], closed: boolean): boolean {
+  const [kind, , visibility] = rest;
+  if (kind === undefined) return true;
+  if (rest.length > 1 || closed ? !KIND_VALUES.has(kind.toLowerCase()) : !kind || ![...KIND_VALUES].some(k => k.startsWith(kind.toLowerCase()))) return false;
+  return rest.length < 3 || (rest.length === 3 && !closed && 'world'.startsWith(visibility!));
+}
+
 /**
  * A text's lines that read as facts-fence table rows (`| 3 | claim |…`, inside a fence or not: a chunk can start
  * mid-table), with row number and claim. A chunk boundary can also cut a row line: the first line (after a leading fence
@@ -111,21 +134,21 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
  * the claim cell; row number unknown) and the last can stop inside one; both are `partial`, so the claim is matched as a
  * fragment.
  */
-function fenceRowLines(text: string, hasDateHeader = false): Array<{ line: number; rowNum: number; claim: string; partial: boolean }> {
-  const out: Array<{ line: number; rowNum: number; claim: string; partial: boolean }> = [];
+function fenceRowLines(text: string, hasDateHeader = false): FenceRowLine[] {
+  const out: FenceRowLine[] = [];
   const lines = text.split('\n');
   const base = hasDateHeader && LEADING_DATE_HEADER_LINE_RE.test(lines[0] ?? '') ? 1 : 0;
   const first = chunkFenceMarker(lines[base]) ? base + 1 : base;
   lines.forEach((line, i) => {
     if (i < base) return;
     const cells = /^\s*\|\s*\d+\s*\|/.test(line) ? parseRowCells(line) : null;
-    const claim = cells?.[1];
+    const claim = cells?.[1], closed = line.trimEnd().endsWith('|');
     const cut = i === first && /\|\s*world\s*\|/.test(line) ? (line.trim().startsWith('|') ? parseRowCells(line)?.[0] : /^\s*\d+\s*\|/.test(line) ? parseRowCells('| ' + line)?.[1] : null) : null;
-    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]), claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1 });
-    else if (cut) out.push({ line: i, rowNum: -1, claim: cut.replace(/^~~|~~$/g, ''), partial: true });
+    if (cells && claim) out.push({ line: i, rowNum: Number(cells[0]) <= MAX_ROW_NUMBER ? Number(cells[0]) : -1, claim: claim.replace(/^~~([\s\S]*)~~$/, '$1').replace(/^~~/, ''), partial: i === lines.length - 1, struck: claim.startsWith('~~'), whole: cells.length > 2 || closed, early: stopsEarly(cells.slice(2), closed) });
+    else if (cut) out.push({ line: i, rowNum: -1, claim: cut.replace(/^~~|~~$/g, ''), partial: true, struck: /^~~|~~$/.test(cut), whole: false, early: false });
     else if (i === first && !line.trim().startsWith('|') && /[^\\]\|/.test(line)) {
-      const fragment = decodeFenceCell(line.split(/(?<!\\)\|/)[0]!.trim()).replace(/^~~|~~$/g, '');
-      if (fragment) out.push({ line: i, rowNum: -1, claim: fragment, partial: true });
+      const cell = decodeFenceCell(line.split(/(?<!\\)\|/)[0]!.trim()), fragment = cell.replace(/^~~|~~$/g, '');
+      if (fragment) out.push({ line: i, rowNum: -1, claim: fragment, partial: true, struck: /^~~|~~$/.test(cell), whole: false, early: stopsEarly(parseRowCells('| ' + line)?.slice(1) ?? [], closed) });
     }
   });
   return out;
@@ -143,26 +166,81 @@ function holdsText(text: string, hasDateHeader = false): boolean {
 }
 
 /**
+ * The claims of cells `k` that are forgotten: a `world` withdrawal or purge in the cell's source, for every page or for its
+ * page, covers the claim (the rule get_page strikes by, page-state/snapshot.ts).
+ */
+const FORGOTTEN_CELLS_SQL = `SELECT k.source_id, k.slug, k.claim FROM (SELECT DISTINCT * FROM unnest($1::text[], $2::text[], $3::text[]) AS u(source_id, slug, claim)) k
+  WHERE EXISTS (SELECT 1 FROM unnest(ARRAY[gbrain_fact_fingerprint(k.claim), gbrain_fact_fingerprint_v1(k.claim)]) AS h(fact_hash)
+    WHERE ${['fact_withdrawals', 'fact_purges'].map(table => `EXISTS (SELECT 1 FROM ${table} w WHERE w.source_id = k.source_id AND w.visibility = 'world' AND w.fact_hash = h.fact_hash AND w.subject IN ('*', k.slug))`).join(' OR ')})`;
+
+/**
+ * The same for cells a chunk boundary cut: a stored fact with a forgotten claim holds the piece. A piece that a fact in
+ * force on the page also holds stays. Each forgotten claim is looked up once, by the index on the fingerprint.
+ */
+const FORGOTTEN_CUT_CELLS_SQL = `WITH k AS MATERIALIZED (SELECT DISTINCT * FROM unnest($1::text[], $2::text[], $3::text[]) AS u(source_id, slug, claim)
+    WHERE NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = u.source_id AND f.source_markdown_slug = u.slug AND f.visibility = 'world' AND f.expired_at IS NULL AND strpos(f.fact, u.claim) > 0)),
+  gone AS MATERIALIZED (SELECT s.source_id, s.subject, f.fact FROM (SELECT source_id, '*' AS subject FROM k UNION SELECT source_id, slug FROM k) s
+    CROSS JOIN LATERAL (${['fact_withdrawals', 'fact_purges'].map(table => `SELECT w.fact_hash FROM ${table} w WHERE w.source_id = s.source_id AND w.visibility = 'world' AND w.subject = s.subject`).join(' UNION ')}) h
+    CROSS JOIN LATERAL (SELECT fact FROM facts WHERE source_id = s.source_id AND visibility = 'world' AND gbrain_fact_fingerprint(fact) = h.fact_hash OFFSET 0) f)
+  SELECT k.source_id, k.slug, k.claim FROM k WHERE EXISTS (SELECT 1 FROM gone g WHERE g.source_id = k.source_id AND g.subject IN ('*', k.slug) AND strpos(g.fact, k.claim) > 0)`;
+
+const WORLD_CELL = /\|\s*world\s*\|/;
+const cellKey = (source: string, slug: string, claim: string) => `${source}\u0000${slug}\u0000${claim}`;
+
+/**
+ * Per row, its fence row lines whose claim is forgotten and not struck out. A chunk cut before the claim was forgotten
+ * still holds the row as it was, so the text of a hit is checked and not only the page. A line counts with a `world` cell,
+ * and the last one also when it stops before that cell and reads as a fact so far: a person's own numbered table stays. No
+ * query runs when no line reads as a fence row.
+ */
+async function forgottenFenceLines(engine: HeldExec, rows: readonly PageRef[], perRow: readonly FenceRowLine[][]): Promise<Array<Set<number>>> {
+  const open = rows.map((row, i) => {
+    const lines = perRow[i]!.length ? row.chunk_text!.split('\n') : [];
+    return perRow[i]!.filter(l => !l.struck && (WORLD_CELL.test(lines[l.line]!) || (l.line === lines.length - 1 && l.early)));
+  });
+  const cells = rows.flatMap((row, i) => open[i]!.map(l => ({ source: row.source_id ?? 'default', slug: row.slug, claim: l.claim, cut: !l.whole })));
+  const cut = cells.filter(c => c.cut);
+  if (!cells.length) return rows.map(() => new Set());
+  const forgotten = (sql: string, of: typeof cells) => of.length
+    ? engine.executeRaw<{ source_id: string; slug: string; claim: string }>(sql, [of.map(c => c.source), of.map(c => c.slug), of.map(c => c.claim)]) : [];
+  let found: Set<string> | null = null;
+  try {
+    found = new Set((await Promise.all([forgotten(FORGOTTEN_CELLS_SQL, cells), forgotten(FORGOTTEN_CUT_CELLS_SQL, cut)])).flat().map(r => cellKey(r.source_id, r.slug, r.claim)));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    process.stderr.write(`[facts] could not check for forgotten facts, so this answer leaves out the rows of facts tables: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+  return rows.map((row, i) => new Set(open[i]!.filter(l => !found || found.has(cellKey(row.source_id ?? 'default', row.slug, l.claim))).map(l => l.line)));
+}
+
+/**
  * GST-2891: per row, the line numbers of the facts-fence row lines of its text held from a caller whose fact reads are
  * world-only (heldRowSql: a world cell whose fact is stored narrower, a widening the owner has not accepted), whenever
  * the text was cut. One batched lookup (BrainEngine listHeldFenceCells); a failed lookup, or a row that names no source,
- * returns every fence row line (fail closed).
+ * returns every fence row line (fail closed). The lines of forgotten claims (`forgottenFenceLines`) are held from every
+ * caller, and are all that is looked up without `worldOnly`.
  */
-export async function heldFenceLines(engine: HeldExec, rows: readonly PageRef[], hasDateHeader = false): Promise<Array<Set<number>>> {
+export async function heldFenceLines(engine: HeldExec, rows: readonly PageRef[], hasDateHeader = false, worldOnly = true): Promise<Array<Set<number>>> {
   const perRow = rows.map(row => typeof row.chunk_text === 'string' ? fenceRowLines(row.chunk_text, hasDateHeader) : []);
+  const [forgotten, held] = await Promise.all([forgottenFenceLines(engine, rows, perRow), worldOnly ? narrowerFenceLines(engine, rows, perRow) : null]);
+  return forgotten.map((lines, i) => (held ? new Set([...lines, ...held[i]!]) : lines));
+}
+
+async function narrowerFenceLines(engine: HeldExec, rows: readonly PageRef[], perRow: readonly FenceRowLine[][]): Promise<number[][]> {
   const keys = rows.flatMap((row, i) => { const src = row.source_id; return src == null ? [] : perRow[i]!.map(l => ({ sourceId: src, slug: row.slug, rowNum: l.rowNum, claim: l.claim, partial: l.partial })); });
   let held: Set<string> | null = new Set();
   if (keys.length) try {
     const found = await engine.listHeldFenceCells(keys);
     held = new Set(found.map(f => `${f.source_id}\u0000${f.slug}\u0000${Number(f.row_num)}\u0000${f.claim}`));
+  // silent-read-ok: no answer holds every such line, which hides more and never less
   } catch { held = null; }
-  return rows.map((row, i) => new Set(perRow[i]!
-    .filter(l => !held || row.source_id == null || held.has(`${row.source_id}\u0000${row.slug}\u0000${l.rowNum}\u0000${l.claim}`)).map(l => l.line)));
+  return rows.map((row, i) => perRow[i]!
+    .filter(l => !held || row.source_id == null || held.has(`${row.source_id}\u0000${row.slug}\u0000${l.rowNum}\u0000${l.claim}`)).map(l => l.line));
 }
 
 /** GST-2891: removes from each row's text the fence row lines held from the caller (heldFenceLines), and drops a row left with nothing to read. */
-export async function dropHeldFenceRows<T extends PageRef>(engine: HeldExec, rows: T[], hasDateHeader = false): Promise<T[]> {
-  const drops = await heldFenceLines(engine, rows, hasDateHeader);
+export async function dropHeldFenceRows<T extends PageRef>(engine: HeldExec, rows: T[], hasDateHeader = false, worldOnly = true): Promise<T[]> {
+  const drops = await heldFenceLines(engine, rows, hasDateHeader, worldOnly);
   return rows.filter((row, i) => {
     const drop = drops[i]!;
     if (!drop.size) return true;
@@ -180,7 +258,7 @@ function fenceRowNumbers(text: string | null | undefined): number[] {
     if (line.includes('gbrain:facts:begin')) { inside = true; continue; }
     if (line.includes('gbrain:facts:end')) { inside = false; continue; }
     const m = inside ? /^\|\s*(\d+)\s*\|/.exec(line) : null;
-    if (m) out.push(Number(m[1]));
+    if (m && Number(m[1]) <= MAX_ROW_NUMBER) out.push(Number(m[1]));
   }
   return out;
 }

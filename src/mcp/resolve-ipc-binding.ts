@@ -47,6 +47,9 @@ import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
 import { recordLiveTurnContextEpisodeFireAndForget } from '../core/episodes/live-hooks.ts';
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
+import { withHookSession } from '../core/context/own-session.ts';
+import { markPrivate } from '../core/context/own-notes.ts';
+import { PRIVATE_NOTES_MARK } from '../core/context/turn-context-envelope.ts';
 import { classifyOpenClawSessionKeyClass } from '../core/context/session-scope.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
@@ -212,9 +215,9 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number): Promise<TurnContextResult> {
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number, lane?: import('../core/onboard/first-session.ts').FirstSessionLane): Promise<TurnContextResult> {
   const reqStartedAt = startedAtMs ?? Date.now();
-  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
+  return withEngineScope(engine, () => withHookSession(engine, req.ownSession, lane, (own, _unsure, worldTools) => assembleScopedTurn(engine, sourceId, req, clock, own, turnBudgetMs, reqStartedAt, worldTools)));
 }
 
 function structuredSessionKeyFromId(sessionId: string | undefined): string | null {
@@ -226,7 +229,7 @@ function structuredSessionKeyFromId(sessionId: string | undefined): string | nul
   return null;
 }
 
-async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, own: boolean, turnBudgetMs?: number, reqStartedAt: number = Date.now(), worldTools = false): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
     ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
@@ -237,6 +240,8 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     window: req.window ?? [],
     priorContextText: req.priorContextText,
     sessionId: req.sessionId,
+    ownSession: own,
+    toolsReadWorldOnly: worldTools,
     ownerSession: { remote: false, ...(structuredKey ? { sessionKey: structuredKey } : {}) },
     maxBytes: briefOn ? Math.max(1024, (req.maxBytes ?? TURN_CONTEXT_DEFAULT_MAX_BYTES) - BRIEF_MAX_BYTES - 2) : req.maxBytes,
     // Per-request config read: `gbrain serve` is long-running, and the
@@ -267,6 +272,8 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
           clock,
         ),
       );
+  // The brief isn't checked note by note, so in the owner's own session it counts as private (own-notes.ts).
+  if (own && result.brief && !result.text.startsWith(PRIVATE_NOTES_MARK)) result.text = markPrivate(result.text);
   if (!shuttingDownShadowEngines.has(engine) && prompt.trim().length > 0) {
     const isRemote = isRemotePostgresEngine(engine as BrainEngine & { connectedDatabaseUrl?: string });
     const baseModeTimeout = isRemote ? 150 : 20;
@@ -487,7 +494,7 @@ export async function bindResolveIpcForServe(
         return withoutEventLoopTurns(engine, TURN_CONTEXT_CLIENT_TIMEOUT_MS, () => withRequestConfigSnapshot(engine, async () => {
           const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
           const pressurePromise = readPressureGate(engine, rememberCallable);
-          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt);
+          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt, opts.firstSessionLane);
           if (context.bounded_memory?.outcome === 'opaque_unknown') {
             // silent-read-ok: discard in-flight pressure probe after opaque_unknown short-circuit
             pressurePromise.catch(() => undefined);

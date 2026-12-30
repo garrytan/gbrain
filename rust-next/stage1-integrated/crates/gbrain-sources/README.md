@@ -32,9 +32,11 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 - **Back up the search index's folder too,** if you don't want to pay twice. Git brings back everything except the embeddings, which are only in that folder. As long as it's there, none is paid for again. If it's lost, show the estimated price and wait for a yes before you make them all again; until then, search works by words.
 - **A power cut:** Git leaves what a person commits in memory for up to half a minute. GBrain has it written before it commits on top, but if the power fails before that, his commit can be damaged, as it would be without GBrain. The status then names it, saves that were confirmed wait, and new ones are refused until he sets the branch back to the commit before. His file is still in the checkout.
 
+**One more repository** comes while the brain is open: `Brain::ready` says whether it fits, then the host keeps it in its own list and says who reads it, and `Brain::follow` starts. Until the host has said who reads it, only the local caller does. It doesn't fit if its folder is inside another's, if it would share a repository with a source that is for one person alone, or if it's on another's branch and only one of them is pushed. A repository that can't be opened doesn't keep the others from opening: `Brain::gone` names it, `Brain::is_there` tries again, and what the store has of it can still be read. Only a store that has to be made again needs all of them.
+
 **A page goes to another source** with `Brain::move_page`, in one save, for example from everybody's source to a private one or back:
 - Everybody reads it at its new place at once, and its number, facts and withdrawn claims go with it. In Git, the new file comes first and the old one goes after it, as the save `<id>:out`. What the old source's Git doesn't have yet never gets there.
-- **The old source's Git history keeps the text.** Say so before the move if `Brain::is_in_git`.
+- **The old source's Git history keeps the text.** Say so before the move if `Brain::is_in_git`. There it's no deleted page: `last` still has the text, so the host asks `went_elsewhere` before it hands that out or brings it back.
 - A page that leaves a private source gets `visibility: private` in its file, unless its owner opens it. The same call moves it back.
 - Whoever moves it has to be able to read all of it, private facts included.
 - A private page belongs to whoever owns the source it's in now. So the host refuses a move by somebody who couldn't read it there (`Access::owners_of`).
@@ -42,7 +44,7 @@ A brain whose pages are files in Git repositories, one for each source: a save i
 - Refused if the name is taken. If somebody makes a file of that name in Git meanwhile, both saves are held as `conflict` and the page is back where it was. If somebody changes the old file meanwhile, it stays, and `<id>:out` is held.
 - A link on the moved page that finds no page in its new private source finds one in the source it came from. Whoever may not read that page sees no link. A link in a source that others read too leads into no private source, for its owner neither.
 
-**A name is free again once its private page is gone.** Another text of that name in Git is another page, and as open as it says. What only the queue had of the deleted one is kept as `undone`.
+**A name is free again once its private page is gone.** Another text of that name in Git is another page, and as open as it says. What only the queue had of the deleted one is kept as `undone`. A purge leaves such a file in Git and names it in its answer.
 
 - What a private page of a name has said stays private there, also after the store was made again: a text without the mark that has at least half of its lines is private too, and a save of one is refused as `mark_missing`. With `visibility: world` its owner opens it.
 - A private page that saves have deleted and Git never had keeps its name in the queue until Git has another page of that name or its owner purges it, because the queue has the only copy. Until then, a save of another page is refused as `name_taken`.

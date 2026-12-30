@@ -115,7 +115,7 @@ function captureSlug(jobSlug: unknown, event: IngestionEvent): string {
   const metadataSlug = (event.metadata as Record<string, unknown> | undefined)?.slug;
   const slug = typeof jobSlug === 'string' && jobSlug.length > 0 ? jobSlug
     : typeof event.slug === 'string' && event.slug.length > 0 ? event.slug
-    : typeof metadataSlug === 'string' ? metadataSlug : defaultSlugForEvent(event);
+    : typeof metadataSlug === 'string' ? metadataSlug : defaultSlugForEvent(event, new Date(event.received_at));
   return validateSlug(slug);
 }
 
@@ -165,8 +165,7 @@ export async function assertWebhookWriterMayReplace(engine: BrainEngine, writer:
   if (content === undefined) return;
   // The capture writes through a trusted local path, so apply the remote put_page readers rule here: a body never
   // drops readable_by from a page that names readers, and the readers it names keep the writer.
-  const frontmatter = parseMarkdown(content, target + '.md', { validate: true }).frontmatter;
-  await remoteLabelsChecked(engine, authority, target, stored?.page, { parsedPage: { frontmatter } });
+  await remoteLabelsChecked(engine, authority, target, stored?.page, { parsedPage: parseMarkdown(content, target + '.md', { validate: true }) });
   // A page the revision backfill has not reached has no revision to bind the write to: refused, kept in the job row for `gbrain jobs retry`.
   if (stored?.revision === REVISION_BACKFILL_PENDING) throw new RevisionBackfillPendingError(null);
   return stored?.revision ?? null;

@@ -3,7 +3,7 @@
 # legacy_e2e = called by the Postgres-gated test/e2e/engine-parity*.test.ts suite (informational).
 # pglite/postgres = what each arm must do: yes (runs, compared), refuses:<capability> (throws
 #   engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 971/1211
+# covered: 970/1210
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -248,7 +248,7 @@
 # search_vector: 0/1
 # open_loops: 5/7
 # write_misc: 8/42
-# entity_reads: 2/2
+# entity_reads: 1/1
 # owner_only: 1/1
 # wanted_links: 2/2
 # salience_enrich: 5/5
@@ -941,15 +941,15 @@ getPage	pages	yes	93	yes	yes	yes
 readPageSnapshot	pages	yes	38	no	yes	yes
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes
 lockPageKeys	pages	yes	1	no	yes	yes
-putPage	pages	yes	329	yes	yes	yes
+putPage	pages	yes	331	yes	yes	yes
 findDuplicatePage	pages	yes	1	no	yes	yes
 findDuplicatePages	pages	yes	1	no	yes	yes
 deletePage	pages	yes	25	yes	yes	yes
 deletePages	pages	yes	3	yes	yes	yes
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes
-softDeletePage	pages	yes	78	yes	yes	yes
+softDeletePage	pages	yes	76	yes	yes	yes
 softDeletePages	pages	yes	1	yes	yes	yes
-restorePage	pages	yes	11	yes	yes	yes
+restorePage	pages	yes	12	yes	yes	yes
 purgeDeletedPages	pages	yes	5	no	yes	yes
 listPages	pages	yes	18	yes	yes	yes
 findPages	pages	yes	2	no	yes	yes
@@ -1094,12 +1094,12 @@ countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes
 addTimelineEntry	timeline	yes	16	yes	yes	yes
 addTimelineEntriesBatch	timeline	yes	1	no	yes	yes
-getTimeline	timeline	yes	13	yes	yes	yes
+getTimeline	timeline	yes	14	yes	yes	yes
 getTimelineForDate	timeline	yes	2	no	yes	yes
 getSince	timeline	yes	1	no	yes	yes
 getOnThisDay	timeline	yes	1	no	yes	yes
 getLastSeen	timeline	yes	1	no	yes	yes
-upsertEventProjection	timeline	yes	8	no	yes	yes
+upsertEventProjection	timeline	yes	9	no	yes	yes
 removeTimelineRows	timeline	yes	2	no	yes	yes
 updateTimelineDetails	timeline	yes	1	no	yes	yes
 mergeOntologyFact	ontology	yes	5	no	yes	yes
@@ -1112,7 +1112,7 @@ upsertFile	raw_files	yes	7	no	yes	yes
 getFile	raw_files	yes	5	no	yes	yes
 listFilesForPage	raw_files	yes	3	no	yes	yes
 listFiles	raw_files	no	0	no	-	-
-addTakesBatch	takes	yes	32	yes	yes	yes
+addTakesBatch	takes	yes	36	yes	yes	yes
 updateTakeEmbeddings	takes	yes	4	no	yes	yes
 listTakes	takes	yes	17	no	yes	yes
 searchTakes	takes	yes	2	no	yes	yes
@@ -1226,7 +1226,7 @@ renewPageEmbeddingLease	cycle_locks	no	0	no	-	-
 releasePageEmbeddingLease	cycle_locks	no	0	no	-	-
 listCatalogForeignKeys	catalog	yes	1	no	yes	yes
 runMigration	raw_sql	yes	1	no	yes	yes
-executeRaw	raw_sql	yes	7	yes	yes	yes
+executeRaw	raw_sql	yes	11	yes	yes	yes
 executeRawDirect	raw_sql	yes	1	no	yes	yes
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes
 addCodeEdges	code_edges	yes	3	yes	yes	yes
@@ -1379,7 +1379,6 @@ readFolderAccess	write_misc	yes	1	no	yes	yes
 readMayActFor	write_misc	yes	1	no	yes	yes
 readAudiencePrincipals	write_misc	yes	1	no	yes	yes
 readAccessMembers	write_misc	yes	1	no	yes	yes
-readIgnoredPrivacyLabelPages	entity_reads	yes	3	no	yes	yes
 readLivePageFrontmatter	entity_reads	yes	1	no	yes	yes
 ownerOnlyMarkTriggers	owner_only	yes	2	no	yes	yes
 lockRegisteredSourceIds	wanted_links	yes	1	no	yes	yes

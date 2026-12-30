@@ -10,6 +10,7 @@ use crate::rows::{
     TimelineEntry,
 };
 use crate::saved::{self, Saved, State};
+use gbrain_contract::side_by_side;
 use redb::{
     Database, Durability, ReadOnlyTable, ReadTransaction, ReadableDatabase, ReadableTable, Table,
     TableDefinition,
@@ -61,11 +62,18 @@ pub(crate) const WITHDRAWN_IN_FILE: u8 = 14;
 pub(crate) const KEPT_PRIVATE: u8 = 15;
 /// A page that has other names.
 pub(crate) const HAS_NAMES: u8 = 16;
+/// In a copy: a page or fact that isn't as it was copied any more, or isn't there, and how new that is.
+pub(crate) const TOUCHED: u8 = 17;
+
+/// Counter: the highest number that a page or fact of a copy came with.
+pub(crate) const COPIED_TO: &str = "copied_to";
 
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
-pub(crate) const FORMAT: u64 = 10;
+pub(crate) const FORMAT: u64 = 12;
+/// Since this one a brain only got more: 11 is `created_at` and `updated_at` of pages, 12 what changed in a copy. It's opened, and what it hasn't is empty.
+const OLDEST: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug)]
@@ -255,7 +263,7 @@ fn pack(row: &impl Serialize) -> Result<Vec<u8>> {
     out.extend(json(row)?);
     Ok(seal(out))
 }
-fn unpack<R: DeserializeOwned>(value: &[u8]) -> Result<R> {
+pub(crate) fn unpack<R: DeserializeOwned>(value: &[u8]) -> Result<R> {
     match unseal(value).and_then(<[u8]>::split_first) {
         Some((0, json)) => Ok(serde_json::from_slice(json)?),
         _ => Err(Error::Storage("damaged row".into())),
@@ -300,6 +308,30 @@ tables!(
     Table<'t, &'static [u8], u64>,
     Table<'t, u64, &'static [u8]>
 );
+
+/// How many numbers of pages or facts one thread reads at a time.
+const AT_ONCE: u64 = 1024;
+
+impl Reader<ReadTables> {
+    /// Every row of a kind that a page or fact has one of, read in many places at once, because a disk gives them one after the other much later. Each part
+    /// gathers its own, in the order of the numbers, and so are the parts.
+    pub fn gather<R: Row, P: Default + Send>(
+        &self,
+        see: impl Fn(&mut P, u64, R) -> Result<()> + Sync,
+    ) -> Result<Vec<P>> {
+        let all = [row_key(R::KIND, 0, 0).to_vec(), vec![group(R::KIND) + 1]];
+        let last = (self.t.rows.range(&all[0][..]..&all[1][..])?.next_back()).transpose()?;
+        let last = last.map_or(0, |(k, _)| number(&k.value()[1..9]));
+        let parts = usize::try_from(last / AT_ONCE + 1).expect("a 64-bit machine");
+        side_by_side(parts, |n| {
+            let (from, mut part) = (n as u64 * AT_ONCE, P::default());
+            self.scan((from, 0), Some(from + AT_ONCE - 1), |owner, _, row| {
+                see(&mut part, owner, row).map(|()| true)
+            })?;
+            Ok(part)
+        })
+    }
+}
 
 /// Reads shared by snapshots and writers. None of them asks who may read; those in `reads.rs` do.
 pub struct Reader<T> {
@@ -384,6 +416,14 @@ impl<T: Tables> Reader<T> {
             Ok(true)
         })?;
         Ok(out)
+    }
+    /// The numbers of what is noted to have changed in a copy, after this one.
+    pub(crate) fn touched_after(&self, number: u64, most: usize) -> Result<Vec<u64>> {
+        let from = key(TOUCHED, &[&(number + 1).to_be_bytes()]);
+        let all = self.t.lookup().range(&from[..]..&[TOUCHED + 1][..])?;
+        all.take(most)
+            .map(|item| Ok(self::number(&item?.0.value()[1..])))
+            .collect()
     }
     /// What was answered to this request. `Null` if it was made too long ago to know.
     pub fn answer_to(&self, request: &str) -> Result<Option<serde_json::Value>> {
@@ -667,7 +707,7 @@ pub(crate) fn small(page: u64) -> u32 {
 }
 
 pub struct Store {
-    db: Database,
+    pub(crate) db: Database,
     file: Arc<Backend>,
     pub(crate) names: Names,
     instance: u128,
@@ -789,6 +829,8 @@ pub struct Writer<'t> {
     pub(crate) access_changed: bool,
     pub(crate) changed: RoaringBitmap,
     changed_facts: RoaringBitmap,
+    /// Pages and facts of which a row was written or dropped, whichever it was.
+    touched: RoaringBitmap,
     pub(crate) moved: Vec<Moved>,
     /// Something has been written since this was last set to false.
     pub(crate) wrote: bool,
@@ -823,20 +865,37 @@ impl Writer<'_> {
     pub(crate) fn put<R: Row>(&mut self, owner: u64, id: u64, row: &R) -> Result<()> {
         let (at, row) = (row_key(R::KIND, owner, id), pack(row)?);
         self.wrote = true;
-        self.note_fact::<R>(owner);
+        self.touches::<R>(owner);
         self.r.t.rows.insert(&at[..], &row[..])?;
         Ok(())
     }
-    fn note_fact<R: Row>(&mut self, id: u64) {
-        if R::KIND == Fact::KIND {
-            self.changed_facts.insert(small(id));
+    fn touches<R: Row>(&mut self, owner: u64) {
+        if owner != STORE {
+            self.touched.insert(small(owner));
         }
+        if R::KIND == Fact::KIND {
+            self.changed_facts.insert(small(owner));
+        }
+    }
+    pub(crate) fn forget_touched(&mut self) {
+        self.touched.clear();
+    }
+    /// Whoever brings a copy back asks what is different by now. A row that is only missing tells nobody whether it was deleted or lost.
+    fn note_touched(&mut self) -> Result<()> {
+        if self.touched.is_empty() || self.counter(COPIED_TO)? == 0 {
+            return Ok(());
+        }
+        let now = self.next("touched")?;
+        for id in std::mem::take(&mut self.touched) {
+            self.note(&key(TOUCHED, &[&u64::from(id).to_be_bytes()]), now)?;
+        }
+        Ok(())
     }
     /// Whether it was there.
     pub(crate) fn drop_row<R: Row>(&mut self, owner: u64, id: u64) -> Result<bool> {
         let at = row_key(R::KIND, owner, id);
         self.wrote = true;
-        self.note_fact::<R>(owner);
+        self.touches::<R>(owner);
         let was_there = self.r.t.rows.remove(&at[..])?.is_some();
         Ok(was_there)
     }
@@ -848,7 +907,7 @@ impl Writer<'_> {
             rows.retain_in(&from[..]..&after(&from)[..], |_, _| false)?;
         }
         self.wrote = true;
-        self.note_fact::<Fact>(owner);
+        self.touches::<Fact>(owner);
         Ok(())
     }
     pub(crate) fn note(&mut self, at: &[u8], value: u64) -> Result<()> {
@@ -956,11 +1015,17 @@ impl Store {
         }
         Ok(store)
     }
-    /// Whether making the store was begun and not finished.
-    pub fn is_begun(dir: &Path, cache_bytes: usize) -> Result<bool> {
-        let store = Self::open_any(dir, cache_bytes, Arc::default(), None)?;
-        let v = store.snapshot()?;
-        Ok(v.reader.get::<Loading>(STORE, 0)?.is_some())
+    /// Whether there is a store that was made to the end. One that was begun can be opened with `rebuild` alone.
+    pub fn is_whole(dir: &Path, cache_bytes: usize) -> Result<bool> {
+        Ok(Self::if_whole(dir, cache_bytes, Arc::default())?.is_some())
+    }
+    pub(crate) fn if_whole(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Option<Self>> {
+        if !rows_in(dir).exists() {
+            return Ok(None);
+        }
+        let store = Self::open_any(dir, cache_bytes, io, None)?;
+        let is_begun = store.snapshot()?.reader.get::<Loading>(STORE, 0)?.is_some();
+        Ok((!is_begun).then_some(store))
     }
     pub(crate) fn open_with(dir: &Path, cache_bytes: usize, io: Arc<Io>) -> Result<Self> {
         let store = Self::open_any(dir, cache_bytes, io, None)?;
@@ -969,7 +1034,7 @@ impl Store {
         }
         Ok(store)
     }
-    fn open_any(
+    pub(crate) fn open_any(
         dir: &Path,
         cache_bytes: usize,
         io: Arc<Io>,
@@ -1015,12 +1080,12 @@ impl Store {
     ) -> Result<Self> {
         let file = lock_soon(at)?;
         let file = Shared(Arc::new(Backend::new(file, io.clone())));
-        let walked = AtomicBool::new(false);
-        let seen = io.clone();
+        let walked = Arc::new(AtomicBool::new(false));
+        let (seen, walks) = (io.clone(), walked.clone());
         let db = Database::builder()
             .set_cache_size(cache_bytes)
             .set_repair_callback(move |_| {
-                if !walked.swap(true, Relaxed) {
+                if !walks.swap(true, Relaxed) {
                     seen.walks.fetch_add(1, Relaxed);
                 }
             })
@@ -1033,9 +1098,9 @@ impl Store {
                 "brain_newer: a newer version of GBrain wrote this brain (format {format}, and this one reads {FORMAT}). Nothing was changed. Open it with that version or a later one"
             ));
         }
-        if format != FORMAT {
+        if format < OLDEST {
             return refuse(format!(
-                "other_format: this brain's file has format {format}, and this version reads {FORMAT}"
+                "other_format: this brain's file has format {format}, and this version reads {OLDEST} to {FORMAT}. Nothing was changed. Open it with the version that wrote it"
             ));
         }
         let identity = tx.open_table(IDENTITY)?;
@@ -1055,6 +1120,14 @@ impl Store {
         let version = counters.get("access")?.map_or(0, |v| v.value());
         let newest = load(&reader)?;
         drop((identity, counters, reader, tx));
+        // An older version would leave out what it doesn't know when it saves. And what a walk has found isn't in the file until a commit puts it there, so
+        // without one every start would walk again until something is saved.
+        if format < FORMAT || walked.load(Relaxed) {
+            let mut tx = db.begin_write()?;
+            tx.set_quick_repair(true);
+            tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
+            tx.commit()?;
+        }
         Ok(Self {
             db,
             file: file.0,
@@ -1155,6 +1228,7 @@ impl Store {
             access_changed: false,
             changed: RoaringBitmap::new(),
             changed_facts: RoaringBitmap::new(),
+            touched: RoaringBitmap::new(),
             moved: Vec::new(),
             wrote: false,
             saving: false,
@@ -1162,6 +1236,7 @@ impl Store {
             pages: self.pages.clone(),
         };
         let out = change(&mut w)?;
+        w.note_touched()?;
         let access = if w.access_changed {
             Some((w.next("access")?, w.access.clone()))
         } else {
@@ -1262,13 +1337,28 @@ fn read_tables(tx: &ReadTransaction) -> Result<ReadTables> {
 
 /// What a start reads.
 fn load(r: &Reader<ReadTables>) -> Result<Newest> {
+    let last = r.t.access.last()?.map_or(0, |(page, _)| page.value());
+    let parts = usize::try_from(last / AT_ONCE + 1).expect("a 64-bit machine");
+    let parts = side_by_side(parts, |n| {
+        let (from, mut part) = (n as u64 * AT_ONCE, Newest::default());
+        for item in r.t.access.range(from..from + AT_ONCE)? {
+            let (page, row) = item?;
+            part.put(page.value(), &saved::decode(row.value())?, true);
+        }
+        Ok::<_, Error>(part)
+    })?;
     let mut newest = Newest {
         access: Arc::new(r.read_access()?),
         ..Newest::default()
     };
-    for item in r.t.access.iter()? {
-        let (page, row) = item?;
-        newest.put(page.value(), &saved::decode(row.value())?, true);
+    for part in parts {
+        newest.private |= part.private;
+        newest.quarantined |= part.quarantined;
+        for (all, some) in [(&mut newest.by_kind, part.by_kind), (&mut newest.by_source, part.by_source)] {
+            for (name, pages) in some {
+                *all.entry(name).or_default() |= pages;
+            }
+        }
     }
     Ok(newest)
 }
@@ -1296,6 +1386,35 @@ mod tests {
         let done = s.io.syncs.load(Relaxed);
         s.file.finish().unwrap();
         assert!(done > before && s.io.syncs.load(Relaxed) == done);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_brain_of_an_older_format_is_opened_and_then_closed_to_older_versions() {
+        let d = std::env::temp_dir().join(format!("format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let with = |format: u64, d: &Path| {
+            let s = Store::open(d, 16 << 20).unwrap();
+            let tx = s.db.begin_write().unwrap();
+            tx.open_table(COUNTERS)
+                .unwrap()
+                .insert("format", format)
+                .unwrap();
+            tx.commit().unwrap();
+        };
+        for older in OLDEST..FORMAT {
+            with(older, &d);
+            let s = Store::open(&d, 16 << 20).unwrap();
+            let tx = s.db.begin_read().unwrap();
+            let counters = tx.open_table(COUNTERS).unwrap();
+            assert_eq!(counters.get("format").unwrap().unwrap().value(), FORMAT);
+        }
+        for (other, why) in [(FORMAT + 1, "brain_newer"), (OLDEST - 1, "other_format")] {
+            let d = d.join(other.to_string());
+            with(other, &d);
+            let said = Store::open(&d, 16 << 20).err().unwrap().to_string();
+            assert!(said.contains(why), "{said}");
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 }

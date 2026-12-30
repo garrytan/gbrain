@@ -5,6 +5,7 @@ mod common;
 use common::{Test, by_agent, local, member, new_page, with};
 use gbrain_records::rows::{Change, Member};
 use gbrain_save::commands::Who;
+use gbrain_save::memory::fact_id;
 use serde_json::{Value, json};
 
 const SECRET: &str = "---\nvisibility: private\n---\nsecret\n";
@@ -975,4 +976,397 @@ fn a_wrong_revision_says_the_same_of_a_private_page_and_of_none() {
         (put("p").code, put("p").message),
         (put("q").code, put("q").message)
     );
+}
+
+/// Git names the owner for a save by a connection that names nobody. That doesn't make the owner's saves its own.
+#[test]
+fn a_connection_that_names_nobody_gives_up_only_its_own_save() {
+    let b = Test::new("nobodys");
+    let olga = member("olga", "team");
+    let nobody = Who {
+        caller: gbrain_records::access::Caller {
+            sources: Some(["team".to_owned()].into()),
+            ..Default::default()
+        },
+        ..olga.clone()
+    };
+    for (who, slug, request) in [(&olga, "hers", "r1"), (&nobody, "its", "r2")] {
+        b.ok(who, "put_page", new_page(slug, "held\n", request));
+        b.by_hand("team", slug, "Git's\n");
+        b.commit("team");
+    }
+    let held = b.brain().held("team");
+    let hers = held
+        .iter()
+        .find(|k| k.save.as_ref().unwrap().files[0].path == "hers.md")
+        .unwrap();
+    assert_eq!(
+        b.code(
+            &nobody,
+            "cancel_write_request",
+            json!({ "request_id": hers.id })
+        ),
+        "permission_denied"
+    );
+    assert_eq!(b.brain().held("team").len(), 2);
+    b.ok(
+        &nobody,
+        "cancel_write_request",
+        json!({ "request_id": "r2" }),
+    );
+    b.ok(
+        &olga,
+        "cancel_write_request",
+        json!({ "request_id": hers.id }),
+    );
+    assert_eq!(b.brain().held("team").len(), 0);
+}
+
+/// Two people say the same, one for everybody and one for himself. Neither loses his, and nobody finds out about the other's.
+#[test]
+fn the_same_words_in_private_are_another_fact() {
+    let mut b = Test::new("two-say-it");
+    b.write("team", "people/dan", "Works on the lift.\n");
+    let (olga, bob) = (member("olga", "team"), member("bob", "team"));
+    let mut asked = 0;
+    let mut say = |b: &Test, who: &Who, fact: &str, readers: Value| {
+        asked += 1;
+        let r = format!("r{asked}");
+        let p = json!({ "fact": fact, "entity": "people/dan", "provenance": "a talk", "source_id": "team", "request_id": r });
+        b.ok(who, "remember", with(&p, readers))
+    };
+    let (open, private) = (json!({ "share": true }), json!({ "visibility": "private" }));
+    let reads = |b: &Test, who: &Who| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let mut all: Vec<_> = (1..60)
+            .filter_map(|n| now.read_fact(&who.caller, n).unwrap())
+            .filter(|f| f.expired_at.is_empty())
+            .map(|f| (f.visibility, f.text))
+            .collect();
+        all.sort();
+        all
+    };
+    let is = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+        all.iter().map(|f| (f.0.into(), f.1.into())).collect()
+    };
+
+    let first = say(&b, &bob, "Dan is ill", open.clone());
+    say(&b, &olga, "Dan is ill", private.clone());
+    say(&b, &olga, "Dan leaves in May", private.clone());
+    // Any other save reads the page again.
+    let mut answers = vec![first.clone()];
+    for fact in ["Dan leaves in April", "dan leaves in MAY!"] {
+        answers.push(say(&b, &bob, fact, open.clone()));
+    }
+    for a in &mut answers {
+        assert!(a["id"].is_string(), "{a}");
+        for own in ["id", "page_revision", "request_id", "status_text"] {
+            a[own] = Value::Null;
+        }
+    }
+    assert!(answers.windows(2).all(|w| w[0] == w[1]), "{answers:?}");
+    let his = [
+        ("world", "Dan is ill"),
+        ("world", "Dan leaves in April"),
+        ("world", "dan leaves in MAY!"),
+    ];
+    let hers = [("private", "Dan is ill"), ("private", "Dan leaves in May")];
+    for made_again in [false, true] {
+        if made_again {
+            b.commit("team");
+            b.rebuilt();
+        }
+        assert_eq!(reads(&b, &bob), is(&his));
+        assert_eq!(reads(&b, &olga), is(&[&hers[..], &his[..]].concat()));
+    }
+
+    // Each is forgotten for itself.
+    let id = |b: &Test, word: &str, readers: &str| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let found = (1..60).find_map(|n| {
+            let f = now.read_fact(&olga.caller, n).unwrap()?;
+            (f.text == word && f.visibility == readers)
+                .then(|| fact_id(&b.brain().engine().store, n, &f))
+        });
+        found.unwrap()
+    };
+    let gone = id(&b, "Dan is ill", "world");
+    b.ok(
+        &olga,
+        "forget",
+        json!({ "fact_id": gone, "request_id": "f1" }),
+    );
+    assert_eq!(reads(&b, &bob), is(&his[1..]));
+    assert_eq!(reads(&b, &olga), is(&[&hers[..], &his[1..]].concat()));
+    let gone = id(&b, "Dan leaves in May", "private");
+    b.ok(
+        &olga,
+        "forget",
+        json!({ "fact_id": gone, "request_id": "f2" }),
+    );
+    assert_eq!(reads(&b, &bob), is(&his[1..]));
+    assert_eq!(reads(&b, &olga), is(&[&hers[..1], &his[1..]].concat()));
+}
+
+/// An open page can have a private row that somebody typed. Whoever else says the same there has his own row, and is told nothing.
+#[test]
+fn a_private_row_on_the_page_takes_no_fact_from_others() {
+    let mut b = Test::new("typed-row");
+    let (olga, bob) = (member("olga", "team"), member("bob", "team"));
+    b.write(
+        "team",
+        "p",
+        &table(&[
+            (1, "Dan leaves in May", "private"),
+            (2, "likes tea", "world"),
+        ]),
+    );
+    let page = |b: &Test, who: &Who| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let p = now.unchecked().page_at("team", "p").unwrap().unwrap();
+        let facts = now.read_facts(&who.caller, p, 9).unwrap().items;
+        let text = now.read_body(&who.caller, p).unwrap().unwrap().truth;
+        (
+            facts.len(),
+            text.matches("Dan leaves in May").count(),
+            text.matches("| private |").count(),
+        )
+    };
+    assert_eq!([&olga, &bob].map(|w| page(&b, w)), [(2, 1, 1), (1, 0, 0)]);
+    let p = json!({ "entity": "p", "share": true });
+    let a = b.ok(&bob, "remember", fact("Dan leaves in May", "r1", p));
+    assert!(a["id"].is_string(), "{a}");
+    for made_again in [false, true] {
+        if made_again {
+            b.commit("team");
+            b.rebuilt();
+        }
+        assert_eq!([&olga, &bob].map(|w| page(&b, w)), [(3, 2, 1), (2, 1, 0)]);
+    }
+}
+
+/// In a source of somebody else private means private for him. Whoever keeps the brain can put something there, and is told who reads it.
+#[test]
+fn the_terminal_says_whom_a_private_save_is_for() {
+    let b = Test::new("for-others");
+    b.write(
+        "team",
+        "vault",
+        "---\nvisibility: private\n---\nThe code is 4711.\n",
+    );
+    let told = |a: &Value| -> Option<String> {
+        let all = a["notices"].as_array()?;
+        let one = all.iter().find(|n| n["code"] == "private_for_others")?;
+        Some(one["why"].as_str()?.into())
+    };
+    let page = "---\nvisibility: private\n---\nHello.\n";
+    let mut asked = 0;
+    let mut save = |who: &Who, name: &str, to: &str, p: Value| {
+        asked += 1;
+        let more = json!({ "source_id": to, "request_id": format!("r{asked}") });
+        told(&b.ok(who, name, with(&p, more)))
+    };
+    let own = json!({ "fact": "Is ill", "entity": "people/dan", "provenance": "a talk", "visibility": "private" });
+    for (to, is_for) in [("team", None), ("alice", Some("alice"))] {
+        let page = json!({ "slug": "safe", "content": page });
+        for (name, p) in [("put_page", page), ("remember", own.clone())] {
+            let said = save(&local(), name, to, p);
+            assert_eq!(said.is_some(), is_for.is_some(), "{name} {to}");
+            assert!(said.is_none_or(|s| s.contains("is for alice,")));
+        }
+    }
+    let open = json!({ "slug": "open", "content": "Hello.\n" });
+    assert_eq!(save(&local(), "put_page", "alice", open), None);
+    assert_eq!(
+        save(&member("alice", "alice"), "remember", "alice", own),
+        None
+    );
+
+    let go = json!({ "slug": "vault", "source_id": "team", "to": "alice" });
+    let seen = b.ok(&local(), "move_page", with(&go, json!({ "preview": true })));
+    let how = json!({ "expected_revision": seen["was"]["revision"], "request_id": "m1" });
+    let done = b.ok(&local(), "move_page", with(&go, how));
+    assert!(
+        told(&seen).is_some() && told(&seen) == told(&done),
+        "{seen}"
+    );
+}
+
+/// A private row is opened by hand, and another one with the same words is still there, as history or about somebody else. It stays private.
+#[test]
+fn a_private_row_that_is_opened_by_hand_stays_private_next_to_others_of_its_words() {
+    for (n, other) in ["~~Dan is ill~~", "Dan is ill"].into_iter().enumerate() {
+        let mut b = Test::new(&format!("opened-{n}"));
+        let whom = if n == 0 { "people/dan" } else { "people/eve" };
+        let page = |readers: &str| {
+            let rows = table(&[(1, other, "private"), (2, "Dan is ill", readers)]);
+            let with = |l: &str, whom: &str| format!("{l} {whom} |");
+            let lines = rows.lines().map(|l| match l {
+                l if l.starts_with("| # ") => with(l, "entity"),
+                l if l.starts_with("|--") => format!("{l}---|"),
+                l if l.starts_with("| 1 ") => with(l, whom),
+                l if l.starts_with("| 2 ") => with(l, "people/dan"),
+                l => l.into(),
+            });
+            lines.collect::<Vec<_>>().join("\n") + "\n"
+        };
+        b.write("team", "memory/unattributed", &page("private"));
+        b.write("team", "memory/unattributed", &page("world"));
+        for made_again in [false, true] {
+            if made_again {
+                b.rebuilt();
+            }
+            let now = b.brain().engine().store.snapshot().unwrap();
+            let p = now.unchecked().page_at("team", "memory/unattributed");
+            let p = p.unwrap().unwrap();
+            let bob = member("bob", "team").caller;
+            let seen = now.read_body(&bob, p).unwrap().unwrap().truth;
+            assert!(!seen.contains("Dan is ill"), "{seen}");
+            assert_eq!(now.read_facts(&bob, p, 9).unwrap().items.len(), 0);
+        }
+    }
+}
+
+/// A private row is taken out by hand, or is marked private next to a new open one. The rows that stay are who they were, by their numbers.
+#[test]
+fn a_row_keeps_its_fact_when_another_one_with_its_words_goes() {
+    const SAID: &str = "Dan leaves in May";
+    let mut b = Test::new("one-goes");
+    let bob = member("bob", "team").caller;
+    let page = |b: &Test| {
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let p = now.unchecked().page_at("team", "p").unwrap().unwrap();
+        let facts = now.read_facts(&bob, p, 9).unwrap().items;
+        let text = now.read_body(&bob, p).unwrap().unwrap().truth;
+        let all: Vec<_> = facts.iter().map(|f| f.0).collect();
+        (all, text.matches(SAID).count())
+    };
+    let old = format!("~~{SAID}~~");
+    let (first, other) = ((1, &*old, "private"), (2, SAID, "private"));
+    let his = (3, SAID, "world");
+    b.write("team", "p", &table(&[first, other, his]));
+    let had = page(&b);
+    assert_eq!((had.0.len(), had.1), (1, 1));
+    for rows in [&[other, his][..], &[his]] {
+        b.write("team", "p", &table(rows));
+        assert_eq!(page(&b), had);
+    }
+    // Her number is used again, for something that is there twice.
+    let (tea, again) = ((1, "Likes tea", "world"), (2, "Likes tea", "world"));
+    for hers in [other, again] {
+        b.write("team", "p", &table(&[tea, hers, his]));
+        assert_eq!((page(&b).0.len(), page(&b).1), (2, 1));
+    }
+    b.rebuilt();
+    assert_eq!(page(&b).1, 1);
+
+    // The one that was open is private now, and older texts don't show it either.
+    b.write(
+        "team",
+        "p",
+        &table(&[(3, SAID, "private"), (4, SAID, "world")]),
+    );
+    let now = b.brain().engine().store.snapshot().unwrap();
+    let p = now.unchecked().page_at("team", "p").unwrap().unwrap();
+    assert_eq!(now.read_facts(&bob, p, 9).unwrap().items.len(), 1);
+    let before = now.read_versions(&bob, p).unwrap();
+    assert!(
+        !before.is_empty() && !format!("{before:?}").contains(SAID),
+        "{before:?}"
+    );
+}
+
+/// A private row is opened by hand where somebody says the same for everybody, or where the same private one is there twice. What else is in it stays hidden.
+#[test]
+fn a_private_row_opened_by_hand_shows_nothing_next_to_an_open_one() {
+    const HIDDEN: &str = "fired for cause";
+    let bob = member("bob", "team").caller;
+    let all = [
+        ("world", "hr", 2),
+        ("world", "chat", 2),
+        ("private", "chat", 2),
+        ("world", "chat", 3),
+        // It had other marks, too.
+        ("world", "chat", 4),
+        // Another one says it before both, still or until then.
+        ("world", "hr", 5),
+        ("world", "chat", 5),
+        ("world", "chat", 6),
+    ];
+    for (n, (other, from, number)) in all.into_iter().enumerate() {
+        let mut b = Test::new(&format!("opened-next-{n}"));
+        let page = |number: u64, readers: &str, more: &str| {
+            let said = "Dan leaves in May";
+            let had = readers == "private";
+            let hers = [said, "Dan leaves, in May!"][usize::from(number >= 4 && had)];
+            let rows = [(7, said, "world"), (1, said, other), (2, hers, readers)];
+            let has_first = number == 5 || number == 6 && had;
+            let rows = table(&rows[usize::from(!has_first)..]);
+            let rows = rows.replacen(
+                "| chat |",
+                if has_first { "| mail |" } else { "| chat |" },
+                1,
+            );
+            let (first, second) = rows.split_once("| 2 |").unwrap();
+            let hers = second.replacen("| chat |  |", &format!("| {from} | {HIDDEN} |"), 1);
+            format!("{first}| {number} |{hers}{more}\n")
+        };
+        b.write(
+            "team",
+            "p",
+            &page(number, "private", "").replace(&format!("| {number} |"), "| 2 |"),
+        );
+        for more in ["", "Another line.", "made again"] {
+            if more == "made again" {
+                b.rebuilt();
+            } else {
+                b.write("team", "p", &page(number, "world", more));
+            }
+            let now = b.brain().engine().store.snapshot().unwrap();
+            let p = now.unchecked().page_at("team", "p").unwrap().unwrap();
+            let text = now.read_body(&bob, p).unwrap().unwrap().truth;
+            let before = now.read_versions(&bob, p).unwrap();
+            let seen = format!("{text}{before:?}");
+            assert!(!seen.contains(HIDDEN), "{other} {from} {more}: {seen}");
+        }
+    }
+}
+
+/// The same words about somebody else, twice, have nothing to do with a private row that goes.
+#[test]
+fn a_private_row_that_goes_closes_nobody_elses() {
+    let b = Test::new("goes-alone");
+    let page = |hers: bool| {
+        let rows = [
+            (1, "Likes tea", "world"),
+            (2, "Likes tea", "world"),
+            (3, "Likes tea", "private"),
+            (5, "Likes tea", "world"),
+        ];
+        let rows = table(&rows[..]);
+        let lines = rows.lines().filter(|l| hers || !l.starts_with("| 3 "));
+        let lines = lines.map(|l| match l.get(..4) {
+            Some("| # ") => format!("{l} entity |"),
+            Some("|--|") => format!("{l}--|"),
+            Some("| 1 " | "| 2 ") => format!("{l} people/alice |"),
+            Some("| 3 ") => format!("{l} people/bob |"),
+            Some("| 5 ") => l.replace("| chat |", "| mail |") + " people/bob |",
+            _ => l.into(),
+        });
+        lines.collect::<Vec<_>>().join("\n") + "\n"
+    };
+    let bob = member("bob", "team").caller;
+    for hers in [true, false] {
+        b.write("team", "memory/unattributed", &page(hers));
+        let now = b.brain().engine().store.snapshot().unwrap();
+        let p = now.unchecked().page_at("team", "memory/unattributed");
+        let text = now
+            .read_body(&bob, p.unwrap().unwrap())
+            .unwrap()
+            .unwrap()
+            .truth;
+        assert_eq!(text.matches("Likes tea").count(), 3, "{text}");
+        let all = (1..60).filter(|n| now.read_fact(&bob, *n).unwrap().is_some());
+        assert_eq!(all.count(), 2);
+    }
 }

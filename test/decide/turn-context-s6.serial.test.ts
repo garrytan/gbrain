@@ -28,6 +28,7 @@ import { applyRecallNeeded, startRecallNeeded, RECALL_NEEDED_DEADLINE_MS, __setR
 import {
   ensureIpcSecret, requestTurnContext, resolveSocketPath, startResolveIpcServer, TURN_CONTEXT_SERVER_BUDGET_MS, type TurnContextResponse,
 } from '../../src/core/context/resolve-ipc.ts';
+import type { ReadEligibility } from '../../src/core/eligibility/policy.ts';
 import type { WindowTurn } from '../../src/core/context/entity-salience.ts';
 import { SLOT_SPECS } from '../../src/core/ai/decide/slots.ts';
 
@@ -159,6 +160,16 @@ describe('S6 on', () => {
   beforeEach(() => { restoreDeadlines = __setRecallDeadlinesForTests({ decisionMs: 5_000, serverBudgetMs: 5_150 }); });
   afterEach(() => restoreDeadlines());
 
+  test('a turn with a trust floor goes without the search and asks no model', async () => {
+    transport({ p: 0.9 });
+    await setConfig(S6_ON);
+    const asked = (eligibility: ReadEligibility) => assembleTurnContext(engine, { sourceId: 'default', window: [{ role: 'user', text: INDIRECT }], sessionId: 's6-test', eligibility });
+    expect((await asked({})).pointers.map((p) => p.arm)).toContain('recall');
+    bodies = [];
+    const floored = await asked({ floor: 'operator_curated' });
+    expect({ text: floored.text, pointers: floored.pointers, sent: bodies.length }).toEqual({ text: '', pointers: [], sent: 0 });
+  });
+
   test('fires one keyword-only search when the reflex was silent; world pages only; receipt fire', async () => {
     transport({ p: 0.9 });
     await setConfig(S6_ON);
@@ -178,6 +189,18 @@ describe('S6 on', () => {
     const rows = await receipts();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ slot: 'recall_needed', mode: 'on', outcome: 'fire', call_site: 'turn_context', lane: 'hot', answer_value: 0.9, error_reason: null });
+  });
+
+  test('a forgotten fact in the found piece is not put before the model', async () => {
+    transport({ p: 0.9 });
+    await setConfig(S6_ON);
+    const claim = 'Zebrafish tank leaks each morning';
+    await importFromContent(engine, 'notes/tank', `---\ntitle: Tank\ntype: note\n---\n\n| 4 | ${claim} | fact | 1.0 | world | medium |  |  | test |  |\n\nThe zebrafish tank stands by the door.\n`, { noEmbed: true });
+    const ask = async () => (await turn('why does the zebrafish tank smell each morning?')).pointers.find(p => p.slug === 'notes/tank')?.synopsis;
+    expect(await ask()).toContain(claim);
+    await engine.executeRaw("INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1))", [claim]);
+    expect(await ask()).toBe('The zebrafish tank stands by the door.');
+    await engine.executeRaw("DELETE FROM pages WHERE slug = 'notes/tank'");
   });
 
   test('below threshold on a silent reflex: no_fire, block unchanged', async () => {

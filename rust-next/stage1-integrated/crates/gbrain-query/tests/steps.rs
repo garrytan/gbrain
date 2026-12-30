@@ -3,7 +3,7 @@
 use gbrain_query::brain::Brain;
 use gbrain_query::{Answer, Ask, Mode, Step};
 use gbrain_records::access::Caller;
-use gbrain_records::rows::{Body, Change, Chunk, Fact, Member, Origin, Page, Settings, Source};
+use gbrain_records::rows::{Body, Change, Chunk, Fact, Link, Member, Origin, Page, Settings, Source};
 use gbrain_steps::day::Day;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -59,7 +59,18 @@ impl Test {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn put_in(&self, source: &str, slug: &str, kind: &str, title: &str, text: &str, vector: [f32; 4], mut fields: Value) -> u32 {
+    fn put_in(&self, source: &str, slug: &str, kind: &str, title: &str, text: &str, vector: [f32; 4], fields: Value) -> u32 {
+        self.put_with(source, slug, kind, title, text, vector, fields, vec![])
+    }
+
+    /// A page that says it replaces `people/it`.
+    fn replace(&self, slug: &str, title: &str) {
+        let link = Link { kind: "supersedes".into(), ..Link::default() };
+        self.put_with("s", slug, "person", title, "Other.", FAR, json!({}), vec![("people/it".into(), link)]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_with(&self, source: &str, slug: &str, kind: &str, title: &str, text: &str, vector: [f32; 4], mut fields: Value, links: Vec<(String, Link)>) -> u32 {
         if slug.starts_with("private/") {
             fields["visibility"] = json!("private");
         }
@@ -76,7 +87,7 @@ impl Test {
             },
             body: Body { truth: text.into(), ..Body::default() },
             chunks: vec![Chunk { text: text.into(), ..Chunk::default() }],
-            links: vec![],
+            links,
             entries: vec![],
             expected_revision: None,
             at: "2026-01-01T00:00:00Z".into(),
@@ -307,6 +318,95 @@ fn another_name_alone_finds_its_page_in_any_capitals() {
     assert!(!slugs(&t.asked("alice", "zed")).contains(&"people/alice-example"));
 }
 
+/// A page that says its title once, among thirty that say it three times.
+fn titled(title: &str) -> Test {
+    let t = Test::new();
+    t.put("people/it", "person", title, "Runs the front desk.", FAR, json!({}));
+    for n in 0..30 {
+        t.put(&format!("meetings/{n}"), "meeting", &format!("Meeting {n}"), &format!("{title} opened. {title} asked. {title} will call."), BATTERY, json!({}));
+    }
+    t
+}
+
+#[test]
+fn a_title_alone_puts_its_page_first() {
+    let t = titled("Alice Example");
+    for text in ["Alice Example", "alice example", "ALICE EXAMPLE", "  Alice   Example ", "\"Alice Example\"", "Alice\u{a0}Example"] {
+        for mode in [Mode::Hybrid, Mode::Keyword, Mode::Vector] {
+            let query = |stages: Option<&[&str]>| t.brain.search().query(&Caller::member("alice"), &ask(text, mode, stages)).unwrap();
+            assert_eq!(slugs(&query(None))[0], "people/it", "{text}, {mode:?}");
+            assert_ne!(slugs(&query(Some(&[])))[0], "people/it", "{text}, {mode:?}");
+        }
+    }
+    for text in ["Alice", "Who is Alice Example", "Alice Example front desk", "people/it"] {
+        let query = |stages: Option<&[&str]>| t.brain.search().query(&Caller::member("alice"), &ask(text, Mode::Hybrid, stages)).unwrap();
+        assert_eq!(slugs(&query(None)), slugs(&query(Some(&[]))), "{text}");
+    }
+}
+
+#[test]
+fn accents_and_signs_are_part_of_a_title() {
+    for (title, same, other) in [
+        ("José Example", vec!["josé example", "JOSE\u{301} EXAMPLE"], "jose example"),
+        ("C++", vec!["c++", "(C++)"], "C"),
+        ("ΑΛΕΞΗΣ", vec!["αλεξης"], "αλεξη"),
+        ("Ｅｘａｍｐｌｅ One", vec!["example one"], "example-one"),
+    ] {
+        let t = titled(title);
+        for text in same {
+            assert_eq!(slugs(&t.asked("alice", text))[0], "people/it", "{text}");
+        }
+        assert_ne!(slugs(&t.asked("alice", other)).first(), Some(&"people/it"), "{other}");
+    }
+}
+
+#[test]
+fn a_title_of_more_than_three_pages_puts_none_first() {
+    let t = titled("Weekly Sync");
+    for n in 2..=3 {
+        t.put(&format!("people/it{n}"), "person", "Weekly Sync", "Runs the front desk.", FAR, json!({}));
+    }
+    let first = |who: &str| slugs(&t.asked(who, "weekly sync"))[..3].iter().filter(|s| s.starts_with("people/")).count();
+    assert_eq!(first("alice"), 3);
+    // One that she can't read counts for its owner alone.
+    let before = t.asked("alice", "weekly sync");
+    t.put("private/it", "person", "Weekly Sync", "Runs the front desk.", FAR, json!({}));
+    assert_eq!(slugs(&t.asked("alice", "weekly sync")), slugs(&before));
+    assert_eq!(first("bob"), 0);
+    // Nor does one that the question leaves out.
+    let ask = Ask { kinds: vec!["meeting".into()], ..ask("weekly sync", Mode::Hybrid, None) };
+    t.put("meetings/it", "meeting", "Weekly Sync", "Runs the front desk.", FAR, json!({}));
+    assert_eq!(slugs(&t.brain.search().query(&Caller::member("bob"), &ask).unwrap())[0], "meetings/it");
+}
+
+#[test]
+fn a_page_that_a_newer_one_replaced_is_not_put_first() {
+    let t = titled("Fee Schedule");
+    // Whoever can't read the newer page can't tell that there is one.
+    let before = t.asked("alice", "fee schedule");
+    t.replace("private/new", "Fees from May");
+    assert_eq!(slugs(&t.asked("alice", "fee schedule")), slugs(&before));
+    assert_eq!(slugs(&before)[0], "people/it");
+    assert_ne!(slugs(&t.asked("bob", "fee schedule"))[0], "people/it");
+    t.replace("people/new", "Fee Schedule");
+    assert_eq!(slugs(&t.asked("alice", "fee schedule"))[0], "people/new");
+}
+
+#[test]
+fn a_page_that_is_replaced_while_a_question_is_answered_is_not_put_first() {
+    let t = titled("Fee Schedule");
+    let done = std::cell::Cell::new(false);
+    let watch = |step: Step| {
+        if step == Step::Read && !done.replace(true) {
+            t.replace("people/new", "Fees from May");
+        }
+    };
+    let mut search = t.brain.search();
+    search.watch = Some(&watch);
+    let a = search.query(&Caller::member("alice"), &ask("fee schedule", Mode::Hybrid, None)).unwrap();
+    assert_ne!(slugs(&a)[0], "people/it");
+}
+
 #[test]
 fn another_name_inside_a_longer_question_moves_nothing() {
     let t = called();
@@ -481,7 +581,7 @@ fn replaced_facts_of_the_results_come_with_what_holds_now() {
     let list = Ask { kinds: vec!["note".into()], ..ask("", Mode::Hybrid, None) };
     let listed = t.brain.search().query(&Caller::member("alice"), &list).unwrap();
     assert_eq!(listed.results.iter().map(|r| r.replaced.len()).sum::<usize>(), 2);
-    assert_eq!(listed.rerank.state, "off");
+    assert!(listed.passages.is_empty());
     assert!(!serde_json::to_string(&a).unwrap().contains("It is old"));
 
     for n in 0..5 {

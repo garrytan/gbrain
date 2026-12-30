@@ -522,6 +522,11 @@ gbrain config unset cycle.extract_atoms.connector_pages       # back to the defa
 gbrain config set autopilot.auto_drain.enabled false          # stop all automatic atom drains
 ```
 
+Every on/off setting takes `true`, `on`, `yes` or `1` for on and `false`, `off`,
+`no` or `0` for off; `gbrain config set` refuses any other word. When a paid
+setting still holds an `on` that an older release did not act on, it stays off
+and `gbrain doctor` names it under `config_switch_words`.
+
 What leaves the machine while it is on: the page text of each extracted email
 thread or calendar event (message bodies, subjects, participants as rendered on
 the page, up to `cycle.extract_atoms.max_input_chars`) is sent to the
@@ -847,7 +852,9 @@ image or OCR model is active, plain `gbrain embed --stale` scopes pending
 stale images into the same read-only work plan used for estimates, non-TTY
 exit-3 consent prompts, and preflight exit-1 `--max-usd` refusals — even when
 the text embedding model is a free local provider like Ollama. Local text
-providers stay approval-free when no paid image or OCR work is in scope. Pass
+providers stay approval-free when no paid image or OCR work is in scope. The
+text is embedded first, then the images, inside one time budget
+(`GBRAIN_EMBED_TIME_BUDGET_MS`). Pass
 `--no-images` to skip the automatic image sweep on `--stale`, or `--images`
 to run only the metered image sweep in the foreground.
 

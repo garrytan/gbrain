@@ -12,6 +12,8 @@ triggers:
   - "citation audit"
   - "check citations"
   - "citation fixer"
+  - "add links to my sources"
+  - "complete my source list"
 tools:
   - search
   - get_page
