@@ -601,14 +601,14 @@ impl Writer<'_> {
         };
         self.made_from_page(made, page)
     }
-    fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
+    pub(crate) fn look_for_subject(&self, f: &mut Fact) -> Result<()> {
         if f.about == 0 {
             let page = self.r.page_about(&f.source, f.about_whom())?;
             f.about = page.map_or(0, |p| p.0);
         }
         Ok(())
     }
-    fn wait_for_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
+    pub(crate) fn wait_for_subject(&mut self, id: u64, f: &Fact) -> Result<()> {
         if f.about == 0 {
             for name in names_of_subject(f.about_whom()) {
                 let name = self.r.names.name(&f.source, &name);

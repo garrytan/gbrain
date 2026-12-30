@@ -23,6 +23,7 @@ src/core/brain-copy/bring-back.ts	wholeFile	call:serializePageToMarkdown	STREAM	
 src/core/brain-copy/bring-back.ts	wholeFile	field	STREAM	gets the whole text that readPages has put together from its segments
 src/core/brain-copy/bring-check.ts	versionsAgainst	call:serializePageToMarkdown	NONE	a version from the Rust engine's answer, written to a file beside the brain; no row of pages is read
 src/core/brain-copy/bring-check.ts	versionsAgainst	field	NONE	a version from the Rust engine's answer and the parts of a file; no row of pages is read
+src/core/brain-copy/changes.ts	statement	sql	NONE	says which versions of rows are there; the texts are only looked through for the begin of a facts table, and a page in pieces always counts
 src/core/brain-copy/read-postgres.ts	fileOf	call:serializePageToMarkdown	STREAM	a page's file for the copy, from the whole text that pages has already put together
 src/core/brain-copy/read-postgres.ts	fileOf	field	STREAM	gets the row after pages has filled it from its segments
 src/core/brain-copy/read-postgres.ts	nextPages	sql	META	octet_length/body_bytes add up what the next pages weigh; no body is read
