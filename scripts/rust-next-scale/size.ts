@@ -1,6 +1,6 @@
 /**
- * How the engine does with a brain of some size: making it from Git, starting, embedding, searching, saving, and making it again from Git.
- * Usage: bun scripts/rust-next-scale/size.ts <brain from brain.ts> <work folder> [steps, such as create,embed,start,search,save,rebuild]
+ * How the engine does with a brain of some size: making it from Git, starting, embedding, searching, saving, and making it again from Git or from a backup.
+ * Usage: bun scripts/rust-next-scale/size.ts <brain from brain.ts> <work folder> [steps, such as create,embed,start,search,save,rebuild,backup]
  * Each step writes one line of JSON to its output and to <work folder>/results.jsonl.
  */
 import { appendFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -121,6 +121,32 @@ for (const step of wanted.split(',')) {
     say(step, { per_second: 20, ...await saves(20, 60, from), ...m.most() });
     const [saved, searched] = await Promise.all([saves(20, 60, from + 5000), searchAll(4, 800, 3)]);
     say(step, { per_second: 20, with_4_searching: true, ...saved, searched, ...m.most() });
+  } else if (step === 'backup') {
+    const to = join(work, 'kept'), again = join(work, 'again'), day = Math.ceil(count / 500);
+    rmSync(to, { recursive: true, force: true }); rmSync(again, { recursive: true, force: true });
+    const alone = { saves: (await saves(5, 60, Date.now() % 1e9)).ms, searches: await searchAll(1, 200, 4) };
+    say(step, { alone });
+    for (const what of ['first', 'nothing_new', 'a_day', 'busy']) {
+      if (what === 'a_day') await saves(50, day / 50, Date.now() % 1e9);
+      const before = sizeOf(dir), kept = sizeOf(to), began = performance.now();
+      let most = 0, done = false;
+      const look = setInterval(() => { most = Math.max(most, sizeOf(dir)); }, 2000);
+      const made = run(['backup', dir, '--to', to]).finally(() => { done = true; });
+      const slow: object[] = [];
+      if (what === 'first' || what === 'busy') while (!done) { const [s, q] = await Promise.all([saves(what === 'busy' ? 20 : 5, 20, Date.now() % 1e9), searchAll(1, 100, 6)]); slow.push({ saves: s.ms, refused: s.refused, why: s.why, searches: q }); }
+      const { code, out, err, seconds: took } = await made;
+      clearInterval(look);
+      if (code !== 0) throw new Error(err);
+      say(step, { what, seconds: took, ...JSON.parse(out).backup, kept_mb: mb(sizeOf(to)), kept_grew_mb: mb(sizeOf(to) - kept), brain_grew_mb: mb(Math.max(most, sizeOf(dir)) - before), meanwhile: slow, with_meanwhile_seconds: seconds(began), ...m.most() });
+    }
+    m.end();
+    await stopWell(dir, e);
+    const cold = forgetFiles(), back = await run(['restore', again, '--from', to]);
+    if (back.code !== 0) throw new Error(back.err);
+    say(step, { what: 'restore', cold, seconds: back.seconds, own_mb: back.own_mb, with_files_mb: back.with_files_mb, again_mb: mb(sizeOf(again)), ...JSON.parse(back.out).status, sources: undefined });
+    const second = await start(again);
+    say(step, { what: 'start_of_the_restored', seconds: second.seconds, stop_seconds: await stopWell(again, second) });
+    continue;
   } else throw new Error(`no step ${step}`);
   m.end();
   await stopWell(dir, e);

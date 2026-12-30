@@ -1132,9 +1132,9 @@ export async function prepareSegmentedTagMutation(engine: BrainEngine, row: Writ
 }
 
 /** The content_hash of a segmented page with `tags`: its stored body and frontmatter, resumed from the last live manifest row's midstate. */
-async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot, tags: string[]): Promise<string> {
+export async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot, tags: string[], frontmatter = snapshot.page.frontmatter): Promise<string> {
   const pageId = Number(snapshot.page.id);
-  const meta = { frontmatter: snapshot.page.frontmatter, tags };
+  const meta = { frontmatter, tags };
   const last = (await engine.readManifest(pageId)).at(-1);
   const resumed = last ? (() => { try { return ContentHashStream.fromState(last.hashState); } catch { return null; } })() : null;
   if (resumed && resumed.finish({ frontmatter: snapshot.page.frontmatter, tags: snapshot.tags }) === snapshot.page.content_hash) return resumed.finish(meta);

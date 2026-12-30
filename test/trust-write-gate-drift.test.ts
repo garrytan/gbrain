@@ -72,6 +72,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/generations/adapters/fact-rows.ts': 'generation restore puts back a fact row\'s own recorded before-state (lifecycle); no new text',
   'src/core/repair/conversation-run.ts': 'owner repair behind a preview hash: expires the facts one conversation extraction saved and gives back the ones it replaced, and the reverse on --undo (lifecycle and the row\'s own recorded slot); no new text',
   'src/core/repair/unwithdrawn-facts.ts': 'owner repair behind a preview hash: puts back an existing fact row\'s own ledger before-state (lifecycle and row number); no new text',
+  'src/core/repair/long-numbers.ts': 'owner repair behind a preview hash: puts back the last digits of rounded frontmatter numbers from the page\'s own file, history, name or text (no new text)',
   'src/core/repair/secret-spans.ts': 'owner repair behind a preview hash: replaces only the credential spans the secret scanner finds in a page\'s stored copies with <REDACTED:rule> markers (no new text)',
   'src/core/repair/redacted-facts.ts': 'owner repair behind a preview hash: puts back into existing fact rows the words a stored source page proves; fenced rows publish through put_page, which runs the gate',
   'src/core/repair/frontmatter.ts': 'owner repair of existing frontmatter',

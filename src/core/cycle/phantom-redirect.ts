@@ -59,6 +59,7 @@ import { parseMarkdown, resolveSourceLocalFilePath, splitBody, serializeMarkdown
 import { slugifySegment } from '../sync.ts';
 import { tryAcquireDbLock, syncLockId, type DbLockHandle } from '../db-lock.ts';
 import { isAborted } from '../abort-check.ts';
+import { CLOSED_MARKS_SQL, SETTLE_LINKS_SQL } from '../closed-mark.ts';
 import { keepFactReadersWithoutLinks } from '../facts/gone-page-readers.ts';
 import { logPhantomEvent, type PhantomOutcome } from '../facts/phantom-audit.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
@@ -597,6 +598,7 @@ export async function movePhantomFacts(
   phantomId?: number,
   canonicalId?: number,
 ): Promise<number> {
+  await tx.executeRaw(SETTLE_LINKS_SQL, [sourceId, phantomSlug]);
   const rows = await tx.executeRaw<{ id: number; row_num: number | null }>(
     'SELECT id, row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2',
     [sourceId, phantomSlug],
@@ -634,6 +636,15 @@ export async function movePhantomFacts(
  */
 export async function mergePhantomLinks(engine: BrainEngine, phantomId: number, canonicalId: number): Promise<void> {
   await keepFactReadersWithoutLinks(engine, phantomId);
+  // Of two links that become one, the open one stays.
+  await engine.executeRaw(
+    `DELETE FROM links d USING links l
+      WHERE COALESCE(d.origin_field, '') IN (${CLOSED_MARKS_SQL}) AND COALESCE(l.origin_field, '') NOT IN (${CLOSED_MARKS_SQL}) AND d.link_type = l.link_type
+        AND d.link_source IS NOT DISTINCT FROM l.link_source AND d.origin_page_id IS NOT DISTINCT FROM l.origin_page_id
+        AND (l.to_page_id = $1 AND l.from_page_id <> $2 AND d.from_page_id = l.from_page_id AND d.to_page_id = $2
+          OR l.from_page_id = $1 AND l.to_page_id <> $2 AND d.from_page_id = $2 AND d.to_page_id = l.to_page_id)`,
+    [phantomId, canonicalId],
+  );
   await engine.executeRaw(
     `UPDATE links l SET to_page_id = $2
       WHERE l.to_page_id = $1 AND l.from_page_id <> $2

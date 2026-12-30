@@ -15,7 +15,7 @@ import type { LinkBatchInput, TraverseGraphOpts } from '../engine.ts';
 import type { Link, GraphNode, GraphPath } from '../types.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { sanitizeForJsonb, buildLinkRows } from '../batch-rows.ts';
-import { privatePagesFilterForCaller, privateLinkOriginFilterForCaller } from '../search/private-visibility.ts';
+import { everyLinkFilterForCaller, everyLinkSourceForCaller, privatePagesFilterForCaller, privateLinkOriginFilterForCaller } from '../search/private-visibility.ts';
 import { TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -572,9 +572,10 @@ export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
           WHERE p.deleted_at IS NULL ${sourceFilter}
             AND CASE WHEN ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND ${trustedSql(privatePagesFilterForCaller('p'))} THEN TRUE ELSE FALSE END
         ), linked AS MATERIALIZED (
-          SELECT l.from_page_id, l.to_page_id FROM links l
+          SELECT l.from_page_id, l.to_page_id FROM ${trustedSql(everyLinkSourceForCaller())} l
           WHERE l.from_page_id IN (SELECT id FROM readable) AND l.to_page_id IN (SELECT id FROM readable)
             AND (l.origin_page_id IS NULL OR l.origin_page_id IN (SELECT id FROM readable))
+            AND ${trustedSql(everyLinkFilterForCaller('l'))}
         ), unlinked AS MATERIALIZED (
           SELECT id FROM readable EXCEPT SELECT to_page_id FROM linked
           ${(opts.mode ?? 'islanded') === 'islanded' ? sqlFragment`EXCEPT SELECT from_page_id FROM linked` : sqlFragment``}

@@ -57,7 +57,7 @@
  */
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
-import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { everyLinkFilterForCaller, everyLinkSourceForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { MAX_RETIREMENT_HOPS, retiredPageSql } from '../entities/resolve.ts';
@@ -139,6 +139,8 @@ export function rankCoverageStatement(opts: { sourceId: string; excludePrivate: 
 export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: string; params: unknown[] } {
   const mentions = opts.includeMentions ? sqlFragment`` : sqlFragment` AND l.link_source IS DISTINCT FROM 'mentions'`;
   const linkType = opts.linkType !== undefined ? sqlFragment` AND l.link_type = ${opts.linkType}` : sqlFragment``;
+  const linkSource = opts.remote?.excludePrivate ? everyLinkSourceForCaller() : 'links';
+  const linkOpen = opts.remote?.excludePrivate ? everyLinkFilterForCaller('l') : 'TRUE';
   const linksOkCte = opts.remote
     ? sqlFragment`links_ok AS (
       SELECT s.from_page_id, s.to_page_id, s.link_type
@@ -281,10 +283,11 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
           SELECT l.from_page_id, l.to_page_id, l.link_type, l.origin_page_id, a.id AS a_id
             FROM (
               SELECT l.from_page_id, l.to_page_id, l.link_type, l.origin_page_id
-                FROM links l
+                FROM ${trustedSql(linkSource)} l
                WHERE EXISTS (SELECT 1 FROM readable)
                  AND l.from_page_id <> l.to_page_id
                  AND ${trustedSql(rankingLinkSql('l'))}${mentions}${linkType}
+                 AND ${trustedSql(linkOpen)}
                OFFSET 0
             ) l
             FULL JOIN (SELECT DISTINCT id FROM readable) a ON a.id = l.from_page_id

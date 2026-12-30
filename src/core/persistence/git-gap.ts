@@ -330,7 +330,7 @@ const PATHSPEC_LIMIT = 32;
  * is the cheaper one; a path with CR or LF cannot be an LF-delimited stdin record. Either walks the whole scope instead.
  * Null when Git could not answer.
  */
-export async function readPathHistory(root: string, tip: string, scope: string, interest: ReadonlySet<string>, depth = EVIDENCE_DEPTH): Promise<Map<string, HistoryEntry[]> | null> {
+export async function readPathHistory(root: string, tip: string, scope: string, interest: ReadonlySet<string>, depth = EVIDENCE_DEPTH, timeoutMs = 600_000): Promise<Map<string, HistoryEntry[]> | null> {
   const history = new Map<string, HistoryEntry[]>();
   const under = scope ? `${scope}/` : '';
   const paths = [...interest].filter(path => path.startsWith(under) && path.length > under.length && !path.includes('\0'));
@@ -341,7 +341,7 @@ export async function readPathHistory(root: string, tip: string, scope: string, 
   let at = 0, seq = 0, raw: string | null = null;
   const result = await hardenedGitStream(root, ['log', ...HISTORY_LOG_OPTIONS, ...(stdin === undefined ? [] : ['--stdin']), '--end-of-options', tip, '--',
     ...(wholeScope && scope ? [`:(literal)${scope}`] : [])], {
-    stdin, timeoutMs: 600_000, onChunk: chunk => {
+    stdin, timeoutMs, onChunk: chunk => {
       for (const record of splitter.push(chunk)) {
         if (raw !== null) {
           const path = record.toString('utf8');

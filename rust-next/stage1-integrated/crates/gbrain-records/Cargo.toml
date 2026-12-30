@@ -12,6 +12,7 @@ workspace = true
 gbrain-contract = { workspace = true }
 gbrain-git = { workspace = true }
 redb = { workspace = true }
+rustix = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }

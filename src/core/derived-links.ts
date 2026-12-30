@@ -14,6 +14,7 @@ import { primeRelationSemantics } from './link-semantics-pack.ts';
 import { effectiveRangesEnabled, LINK_EXTRACTION_GENERATION_KEY, type LineGrammarSettings } from './line-grammar.ts';
 import { isAttendanceOriginPage } from './attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from './entities/resolve.ts';
+import { closedRank } from './closed-mark.ts';
 import { DerivedLinkLockBusyError, withDerivedLinkLockTimeout } from './derived-link-lock.ts';
 
 export interface DerivedLinkOrigin {
@@ -164,7 +165,8 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
       if (row.to_slug !== origin.slug || row.to_source_id !== origin.sourceId) throw new TypeError('Derived links must reference their origin');
     }
     const key = JSON.stringify([row.from_source_id, row.from_slug, row.to_source_id, row.to_slug, row.link_type ?? '', producer]);
-    if (!unique.has(key)) unique.set(key, row);
+    const prior = unique.get(key);
+    if (!prior || closedRank(row.origin_field) < closedRank(prior.origin_field)) unique.set(key, row);
   }
   return { producers, rows: [...unique.values()] };
 }
