@@ -7,8 +7,9 @@ use crate::beside::{self, Held};
 use crate::change::{date_and_time, purged_text, stay_private};
 use crate::follow::{Commit, Content, File, Followed, Outcome, Since};
 use crate::goes_along::Place;
+use crate::load::row_num;
 use crate::rows::{
-    Before, Body, Chunk, Link, Older, Page, Saving, TimelineEntry, Unread, Withdrawal,
+    Before, Body, Chunk, Fact, Link, Loose, NewRow, Older, Page, Saving, TimelineEntry, Unread, Withdrawal,
 };
 use crate::store::{
     Called, Error, IDEMPOTENCY_CONFLICT, Reader, Result, STORE, Tables, WAITS, Writer, hex, key,
@@ -206,6 +207,7 @@ impl Saving {
             moved_from: None,
             after: String::new(),
             frees: Vec::new(),
+            loose: None,
         }
     }
 }
@@ -254,6 +256,25 @@ impl<T: Tables> Reader<T> {
         let page = self.page_at(source, slug)?;
         let row = page.map_or(Ok(None), |p| self.get::<Page>(p, 0))?;
         Ok(page.zip(row).filter(|(_, r)| r.path == path))
+    }
+    /// The fact that this row is, and when it began. A row that says the same as an earlier one is one fact with that. 0 if there is none.
+    fn fact_in_row(&self, source: &str, by: &NewRow, pages: &dyn Pages) -> Result<(u64, String)> {
+        let page = pages.slug(&by.path).map(|slug| self.page_from(source, &slug, &by.path));
+        let Some((page, _)) = page.transpose()?.flatten() else {
+            return Ok((0, String::new()));
+        };
+        let (mut is_it, mut says_it) = (None, None);
+        for id in self.facts_of(page)? {
+            let Some(f) = self.get::<Fact>(id, 0)?.filter(|f| f.page == page && f.in_file) else {
+                continue;
+            };
+            if row_num(&f.kept) == Some(by.row) {
+                is_it = Some((id, f.valid_from));
+            } else if f.expired_at.is_empty() && f.text == by.text {
+                says_it = Some((id, f.valid_from));
+            }
+        }
+        Ok(is_it.or(says_it).unwrap_or_default())
     }
     /// Whether this save isn't in Git yet, and if so, whether it's held.
     pub(crate) fn waits_for_git(&self, id: &str) -> Result<Option<Option<Held>>> {
@@ -378,6 +399,9 @@ impl Writer<'_> {
             }
             all.push(json!({ "page": d.page, "slug": f.slug }));
         }
+        if let Some(loose) = &s.loose {
+            self.end_loose(&s.source, loose, pages, &date_and_time(at), lsn)?;
+        }
         for id in &s.save.settles {
             self.lands(id)?;
         }
@@ -385,6 +409,39 @@ impl Writer<'_> {
             self.note(&self.r.waits_key(&s.save.id), Held::number(None))?;
         }
         Ok(answer(all, purged))
+    }
+
+    /// Once the save's files are read, so the row that takes their place is there.
+    fn end_loose(
+        &mut self,
+        source: &str,
+        loose: &Loose,
+        pages: &dyn Pages,
+        at: &str,
+        lsn: u64,
+    ) -> Result<()> {
+        let by = loose.by.as_ref().map(|by| self.r.fact_in_row(source, by, pages));
+        let by = by.transpose()?;
+        for id in &loose.facts {
+            let Some(by) = &by else {
+                self.drop_fact(*id)?;
+                continue;
+            };
+            // The page's file says it now, and it's still the same fact.
+            if by.0 == *id {
+                continue;
+            }
+            match self.believed(*id) {
+                // Somebody was quicker.
+                Err(Error::Refused(_)) if !self.again => {
+                    return refuse(format!("changed_meanwhile: fact {id}"));
+                }
+                Err(Error::Refused(_)) => {}
+                Err(e) => return Err(e),
+                Ok(_) => drop(self.end_fact_alone(*id, (by.0, &by.1), at, lsn)?),
+            }
+        }
+        Ok(())
     }
 
     /// The page of this file is in another source from now on. Gives its number, or 0 if there is none.

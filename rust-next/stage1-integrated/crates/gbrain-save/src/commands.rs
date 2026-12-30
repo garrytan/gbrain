@@ -7,7 +7,7 @@ use crate::{Result, refuse};
 use gbrain_git::{File, Save};
 use gbrain_records::access::{Access, Caller, Rights};
 use gbrain_records::beside::Held;
-use gbrain_records::rows::{Page, Source};
+use gbrain_records::rows::{Loose, Page, Source};
 use gbrain_sources::{Known, Newest, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -337,6 +337,8 @@ pub(crate) struct Plan {
     pub files: Vec<File>,
     /// It holds something that only an owner of the source can read.
     pub is_private: bool,
+    /// Facts of a copy that no file has, and what becomes of them.
+    pub loose: Option<Loose>,
     pub answer: Value,
 }
 
@@ -661,6 +663,9 @@ impl Ask<'_> {
     }
     /// A copy of another brain has pages whose names no file can have, such as `people/müller`. Whoever names one doesn't mean `people/muller`.
     fn is_not_without_a_file(&self, source: &str, given: &str) -> Result<()> {
+        self.unsayable(source, given)?.map_or(Ok(()), |page| without_a_file(source, &page))
+    }
+    fn unsayable(&self, source: &str, given: &str) -> Result<Option<Page>> {
         let given: String = given.trim().nfc().collect();
         let now = self.host.store().snapshot()?;
         for name in BTreeSet::from([given.to_lowercase(), given]) {
@@ -668,10 +673,21 @@ impl Ask<'_> {
                 && let Some(page) = now.read_page(&self.who.caller, number)?
                 && page.path.is_empty()
             {
-                return without_a_file(source, &page);
+                return Ok(Some(page));
             }
         }
-        Ok(())
+        Ok(None)
+    }
+    /// The page that he names so, if it has no file.
+    pub fn without_file(&self, source: &str, given: &str) -> Result<Option<Page>> {
+        if let Some(page) = self.unsayable(source, given)? {
+            return Ok(Some(page));
+        }
+        let Ok(slug) = normal(given) else {
+            return Ok(None);
+        };
+        let called = self.number_of(&slug, source, true)?.map(|p| p.1);
+        Ok(called.filter(|p| p.path.is_empty()))
     }
     fn number_of(&self, name: &str, source: &str, also: bool) -> Result<Option<(u64, Page)>> {
         let now = self.host.store().snapshot()?;
@@ -891,14 +907,14 @@ impl Ask<'_> {
 
     /// Saves what `make` finishes, once. It's asked again if somebody was quicker.
     pub fn save(&self, make: impl Fn() -> Result<Plan>) -> Result<Value> {
-        self.save_with(make, |source, save, answer, check| {
-            self.host.save(source, save, answer, check)
+        self.save_with(make, |plan, save, check| {
+            (self.host).save(&plan.source, save, plan.loose.clone(), plan.answer.clone(), check)
         })
     }
     pub fn save_with(
         &self,
         make: impl Fn() -> Result<Plan>,
-        write: impl Fn(&str, Save, Value, &Check) -> Result<Known>,
+        write: impl Fn(&Plan, Save, &Check) -> Result<Known>,
     ) -> Result<Value> {
         let request = self.need("request_id", self.p.request_id.as_ref())?;
         let mut asked = self.asked.clone();
@@ -942,7 +958,7 @@ impl Ask<'_> {
                 }
             };
             let save = self.finished(&number, &asked, &plan)?;
-            match write(&plan.source, save, plan.answer.clone(), &check) {
+            match write(&plan, save, &check) {
                 Err(e) if e.code == "changed_meanwhile" => {}
                 // The other file may be one that he can't read.
                 Err(e)

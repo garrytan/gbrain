@@ -1865,12 +1865,254 @@ fn facts_beside_the_files_of_a_copy_are_kept_apart_and_can_be_forgotten() {
     assert!(!there.contains("visibility: private\n+subject"), "{there}");
 }
 
+/// A copy with facts that no file has: on no page, on one that isn't there, and on one that no file can be called like.
+fn brain_with_loose_facts() -> Vec<Value> {
+    let mut all = brain_with("s");
+    let end = all.pop().unwrap();
+    let mut event = page(7, EVENT, false, "Lunch with Zoe.");
+    event["page"].as_object_mut().unwrap().remove("file");
+    let at = all.iter().position(|l| l["page"]["id"] == 8).unwrap();
+    all.insert(at, event);
+    let loose = |id: u64, text: &str, visibility: &str, more: Value| {
+        let mut f = json!({ "source": "s", "text": text, "kind": "fact", "visibility": visibility, "confidence": 1.0, "created_at": "2024-02-02",
+            "kept": { "postgres": format!("{{\"id\": {id}}}") } });
+        f.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({ "fact": { "id": id, "open": visibility == "world", "fact": f } })
+    };
+    for (id, text, visibility, more) in LOOSE {
+        all.push(loose(id, text, visibility, serde_json::from_str(more).unwrap()));
+    }
+    all.push(end);
+    all
+}
+const EVENT: &str = "calendar:event-1";
+const LOOSE: [(u64, &str, &str, &str); 7] = [
+    (16, "The office moves in May", "world", "{}"),
+    (17, "Charlie likes tea", "world", r#"{"subject": "charlie-example"}"#),
+    (18, "Zoe skis", "world", r#"{"subject": "people/zoe-example", "about": 3}"#),
+    (19, "The deal is off", "private", "{}"),
+    (20, "Shoes come off at the door", "world", r#"{"on": "notes/gone", "subject": "notes/gone", "in_file": true}"#),
+    (21, "Lunch is at noon", "world", r#"{"page": 7, "about": 7, "on": "calendar:event-1", "subject": "calendar:event-1"}"#),
+    (22, "The office moves in May", "world", r#"{"subject": "companies/widget-co", "about": 8}"#),
+];
+fn said_by(b: &Brain, member: &str, name: &str, p: Value) -> Value {
+    let who = Caller { member: Some(member.into()), ..Caller::default() };
+    let key = serde_json::from_value(json!({ "source": "s" })).unwrap();
+    b.command(who, key, name, &p).unwrap()
+}
+fn id_now(b: &Brain, n: u64) -> String {
+    let f = b.records.store().snapshot().unwrap().unchecked().get::<Fact>(n, 0);
+    fact_id(b.records.store(), n, &f.unwrap().unwrap())
+}
+
+#[test]
+fn a_fact_that_no_file_has_can_be_forgotten_and_stays_so() {
+    let dir = folder("loose-forgotten");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with_loose_facts());
+    assert!(ok, "{why}");
+    let left = |b: &Brain| -> Vec<u64> {
+        let now = b.records.store().snapshot().unwrap();
+        let is_there = |n: &u64| now.unchecked().get::<Fact>(*n, 0).unwrap().is_some();
+        LOOSE.iter().map(|f| f.0).filter(is_there).collect()
+    };
+    let b = Brain::open(&dir.0).unwrap();
+    let ids: Vec<String> = LOOSE.iter().map(|f| id_now(&b, f.0)).collect();
+    // Bob can't tell the private one from one that was never there.
+    let ask = |n: usize| json!({ "id": ids[n], "request_id": format!("forget {n}") });
+    let a = said_by(&b, "bob", "forget", ask(3));
+    assert_eq!(a["refused"]["code"], "not_found", "{a}");
+    let mut there: Vec<u64> = LOOSE.iter().map(|f| f.0).collect();
+    for n in [6, 1, 2, 3, 4, 5, 0] {
+        let a = said_by(&b, if n == 3 { "alice" } else { "bob" }, "forget", ask(n));
+        assert_eq!(a["answer"]["expired"], true, "{n}: {a}");
+        there.retain(|id| *id != LOOSE[n].0);
+        assert_eq!(left(&b), there);
+        let again = said_by(&b, "alice", "forget", json!({ "id": ids[n], "request_id": format!("again {n}") }));
+        assert_eq!(again["refused"]["code"], "not_found", "{again}");
+    }
+    let named = |n: u64| changed_since(&b, 5, 22)[&n].clone();
+    assert!(LOOSE.iter().all(|f| named(f.0) == json!({ "number": f.0, "gone": true })));
+    drop(b);
+    let b = Brain::open(&dir.0).unwrap();
+    assert!(left(&b).is_empty());
+    let a = said_by(&b, "bob", "remember", json!({ "fact": "Charlie likes tea", "entity": "charlie-example", "provenance": "chat", "share": true, "request_id": "r" }));
+    assert!(a["refused"]["message"].as_str().unwrap().contains("fact_withdrawn"), "{a}");
+    drop(b);
+    // Git says of the open ones that they were withdrawn, and nothing of the private one.
+    let there = git(&dir.0.join("files/s"), &["log", "-p", "--all"]);
+    assert_eq!(there.matches("+visibility: world\n+subject").count(), 6, "{there}");
+    assert!(!there.contains("+visibility: private\n+subject"), "{there}");
+}
+
+#[test]
+fn a_fact_that_no_file_has_can_be_replaced_and_what_took_its_place_is_named() {
+    let dir = folder("loose-replaced");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with_loose_facts());
+    assert!(ok, "{why}");
+    let mut b = Brain::open(&dir.0).unwrap();
+    // The last two are beside the file of an open page.
+    for (n, member) in [(16, "bob"), (17, "bob"), (18, "bob"), (19, "alice"), (20, "bob"), (21, "bob"), (22, "bob"), (15, "bob"), (13, "alice")] {
+        let row = |b: &Brain, n: u64| b.records.store().snapshot().unwrap().unchecked().get::<Fact>(n, 0).unwrap().unwrap();
+        let old = row(&b, n);
+        let id = id_now(&b, n);
+        let at = said_by(&b, member, "fact", json!({ "fact_id": id }));
+        let at = at["answer"].clone();
+        assert_eq!((&at["source_id"], &at["is_current"], at["is_private"] == true), (&"s".into(), &true.into(), old.is_private()), "{n}: {at}");
+        // As `correct` asks, with other words and then with the same.
+        let mut p = json!({ "fact": format!("Not so: {}", old.text), "provenance": "chat", "replaces": id, "source_id": "s", "request_id": format!("r{n}") });
+        if at["about"] != "" {
+            p["entity"] = at["about"].clone();
+        }
+        if old.is_private() {
+            p["visibility"] = "private".into();
+        }
+        if old.is_private() {
+            // Bob isn't told that there is one.
+            let mut his = p.clone();
+            (his["visibility"], his["share"]) = (Value::Null, true.into());
+            let a = said_by(&b, "bob", "remember", his);
+            assert_eq!(a["refused"]["code"], "not_found", "{a}");
+        }
+        let a = said_by(&b, member, "remember", p.clone());
+        assert_eq!(a["answer"]["status"], "superseded", "{n}: {a}");
+        // The same call gives the same answer, and another one finds nothing to replace.
+        assert_eq!(said_by(&b, member, "remember", p.clone())["answer"]["id"], a["answer"]["id"]);
+        p["request_id"] = format!("late {n}").into();
+        assert_eq!(said_by(&b, member, "remember", p)["refused"]["code"], "not_found");
+        for _ in 0..2 {
+            let now = row(&b, n);
+            assert!(!now.expired_at.is_empty() && now.superseded_by != 0, "{now:?}");
+            assert_eq!((&now.text, &now.visibility), (&old.text, &old.visibility));
+            assert_eq!(id_now(&b, now.superseded_by), a["answer"]["id"].as_str().unwrap());
+            let new = row(&b, now.superseded_by);
+            assert_eq!((&new.text, new.is_private()), (&format!("Not so: {}", old.text), old.is_private()));
+            assert_eq!(changed_since(&b, 100, 22)[&n]["fact"]["expired_at"], now.expired_at.as_str());
+            drop(b);
+            b = Brain::open(&dir.0).unwrap();
+        }
+    }
+    // What was only replaced can be said again.
+    let a = said_by(&b, "bob", "remember", json!({ "fact": "The office moves in May", "provenance": "chat", "share": true, "request_id": "again" }));
+    assert_eq!(a["answer"]["status"], "inserted", "{a}");
+}
+
+/// Somebody gives a fact the subject it lacks: the same words, and the older one ends.
+#[test]
+fn a_fact_that_no_file_has_can_be_attached_to_somebody_with_the_same_words() {
+    let dir = folder("loose-attached");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with_loose_facts());
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let a = said_by(&b, "bob", "remember", json!({ "fact": "The office moves in May", "entity": "notes/other", "provenance": "chat", "share": true, "replaces": id_now(&b, 16), "request_id": "r" }));
+    assert_eq!(a["answer"]["status"], "superseded", "{a}");
+    let now = b.records.store().snapshot().unwrap();
+    let row = |n: u64| now.unchecked().get::<Fact>(n, 0).unwrap().unwrap();
+    assert_eq!(row(row(16).superseded_by).subject, "notes/other");
+    // The one with these words about somebody else stays.
+    assert!(row(22).expired_at.is_empty());
+}
+
+/// Some pages came without a file: no file can be called like them. What is said of them goes to nobody else, and a private one is named nowhere in Git.
+#[test]
+fn a_fact_about_a_page_that_no_file_has_goes_to_no_other_page() {
+    let dir = folder("loose-pages");
+    let mut all = brain_with_loose_facts();
+    let at = all.iter().position(|l| l["page"]["id"] == 7).unwrap();
+    let mut pages = vec![page(4, "people/müller", false, "Lunch is late."), page(5, "people/muller", false, "Somebody else."), page(6, "calendar:secret", true, "Hidden.")];
+    for n in [0, 2] {
+        pages[n]["page"].as_object_mut().unwrap().remove("file");
+    }
+    all.splice(at..at, pages);
+    let end = all.pop().unwrap();
+    for (id, on, text, open) in [(23, 4, "Lunch is late", true), (24, 6, "The party is on Friday", false), (25, 6, "Bring a cake", false)] {
+        let slug = if on == 4 { "people/müller" } else { "calendar:secret" };
+        all.push(json!({ "fact": { "id": id, "open": open, "fact": { "source": "s", "page": on, "about": on, "subject": slug, "on": slug, "text": text, "kind": "fact",
+            "visibility": "world", "confidence": 1.0, "kept": { "postgres": format!("{{\"id\": {id}}}") } } } }));
+    }
+    all.push(end);
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let row = |n: u64| b.records.store().snapshot().unwrap().unchecked().get::<Fact>(n, 0).unwrap();
+    for (n, member) in [(23, "bob"), (24, "alice"), (25, "alice")] {
+        let id = id_now(&b, n);
+        let at = said_by(&b, member, "fact", json!({ "fact_id": id }))["answer"].clone();
+        let p = json!({ "fact": format!("Not so {n}"), "entity": at["about"], "replaces": id, "provenance": "chat", "source_id": "s", "request_id": format!("r{n}") });
+        assert_eq!(said_by(&b, "bob", "forget", json!({ "id": id_now(&b, 24), "request_id": "his" }))["refused"]["code"], "not_found");
+        let a = said_by(&b, member, "remember", p);
+        assert_eq!(a["answer"]["status"], "superseded", "{a}");
+        assert_eq!(a["answer"]["notices"][0]["code"], "entity_not_attached", "{a}");
+        assert_eq!(a["answer"]["visibility"], if n == 23 { "world" } else { "private" }, "{a}");
+        let new = row(row(n).unwrap().superseded_by).unwrap();
+        assert_eq!((new.about, &*new.subject), (0, ""), "{new:?}");
+        assert_eq!(new.text, format!("Not so {n}"));
+    }
+    // Its page goes on saying so, and he is told.
+    let p = json!({ "id": id_now(&b, 23), "request_id": "f" });
+    let a = said_by(&b, "bob", "forget", p);
+    assert_eq!(a["answer"]["notices"][0]["code"], "page_still_says_it", "{a}");
+    assert!(row(23).is_none());
+    drop(b);
+    let there = git(&dir.0.join("files/s"), &["log", "-p", "--all"]);
+    assert!(there.contains("Not so 23") && !there.contains("Not so 24") && !there.contains("Not so 25"), "{there}");
+    assert!(!there.contains("calendar:secret") && !there.contains("party"), "{there}");
+}
+
+/// The page's own file says it from then on: it's still the same fact, and isn't ended by itself. Two rows of the same are ended together, and the
+/// page still takes what Git says.
+#[test]
+fn a_fact_beside_a_file_can_be_put_into_it_with_the_same_words() {
+    let dir = folder("loose-same");
+    let mut all = brain_with("s");
+    let end = all.pop().unwrap();
+    let mut twin = all.last().unwrap().clone();
+    twin["fact"]["id"] = 16.into();
+    all.extend([twin, end]);
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let p = |id: String, text: &str| json!({ "fact": text, "entity": MOVED, "provenance": "chat", "share": true, "replaces": id, "request_id": text });
+    let a = said_by(&b, "bob", "remember", p(id_now(&b, 15), "She lives in Bergen"));
+    assert_eq!(a["answer"]["status"], "superseded", "{a}");
+    let believed = |b: &Brain| {
+        let now = b.records.store().snapshot().unwrap();
+        let r = now.unchecked();
+        let id = r.page_at("s", MOVED).unwrap().unwrap();
+        let all = r.facts_of(id).unwrap().into_iter().map(|n| r.get::<Fact>(n, 0).unwrap().unwrap());
+        let mut all: Vec<_> = all.filter(|f| f.expired_at.is_empty()).map(|f| f.text).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(believed(&b), ["She lives in Bergen", "She plays the tuba", "She wants to leave"]);
+    let id = a["answer"]["id"].as_str().unwrap().to_owned();
+    let a = said_by(&b, "bob", "remember", p(id, "She lives in Oslo now"));
+    assert_eq!(a["answer"]["status"], "superseded", "{a}");
+    assert_eq!(believed(&b), ["She lives in Oslo now", "She plays the tuba", "She wants to leave"]);
+    // Somebody else's commit of the page still counts.
+    let Records::Followed(files) = &b.records else { panic!() };
+    files.round("s").unwrap();
+    let repo = dir.0.join("files/s");
+    let path = repo.join(format!("{MOVED}.md"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("| She lives in Oslo now |"), "{text}");
+    std::fs::write(&path, text.replace("Zoe works at", "Zoe worked at")).unwrap();
+    git(&repo, &["commit", "-qam", "by hand"]);
+    files.round("s").unwrap();
+    let now = b.records.store().snapshot().unwrap();
+    let id = now.unchecked().page_at("s", MOVED).unwrap().unwrap();
+    assert!(now.unchecked().get::<gbrain_records::rows::Body>(id, 0).unwrap().unwrap().truth.contains("Zoe worked at"));
+    assert_eq!(believed(&b), ["She lives in Oslo now", "She plays the tuba", "She wants to leave"]);
+}
+
 /// What `changed` says, asked for in answers of `most` each.
 fn changed(b: &Brain, most: usize) -> std::collections::BTreeMap<u64, Value> {
+    changed_since(b, most, 15)
+}
+fn changed_since(b: &Brain, most: usize, last: u64) -> std::collections::BTreeMap<u64, Value> {
     let (mut all, mut after) = (std::collections::BTreeMap::new(), 0);
     loop {
         let said = gbrain_query::back::changed(b, after, most).unwrap();
-        assert_eq!(said["copied_to"], 15, "{said}");
+        assert_eq!(said["copied_to"], last, "{said}");
         for one in said["changed"].as_array().unwrap() {
             let number = one["number"].as_u64().unwrap();
             assert!(all.insert(number, one.clone()).is_none(), "{number} twice");
