@@ -23,7 +23,7 @@ import { RESTAMP_ALL_SQL } from '../../src/core/engine-sql/access-policy.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { readHonorAliases, readPolicyFragment } from '../../src/core/search/private-visibility.ts';
+import { labelledOnlyForSql, readHonorAliases, readPolicyFragment } from '../../src/core/search/private-visibility.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -32,6 +32,7 @@ const filled = join(root, 'filled');
 let homes = 0;
 type Row = Record<string, any>;
 const MEMBERS = ['bob', 'dana-example', 'erin-example', 'frank-example'];
+// One more, 'gina-example', is on the team but isn't let into the source with these pages, so no move takes anything from her.
 
 async function open(home: string): Promise<BrainEngine> {
   const engine = url ? new PostgresEngine() : new PGLiteEngine();
@@ -95,19 +96,19 @@ const FENCED = `
 <!--- gbrain:facts:end -->
 `;
 const WITH_FACTS = ['notes/for-nobody', 'notes/for-dana', 'board/minutes', 'notes/open'];
-const RULES: Array<[id: string, prefix: string, readers: string[]]> = [['board', 'board/', ['member:bob', 'member:dana-example']], ['inner', 'board/inner/', ['member:dana-example']], ['partners', 'partners/', ['group:team']], ['one', 'page/ruled', ['member:bob']]];
+const RULES: Array<[id: string, prefix: string, readers: string[]]> = [['board', 'board/', ['member:bob', 'member:dana-example']], ['inner', 'board/inner/', ['member:dana-example']], ['partners', 'partners/', ['group:team']], ['one', 'page/ruled', ['member:bob', 'member:erin-example']]];
 const wordOf = (slug: string) => `zz${slug.replace(/[^a-z]/g, '')}`;
 const textOf = (slug: string) => `# About ${slug}\n\nIt says ${wordOf(slug)}. See [[notes/open]].\n${WITH_FACTS.includes(slug) ? FENCED : ''}`;
 
 async function fill(e: BrainEngine): Promise<void> {
   const run = (text: string, params: unknown[] = []) => e.executeRaw<Row>(text, params);
   await run("INSERT INTO config (key, value) VALUES ('access.owner_member', 'alice') ON CONFLICT (key) DO UPDATE SET value = excluded.value");
-  await run("INSERT INTO access_members (id, display_name) VALUES ('alice', 'Alice'), ('bob', 'Bob'), ('dana-example', NULL), ('erin-example', NULL), ('frank-example', NULL)");
+  await run("INSERT INTO access_members (id, display_name) VALUES ('alice', 'Alice'), ('bob', 'Bob'), ('dana-example', NULL), ('erin-example', NULL), ('frank-example', NULL), ('gina-example', NULL)");
   await run("UPDATE access_members SET labelled_only = true WHERE id = 'erin-example'");
   await run("INSERT INTO access_groups (id) VALUES ('team')");
-  await run("INSERT INTO access_group_members (group_id, member_id) VALUES ('team', 'bob'), ('team', 'frank-example')");
+  await run("INSERT INTO access_group_members (group_id, member_id) VALUES ('team', 'bob'), ('team', 'frank-example'), ('team', 'gina-example')");
   await run("INSERT INTO sources (id, name, config) VALUES ('desk', 'desk', '{\"federated\": true}'), ('shelf', 'shelf', '{\"federated\": true}')");
-  await run("INSERT INTO access_member_sources (member_id, source_id) SELECT m, s FROM unnest(ARRAY['bob', 'dana-example', 'erin-example', 'frank-example']) m, unnest(ARRAY['desk', 'shelf']) s");
+  await run("INSERT INTO access_member_sources (member_id, source_id) SELECT m, s FROM unnest(ARRAY['bob', 'dana-example', 'erin-example', 'frank-example']) m, unnest(ARRAY['desk', 'shelf']) s UNION ALL SELECT 'gina-example', 'shelf'");
   await run("INSERT INTO access_policy_state (source_id) VALUES ('desk')");
   for (const [id, prefix, readers] of RULES) await run("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', $1, $2, $3::text[], 1)", [id, prefix, readers]);
   for (const [slug, type, fields] of PAGES) {
@@ -141,7 +142,7 @@ const readsInOld = (home: string) => inOld(home, async e => {
     const groups = (await e.executeRaw<Row>('SELECT group_id FROM access_group_members WHERE member_id = $1', [member])).map(g => g.group_id as string);
     const identity = identityFor(member, groups), { satisfiedRuleIds } = await folderAccessFor(e, identity);
     const [{ labelled }] = await e.executeRaw<Row>('SELECT labelled_only AS labelled FROM access_members WHERE id = $1', [member]) as [Row];
-    all[member] = (await e.executeRaw<Row>(`SELECT p.slug FROM pages p WHERE p.source_id = 'desk' AND p.deleted_at IS NULL AND ${readPolicyFragment('p', identity, true, satisfiedRuleIds)} ${labelled ? 'AND p.page_readers IS NOT NULL' : ''} ORDER BY p.slug COLLATE "C"`)).map(p => p.slug);
+    all[member] = (await e.executeRaw<Row>(`SELECT p.slug FROM pages p WHERE p.source_id = 'desk' AND p.deleted_at IS NULL AND ${readPolicyFragment('p', identity, true, satisfiedRuleIds)} ${labelled ? `AND ${labelledOnlyForSql('p', [identity], satisfiedRuleIds)}` : ''} ORDER BY p.slug COLLATE "C"`)).map(p => p.slug);
   }
   return all;
 });

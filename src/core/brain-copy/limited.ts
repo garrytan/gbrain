@@ -5,12 +5,13 @@
  * stopped comes to the same result. Nobody gets more than he had: where that isn't sure, the page stays private.
  */
 import { folderAccessFor } from '../access/caller.ts';
+import { hiddenPersonalSources } from '../access/member-sources.ts';
 import { ownerOnlySourceSql } from '../access/owner-only.ts';
 import { identityFor } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { spliceLabelLines, withStoredLabels } from '../persistence/label-edit.ts';
-import { isPrivacyDerivationPrivate, namesReadersSql, readPolicyFragment } from '../search/private-visibility.ts';
+import { isPrivacyDerivationPrivate, labelledOnlyForSql, namesReadersSql, readPolicyFragment } from '../search/private-visibility.ts';
 import type { Change, Difference, Reading } from './bring-back.ts';
 import { sealAgain, sealedOf, writeRows } from './bring-close.ts';
 
@@ -29,15 +30,18 @@ const LIMITED = `(${namesReadersSql('p')} OR p.page_readers IS NOT NULL OR p.fol
 export interface Limited { pages: number; folder_rules: number; readers: Array<{ member: string; name?: string; pages: number; disabled?: true }> }
 
 export async function limitedIn(tx: BrainEngine): Promise<Limited | null> {
-  const count = async (sql: string) => Number((await tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${sql}`))[0]!.n);
+  const count = async (sql: string, params: unknown[] = []) => Number((await tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${sql}`, params))[0]!.n);
   const all = { pages: await count(`pages p WHERE ${LIMITED} AND p.deleted_at IS NULL`), folder_rules: await count('access_rules') };
   const owner = s((await tx.executeRaw<{ value: string }>("SELECT value FROM config WHERE key = 'access.owner_member'"))[0]?.value) || 'owner';
   const members = await tx.executeRaw<{ id: string; name: string | null; labelled: boolean; groups: string[] }>(`SELECT m.id, m.display_name AS name, m.labelled_only AS labelled,
     ARRAY(SELECT group_id FROM access_group_members g WHERE g.member_id = m.id ORDER BY 1) AS groups FROM access_members m WHERE m.disabled_at IS NULL AND m.tombstoned_at IS NULL AND m.id <> $1 ORDER BY m.id`, [owner]);
+  const sources = (await tx.executeRaw<{ id: string }>('SELECT id FROM sources')).map(x => x.id);
   const readers: Limited['readers'] = [];
   for (const { id, name, labelled, groups } of members) {
     const identity = identityFor(id, groups), { satisfiedRuleIds } = await folderAccessFor(tx, identity);
-    const reads = await count(`pages p JOIN sources x ON x.id = p.source_id WHERE ${LIMITED} AND p.deleted_at IS NULL AND ${readPolicyFragment('p', identity, true, satisfiedRuleIds)} AND NOT ${ownerOnlySourceSql('x.id')}`);
+    const others = [...await hiddenPersonalSources(tx, sources, id, false)];
+    const reads = await count(`pages p JOIN sources x ON x.id = p.source_id WHERE ${LIMITED} AND p.deleted_at IS NULL AND ${readPolicyFragment('p', identity, true, satisfiedRuleIds)}
+      ${labelled ? `AND ${labelledOnlyForSql('p', [identity], satisfiedRuleIds)}` : ''} AND NOT ${ownerOnlySourceSql('x.id')} AND x.id <> ALL($1::text[])`, [others]);
     if (reads || labelled) readers.push({ member: id, ...(name ? { name } : {}), pages: reads, ...(labelled ? { disabled: true as const } : {}) });
   }
   const isAny = all.pages || all.folder_rules || readers.length || await count(`pages p WHERE ${LIMITED}`);
