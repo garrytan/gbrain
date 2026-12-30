@@ -5,7 +5,7 @@ use crate::lookup::{self, Lookup};
 use crate::never_searched;
 use gbrain_records::rows;
 use gbrain_records::store::{Error, Result};
-use gbrain_steps::{Name, Page, View, name_key};
+use gbrain_steps::{Has, Name, Page, View, name_key};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
@@ -42,7 +42,7 @@ impl<'a> Seen<'a> {
     }
 }
 
-fn into_io(e: Error) -> io::Error {
+pub(crate) fn into_io(e: Error) -> io::Error {
     match e {
         Error::Io(e) => e,
         Error::Storage(what) | Error::Refused(what) => io::Error::other(what),
@@ -54,14 +54,17 @@ impl View for Seen<'_> {
         Ok(self.row(page)?.map(|p| Page { number: page, aliases: lookup::aliases(&p), source: p.source, slug: p.slug, title: p.title }))
     }
 
-    fn named(&self, key: &str) -> io::Result<Vec<Name>> {
-        let mut out = Vec::new();
-        for page in self.lookup.named(key, self.gate.within()) {
-            let Some(row) = self.row(page)? else { continue };
-            for (text, alias) in lookup::names(&row).into_iter().filter(|(n, _)| name_key(n) == key) {
-                out.push(Name { page, source: row.source.clone(), slug: row.slug.clone(), text, alias });
-            }
-        }
-        Ok(out)
+    fn having(&self, key: &str) -> io::Result<Vec<Has>> {
+        Ok(self.lookup.having(key, self.gate.within()))
+    }
+
+    fn named(&self, key: &str, page: u32) -> io::Result<Vec<Name>> {
+        let Some(row) = self.row(page)? else { return Ok(vec![]) };
+        let name = |(text, alias)| Name { page, source: row.source.clone(), slug: row.slug.clone(), text, alias };
+        Ok(lookup::names(&row).into_iter().filter(|(n, _)| name_key(n) == key).map(name).collect())
+    }
+
+    fn first(&self, pages: Vec<u32>, most: usize) -> io::Result<Vec<u32>> {
+        Ok(self.lookup.first(pages, most))
     }
 }

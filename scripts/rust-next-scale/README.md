@@ -7,7 +7,8 @@ Never point them at a brain or a database that anybody uses.
 | Script | What it does |
 |---|---|
 | `brain.ts <new folder> <pages> [seed] [links]` | Makes the brain: five Git repositories with mail, people, notes, links, facts, private pages and a private source. The same numbers and seed give the same files |
-| `copied.ts <new brain folder> <pages> <links a page> [yes or no] [share of private pages] [seed]` | The same brain as one that `gbrain engine copy` made from another database, with any number of links and private pages. `no`: without embeddings |
+| `copied.ts <new brain folder> <pages> <links a page> [yes or no] [share of private pages] [seed] [named]` | The same brain as one that `gbrain engine copy` made from another database, with any number of links and private pages. `no`: without embeddings. `named`: people and companies have names, other names and pages about them |
+| `ask.ts <brain of copied.ts, named> <pages> <answers file> [--at-once n] [--saves] [--cold] [--rerank]` | 330 questions of 16 kinds, from a first name to a whole paragraph: how long each kind takes, and the slowest ones. `--compare <answers> <answers>` says whether two engines answered the same |
 | `size.ts <brain> <work folder> [steps]` | Making the brain from Git, embedding, starting warm and cold, searching, saving, and making it again without its database: time, memory, size on disk |
 | `agents.ts <brain> <GBRAIN_HOME> <results file> [searches] [saves per second] [seconds]` | The same questions and saves through `gbrain serve`, for either engine. For Rust, `GBRAIN_HOME` is `<work folder>/home` |
 | `postgres.ts <brain> <new GBRAIN_HOME> <url of an empty database> [workers] [steps]` | The same brain in Postgres, by `gbrain import` and `gbrain embed` |
