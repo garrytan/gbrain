@@ -40,6 +40,7 @@
 
 import { PostgresEngine } from './postgres-engine.ts';
 import type { BrainEngine } from './engine.ts';
+import { ofDatabase } from './call-reach.ts';
 import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_REOPEN, DEGRADED_STATE, type ReconnectReason } from './degraded-marker.ts';
 import { capabilitiesForEngineKind } from './engine-capabilities.ts';
 import { ENGINE_ROOT } from './engine-root.ts';
@@ -124,7 +125,7 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
   const now = opts.now ?? (() => Date.now());
 
   let live: BrainEngine | null = null;
-  let lastError: unknown = opts.initialError;
+  let lastError: unknown = ofDatabase(opts.initialError);
   let lastAttemptAt = -Infinity;
   let inFlight: Promise<BrainEngine> | null = null;
   let closed = false;
@@ -146,7 +147,7 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
           return engine;
         })
         .catch((e: unknown) => {
-          lastError = e; // refresh the diagnosis on every real attempt
+          lastError = ofDatabase(e); // refresh the diagnosis on every real attempt
           throw e;
         })
         .finally(() => { inFlight = null; });
