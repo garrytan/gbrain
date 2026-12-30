@@ -496,6 +496,7 @@ src/core/markdown.ts	parseMarkdown	field	STREAM
 src/core/markdown.ts	serializePageToMarkdown	call:serializeMarkdown	SEGW	
 src/core/markdown.ts	serializePageToMarkdown	field	STREAM	
 src/core/mentions/aliases.ts	deriveEntityAliases	field	STREAM	
+src/core/mentions/pass.ts	inlineClosedRanges	field	INLINE	the text pageMentions scans for an inline page; both callers ask body_storage first, and a segmented page's marks come with its mentions
 src/core/mentions/pass.ts	pageMentions	field	INLINE	inline arm; a segmented page is scanned block by block
 src/core/mentions/pass.ts	pagesMatchingNames	sql	STREAM	segmented pages are selected by id without a body (each is a candidate; pageMentions streams it)
 src/core/mentions/pass.ts	reconcileSource	sql	INLINE	reads body_storage; a segmented row is scanned block by block (pageMentions)

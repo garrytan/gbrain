@@ -159,6 +159,7 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
   const regexBudget = opts.regexBudget ?? new PageRegexBudget();
   const kept = new Map<string, BodyLinkCandidate & { seq: number }>();
   const temporalBody: TemporalBody = { lines: [], narrative: [], ranged: [] };
+  const rest = new ClosedRest();
   let seq = 0;
   let attendanceComplete = true;
   if (!opts.skipBodyLinks || opts.onBlock || opts.temporal) {
@@ -167,8 +168,8 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
         const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
           { ...opts, frontmatter: page.frontmatter, plainColonMinSpeakers, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
         attendanceComplete &&= body.attendanceComplete;
-        for (const link of body.links) {
-          const key = candidateKey(link.candidate);
+        for (const link of rest.of(w.block.region, body.links, body.closesTheRest)) {
+          const key = placeKey(link);
           const prior = kept.get(key);
           if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...detachedValue(link), seq: seq++ });
         }
@@ -186,6 +187,19 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
     attendanceComplete: attendanceComplete && fm.attendanceComplete, ...(opts.temporal ? { temporalBody } : {}) };
 }
 
+/** A candidate's key with the place it was read from, so the merged candidates still hold the most open one (dedupeCandidates). */
+const placeKey = (link: BodyLinkCandidate) => `${candidateKey(link.candidate)}\u0000${link.candidate.originField ?? ''}`;
+
+/** Marks the links after a table marker that nothing closes, to the end of its region. */
+class ClosedRest {
+  private region: string | null = null;
+  of(region: string | null, links: BodyLinkCandidate[], closes: boolean | undefined): BodyLinkCandidate[] {
+    const out = region && this.region === region ? links.map(link => ({ ...link, candidate: { ...link.candidate, originField: 'closed_text' } })) : links;
+    if (closes && region) this.region = region;
+    return out;
+  }
+}
+
 /** What one run contributes to its page's links: the links row's output (offsets and authored-ref keys run-local). */
 interface LinkRunOutput {
   /** UTF-16 units of the run's text. */
@@ -200,6 +214,8 @@ interface LinkRunOutput {
   /** Digest of the run's last blocks totalling CONTEXT_CHARS (or all of them), with the headings open before them: what a window after it reads. */
   tail: string;
   links: BodyLinkCandidate[];
+  /** A table's marker in the run is never closed: the rest of the region is closed text (closed-text.ts). */
+  closesTheRest?: boolean;
   attendance: boolean;
   temporal: TemporalBody;
   /** The answers the extraction read, so a run is reused only while they hold: basename matches, attendance lookups, and target types. */
@@ -401,6 +417,8 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     });
     const regexBudget = new PageRegexBudget();
     const local = new Map<BodyBlock, { run: DeriveRun; at: number }>();
+    const rests = new Map<number, ClosedRest>();
+    const ownRest = (run: DeriveRun) => rests.get(run.index) ?? rests.set(run.index, new ClosedRest()).get(run.index)!;
     const used = new Map<number, number>();
     let cutter = new WindowCutter();
     let last = -2;
@@ -417,7 +435,8 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
         { ...opts, frontmatter: page.frontmatter, plainColonMinSpeakers: sessionPlainColonMinSpeakers, ...(targetType ? { targetType } : {}), roleText, regexBudget, window: { start: w.start, end: w.end, offset } });
       recording = null;
       output.attendance &&= body.attendanceComplete;
-      output.links.push(...detachedValue(body.links));
+      output.links.push(...detachedValue(ownRest(own.run).of(own.run.region, body.links, body.closesTheRest)));
+      if (body.closesTheRest) output.closesTheRest = true;
       output.temporal.lines.push(...detachedValue(datedLines(w.block.text)));
       if (w.block.region === 'truth') output.temporal.narrative.push(...detachedValue(narrativeRefs(w.block.text)));
       for (const line of rangedRelationLines(w.text)) if (line.start >= w.start && line.start < w.end) output.temporal.ranged.push(detachedValue({ ...line, start: line.start + offset }));
@@ -450,14 +469,15 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
   const merge = (outputs: ReadonlyMap<number, LinkRunOutput>) => {
     const kept = new Map<string, BodyLinkCandidate & { seq: number }>();
     const temporalBody: TemporalBody = { lines: [], narrative: [], ranged: [] };
+    const rest = new ClosedRest();
     let seq = 0, at = 0, attendance = true;
     for (const run of scope.runs) {
       if (run.index === lastTruth + 1) at += separator.length;
       const output = outputs.get(run.index) ?? plan.current.get(run.index)!;
       attendance &&= output.attendance;
-      for (const raw of output.links) {
+      for (const raw of rest.of(run.region, output.links, output.closesTheRest)) {
         const link = shifted(raw, at);
-        const key = candidateKey(link.candidate);
+        const key = placeKey(link);
         const prior = kept.get(key);
         if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...link, seq: seq++ });
       }

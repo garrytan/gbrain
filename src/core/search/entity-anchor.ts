@@ -23,6 +23,7 @@ import { PINNED_QUESTION_MARKER } from '../questions/identity.ts';
 import { isFactEntityPage } from '../entities/resolve.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { closedLinkFilterForCaller } from './private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { containsTokenRun, isTitleMentionedInQuery, tokenizeTitle } from './title-match.ts';
 import { enforceTokenBudget } from './token-budget.ts';
@@ -35,8 +36,8 @@ export interface AnchoredPage { id: number; slug: string }
 
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The entity page (when live) and up to `limit` pages that link to it or name it, newest first. */
-export async function entityAnchoredPages(engine: BrainEngine, sourceId: string, entitySlug: string, limit = MAX_ANCHORED): Promise<{ entity: AnchoredPage | null; pages: AnchoredPage[] }> {
+/** The entity page (when live) and up to `limit` pages that link to it (only links `linkFilter` passes) or name it, newest first. */
+export async function entityAnchoredPages(engine: BrainEngine, sourceId: string, entitySlug: string, limit = MAX_ANCHORED, linkFilter = 'TRUE'): Promise<{ entity: AnchoredPage | null; pages: AnchoredPage[] }> {
   const [entity] = await engine.executeRaw<{ id: number; title: string | null }>(
     `SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [sourceId, entitySlug]);
   const names = [...new Set([entitySlug.split('/').pop()!, ...(entity?.title ? [entity.title] : [])].filter(n => n.length >= 3))];
@@ -44,7 +45,7 @@ export async function entityAnchoredPages(engine: BrainEngine, sourceId: string,
   const rows = await engine.executeRaw<{ id: number; slug: string }>(
     `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.slug <> $2
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? '${PINNED_QUESTION_MARKER}')
-       AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND ${rankingLinkSql('l')})))
+       AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND ${rankingLinkSql('l')} AND ${linkFilter})))
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${limit}`,
     [sourceId, entitySlug, pattern, entity?.id ?? null]);
   return { entity: entity ? { id: Number(entity.id), slug: entitySlug } : null, pages: rows.map(r => ({ id: Number(r.id), slug: r.slug })) };
@@ -173,7 +174,7 @@ export async function applyEntityAnchoring(engine: BrainEngine, query: string, r
   try {
     const entity = await namedEntity(engine, query, opts);
     if (!entity) return unchanged;
-    const { pages } = await entityAnchoredPages(engine, entity.source_id, entity.slug);
+    const { pages } = await entityAnchoredPages(engine, entity.source_id, entity.slug, MAX_ANCHORED, opts.excludePrivate ? closedLinkFilterForCaller('l') : 'TRUE');
     const rowCount = results.length > 0 ? results.length : MAX_ANCHORED;
     const slots = Math.max(1, Math.ceil(rowCount / 2));
     const ordered = [{ id: entity.id, slug: entity.slug }, ...pages];

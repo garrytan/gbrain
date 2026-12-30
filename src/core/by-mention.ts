@@ -48,6 +48,8 @@ import { isShortCode } from './mentions/short-codes.ts';
 import { isNoisySingleWordName } from './mentions/common-words.ts';
 import { HANDLE_FRONTMATTER_KEYS } from './mentions/handle-keys.ts';
 import { bodyBlocks } from './page-body/segment-blocks.ts';
+import { blankClosed, closedRanges } from './closed-text.ts';
+import type { ClosedMark } from './closed-mark.ts';
 import { OperationError } from './ops/contract.ts';
 import { retiredPageSql } from './entities/resolve.ts';
 
@@ -200,6 +202,8 @@ export interface Mention {
   matchLength?: number;
   /** Matched surface text in the body (preserves alias wording). */
   matchedText?: string;
+  /** Set when only closed text names the target: the most open place that does (closed-text.ts), stored as the link's `origin_field`. */
+  origin_field?: ClosedMark;
 }
 
 /** A name the gazetteer dropped, with the reason (read by `extract mentions --explain`). */
@@ -1104,7 +1108,16 @@ export function findMentionedEntities(
   opts: FindMentionsOpts,
 ): Mention[] {
   if (!text || gazetteer.size === 0) return [];
-  return findMentionedEntitiesInPrepared(prepareMentionScan(text), gazetteer, opts);
+  const found = findMentionedEntitiesInPrepared(prepareMentionScan(text), gazetteer, opts);
+  const closed = found.length ? closedRanges(text) : [];
+  if (!closed.length) return found;
+  const named = (blanked: string) => new Set(findMentionedEntitiesInPrepared(prepareMentionScan(blanked), gazetteer, opts).map(m => `${m.source_id}\0${m.slug}`));
+  const open = named(blankClosed(text, closed));
+  const readable = named(blankClosed(text, closed, 'closed_text'));
+  return found.map(m => {
+    const target = `${m.source_id}\0${m.slug}`;
+    return open.has(target) ? m : { ...m, origin_field: readable.has(target) ? 'private_fact' as const : 'closed_text' as const };
+  });
 }
 
 export function findMentionedEntitiesInPrepared(

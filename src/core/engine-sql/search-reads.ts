@@ -23,7 +23,7 @@ import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { cosineByChunkIdsStatement } from './chunks.ts';
-import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { closedLinkFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 /**
  * The supersede-edge probe. `link_type` stays a literal so the planner matches the partial index
@@ -74,6 +74,11 @@ export async function hasSupersedeEdges(exec: LegacyUnscopedRead): Promise<boole
  * origin page must be readable. Self-edges are ignored. The first row per id wins.
  */
 function originLinkVisible(policy: PageReadPolicy | undefined, fromAlias: 'pf', toAlias: 'pt'): SqlFragment {
+  const origin = linkOriginVisible(policy, fromAlias, toAlias);
+  return policy?.excludePrivate ? sqlFragment`(${origin} AND ${trustedSql(closedLinkFilterForCaller('l'))})` : origin;
+}
+
+function linkOriginVisible(policy: PageReadPolicy | undefined, fromAlias: 'pf', toAlias: 'pt'): SqlFragment {
   const visible = (alias: keyof typeof POLICY_ALIASES) => policy
     ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
   const originExists = sqlFragment`EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')})`;

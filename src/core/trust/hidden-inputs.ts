@@ -9,7 +9,7 @@
  * `test/model-input-privacy.test.ts` lists every caller of a chat model with the rule it follows and fails for one it doesn't know.
  */
 import type { BrainEngine } from '../engine.ts';
-import { derivationPrivateSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privatePagesFilterFragment, readHonorAliases, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
+import { derivationPrivateSql, openLinkSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privatePagesFilterFragment, readHonorAliases, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { meetingEntryReadableSql } from '../search/meeting-timeline-access.ts';
 import { remoteEntityFloorSql } from '../access/member-facts.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -140,13 +140,13 @@ export async function quotesHiddenRows(engine: BrainEngine, pageIds: readonly nu
 /** A link a prompt named: its two pages and its type. */
 export interface NamedLink { sourceId: string; from: string; toSourceId: string; to: string; type: string }
 
-/** True when one of these links is stated only by pages that other readers of `sourceId` don't get, although both pages it joins may be open. */
+/** True when one of these links is stated only by pages, or by text in them, that other readers of `sourceId` don't get, although both pages it joins may be open. */
 export async function namesHiddenLink(engine: BrainEngine, links: readonly NamedLink[], sourceId: string): Promise<boolean> {
   if (!links.length) return false;
   const [row] = await asOtherReader(engine, () => engine.executeRaw<{ hidden: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM jsonb_to_recordset($1::text::jsonb) AS n("sourceId" text,"from" text,"toSourceId" text,"to" text,type text) WHERE NOT EXISTS (
        SELECT 1 FROM pages f JOIN links l ON l.from_page_id=f.id AND l.link_type=n.type JOIN pages t ON t.id=l.to_page_id
-        WHERE f.source_id=n."sourceId" AND f.slug=n."from" AND t.source_id=n."toSourceId" AND t.slug=n."to" AND (l.origin_page_id IS NULL
+        WHERE f.source_id=n."sourceId" AND f.slug=n."from" AND t.source_id=n."toSourceId" AND t.slug=n."to" AND ${openLinkSql('l')} AND (l.origin_page_id IS NULL
           OR EXISTS (SELECT 1 FROM (SELECT 'pages'::text AS input_table, l.origin_page_id::text AS input_id) e WHERE NOT (${hiddenInputSql('e', '$2')}))))) AS hidden`,
     [JSON.stringify(links), sourceId], { jitOff: true }));
   return row?.hidden !== false;

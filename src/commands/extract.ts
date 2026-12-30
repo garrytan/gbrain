@@ -68,6 +68,7 @@ import {
   buildBasenameIndex, queryBasenameIndex, stripCodeBlocks, normalizeBasename, exactSlugCandidates, parseInlineCitationTimelineEntries,
   LINK_EXTRACTOR_VERSION_TS, type UnresolvedFrontmatterRef, type LinkCandidate, type LinkExtractionPack,
 } from '../core/link-extraction.ts';
+import { closedMarkAt, closedRanges } from '../core/closed-text.ts';
 import { withPageSlug } from '../core/link-target-roles.ts';
 import { TextScanLimitError } from '../core/text-scan.ts';
 // #3190: pack-aware link typing on every extract surface (db/stale/fs).
@@ -539,6 +540,8 @@ export async function extractLinksFromFile(
   // `[[name]]` inside a code block doesn't create an FS edge. Mirrors the
   // DB path, which goes through extractEntityRefs (which strips internally).
   const scanContent = stripCodeBlocks(content);
+  const closed = closedRanges(content);
+  const closedField = (at: number) => { const mark = closedMarkAt(closed, at); return mark ? { origin_field: mark } : {}; };
   const isRetiredOrigin = isRetiredPageFrontmatter(fm);
   const isAttendancePage = isAttendanceOriginPage({ type: guessedPageType, slug, frontmatter: fm });
   const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
@@ -589,6 +592,7 @@ export async function extractLinksFromFile(
         // Issue #972: tag basename edges so the FS path matches DB/put_page
         // provenance and migration v112's widened CHECK is exercised here too.
         link_source: isBasename ? 'wikilink-resolved' : canonicalAttendance ? 'markdown' : undefined,
+        ...closedField(position),
       };
       links.push(canonicalAttendance ? orientCanonicalAttendance(link) : link);
     }
@@ -609,7 +613,7 @@ export async function extractLinksFromFile(
   if (!isRetiredOrigin && isAttendancePage && !packOwnsAttendance) {
     for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike: isTranscriptLikeOrigin({ type: guessedPageType, slug, frontmatter: fm }) })) {
       const target = resolveFsAttendance(item.raw, 'people');
-      if (target && target !== slug) links.push(orientCanonicalAttendance({ from_slug: slug, to_slug: target, link_type: 'attended', context: item.context, link_source: 'markdown' }));
+      if (target && target !== slug) links.push(orientCanonicalAttendance({ from_slug: slug, to_slug: target, link_type: 'attended', context: item.context, link_source: 'markdown', ...closedField(item.index) }));
     }
   }
   if (opts?.includeFrontmatter) {
@@ -2606,6 +2610,7 @@ async function extractMentionsFromDb(
         context: m.name,
         from_source_id: source_id,
         to_source_id: m.source_id,
+        origin_field: m.origin_field,
       }));
       try {
         let pageRemoved = 0;
@@ -2615,7 +2620,7 @@ async function extractMentionsFromDb(
             'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [source_id, slug]);
           if (current?.revision !== scannedRevision) throw new PageRevisionConflictError(scannedRevision, current?.revision ?? null);
           const archived = await archivedMentionTargets(tx, source_id, slug, [...active]);
-          const kept = archived.filter(l => !l.typed_ner).map(({ typed_ner: _, ...l }): LinkBatchInput => ({ ...l, from_slug: slug, from_source_id: source_id, link_source: 'mentions' }));
+          const kept = archived.filter(l => !l.typed_ner).map(({ typed_ner: _, ...l }): LinkBatchInput => ({ ...l, origin_field: l.origin_field ?? undefined, from_slug: slug, from_source_id: source_id, link_source: 'mentions' }));
           pageRemoved = await tx.removeLinksByPagesAndSource(
             [{ slug, source_id }],
             {
@@ -2675,6 +2680,7 @@ async function extractMentionsFromDb(
           context: m.name,
           from_source_id: source_id,
           to_source_id: m.source_id,
+          origin_field: m.origin_field,
         });
         if (batch.length >= BATCH_SIZE) {
           // The page that produced these batch entries stays UN-committed

@@ -9301,7 +9301,7 @@
         "kind": "function",
         "name": "extractBodyLinks",
         "signature": [
-          "(slug: string, content: string, pageType: PageType, resolver: SlugResolver, opts?: ExtractPageLinksOptions) => Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean; }>"
+          "(slug: string, content: string, pageType: PageType, resolver: SlugResolver, opts?: ExtractPageLinksOptions) => Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean; closesTheRest?: boolean; }>"
         ]
       },
       {
