@@ -70,7 +70,7 @@ hide speakers and make a group chat look one-to-one, so a part is never used.
 
 ## Web search (Exa)
 
-Web search is off unless you set `EXA_API_KEY` and turn it on with `gbrain config set dedupe.exa on`. When it is
+Web search is off unless you set `EXA_API_KEY`, or save an Exa key with `gbrain creds set exa`, and turn it on with `gbrain config set dedupe.exa on`. When it is
 on, for pairs that would otherwise wait, Exa (a paid web search service) receives each page's name and one work clue.
 The usual company or job title comes first. If both are missing, GBrain checks the frontmatter fields
 `current_company`, `org`, `affiliation`, `works_at` and `headline` in that order. Next it tries `domain` and `website`,
