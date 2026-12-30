@@ -50,7 +50,7 @@ impl Rebuild {
             return refuse("no_files_here: this brain doesn't follow Git");
         };
         if rows_in(dir).exists() {
-            if !Store::is_begun(dir, o.cache_bytes)? {
+            if Store::is_whole(dir, o.cache_bytes)? {
                 return Ok(None);
             }
             std::fs::remove_file(rows_in(dir))?;

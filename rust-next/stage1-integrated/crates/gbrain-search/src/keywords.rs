@@ -6,6 +6,7 @@
 //!
 //! A page's newest `text_lsn` decides which of its entries count. The order of the files never does.
 
+use gbrain_contract::side_by_side;
 use crate::files::{Dir, seal, u32_at, u64_at, unreadable, unseal};
 use crate::segment::{self, BLOCK, Buffer, Counted, Input, Postings, Segment, Table};
 use crate::{Hit, Pages, best_first, check_put, words};
@@ -215,8 +216,8 @@ impl Keywords {
         let names = dir.names()?;
         let mut damage = read.is_none() && (!bytes.is_empty() || names.iter().any(|n| segment::id(n).is_some()));
         let mut segments = Vec::new();
-        for id in &ids {
-            match Segment::open(dir, *id) {
+        for found in side_by_side(ids.len(), |n| Ok::<_, io::Error>(Segment::open(dir, ids[n])))? {
+            match found {
                 Ok(s) => segments.push(Arc::new(s)),
                 Err(e) if unreadable(&e) => damage = true,
                 Err(e) => return Err(e),

@@ -249,6 +249,8 @@ for (const kind of testBackends()) {
         const rows = JSON.parse(await call(who, 'get_backlinks', { slug })) as Array<{ from_slug: string; context: string }>;
         return { rows, match: calls.filter(q => q === LINK_MATCH_READ).length, bodies: calls.filter(q => q === ORIGIN_BODY_READ).length };
       };
+      // The whole hub in one answer: what an agent's client shows of it is mcp-listing-fit.test.ts.
+      await engine.setConfig('mcp.answer_bytes', '0');
       try {
         const stored = await executeRaw.call(engine,
           'SELECT f.slug AS from_slug, l.context FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE t.slug = $1', [TARGET]) as Array<{ from_slug: string; context: string }>;
@@ -279,6 +281,7 @@ for (const kind of testBackends()) {
       } finally {
         engine.readLinkContextMatches = readMatches;
         engine.readLinkContextOriginPages = readOrigins;
+        await engine.setConfig('mcp.answer_bytes', '');
       }
     }, 300_000);
   });

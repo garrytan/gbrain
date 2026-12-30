@@ -255,7 +255,8 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await done(home, ['sources', 'writer', 'git-durability', 'vault', '--enable', '--admin-intent', 'writer_git_durability', '--expected-state', state]);
     await put(home, 'notes/pushed', '# Pushed\n\nThe old brain pushes.\n');
     const pushed = () => git(home, 'ls-remote', 'origin', 'main').split('\t')[0] === git(home, 'rev-parse', 'HEAD').trim();
-    await soon(home, () => git(home, 'ls-files').includes('notes/pushed.md') && pushed());
+    // The ones from before are committed in their own time.
+    await soon(home, () => ['notes/pushed.md', 'notes/secret.md'].every(path => git(home, 'ls-files').includes(path)) && pushed());
     const before = repository(home), there = await over(home);
     expect([there.code, there.out, there.err]).toEqual([0, expect.stringContaining('committed there and pushed, as before'), expect.any(String)]);
     expect(repository(home)).toEqual(before);
@@ -293,7 +294,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
         await sync(home);
         git(home, 'push', '-q', '--force', 'origin', `${mine}~1:refs/heads/main`);
         await inOld(home, async e => { await e.executeRaw("UPDATE sources SET config = config - 'upstream_baseline'"); await e.executeRaw('DELETE FROM persistence_worktree_refreshes'); });
-        git(home, 'update-ref', '-d', 'refs/remotes/origin/main');
+        for (const ref of ['refs/remotes/origin/main', ...git(home, 'for-each-ref', '--format=%(refname)', 'refs/gbrain/had', 'refs/worktree/gbrain/had').split('\n').filter(Boolean)]) git(home, 'update-ref', '-d', ref);
         rmSync(join(notes(home), '.git/logs/refs/remotes/origin'), { recursive: true, force: true });
       }
       let is = remote();

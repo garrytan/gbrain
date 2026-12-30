@@ -21,6 +21,7 @@ import {
 import { mentionCoverageNotice, readMentionCoverage, type MentionCoverage } from '../mentions/coverage.ts';
 import { readEntityReferencesConfig, readRowPageStatus } from '../entity-references-config.ts';
 import { visiblePageTypes } from './stats-by.ts';
+import { howManyFit, LISTING_AROUND_BYTES, listingBytes } from '../search/answer-size.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 export interface BacklinkPage {
@@ -129,7 +130,12 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
   const recordMetadata = type !== undefined && canonicalRecordTypes((await readEntityReferencesConfig(ctx.engine)).recordTypes, resolved.scope.pack)
     .includes(canonicalTypeOf(type, resolved.scope.pack));
   const pageStatus = !recordMetadata && await readRowPageStatus(ctx.engine);
-  return { ...await readReferrerPage(ctx.engine, resolved.scope, { type, limit, cursor, recordMetadata, pageStatus }), coverage };
+  const read = (rows: number) => readReferrerPage(ctx.engine, resolved.scope, { type, limit: rows, cursor, recordMetadata, pageStatus });
+  const page = await read(limit);
+  // #13137: rows that no agent's client would show wait for the next page.
+  const most = await listingBytes(ctx);
+  const fit = most === null ? page.rows.length : howManyFit(page.rows, most - LISTING_AROUND_BYTES);
+  return { ...fit < page.rows.length ? await read(fit) : page, coverage };
 }
 
 /**

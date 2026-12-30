@@ -303,7 +303,19 @@ fn a_copy_killed_in_the_middle_goes_on() {
     child.kill().unwrap();
     child.wait().unwrap();
 
-    assert!(Brain::open(&dir.0).is_err());
+    // Its files alone don't have everything, so it isn't made again from them, also if it was stopped after the list of its repositories was written.
+    let sources = dir.0.join("sources.json");
+    let bytes = || std::fs::metadata(dir.0.join("records.redb")).unwrap().len();
+    let there = bytes();
+    for is_listed in [false, true] {
+        if is_listed {
+            std::fs::write(&sources, "[]").unwrap();
+        }
+        let why = Brain::open(&dir.0).err().unwrap().to_string();
+        assert!(why.contains("copy_not_finished"), "{why}");
+        assert_eq!(bytes(), there);
+    }
+    std::fs::remove_file(&sources).unwrap();
     assert!(run("compare", &dir.0, &all).1.contains("copy_not_finished"));
     // It has changed there meanwhile, or it's another brain.
     let mut other = all.clone();
