@@ -12,6 +12,7 @@ import type { WriteRequest } from './model.ts';
 import { redactKeptClaims } from './kept-claims.ts';
 import { closeKeptDerived, dropKeptPages } from './kept-pages.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
+import { describeKeptFiles, settleDroppedFiles, sortDroppedFiles, type DroppedFile } from './stored-files.ts';
 import { publicationAttribution } from './attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from './context.ts';
 
@@ -43,7 +44,7 @@ export async function noteErased(tx: Sql, sourceId: string, pages: readonly Walk
 
 const notedRefs = (rows: ReadonlyArray<{ data: { refs?: string[] } }>): DerivationRef[] => rows.flatMap(row => row.data.refs ?? []).map(ref => { const at = ref.indexOf(':'); return { table: ref.slice(0, at), id: ref.slice(at + 1) }; });
 
-async function settle(tx: BrainEngine, sourceId: string, kept: ReadonlyArray<{ id: number; slug: string; page_id: number }>, throughLivePages = false): Promise<string[]> {
+async function settle(tx: BrainEngine, sourceId: string, kept: ReadonlyArray<{ id: number; slug: string; page_id: number }>, throughLivePages = false): Promise<DroppedFile[]> {
   if (!kept.length) return [];
   const rows = await tx.executeRaw<{ tbl: string; data: { refs?: string[]; claim?: string } }>(`SELECT tbl, data FROM kept_page_rows WHERE kept_id = ANY($1::bigint[]) AND tbl IN ('erased_refs', 'erased_claims')`, [kept.map(copy => Number(copy.id))]);
   const refs = notedRefs(rows);
@@ -55,15 +56,16 @@ async function settle(tx: BrainEngine, sourceId: string, kept: ReadonlyArray<{ i
   const older = await tx.executeRaw<{ id: number }>(`SELECT DISTINCT k.id FROM kept_pages k JOIN ${matched} ON k.id <= m.id AND (k.slug = m.slug OR k.page_id = m.page_id) OR k.id IN (SELECT n.kept_id FROM kept_page_rows n WHERE n.tbl = 'now_at' AND (n.data->>'page')::bigint = m.page_id) WHERE k.source_id = $1`, params);
   const names = await tx.executeRaw<{ slug: string }>(`SELECT m.slug FROM ${matched} WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = m.slug)
     AND NOT EXISTS (SELECT 1 FROM kept_pages k WHERE k.source_id = $1 AND k.slug = m.slug AND k.id > m.id)`, params);
-  return (await dropKeptPages(tx, sourceId, { ids: older.map(copy => Number(copy.id)), rowsOf: { slugs: names.map(name => name.slug), pageIds: kept.map(copy => Number(copy.page_id)) } })).blobs;
+  return (await dropKeptPages(tx, sourceId, { ids: older.map(copy => Number(copy.id)), rowsOf: { slugs: names.map(name => name.slug), pageIds: kept.map(copy => Number(copy.page_id)) } })).files;
 }
 
 /** The stored files only those copies still needed. Call it after the transaction that dropped them. */
-export async function deleteSettledFiles(engine: BrainEngine, blobs: readonly string[]): Promise<void> {
-  if (!blobs.length) return;
-  const { deleteStoredFiles } = await import('./page-purge.ts');
-  const left = await deleteStoredFiles({ engine, config: loadConfig() ?? { engine: engine.kind } }, [...blobs]);
+export async function deleteSettledFiles(engine: BrainEngine, sourceId: string, files: readonly DroppedFile[]): Promise<void> {
+  if (!files.length) return;
+  const { left, kept } = await settleDroppedFiles({ engine, config: loadConfig() ?? { engine: engine.kind } }, sourceId, sortDroppedFiles(files));
   if (left.length) console.error(`[gbrain] Not deleted from storage: ${left.join(', ')}`);
+  const { said, next } = describeKeptFiles(kept);
+  if (said.length) console.error(`[gbrain] ${[...said, ...next].join(' ')}`);
 }
 
 const GONE = 'k.restored_at IS NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = k.page_id)';
@@ -103,7 +105,7 @@ export async function hideDerivedOfErased(engine: BrainEngine, row: WriteRequest
 }
 
 /** Drops those copies in the transaction that ends the request. Returns stored files to delete. */
-export async function settleOrderedRequest(tx: BrainEngine, row: WriteRequest, code: string): Promise<string[]> {
+export async function settleOrderedRequest(tx: BrainEngine, row: WriteRequest, code: string): Promise<DroppedFile[]> {
   return settle(tx, row.source_id, await orderedCopies(tx, row, code), hidesLivePages(row));
 }
 
@@ -111,7 +113,7 @@ export async function settleOrderedRequest(tx: BrainEngine, row: WriteRequest, c
 export async function settleChosenPages(engine: BrainEngine, chosen: ReadonlyArray<{ source_id: string; slug: string; deleted_us?: string }>): Promise<void> {
   for (const sourceId of new Set(chosen.map(page => page.source_id))) {
     const mine = chosen.filter(page => page.source_id === sourceId && page.deleted_us);
-    await deleteSettledFiles(engine, await engine.transaction(async tx => settle(tx, sourceId, await tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k JOIN unnest($2::text[], $3::text[]) AS d(slug, us) ON k.slug = d.slug
+    await deleteSettledFiles(engine, sourceId, await engine.transaction(async tx => settle(tx, sourceId, await tx.executeRaw(`SELECT k.id, k.slug, k.page_id FROM kept_pages k JOIN unnest($2::text[], $3::text[]) AS d(slug, us) ON k.slug = d.slug
       AND floor(extract(epoch FROM k.deleted_at)*1000000)::bigint::text = d.us WHERE k.source_id = $1 AND ${GONE} FOR UPDATE OF k`, [sourceId, mine.map(page => page.slug), mine.map(page => page.deleted_us!)]))));
   }
 }
