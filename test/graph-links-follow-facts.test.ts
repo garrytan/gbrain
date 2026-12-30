@@ -39,12 +39,16 @@ const CLOSED = {
   take: ['people/cedar-example', 'Cedar Example'],
   name: ['people/quimby-foxglove', 'Quimby Foxglove'],
   employer: ['companies/fennel-example', 'Fennel Example'],
+  file: ['people/hazel-example', 'Hazel Example'],
+  alias: ['people/isolde-example', 'Isolde Example'],
+  typed: ['people/juniper-example', 'Juniper Example'],
 } as const;
 /** Named by such text first, and by open text further down. */
 const BOTH = {
   prose: ['people/delta-example', 'Delta Example'],
   worldRow: ['people/ember-example', 'Ember Example'],
   name: ['people/wilbur-thistle', 'Wilbur Thistle'],
+  besideLink: ['people/linden-bramble', 'Linden Bramble'],
 } as const;
 const closed = Object.values(CLOSED).map(([slug]) => slug);
 const both = Object.values(BOTH).map(([slug]) => slug);
@@ -59,10 +63,14 @@ const BODY = [
     row(6, 'Lia sings with [[' + BOTH.worldRow[0] + ']]'),
     row(7, 'Lia works at [[' + CLOSED.employer[0] + ']] as an engineer', 'private'),
     row(8, 'Lia hides from [[people/nobody-closed]]', 'private'),
+    row(9, 'Lia avoids [' + CLOSED.file[1] + '](' + CLOSED.file[0] + ') at work', 'private'),
+    row(10, 'Lia knows Marigold Vetch from school', 'private'),
+    row(11, 'Lia met [[' + BOTH.besideLink[0] + ']] in court', 'private'),
+    row(12, 'Lia married ' + CLOSED.typed[1], 'private'),
   ] as never),
   '', '## Takes', '',
   renderTakesFence([{ rowNum: 1, claim: 'Lia will leave [[' + CLOSED.take[0] + ']]', kind: 'take', holder: 'brain', weight: 0.5, active: true }] as never),
-  '', '## Notes', '', 'Lia rows with [[' + BOTH.prose[0] + ']] on Sundays, and with ' + BOTH.name[1] + ' on Mondays.',
+  '', '## Notes', '', 'Lia rows with [[' + BOTH.prose[0] + ']] on Sundays, and with ' + BOTH.name[1] + ' on Mondays. ' + BOTH.besideLink[1] + ' cooks.',
   '', 'x '.repeat(200), '', 'Lia waits for [[people/nobody-open]].',
 ].join('\n');
 
@@ -93,9 +101,10 @@ for (const kind of testBackends()) {
       await disposePersistenceConsumer(engine);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
       await registerLocalWriter(engine, 'cli');
-      for (const [slug, title] of [...Object.values(CLOSED), ...Object.values(BOTH)]) await put(slug, page(title, 'Profile.', slug.startsWith('companies/') ? 'company' : 'person'));
+      for (const [slug, title] of [...Object.values(CLOSED), ...Object.values(BOTH)]) await put(slug, page(title, 'Profile.', slug.startsWith('companies/') ? 'company' : 'person').replace('\ntitle:', slug === CLOSED.alias[0] ? '\naliases: [Marigold Vetch]\ntitle:' : '\ntitle:'));
       await put(LIA, page('Lia Example', BODY));
       await mentionsRead();
+      await engine.executeRaw(`UPDATE links l SET link_kind = 'typed_ner', link_type = 'knows' FROM pages t WHERE t.id = l.to_page_id AND t.slug = $1 AND l.link_source = 'mentions'`, [CLOSED.typed[0]]);
       for (const id of ['owner-example', 'bob-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
       const mint = async (name: string, member?: string) => {
         const m = await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'] });
@@ -204,6 +213,7 @@ for (const kind of testBackends()) {
       await engine.executeRaw(`UPDATE links SET origin_field = NULL WHERE origin_field IN ('private_fact', 'closed_text')`);
       await engine.executeRaw(`UPDATE wanted_links SET context = regexp_replace(context, '^\\[(private_fact|closed_text)\\] ', '')`);
       await engine.executeRaw('UPDATE page_mention_state SET mention_version = 8');
+      await engine.executeRaw(`UPDATE links l SET context = 'markdown link: [Hazel Example]' FROM pages t WHERE t.id = l.to_page_id AND t.slug = $1`, [CLOSED.file[0]]);
       await engine.setConfig('version', '364');
       expect({ pending: await seen('bob') }).toEqual({ pending: [] });
       const pages = await revisions();

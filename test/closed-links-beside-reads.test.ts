@@ -1,0 +1,153 @@
+/**
+ * A link that only text some readers don't get states keeps that mark, or stays closed until it has one, through the
+ * paths beside a plain read: links kept by a rebuild, code references, two pages that become one, the ledger's history,
+ * what an answer was made from, relationship state and the pages around a named entity. Links from before the marks have
+ * none (closed-mark.ts). PGLite, and Postgres when DATABASE_URL is set. Synthetic data only.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { readBeliefHistory } from '../src/core/belief/history.ts';
+import { runReconcileLinks } from '../src/commands/reconcile-links.ts';
+import { mergePhantomLinks } from '../src/core/cycle/phantom-redirect.ts';
+import { movePageRows } from '../src/core/engine-sql/page-move.ts';
+import { archivedMentionTargets } from '../src/core/engine-sql/archived-mention-targets.ts';
+import { refreshRelationships } from '../src/core/link-relationships.ts';
+import { openLinkSql } from '../src/core/search/private-visibility.ts';
+import { entityAnchoredPages } from '../src/core/search/entity-anchor.ts';
+import { namesHiddenLink } from '../src/core/trust/hidden-inputs.ts';
+import { runMentionPass } from '../src/core/mentions/pass.ts';
+import { v365 } from '../src/core/schema-migrations/v365-links-marked-since.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { beliefBrain, beliefEngineCase, beliefPage } from './helpers/belief-ledger.ts';
+
+const table = (...claims: Array<[string, string]>) => renderFactsTable(claims.map(([claim, visibility], i) => ({ rowNum: i + 1, claim, kind: 'fact', confidence: 1, visibility, notability: 'medium', active: true })) as never);
+
+for (const kind of testBackends()) describe(`closed links beside the plain reads (${kind})`, () => {
+  let engine: BrainEngine; let close: () => Promise<void>;
+  const id: Record<string, number> = {};
+  const page = async (slug: string, body = 'Text.', type = 'person', sourceId = 'default') => {
+    id[slug] = Number((await engine.putPage(slug, { type, title: slug.split('/')[1]!.split('-').map(w => w[0]!.toUpperCase() + w.slice(1)).join(' '), compiled_truth: body, timeline: '', ...(type === 'code' ? { page_kind: 'code' as const } : {}) }, { sourceId })).id);
+    return id[slug]!;
+  };
+  const link = async (from: number, to: number, more: { type?: string; source?: string; kind?: string | null; field?: string | null; context?: string; origin?: number | null } = {}) => Number((await engine.executeRaw<{ id: number }>(
+    'INSERT INTO links (from_page_id, to_page_id, link_type, link_source, link_kind, origin_field, context, origin_page_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
+    [from, to, more.type ?? 'knows', more.source ?? 'markdown', more.kind ?? null, more.field ?? null, more.context ?? '', more.origin ?? null]))[0]!.id);
+  const privateFact = (slug: string, fact: string) => engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, visibility, source) VALUES ('default', $1, $1, 1, $2, 'private', 'fence')`, [slug, fact]);
+  const upgraded = async () => {
+    await engine.executeRaw('UPDATE pages SET links_extracted_at = now() - interval \'1 day\'');
+    await engine.executeRaw('DELETE FROM page_mention_state');
+    await engine.executeRaw(v365.sql!);
+  };
+  const open = async (from: number, to: number) => (await engine.executeRaw<{ open: boolean }>(`SELECT ${openLinkSql('l')} AS open FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 ORDER BY l.id`, [from, to])).map(r => r.open);
+  const field = async (from: number, to: number) => (await engine.executeRaw<{ f: string | null }>('SELECT origin_field AS f FROM links WHERE from_page_id = $1 AND to_page_id = $2 ORDER BY id', [from, to])).map(r => r.f);
+
+  beforeAll(async () => {
+    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  }, 120_000);
+  beforeEach(async () => {
+    await engine.executeRaw('DELETE FROM pages'); await engine.executeRaw('DELETE FROM facts'); await engine.executeRaw(`DELETE FROM config WHERE key = '_internal.links_marked_since'`);
+  });
+  afterAll(async () => { await close?.(); }, 60_000);
+
+  test('a rebuild of the mentions keeps the mark of a link into an archived source', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('old', 'old') ON CONFLICT DO NOTHING");
+    const [a, b] = [await page('people/alice-example'), await page('people/bob-example', 'Text.', 'person', 'old')];
+    await link(a, b, { type: 'mentions', source: 'mentions', field: 'private_fact' });
+    expect(await archivedMentionTargets(engine, 'default', 'people/alice-example', ['default'])).toMatchObject([{ to_slug: 'people/bob-example', origin_field: 'private_fact' }]);
+  });
+
+  test('a typed mention from before the marks is closed beside a closed row, and the mention pass marks it', async () => {
+    const [a, b, c] = [await page('people/alice-example', `${table(['Alice met Bob Vetch', 'private'])}\n\nCarl Thistle is a friend.`), await page('people/bob-vetch'), await page('people/carl-thistle')];
+    await privateFact('people/alice-example', 'Alice met Bob Vetch');
+    for (const to of [b, c]) await link(a, to, { type: 'met', source: 'mentions', kind: 'typed_ner', context: 'Somebody else' });
+    await upgraded();
+    expect([await open(a, b), await open(a, c)]).toEqual([[false], [false]]);
+    expect((await runMentionPass(engine)).state).toBe('complete');
+    expect([await field(a, b), await field(a, c)]).toEqual([['private_fact'], [null]]);
+    expect([await open(a, b), await open(a, c)]).toEqual([[false], [true]]);
+  });
+
+  test('a page whose links are read again first keeps its mentions due until then', async () => {
+    const [a, b] = [await page('people/alice-example', `${table(['Alice met [[people/bob-vetch]]', 'private'])}\n\nBob Vetch is a friend.`), await page('people/bob-vetch')];
+    await privateFact('people/alice-example', 'Alice met [[people/bob-vetch]]');
+    await link(a, b, { context: 'Alice met [[people/bob-vetch]]' });
+    await upgraded();
+    expect(await runMentionPass(engine)).toMatchObject({ skipped: 1, remaining: 1, state: 'pending' });
+    expect(await open(a, b)).toEqual([false]);
+    // It waits without taking a place in the next pass, however small that is.
+    await page('people/dora-example', 'Bob Vetch called.');
+    expect(await runMentionPass(engine, { maxPages: 1 })).toMatchObject({ pages: 1, created: 1, skipped: 0, remaining: 1, state: 'pending' });
+    await engine.executeRaw(`UPDATE links SET origin_field = 'private_fact' WHERE link_source <> 'mentions'`);
+    await engine.markPagesExtractedBatch([{ slug: 'people/alice-example', source_id: 'default' }], new Date().toISOString());
+    expect(await runMentionPass(engine)).toMatchObject({ skipped: 0, remaining: 0, state: 'complete' });
+    expect(await open(a, b)).toEqual([false, true]);
+  });
+
+  test('a code reference that only a private row names is marked, both ways', async () => {
+    await page('guides/sync-example', `${table(['See src/core/secret.ts:12 and src/core/both.ts:1', 'private'], ['See src/core/world.ts', 'world'])}\n\nRead src/core/both.ts:7 first.`, 'guide');
+    for (const slug of ['src-core-secret-ts', 'src-core-both-ts', 'src-core-world-ts']) { await engine.putPage(slug, { type: 'code', page_kind: 'code', title: slug, compiled_truth: 'code', timeline: '' }); }
+    await runReconcileLinks(engine);
+    const rows = await engine.executeRaw<{ from: string; to: string; f: string; context: string }>('SELECT f.slug AS "from", t.slug AS "to", l.origin_field AS f, l.context FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id');
+    const mark = (slug: string) => rows.filter(r => r.from === slug || r.to === slug).map(r => r.f);
+    expect([mark('src-core-secret-ts'), mark('src-core-both-ts'), mark('src-core-world-ts')]).toEqual([['private_fact', 'private_fact'], ['compiled_truth', 'compiled_truth'], ['compiled_truth', 'compiled_truth']]);
+    expect(rows.find(r => r.to === 'src-core-both-ts')!.context).toBe('cited at src/core/both.ts:7');
+  });
+
+  test('two pages become one: the open link stays, and what was never marked stays closed until the page is read again', async () => {
+    const [old, kept, b, c] = [await page('people/old-example'), await page('people/kept-example'), await page('people/bob-vetch'), await page('people/carl-thistle')];
+    await link(old, b, { context: 'rows with Bob on Sundays' }); await link(kept, b, { field: 'private_fact' });
+    await link(old, c, { context: 'met Carl in secret' });
+    await upgraded();
+    await engine.markPagesExtractedBatch([{ slug: 'people/kept-example', source_id: 'default' }], new Date().toISOString());
+    await privateFact('people/kept-example', 'met Carl in secret');
+    await engine.transaction(tx => movePageRows(tx, old, kept));
+    expect([await open(kept, b), await open(kept, c)]).toEqual([[true], [false]]);
+    expect((await engine.executeRaw<{ due: boolean }>('SELECT links_extracted_at IS NULL AS due FROM pages WHERE id = $1', [kept]))[0]!.due).toBe(true);
+  });
+
+  test('a stray page joins its real one the same way', async () => {
+    const [stray, real, b, c, d] = [await page('people/alice'), await page('people/alice-example'), await page('people/bob-vetch'), await page('people/carl-thistle'), await page('people/dana-example')];
+    await engine.executeRaw('UPDATE links SET origin_field = NULL');
+    await link(b, stray, { origin: b }); await link(b, real, { origin: b, field: 'closed_text' });
+    await link(c, stray, { origin: c, field: 'private_fact' }); await link(c, real, { origin: c });
+    await link(stray, d, { origin: stray, context: 'met Dana in secret' });
+    await upgraded();
+    await engine.markPagesExtractedBatch(['people/bob-vetch', 'people/carl-thistle', 'people/alice-example'].map(slug => ({ slug, source_id: 'default' })), new Date().toISOString());
+    await privateFact('people/alice-example', 'met Dana in secret');
+    await engine.transaction(tx => mergePhantomLinks(tx, stray, real));
+    expect([await field(b, real), await field(c, real), await field(real, d)]).toEqual([[null], [null], ['closed_text']]);
+  });
+
+  test('an answer made with a closed link, relationship state and the pages around an entity leave it to those who read it', async () => {
+    const [a, b, c] = [await page('people/alice-example', 'Text.'), await page('companies/widget-co', 'Text.', 'company'), await page('people/carl-thistle', 'Text.')];
+    await link(a, b, { type: 'works_at', field: 'private_fact' }); await link(c, b, { type: 'works_at' });
+    const named = (from: string) => namesHiddenLink(engine, [{ sourceId: 'default', from, toSourceId: 'default', to: 'companies/widget-co', type: 'works_at' }], 'default');
+    expect([await named('people/alice-example'), await named('people/carl-thistle')]).toEqual([true, false]);
+    await refreshRelationships(engine, [a, c].map(from => ({ from_page_id: from, to_page_id: b, link_type: 'works_at' })));
+    const scopes = async (from: number) => (await engine.executeRaw<{ scope: string }>('SELECT scope FROM link_relationships WHERE from_page_id = $1 ORDER BY 1', [from])).map(r => r.scope);
+    expect([await scopes(a), await scopes(c)]).toEqual([['all'], ['all', 'world']]);
+    const around = async (filter?: string) => (await entityAnchoredPages(engine, 'default', 'companies/widget-co', 10, filter)).pages.map(p => p.slug).sort();
+    expect([await around(), await around(openLinkSql('l'))]).toEqual([['people/alice-example', 'people/carl-thistle'], ['people/carl-thistle']]);
+  });
+});
+
+for (const engineCase of testBackends().map(beliefEngineCase)) test(`the recorded history of a link from before the marks is closed on a page that holds or held a private row (${engineCase.name})`, async () => {
+  await beliefBrain(async b => {
+    await b.put('companies/widget-co', beliefPage({ facts: ['Widget Co sells widgets'] }));
+    for (const slug of ['people/alice-example', 'people/bob-example']) for (const links of [[], ['companies/widget-co']]) await b.put(slug, beliefPage({ facts: ['Likes tea'], links }));
+    const history = async (slug: string, remote: boolean) => (await readBeliefHistory(b.engine, { sourceId: b.sourceId, slug, remote })).filter(e => e.subject_kind === 'link').length;
+    expect(await history('people/alice-example', false)).toBeGreaterThan(0);
+    expect(await history('people/alice-example', true)).toBeGreaterThan(0);
+    await b.engine.executeRaw(v365.sql!);
+    await b.put('people/alice-example', beliefPage({ facts: ['Likes tea', { claim: 'Owes money', visibility: 'private' }], links: ['companies/widget-co'] }));
+    expect([await history('people/alice-example', true), await history('people/bob-example', true) > 0]).toEqual([0, true]);
+    await b.put('people/alice-example', beliefPage({ facts: ['Likes tea'], links: ['companies/widget-co'] }));
+    expect(await history('people/alice-example', true)).toBe(0);
+    expect(await history('people/alice-example', false)).toBeGreaterThan(0);
+  }, { databaseUrl: engineCase.databaseUrl });
+}, 180_000);

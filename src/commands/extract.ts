@@ -2620,7 +2620,7 @@ async function extractMentionsFromDb(
             'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [source_id, slug]);
           if (current?.revision !== scannedRevision) throw new PageRevisionConflictError(scannedRevision, current?.revision ?? null);
           const archived = await archivedMentionTargets(tx, source_id, slug, [...active]);
-          const kept = archived.filter(l => !l.typed_ner).map(({ typed_ner: _, ...l }): LinkBatchInput => ({ ...l, from_slug: slug, from_source_id: source_id, link_source: 'mentions' }));
+          const kept = archived.filter(l => !l.typed_ner).map(({ typed_ner: _, ...l }): LinkBatchInput => ({ ...l, origin_field: l.origin_field ?? undefined, from_slug: slug, from_source_id: source_id, link_source: 'mentions' }));
           pageRemoved = await tx.removeLinksByPagesAndSource(
             [{ slug, source_id }],
             {

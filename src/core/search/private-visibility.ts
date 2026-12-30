@@ -1086,10 +1086,7 @@ export function strictestVisibility(values: Iterable<Visibility>): Visibility {
 /** A link that text open to everybody states, whoever asks. */
 export const openLinkSql = (linkAlias: string): string => openReferenceSql(storedLink(linkAlias));
 
-/**
- * A link that only closed text states (closed-text.ts) reaches the callers who can read that text: the owner, and for a
- * private facts row also a caller whose grant reads the private facts of the source of the page that states it.
- */
+/** A link only closed text states (closed-text.ts) reaches the owner, and from a private facts row also a grant to read the private facts of its page's source. */
 export const closedReferenceFilterForCaller = (r: StoredReference): string => callerIsOwner() ? 'TRUE' : orOwnPrivateFacts(r, openReferenceSql(r, privateFactSources()));
 function orOwnPrivateFacts(r: StoredReference, open: string): string {
   const sources = privateFactSources();
@@ -1108,10 +1105,7 @@ export const closedWantedFilterForCaller = (alias: string): string => closedRefe
 /** Check the actual origin, independently of joins that redact its source. */
 export function privateLinkOriginFilterFragment(linkAlias: string): string {
   return `((${linkAlias}.origin_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages origin_private
-    WHERE origin_private.id = ${linkAlias}.origin_page_id
-      AND ${privatePagesFilterFragment('origin_private')}
-  )) AND ${openLinkSql(linkAlias)})`;
+    SELECT 1 FROM pages origin_private WHERE origin_private.id = ${linkAlias}.origin_page_id AND ${privatePagesFilterFragment('origin_private')})) AND ${openLinkSql(linkAlias)})`;
 }
 
 /** A projection's private event must stay hidden even when its join is source-redacted; an entry copied from a meeting reads as the meeting. */
@@ -1125,10 +1119,7 @@ export function privateTimelineEventFilterFragment(timelineAlias: string): strin
 /** privateLinkOriginFilterFragment for a remote read: an origin page in a private-readable source passes. */
 export function privateLinkOriginFilterForCaller(linkAlias: string): string {
   return `((${linkAlias}.origin_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages origin_private
-    WHERE origin_private.id = ${linkAlias}.origin_page_id
-      AND ${privatePagesFilterForCaller('origin_private')}
-  )) AND ${closedLinkFilterForCaller(linkAlias)})`;
+    SELECT 1 FROM pages origin_private WHERE origin_private.id = ${linkAlias}.origin_page_id AND ${privatePagesFilterForCaller('origin_private')})) AND ${closedLinkFilterForCaller(linkAlias)})`;
 }
 
 /** The owner reads an entry whose meeting is gone and isn't held to a source list. */

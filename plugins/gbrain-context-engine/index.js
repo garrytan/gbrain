@@ -6331,8 +6331,9 @@ var init_owner_only = __esm(() => {
 // src/core/search/meeting-timeline-access.ts
 var init_meeting_timeline_access = () => {};
 // src/core/closed-mark.ts
-var LINKS_MARKED_SINCE_KEY = "_internal.links_marked_since", MARKED_SINCE_SQL;
+var LINKS_MARKED_SINCE_KEY = "_internal.links_marked_since", LINKS_MARKED_SINCE_SQL, MARKED_SINCE_SQL;
 var init_closed_mark = __esm(() => {
+  LINKS_MARKED_SINCE_SQL = `(SELECT value::timestamptz FROM config WHERE key = '${LINKS_MARKED_SINCE_KEY}')`;
   MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE key = 'version'), '0')::integer < 365 THEN 'infinity'::timestamptz
   ELSE max(value) FILTER (WHERE key = '${LINKS_MARKED_SINCE_KEY}')::timestamptz END FROM config WHERE key IN ('version', '${LINKS_MARKED_SINCE_KEY}'))`;
 });
