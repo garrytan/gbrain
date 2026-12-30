@@ -23,7 +23,7 @@ import { admitChangeReason } from './change-reason.ts';
 import { admitWriteGroupInTransaction, type WriteAdmission } from './journal.ts';
 import { retryWriteAdmission, waitOutRefreshFence, withRefreshFenceBudget } from './admission-retry.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
-import { declareDurablePersistence } from './protocol.ts';
+import { declareSave } from './publication-deadline.ts';
 import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
@@ -230,7 +230,7 @@ export async function admitBatch(ctx: OperationContext, batchId: string, admissi
     groups.set(key, [...(groups.get(key) ?? []), index]);
   });
   return waitOutRefreshFence(resolveAdmissionOrigin(admissions[0]?.origin) === 'interactive', () => retryWriteAdmission(`batch ${batchId}`, remaining => ctx.engine.transaction(async tx => {
-    await declareDurablePersistence(tx, `${Math.min(1000, remaining)}ms`, `${remaining}ms`);
+    await declareSave(tx, `${Math.min(1000, remaining)}ms`, `${remaining}ms`);
     const rows: WriteRequest[] = new Array(admissions.length);
     for (const indexes of groups.values()) {
       const admitted = await admitWriteGroupInTransaction(tx, indexes.map(index => admissions[index]!));

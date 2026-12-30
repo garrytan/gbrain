@@ -317,9 +317,9 @@ export async function approveMemoryProposal(ctx: OperationContext, requestId: st
   }
   if (ctx.dryRun) return { dry_run: true, action: 'approve', request_id: row.request_id, would: 'approved' };
   const { admitWriteInTransaction } = await import('./journal.ts');
-  const { declareDurablePersistence } = await import('./protocol.ts');
+  const { declareSave } = await import('./publication-deadline.ts');
   const outcome = await engine.transaction(async tx => {
-    await declareDurablePersistence(tx);
+    await declareSave(tx);
     const [locked] = await tx.executeRaw<{ state: string; overdue: boolean }>(`SELECT state, expires_at<=now() AS overdue FROM memory_proposals
       WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid FOR UPDATE`, [row.principal_kind, row.principal_id, row.request_id]);
     if (!locked) throw proposalNotFound(row.request_id);

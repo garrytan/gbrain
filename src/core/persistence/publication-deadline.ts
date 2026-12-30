@@ -101,6 +101,17 @@ export async function declarePublication(tx: BrainEngine, bound: Pick<BrainEngin
   return declareDurablePersistence(tx, undefined, undefined, bound.kind === 'postgres' ? `${publicationIdleTimeoutMs(lastReadCeilingMs(tx))}ms` : undefined);
 }
 
+/** #14793: a transaction that takes in a save or records its recovery holds the counter row every save needs, and only sends statements. */
+export const SAVE_IDLE_MS = 15_000;
+/**
+ * `declareDurablePersistence` for such a transaction. Between two of its statements it is idle for milliseconds; when the
+ * computer it runs on goes to sleep there, Postgres ends it after `SAVE_IDLE_MS` instead of the pool's five minutes, and
+ * nothing it did is committed. Postgres only, as for a publication.
+ */
+export async function declareSave(tx: BrainEngine, lockTimeout?: string, statementTimeout?: string): Promise<string | null> {
+  return declareDurablePersistence(tx, lockTimeout, statementTimeout, tx.kind === 'postgres' ? `${publicationIdleTimeoutMs(SAVE_IDLE_MS)}ms` : undefined);
+}
+
 /**
  * `engine.transaction`, passing the current publication's signal on as `{ signal }`. An aborted transaction rejects
  * while its body may still be parked, so a rejection waits for the body to settle first: nothing (recovery included)
