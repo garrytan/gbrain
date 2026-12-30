@@ -1,7 +1,7 @@
 /**
  * One import or sync embeds many files against one provider. When that provider accepts requests and never answers,
  * each file waited out the whole retry ladder (about 6.5 minutes) before its chunks were queued for
- * `gbrain embed --stale` (#12514). A run now shares what its requests learned: after `OPEN_AFTER` in a row ran out
+ * `gbrain embed --stale` (#12514), and that command waited the same way (#14823). A run now shares what its requests learned: after `OPEN_AFTER` in a row ran out
  * their deadline, the run stops calling the provider, except one request every `PROBE_EVERY_MS` in case it is back.
  * Any answer, an error status included, closes it. Outside a run nothing changes.
  */
