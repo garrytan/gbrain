@@ -414,6 +414,10 @@ prints `kept: N saved turn(s) that the chat files no longer hold`.
 - A login that looks like an email address stays redacted in later messages too, on any day of the chat, also when the
   message that named it is gone from the file. For this, gbrain records its length and a slow, salted hash of it. Every
   other address stays readable.
+- gbrain decides this once, when it saves a message. From then on only that record tells whether an address in the chat is
+  redacted, whatever the chat file loses later. A chat that an earlier version saved gets such a record the next time
+  gbrain saves it, if its file still has everything that was saved. The points below are for the chats that had been
+  shortened by then.
 - A page that an older gbrain version saved has no such record. If the chat was shortened before the upgrade, gbrain
   recognizes a redacted message by the words around the secret and by its minute. In a Grok chat that is not always
   possible for a password that is short or has no digit, so an import can put that password on the page. A single
