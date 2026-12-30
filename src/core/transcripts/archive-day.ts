@@ -278,6 +278,24 @@ function lostFrom(rows: readonly ArchiveLedgerEntry[], session: ParsedSession): 
   // A write that is not settled can have put a part of the day on its page.
   return rows.filter(row => [...row.ids ?? [], ...row.pending?.ids ?? []].some(id => !held.has(id)));
 }
+
+/**
+ * Whether the chat still has every message that is on a page of it, so that what those pages hide can be told from the file.
+ * No, when a day's row can't say what its page has (one from before ids, one that names fewer messages than it counts, or one
+ * whose write isn't known to have gone through), when a page of the chat has no row (a brain built again from its pages), or
+ * when the file begins later than the chat did. A message left out now (`filteredMessageIds`) isn't read for logins.
+ */
+export async function holdsEverySavedMessage(engine: BrainEngine, sourceId: string, rows: readonly ArchiveLedgerEntry[], session: ParsedSession, chat: { harness: string; conversationKey: string; timezone: string }): Promise<boolean> {
+  const first = session.messages.find(m => m.timestamp)?.timestamp;
+  const startGone = !!first && !!session.meta.startedAt && localDay(session.meta.startedAt, chat.timezone) < localDay(first, chat.timezone);
+  const says = (row: ArchiveLedgerEntry) => (row.ids ? row.hash !== 'unknown' && row.ids.length >= (row.messages ?? 0) : !row.hash && !!row.pending?.ids);
+  if ((startGone && rows.length) || !rows.every(says) || lostFrom(rows, { ...session, filteredMessageIds: [] }).length) return false;
+  const saved = await engine.executeRaw<{ day: string | null }>(`SELECT DISTINCT frontmatter->'transcript_archive'->>'day' AS day FROM pages
+    WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter @> jsonb_build_object('transcript_archive', jsonb_build_object('harness', $2::text, 'conversation_key_hash', $3::text))`,
+    [sourceId, chat.harness, transcriptFullId(chat.conversationKey)]);
+  return saved.every(page => rows.some(row => row.day === page.day));
+}
+
 /**
  * What the pages of those days say, one list per day, the earliest first. The day before and after each is read along: `pw:`
  * can be the last message of a day and the password the first of the next. A row from before ids can't tell what is lost.
@@ -309,13 +327,14 @@ export async function turnsOfLostDays(engine: BrainEngine, rows: readonly Archiv
  * because the page is not the newest. After one that failed or was published only in part, the pages can hold either version.
  */
 export async function keepSavedDay(engine: BrainEngine, sourceId: string, before: ArchiveLedgerEntry | undefined, resolved: ResolvedPendingDay, input: ArchiveDayInput, session: ParsedSession, own: string[],
-  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains'], otherDays: () => ArchiveLedgerEntry[] = () => [], chatDays: readonly string[] = []): Promise<SavedDay> {
+  redact: (session: ParsedSession) => RedactedSession, { explains, complete }: Pick<KnownRedaction, 'explains' | 'complete'>, otherDays: () => ArchiveLedgerEntry[] = () => [], chatDays: readonly string[] = []): Promise<SavedDay> {
   const { messages } = input.slice;
   const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
   const write: SavedDay = { input, ids: own, ...(times ? { times } : {}), reread: holdsContextMarks(messages), names: [], onPage: [], state: 'write' };
   // A login that a message of another day gave away, before the chat lost it: this day can say it again, and only that day's page tells.
   const others = [...otherDays()].sort((a, b) => (a.day < b.day ? -1 : 1));
-  const hasAddress = messages.some(m => shownBefore(m.text) !== m.text);
+  // A chat with a complete record needs no look at them.
+  const hasAddress = !complete && messages.some(m => shownBefore(m.text) !== m.text);
   const lostDays = hasAddress ? await turnsOfLostDays(engine, others, input.harness, input.conversationKey, session) : [];
   const elsewhere = lostDays.filter((turns, i) => hasLostLogin([...lostDays[i - 1]?.slice(-1) ?? [], ...turns], input.redacted.session.messages, fileHasTimes(session), explains)).flat();
   const chatAlone = (): ArchiveDayInput => {
@@ -346,7 +365,8 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const gone = [...new Set(rows.flatMap(row => row.ids ?? []))].filter(id => !own.includes(id) && !filtered.has(id));
   const fewer = rows.some(row => (row.messages ?? 0) > messages.length);
   const first = session.messages.find(m => m.timestamp)?.timestamp;
-  const lost = lostFrom(others, session);
+  // A day that was held never got a page, and its row can't say what it had.
+  const lost = [...lostFrom(others, session), ...others.filter(row => !row.ids && !row.pending?.ids && !chatDays.includes(row.day))];
   const began = first && session.meta.startedAt ? localDay(session.meta.startedAt, input.timezone) : undefined;
   const firstDay = first ? localDay(first, input.timezone) : input.day;
   const startGone = began !== undefined && began < firstDay;
@@ -357,9 +377,10 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
     const whole = [firstDay, ...lost.map(row => row.day)].sort().at(-1)!;
     return (startGone && began! < known[0]!) || known.some((day, i) => i > 0 && day <= whole && day > addDays(known[i - 1]!, QUIET_DAYS + 1));
   };
-  // What the chat lost and no page says: a day whose page is gone, or days that were never archived.
-  const unread: Unread | undefined = !hasAddress ? undefined : rows.some(row => row.ids?.includes(NO_LEDGER)) ? 'all'
-    : lost.some(row => !lostDays[others.indexOf(row)]!.length) || (shortened && skipped()) ? 'place' : undefined;
+  // What the chat lost and no page says: a day whose page is gone or was cut, or days that were never archived. A version
+  // that didn't note NO_LEDGER left a turn that is only on the page, with nothing else that the chat lost.
+  const unread: Unread | undefined = !hasAddress ? undefined : rows.some(row => row.ids?.includes(NO_LEDGER) || (row.ids?.includes(ONLY_ON_PAGE) && !lost.length && !startGone)) ? 'all'
+    : lost.some(row => lostDays[others.indexOf(row)]!.length < (row.messages || 1)) || (shortened && skipped()) ? 'place' : undefined;
   if (rows.every(row => row.hash && row.ids && row.reread === false && row.slug === target) && !gone.length && !fewer && !shortened && !elsewhere.length) return { ...write, names };
   // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
   const olderCopy = isOlderCopy(session);

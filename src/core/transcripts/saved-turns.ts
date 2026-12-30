@@ -670,15 +670,8 @@ const openMarks = (saved: readonly SavedTurn[], explains: Explains) => {
   return [...open].some(i => saved[i]!.text.includes(USER_MARK)) ? open : undefined;
 };
 
-/**
- * Whether the page hides a login that a message the chat no longer has gave away, and gbrain has no record of it: on a page
- * of an earlier version, which masked every address, or in a brain that was built again. Which of the addresses it was can't
- * be told then. Only a message counts that would hide the login elsewhere if the chat still had it: `reset the password of
- * ADDRESS?` does not.
- */
-export function hasLostLogin(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], dated: boolean, explains: Explains, above = ''): boolean {
-  const open = openMarks(saved, explains);
-  if (!open) return false;
+/** Per turn of the page: whether the file has no message that reads the same. `byKey`: the words of the file's messages. */
+export function goneFrom(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], dated: boolean): { gone: boolean[]; byKey: ReadonlyMap<string, number[]>; keys: string[] } {
   const file = messages.map(m => ({ label: speakerLabel(m), minute: m.timestamp && dated ? minuteOf(m.timestamp) : undefined, key: stripped(shownBefore(pageText(m.text))), text: shownBefore(pageText(m.text)), long: longerThanAPart(m.text) }));
   const keys = saved.map(turn => stripped(shownBefore(turn.text)));
   // A secret that only another message named can stand in the clear in the file now, but may not be one of the addresses.
@@ -709,6 +702,19 @@ export function hasLostLogin(saved: readonly SavedTurn[], messages: readonly Tra
     [left, i] = [at, from];
     break;
   }
+  return { gone, byKey, keys };
+}
+
+/**
+ * Whether the page hides a login that a message the chat no longer has gave away, and gbrain has no record of it: on a page
+ * of an earlier version, which masked every address, or in a brain that was built again. Which of the addresses it was can't
+ * be told then. Only a message counts that would hide the login elsewhere if the chat still had it: `reset the password of
+ * ADDRESS?` does not. Never asked of a chat with a complete record (known-secrets.ts).
+ */
+export function hasLostLogin(saved: readonly SavedTurn[], messages: readonly TranscriptMessage[], dated: boolean, explains: Explains, above = ''): boolean {
+  const open = openMarks(saved, explains);
+  if (!open) return false;
+  const { gone, byKey, keys } = goneFrom(saved, messages, dated);
   return saved.some(({ text }, i) => {
     // Known, and by itself: no message of the file reads the same now.
     if (!open.has(i) && !byKey.has(keys[i]!)) return false;
@@ -729,11 +735,15 @@ export function asBefore(redacted: RedactedSession, saved: readonly SavedTurn[],
     // The page gives a message without a time the one before it.
     const turns = new Set(saved.flatMap((turn, i) => (turn.text.includes(USER_MARK) ? [` ${keys[i]}`, ...(place.dated ? [`${minuteOf(turn.timestamp)} ${keys[i]}`] : [])] : [])));
     const whole = keys.join('');
+    // The page's last message can have grown since: it was saved with its text so far.
+    const last = saved.at(-1);
+    const start = last?.text.includes(USER_MARK) && keys.at(-1)!.length >= TELLING_CHARS ? `${place.dated ? minuteOf(last.timestamp) : ''} ${keys.at(-1)}` : undefined;
     const again = (m: TranscriptMessage) => {
       const text = masked(m.text);
       if (text === m.text) return m;
       const key = stripped(shownBefore(pageText(m.text)));
-      return turns.has(`${place.dated && m.timestamp ? minuteOf(m.timestamp) : ''} ${key}`) || (longerThanAPart(m.text) && whole.includes(key)) ? { ...m, text } : m;
+      const now = `${place.dated && m.timestamp ? minuteOf(m.timestamp) : ''} ${key}`;
+      return turns.has(now) || (start !== undefined && now.startsWith(start)) || (longerThanAPart(m.text) && whole.includes(key)) ? { ...m, text } : m;
     };
     return { ...redacted, session: { meta, messages: messages.map(again) } };
   }
