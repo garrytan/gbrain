@@ -17,6 +17,8 @@ export type SourceName = typeof SOURCES[number];
 /** `vault` is the owner's alone as a whole. `alice` is a member's own. The others are open, and some of their pages are private. */
 const SHARES = [0.55, 0.8, 0.95, 0.98, 1];
 export const OWNER = 'olga';
+/** Who a source belongs to, as the engine's own rows say it. */
+export const COPIES: Partial<Record<SourceName, object>> = { alice: { owners: ['alice'] }, vault: { private_to: 'owner' } };
 export const MEMBERS = [OWNER, 'alice', 'bob', 'carol'];
 
 export class Random {
@@ -40,7 +42,8 @@ const KINDS: [kind: string, folder: string, upTo: number][] = [['email', 'mail',
 
 export interface Made { source: SourceName; path: string; slug: string; isPrivate: boolean; title: string; topic: number; text: string; /** Each sentence's own word, and those of the private rows, which no search finds. */ words: string[]; hidden: string[] }
 export class Brain {
-  constructor(readonly pages: number, readonly seed = 1) {}
+  /** `links`: how many a place in the text has that has any. */
+  constructor(readonly pages: number, readonly seed = 1, readonly links = 1) {}
   /** Where a page is, without making it. */
   place(i: number) {
     const r = new Random(mix(i, this.seed));
@@ -60,7 +63,7 @@ export class Brain {
     const add = (s: string) => { parts.push(s); length += s.length; };
     while (length < size * 0.85) {
       // Most links go to few pages.
-      const link = r.next() < 0.45 ? ` See [[${this.place(Math.floor(r.next() ** 3 * this.pages)).slug}]].` : '';
+      const link = r.next() < 0.45 ? ` See ${Array.from({ length: this.links }, () => `[[${this.place(Math.floor(r.next() ** 3 * this.pages)).slug}]]`).join(', ')}.` : '';
       add(`${say()}${link}${r.next() < 0.25 ? '\n\n' : ' '}`);
     }
     if (r.next() < 0.05) {
@@ -131,13 +134,13 @@ export async function write(root: string, brain: Brain): Promise<void> {
     run('git', ['reset', '-q', '--hard'], g.dir);
   }
   for (const g of gits.values()) run('git', ['tag', 'made'], g.dir);
-  writeFileSync(join(root, 'made.json'), JSON.stringify({ pages: brain.pages, seed: brain.seed }));
+  writeFileSync(join(root, 'made.json'), JSON.stringify({ pages: brain.pages, seed: brain.seed, links: brain.links }));
 }
 
 if (import.meta.main) {
-  const [root, pages, seed] = process.argv.slice(2);
-  if (!root || !(Number(pages) > 0)) { console.error('usage: bun scripts/rust-next-scale/brain.ts <new folder> <pages> [seed]'); process.exit(2); }
+  const [root, pages, seed, links] = process.argv.slice(2);
+  if (!root || !(Number(pages) > 0)) { console.error('usage: bun scripts/rust-next-scale/brain.ts <new folder> <pages> [seed] [links in a place, 5 for about 7 a page]'); process.exit(2); }
   const began = performance.now();
-  await write(root, new Brain(Number(pages), Number(seed ?? 1)));
+  await write(root, new Brain(Number(pages), Number(seed ?? 1), Number(links ?? 1)));
   console.log(JSON.stringify({ pages: Number(pages), seconds: Math.round((performance.now() - began) / 1000) }));
 }
