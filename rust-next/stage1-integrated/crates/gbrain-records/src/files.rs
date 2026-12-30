@@ -947,7 +947,7 @@ impl Writer<'_> {
         self.put(STORE, at, &Unread { why, ..u })?;
         Ok(did)
     }
-    fn read_again(&mut self, source: &str, path: &str) -> Result<()> {
+    pub(crate) fn read_again(&mut self, source: &str, path: &str) -> Result<()> {
         let at = self.r.id_of(&["unread", source, path]);
         self.drop_row::<Unread>(STORE, at).map(|_| ())
     }

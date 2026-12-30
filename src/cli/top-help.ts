@@ -81,6 +81,7 @@ FILES
                                      Read-only external B2/S3/local reference libraries (cit:v1 citations)
   files signed-url <path>            Generate signed URL (1-hour)
   files sync <dir>                   Bulk upload directory
+  files remove <storage-path>...     Delete stored files no page has any more (irreversible)
   files verify                       Verify all uploads
 
 EMBEDDINGS

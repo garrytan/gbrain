@@ -513,9 +513,10 @@ export async function writePageThrough(
     if (segmented && opts.frontmatterOverrides) {
       return { written: false, error: `page ${slug} is stored in segments, and its file is streamed as gbrain export writes it, without frontmatter overrides` };
     }
-    const md = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
+    const rendered = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
       frontmatterOverrides: opts.frontmatterOverrides,
     });
+    const md = rendered !== null && existsSync(filePath) ? (await import('./persistence/kept-frontmatter.ts')).withFileDigits(readFileSync(filePath, 'utf-8'), rendered) : rendered;
     // A segmented body alone over the cap is refused before its segments are streamed to measure the file.
     const overByBody = segmented && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
     const streamed = segmented && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;

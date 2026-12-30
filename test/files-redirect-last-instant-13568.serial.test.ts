@@ -73,7 +73,7 @@ async function files(...args: string[]): Promise<{ exit: number; out: string }> 
   ];
   let exit = 0;
   try {
-    await withEnv({ GBRAIN_HOME: join(root, 'home') }, () => runFiles({} as BrainEngine, args));
+    await withEnv({ GBRAIN_HOME: join(root, 'home') }, () => runFiles({ executeRaw: async () => [] } as unknown as BrainEngine, args));
   } catch (error) {
     const code = /^EXIT:(\d+)$/.exec((error as Error).message);
     if (!code) throw error;

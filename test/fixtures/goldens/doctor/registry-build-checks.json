@@ -1331,6 +1331,10 @@
       },
       {
         "category": "brain",
+        "name": "stored_file_pointers"
+      },
+      {
+        "category": "brain",
         "name": "unindexed_files"
       },
       {

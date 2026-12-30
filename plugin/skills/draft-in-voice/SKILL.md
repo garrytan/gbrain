@@ -20,6 +20,14 @@ triggers:
   - "in their voice"
   - "in my voice"
   - "build a voice profile"
+  - "write it the way I write"
+  - "rewrite my bio"
+  - "reuse my old speech"
+  - "in my usual style"
+  - "the way I normally text"
+  - "write it so it feels like me"
+  - "in my friendly tone"
+  - "in my dry humor"
 mutating: true
 writes_pages: true
 writes_to:

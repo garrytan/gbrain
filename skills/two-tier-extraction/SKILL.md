@@ -1,14 +1,7 @@
 ---
 name: two-tier-extraction
 version: 1.0.0
-description: |
-  Tiered LLM extraction pattern for large corpus processing (email archives,
-  document dumps, transcript libraries). A utility-tier model triages and
-  classifies at speed; the reasoning tier does the default deep read; the
-  deep tier is the escalation for the highest-value content. Prevents
-  spending deep-tier money on noise while ensuring the important content
-  gets the best eyes. Anything the user excluded is filtered out before any
-  LLM call.
+description: 'Read a large archive at lower cost: a cheap model sorts, better models read what matters. Use to pick model tiers for bulk extraction of email, documents or transcripts.'
 triggers:
   - "two-tier extraction"
   - "triage then deep read"

@@ -2,14 +2,7 @@
 name: company-brainify
 version: 1.0.0
 audience: owner
-description: >
-  Extract a sanitized shared team/company brain from a personal brain.
-  Strips internal ratings, compensation, performance assessments, retention
-  and political dynamics from pages, takes, and facts across the full scan
-  scope (people, companies, meetings, dailies, cross-references — not just
-  people/), verifies with grep + retrieval passes, and purges sensitive git
-  history behind the data-loss-gate confirmation card. Also runs as a
-  report-only re-audit on an existing shared brain.
+description: 'Make a team brain that is safe to share from a personal brain: takes out ratings, pay, performance and politics, then checks the result. Use before sharing, or to audit a shared brain.'
 triggers:
   - "company brain"
   - "team brain"

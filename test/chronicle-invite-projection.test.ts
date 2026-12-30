@@ -126,3 +126,30 @@ test('a calendar page without start and end is still judged', () => brain(async 
   await run(engine, judge);
   expect(judge.calls).toBe(1);
 }), 120_000);
+
+const short = (opts: { start: Date; end: Date }) =>
+  `---\ntype: calendar-event\ntitle: VAT return due\nstart: "${opts.start.toISOString()}"\nend: "${opts.end.toISOString()}"\n---\n\n# VAT return due\n`;
+
+test('#14717: a short ended invite is projected, and one that has not ended waits for its end', () => brain(async ({ engine, ctx }) => {
+  await put(ctx, 'calendar/vat', short({ start: new Date(Date.now() - 7_200_000), end: hourAgo() }));
+  const end = new Date(Date.now() + 86_400_000);
+  await put(ctx, 'calendar/next-vat', short({ start: new Date(Date.now() + 82_800_000), end }));
+  expect(await engine.executeRaw("SELECT slug, state, reason FROM chronicle_page_state ORDER BY slug")).toEqual([
+    { slug: 'calendar/next-vat', state: 'pending', reason: 'not_yet_happened' }, { slug: 'calendar/vat', state: 'pending', reason: null }]);
+  const judge = noJudge();
+  await run(engine, judge);
+  expect(judge.calls).toBe(0);
+  expect((await events(engine)).map(e => e.what)).toEqual(['Scheduled: VAT return due']);
+}));
+
+test('#14717: a backfill brings in an invite an earlier version skipped as too short; a short page that is no invite stays out', () => brain(async ({ engine, ctx }) => {
+  await put(ctx, 'calendar/vat', short({ start: new Date(Date.now() - 7_200_000), end: hourAgo() }));
+  await engine.executeRaw("UPDATE chronicle_page_state SET state='skipped', reason='too_short', next_attempt_at=NULL");
+  await put(ctx, 'calendar/no-end', '---\ntype: calendar-event\ntitle: No end\n---\n\nShort.\n');
+  await put(ctx, 'meetings/short', short({ start: new Date(Date.now() - 7_200_000), end: hourAgo() }).replace('calendar-event', 'meeting'));
+  expect(await runChronicleBackfill(engine, { sourceId: 'default', yes: true })).toMatchObject({ queued: 1, skipped: { too_short: 2 } });
+  const judge = noJudge();
+  await run(engine, judge);
+  expect(judge.calls).toBe(0);
+  expect((await events(engine)).map(e => e.what)).toEqual(['Scheduled: VAT return due']);
+}));

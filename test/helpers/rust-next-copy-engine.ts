@@ -332,8 +332,9 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
     test('a page without a file is never written over, and a deleted one\'s name is free', async () => {
       for (const slug of ['notes/exact', 'notes/broken', 'people/müller', 'calendar:event-1']) {
         const said = [await get(slug), await gbrain(mine, ['put', slug], 'Over it.\n')];
-        expect(said.map(s => [s.code === 0, s.err.includes('engine_capability_missing')])).toEqual([[false, true], [false, true]]);
+        expect(said.map(s => [s.code === 0, s.err.includes('engine_capability_missing')])).toEqual([[true, false], [false, true]]);
       }
+      expect((await get('notes/line\u2028cut')).out).toContain('No file has this name.');
       const about = await gbrain(mine, ['remember', 'Müller rows', '--entity', 'people/müller', '--provenance', 'chat', '--source', 'default']);
       expect([(await gbrain(mine, ['delete', 'people/müller'])).err, about.err]).toEqual([expect.stringContaining('engine_capability_missing'), expect.stringContaining('engine_capability_missing')]);
       expect((await get('people/muller')).out).toContain('This is people/muller, who keeps a gondola.');
