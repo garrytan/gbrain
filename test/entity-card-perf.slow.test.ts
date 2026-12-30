@@ -35,11 +35,11 @@
  * protocol doc promises are "zero-LLM, sub-second": context_pack (8 standing
  * entities → assembleContextPack, the seam the `context_pack` op handler
  * calls) and delta (a ~150-page changed slice behind a cursor →
- * assembleDeltaContext). Each gate compares a tight median and a p99 at twice
- * its ratio with the same-pass machine reference. context_pack uses sample()
- * (steal-filtered thread CPU time) across 3 bracketed passes plus a paired
- * pack/8-cards ratio guard (canceling runner CPU speed while retaining
- * wall-clock p50/p99 logging).
+ * assembleDeltaContext). delta compares a tight median and a p99 at twice its
+ * ratio with the same-pass machine reference. context_pack's median limit is the
+ * paired pack/8-cards ratio, with the card's own gate above bounding the eight
+ * cards; its p99 (sample()'s steal-filtered thread CPU time, 3 bracketed passes)
+ * and wall p99 keep the machine reference as a backstop.
  *
  * Entity recall: the `entity` verb's path (includeReferences: referenced_by
  * groups + coverage) has two gates on the same corpus. Ordinary entities' p99 is
@@ -94,14 +94,16 @@ const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER)
 //   entity card (median of 3 passes) p50 ratio: 5 CI runs 0.559-0.715, 2-vCPU sandbox 0.603-0.680;
 //     p99 ratio 0.70-1.41. With a 40% busy-wait added to buildEntityCard the p50 ratio read 0.913
 //     (slow sandbox) and 0.939 (fast sandbox).
-//   context_pack p50 ratio: 5 CI runs 8.11-9.63, sandbox 8.47; p99 ratio 8.7-12.3. +40%: 11.02.
+//   context_pack p99 ratio 8.0-12.3 (backstop only). Its median against the reference is logged, not
+//     gated: it read 7.4-11.7 on unchanged code, because the pack's and the cards' queries can run
+//     slower on a runner whose reference does not. Pack over its eight cards read 1.82-2.04 in the
+//     same runs.
 //   delta wall p50 ratio: 5 CI runs 0.403-0.451, sandbox 0.387; p99 ratio 0.43-0.80.
 // The median has a tight ceiling and the p99 one twice as wide: a 40% slowdown lifts the median by
 // 40% and fails the tight ceiling while one pass's tail spike stays under the wide one.
 const ENTITY_CARD_MEDIAN_RATIO_CEILING = 0.77; // 0.559-0.715 observed; a +40% card reads 0.79-0.94
 const ENTITY_CARD_P99_RATIO_CEILING = ENTITY_CARD_MEDIAN_RATIO_CEILING * 2;
-const PACK_MEDIAN_RATIO_CEILING = 10.4;         // 8.1-9.6 observed; a +40% pack reads 11.0+
-const PACK_P99_RATIO_CEILING = PACK_MEDIAN_RATIO_CEILING * 2;
+const PACK_P99_RATIO_CEILING = 20.8;
 const DELTA_MEDIAN_RATIO_CEILING = 0.55;        // 0.39-0.45 observed; a +40% delta reads 0.54-0.63
 const DELTA_P99_RATIO_CEILING = DELTA_MEDIAN_RATIO_CEILING * 2;
 const BACKSTOP_BUDGET_REFERENCE_MS = 96;     // hub 1000 ms backstop at the calibration machine
@@ -114,12 +116,11 @@ const BOUNDARY_MEASURED = 100; // p99 index 98 — second-largest, not the raw m
 // against the unchanged 1000ms SLA bar.
 const PACK_PASSES = 3;
 const PACK_SLOTS = 34;
-// Paired ratio guard: alternating pack vs its 8 raw buildEntityCard calls on
-// the exact same entities cancels runner CPU speed (calibrated median ~2.2x,
-// range 1.9x..2.4x across repeated runs; ceiling 4x catches pack-level N+1 or
-// unbatched regressions).
+// Paired ratio limit: alternating pack vs its 8 raw buildEntityCard calls on
+// the exact same entities cancels runner CPU and query speed (29 CI runs read
+// 1.82x..2.04x, so a +40% pack reads 2.55x or more).
 const PACK_RATIO_PAIRS = 10;
-const PACK_RATIO_CEILING = 4;
+const PACK_RATIO_CEILING = 2.5;
 const DELTA_CHANGED_PAGES = 150; // realistic heartbeat slice (spec: ~50-200 changed)
 const DELTA_CHANGED_FACTS = 100;
 // entity p99 ≤ 100× max(getPage p50, 1ms) — see the calibration note above.
@@ -561,7 +562,7 @@ describe('entity verb with referenced_by (entity recall)', () => {
 });
 
 describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
-  it(`pack cpu p50 ≤ ${PACK_MEDIAN_RATIO_CEILING * BUDGET_MULTIPLIER}× and p99 ≤ ${PACK_P99_RATIO_CEILING * BUDGET_MULTIPLIER}× the same-pass machine reference with ${PACK_DEFAULT_MAX_ENTITIES} standing entities on ${PAGES} pages`, async () => {
+  it(`pack cpu p50 ≤ ${PACK_RATIO_CEILING}× its eight cards and p99 ≤ ${PACK_P99_RATIO_CEILING * BUDGET_MULTIPLIER}× the same-pass machine reference with ${PACK_DEFAULT_MAX_ENTITIES} standing entities on ${PAGES} pages`, async () => {
     // 8 standing entities per call, rotated across the 50 targets and the
     // three resolution arms (alias / exact title / exact slug) so no single
     // card shape dominates the tail.
@@ -707,11 +708,9 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
     pairPackCpus.sort((a, b) => a - b);
     pairCardsCpus.sort((a, b) => a - b);
 
-    const p50Ceiling = PACK_MEDIAN_RATIO_CEILING * BUDGET_MULTIPLIER;
     const p99Ceiling = PACK_P99_RATIO_CEILING * BUDGET_MULTIPLIER;
     const referenceCpuMs = median(passes.map(p => p.referenceCpuMs));
     const referenceWallMs = median(passes.map(p => p.referenceWallMs));
-    const medianBudgetMs = p50Ceiling * referenceCpuMs;
     const p99BudgetMs = p99Ceiling * referenceCpuMs;
     const wallBudgetMs = p99Ceiling * referenceWallMs;
 
@@ -723,10 +722,10 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
       `| paired pack/8-cards=${pairedRatio.toFixed(2)}x (median of ${PACK_RATIO_PAIRS} pairs, ` +
       `${ratios[0]!.toFixed(2)}x..${ratios.at(-1)!.toFixed(2)}x; pack cpu p50=${percentile(pairPackCpus, 50).toFixed(1)}ms ` +
       `vs 8-cards cpu p50=${percentile(pairCardsCpus, 50).toFixed(1)}ms; ceiling ${PACK_RATIO_CEILING}x) ` +
-      `| same-pass machine reference ratios: p50=${cpuP50Ratio.toFixed(2)} (ceiling ${p50Ceiling}) ` +
+      `| same-pass machine reference ratios: p50=${cpuP50Ratio.toFixed(2)} (logged only) ` +
       `p99=${cpuP99Ratio.toFixed(2)} (ceiling ${p99Ceiling}) wall p99=${wallP99Ratio.toFixed(2)} (ceiling ${p99Ceiling}) ` +
       `| reference cpu=${referenceCpuMs.toFixed(1)}ms wall=${referenceWallMs.toFixed(1)}ms ` +
-      `| median budget=${medianBudgetMs.toFixed(0)}ms p99 budget=${p99BudgetMs.toFixed(0)}ms wall budget=${wallBudgetMs.toFixed(0)}ms`,
+      `| p99 budget=${p99BudgetMs.toFixed(0)}ms wall budget=${wallBudgetMs.toFixed(0)}ms`,
     );
 
     perfReceipt.gates.context_pack = {
@@ -744,19 +743,17 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
       all_passes_wall_p95_ms: roundMs(percentile(allWalls, 95)),
       all_passes_wall_p99_ms: roundMs(percentile(allWalls, 99)),
       attempts,
-      threshold_ms: roundMs(medianBudgetMs),
+      threshold_ms: roundMs(p99BudgetMs),
       wall_threshold_ms: roundMs(wallBudgetMs),
       ratio_observed: roundMs(pairedRatio),
       ratio_ceiling: PACK_RATIO_CEILING,
       p99_threshold_ms: roundMs(p99BudgetMs),
       median_ratio_observed: roundMs(cpuP50Ratio),
-      median_ratio_ceiling: p50Ceiling,
       p99_ratio_observed: roundMs(cpuP99Ratio),
       p99_ratio_ceiling: p99Ceiling,
       wall_ratio_observed: roundMs(wallP99Ratio),
       wall_ratio_ceiling: p99Ceiling,
       passed:
-        cpuP50Ratio <= p50Ceiling &&
         cpuP99Ratio <= p99Ceiling &&
         wallP99Ratio <= p99Ceiling &&
         pairedRatio <= PACK_RATIO_CEILING,
@@ -764,8 +761,6 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
     perfReceipt.generated_at = new Date().toISOString();
     writeEntityCardPerfReceipt(perfReceipt);
 
-    // gstack-timing-ok: MEMORY_VERBS_v1 sub-second context_pack SLA contract, compared with the reference measured around each pass
-    expect(cpuP50Ratio).toBeLessThanOrEqual(p50Ceiling);
     // gstack-timing-ok: p99 backstop at twice the median ceiling, compared with the reference measured around each pass
     expect(cpuP99Ratio).toBeLessThanOrEqual(p99Ceiling);
     // gstack-timing-ok: loose wall-clock backstop catches async/lock stalls invisible to threadCpuUsage

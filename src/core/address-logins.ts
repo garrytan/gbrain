@@ -63,7 +63,9 @@ const WEAK_BEFORE_RE = new RegExp(anyCase(`(?:${WEAK_WORD}\\s{0,4}(?:-(?!-[a-z])
 /** `login: alice / P@SS.WORD`. */
 const PAIR_BEFORE_RE = /(?<![a-z/.])(?:log[ -]?in|creds?|credentials?)(?![a-z])[^\n]{1,80}?\s?[/|]\s?["'`*_]{0,4}$/i;
 /** `P@SS.WORD is the password`, `use P@SS.WORD as password`. */
-const PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))|^["']?\\s?\\|\\s?[^\\n]{1,80}?--(?:password-stdin|with-token)`, 'i');
+const PASSWORD_AFTER_RE = new RegExp(`^["'\`*_)>\\]]{0,4}\\s{0,4}(?:[(<←=-]{1,2}\\s{0,4}|(?:is|was|ist|es|est|as|als)\\s(?:[a-z]{1,12}\\s){0,3})(?:${PASSWORD_WORD}|(?:pw|pin)(?![a-z]))|^["'\`*_]{0,3}\\s{1,4}\\((?:(?:the|my|your|our)\\s)?(?:(?:new|old|current)\\s)?${PASSWORD_WORD}\\)|^["']?\\s?\\|\\s?[^\\n]{1,80}?--(?:password-stdin|with-token)`, 'i');
+/** `echo P@SS.WORD | sudo -S`. A small `-s` starts a shell. */
+const SUDO_AFTER_RE = /^["']?\s?\|\s?sudo\s(?:-\S{1,30}\s(?:[\w-]{1,30}\s)?){0,4}(?:-[A-RT-Za-z]{0,5}S[A-Za-z]{0,5}|--stdin)(?=\s|$)/;
 /** `-a P@SS.WORD`, `-aP@SS.WORD`, `-a'P@SS.WORD'`: what follows a one-letter option of a command. `-p` is a password's. */
 const OPTION_RE = /\S[ \t]{1,4}-(?:[A-Za-z](?:[ \t]{1,4}["'`]?[^\s@{}"'`:/=]{0,16}|[^\sA-Za-z:/][^\s@{}"'`:/]{0,16}))?$/;
 const PASSWORD_OPTION_RE = /\S[ \t]{1,4}-[pP](?:[ \t]{1,4}["'`]?|["'`][^\s/:]{0,32}|[^\sA-Za-z/:]{1,4})$/;
@@ -149,7 +151,7 @@ function isGluedLogin(before: string, address: string, after: string): boolean {
 const unescaped = (text: string) => text.replace(/\\u([0-9a-f]{4})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
 
 /** The line an address stands in, and what else can name what it is: a short line or label above it, the line before, the first lines of its table. */
-interface Place { line: string; above: string; previous: string; table: readonly string[] }
+interface Place { line: string; above: string; /** The line above is empty, and the one before it is a heading `Password`. */ headed: boolean; previous: string; table: readonly string[] }
 
 /** Whether the head of the column an address stands in is a word for a password. The head is the first line above it with as many columns, a short name in each. */
 function isPasswordColumn({ line, table }: Place, start: number): boolean {
@@ -170,15 +172,19 @@ function isSaidPassword(place: Place, before: string, start: number, end: number
   // `- name: DB_PASS` and `value: P@SS.WORD` in the next line.
   if (/^[\s"'-]{0,24}value["']?\s?[:=]/i.test(before)) before = `${place.previous} ${before.trimStart()}`;
   before = before.replace(NO_PASSWORD_RE, '');
-  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || (/\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))) return 2;
+  if (NAMED_BEFORE_RE.test(before) || PASSWORD_AFTER_RE.test(after) || SUDO_AFTER_RE.test(after) || PASSWORD_OPTION_RE.test(before) || (/\S[ \t]{1,4}-$/.test(before) && /^p/i.test(place.line.slice(start, end)))) return 2;
   if (OPTION_RE.test(before) || WEAK_BEFORE_RE.test(before) || PAIR_BEFORE_RE.test(before) || isPasswordColumn(place, start)) return 1;
   const opens = /^[\s"'`*_(<>\\[-]*$/.test(before);
   if (opens && NAMED_ABOVE_RE.test(place.above)) return /^["'`*_)>\].,]*\s*$/.test(after) ? 2 : 1;
+  if (opens && place.headed && /^["'`*_)>\].,]*\s*$/.test(after)) return 1;
   const said = PASSWORD_WORD_RE.test(before) || (opens && (PASSWORD_WORD_RE.test(place.above) || WEAK_ABOVE_RE.test(place.above)));
   return said && (NEW_VALUE_RE.test(before) || !FOR_ADDRESS_RE.test(before)) ? 1 : 0;
 }
 
 export interface LoginAddress { start: number; end: number; /** Certain enough to be hidden wherever else it is said. */ sure: boolean }
+
+/** A heading that is only the word: `## Password`, `**Password**`. An empty line follows it in Markdown. */
+const HEADING_RE = new RegExp(`^(?:#{1,6}\\s{1,4}[*_]{0,2}|[*_]{2})${PASSWORD_WORD}[*_#\\s]{0,6}$`, 'i');
 
 /** What a line says about the one below it: a short line, or one that ends with a colon. */
 const asAbove = (line: string) => (line.length <= 40 || /[:=：]["'`*_]{0,3}$/.test(line) ? line.slice(-BEFORE_CHARS) : '');
@@ -191,7 +197,7 @@ export function loginAddresses(text: string, before = ''): LoginAddress[] {
   const out: LoginAddress[] = [];
   let [from, above, previous] = [0, before, ''];
   let table: string[] = [];
-  let continued = false;
+  let [continued, headed] = [false, false];
   for (const line of text.split('\n')) {
     const shown = line.trim();
     if (line.includes('@')) for (const hit of line.matchAll(ADDRESS_RE)) {
@@ -201,10 +207,11 @@ export function loginAddresses(text: string, before = ''): LoginAddress[] {
       // A command over several lines: its options stand at the start of one.
       const lead = (continued ? '\\ ' : '') + unescaped(line.slice(Math.max(0, start - BEFORE_CHARS), start + escape))[continued ? 'trimStart' : 'toString']();
       const glued = isGluedLogin(lead, hit[0].slice(escape), line.slice(end, end + 8));
-      const said = glued ? 2 : isSaidPassword({ line, above, previous, table }, lead, start, end);
+      const said = glued ? 2 : isSaidPassword({ line, above, headed, previous, table }, lead, start, end);
       if (said) out.push({ start: from + start, end: from + end, sure: said === 2 });
     }
     continued = shown.endsWith('\\');
+    headed = !shown && HEADING_RE.test(above);
     if (!shown) {
       table = [];
       if (!/[:=：]["'`*_]{0,3}$/.test(above)) above = '';
@@ -243,6 +250,6 @@ export function loginSpans(text: string, sure: ReadonlySet<string> = sureLogins(
 }
 
 /** Every text in it with the shape of an address. */
-export const addressShapes = (text: string): string[] => text.match(ADDRESS_RE) ?? [];
+export const addressShapes = (text: string): string[] => text.split('\n').flatMap(line => (line.includes('@') ? line.match(ADDRESS_RE) ?? [] : []));
 /** Whether a text is an address shape and nothing else. */
 export const isAddressShape = (text: string) => text.includes('@') && text.replace(ADDRESS_RE, '') === '';
