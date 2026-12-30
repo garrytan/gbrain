@@ -86,8 +86,8 @@ export interface GBrainConfig {
    * memorableGateAllowed in core/context/hook-heartbeat.ts.
    */
   integrations?: { memorable?: { enabled?: boolean } };
-  /** Monthly backup-coverage check. File-plane for engine-free hook children. */
-  backup?: { check_enabled?: boolean | string; check_interval_days?: number | string };
+  /** Monthly backup-coverage check. File-plane for engine-free hook children. `daily` and `folder` are the rust-next engine's own backups (rust-next/backup-settings.ts). */
+  backup?: { check_enabled?: boolean | string; check_interval_days?: number | string; daily?: boolean; folder?: string };
   /** #5232: CLI write wait in ms (file plane; persistence/write-wait.ts). */
   persistence?: { write_wait_ms?: number | string };
   migrate?: { graduation?: boolean }; // `migrate.graduation false`: legacy copier instead of graduation (file plane, read pre-connect)
@@ -1365,6 +1365,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // 30 days; interval clamps to >=1 day at read time (backup/status-file.ts).
   'backup.check_enabled',
   'backup.check_interval_days',
+  'backup.daily', // file plane, rust-next only: false stops the daily backup (rust-next/backup-settings.ts)
+  'backup.folder', // file plane, rust-next only: where it goes
   'backup.remote_timeout_ms', // #6907: DB plane, read by the backup coverage compute (backup/repository.ts); 500-30000, default 2000
   // DB-plane search-mode knobs: one row per key mode.ts reads (its
   // KNOB_CONFIG_KEY, hand-mirrored so this module stays import-light; pinned

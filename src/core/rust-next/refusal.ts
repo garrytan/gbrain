@@ -34,7 +34,8 @@ const COMMANDS = [
   '`google` (connect, status, calendars, disconnect)',
   '`autopilot`',
   '`doctor`',
-  '`config` for the settings of search and briefs',
+  '`config` for the settings of search, briefs and backups',
+  '`engine` (backup, restore)',
   '`serve`',
 ];
 

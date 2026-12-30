@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod back;
+pub mod backup;
 pub mod brain;
 pub mod cards;
 pub mod catalog;

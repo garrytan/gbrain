@@ -12,7 +12,7 @@ It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (201
 
 ## What doesn't work yet
 
-- There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders and at Google, and saves your chats once you ran `gbrain transcripts archive on`, but does nothing more.
+- There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders and at Google, [backs up the brain](rust-engine-backups.md) once a day, and saves your chats once you ran `gbrain transcripts archive on`, but does nothing more.
 - Other commands that the engine doesn't have say `engine_capability_missing` and change nothing. [What it has](../reference/engines-internals.md#the-rust-next-engine-a-preview) is listed in the reference.
 
 ## Switch it on
@@ -46,4 +46,4 @@ starting it. You need no Rust and no compiler. `gbrain engine install rust-next`
 It never opens a brain whose format it doesn't know: it says so and leaves it alone. If you go back to an earlier GBrain after a later one changed the brain so, GBrain goes on with the later program, as long as that is still in `~/.gbrain/engines`.
 Only `gbrain engine back` needs the later GBrain then.
 
-`gbrain engine status` shows the program and the folder. To remove the engine after you went back, delete `~/.gbrain/engines` and the brain's folder.
+`gbrain engine status` shows the program and the folder. To remove the engine after you went back, delete `~/.gbrain/engines`, the brain's folder and its backups, which are in `<brain>-backups` beside it unless you chose another place.

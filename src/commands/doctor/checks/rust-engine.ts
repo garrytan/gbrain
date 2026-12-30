@@ -1,13 +1,15 @@
 /**
  * What `gbrain doctor` says about a brain on the opt-in rust-next engine, beside the `connection` check: whether every save reached its folder,
- * which files aren't read, what lacks an embedding, and whether the timer, Google and the chats keep up. On other engines it's silent.
+ * which files aren't read, what lacks an embedding, whether the timer, Google and the chats keep up, and how old the newest backup is. On other engines it's silent.
  * It reads what `gbrain sources status` shows and the files that the commands leave in the brain's folder, and changes nothing.
  */
 import type { Check } from '../../doctor.ts';
 import { doctorVerify, agentFix } from '../check-fix.ts';
 import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { loadConfig, type GBrainConfig } from '../../../core/config.ts';
+import type { Went } from '../../../cli/rust-next/autopilot.ts';
 import type { GoogleRun } from '../../../core/rust-next/google-settings.ts';
+import { aboutBackups } from '../../../core/rust-next/backup-settings.ts';
 import { isRustNext } from '../../../core/rust-next/kind.ts';
 
 /** The timer runs every five minutes; after this long it stands still. */
@@ -23,6 +25,19 @@ function rustNextDoctorConfig(ctx: Pick<DoctorContext, 'engine' | 'connectError'
 
 const joined = (all: string[]) => `${all.slice(0, SHOWN).join('; ')}${all.length > SHOWN ? `; and ${all.length - SHOWN} more` : ''}`;
 const statusFix = (check: string) => agentFix(['gbrain', 'sources', 'status'], 'Shows every source with each of its files and saves.', check);
+
+function aboutBackup(config: GBrainConfig, dir: string, last: Went | undefined): Check {
+  const name = 'rust_backup';
+  try {
+    const { says, late, off } = aboutBackups(config, dir);
+    const failed = !off && last?.ok === false ? `; the last try, at ${last.at}, failed: ${(last.said ?? '').split('\n').slice(0, 2).join(' ').slice(0, 300)}` : '';
+    if (!late && !failed) return { name, status: 'ok', message: says, ...(off ? { severity: 'info' as const, readiness_state: 'disabled_by_choice' as const } : {}) };
+    return { name, status: 'warn', message: `${says}${failed}`, fix: agentFix(['gbrain', 'engine', 'backup'], 'Backs up the whole brain now, also while it is in use.', name) };
+  } catch (e) {
+    const { message, suggestion } = e as Error & { suggestion?: string };
+    return { name, status: 'warn', message: `${message}${suggestion ? ` ${suggestion}` : ''}`, fix_unavailable_reason: 'no_safe_automatic_fix' };
+  }
+}
 
 async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = entryChecks(ctx);
@@ -72,7 +87,8 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
     } finally { engine.close(); }
   }
 
-  const rounds = Object.entries(lastRounds(dir));
+  const { backup, ...others } = lastRounds(dir);
+  const rounds = Object.entries(others);
   let chats: ReturnType<typeof archiveState>['last'], noChats: string[] = [];
   try { chats = archiveState(dir).last; } catch (e) { noChats = [(e as Error).message]; }
   let google: Array<{ id: string; last?: GoogleRun | string }>;
@@ -93,12 +109,13 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
     ? { name: 'rust_upkeep', status: 'warn', message: joined(behind), details: { problems: behind }, fix: agentFix(['gbrain', 'autopilot', '--status'], 'Says whether the timer runs, and shows its log.', 'rust_upkeep') }
     : rounds.length > 0
       ? { name: 'rust_upkeep', status: 'ok', message: `gbrain autopilot keeps this brain up to date, last at ${new Date(newest).toISOString()}` }
-      : { name: 'rust_upkeep', status: 'ok', severity: 'info', readiness_state: 'disabled_by_choice', message: 'gbrain autopilot has never run here. Folders are followed while gbrain serve or a command runs; `gbrain autopilot --install` also reads Google, and saves chats once `gbrain transcripts archive on` was run' });
+      : { name: 'rust_upkeep', status: 'ok', severity: 'info', readiness_state: 'disabled_by_choice', message: 'gbrain autopilot has never run here. Folders are followed while gbrain serve or a command runs; `gbrain autopilot --install` also reads Google, backs up the brain once a day, and saves chats once `gbrain transcripts archive on` was run' });
+  checks.push(aboutBackup(config, dir, backup));
   return checks;
 }
 
 export const rustEngineEntry: DoctorEntry = {
   name: 'rust_saves',
-  emits: ['rust_saves', 'rust_files', 'rust_embeddings', 'rust_upkeep'],
+  emits: ['rust_saves', 'rust_files', 'rust_embeddings', 'rust_upkeep', 'rust_backup'],
   run: runRustEngine,
 };
