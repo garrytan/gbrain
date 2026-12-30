@@ -2,6 +2,7 @@
 //! for long: whoever reads it looks at the page itself before using what it says. It holds every page, so nothing here may go to a caller
 //! before `Gate::within` has cut it down.
 
+use gbrain_records::date_and_time;
 use gbrain_records::rows::Page;
 use gbrain_search::Pages;
 use gbrain_steps::day::{Day, Span, Zone};
@@ -9,9 +10,11 @@ use gbrain_steps::names::{name_key, spelling};
 use gbrain_steps::Has;
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 pub struct Lookup(RwLock<Held>);
@@ -21,6 +24,8 @@ struct Held {
     /// By a hash of each name. `Of` has the name itself.
     names: HashMap<u64, Few, BuildHasherDefault<AsItIs>>,
     days: BTreeMap<Day, Pages>,
+    /// Those that don't say a day, by the one they count under instead, in UTC.
+    made: BTreeMap<Day, Pages>,
     /// Pages that are never to be embedded.
     words_only: Pages,
     /// Every source that has had a page.
@@ -33,11 +38,18 @@ struct Of {
     names: Vec<Called>,
     /// Its day, with the date as written.
     day: Option<Dated>,
+    /// Without a day of its own: when it was made, in microseconds since 1970. `UNKNOWN` with one, or if nobody knows.
+    stands_for: i64,
     slug: Box<str>,
     source: Arc<str>,
     /// When it was made and last changed, in microseconds since 1970. `UNKNOWN` if nobody knows.
     made: i64,
     changed: i64,
+}
+impl Of {
+    fn day_made(&self) -> Option<Day> {
+        (self.stands_for != UNKNOWN).then_some(Day((self.stands_for / DAY) as i32))
+    }
 }
 /// One name of a page.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -116,10 +128,11 @@ impl Entry {
         names.sort_unstable();
         names.dedup();
         let [made, changed] = [&page.created_at, &page.updated_at].map(|t| micros(t).unwrap_or(UNKNOWN));
-        let day = date(page).and_then(|d| Some((Day::parse(d)?, d.to_owned())));
+        let day = date(page).and_then(|d| Some((Day::parse(&d)?, d)));
+        let stands_for = if day.is_some() { UNKNOWN } else { stands_for(page, made, changed) };
         Self {
             hashes: names.iter().map(|n| hash(&n.key)).collect(),
-            of: Of { names, day, slug: page.slug.as_str().into(), source: Arc::default(), made, changed },
+            of: Of { names, day, stands_for, slug: page.slug.as_str().into(), source: Arc::default(), made, changed },
             source: page.source.clone(),
             words_only: never_embedded(page),
             never_searched: crate::never_searched(page),
@@ -156,24 +169,76 @@ pub fn stays_here(page: &Page) -> bool {
 }
 
 /// The day a page says it is about. The day it was saved isn't one.
-pub fn date(page: &Page) -> Option<&str> {
+pub fn date(page: &Page) -> Option<String> {
     dated(page).map(|d| d.1)
 }
-/// The same, with where the page says it.
-pub fn dated(page: &Page) -> Option<(&'static str, &str)> {
-    let field = |name| page.frontmatter.get(name).and_then(Value::as_str).filter(|d| Day::parse(d).is_some()).map(|d| (name, d));
+/// The same, with where the page says it: the order and the forms of `src/core/effective-date.ts`, so that both engines find the same pages.
+pub fn dated(page: &Page) -> Option<(&'static str, String)> {
+    let latest = SystemTime::now().duration_since(UNIX_EPOCH).map_or(Day(i32::MAX), |now| Day((now.as_secs() / 86_400) as i32 + 365));
+    let field = |name| page.frontmatter.get(name).and_then(Value::as_str).and_then(|d| as_written(d, latest));
     let ending = page.slug.rsplit('/').next().unwrap_or_default();
-    let in_name = || ending.get(..10).filter(|d| Day::parse(ending).is_some() && d.len() == 10).map(|d| ("filename", d));
-    ["event_date", "date", "published"].into_iter().find_map(field).or_else(in_name)
+    let in_name = || Some(("filename", Day::parse(ending).filter(|day| (RECENT..=latest).contains(day))?.to_string()));
+    let in_field = || ["event_date", "date", "published"].into_iter().find_map(|name| Some((name, field(name)?)));
+    let named = if page.slug.starts_with("daily/") || page.slug.starts_with("meetings/") { in_name().or_else(in_field) } else { in_field().or_else(in_name) };
+    named.or_else(|| ["created", "created_at", "date_created", "date created"].into_iter().find_map(field).map(|d| ("created", d)))
+}
+/// 1990. A day before that is believed only if somebody wrote it out in a field.
+const RECENT: Day = Day(7305);
+
+/// A moment as it is, and every other date as `2025-03-04`. None for what stands for no date, or is more than a year ahead.
+fn as_written(text: &str, latest: Day) -> Option<String> {
+    let text = text.trim();
+    let moment = Day::parse(text).filter(|_| text.contains(':') && Zone::default().day(text).is_some());
+    let day = moment.or_else(|| Day::written(text)).or_else(|| Day::parse(text))?;
+    if day == Day(0) || Some(day) == Day::new(1, 1, 1) || day > latest {
+        return None;
+    }
+    // YAML reads a plain date as midnight in Greenwich, and a copied brain has it like that.
+    let plain = moment.is_none() || micros(text).is_some_and(|m| m % DAY == 0);
+    Some(if plain { day.to_string() } else { text.to_owned() })
 }
 
-/// A moment as the store writes it, in microseconds since 1970.
+/// When a page that doesn't say its day was made. A later save doesn't change it.
+///
+/// The other engine keeps that in the row, as `fallback`, and the row came along with the copy. A row without it counts there by its last change, until
+/// the page is saved again.
+fn stands_for(page: &Page, made: i64, changed: i64) -> i64 {
+    #[derive(Deserialize)]
+    struct Row<'a> {
+        #[serde(borrow)]
+        effective_date: Option<Cow<'a, str>>,
+        #[serde(borrow)]
+        effective_date_source: Option<Cow<'a, str>>,
+        #[serde(borrow)]
+        updated_at: Option<Cow<'a, str>>,
+    }
+    let of = |time: &Option<Cow<str>>| time.as_deref().and_then(micros);
+    let row = page.kept.get("postgres").and_then(Value::as_str).and_then(|row| serde_json::from_str::<Row>(row).ok());
+    let there = row.and_then(|row| match row.effective_date {
+        Some(_) => of(&row.effective_date).filter(|_| row.effective_date_source.as_deref() == Some("fallback")),
+        None => of(&row.updated_at).filter(|at| *at == changed),
+    });
+    let recent = |at: &i64| *at >= i64::from(RECENT.0) * DAY;
+    there.into_iter().chain([made, changed]).find(recent).unwrap_or(UNKNOWN)
+}
+/// In microseconds.
+const DAY: i64 = 86_400 * 1_000_000;
+
+/// A moment as the store or Postgres writes it, in microseconds since 1970.
 pub(crate) fn micros(text: &str) -> Option<i64> {
     let day = Day::parse(text)?;
-    let (time, part) = text.get(11..)?.strip_suffix('Z')?.split_at_checked(8)?;
+    let (time, rest) = text.get(11..)?.split_at_checked(8)?;
+    let (part, zone) = rest.split_at(rest.find(['Z', '+', '-'])?);
+    let ahead = match zone.split_at(1) {
+        ("Z", "") => 0,
+        (sign, zone) => {
+            let (hours, minutes) = zone.split_once(':').unwrap_or((zone, "0"));
+            (hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().ok()?) * if sign == "-" { -1 } else { 1 }
+        }
+    };
     let of = |n: usize| time.get(n..n + 2)?.parse::<i64>().ok();
     let part = format!("{:0<6.6}", part.strip_prefix('.').unwrap_or_default()).parse::<i64>().ok()?;
-    Some(((i64::from(day.0) * 86_400 + of(0)? * 3600 + of(3)? * 60 + of(6)?) * 1_000_000) + part)
+    Some(((i64::from(day.0) * 86_400 + of(0)? * 3600 + of(3)? * 60 + of(6)? - ahead * 60) * 1_000_000) + part)
 }
 
 /// In which order pages are listed. Of two that are alike, slug and source say which is first, so that a list can go on where it stopped.
@@ -342,7 +407,19 @@ impl Lookup {
         &self.0.read().unwrap_or_else(PoisonError::into_inner).never_searched & within
     }
 
-    /// Up to `count` pages by the day they are about, the newest first. Those without a date come last, and of two alike the later page is first.
+    /// Which of these don't say their day, and count by when they were made.
+    pub fn by_when_made(&self, within: &Pages) -> Pages {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        held.made.values().fold(Pages::new(), |all, pages| all | (pages & within))
+    }
+    /// When such a page was made.
+    pub fn when_made(&self, page: u32) -> Option<String> {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        held.of.get(&page).filter(|of| of.stands_for != UNKNOWN).and_then(|of| u64::try_from(of.stands_for / 1_000_000).ok()).map(date_and_time)
+    }
+
+    /// Up to `count` pages by the day they are about, the newest first. After them come those that don't say one, by when they were made, and then those of
+    /// which nobody knows that either. Of two alike the later page is first.
     pub fn newest(&self, within: &Pages, count: usize) -> Vec<u32> {
         let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
         let (mut out, mut left) = (Vec::new(), within.clone());
@@ -356,12 +433,22 @@ impl Lookup {
             day.sort_unstable_by(|a, b| b.cmp(a));
             out.extend(day.into_iter().map(|(_, p)| p));
         }
+        for pages in held.made.values().rev() {
+            if out.len() >= count {
+                break;
+            }
+            let pages = pages & within;
+            left -= &pages;
+            let mut day: Vec<(i64, u32)> = pages.iter().map(|p| (held.of[&p].stands_for, p)).collect();
+            day.sort_unstable_by(|a, b| b.cmp(a));
+            out.extend(day.into_iter().map(|(_, p)| p));
+        }
         out.extend(left.iter().rev().take(count.saturating_sub(out.len())));
         out.truncate(count);
         out
     }
 
-    /// Pages dated in the span, in the caller's time zone.
+    /// Pages dated in the span, in the caller's time zone. One that doesn't say its day has the one it was made on.
     pub fn dated(&self, span: &Span, zone: &Zone, within: &Pages) -> Pages {
         let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
         // A moment can fall on the day before or after in another zone.
@@ -370,13 +457,14 @@ impl Lookup {
         if from > to {
             return out;
         }
-        for (day, pages) in held.days.range(from..=to) {
+        for (day, pages) in held.days.range(from..=to).chain(held.made.range(from..=to)) {
             let pages = pages & within;
             if span.holds(&Span::of(day.plus(-1), day.plus(1))) {
                 out |= pages;
                 continue;
             }
-            let here = |page: &u32| held.of.get(page).and_then(|p| zone.day(&p.day.as_ref()?.1)).is_some_and(|d| span.holds(&Span::of(d, d)));
+            let its = |p: &Of| p.day.as_ref().map_or_else(|| zone.day_of(p.stands_for.div_euclid(1_000_000)), |d| zone.day(&d.1));
+            let here = |page: &u32| held.of.get(page).and_then(its).is_some_and(|d| span.holds(&Span::of(d, d)));
             out.extend(pages.iter().filter(here));
         }
         out
@@ -391,6 +479,8 @@ impl Held {
         }
         if let Some((day, _)) = &of.day {
             self.days.entry(*day).or_default().insert(number);
+        } else if let Some(day) = of.day_made() {
+            self.made.entry(day).or_default().insert(number);
         }
         for (set, is_in) in [(&mut self.words_only, words_only), (&mut self.never_searched, never_searched)] {
             if is_in {
@@ -406,18 +496,20 @@ impl Held {
         for set in [&mut self.words_only, &mut self.never_searched] {
             set.remove(number);
         }
-        let Some(Of { names, day, .. }) = self.of.remove(&number) else { return };
-        for name in names.iter().map(|n| hash(&n.key)) {
+        let Some(of) = self.of.remove(&number) else { return };
+        for name in of.names.iter().map(|n| hash(&n.key)) {
             if self.names.get_mut(&name).is_some_and(|pages| pages.remove(number)) {
                 self.names.remove(&name);
             }
         }
-        if let Some((day, _)) = day
-            && let Some(pages) = self.days.get_mut(&day)
-        {
-            pages.remove(number);
-            if pages.is_empty() {
-                self.days.remove(&day);
+        for (days, day) in [(&mut self.days, of.day.as_ref().map(|d| d.0)), (&mut self.made, of.day_made())] {
+            if let Some(day) = day
+                && let Some(pages) = days.get_mut(&day)
+            {
+                pages.remove(number);
+                if pages.is_empty() {
+                    days.remove(&day);
+                }
             }
         }
     }

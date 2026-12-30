@@ -73,7 +73,7 @@ export async function synthesize(c: Call): Promise<void> {
   ]);
   for (const d of (all.meta.degraded ?? []) as Array<{ stage: string; reason: string }>) if (affectsRecall(d)) warnings.push(`${GATHER_DEGRADED_PREFIX}${d.stage}`);
   const seen = new Set<string>();
-  const found = [...within?.rows ?? [], ...all.rows].filter(r => { const key = `${r.source_id}\n${r.slug}\n${r.chunk_text}`; return !seen.has(key) && seen.add(key); }).map(r => ({ ...r, ...(r.effective_date ? { effective_date_source: 'date' } : {}) })) as unknown as SearchResult[];
+  const found = [...within?.rows ?? [], ...all.rows].filter(r => { const key = `${r.source_id}\n${r.slug}\n${r.chunk_text}`; return !seen.has(key) && seen.add(key); }).map(r => ({ ...r, ...(r.effective_date ? { effective_date_source: r.effective_date_source ?? 'date' } : {}) })) as unknown as SearchResult[];
   // A page that nobody dated can belong to that time, as on the other engines.
   const fits = time ? filterPagesToWindow(found, time.window) : { kept: found, droppedOutOfWindow: 0 };
   if (fits.droppedOutOfWindow > 0) warnings.push(`WINDOW_EXCLUDED_${fits.droppedOutOfWindow}_PAGES`);
