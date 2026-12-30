@@ -2225,6 +2225,13 @@ fn a_copy_is_brought_up_to_date_as_often_as_somebody_asks() {
     assert!(!run("change", &dir.0, &changes[..8]).2);
     assert!(Brain::open(&dir.0).is_err());
     assert!(run("copy", &dir.0, &second).1.contains("copy_not_finished"));
+    // A Git that was killed with it left these.
+    let left = || {
+        for lock in ["refs/heads/main.lock", "HEAD.lock", "index.lock"] {
+            std::fs::write(dir.0.join("files/s/.git").join(lock), "").unwrap();
+        }
+    };
+    left();
     let (said, why, ok) = run("change", &dir.0, &changes);
     assert!(ok, "{why}");
     assert_eq!(said.last().unwrap(), &json!({ "whole": true }));
@@ -2234,6 +2241,7 @@ fn a_copy_is_brought_up_to_date_as_often_as_somebody_asks() {
     assert_eq!(differ(said.last().unwrap()), (0, 0), "{said:?}");
     let s = dir.0.join("files/s");
     assert!(texts_in(&s).contains("Note 22 of the first day."));
+    left();
     let (_, why, ok) = run("tidy-copy", &dir.0, &[]);
     assert!(ok, "{why}");
     assert!(!texts_in(&s).contains("Note 22 of the first day."));

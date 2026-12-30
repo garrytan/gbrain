@@ -95,10 +95,9 @@ impl Writer<'_> {
             return Ok(None);
         };
         for f in self.r.facts_of(id)? {
-            if let Some(fact) = self.r.get::<Fact>(f, 0)? {
-                if fact.page == id {
-                    self.unload_fact(f, &fact)?;
-                }
+            let fact = self.r.get::<Fact>(f, 0)?;
+            if let Some(fact) = fact.filter(|fact| fact.page == id) {
+                self.unload_fact(f, &fact)?;
             }
         }
         for name in names_of(&page) {
@@ -484,7 +483,6 @@ mod tests {
             let done = store.write(Durability::None, |w| {
                 let settings = Settings {
                     owner: "alice".into(),
-                    ..Settings::default()
                 };
                 w.apply(&Change::PutSettings(settings), 1, 0)?;
                 let source = Source {

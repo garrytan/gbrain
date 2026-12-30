@@ -23,6 +23,8 @@ Then restart every `gbrain serve` and every agent. The end says how long the bra
 
 TIMES
 
+If a source is your own Git folder, commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
+
 Pages that an agent changes meanwhile can leave proposals in the old brain, which the new one has no place for. If the move names them at the end, run it again with `--leave-out proposals`: it goes on from what is copied.
 
 **Gmail, contacts and calendar get nothing new until you run** `gbrain sources add <name> --kind google` **once for each such source.** The end of the move names them, and `gbrain sync` and `gbrain doctor` do until then. The source keeps its settings and goes on where the old brain stopped, on the same pages, with what you wrote there. What you purged stays out. A page that was only deleted

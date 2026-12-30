@@ -12,6 +12,8 @@ export async function changesOfAnyRow(engine: BrainEngine, seed: number): Promis
   const tables = [...COPIED, ...Object.keys(KEPT_WITH_PAGE), ...KEPT_WITH_ROW].filter(t => t !== 'page_segment_texts' && t !== 'page_body_manifest');
   const columns = await engine.executeRaw<{ t: string; c: string; type: string }>(`SELECT c.relname AS t, a.attname AS c, format_type(a.atttypid, a.atttypmod) AS type FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
     WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY($1::text[]) AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' ORDER BY 1, a.attnum`, [tables]);
+  // A row that is changed gets another place, and whoever wants to undo an older change looks for it there.
+  const moved = new Map<string, string>();
   const change = async (): Promise<AnyChange> => {
     for (;;) {
       if (below(8) === 0) {
@@ -24,7 +26,13 @@ export async function changesOfAnyRow(engine: BrainEngine, seed: number): Promis
         FROM "${table}" t ORDER BY md5(to_jsonb(t)::text || $1) LIMIT 1`, [order]);
       if (!row) continue;
       const other = row.other ?? (type === 'boolean' ? String(row.was !== 'true') : type === 'jsonb' ? '{"visibility": "private"}' : /^(text|character)/.test(type) ? `${row.was ?? ''}x` : /^timestamp|^date/.test(type) ? '2026-03-04' : /int|numeric|real|double/.test(type) ? '7' : null);
-      const set = (at: string, value: string | null) => engine.executeRaw<{ at: string }>(`UPDATE "${table}" SET "${c}" = $2::text::${type} WHERE ctid = $1::tid RETURNING ctid::text AS at`, [at, value]);
+      const set = async (at: string, value: string | null) => {
+        let from = at;
+        while (moved.has(`${table} ${from}`)) from = moved.get(`${table} ${from}`)!;
+        const rows = await engine.executeRaw<{ at: string }>(`UPDATE "${table}" SET "${c}" = $2::text::${type} WHERE ctid = $1::tid RETURNING ctid::text AS at`, [from, value]);
+        if (rows[0]) { moved.set(`${table} ${from}`, rows[0].at); moved.delete(`${table} ${rows[0].at}`); }
+        return rows;
+      };
       const isDeleted = below(8) === 0 && table !== 'sources';
       // Many are against a rule of the table.
       const [again] = await (isDeleted ? engine.executeRaw<{ at: string }>(`DELETE FROM "${table}" WHERE ctid = $1::tid RETURNING ctid::text AS at`, [row.at]) : set(row.at, other)).catch(() => []);

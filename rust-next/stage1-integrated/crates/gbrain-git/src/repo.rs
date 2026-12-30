@@ -1253,12 +1253,13 @@ impl Repo {
     }
     /// Without the texts that no file of the newest commit has. Only for a repository that nobody uses meanwhile.
     pub fn forget_others(&self) -> Result<()> {
+        let alone = crate::made::alone(&self.files.top)?;
         for how in [
             &["reflog", "expire", "--expire=now", "--all"][..],
             &["repack", "-a", "-d", "-l", "--quiet"],
             &["prune", "--expire=now"],
         ] {
-            output(self.git().args(how), b"")?;
+            crate::made::held(self.git().args(how), &alone)?;
         }
         Ok(())
     }
