@@ -40,7 +40,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       vars.OPENCLAW_AUTO_PUBLISH != 'off'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -53,7 +53,9 @@ jobs:
         with:
           bun-version: 1.4.4
           no-cache: true
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       - id: next
         name: Ask whether ClawHub lacks the current Stable
         env:
@@ -77,7 +79,7 @@ jobs:
   pack:
     if: github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.OPENCLAW_AUTO_PUBLISH != 'off')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -92,7 +94,9 @@ jobs:
         with:
           bun-version: 1.4.4
           no-cache: true
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       - name: Pack the plugin
         run: |
           bun scripts/pack-openclaw-plugin.ts "$RUNNER_TEMP/plugin"
