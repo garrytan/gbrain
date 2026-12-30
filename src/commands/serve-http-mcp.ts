@@ -11,7 +11,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '@modelcontextprotocol/sdk/server/requestBody.js';
 import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
-import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidTokenError, ServerError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { opAllowedForBoundClient } from '../core/operations.ts';
 import { authTransport } from '../core/ops/contract.ts';
@@ -30,6 +31,7 @@ import { credentialHolders } from '../core/access/owner.ts';
 import { hasScope, isWorkOnly, operationScopesAllowed } from '../core/scope.ts';
 import { summarizeMcpParams, dispatchToolCall, requestLogStatusForResult, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn, acceptedPendingReceipt, unknownToolEnvelope, errorResult, dispatchRenderContext, grantBlockedNotices, admitNotices, audienceRefusal, type ToolResult } from '../mcp/dispatch.ts';
 import { toAgentError } from '../core/agent-output.ts';
+import { isDbAccessFailure } from '../core/pg-access-classify.ts';
 import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-mode.ts';
 import { continuityWorkerRefusal } from '../mcp/continuity-guard.ts';
 import { publishGatesFromDisabled } from '../core/ops/callable.ts';
@@ -183,7 +185,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
       }
     : resourceVerifier;
   const oauthBearer = withBearerScopeHint(
-    requireBearerAuth({ verifier: mcpVerifier, resourceMetadataUrl }), ['read', 'write'],
+    requireBearerAuth({ verifier: tellingOutage(mcpVerifier), resourceMetadataUrl }), ['read', 'write'],
   );
   const scopedPreAuth = ctx.scopedGrants
     ? createScopedHttpPreAuthMiddleware({ grantStore: ctx.scopedGrants, budget: ctx.scopedGrants.budget, auditSink: ctx.relayAudit, disallowedTokenSha256: ctx.relayAdminTokenHash })
@@ -660,7 +662,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       timestamp: new Date().toISOString(),
     });
     // Agent contract v1 (A1): the one envelope, not the nested legacy StructuredError.
-    return errorResult(e, { remote: true, transport: 'http', auth: authInfo, surface, ...(surfaceAllowedOps ? { allowedOps: surfaceAllowedOps } : {}) }, { op: name });
+    return errorResult(e, { remote: true, transport: 'http', auth: authInfo, surface, ...(surfaceAllowedOps ? { allowedOps: surfaceAllowedOps } : {}) }, { op: name, mutating: op.mutating === true });
   }
 
   return recordMcpToolResult(ctx, state, name, toolResult, logParamsObj, broadcastParams);
@@ -813,6 +815,15 @@ async function recordMcpToolResult(
 }
 
 /** A positive integer env var, or undefined when unset or not one. */
+/** #13838: a token that can't be checked because the database is gone is not a bad token, and the client is told which it is. */
+export function tellingOutage(verifier: OAuthTokenVerifier): OAuthTokenVerifier {
+  return {
+    verifyAccessToken: token => verifier.verifyAccessToken(token).catch(e => {
+      throw isDbAccessFailure(e) ? new ServerError("GBrain can't reach its database, so this request was not run and nothing was saved. Try again in a few seconds; the token is not the problem.") : e;
+    }),
+  };
+}
+
 function positiveEnvInt(name: string): number | undefined {
   const raw = process.env[name]?.trim();
   if (!raw) return undefined;

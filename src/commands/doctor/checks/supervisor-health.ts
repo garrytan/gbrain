@@ -9,11 +9,11 @@
 
 import { computeWorkerOomLoopCheck, computePoolReapHealthCheck } from './pglite-worker.ts';
 import type { Check } from '../../doctor.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
   const { engine, fastMode } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 3b-bis. Supervisor health (filesystem-only: PID liveness + audit log).
   // Reads the default PID file (`~/.gbrain/supervisor.pid` unless the user

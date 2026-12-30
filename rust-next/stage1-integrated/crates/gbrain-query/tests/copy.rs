@@ -1,6 +1,7 @@
 //! A brain from another database: copied by the program, stopped in the middle, and compared row by row.
 
 use gbrain_query::brain::Brain;
+use gbrain_query::copy::{change_on, copy_to};
 use gbrain_query::links;
 use gbrain_query::records::Records;
 use gbrain_records::access::Caller;
@@ -367,6 +368,103 @@ fn a_git_that_is_too_old_is_told_before_anything_is_copied() {
         "{said}"
     );
     assert!(!dir.0.exists());
+}
+
+#[test]
+fn a_copy_started_in_a_folder_whose_repository_is_gone_is_made() {
+    let from = folder("no-repository");
+    std::fs::create_dir_all(&from.0).unwrap();
+    std::fs::write(from.0.join(".git"), "gitdir: /gone/.git/worktrees/notes\n").unwrap();
+    let lines: String = brain().iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(from.0.join("lines"), lines).unwrap();
+    let dir = folder("from-no-repository");
+    let out = Command::new(PROGRAM)
+        .arg("copy")
+        .arg(&dir.0)
+        .current_dir(&from.0)
+        .stdin(std::fs::File::open(from.0.join("lines")).unwrap())
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{why}");
+    assert_eq!(differ(&compared(&dir.0, &brain())), (0, 0));
+}
+
+const FULL: u64 = 200 << 20;
+type Round = fn(
+    gbrain_query::copy::Free<'_>,
+    &Path,
+    std::io::Cursor<String>,
+    &mut Vec<u8>,
+) -> gbrain_records::store::Result<()>;
+/// What it answers on a disk that has room when it's asked the first `times`, and hardly any afterwards, and how often it asked.
+fn on_a_disk_that_fills(
+    round: Round,
+    times: u32,
+    dir: &Path,
+    lines: &[Value],
+) -> (Result<String, String>, u32) {
+    let asked = std::cell::Cell::new(0);
+    let free = |_: &Path| {
+        asked.set(asked.get() + 1);
+        Ok(Some(if asked.get() > times { FULL } else { 1 << 40 }))
+    };
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut said = Vec::new();
+    let done = round(&free, dir, std::io::Cursor::new(text), &mut said);
+    let said = String::from_utf8(said).unwrap();
+    (
+        done.map(|()| said.clone())
+            .map_err(|e| format!("{said}{e}")),
+        asked.get(),
+    )
+}
+
+#[test]
+fn a_copy_stops_before_its_disk_is_full_wherever_it_is_and_goes_on_later() {
+    let lines = brain();
+    let whole = folder("room");
+    let (done, asks) = on_a_disk_that_fills(copy_to, u32::MAX, &whole.0, &lines);
+    assert!(done.unwrap().ends_with("{\"whole\":true}\n"));
+    // Before its rows, before its files and while they are written.
+    assert!(asks >= 3, "{asks}");
+    for times in 0..asks {
+        let dir = folder(&format!("room-{times}"));
+        let why = on_a_disk_that_fills(copy_to, times, &dir.0, &lines).0;
+        let why = why.unwrap_err();
+        assert!(
+            why.contains("disk_full: ") && why.contains("has 200 MB left"),
+            "{why}"
+        );
+        assert!(!why.contains("whole"), "{why}");
+        assert!(
+            run("compare", &dir.0, &lines)
+                .1
+                .contains("copy_not_finished")
+        );
+
+        let (said, why, _) = run("copy", &dir.0, &lines[..1]);
+        assert!(why.contains("copy_cut_short"), "{why}");
+        let after = said[0]["after"].as_u64().unwrap();
+        assert_eq!(after, if times == 0 { 0 } else { 13 });
+        let id = |l: &Value| l["page"]["id"].as_u64().or(l["fact"]["id"].as_u64());
+        let rest = lines.iter().filter(|l| id(l).is_none_or(|id| id > after));
+        let (said, why, ok) = run("copy", &dir.0, &rest.cloned().collect::<Vec<_>>());
+        assert!(ok, "{why}");
+        assert_eq!(said.last().unwrap(), &json!({ "whole": true }));
+        let same = compared(&dir.0, &lines);
+        assert_eq!(differ(&same), (0, 0), "{same}");
+    }
+}
+
+#[test]
+fn a_disk_says_how_much_is_free_or_nothing() {
+    let free = |at: &str| gbrain_git::free(Path::new(at)).unwrap();
+    assert!(free("/").is_some());
+    // One that counts no blocks isn't full.
+    if cfg!(target_os = "linux") {
+        assert_eq!(free("/proc"), None);
+    }
 }
 
 #[test]
@@ -2943,6 +3041,23 @@ fn a_copy_is_brought_up_to_date_as_often_as_somebody_asks() {
     second[i] = json!({ "purged": { "source": "s", "content_hash": "def" } });
 
     let changes = what_changed(&first, &second, &[]);
+    // Without room it isn't begun, so the copy stays as it was.
+    let why = on_a_disk_that_fills(change_on, 0, &dir.0, &changes).0;
+    assert!(why.unwrap_err().starts_with("disk_full: "));
+    assert_eq!(differ(&compared(&dir.0, &first)), (0, 0));
+    for times in 1..4 {
+        let why = on_a_disk_that_fills(change_on, times, &dir.0, &changes).0;
+        let why = why.unwrap_err();
+        assert!(
+            why.contains("disk_full: ") && !why.contains("whole"),
+            "{why}"
+        );
+        assert!(
+            run("compare", &dir.0, &second)
+                .1
+                .contains("copy_not_finished")
+        );
+    }
     // Stopped after its first pages, it's no brain, and nothing but the changes goes on with it.
     assert!(!run("change", &dir.0, &changes[..8]).2);
     assert!(Brain::open(&dir.0).is_err());

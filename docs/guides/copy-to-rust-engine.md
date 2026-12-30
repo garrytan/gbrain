@@ -88,4 +88,6 @@ wants an empty folder.
 sync between the two. So does a copy in which you have changed something: the pages you changed are the ones it names. `--json` answers in JSON, for both commands.
 The result is also in the file `compared` in the copy's folder: a comparison of a big brain takes hours, and there it is whatever happens to the command that shows it.
 
+If the disk gets full, it stops with `disk_full` while 256 MB are still free, because your Postgres brain may be on the same disk. It says how much it needs to go on. Make room and run the same command again, or delete the folder.
+
 To undo it, delete the folder. Nothing else was changed.

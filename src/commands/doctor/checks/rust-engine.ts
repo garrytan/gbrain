@@ -5,7 +5,7 @@
  */
 import type { Check } from '../../doctor.ts';
 import { doctorVerify, agentFix } from '../check-fix.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { loadConfig, type GBrainConfig } from '../../../core/config.ts';
 import type { Went } from '../../../cli/rust-next/autopilot.ts';
 import type { GoogleRun } from '../../../core/rust-next/google-settings.ts';
@@ -40,7 +40,7 @@ function aboutBackup(config: GBrainConfig, dir: string, last: Went | undefined):
 }
 
 async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const config = rustNextDoctorConfig(ctx);
   // The `connection` check says it when the engine wasn't asked or doesn't answer.
   if (!config || ctx.fastMode) return checks;

@@ -41,6 +41,7 @@
 import { PostgresEngine } from './postgres-engine.ts';
 import type { BrainEngine } from './engine.ts';
 import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_REOPEN, DEGRADED_STATE, type ReconnectReason } from './degraded-marker.ts';
+import { capabilitiesForEngineKind } from './engine-capabilities.ts';
 import { ENGINE_ROOT } from './engine-root.ts';
 import { forwardReadOnlySymbols } from './read-only-state.ts';
 
@@ -248,6 +249,11 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
   }
   Object.defineProperty(target, 'kind', {
     get: () => (live ? live.kind : opts.kind ?? 'postgres'),
+    enumerable: true,
+  });
+  // #13838: an instance field, read before a write's first statement; absent, put_page failed on it instead of on the outage.
+  Object.defineProperty(target, 'capabilities', {
+    get: () => (live ? live.capabilities : capabilitiesForEngineKind(opts.kind ?? 'postgres')),
     enumerable: true,
   });
   // Once recovered, per-engine caches read through this wrapper share the live engine's entry (`engineKey`).

@@ -264,6 +264,7 @@ facts --yes
 maintain --trust
 mcp --help
 capture --timings
+engine --pull
 setup --input-type
 repos --before
 sources --code
@@ -1646,6 +1647,7 @@ onboard --federated-read
 setup --prefix
 book-mirror --wait
 repos --remote
+engine --is-ancestor
 import --admin-intent
 doctor --dbname
 repos --force-with-lease
@@ -2312,6 +2314,7 @@ skillpack --fail-on-skipped
 agent --no-follow
 book-mirror --domain
 capture --slugs
+engine --expect-local
 eval --vectors
 init --confirm-quiesced
 doctor --budget-usd
@@ -2938,6 +2941,7 @@ lint --apply
 onboard --as
 @append --brain
 secrets --slug
+engine --expect-upstream
 init --admin-intent
 access --operations
 sources --set-upstream-to
@@ -4378,6 +4382,7 @@ household --team
 maintain --expect
 onboard --history-dir
 calibration --asof
+engine --short
 pages --purge
 maintain --facts
 google --reauth
@@ -5181,6 +5186,7 @@ household --scopes
 sources --all-new
 lint --source-id
 edge-proposals --from-index
+engine --git-path
 calibration --since
 doctor --once
 decide --call-site
@@ -8152,6 +8158,7 @@ maintain --repo
 repos --project
 integrity --dry-run
 claw-test --only
+engine --fork-point
 relay --tls-key
 auth --cleanup-dead-local-locks
 identity --attest-actor
