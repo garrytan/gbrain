@@ -20,8 +20,8 @@ Every non-localOnly operation on the MCP surface: 207 tools across 36 areas. **S
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
 | `get_brain_health` | Brain health as bands for agents without admin scope: write capacity (ok, low or critical, with a days band) and counts of write failures, ghost pages and unsearchable chunks as bands, for the sources you can read. | read |  |  |
-| `get_health` | Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters confined to their source grant. | admin |  |  |
-| `get_stats` | Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. | admin |  |  |
+| `get_health` | Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters over the sources they can read, listed in `counted_sources`. | admin |  |  |
+| `get_stats` | Brain statistics (page count, chunk count, etc.) — remote callers see counters over the sources they can read, listed in counted_sources. | admin |  |  |
 | `get_status_snapshot` | Snapshot for `gbrain status` thin-client mode: sync freshness + last cycle + queue depths + worker liveness. | admin |  |  |
 | `get_usage` | Aggregate chat usage + cost from the chat_usage_log ledger (per-model and per-phase token counts, cache reads/writes, USD estimates) with explicit coverage fields. | admin |  |  |
 | `get_write_attribution` | Admin read: who created and who last changed a page, or one of its facts, takes or timeline entries. | admin |  |  |
@@ -109,7 +109,7 @@ Every non-localOnly operation on the MCP surface: 207 tools across 36 areas. **S
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `get_brain_identity` | Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. | read |  |  |
+| `get_brain_identity` | Brain identity + counters for thin-client banner — remote callers see counters over the sources they can read, listed in counted_sources. | read |  |  |
 | `whoami` | Your identity: transport, scopes and, over OAuth, client, source_id and federated_read. | read | yes |  |
 
 ## ingest
@@ -254,7 +254,7 @@ Every non-localOnly operation on the MCP surface: 207 tools across 36 areas. **S
 | `fetch` | Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). | read |  |  |
 | `find_pages` | Find pages by name or path (what ls/find would answer), sorted by slug. | read |  |  |
 | `get_chunks` | Return a page's indexed content chunks (the units search ranks), in chunk_index order, 50 at a time by default. | read |  |  |
-| `get_page` | Read a page; `section`/`grep` reads one part. | read | yes |  |
+| `get_page` | Read a page, or many in one call; `section`/`grep` reads one part of each. | read | yes |  |
 | `get_page_upload` | An upload's state and next_part, to resume after a lost reply. | write |  |  |
 | `get_raw_data` | Retrieve raw data for a page. | read |  |  |
 | `get_versions` | Page version history, newest snapshot first: metadata only (id, snapshot_at, title, type, tags, frontmatter) for the newest 20 versions by default. | read |  |  |

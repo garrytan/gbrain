@@ -184,15 +184,16 @@ const run_skillopt: Operation = {
     if (ctx.remote !== false) {
       // Remote: enforce per-skill allowlist read from config.
       // `skillopt.allowed_skills` is a JSON-array config of skill names
-      // an admin-scoped OAuth client may target. Default DENY-ALL: when
+      // an admin-scoped OAuth client may target (a single name saved as text
+      // counts as that name). Only whole names match. Default DENY-ALL: when
       // unset, MCP cannot drive skillopt on any skill.
       const allowedRaw = await ctx.engine.getConfig('skillopt.allowed_skills');
-      let allowed: string[] = [];
+      let allowed: unknown = allowedRaw?.trim();
       try {
-        if (allowedRaw) allowed = JSON.parse(allowedRaw) as string[];
-      } catch { /* fall through to deny */ }
+        if (allowedRaw) allowed = JSON.parse(allowedRaw);
+      } catch { /* plain text: the one name it is */ }
       const skillName = (p.skill_name as string) ?? '';
-      if (!allowed.includes(skillName)) {
+      if (!(Array.isArray(allowed) ? allowed.includes(skillName) : allowed === skillName)) {
         throw opError('permission_denied', `run_skillopt: skill '${skillName}' is not in skillopt.allowed_skills allowlist (default deny-all for remote callers)`,
           `Remote callers can optimize only skills the brain host's operator allow-lists (skillopt.allowed_skills, deny-all by default); ask them to add '${skillName}', or have the host run the optimizer itself.`,
           { fix: hostFix(ctx, ['gbrain', 'skillopt', skillName], 'Runs the optimizer on the brain host, where no remote allowlist applies.', { consent: ['paid'] }) });
