@@ -1077,6 +1077,54 @@ fn a_forgotten_fact_is_found_by_its_number_and_by_every_name_of_its_page() {
     assert!(perhaps.len() == 1 && perhaps[0].as_str().unwrap().ends_with(" about team/people/erik"), "{back}");
 }
 
+/// A fact that is closed can have been forgotten, and a page can have the name that another one had.
+#[test]
+fn a_fact_that_the_living_brain_only_seems_to_have_is_forgotten_too() {
+    let d = folder("seems");
+    let d = &d.0;
+    repository(d, "team");
+    brain(d, &[("team", "team")]);
+    let running = serve(d);
+    let fact = |text: &str, entity: &str| {
+        let params = json!({ "fact": text, "provenance": "chat", "entity": entity, "visibility": "world", "source_id": "team", "request_id": format!("{text} {entity}") });
+        done(ask(d, "olga", "team", "remember", &params))["id"].as_str().unwrap().to_owned()
+    };
+    let the = |who: &str, word: &str| send(d, &json!({ "op": "recall", "caller": { "member": who }, "ask": { "grep": word, "limit": 9 } }))["recalled"]["facts"].as_array().unwrap().clone();
+    let forget = |id: &str| done(ask(d, "olga", "team", "forget", &json!({ "id": id, "request_id": format!("forget {id}") })));
+    put(d, "olga", "team", "diary", &format!("{PRIVATE}Dear diary.\n"));
+    let sinks = fact("The ferry sinks.", "diary");
+    put(d, "olga", "team", "people/alice", "This is Alice, whom everybody in the town knows from the harbour.\n");
+    in_git(d, "olga", "team", "put people/alice");
+    run("git", &d.join("team"), &["mv", "people/alice.md", "people/alice-smith.md"]);
+    run("git", &d.join("team"), &["-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qam", "her name now"]);
+    send(d, &json!({ "op": "sync", "source": "team", "pull": false }));
+    let hers = fact("Lives in Bergen.", "people/alice-smith");
+    in_git(d, "olga", "team", "Lives in Bergen. people/alice-smith");
+    said(d, &["backup", "brain", "--to", "kept"]);
+
+    done(ask(d, "olga", "team", "put_page", &json!({ "slug": "people/alice", "content": "Another Alice, who came here a week ago.\n", "source_id": "team", "request_id": "another", "force": true })));
+    fact("Lives in Bergen.", "people/alice");
+    in_git(d, "olga", "team", "Lives in Bergen. people/alice");
+    std::fs::write(d.join("team/.git/index.lock"), "").unwrap();
+    forget(&hers);
+    forget(&sinks);
+    let check = || {
+        for who in ["olga", "bob"] {
+            let bergen = the(who, "Bergen");
+            assert!(bergen.len() == 1 && bergen[0]["entity_slug"] == "people/alice", "{who}: {bergen:?}");
+            assert_eq!(the(who, "ferry"), [] as [Value; 0], "{who}");
+        }
+    };
+    check();
+    drop(running);
+    std::fs::remove_file(d.join("team/.git/index.lock")).unwrap();
+    let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
+    let _running = serve(d);
+    check();
+    let since = &back["forgotten_since"];
+    assert_eq!((&since["facts_about"], &since["perhaps_forgotten"], &since["still_there"]), (&json!(["team/diary", "team/people/alice-smith"]), &json!([]), &json!([])), "{back}");
+}
+
 /// A store that is made again from Git gives new numbers, so another fact with the same words can have the number that this one had.
 #[test]
 fn the_number_of_a_fact_says_nothing_in_a_store_that_was_made_again() {

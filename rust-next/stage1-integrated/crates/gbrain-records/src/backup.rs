@@ -93,9 +93,12 @@ pub struct Living<'a> {
     pub now: Snapshot<'a>,
 }
 impl Snapshot<'_> {
+    fn same_to(&self, made: u128) -> Result<u64> {
+        if made == self.store.made() { self.counter("number") } else { Ok(0) }
+    }
     /// The facts here that `now`, a later state of this brain, doesn't have, and whose words somebody asked to forget there.
     pub fn gone_in(&self, now: &Snapshot) -> Result<Vec<(u64, Fact, Gone)>> {
-        Since { was: self.unchecked(), now: now.unchecked(), same_numbers: self.store.made() == now.store.made() }.gone()
+        Since { was: self.unchecked(), now: now.unchecked(), same_to: now.same_to(self.store.made())? }.gone()
     }
 }
 /// What was in the backup and had been forgotten since.
@@ -245,6 +248,7 @@ impl Writer<'_> {
         self.refuse_again(&new)?;
         let lsn = self.applied()?.max(1);
         let last = self.counter("number")?;
+        let same_to = living.same_to(self.made)?;
         // What is noted about a number is never about another page or fact.
         self.count("number", last.max(living.counter("number")?))?;
         let (mut purged, mut private, mut hides) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -254,9 +258,9 @@ impl Writer<'_> {
                     continue;
                 }
                 // One that was forgotten is left to the host: it takes the words out of the page too.
-                let same = Since { was: &self.r, now: there, same_numbers: self.made == living.store.made() }.as_now(id, &fact)?;
+                let same = Since { was: &self.r, now: there, same_to }.as_now(id, &fact)?;
                 let subject = self.r.subject_of(&fact)?;
-                if same.iter().any(|f| !f.is_private()) || same.is_empty() && !self.r.stays_private(&fact, &subject)? {
+                if same.iter().any(|f| !f.1.is_private()) || same.is_empty() && !self.r.stays_private(&fact, &subject)? {
                     continue;
                 }
                 for k in self.r.private_words(&fact.source, &subject, &fact.text) {

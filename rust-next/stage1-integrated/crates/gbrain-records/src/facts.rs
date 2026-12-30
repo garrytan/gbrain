@@ -334,6 +334,9 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
+    fn called_now(&self, f: &Fact) -> Result<String> {
+        Ok(self.get::<Page>(f.about, 0)?.map_or_else(|| f.about_whom().to_owned(), |p| p.slug))
+    }
     pub(crate) fn is_on_private(&self, f: &Fact) -> Result<bool> {
         Ok(self.get::<Page>(f.page, 0)?.is_some_and(|p| p.is_private()))
     }
@@ -360,8 +363,8 @@ impl<T: Tables> Reader<T> {
 pub(crate) struct Since<'a, A, B> {
     pub was: &'a Reader<A>,
     pub now: &'a Reader<B>,
-    /// Neither was made again from Git in between, which gives new numbers.
-    pub same_numbers: bool,
+    /// A number up to this one is the same page or fact in both. A store that was made again from Git has other numbers, and then this is 0.
+    pub same_to: u64,
 }
 /// What the newer one says about a fact of the older one that it doesn't have any more.
 pub enum Gone {
@@ -370,25 +373,27 @@ pub enum Gone {
     Perhaps,
 }
 impl<A: Tables, B: Tables> Since<'_, A, B> {
-    /// By number if that counts, and by every name that either of them knows.
-    fn is_one(&self, was: &Subject, now: &Subject) -> bool {
-        self.same_numbers && !was.pages.is_disjoint(&now.pages) || !was.names.is_disjoint(&now.names)
+    /// What a fact of the older one is about, with the pages whose numbers count. Without one, every name counts that either of them knows.
+    fn about(&self, was: &Fact) -> Result<Subject> {
+        let mut subject = self.was.subject_of(was)?;
+        subject.pages.retain(|p| *p <= self.same_to);
+        Ok(subject)
     }
     /// A fact of the older one as the newer one has it: under its number, or else those that say it about the same in the same source, on pages that as many can
     /// read as its own.
-    pub fn as_now(&self, id: u64, was: &Fact) -> Result<Vec<Fact>> {
+    pub fn as_now(&self, id: u64, was: &Fact) -> Result<Vec<(u64, Fact)>> {
         let words = exactly(&was.text);
-        if let Some(f) = self.now.get::<Fact>(id, 0)?.filter(|f| self.same_numbers && exactly(&f.text) == words) {
-            return Ok(vec![f]);
+        if let Some(f) = self.now.get::<Fact>(id, 0)?.filter(|f| id <= self.same_to && exactly(&f.text) == words) {
+            return Ok(vec![(id, f)]);
         }
         let everybody = Subject { pages: BTreeSet::new(), names: ["*".to_owned()].into() };
-        let (subject, on_private) = (self.was.subject_of(was)?, self.was.is_on_private(was)?);
+        let (subject, on_private) = (self.about(was)?, self.was.is_on_private(was)?);
         let mut all = Vec::new();
-        for (_, f) in self.now.facts_saying(&was.source, &was.text, &everybody)? {
+        for (n, f) in self.now.facts_saying(&was.source, &was.text, &everybody)? {
             let page = self.now.get::<Page>(f.page, 0)?;
             let is_as_open = page.is_none_or(|p| p.deleted_at.is_none() && p.is_private() == on_private);
-            if is_as_open && exactly(&f.text) == words && self.is_one(&subject, &self.now.subject_of(&f)?) {
-                all.push(f);
+            if is_as_open && exactly(&f.text) == words && subject.is(&self.now.subject_of(&f)?) {
+                all.push((n, f));
             }
         }
         Ok(all)
@@ -407,14 +412,22 @@ impl<A: Tables, B: Tables> Since<'_, A, B> {
                 return Ok(true);
             }
             let there = self.as_now(id, &f)?;
-            if there.iter().any(|now| now.is_private() == f.is_private()) {
-                return Ok(true);
+            // One that is closed can have been forgotten too.
+            let is_as_it_was = |now: &Fact| now.is_private() == f.is_private() && (now.expired_at.is_empty() || !f.expired_at.is_empty());
+            let there: Vec<_> = there.into_iter().filter(|now| is_as_it_was(&now.1)).collect();
+            let name = self.was.called_now(&f)?;
+            for (n, now) in &there {
+                if *n == id && id <= self.same_to || self.now.called_now(now)? == name {
+                    return Ok(true);
+                }
             }
-            let subject = self.was.subject_of(&f)?;
+            let subject = self.about(&f)?;
             for w in asked {
-                is_meant = is_meant || w.subject == "*" || self.is_one(&subject, &self.now.subject(&w.source, &w.subject)?) || self.is_one(&subject, &self.was.subject(&w.source, &w.subject)?);
+                let (now, was) = (self.now.subject(&w.source, &w.subject)?, self.was.subject(&w.source, &w.subject)?);
+                is_meant = is_meant || w.subject == "*" || !subject.pages.is_disjoint(&now.pages) || [now, was].iter().any(|s| !s.names.is_disjoint(&subject.names));
             }
-            all.push((id, f, if is_meant { Gone::Forgotten } else { Gone::Perhaps }));
+            // Whoever has it there can also be somebody else who has that name now, or had it.
+            all.push((id, f, if is_meant && there.is_empty() { Gone::Forgotten } else { Gone::Perhaps }));
             Ok(true)
         })?;
         Ok(all)

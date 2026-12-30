@@ -28,6 +28,7 @@ Not in it: the keys of your models, passwords (one in the address of a remote is
 - **The brain stays in use meanwhile.** Saves and searches go on.
 - **Each backup is whole,** but only what is new since the last one takes room. Copy or move the folder as one piece.
 - **It leaves room on the disk:** a twentieth of it, between half a gigabyte and 20. If there's too little, the oldest backup goes first, and the newest never. If there's still too little, nothing is written, and the command and `gbrain doctor` say so.
+- **How much and how long:** a brain with a million pages and embeddings took 28 GB. Its first backup took 8 minutes and 20 GB, each later one 5 to 6 minutes and 0.1 to 0.3 GB more, and the restore 11 minutes. With 20,000 pages it's 3 seconds and 0.4 GB.
 - **It has to be a folder of its own.** One with other files, or with another brain's backups, isn't touched. If the folder you chose isn't there, because its disk isn't attached, no other one is made in its place.
 
 ## Get it back
