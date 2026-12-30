@@ -3,6 +3,7 @@
 
 use crate::rows::{Member, Settings, Source};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn is_id(s: &str) -> bool {
@@ -91,9 +92,37 @@ pub struct Access {
     pub members: BTreeMap<String, Member>,
     pub sources: Vec<Source>,
     pub settings: Settings,
+    /// What has to be private under its name, by source: a folder ends in `/`, and all else is one page. They are the folder rules of shipped GBrain, which
+    /// a copied source has in what it `kept`. Who read more there than its owner doesn't count here.
+    closed: BTreeMap<String, Vec<String>>,
 }
 
 impl Access {
+    pub(crate) fn new(
+        members: BTreeMap<String, Member>,
+        sources: Vec<Source>,
+        settings: Settings,
+    ) -> Self {
+        let closed = sources
+            .iter()
+            .map(|s| (s.id.clone(), closed_in(s)))
+            .filter(|(_, all)| !all.is_empty())
+            .collect();
+        Self {
+            members,
+            sources,
+            settings,
+            closed,
+        }
+    }
+    /// Whether a page of this name has to be private, whatever its file says.
+    pub fn is_closed(&self, source: &str, slug: &str) -> bool {
+        let covers =
+            |p: &String| p.is_empty() || p == slug || p.ends_with('/') && slug.starts_with(&**p);
+        self.closed
+            .get(source)
+            .is_some_and(|all| all.iter().any(covers))
+    }
     /// `None` for a caller that reads nothing: a member that is disabled or unknown, one that speaks for such a member, or nobody in particular.
     pub fn rights(&self, caller: &Caller) -> Option<Rights> {
         if caller.local {
@@ -248,5 +277,79 @@ impl Access {
     }
     fn source(&self, id: &str) -> Option<&Source> {
         self.sources.iter().find(|s| s.id == id)
+    }
+}
+
+/// One that can't be read closes the whole source: an empty name covers every page.
+fn closed_in(source: &Source) -> Vec<String> {
+    let rows = &source.kept["rows"]["access_rules"];
+    let row = |r: &Value| match r.as_str().map(serde_json::from_str::<Value>) {
+        // Those of a source that is gone are kept with another one.
+        Some(Ok(r)) if r["source_id"].as_str().is_some_and(|s| s != source.id) => None,
+        Some(Ok(r)) => Some(r["prefix"].as_str().unwrap_or_default().to_owned()),
+        _ => Some(String::new()),
+    };
+    match rows {
+        Value::Null => Vec::new(),
+        Value::Array(all) => all.iter().filter_map(row).collect(),
+        _ => vec![String::new()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_folder_rule_covers_what_it_covers_in_shipped_gbrain() {
+        let source = |id: &str, rules: Value| Source {
+            id: id.into(),
+            kept: json!({ "postgres": "{}", "rows": { "access_rules": rules } }),
+            ..Source::default()
+        };
+        let rule = |source: &str, prefix: Value| {
+            json!({ "source_id": source, "rule_id": "r", "prefix": prefix, "readable_by": ["alice"] }).to_string()
+        };
+        let all = Access::new(
+            BTreeMap::new(),
+            vec![
+                source(
+                    "team",
+                    json!([
+                        rule("team", json!("deals/")),
+                        rule("team", json!("plan")),
+                        rule("gone", json!("open/"))
+                    ]),
+                ),
+                source("odd", json!([rule("odd", Value::Null)])),
+                source("broken", json!("?")),
+                source("text", json!(["{"])),
+                source("gone-only", json!([rule("gone", json!(""))])),
+                Source {
+                    id: "none".into(),
+                    ..Source::default()
+                },
+            ],
+            Settings::default(),
+        );
+        for (source, slug, is) in [
+            ("team", "deals/a", true),
+            ("team", "deals/a/b", true),
+            ("team", "deals", false),
+            ("team", "dealships/a", false),
+            ("team", "plan", true),
+            ("team", "plan/a", false),
+            ("team", "planning", false),
+            ("team", "open/a", false),
+            ("odd", "anything", true),
+            ("broken", "anything", true),
+            ("text", "anything", true),
+            ("gone-only", "anything", false),
+            ("none", "deals/a", false),
+            ("elsewhere", "deals/a", false),
+        ] {
+            assert_eq!(all.is_closed(source, slug), is, "{source}/{slug}");
+        }
     }
 }

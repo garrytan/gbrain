@@ -67,12 +67,28 @@ pub fn mark(file: &str) -> Mark {
     }
 }
 
+/// Whether it has a list of readers, and doesn't say itself that this makes it private here.
+pub fn names_its_readers(file: &str) -> bool {
+    let fields = gbrain_pages::fields(file).map(|f| &file[f.at]);
+    fields.is_some_and(|f| {
+        let has = |key: &str| {
+            f.lines().any(|l| {
+                l.split_once(':')
+                    .is_some_and(|(k, _)| k.trim().trim_matches(['"', '\'']) == key)
+            })
+        };
+        has("readable_by") && !f.lines().any(|l| l.trim() == "visibility: private")
+    })
+}
+
 /// Everybody who reads the source may read it. A slip in the mark, such as `visibility: Private`, opens nothing.
 pub fn is_open(file: &str) -> bool {
     match mark(file) {
         Mark::Private => false,
         Mark::None | Mark::World => true,
-        Mark::Unclear(_) => !file.to_lowercase().contains("visibility"),
+        Mark::Unclear(_) => !["visibility", "readable_by"]
+            .iter()
+            .any(|k| file.to_lowercase().contains(k)),
     }
 }
 

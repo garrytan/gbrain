@@ -288,6 +288,7 @@ test/import-connection-budget.serial.test.ts	R2	R2: mock.module(../src/core/post
 test/import-signature-stamp.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/import-source-cr-mode.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
 test/init-search-mode.serial.test.ts	global-state	global-state: spawns real gbrain init/config CLI children against PGLite datastores in temp homes (180 s budget each)
+test/integrity-auto-errors.serial.test.ts	global-state	global-state: replaces globalThis.fetch and console.log/console.error, restored in afterEach and finally; sets GBRAIN_HOME and X_API_BEARER_TOKEN via withEnv
 test/internal-breadth-callers.serial.test.ts	R2	R2: mock.module(../src/core/search/hybrid.ts) replaces modules for every file in the process
 test/jobs-child-readiness.serial.test.ts	global-state	global-state: spyOn console.error
 test/jobs-cli-arg-safety.serial.test.ts	global-state	global-state: patches process stdout/stderr/console, process.exit, and GBRAIN_HOME via withEnv

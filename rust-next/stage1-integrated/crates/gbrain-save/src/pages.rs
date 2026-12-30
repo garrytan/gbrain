@@ -4,7 +4,8 @@ use crate::commands::{Ask, Plan, Shown, expect, hash, name_taken, normal, notice
 use crate::facts::{as_shown, as_the_store, saved_by_others, timeline};
 use crate::kept::with_tables_of;
 use crate::page::{
-    Mark, body, edited, is_open, mark, revision, with_mark, with_section, with_trust_of,
+    Mark, body, edited, is_open, mark, names_its_readers, revision, with_mark, with_section,
+    with_trust_of,
 };
 use crate::{Result, refuse};
 use gbrain_git::{Base, Bytes, File};
@@ -233,7 +234,8 @@ impl Ask<'_> {
             .map(|c| c.0);
         let mut was_private = page
             .map_or(Ok(None), |p| now.unchecked().get::<Page>(p, 0))?
-            .is_some_and(|p| p.is_private());
+            .is_some_and(|p| p.is_private())
+            || access.is_closed(source, slug);
         // A brain that was made again has no deleted page, and knows it from what it said.
         if let Some(text) = &last {
             was_private |= match Files.read(source, &path, text.as_bytes()) {
@@ -309,8 +311,15 @@ impl Ask<'_> {
     pub(crate) fn changed(&self, source: String, slug: &str, old: Option<&Shown>, new: &str, is_entry: bool) -> Result<Plan> {
         let was = old.map(|o| o.file.as_str());
         let all_private = self.is_all_private(&source);
-        if all_private && mark(new) == Mark::World {
-            return self.stays_closed(&source);
+        let slug = old.map_or(slug, |o| &o.page.slug);
+        let is_closed = self.access().is_closed(&source, slug);
+        if mark(new) == Mark::World {
+            if all_private {
+                return self.stays_closed(&source);
+            }
+            if is_closed {
+                return self.is_ruled(slug);
+            }
         }
         let was_private = old.is_some_and(Shown::is_private);
         let (new, mut notices) = old.map_or_else(
@@ -330,7 +339,7 @@ impl Ask<'_> {
                 "Send each table with the rows that everybody may read, or without rows. get_page gives them with include_content: true.",
             );
         }
-        let kept = with_mark(was_private || all_private, new)?;
+        let kept = with_mark(was_private || all_private || is_closed, new)?;
         let is_kept = mark(&kept) != mark(new);
         let file = match was {
             Some(was) if !self.owns(&self.access(), &source) => saved_by_others(was, &kept, is_entry)?,
@@ -341,12 +350,21 @@ impl Ask<'_> {
         if is_private {
             self.check_private(&self.access(), &source)?;
         }
-        let slug = old.map_or(slug, |o| &o.page.slug);
         let mut answer = json!({
             "slug": slug, "status": "created_or_updated", "revision": revision(&self.seen(&source, &file)), "noop": false,
             "visibility": self.visibility(&source, is_private),
         });
-        if is_kept {
+        if is_closed && !was_private {
+            notices.push(notice(
+                "visibility_kept",
+                "The page is private, because a folder rule covers its name. The brain has that rule from the time before it moved to this engine."
+            ));
+        } else if is_private && names_its_readers(new) {
+            notices.push(notice(
+                "visibility_kept",
+                "The page is private, because it has a list of readers in readable_by, and on this engine only its owner reads such a page. To open it, take that line out and say `visibility: world`."
+            ));
+        } else if is_kept {
             notices.push(notice(
                 "visibility_kept",
                 "The page is private and stays private. A text without the mark doesn't lift it: only `visibility: world` between the --- lines does."
@@ -474,7 +492,11 @@ impl Ask<'_> {
             if self.host.went_elsewhere(&source, &path)? {
                 return not_there(&slug);
             }
-            let text = with_mark(was_private, &text)?;
+            let is_closed = self.access().is_closed(&source, &slug);
+            let text = match with_mark(was_private || is_closed, &text)? {
+                text if is_closed && is_open(&text) => return self.is_ruled(&slug),
+                text => text,
+            };
             let is_private = !is_open(&text);
             let answer = json!({ "slug": slug, "status": "restored", "revision": revision(&self.seen(&source, &text)), "noop": false, "visibility": self.visibility(&source, is_private) });
             Ok(Plan {
