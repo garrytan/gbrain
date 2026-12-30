@@ -241,12 +241,17 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const at = await named({ source: s(facts[0]!.source_id), slug: s(facts[0]!.source_markdown_slug) });
     const p = at && await read(at.id);
     if (!p) continue;
+    // Its file is gone and stays so. The note strikes the row once somebody restores the page. Not while another fact about the same one says the same.
+    if (at.deleted) {
+      const over = await engine.executeRaw<FiledWithdrawal>(`SELECT DISTINCT f.visibility, COALESCE(f.entity_slug, f.source_markdown_slug) AS subject, gbrain_fact_fingerprint(f.fact) AS fact_hash, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS withdrawn_on
+        FROM facts f WHERE f.id = ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id = f.source_id AND o.expired_at IS NULL AND o.id <> ALL($2::bigint[]) AND o.visibility = f.visibility
+          AND COALESCE(o.entity_slug, o.source_markdown_slug) = COALESCE(f.entity_slug, f.source_markdown_slug) AND gbrain_fact_fingerprint(o.fact) = gbrain_fact_fingerprint(f.fact))`, [facts.map(f => n(f.id)), ended]);
+      await writeRows(engine, tx => insertWithdrawals(tx, at.source, over));
+      continue;
+    }
     try {
       const content = withoutRows(await reading(tx => wholeFile(tx, p)), facts, at.slug);
-      if (content === undefined) continue;
-      if (at.deleted) await save('restore_page', at, { force: true });
-      await save('put_page', at, { content, force: true, allow_empty: true });
-      if (at.deleted) await save('delete_page', at, { force: true });
+      if (content !== undefined) await save('put_page', at, { content, force: true, allow_empty: true });
     } catch (e) {
       if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
       brought.differences.push({ name, how: `its facts table still has a fact that was replaced on the Rust engine, and this brain can't change it: ${e.message}`, what: 'held' });
