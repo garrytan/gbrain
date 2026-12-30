@@ -790,7 +790,7 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
       hint: { type: 'string', description: 'Present with warnings: how to attribute the fact (pass `entity`).' },
       superseded_fact_id: { type: 'string', description: 'Present on status=superseded: the fact this one replaced.' },
       replaced_by_caller: { type: 'boolean', description: 'Present (true) when the caller named the replaced fact with `replaces`.' },
-      similar_fact_ids: { type: 'array', items: { type: 'string' }, description: 'Present when facts the user may have said sound like this one, or stood beside the one it replaced, and stay current. If this one corrects one of them, call remember again with `replaces`: its id.' },
+      similar_fact_ids: { type: 'array', items: { type: 'string' }, description: 'Present when other facts sound like this one, or like the one it replaced, and stay current, nearest first. For each one that this one corrects, call remember again with `replaces`: its id.' },
       write_request: WRITE_RECEIPT_SCHEMA,
     },
   },
