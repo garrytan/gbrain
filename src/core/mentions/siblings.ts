@@ -81,7 +81,8 @@ export async function readIdentitySiblings(engine: BrainEngine, sourceId: string
     const { privatePagesFilterForCaller } = await import('../search/private-visibility.ts');
     const { quarantineFilterFragment } = await import('../quarantine.ts');
     const { pageEligibleSql } = await import('../eligibility/sql.ts');
-    const params: unknown[] = [sourceId, types, subject, `%: ${subject.replace(/[\\%_]/g, m => `\\${m}`)}`];
+    const literal = subject.replace(/[\\%_]/g, m => `\\${m}`);
+    const params: unknown[] = [sourceId, types, subject, `%: ${literal}`, `%${literal}`];
     let cutoffSql = '';
     if (opts.beforeDate) {
       params.push(opts.beforeDate);
@@ -93,7 +94,7 @@ export async function readIdentitySiblings(engine: BrainEngine, sourceId: string
     const rows = await engine.executeRaw<{ slug: string; title: string | null; type: string | null; identity: unknown }>(
       `SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
         WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
-          AND (lower(title) = $3 OR lower(title) LIKE $4)${privacy}${cutoffSql}
+          AND title ILIKE $5 AND (lower(title) = $3 OR lower(title) LIKE $4)${privacy}${cutoffSql}
         ORDER BY slug LIMIT ${SIBLING_GROUP_CAP + 2}`,
       params, { jitOff: true });
     const members = rows.filter(r => normalizeAlias(titleName(r.title ?? '')) === subject);
