@@ -107,6 +107,7 @@ const LOOSE = [
 ].flatMap(([about, text, visibility, on]) => ['stays', 'goes', 'wrong'].map(fate => ({ about, text: `${text}: ${fate}`, visibility, on, fate })));
 const addLoose = (home: string) => inOld(home, async e => {
   for (const f of LOOSE) await e.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence) VALUES ('default', $1, $2, 'fact', $3, 'chat', $4, 0.9)", [f.about, f.text, f.visibility, f.on]);
+  await e.executeRaw("UPDATE facts SET valid_until = NULL WHERE fact = 'Alice wants to leave quietly'");
 });
 async function workOnLoose(home: string): Promise<void> {
   const { on } = rust(home);
@@ -119,9 +120,14 @@ async function workOnLoose(home: string): Promise<void> {
     } else if (f.fate === 'goes') { const done = await gbrain(home, ['forget', id]); expect(done.code, done.err).toBe(0); }
     else expect(await on('remember', { source_id: 'default', fact: f.text.replace('wrong', 'right'), visibility: f.visibility, provenance: 'chat', replaces: id })).toMatchObject({ status: 'superseded' });
   }
+  // This one is in the page's text here, and beside the page's file there.
+  const quiet = String(facts.find(f => f.fact === 'Alice wants to leave quietly')?.id);
+  expect(await on('remember', { source_id: 'default', entity: 'people/alice-example', fact: 'Alice wants to stay', visibility: 'private', provenance: 'chat', replaces: quiet })).toMatchObject({ status: 'superseded' });
 }
 const expectLoose = async (home: string) => {
   const facts = await sql(home, "SELECT fact, visibility FROM facts WHERE expired_at IS NULL AND fact ~ ': (stays|goes|wrong|right)$' ORDER BY fact COLLATE \"C\"");
+  const quiet = await sql(home, "SELECT fact, visibility FROM facts WHERE expired_at IS NULL AND fact IN ('Alice wants to leave quietly', 'Alice wants to stay')");
+  expect(quiet).toEqual([{ fact: 'Alice wants to stay', visibility: 'private' }]);
   expect(facts).toEqual(LOOSE.filter(f => f.fate !== 'goes').map(f => ({ fact: f.text.replace('wrong', 'right'), visibility: f.visibility })).sort((a, b) => (a.fact < b.fact ? -1 : 1)));
 };
 const makePrivate = (text: string) => text.replace(/^---\n/, '---\nvisibility: private\n');
@@ -280,7 +286,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(done.code, done.err).toBe(0);
     await expectLoose(home);
     // Nothing that reads the pages again brings it back.
-    expect((await gbrain(home, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);
+    const changed = await gbrain(home, ['append', 'people/alice-example'], 'She rows too.\n');
+    expect(changed.code, changed.err).toBe(0);
     await expectLoose(home);
   }, 300_000);
 

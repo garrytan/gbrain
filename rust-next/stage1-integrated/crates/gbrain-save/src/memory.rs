@@ -311,7 +311,7 @@ impl Ask<'_> {
                 "visibility": self.visibility(&source, is_private || is_apart), "valid_until": if until.is_empty() { Value::Null } else { until.clone().into() }, "protocol_version": PROTOCOL,
             });
             let said = json!({ "page": on, "claim": claim, "entity": entity, "visibility": new.visibility });
-            if self.host.store().snapshot()?.unchecked().would_be_withdrawn(&source, if on == PRIVATE { "" } else { &about.name }, readers(&new.visibility, is_apart), claim)? {
+            if self.host.store().snapshot()?.unchecked().would_be_withdrawn(&source, if on == about.name { on } else { &entity }, readers(&new.visibility, is_apart), claim)? {
                 return refuse(
                     "invalid_params",
                     "fact_withdrawn: somebody asked to forget exactly this in this source. Nothing was saved.",
@@ -334,34 +334,35 @@ impl Ask<'_> {
                 if gone.source != source {
                     return refuse("invalid_params", format!("Fact {id} is in the source {}, and this one would go to {source}. Nothing was saved.", gone.source), format!("Pass source_id: {}.", gone.source));
                 }
+                let one_is_private = || refuse(
+                    "invalid_params",
+                    format!("Of fact {id} and this one, only one is private, and what is private goes into no commit. So one save can't change both. Nothing was saved."),
+                    format!("Save it without replaces, then forget {id}."),
+                );
                 let is_loose = was.is_loose(&gone);
-                if is_loose {
-                    if !gone.expired_at.is_empty() || gone.superseded_by != 0 {
-                        return refuse("not_found", format!("Fact {id} has ended already. Nothing was changed."), "Recall it again to see what took its place, or save this one without replaces.");
-                    }
-                    let by = NewRow { path: path.clone(), row, text: new.claim.clone() };
-                    loose = Some(Loose { facts: self.loose_like(&gone, &was)?, by: Some(by) });
-                }
-                // The file may say it too, and may not.
-                let without = |file: &str, new, why: &str| match self.without(&source, file, id, &gone, new, why) {
-                    Err(e) if is_loose && e.code == "not_found" => Ok(file.to_owned()),
-                    done => done,
-                };
-                if let Some(was) = was.file.filter(|was| was.path == path || !is_loose || was.is_private() == is_apart) {
-                    if was.path == path {
-                        text = without(&text, (Some(row), &from), &format!("{REPLACED}{row}"))?;
-                    } else if was.is_private() != is_apart && !self.is_whole_private(&source) {
-                        return refuse(
-                            "invalid_params",
-                            format!("Of fact {id} and this one, only one is private, and what is private goes into no commit. So one save can't change both. Nothing was saved."),
-                            format!("Save it without replaces, then forget {id}."),
-                        );
-                    } else {
-                        let text = without(&was.file, (None, &from), &format!("superseded by a fact on {on}"))?;
-                        if text != was.file {
-                            files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
+                match was.file {
+                    // Its page's file goes on as it is. A row there with the same words is a fact of its own.
+                    _ if is_loose => {
+                        let was_private = was.page.is_some_and(|p| p.is_private()) || gone.visibility == "private";
+                        if was_private != (is_private || is_apart) && !all_private && !self.is_whole_private(&source) {
+                            return one_is_private();
                         }
+                        if !gone.expired_at.is_empty() || gone.superseded_by != 0 {
+                            return refuse("not_found", format!("Fact {id} has ended already. Nothing was changed."), "Recall it again to see what took its place, or save this one without replaces.");
+                        }
+                        // The same row again is one fact with the earlier one.
+                        let same = self.unsaid(&source, facts(&old))?.iter().find(|f| has_it(f)).map_or(0, |f| f.row);
+                        loose = Some(Loose { facts: self.loose_like(id, &gone)?, by: Some(NewRow { path: path.clone(), row, same }) });
                     }
+                    Some(was) if was.path == path => {
+                        text = self.without(&source, &text, id, &gone, (Some(row), &from), &format!("{REPLACED}{row}"))?;
+                    }
+                    Some(was) if was.is_private() != is_apart && !self.is_whole_private(&source) => return one_is_private(),
+                    Some(was) => {
+                        let text = self.without(&source, &was.file, id, &gone, (None, &from), &format!("superseded by a fact on {on}"))?;
+                        files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
+                    }
+                    None => {}
                 }
                 answer["status"] = "superseded".into();
                 answer["replaced"] = id.clone().into();
@@ -498,19 +499,21 @@ impl Ask<'_> {
         }))
     }
 
-    /// Facts that only the store has and that say the same as this one, in the same place, about the same and to the same readers.
-    fn loose_like(&self, fact: &rows::Fact, place: &Place) -> Result<Vec<u64>> {
+    /// This fact and those that only the store has and that say the same, in the same place, about the same and to the same readers.
+    fn loose_like(&self, id: &str, fact: &rows::Fact) -> Result<Vec<u64>> {
+        let number = number_of(self.host.store(), id).map_or(0, u64::from);
         let all = Withdrawal::of(&fact.source, &fact.visibility, "*", &fact.text, "");
         let now = self.host.store().snapshot()?;
         let mut all = now.unchecked().facts_withdrawn_by(&all)?;
-        all.retain(|(_, f)| {
-            (f.page, f.about, &f.subject, &f.on) == (fact.page, fact.about, &fact.subject, &fact.on)
+        all.retain(|(n, f)| {
+            *n != number
+                && (f.page, f.about, &f.subject, &f.on) == (fact.page, fact.about, &fact.subject, &fact.on)
                 && trim(&f.text) == trim(&fact.text)
-                && place.is_loose(f)
+                && (!f.in_file || fact.in_file)
                 && f.expired_at.is_empty()
                 && f.superseded_by == 0
         });
-        Ok(all.into_iter().map(|f| f.0).collect())
+        Ok([number].into_iter().chain(all.into_iter().map(|f| f.0)).collect())
     }
     /// A fact he may read, and where it is.
     fn fact(&self, id: &str) -> Result<(rows::Fact, Place)> {

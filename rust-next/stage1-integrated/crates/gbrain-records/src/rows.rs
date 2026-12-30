@@ -321,7 +321,9 @@ pub struct NewRow {
     /// The file it's in, and its number there.
     pub path: String,
     pub row: u64,
-    pub text: String,
+    /// An earlier row that says the same, or 0. The two are one fact.
+    #[serde(default)]
+    pub same: u64,
 }
 
 impl Change {

@@ -257,24 +257,29 @@ impl<T: Tables> Reader<T> {
         let row = page.map_or(Ok(None), |p| self.get::<Page>(p, 0))?;
         Ok(page.zip(row).filter(|(_, r)| r.path == path))
     }
-    /// The fact that this row is, and when it began. A row that says the same as an earlier one is one fact with that. 0 if there is none.
-    fn fact_in_row(&self, source: &str, by: &NewRow, pages: &dyn Pages) -> Result<(u64, String)> {
+    /// The fact that this row is, and when it began, or that of the earlier row that says the same.
+    fn fact_in_row(
+        &self,
+        source: &str,
+        by: &NewRow,
+        pages: &dyn Pages,
+    ) -> Result<Option<(u64, String)>> {
         let page = pages.slug(&by.path).map(|slug| self.page_from(source, &slug, &by.path));
         let Some((page, _)) = page.transpose()?.flatten() else {
-            return Ok((0, String::new()));
+            return Ok(None);
         };
-        let (mut is_it, mut says_it) = (None, None);
+        let mut same = None;
         for id in self.facts_of(page)? {
             let Some(f) = self.get::<Fact>(id, 0)?.filter(|f| f.page == page && f.in_file) else {
                 continue;
             };
-            if row_num(&f.kept) == Some(by.row) {
-                is_it = Some((id, f.valid_from));
-            } else if f.expired_at.is_empty() && f.text == by.text {
-                says_it = Some((id, f.valid_from));
+            match row_num(&f.kept) {
+                Some(row) if row == by.row => return Ok(Some((id, f.valid_from))),
+                Some(row) if row == by.same => same = Some((id, f.valid_from)),
+                _ => (),
             }
         }
-        Ok(is_it.or(says_it).unwrap_or_default())
+        Ok(same)
     }
     /// Whether this save isn't in Git yet, and if so, whether it's held.
     pub(crate) fn waits_for_git(&self, id: &str) -> Result<Option<Option<Held>>> {
@@ -420,8 +425,16 @@ impl Writer<'_> {
         at: &str,
         lsn: u64,
     ) -> Result<()> {
-        let by = loose.by.as_ref().map(|by| self.r.fact_in_row(source, by, pages));
-        let by = by.transpose()?;
+        let quicker = |what: &str| refuse(format!("changed_meanwhile: {what}"));
+        let by = match &loose.by {
+            None => None,
+            Some(by) => match self.r.fact_in_row(source, by, pages)? {
+                // Somebody forgot the same words meanwhile. Without what takes its place, nothing ends.
+                None if !self.again => return quicker(&by.path),
+                None => return Ok(()),
+                by => by,
+            },
+        };
         for id in &loose.facts {
             let Some(by) = &by else {
                 self.drop_fact(*id)?;
@@ -433,9 +446,7 @@ impl Writer<'_> {
             }
             match self.believed(*id) {
                 // Somebody was quicker.
-                Err(Error::Refused(_)) if !self.again => {
-                    return refuse(format!("changed_meanwhile: fact {id}"));
-                }
+                Err(Error::Refused(_)) if !self.again => return quicker(&format!("fact {id}")),
                 Err(Error::Refused(_)) => {}
                 Err(e) => return Err(e),
                 Ok(_) => drop(self.end_fact_alone(*id, (by.0, &by.1), at, lsn)?),
