@@ -1,5 +1,5 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716..48c28d3 100644
+index 07f6716..9be78e5 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -5,7 +5,7 @@ const Stream = require('stream')
@@ -764,7 +764,7 @@ index 07f6716..48c28d3 100644
      if (initial) {
 +      noteRoundTrip(performance.now() - startupAt)
 +      connection.live = true
-+      onlive()
++      onlive(initial)
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
@@ -1251,7 +1251,7 @@ index 07f6716..48c28d3 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c..11673ee 100644
+index f09c61c..476f841 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -27,6 +27,7 @@ const largeObject = require('./large.js')
@@ -1292,7 +1292,7 @@ index f09c61c..11673ee 100644
 +
 +  let reached = false
 +    , tried = false
-+    , looking = 0
++    , outwaited = false
 +    , waitTimer = null
 +    , redial = null
  
@@ -1533,7 +1533,7 @@ index f09c61c..11673ee 100644
 +      move(c, reserved)
 +      const reservation = own(c)
 +      reservation.release = true
-+      const sql = Sql(reservation.enqueue)
++      const sql = Sql(q => reservation.enqueue(issued(q)))
 +      sql.release = reservation.releaseConnection
 +      sql.discard = reservation.discard
 +      sql.cancelAndDiscard = reservation.cancelAndDiscard
@@ -1674,7 +1674,7 @@ index f09c61c..11673ee 100644
 +            return opening.then(() => handler(q), q.reject)
 +          }
 +        }
-+        reservation.enqueue(q)
++        reservation.enqueue(issued(q))
        }
      }
  
@@ -1689,14 +1689,23 @@ index f09c61c..11673ee 100644
      }
    }
  
-@@ -330,15 +612,144 @@ function Postgres(a, b) {
+@@ -326,19 +608,162 @@ function Postgres(a, b) {
+     return new Parameter(x, type || (x.length ? inferType(x) || 25 : 0), options.shared.typeArrayMap)
+   }
+ 
++  function issued(query) {
++    query.onsent = Postgres.onquery && Postgres.onquery()
++    return query
++  }
++
+   function handler(query) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
 +    if (query.cancelled)
 +      return
 +
-+    query.onsent = Postgres.onquery && Postgres.onquery()
++    issued(query)
 +
 +    if (outOfReach())
 +      return awaitServer(query)
@@ -1730,29 +1739,37 @@ index f09c61c..11673ee 100644
 +  // OUTAGE_PAUSE of a failure is refused at once. None of them was sent. The first dial that gets through serves whoever
 +  // waits and ends the outage.
 +  function awaitServer(query) {
-+    const now = performance.now()
-+    if (!connecting.length && !redial) {
-+      if (!closed.length || (!young() && now - outage.at < OUTAGE_PAUSE))
-+        return refuse(query)
-+      looking = now
-+      clearTimeout(waitTimer)
-+      waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT)
-+      queries.push(query)
-+      return look()
-+    }
-+    if (now - looking > OUTAGE_WAIT)
++    const resting = !young() && performance.now() - outage.at < OUTAGE_PAUSE
++    if (connecting.length ? outwaited : !redial && (resting || !closed.length))
 +      return refuse(query)
 +    queries.push(query)
++    look()
 +  }
 +
++  // Whoever waits in `queries` while no connection is live has waitTimer running, and with it a dial or the timer of the
++  // next one. Every place that could leave someone waiting without either comes through here.
 +  function look() {
-+    redial = null
-+    if (!queries.length || connecting.length || !closed.length)
++    if (ending || !queries.length || connected())
 +      return
-+    const rest = outage.at + OUTAGE_REDIAL - performance.now()
-+    if (rest > 0)
-+      return redial = setTimeout(look, rest)
++    waitTimer = waitTimer || setTimeout(refuseWaiting, OUTAGE_WAIT)
++    if (redial || connecting.length || !closed.length)
++      return
++    const rest = outage.error ? outage.at + OUTAGE_REDIAL - performance.now() : 0
++    rest > 0
++      ? redial = setTimeout(() => (redial = null, look()), rest)
++      : dial()
++  }
++
++  // A dial for whoever waits, not for one statement.
++  function dial() {
++    outwaited = false
 +    connect(closed.shift(), { reserve: () => { /* noop */ }, reject: () => { /* noop */ } }, true)
++  }
++
++  function stopLooking() {
++    clearTimeout(waitTimer)
++    clearTimeout(redial)
++    waitTimer = redial = null
 +  }
 +
 +  function young() {
@@ -1769,16 +1786,17 @@ index f09c61c..11673ee 100644
 +  }
 +
 +  function refuse(query) {
-+    query.reject(Object.assign(new Error(outage.error.message), outage.error))
++    query.reject(outage.error
++      ? Object.assign(new Error(outage.error.message), outage.error)
++      : Errors.connection('CONNECTION_ENDED', options))
 +  }
 +
 +  function refuseWaiting() {
-+    clearTimeout(waitTimer)
-+    clearTimeout(redial)
-+    redial = null
-+    if (!outage.error || connected())
-+      return
-+    outage.at = performance.now()
++    stopLooking()
++    // Another pool found the server meanwhile; one that is being ended looks no further.
++    if (connected() || !outage.error && !ending)
++      return look()
++    outwaited = connecting.length > 0
 +    while (queries.length)
 +      refuse(queries.shift())
 +  }
@@ -1838,7 +1856,7 @@ index f09c61c..11673ee 100644
    }
  
    function go(c, query) {
-@@ -351,7 +762,7 @@ function Postgres(a, b) {
+@@ -351,7 +776,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1847,7 +1865,7 @@ index f09c61c..11673ee 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,10 +773,34 @@ function Postgres(a, b) {
+@@ -362,10 +787,34 @@ function Postgres(a, b) {
      })
    }
  
@@ -1882,7 +1900,7 @@ index f09c61c..11673ee 100644
      await 1
      let timer
      return ending = Promise.race([
-@@ -388,9 +823,9 @@ function Postgres(a, b) {
+@@ -388,9 +837,9 @@ function Postgres(a, b) {
      resolve()
    }
  
@@ -1894,7 +1912,7 @@ index f09c61c..11673ee 100644
      return c
    }
  
-@@ -398,35 +833,196 @@ function Postgres(a, b) {
+@@ -398,35 +847,193 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -1907,10 +1925,15 @@ index f09c61c..11673ee 100644
 +    return true
 +  }
 +
-+  function onlive() {
-+    clearTimeout(waitTimer)
++  function onlive(initial) {
++    stopLooking()
 +    reached = true
++    outwaited = false
 +    outage.error = null
++    // One dial found the server for everyone; the others who waited get theirs now, as whoever has this one may keep it:
++    // the first who waits, or the statement it was dialed for.
++    for (let more = queries.length - (initial.reserve ? 1 : 0); more-- > 0 && closed.length && !ending;)
++      dial()
 +  }
 +
 +  function onopen(c, released) {
@@ -1965,8 +1988,9 @@ index f09c61c..11673ee 100644
 +    try {
 +      options.onstuck && options.onstuck(info)
 +    } catch (_) {}
-+  }
-+
+   }
+ 
+-  function onclose(c, e) {
 +  // GBrain: a connection whose answers no longer match its statements leaves rotation before its socket closes.
 +  function ondesync(c, info) {
 +    c.queue !== ended && move(c, ended)
@@ -1984,9 +2008,8 @@ index f09c61c..11673ee 100644
 +      options.onpoisoned && options.onpoisoned(String.fromCharCode(c.status))
 +    } catch (_) {}
 +    c.terminate()
-   }
- 
--  function onclose(c, e) {
++  }
++
 +  function onclose(c, e, unreachable) {
      move(c, closed)
 +    const reservation = c.reserved
@@ -2007,18 +2030,10 @@ index f09c61c..11673ee 100644
 +        queries.shift().reject(Errors.connection('CONNECTION_ENDED', options))
 +      return
 +    }
-+    if (lost) {
-+      if (!queries.length || !connecting.length && !young())
-+        return refuseWaiting()
-+      if (performance.now() - looking > OUTAGE_WAIT) {
-+        looking = performance.now()
-+        clearTimeout(waitTimer)
-+        waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT)
-+      }
++    if (lost && !connecting.length && !young())
++      return refuseWaiting()
++    if (outOfReach())
 +      return look()
-+    }
-+    if (outage.error && !connected())
-+      return
 +    if (queries.length) {
 +      const query = queries.peek()
 +      connect(c, query.reserve ? query : queries.shift())
@@ -2096,7 +2111,7 @@ index f09c61c..11673ee 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +1036,30 @@ function parseOptions(a, b) {
+@@ -440,19 +1047,30 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -2131,7 +2146,7 @@ index f09c61c..11673ee 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +1075,9 @@ function parseOptions(a, b) {
+@@ -468,6 +1086,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -2141,7 +2156,7 @@ index f09c61c..11673ee 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +1094,26 @@ function parseOptions(a, b) {
+@@ -484,18 +1105,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -2170,7 +2185,7 @@ index f09c61c..11673ee 100644
      ...mergeUserTypes(o.types)
    }
  }
-@@ -509,7 +1127,7 @@ function tsa(o, url, env) {
+@@ -509,7 +1138,7 @@ function tsa(o, url, env) {
  }
  
  function backoff(retries) {
@@ -2179,7 +2194,7 @@ index f09c61c..11673ee 100644
  }
  
  function max_lifetime() {
-@@ -558,6 +1176,34 @@ function parseUrl(url) {
+@@ -558,6 +1187,34 @@ function parseUrl(url) {
    }
  }
  
@@ -2297,7 +2312,7 @@ index 0578284..e80a868 100644
  
    return '$' + (types.push(
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccd..4054b98 100644
+index 1b1cccd..8da8c2f 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -5,7 +5,7 @@ import Stream from 'stream'
@@ -3062,7 +3077,7 @@ index 1b1cccd..4054b98 100644
      if (initial) {
 +      noteRoundTrip(performance.now() - startupAt)
 +      connection.live = true
-+      onlive()
++      onlive(initial)
        if (target_session_attrs) {
          if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
            return fetchState()
@@ -3549,7 +3564,7 @@ index 1b1cccd..4054b98 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/src/index.js b/src/index.js
-index c7fba3d..a2fdef4 100644
+index c7fba3d..82dcdff 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -27,6 +27,7 @@ import largeObject from './large.js'
@@ -3590,7 +3605,7 @@ index c7fba3d..a2fdef4 100644
 +
 +  let reached = false
 +    , tried = false
-+    , looking = 0
++    , outwaited = false
 +    , waitTimer = null
 +    , redial = null
  
@@ -3831,7 +3846,7 @@ index c7fba3d..a2fdef4 100644
 +      move(c, reserved)
 +      const reservation = own(c)
 +      reservation.release = true
-+      const sql = Sql(reservation.enqueue)
++      const sql = Sql(q => reservation.enqueue(issued(q)))
 +      sql.release = reservation.releaseConnection
 +      sql.discard = reservation.discard
 +      sql.cancelAndDiscard = reservation.cancelAndDiscard
@@ -3972,7 +3987,7 @@ index c7fba3d..a2fdef4 100644
 +            return opening.then(() => handler(q), q.reject)
 +          }
 +        }
-+        reservation.enqueue(q)
++        reservation.enqueue(issued(q))
        }
      }
  
@@ -3987,14 +4002,23 @@ index c7fba3d..a2fdef4 100644
      }
    }
  
-@@ -330,15 +612,144 @@ function Postgres(a, b) {
+@@ -326,19 +608,162 @@ function Postgres(a, b) {
+     return new Parameter(x, type || (x.length ? inferType(x) || 25 : 0), options.shared.typeArrayMap)
+   }
+ 
++  function issued(query) {
++    query.onsent = Postgres.onquery && Postgres.onquery()
++    return query
++  }
++
+   function handler(query) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
 +    if (query.cancelled)
 +      return
 +
-+    query.onsent = Postgres.onquery && Postgres.onquery()
++    issued(query)
 +
 +    if (outOfReach())
 +      return awaitServer(query)
@@ -4028,29 +4052,37 @@ index c7fba3d..a2fdef4 100644
 +  // OUTAGE_PAUSE of a failure is refused at once. None of them was sent. The first dial that gets through serves whoever
 +  // waits and ends the outage.
 +  function awaitServer(query) {
-+    const now = performance.now()
-+    if (!connecting.length && !redial) {
-+      if (!closed.length || (!young() && now - outage.at < OUTAGE_PAUSE))
-+        return refuse(query)
-+      looking = now
-+      clearTimeout(waitTimer)
-+      waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT)
-+      queries.push(query)
-+      return look()
-+    }
-+    if (now - looking > OUTAGE_WAIT)
++    const resting = !young() && performance.now() - outage.at < OUTAGE_PAUSE
++    if (connecting.length ? outwaited : !redial && (resting || !closed.length))
 +      return refuse(query)
 +    queries.push(query)
++    look()
 +  }
 +
++  // Whoever waits in `queries` while no connection is live has waitTimer running, and with it a dial or the timer of the
++  // next one. Every place that could leave someone waiting without either comes through here.
 +  function look() {
-+    redial = null
-+    if (!queries.length || connecting.length || !closed.length)
++    if (ending || !queries.length || connected())
 +      return
-+    const rest = outage.at + OUTAGE_REDIAL - performance.now()
-+    if (rest > 0)
-+      return redial = setTimeout(look, rest)
++    waitTimer = waitTimer || setTimeout(refuseWaiting, OUTAGE_WAIT)
++    if (redial || connecting.length || !closed.length)
++      return
++    const rest = outage.error ? outage.at + OUTAGE_REDIAL - performance.now() : 0
++    rest > 0
++      ? redial = setTimeout(() => (redial = null, look()), rest)
++      : dial()
++  }
++
++  // A dial for whoever waits, not for one statement.
++  function dial() {
++    outwaited = false
 +    connect(closed.shift(), { reserve: () => { /* noop */ }, reject: () => { /* noop */ } }, true)
++  }
++
++  function stopLooking() {
++    clearTimeout(waitTimer)
++    clearTimeout(redial)
++    waitTimer = redial = null
 +  }
 +
 +  function young() {
@@ -4067,16 +4099,17 @@ index c7fba3d..a2fdef4 100644
 +  }
 +
 +  function refuse(query) {
-+    query.reject(Object.assign(new Error(outage.error.message), outage.error))
++    query.reject(outage.error
++      ? Object.assign(new Error(outage.error.message), outage.error)
++      : Errors.connection('CONNECTION_ENDED', options))
 +  }
 +
 +  function refuseWaiting() {
-+    clearTimeout(waitTimer)
-+    clearTimeout(redial)
-+    redial = null
-+    if (!outage.error || connected())
-+      return
-+    outage.at = performance.now()
++    stopLooking()
++    // Another pool found the server meanwhile; one that is being ended looks no further.
++    if (connected() || !outage.error && !ending)
++      return look()
++    outwaited = connecting.length > 0
 +    while (queries.length)
 +      refuse(queries.shift())
 +  }
@@ -4136,7 +4169,7 @@ index c7fba3d..a2fdef4 100644
    }
  
    function go(c, query) {
-@@ -351,7 +762,7 @@ function Postgres(a, b) {
+@@ -351,7 +776,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -4145,7 +4178,7 @@ index c7fba3d..a2fdef4 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,10 +773,34 @@ function Postgres(a, b) {
+@@ -362,10 +787,34 @@ function Postgres(a, b) {
      })
    }
  
@@ -4180,7 +4213,7 @@ index c7fba3d..a2fdef4 100644
      await 1
      let timer
      return ending = Promise.race([
-@@ -388,9 +823,9 @@ function Postgres(a, b) {
+@@ -388,9 +837,9 @@ function Postgres(a, b) {
      resolve()
    }
  
@@ -4192,7 +4225,7 @@ index c7fba3d..a2fdef4 100644
      return c
    }
  
-@@ -398,35 +833,196 @@ function Postgres(a, b) {
+@@ -398,35 +847,193 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -4205,10 +4238,15 @@ index c7fba3d..a2fdef4 100644
 +    return true
 +  }
 +
-+  function onlive() {
-+    clearTimeout(waitTimer)
++  function onlive(initial) {
++    stopLooking()
 +    reached = true
++    outwaited = false
 +    outage.error = null
++    // One dial found the server for everyone; the others who waited get theirs now, as whoever has this one may keep it:
++    // the first who waits, or the statement it was dialed for.
++    for (let more = queries.length - (initial.reserve ? 1 : 0); more-- > 0 && closed.length && !ending;)
++      dial()
 +  }
 +
 +  function onopen(c, released) {
@@ -4263,8 +4301,9 @@ index c7fba3d..a2fdef4 100644
 +    try {
 +      options.onstuck && options.onstuck(info)
 +    } catch (_) {}
-+  }
-+
+   }
+ 
+-  function onclose(c, e) {
 +  // GBrain: a connection whose answers no longer match its statements leaves rotation before its socket closes.
 +  function ondesync(c, info) {
 +    c.queue !== ended && move(c, ended)
@@ -4282,9 +4321,8 @@ index c7fba3d..a2fdef4 100644
 +      options.onpoisoned && options.onpoisoned(String.fromCharCode(c.status))
 +    } catch (_) {}
 +    c.terminate()
-   }
- 
--  function onclose(c, e) {
++  }
++
 +  function onclose(c, e, unreachable) {
      move(c, closed)
 +    const reservation = c.reserved
@@ -4305,18 +4343,10 @@ index c7fba3d..a2fdef4 100644
 +        queries.shift().reject(Errors.connection('CONNECTION_ENDED', options))
 +      return
 +    }
-+    if (lost) {
-+      if (!queries.length || !connecting.length && !young())
-+        return refuseWaiting()
-+      if (performance.now() - looking > OUTAGE_WAIT) {
-+        looking = performance.now()
-+        clearTimeout(waitTimer)
-+        waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT)
-+      }
++    if (lost && !connecting.length && !young())
++      return refuseWaiting()
++    if (outOfReach())
 +      return look()
-+    }
-+    if (outage.error && !connected())
-+      return
 +    if (queries.length) {
 +      const query = queries.peek()
 +      connect(c, query.reserve ? query : queries.shift())
@@ -4394,7 +4424,7 @@ index c7fba3d..a2fdef4 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +1036,30 @@ function parseOptions(a, b) {
+@@ -440,19 +1047,30 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -4429,7 +4459,7 @@ index c7fba3d..a2fdef4 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +1075,9 @@ function parseOptions(a, b) {
+@@ -468,6 +1086,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -4439,7 +4469,7 @@ index c7fba3d..a2fdef4 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +1094,26 @@ function parseOptions(a, b) {
+@@ -484,18 +1105,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -4468,7 +4498,7 @@ index c7fba3d..a2fdef4 100644
      ...mergeUserTypes(o.types)
    }
  }
-@@ -509,7 +1127,7 @@ function tsa(o, url, env) {
+@@ -509,7 +1138,7 @@ function tsa(o, url, env) {
  }
  
  function backoff(retries) {
@@ -4477,7 +4507,7 @@ index c7fba3d..a2fdef4 100644
  }
  
  function max_lifetime() {
-@@ -558,6 +1176,34 @@ function parseUrl(url) {
+@@ -558,6 +1187,34 @@ function parseUrl(url) {
    }
  }
  

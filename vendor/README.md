@@ -223,7 +223,8 @@ statements hung for minutes. With the patch:
   share. One dial at a time then looks for the server and the statements wait for
   it. For the first 2 s they stay through refused dials, so a quick restart is
   ridden out. After that they get the dial's error, or wait 2 s at most. None of
-  them was sent. The first dial that gets through ends the outage.
+  them was sent. The first dial that gets through ends the outage, and the others
+  who waited then get a dial each. Whoever waits always has a dial or a timer.
 - A pool whose own first dial hasn't failed always dials for itself.
 - The pause between dials grows to 1 s, not 20.
 - `silence_timeout` (seconds, off by default; GBrain uses 5): when a statement has

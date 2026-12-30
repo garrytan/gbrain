@@ -46,6 +46,14 @@ describe('without a database', () => {
     }
   });
 
+  test('a stdio call whose source cannot be read is not given the default one, whatever the network said', async () => {
+    for (const code of ['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'CONNECT_TIMEOUT']) {
+      const down = Object.assign(new Error(`connect ${code} 127.0.0.1:5432`), { code, syscall: 'connect' });
+      const engine = new Proxy({}, { get: (_, key) => typeof key === 'symbol' ? undefined : async () => { throw down; } }) as BrainEngine;
+      expect((await withEnv({ GBRAIN_SOURCE: undefined }, () => resolveMcpStdioSourceScope(engine, '/'))).unread).toBeDefined();
+    }
+  });
+
   test('over HTTP a token that cannot be checked is not called a bad one, and the client is told about the outage', async () => {
     const answer = async (error: Error) => {
       const sent: { status?: number; body?: any; header?: string } = {};
@@ -157,6 +165,88 @@ if (testBackends().includes('postgres')) describe('postgres goes away', () => {
     expect(await requests(id)).toHaveLength(1);
     expect(await versions('notes/cut')).toBe(1);
   }, 120_000);
+
+  describe('whoever waits for a connection is answered', () => {
+    const pools: ReturnType<typeof postgres>[] = [];
+    const pool = async (max: number) => {
+      const sql = postgres(proxy.through(brain.databaseUrl), { max, silence_timeout: 1, inflight_timeout: 60, onnotice: () => {} });
+      pools.push(sql);
+      await sql`SELECT 1`;
+      return sql;
+    };
+    const within = (ms: number, work: Promise<unknown>) => Promise.race([work.then(() => 'done', () => 'refused'), Bun.sleep(ms).then(() => 'nothing')]);
+    afterEach(async () => { await Promise.all(pools.splice(0).map(sql => sql.end({ timeout: 0 }))); });
+
+    test('when the only connection went silent under another statement', async () => {
+      const sql = await pool(1);
+      const running = within(20_000, sql`SELECT pg_sleep(30)`);
+      await Bun.sleep(100);
+      const waiting = within(20_000, sql.reserve());
+      await proxy.fail('freeze');
+      expect(await Promise.all([running, waiting])).toEqual(['refused', 'refused']);
+    }, 40_000);
+
+    test('when another pool finds the server first', async () => {
+      for (const back of [1_750, 1_850, 1_950]) {
+        const [one, two] = [await pool(1), await pool(1)];
+        await proxy.fail('refuse');
+        await Bun.sleep(50);
+        const first = within(8_000, one`SELECT 1`);
+        await Bun.sleep(100);
+        const second = within(8_000, two`SELECT 1`);
+        await Bun.sleep(back - 100);
+        await proxy.restore();
+        expect(await Promise.all([first, second])).not.toContain('nothing');
+        expect(await within(3_000, one`SELECT 1`)).toBe('done');
+      }
+    }, 60_000);
+
+    test('when the pool is ended while another one finds the server', async () => {
+      const [one, two] = [await pool(1), await pool(1)];
+      await proxy.fail('refuse');
+      await Bun.sleep(50);
+      const waiting = within(6_000, one`SELECT 1`);
+      const other = within(6_000, two`SELECT 1`);
+      await Bun.sleep(100);
+      void one.end();
+      await Bun.sleep(300);
+      await proxy.restore();
+      expect(await other).toBe('done');
+      expect(await waiting).not.toBe('nothing');
+    }, 20_000);
+
+    test('when the connection back belongs to a transaction that waits for the next', async () => {
+      const [one, two] = [await pool(2), await pool(1)];
+      await proxy.fail('refuse');
+      await Bun.sleep(50);
+      await proxy.restore();
+      proxy.delay = 300;
+      try {
+        let next: Promise<unknown> | undefined;
+        const begun = within(8_000, one.begin(async () => { expect(await next).toBe('done'); }));
+        await Bun.sleep(50);
+        proxy.stopListening();
+        void within(4_000, two`SELECT 1`);
+        await Bun.sleep(50);
+        next = within(5_000, one`SELECT 1`);
+        await proxy.listen();
+        expect(await begun).toBe('done');
+      } finally { proxy.delay = 0; }
+    }, 20_000);
+
+    test('when the first connection back is kept by someone who waits for the next', async () => {
+      const sql = await pool(2);
+      await proxy.fail('refuse');
+      await Bun.sleep(50);
+      const reserved = sql.reserve();
+      const next = within(5_000, sql`SELECT 1`);
+      await Bun.sleep(400);
+      await proxy.restore();
+      const held = await reserved;
+      expect(await next).toBe('done');
+      held.release();
+    }, 20_000);
+  });
 
   test('a slow statement on a server that answers keeps running', async () => {
     const sql = postgres(proxy.through(brain.databaseUrl), { max: 1, silence_timeout: 1, inflight_timeout: 20, onnotice: () => {} });

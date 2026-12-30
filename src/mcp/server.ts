@@ -4,6 +4,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import type { BrainEngine } from '../core/engine.ts';
 import { OperationError, opError, type OperationMeta } from '../core/ops/contract.ts';
 import { transientDatabaseFailure } from '../core/persistence/transient-retry.ts';
+import { isDbAccessFailure } from '../core/pg-access-classify.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { VERSION } from '../version.ts';
@@ -158,7 +159,7 @@ export async function resolveMcpStdioSourceScope(
     const env = process.env.GBRAIN_SOURCE;
     return env && isValidSourceId(env)
       ? { sourceId: env, tier: 'env' }
-      : { sourceId: 'default', tier: 'seed_default', ...(transientDatabaseFailure(error) ? { unread: error } : {}) };
+      : { sourceId: 'default', tier: 'seed_default', ...(transientDatabaseFailure(error) || isDbAccessFailure(error) ? { unread: error } : {}) };
   }
 }
 

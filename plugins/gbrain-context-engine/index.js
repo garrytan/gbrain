@@ -21457,7 +21457,7 @@ function Postgres(a, b) {
   const options = parseOptions(a, b), subscribe = options.no_subscribe || Subscribe(Postgres, { ...options });
   let ending = false;
   const queries = WaitQueue(), connecting = queue_default(), reserved = queue_default(), closed = queue_default(), ended = queue_default(), open = queue_default(), busy = queue_default(), full = queue_default(), draining = queue_default(), queues = { connecting, reserved, closed, ended, open, busy, full }, outage = outageAt(options);
-  let reached = false, tried = false, looking = 0, waitTimer = null, redial = null;
+  let reached = false, tried = false, outwaited = false, waitTimer = null, redial = null;
   const connections = [...Array(options.max)].map(() => connection_default(options, queues, { onopen, onend, onclose, onstuck, ondesync, onunreachable, onunsent, onlive }));
   const sql = Sql(handler);
   Object.defineProperty(sql, "pool", {
@@ -21621,6 +21621,7 @@ function Postgres(a, b) {
     reservation.enqueue = (q) => {
       if (c.reserved !== reservation || releasing || discarding)
         return q.reject(Errors.generic("CONNECTION_CLOSED", "Connection is no longer owned"));
+      q.onsent = Postgres.onquery && Postgres.onquery();
       queue.push(q);
       pump();
     };
@@ -21908,28 +21909,29 @@ function Postgres(a, b) {
     claimsConnection(query) || dispatch();
   }
   function awaitServer(query) {
-    const now = performance.now();
-    if (!connecting.length && !redial) {
-      if (!closed.length || !young() && now - outage.at < OUTAGE_PAUSE)
-        return refuse(query);
-      looking = now;
-      clearTimeout(waitTimer);
-      waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT);
-      queries.push(query);
-      return look();
-    }
-    if (now - looking > OUTAGE_WAIT)
+    const resting = !young() && performance.now() - outage.at < OUTAGE_PAUSE;
+    if (connecting.length ? outwaited : !redial && (resting || !closed.length))
       return refuse(query);
     queries.push(query);
+    look();
   }
   function look() {
-    redial = null;
-    if (!queries.length || connecting.length || !closed.length)
+    if (ending || !queries.length || connected())
       return;
-    const rest = outage.at + OUTAGE_REDIAL - performance.now();
-    if (rest > 0)
-      return redial = setTimeout(look, rest);
+    waitTimer = waitTimer || setTimeout(refuseWaiting, OUTAGE_WAIT);
+    if (redial || connecting.length || !closed.length)
+      return;
+    const rest = outage.error ? outage.at + OUTAGE_REDIAL - performance.now() : 0;
+    rest > 0 ? redial = setTimeout(() => (redial = null, look()), rest) : dial();
+  }
+  function dial() {
+    outwaited = false;
     connect(closed.shift(), { reserve: () => {}, reject: () => {} }, true);
+  }
+  function stopLooking() {
+    clearTimeout(waitTimer);
+    clearTimeout(redial);
+    waitTimer = redial = null;
   }
   function young() {
     return performance.now() - outage.since < OUTAGE_WAIT;
@@ -21944,12 +21946,10 @@ function Postgres(a, b) {
     query.reject(Object.assign(new Error(outage.error.message), outage.error));
   }
   function refuseWaiting() {
-    clearTimeout(waitTimer);
-    clearTimeout(redial);
-    redial = null;
+    stopLooking();
     if (!outage.error || connected())
-      return;
-    outage.at = performance.now();
+      return look();
+    outwaited = connecting.length > 0;
     while (queries.length)
       refuse(queries.shift());
   }
@@ -22042,9 +22042,12 @@ function Postgres(a, b) {
     return true;
   }
   function onlive() {
-    clearTimeout(waitTimer);
+    stopLooking();
     reached = true;
+    outwaited = false;
     outage.error = null;
+    for (let more = queries.length;--more > 0 && closed.length && !ending; )
+      dial();
   }
   function onopen(c, released) {
     if (c.status && c.status !== 73 && (released || options.max !== 1))
@@ -22118,18 +22121,10 @@ function Postgres(a, b) {
         queries.shift().reject(Errors.connection("CONNECTION_ENDED", options));
       return;
     }
-    if (lost) {
-      if (!queries.length || !connecting.length && !young())
-        return refuseWaiting();
-      if (performance.now() - looking > OUTAGE_WAIT) {
-        looking = performance.now();
-        clearTimeout(waitTimer);
-        waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT);
-      }
+    if (lost && !connecting.length && !young())
+      return refuseWaiting();
+    if (outOfReach())
       return look();
-    }
-    if (outage.error && !connected())
-      return;
     if (queries.length) {
       const query = queries.peek();
       connect(c, query.reserve ? query : queries.shift());

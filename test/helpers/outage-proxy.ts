@@ -13,6 +13,8 @@ export class OutageProxy {
   private state: Outage | 'up' = 'up';
   private cut: { first: RegExp; last: RegExp; on?: Socket; done: () => void } | null = null;
   port = 0;
+  /** How long, in ms, each answer of the server is held back. */
+  delay = 0;
   constructor(private target: { host: string; port: number }) {}
 
   async listen(): Promise<void> {
@@ -50,7 +52,8 @@ export class OutageProxy {
 
   async close(): Promise<void> { this.stopListening(); this.drop(); }
 
-  private stopListening(): void { this.server?.close(); this.server = null; }
+  /** New connections are refused; the ones there stay. */
+  stopListening(): void { this.server?.close(); this.server = null; }
   private drop(): void { for (const socket of this.sockets) socket.destroy(); }
 
   private accept(client: Socket): void {
@@ -78,7 +81,11 @@ export class OutageProxy {
       }
       upstream.write(chunk);
     });
-    upstream.on('data', (chunk: Buffer) => { if (this.state !== 'freeze') client.write(chunk); });
+    upstream.on('data', (chunk: Buffer) => {
+      if (this.state === 'freeze') return;
+      if (this.delay) setTimeout(() => client.write(chunk), this.delay);
+      else client.write(chunk);
+    });
   }
 
   private track(socket: Socket): void {

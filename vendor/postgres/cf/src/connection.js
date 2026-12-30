@@ -967,7 +967,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     if (initial) {
       noteRoundTrip(performance.now() - startupAt)
       connection.live = true
-      onlive()
+      onlive(initial)
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState()

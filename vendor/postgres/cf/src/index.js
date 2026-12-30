@@ -72,7 +72,7 @@ function Postgres(a, b) {
 
   let reached = false
     , tried = false
-    , looking = 0
+    , outwaited = false
     , waitTimer = null
     , redial = null
 
@@ -421,7 +421,7 @@ function Postgres(a, b) {
       move(c, reserved)
       const reservation = own(c)
       reservation.release = true
-      const sql = Sql(reservation.enqueue)
+      const sql = Sql(q => reservation.enqueue(issued(q)))
       sql.release = reservation.releaseConnection
       sql.discard = reservation.discard
       sql.cancelAndDiscard = reservation.cancelAndDiscard
@@ -576,7 +576,7 @@ function Postgres(a, b) {
             return opening.then(() => handler(q), q.reject)
           }
         }
-        reservation.enqueue(q)
+        reservation.enqueue(issued(q))
       }
     }
 
@@ -609,6 +609,11 @@ function Postgres(a, b) {
     return new Parameter(x, type || (x.length ? inferType(x) || 25 : 0), options.shared.typeArrayMap)
   }
 
+  function issued(query) {
+    query.onsent = Postgres.onquery && Postgres.onquery()
+    return query
+  }
+
   function handler(query) {
     if (ending)
       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
@@ -616,7 +621,7 @@ function Postgres(a, b) {
     if (query.cancelled)
       return
 
-    query.onsent = Postgres.onquery && Postgres.onquery()
+    issued(query)
 
     if (outOfReach())
       return awaitServer(query)
@@ -646,29 +651,37 @@ function Postgres(a, b) {
   // OUTAGE_PAUSE of a failure is refused at once. None of them was sent. The first dial that gets through serves whoever
   // waits and ends the outage.
   function awaitServer(query) {
-    const now = performance.now()
-    if (!connecting.length && !redial) {
-      if (!closed.length || (!young() && now - outage.at < OUTAGE_PAUSE))
-        return refuse(query)
-      looking = now
-      clearTimeout(waitTimer)
-      waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT)
-      queries.push(query)
-      return look()
-    }
-    if (now - looking > OUTAGE_WAIT)
+    const resting = !young() && performance.now() - outage.at < OUTAGE_PAUSE
+    if (connecting.length ? outwaited : !redial && (resting || !closed.length))
       return refuse(query)
     queries.push(query)
+    look()
   }
 
+  // Whoever waits in `queries` while no connection is live has waitTimer running, and with it a dial or the timer of the
+  // next one. Every place that could leave someone waiting without either comes through here.
   function look() {
-    redial = null
-    if (!queries.length || connecting.length || !closed.length)
+    if (ending || !queries.length || connected())
       return
-    const rest = outage.at + OUTAGE_REDIAL - performance.now()
-    if (rest > 0)
-      return redial = setTimeout(look, rest)
+    waitTimer = waitTimer || setTimeout(refuseWaiting, OUTAGE_WAIT)
+    if (redial || connecting.length || !closed.length)
+      return
+    const rest = outage.error ? outage.at + OUTAGE_REDIAL - performance.now() : 0
+    rest > 0
+      ? redial = setTimeout(() => (redial = null, look()), rest)
+      : dial()
+  }
+
+  // A dial for whoever waits, not for one statement.
+  function dial() {
+    outwaited = false
     connect(closed.shift(), { reserve: () => { /* noop */ }, reject: () => { /* noop */ } }, true)
+  }
+
+  function stopLooking() {
+    clearTimeout(waitTimer)
+    clearTimeout(redial)
+    waitTimer = redial = null
   }
 
   function young() {
@@ -685,16 +698,17 @@ function Postgres(a, b) {
   }
 
   function refuse(query) {
-    query.reject(Object.assign(new Error(outage.error.message), outage.error))
+    query.reject(outage.error
+      ? Object.assign(new Error(outage.error.message), outage.error)
+      : Errors.connection('CONNECTION_ENDED', options))
   }
 
   function refuseWaiting() {
-    clearTimeout(waitTimer)
-    clearTimeout(redial)
-    redial = null
-    if (!outage.error || connected())
-      return
-    outage.at = performance.now()
+    stopLooking()
+    // Another pool found the server meanwhile; one that is being ended looks no further.
+    if (connected() || !outage.error && !ending)
+      return look()
+    outwaited = connecting.length > 0
     while (queries.length)
       refuse(queries.shift())
   }
@@ -842,10 +856,15 @@ function Postgres(a, b) {
     return true
   }
 
-  function onlive() {
-    clearTimeout(waitTimer)
+  function onlive(initial) {
+    stopLooking()
     reached = true
+    outwaited = false
     outage.error = null
+    // One dial found the server for everyone; the others who waited get theirs now, as whoever has this one may keep it:
+    // the first who waits, or the statement it was dialed for.
+    for (let more = queries.length - (initial.reserve ? 1 : 0); more-- > 0 && closed.length && !ending;)
+      dial()
   }
 
   function onopen(c, released) {
@@ -938,18 +957,10 @@ function Postgres(a, b) {
         queries.shift().reject(Errors.connection('CONNECTION_ENDED', options))
       return
     }
-    if (lost) {
-      if (!queries.length || !connecting.length && !young())
-        return refuseWaiting()
-      if (performance.now() - looking > OUTAGE_WAIT) {
-        looking = performance.now()
-        clearTimeout(waitTimer)
-        waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT)
-      }
+    if (lost && !connecting.length && !young())
+      return refuseWaiting()
+    if (outOfReach())
       return look()
-    }
-    if (outage.error && !connected())
-      return
     if (queries.length) {
       const query = queries.peek()
       connect(c, query.reserve ? query : queries.shift())
