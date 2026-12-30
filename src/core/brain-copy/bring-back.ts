@@ -13,6 +13,7 @@ import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, isHoldingSlug, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows } from '../facts-fence.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { explicitMarkdownTitle, findTimelineSplitIndex, parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../markdown.ts';
@@ -252,6 +253,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       else if (git.has(at) || !isOne) brought.differences.push({ name, how: `${said}. The next save of the page makes that valid again, so strike its row out in the page's file, or forget it`, what: 'held' });
       else await save('put_page', at, { content, force: true, allow_empty: true });
     } catch (e) {
+      rethrowCapabilityRefusal(e);
       if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
       brought.differences.push({ name, how: `its facts table still has a fact that was replaced on the Rust engine, and this brain can't change it: ${e.message}`, what: 'held' });
     }
