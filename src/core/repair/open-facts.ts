@@ -25,6 +25,9 @@
  * and tier; elsewhere the page import does not re-project the fence, so the row is opened in place in the same
  * transaction, before a file in the source's checkout is written, and a row the locked recheck keeps private rolls the
  * whole page write back (`revision_conflict`). Anything not opened is reported `fact_left_private` with its reason and next step, never as applied.
+ * writesOf decides the write by where the fact is, not by its class: a transcript lane's fact that its page's table states
+ * is opened there, since the next save of the page would close it again (#14900), and one page's rows go in writes of
+ * FENCE_GROUP_MAX, so each stays inside a publication's statement time and other saves get in between (#11880).
  *
  * Every write is recorded ahead in the CLI's ledger (an `intent` line, then a `committed` line naming the facts it
  * changed). `--undo <ledger>` previews the facts the ledger opened that are still world and unchanged (skipping one
@@ -36,6 +39,7 @@ import type { BrainEngine } from '../engine.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { setFactRowVisibility } from '../facts/fence-in-place.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
+import { fenceRefKey, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { factOnMemberPageSql, factPageReasons, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
@@ -62,6 +66,8 @@ export const OPEN_FACTS_WINDOW_MAX = 10_000;
 export const OPEN_FACTS_DEFAULT_CLASSES: readonly string[] = ['fenced', 'unfenced'];
 /** Ids one database-only write carries. */
 const GROUP_MAX = 500;
+/** Rows of a page's facts table one write opens or closes: each is moved twice, vector index included, within a publication's 5 s per statement. */
+export const FENCE_GROUP_MAX = 100;
 /** The slug a database-only write of facts with no holding page is admitted under. */
 const UNPAGED_SLUG = 'memory/unattributed';
 const bounded = { timeoutMs: PLAN_STATEMENT_MS };
@@ -160,6 +166,32 @@ function groupRows(mode: Group['mode'], sel: Selection, rows: PlannedRow[], uppe
     group.facts.push({ id: row.id, row_num: row.row_num, fact: row.fact, source: row.source, entity_slug: row.entity_slug, holder: row.holder });
   }
   return groups;
+}
+
+/**
+ * The writes of the approved groups, in their order. The groups, and so the preview's hash, stay as they were approved; an
+ * item's cursor lies above the group before its own and reaches its group's index with the group's last write.
+ */
+async function writesOf(engine: BrainEngine, groups: readonly Group[]): Promise<Array<{ group: Group; at: number }>> {
+  const writes: Array<{ group: Group; at: number }> = [];
+  for (const [index, group] of groups.entries()) {
+    const stated = group.fence ? group.facts : await factsInTable(engine, group);
+    const inTable = new Set(stated.map(f => f.id));
+    const alone = group.facts.filter(f => !inTable.has(f.id));
+    const parts: Group[] = alone.length ? [{ ...group, facts: alone }] : [];
+    for (let at = 0; at < stated.length; at += FENCE_GROUP_MAX) parts.push({ ...group, fence: true, facts: stated.slice(at, at + FENCE_GROUP_MAX) });
+    writes.push(...parts.map((part, i) => ({ group: part, at: index - 1 + (i + 1) / parts.length })));
+  }
+  return writes;
+}
+
+/** The facts of a database-only group whose row the page's facts table still states at the visibility this run changes. */
+async function factsInTable(engine: BrainEngine, group: Group): Promise<FactRef[]> {
+  const numbered = group.facts.filter(f => f.row_num !== null && f.holder !== null);
+  const snapshot = numbered.length ? await engine.readPageSnapshot(group.slug, { sourceId: group.source_id }) : null;
+  if (!snapshot) return [];
+  const rows = await pageFenceRowKeys(engine, snapshot.page, group.slug, group.source_id);
+  return numbered.filter(f => rows.has(fenceRefKey({ ...f, visibility: group.mode === 'open' ? 'private' : 'world' })));
 }
 
 const md5 = (text: string) => createHash('md5').update(text).digest('hex');
@@ -272,7 +304,7 @@ export const openFactsRepair: RepairHandler = {
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
     const { sel, request } = selectionOf(scope, opts);
     const command = previewCommand(sel);
-    const toItems = (groups: Group[], hash: string): OpenItem[] => groups.map((group, index) => ({ cursor: { phase: 0, id: index }, source_id: group.source_id, slug: group.slug,
+    const toItems = async (groups: Group[], hash: string): Promise<OpenItem[]> => (await writesOf(engine, groups)).map(({ group, at }) => ({ cursor: { phase: 0, id: at }, source_id: group.source_id, slug: group.slug,
       chars: 0, action: `${group.mode === 'open' ? 'open' : 're-private'} ${group.facts.length} ${group.cls} fact(s)`, group, hash, ledger: request.ledger, brain_id: scope.brain_id }));
     if (opts?.apply) {
       if (!opts.expect) throw opError('invalid_params', 'gbrain repair open-facts --apply changes only the set a preview printed (opening a fact widens remote reads).',
@@ -286,13 +318,13 @@ export const openFactsRepair: RepairHandler = {
         const upper = approved.items[0]?.upper ?? null;
         if ((await planWindow(engine, sel, OPEN_FACTS_WINDOW_MAX + 1, upper)).some(row => !known.has(row.id))) throw previewChangedError(opts.expect, command);
       }
-      return { items: toItems(approved.items, opts.expect).filter(item => afterCursor(item.cursor, after)), preview_hash: opts.expect, residuals: {} };
+      return { items: (await toItems(approved.items, opts.expect)).filter(item => afterCursor(item.cursor, after)), preview_hash: opts.expect, residuals: {} };
     }
     if (sel.undo) {
       const { groups, skipped } = await planUndo(engine, scope, sel, request.ledger);
       const hash = previewHash(hashParts(scope, sel, groups, null));
       if (groups.length) await saveApprovedSet<Group>(engine, { command: 'open-facts', hash }, groups);
-      return { items: toItems(groups, hash), preview_hash: hash, residuals: {},
+      return { items: await toItems(groups, hash), preview_hash: hash, residuals: {},
         warnings: ['Re-privating restores the label only: anything a remote caller read while these facts were world stays read.',
           ...(request.ledger.unreadable ? [`${request.ledger.unreadable} ledger line(s) could not be read and are not planned.`] : [])],
         listing: listingOf(groups), details: { mode: 'undo', ledger: request.ledger.path, skipped, listed: groups.reduce((n, g) => n + g.facts.length, 0) } };
@@ -308,7 +340,7 @@ export const openFactsRepair: RepairHandler = {
     for (const row of window) if ((samples[row.cls] ??= []).length < 3) samples[row.cls]!.push(row.fact);
     const next = upper === null ? null : `${previewCommand({ ...sel, after: upper })}${opts?.limit ? ` --limit ${size}` : ''}`;
     const notNamed = Object.entries(counts?.eligible ?? {}).filter(([cls]) => !sel.classes.includes(cls));
-    return { items: toItems(groups, hash), preview_hash: hash,
+    return { items: await toItems(groups, hash), preview_hash: hash,
       residuals: Object.fromEntries(Object.entries(counts?.excluded ?? {}).map(([reason, n]) => [`left_private_${reason}`, n])),
       warnings: [
         'Opening a fact widens what remote callers that are not the brain owner can read, and that is one-way for anything they read before an undo. '

@@ -94,6 +94,7 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])
+        AND f.visibility IN ('private', 'world') AND gbrain_fact_fingerprint(f.fact) IN (SELECT gbrain_fact_fingerprint(claim) FROM unnest($3::text[]) AS claim)
         AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
       ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
   if (!prior.length) return rows;
