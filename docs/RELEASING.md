@@ -1605,17 +1605,22 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## OpenClaw plugin on ClawHub (manual, not released yet)
+## OpenClaw plugin on ClawHub
 
 [`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
 plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
-does not publish it. The first release and every later one need the owner's
-explicit go. Publish only once the stable release contains the plugin's own commit:
+does not publish it. Every release needs the owner's explicit go. Keep automatic
+publication off unless the owner explicitly authorizes recurring releases.
+
+### Manual release
+
+Publish only once the stable release contains the plugin's own commit:
 the plugin installs stable, and an older `gbrain call` still refuses `query`,
 `search` and `recall` beside a program with other provider keys. From a clean
 checkout of the release tag:
 
 ```bash
+bun install --frozen-lockfile --ignore-scripts
 bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
 clawhub package validate /tmp/gbrain-plugin/package
 clawhub package publish <that .tgz>                      # only with the go; validate leaves reports in the folder
@@ -1627,6 +1632,26 @@ ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as
 `gbrain upgrade` never runs `clawhub update gbrain` (#8464): that command updates
 a ClawHub *skill* named gbrain from any publisher, and we publish none, so it
 would install someone else's package.
+
+### Publishing on stable promotion (owner opt-in)
+
+1. Preview **Publish GBrain for OpenClaw** with `dry_run` checked. A push to
+   `openclaw-preview/**` also runs only a preview. Check the packed version
+   and the ClawHub dry run before enabling publication.
+2. With the owner's approval, have a ClawHub org admin bind `@gbrain/gbrain`
+   to `garrytan/gbrain`, caller `publish-openclaw.yml` (no environment).
+   No ClawHub token is stored in GitHub.
+3. Set the repository variable `OPENCLAW_AUTO_PUBLISH` to `true` to opt in.
+   Unset it to stop future dispatches. There is no backfill on enablement.
+
+Both promotion jobs dispatch on the immutable `stable-v<VERSION>` tag once
+that tag contains the publisher. No-op checks, backfills and rollbacks do not
+publish. The pack job checks the release and stable tags, `stable.json`, and
+the expected commit before handing the archive to ClawHub's trusted workflow.
+A publication failure does not undo the GBrain promotion. To retry, dispatch
+**Publish GBrain for OpenClaw** on that same tag with its full `expected_sha`
+and `dry_run` unchecked. Only the current forward promotion is eligible.
+An existing version from the same source is skipped; a mismatch fails.
 
 ## Plugin dist tree (codex/claude lanes)
 
