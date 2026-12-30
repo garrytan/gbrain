@@ -707,6 +707,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     intent: { ...callerIntent, reason, semantic_review: !ownPage && p.semantic_review !== false, ...(ownPage ? { member_page: ownPage } : {}), ...(ownerReach ? { owner_reach: true } : {}) }, authority,
     worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true }), waitLeft);
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
+  await emitReplacedNotice(ctx, sourceId);
   const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
   return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
 }
