@@ -7,30 +7,38 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 /// The key a name is stored and looked up under. Two spellings of one name share a key; names that share a key can still be different.
 pub fn name_key(name: &str) -> String {
-    // Unicode leaves plain letters as they are, and most names have nothing else.
-    if name.is_ascii() {
-        return spelled(name.chars());
+    let mut key = String::with_capacity(name.len());
+    let mut gap = false;
+    for c in name.chars() {
+        // Most letters are plain, and taking a letter apart is slow.
+        if c.is_ascii_alphanumeric() {
+            if gap && !key.is_empty() {
+                key.push(' ');
+            }
+            gap = false;
+            key.push(c.to_ascii_lowercase());
+        } else {
+            add(&mut key, &mut gap, c);
+        }
     }
-    // Korean is written in blocks that the split takes apart.
-    spelled(name.nfkd().filter(|c| !is_combining_mark(*c))).nfc().collect()
+    // Korean is written in blocks that `add` took apart.
+    if key.is_ascii() { key } else { key.nfc().collect() }
 }
 
-fn spelled(name: impl Iterator<Item = char>) -> String {
-    let mut key = String::with_capacity(name.size_hint().0);
-    let mut gap = false;
-    for c in name {
+fn add(key: &mut String, gap: &mut bool, c: char) {
+    for c in std::iter::once(c).nfkd().filter(|c| !is_combining_mark(*c)) {
         // Apostrophes sit inside a name: O'Neil and ONeil are one spelling, Smith-Jones and Smith Jones are another.
         if matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{2bc}' | '`' | '\u{ff07}') {
             continue;
         }
         if !c.is_alphanumeric() {
-            gap = true;
+            *gap = true;
             continue;
         }
-        if gap && !key.is_empty() {
+        if *gap && !key.is_empty() {
             key.push(' ');
         }
-        gap = false;
+        *gap = false;
         for c in c.to_lowercase().filter(|c| !is_combining_mark(*c)) {
             match folded(c) {
                 Some(plain) => key.push_str(plain),
@@ -38,7 +46,6 @@ fn spelled(name: impl Iterator<Item = char>) -> String {
             }
         }
     }
-    key
 }
 
 /// Letters that Unicode gives no plain form.
@@ -127,5 +134,7 @@ mod tests {
         assert_eq!(name_key("Алиса"), "алиса");
         assert_ne!(name_key("김서연"), name_key("김서현"));
         assert_eq!(name_key("...").as_str(), "");
+        // Plain letters go another way than the rest, also in the middle of a word.
+        assert_eq!(name_key("Zoe\u{308} O\u{2019}Neil-Łuk, 2nd ﬁle 김X"), "zoe oneil luk 2nd file 김x");
     }
 }

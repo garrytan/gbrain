@@ -97,10 +97,10 @@ impl<'a> Gate<'a> {
         self.snapshot.read_body(self.caller, u64::from(page))
     }
 
-    /// The page's passages by number.
-    pub fn passages(&self, page: u32) -> Result<Vec<String>> {
+    /// One of the page's passages, by number.
+    pub fn passage(&self, page: u32, number: u32) -> Result<Option<String>> {
         self.note(page)?;
-        Ok(self.snapshot.read_chunks(self.caller, u64::from(page))?.into_iter().map(|c| c.text).collect())
+        Ok(self.snapshot.read_chunk(self.caller, u64::from(page), u64::from(number))?.map(|c| c.text))
     }
 
     /// Facts of a page that another one replaced.
