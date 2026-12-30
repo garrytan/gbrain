@@ -81,6 +81,7 @@ impl Test {
                 push: Push::Never,
                 stay_out: Vec::new(),
                 left: Default::default(),
+                remote_had: Vec::new(),
             })
             .collect();
         let engine = engine::Options {
