@@ -34,7 +34,15 @@ function holdsOtherText(text: string): boolean {
   return beginIdx !== -1 && endIdx !== -1 && text.slice(beginIdx + FACTS_FENCE_BEGIN.length, endIdx).split('\n').some(line => line.trim() && !line.trimStart().startsWith('|'));
 }
 
-const states = (table: readonly ParsedFact[], row: FiledFact) => table.some(mine => mine.claim === row.fact && label(mine) === row.source);
+/**
+ * Whether `table` answers for `row`: it holds the fact, or strikes it. A struck row the page had before the save (`stored`) ended an earlier copy, which a
+ * correction or a repeated fact leaves, and says nothing about the fact that holds. So a strike counts at the fact's own number, or when it is one more than before.
+ */
+function states(table: readonly ParsedFact[], stored: readonly ParsedFact[], row: FiledFact): boolean {
+  const same = (rows: readonly ParsedFact[]) => rows.filter(mine => mine.claim === row.fact && label(mine) === row.source), mine = same(table);
+  const struck = (rows: readonly ParsedFact[]) => rows.filter(copy => !copy.active).length;
+  return mine.some(copy => copy.active || copy.rowNum === row.row_num) || struck(mine) > struck(same(stored));
+}
 
 interface PageText { compiled_truth: string; timeline: string }
 /**
@@ -45,12 +53,12 @@ interface PageText { compiled_truth: string; timeline: string }
 export interface SettledPageFacts { gone: ReadonlySet<number>; apart: ReadonlySet<number>; restore(page: PageText): Promise<void> }
 
 /** The added facts `table` leaves out, and whether its writer had the page's facts in front of it (see the module comment). */
-function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFact[], remembered: ReadonlySet<number>,
+function omittedAddedFacts(filed: readonly FiledFact[], table: readonly ParsedFact[], stored: readonly ParsedFact[], remembered: ReadonlySet<number>,
   visible: (row: FiledFact) => boolean, readable: (row: FiledFact) => boolean): { omitted: FiledFact[]; stated: boolean } {
   const labels = new Set(table.map(label));
   const own = (row: FiledFact) => !row.automatic && row.by_save && labels.has(row.source), ownLabels = new Set(filed.filter(own).map(row => row.source));
   const kept = (row: FiledFact) => remembered.has(row.id) || !row.automatic && (row.added || !own(row));
-  return { omitted: filed.filter(row => kept(row) && !(readable(row) && states(table, row))), stated: filed.some(row => visible(row) && !ownLabels.has(row.source) && states(table, row)) };
+  return { omitted: filed.filter(row => kept(row) && !(readable(row) && states(table, stored, row))), stated: filed.some(row => visible(row) && !ownLabels.has(row.source) && states(table, stored, row)) };
 }
 
 /**
@@ -75,13 +83,13 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   const held = (row: FiledFact) => row.visibility !== 'world' && before.has(fenceRefKey({ ...row, visibility: 'world' }));
   const gone = new Set(hidden ? (await goneAutomaticFacts(engine, { sourceId, slug, before: prior, after: page, writer: input.writer })).map(row => row.row_num) : []);
   const sent = tables(page, slug), rows = sent.flatMap(part => part.parsed.facts);
+  const stored = tables(fenceBody(prior as Parameters<typeof fenceBody>[0]), slug).flatMap(part => part.parsed.facts);
   const visible = (row: FiledFact) => !hidden || row.visibility === 'world';
   const readable = (row: FiledFact) => input.reads || visible(row);
-  const remembered = await rememberedIds(engine, sourceId, filed.filter(row => (row.automatic || !row.added) && !gone.has(row.row_num) && !(readable(row) && states(rows, row))).map(row => row.id));
-  const { omitted: added, stated } = omittedAddedFacts(filed, rows, remembered, visible, readable);
+  const remembered = await rememberedIds(engine, sourceId, filed.filter(row => (row.automatic || !row.added) && !gone.has(row.row_num) && !(readable(row) && states(rows, stored, row))).map(row => row.id));
+  const { omitted: added, stated } = omittedAddedFacts(filed, rows, stored, remembered, visible, readable);
   // The merge may give this save a table. Without one it retires only the gone facts, so every other one belongs in it.
   const absent = state === 'absent' ? filed.filter(row => !gone.has(row.row_num)) : added;
-  const stored = tables(fenceBody(prior as Parameters<typeof fenceBody>[0]), slug).flatMap(part => part.parsed.facts);
   const unchanged = (row: FiledFact) => { const at = (table: ParsedFact[]) => table.filter(have => have.rowNum === row.row_num), mine = at(rows); return mine.length === 1 && mine[0]!.active && mine[0]!.claim === row.fact && isDeepStrictEqual(mine, at(stored)); };
   const omitted = absent.filter(row => !(!input.forced && held(row) && readable(row) && filed.some(twin => twin.id !== row.id && twin.trusted && twin.fact === row.fact && unchanged(twin))));
   const seen = stated && !input.forced;
