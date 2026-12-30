@@ -13,7 +13,7 @@ import type { RepairItem } from './core.ts';
 export interface PendingRepair { index: number; item: RepairItem; request_id: string }
 export interface SettledRepair extends PendingRepair { state: string; error_code: string | null; error_message: string | null }
 
-/** Unresolved receipts one run keeps at once: half the principal's outstanding-request cap, at most 64. */
+/** Unresolved receipts one run keeps at once: one publication group, or half the principal's outstanding-request cap when that is less. */
 export async function repairAdmissionWindow(engine: BrainEngine): Promise<number> {
   return outstandingAdmissionWindow(engine);
 }
