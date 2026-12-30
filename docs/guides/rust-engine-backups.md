@@ -48,7 +48,7 @@ That also sets gbrain up for it if there is no `config.json`. Then set the keys 
 gbrain engine restore ~/brain --from ~/brain-backups --replace
 ```
 
-- What was purged, forgotten or made private since the backup stays so, as long as the brain that is there can still be read. If it can't, the command says so. A forgotten fact is taken out of its page's text again. What isn't possible, the command names.
+- What was purged, forgotten or made private since the backup stays so, as long as the brain that is there can still be read. If it can't, the command says so. A forgotten fact is taken out of its page's text again. The command names what those facts were about, what wasn't possible, and facts whose words you had asked to forget when it can't tell whether you meant these.
 - Your repositories stay at their newest commits, and so do the pages in them. A page whose file was deleted in Git since then stays deleted.
 - A private page that isn't in a repository and that you deleted since, but didn't purge, is there again.
 - What was saved since and is in no repository, such as a new private page, is only in the old folder. That stays beside the new one, and the command names it. Delete it once you don't need it.

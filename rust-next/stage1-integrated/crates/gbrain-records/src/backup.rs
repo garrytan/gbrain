@@ -8,6 +8,8 @@ use crate::beside::{self, AllWaiting, Beside, RESTORED_AS, Waiting};
 use crate::change::{names_of, stay_private};
 use crate::disk::{Io, open_private};
 use crate::engine::{Inner, Options};
+pub use crate::facts::Gone;
+use crate::facts::Since;
 use crate::log::Log;
 use crate::rows::{Body, Fact, Page};
 use crate::store::{
@@ -90,12 +92,22 @@ pub struct Living<'a> {
     pub line: String,
     pub now: Snapshot<'a>,
 }
+impl Snapshot<'_> {
+    /// The facts here that `now`, a later state of this brain, doesn't have, and whose words somebody asked to forget there.
+    pub fn gone_in(&self, now: &Snapshot) -> Result<Vec<(u64, Fact, Gone)>> {
+        Since { was: self.unchecked(), now: now.unchecked(), same_numbers: self.store.made() == now.store.made() }.gone()
+    }
+}
 /// What was in the backup and had been forgotten since.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Forgotten {
     /// Pages that were purged since: source and name.
     pub pages: Vec<String>,
     pub facts: usize,
+    /// Whom and what those facts were about: source and name.
+    pub facts_about: BTreeSet<String>,
+    /// Facts that are there, that the other brain didn't have any more, and whose words somebody asked to forget, perhaps about something else.
+    pub perhaps_forgotten: Vec<String>,
     /// Facts that are private again.
     #[serde(skip)]
     pub to_close: Vec<u64>,
@@ -242,7 +254,7 @@ impl Writer<'_> {
                     continue;
                 }
                 // One that was forgotten is left to the host: it takes the words out of the page too.
-                let same = there.is_here_as(id, &fact, self.r.is_on_private(&fact)?)?;
+                let same = Since { was: &self.r, now: there, same_numbers: self.made == living.store.made() }.as_now(id, &fact)?;
                 let subject = self.r.subject_of(&fact)?;
                 if same.iter().any(|f| !f.is_private()) || same.is_empty() && !self.r.stays_private(&fact, &subject)? {
                     continue;

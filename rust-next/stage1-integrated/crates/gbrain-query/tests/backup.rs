@@ -801,7 +801,7 @@ fn what_was_forgotten_outside_of_git_doesnt_come_back_with_a_living_brain() {
     drop(running);
 
     let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
-    assert_eq!(back["forgotten_since"], json!({ "pages": ["team/titled", "team/goes"], "facts": 2, "private": [], "still_there": [], "still_open": [] }), "{back}");
+    assert_eq!(back["forgotten_since"], json!({ "pages": ["team/titled", "team/goes"], "facts": 2, "facts_about": ["team"], "perhaps_forgotten": [], "private": [], "still_there": [], "still_open": [] }), "{back}");
     let running = serve(d);
     let check = || {
         for who in ["olga", "bob"] {
@@ -1005,6 +1005,134 @@ fn what_git_brings_back_is_forgotten_too() {
         let all = all["recalled"]["facts"].as_array().unwrap();
         assert!(all.len() == 1 && all[0]["entity_slug"] == "people/alice", "{who}: {all:?}");
     }
+}
+
+/// What a page is called when a fact on it is forgotten isn't always what it was called in the backup.
+#[test]
+fn a_forgotten_fact_is_found_by_its_number_and_by_every_name_of_its_page() {
+    let d = folder("renamed");
+    let d = &d.0;
+    repository(d, "team");
+    repository(d, "vault");
+    brain(d, &[("team", "team"), ("vault", "vault")]);
+    let running = serve(d);
+    let fact = |text: &str, entity: &str, visibility: &str| {
+        let params = json!({ "fact": text, "provenance": "chat", "visibility": visibility, "entity": entity, "source_id": "team", "request_id": format!("{text} {entity}") });
+        done(ask(d, "olga", "team", "remember", &params))["id"].as_str().unwrap().to_owned()
+    };
+    let the = |dir: &Path, who: &str, word: &str| send(dir, &json!({ "op": "recall", "caller": { "member": who }, "ask": { "grep": word, "limit": 9 } }))["recalled"]["facts"].as_array().unwrap().clone();
+    let forget = |id: &str| done(ask(d, "olga", "team", "forget", &json!({ "id": id, "request_id": format!("forget {id}") })));
+    let commit = |why: &str| {
+        run("git", &d.join("team"), &["-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qam", why]);
+        send(d, &json!({ "op": "sync", "source": "team", "pull": false }));
+    };
+    put(d, "olga", "team", "diary", &format!("{PRIVATE}Dear diary.\n"));
+    for name in ["dora", "erik", "frida"] {
+        put(d, "olga", "team", &format!("people/{name}"), &format!("This is {name}, whom everybody in the town knows from the harbour.\n"));
+    }
+    fact("The ferry sinks.", "diary", "private");
+    fact("Likes tea.", "people/dora", "world");
+    fact("Plays chess.", "people/erik", "world");
+    let hers = fact("Plays chess.", "people/frida", "world");
+    in_git(d, "olga", "team", "Plays chess. people/frida");
+    said(d, &["backup", "brain", "--to", "kept"]);
+    run("cp", d, &["-r", "team", "lost"]);
+
+    let local = |params: Value| done(send(d, &json!({ "op": "do", "caller": { "local": true }, "key": { "program": "gbrain" }, "name": "move_page", "params": params })));
+    let to = json!({ "slug": "diary", "source_id": "team", "to": "vault" });
+    let with = |more: Value| {
+        let mut all = to.clone();
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        all
+    };
+    let seen = local(with(json!({ "preview": true })));
+    local(with(json!({ "expected_revision": seen["was"]["revision"], "request_id": "move" })));
+    put(d, "olga", "vault", "after", "It's there by now.\n");
+    in_git(d, "olga", "vault", "put after");
+    assert!(run("git", &d.join("vault"), &["ls-tree", "--name-only", "main"]).contains("diary.md"));
+    forget(the(d, "olga", "ferry")[0]["fact_id"].as_str().unwrap());
+    run("git", &d.join("team"), &["mv", "people/dora.md", "people/dora-smith.md"]);
+    commit("her name now");
+    forget(the(d, "olga", "tea")[0]["fact_id"].as_str().unwrap());
+    let page = d.join("team/people/erik.md");
+    let text = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, text.lines().filter(|l| !l.contains("chess")).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    commit("a row goes by hand");
+    forget(&hers);
+    assert_eq!(the(d, "olga", "chess"), [] as [Value; 0]);
+    drop(running);
+
+    std::fs::remove_dir_all(d.join("team")).unwrap();
+    std::fs::rename(d.join("lost"), d.join("team")).unwrap();
+    let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
+    let _running = serve(d);
+    for who in ["olga", "bob"] {
+        assert_eq!((the(d, who, "ferry"), the(d, who, "tea")), (vec![], vec![]), "{who}");
+        let chess = the(d, who, "chess");
+        assert!(chess.len() == 1 && chess[0]["entity_slug"] == "people/erik", "{who}: {chess:?}");
+    }
+    let since = &back["forgotten_since"];
+    assert_eq!((&since["facts"], &since["facts_about"], &since["still_there"]), (&json!(3), &json!(["team/diary", "team/people/dora", "team/people/frida"]), &json!([])), "{back}");
+    let perhaps = since["perhaps_forgotten"].as_array().unwrap();
+    assert!(perhaps.len() == 1 && perhaps[0].as_str().unwrap().ends_with(" about team/people/erik"), "{back}");
+}
+
+/// A store that is made again from Git gives new numbers, so another fact with the same words can have the number that this one had.
+#[test]
+fn the_number_of_a_fact_says_nothing_in_a_store_that_was_made_again() {
+    let d = folder("again");
+    let d = &d.0;
+    repository(d, "team");
+    brain(d, &[("team", "team")]);
+    let running = serve(d);
+    let fact = |text: &str, entity: &str, visibility: &str| {
+        let params = json!({ "fact": text, "provenance": "chat", "visibility": visibility, "entity": entity, "source_id": "team", "request_id": format!("{text} {entity} {visibility}") });
+        done(ask(d, "olga", "team", "remember", &params))["id"].as_str().unwrap().to_owned()
+    };
+    let the = |who: &str, word: &str| -> Vec<(String, String)> {
+        let all = send(d, &json!({ "op": "recall", "caller": { "member": who }, "ask": { "grep": word, "limit": 9 } }));
+        all["recalled"]["facts"].as_array().unwrap().iter().map(|f| (f["entity_slug"].as_str().unwrap().into(), f["fact_id"].as_str().unwrap().into())).collect()
+    };
+    let forget = |id: &str| done(ask(d, "olga", "team", "forget", &json!({ "id": id, "request_id": format!("forget {id}") })));
+    for name in ["people/charlie", "people/alice", "dora"] {
+        put(d, "olga", "team", name, &format!("This is {name}, whom everybody in the town knows from the harbour.\n"));
+    }
+    for name in ["people/charlie", "people/alice"] {
+        fact("Lives in Bergen.", name, "world");
+        in_git(d, "olga", "team", &format!("Lives in Bergen. {name} world"));
+    }
+    fact("Plays the violin.", "dora", "world");
+    in_git(d, "olga", "team", "Plays the violin. dora world");
+    said(d, &["backup", "brain", "--to", "kept"]);
+    run("git", &d.join("team"), &["mv", "dora.md", "people/dora.md"]);
+    run("git", &d.join("team"), &["-c", "user.name=p", "-c", "user.email=p@example.com", "commit", "-qam", "to the people"]);
+    drop(running);
+    let number = |who: &str| {
+        let brain = gbrain_query::brain::Brain::open(&d.join("brain")).unwrap();
+        let all = brain.records.now().unwrap().from_facts(|f| f.subject.clone()).unwrap();
+        all.into_iter().flatten().find(|f| f.1 == who).unwrap().0
+    };
+    let charlie = number("people/charlie");
+    std::fs::remove_file(d.join("brain/records.redb")).unwrap();
+    assert_eq!(number("people/alice"), charlie, "it's a test only if one has the number of the other");
+    let running = serve(d);
+    send(d, &json!({ "op": "sync", "source": "team", "pull": false }));
+    let copy = fact("Plays the violin.", "people/dora", "private");
+    forget(&copy);
+    std::fs::write(d.join("team/.git/index.lock"), "").unwrap();
+    forget(&the("olga", "Bergen").into_iter().find(|f| f.0 == "people/charlie").unwrap().1);
+    drop(running);
+    std::fs::remove_file(d.join("team/.git/index.lock")).unwrap();
+
+    let back = said(d, &["restore", "brain", "--from", "kept", "--replace"]);
+    let _running = serve(d);
+    for who in ["olga", "bob"] {
+        let (bergen, violin) = (the(who, "Bergen"), the(who, "violin"));
+        assert!(bergen.len() == 1 && bergen[0].0 == "people/alice", "{who}: {bergen:?}");
+        assert!(violin.len() == 1 && violin[0].0 == "people/dora", "{who}: {violin:?}");
+    }
+    let since = &back["forgotten_since"];
+    assert_eq!((&since["facts_about"], &since["perhaps_forgotten"]), (&json!(["team/people/charlie"]), &json!([])), "{back}");
 }
 
 /// Numbers that a restored brain gives aren't those that were given after the backup was made: a purge is noted under one.

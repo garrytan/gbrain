@@ -6,7 +6,7 @@ use crate::records::Records;
 use gbrain_git::mirror::{Branch, Mirror, checkout_of, has, size_of};
 use gbrain_records::LOGS;
 use gbrain_records::access::Caller;
-use gbrain_records::backup::{Forgotten, Living, put_back};
+use gbrain_records::backup::{Forgotten, Gone, Living, put_back};
 use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_no_room};
 use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
 use gbrain_records::disk::{Io, open_private, sync_dir};
@@ -368,9 +368,18 @@ fn forget_again(brain: &Brain, living: &Living, from: &str, forgotten: &mut Forg
     let ask = |name: &str, params: &Value| brain.command(Caller::local(), Key::default(), name, params);
     let fact = |id: u64| brain.records.store().snapshot()?.unchecked().get::<Fact>(id, 0);
     // Also what came with Git's commits.
-    let gone = brain.records.store().snapshot()?.unchecked().forgotten_in(living.now.unchecked())?;
-    forgotten.facts = gone.len();
-    for (id, was) in gone {
+    let gone = brain.records.store().snapshot()?.gone_in(&living.now)?;
+    for (id, was, how) in gone {
+        let about = match was.about_whom() {
+            "" => was.source.clone(),
+            whom => format!("{}/{whom}", was.source),
+        };
+        if matches!(how, Gone::Perhaps) {
+            forgotten.perhaps_forgotten.push(format!("{} about {about}", fact_id(brain.records.store(), id, &was)));
+            continue;
+        }
+        forgotten.facts += 1;
+        forgotten.facts_about.insert(about);
         // One can take others along.
         let Some(f) = fact(id)?.filter(|f| f.text == was.text) else { continue };
         let id = fact_id(brain.records.store(), id, &f);

@@ -12,7 +12,7 @@
 //! written, so one that was cut short has left files that nobody names. The next one removes them.
 
 use crate::disk::{Io, open_private, sync_dir};
-use crate::store::{Error, Result, lock, refuse};
+use crate::store::{Error, Result, lock_soon, refuse};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -304,7 +304,7 @@ impl Folder {
                 io.sync_all(&f)?;
             }
         }
-        let only = lock(&dir.join("lock"), "backup_running: another backup is being written into this folder")?;
+        let only = lock_soon(&dir.join("lock"), "backup_running: another backup is being written into this folder")?;
         let backups = Backups::read(dir)?;
         let brain = format!("{:032x}", of.brain);
         if backups.all.iter().any(|k| k.head.brain != brain) {

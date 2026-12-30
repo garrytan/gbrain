@@ -334,54 +334,8 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
-    /// A fact of an older state of this brain as it is here: the one with its number, or else those that say it about the same in the same source, on pages that
-    /// as many can read as its own. Numbers are given anew when the store is made again from Git.
-    pub(crate) fn is_here_as(&self, id: u64, was: &Fact, on_private: bool) -> Result<Vec<Fact>> {
-        if let Some(f) = self.is_it(id, was)? {
-            return Ok(vec![f]);
-        }
-        let words = exactly(&was.text);
-        let everybody = Subject { pages: BTreeSet::new(), names: ["*".to_owned()].into() };
-        let mut all = Vec::new();
-        for (_, f) in self.facts_saying(&was.source, &was.text, &everybody)? {
-            if exactly(&f.text) != words || f.about_whom() != was.about_whom() {
-                continue;
-            }
-            let page = self.get::<Page>(f.page, 0)?;
-            if page.is_none_or(|p| p.deleted_at.is_none() && p.is_private() == on_private) {
-                all.push(f);
-            }
-        }
-        Ok(all)
-    }
-    fn is_it(&self, id: u64, was: &Fact) -> Result<Option<Fact>> {
-        Ok(self.get::<Fact>(id, 0)?.filter(|f| exactly(&f.text) == exactly(&was.text)))
-    }
     pub(crate) fn is_on_private(&self, f: &Fact) -> Result<bool> {
         Ok(self.get::<Page>(f.page, 0)?.is_some_and(|p| p.is_private()))
-    }
-    /// The facts here that `living` doesn't have any more, a later state of this brain, and that somebody there asked to forget, wherever they were then and
-    /// whoever could read them.
-    pub fn forgotten_in(&self, living: &Self) -> Result<Vec<(u64, Fact)>> {
-        let mut withdrawn = BTreeMap::<_, Vec<_>>::new();
-        for w in living.all_withdrawals()? {
-            withdrawn.entry(w.fingerprint.clone()).or_default().push(w);
-        }
-        let mut all = Vec::new();
-        self.scan::<Fact>((0, 0), None, |id, _, f| {
-            let is_said = |w: &Withdrawal| Ok::<_, Error>(w.subject == "*" || self.subject_of(&f)?.is(&self.subject(&w.source, &w.subject)?));
-            let mut is = self.is_withdrawn(&f)?;
-            for w in [fingerprint(&f.text), first_fingerprint(&f.text)].iter().filter_map(|p| withdrawn.get(p)).flatten() {
-                is = is || is_said(w)?;
-            }
-            // With its own number it's there, whoever can read it.
-            let is_there = |l: &Fact| l.is_private() == f.is_private();
-            if is && living.is_it(id, &f)?.is_none() && !living.is_here_as(id, &f, self.is_on_private(&f)?)?.iter().any(is_there) {
-                all.push((id, f));
-            }
-            Ok(true)
-        })?;
-        Ok(all)
     }
     /// Facts with these words about this, whatever their punctuation. `*` is everything.
     fn facts_saying(
@@ -398,6 +352,71 @@ impl<T: Tables> Reader<T> {
                 all.push((id, f));
             }
         }
+        Ok(all)
+    }
+}
+
+/// An older state of a brain, and a newer one of the same.
+pub(crate) struct Since<'a, A, B> {
+    pub was: &'a Reader<A>,
+    pub now: &'a Reader<B>,
+    /// Neither was made again from Git in between, which gives new numbers.
+    pub same_numbers: bool,
+}
+/// What the newer one says about a fact of the older one that it doesn't have any more.
+pub enum Gone {
+    Forgotten,
+    /// Somebody asked to forget these words. It isn't known whether he meant this fact.
+    Perhaps,
+}
+impl<A: Tables, B: Tables> Since<'_, A, B> {
+    /// By number if that counts, and by every name that either of them knows.
+    fn is_one(&self, was: &Subject, now: &Subject) -> bool {
+        self.same_numbers && !was.pages.is_disjoint(&now.pages) || !was.names.is_disjoint(&now.names)
+    }
+    /// A fact of the older one as the newer one has it: under its number, or else those that say it about the same in the same source, on pages that as many can
+    /// read as its own.
+    pub fn as_now(&self, id: u64, was: &Fact) -> Result<Vec<Fact>> {
+        let words = exactly(&was.text);
+        if let Some(f) = self.now.get::<Fact>(id, 0)?.filter(|f| self.same_numbers && exactly(&f.text) == words) {
+            return Ok(vec![f]);
+        }
+        let everybody = Subject { pages: BTreeSet::new(), names: ["*".to_owned()].into() };
+        let (subject, on_private) = (self.was.subject_of(was)?, self.was.is_on_private(was)?);
+        let mut all = Vec::new();
+        for (_, f) in self.now.facts_saying(&was.source, &was.text, &everybody)? {
+            let page = self.now.get::<Page>(f.page, 0)?;
+            let is_as_open = page.is_none_or(|p| p.deleted_at.is_none() && p.is_private() == on_private);
+            if is_as_open && exactly(&f.text) == words && self.is_one(&subject, &self.now.subject_of(&f)?) {
+                all.push(f);
+            }
+        }
+        Ok(all)
+    }
+    /// The facts that the newer one doesn't have, and whose words somebody asked to forget, wherever they were then and whoever could read them.
+    pub fn gone(&self) -> Result<Vec<(u64, Fact, Gone)>> {
+        let mut withdrawn = BTreeMap::<_, Vec<_>>::new();
+        for w in self.now.all_withdrawals()? {
+            withdrawn.entry(w.fingerprint.clone()).or_default().push(w);
+        }
+        let mut all = Vec::new();
+        self.was.scan::<Fact>((0, 0), None, |id, _, f| {
+            let asked: Vec<_> = [fingerprint(&f.text), first_fingerprint(&f.text)].iter().filter_map(|p| withdrawn.get(p)).flatten().collect();
+            let mut is_meant = self.was.is_withdrawn(&f)?;
+            if !is_meant && asked.is_empty() {
+                return Ok(true);
+            }
+            let there = self.as_now(id, &f)?;
+            if there.iter().any(|now| now.is_private() == f.is_private()) {
+                return Ok(true);
+            }
+            let subject = self.was.subject_of(&f)?;
+            for w in asked {
+                is_meant = is_meant || w.subject == "*" || self.is_one(&subject, &self.now.subject(&w.source, &w.subject)?) || self.is_one(&subject, &self.was.subject(&w.source, &w.subject)?);
+            }
+            all.push((id, f, if is_meant { Gone::Forgotten } else { Gone::Perhaps }));
+            Ok(true)
+        })?;
         Ok(all)
     }
 }

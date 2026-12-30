@@ -745,11 +745,11 @@ pub(crate) fn lock(at: &Path, busy: &str) -> Result<File> {
     }
 }
 /// The same for a file that only one process has open. A program that this one has just started, such as Git, can hold it for a moment longer.
-fn lock_soon(at: &Path) -> Result<File> {
+pub(crate) fn lock_soon(at: &Path, busy: &str) -> Result<File> {
     let mut tries = 20;
     loop {
         tries -= 1;
-        match lock(at, "another process has this brain open") {
+        match lock(at, busy) {
             Err(Error::Refused(_)) if tries > 0 => std::thread::sleep(Duration::from_millis(10)),
             r => return r,
         }
@@ -758,7 +758,7 @@ fn lock_soon(at: &Path) -> Result<File> {
 /// One process at a time works in a brain's folder, also while its files are first made or replaced, so the lock is on a file that never is.
 pub(crate) fn only_one(dir: &Path) -> Result<File> {
     std::fs::create_dir_all(dir)?;
-    lock_soon(&dir.join("lock"))
+    lock_soon(&dir.join("lock"), "another process has this brain open")
 }
 pub(crate) fn rows_in(dir: &Path) -> PathBuf {
     dir.join("records.redb")
@@ -1085,7 +1085,7 @@ impl Store {
         io: Arc<Io>,
         only: File,
     ) -> Result<Self> {
-        let file = lock_soon(at)?;
+        let file = lock_soon(at, "another process has this brain open")?;
         let file = Shared(Arc::new(Backend::new(file, io.clone())));
         let walked = Arc::new(AtomicBool::new(false));
         let (seen, walks) = (io.clone(), walked.clone());

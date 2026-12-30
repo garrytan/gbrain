@@ -108,12 +108,14 @@ async function restore(o: Options, say: Say): Promise<object> {
   else if (!existsSync(dirname(dir))) mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
   const said = await program(['restore', dir, '--from', from, ...(o.at ? ['--at', o.at] : []), ...(o.replace ? ['--replace'] : [])]) as {
     from: string; made_at: number; repositories: Array<{ source: string; is: string; path: string }>; embeddings_missing: Record<string, number | object>; from_the_backup: string; was_there?: string;
-    forgotten_since?: { pages: string[]; facts: number; private: string[]; still_there: string[]; still_open: string[] }; not_known_what_was_forgotten_since?: string; status: { pages_indexed: number };
+    forgotten_since?: { pages: string[]; facts: number; facts_about: string[]; perhaps_forgotten: string[]; private: string[]; still_there: string[]; still_open: string[] }; not_known_what_was_forgotten_since?: string; status: { pages_indexed: number };
   };
   say(`The brain is in ${dir}, as it was at ${day(said.made_at)}: ${said.status.pages_indexed} pages.`);
   if (said.was_there) say(`The one that was there is in ${said.was_there}. Delete that folder once you don't need it: it has your private pages, and what you purged before may be in it.`);
   const again = said.forgotten_since;
   if (again && (again.pages.length || again.facts || again.private.length)) say(`Since that backup ${again.pages.length} of its pages were purged, ${again.facts} of its facts forgotten and ${again.private.length} of its pages made private. That stays so.`);
+  if (again?.facts) say(`Those facts were about ${again.facts_about.join(', ')}.`);
+  if (again?.perhaps_forgotten.length) say(`Facts that are there again, that the other brain didn't have any more, and whose words you had asked to forget, perhaps about something else. Forget them if you meant them: ${again.perhaps_forgotten.join('; ')}`);
   if (again?.still_there.length) say(`Facts that you had forgotten since and that are there again, because they couldn't be taken out of their page. Forget them once more: ${again.still_there.join('; ')}`);
   if (again?.still_open.length) say(`On these pages somebody had made a fact private since, and their repository has lost that commit, so their text says it openly: ${again.still_open.join(', ')}. Change them before anybody else connects.`);
   if (said.not_known_what_was_forgotten_since) say(`The brain that was there can't be read, so whatever was purged, forgotten or made private since the backup is open again: ${said.not_known_what_was_forgotten_since}`);
