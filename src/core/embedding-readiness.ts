@@ -82,7 +82,7 @@ export async function reportBlockedProjections(engine: BrainEngine, opts: Projec
   return new Set(pages.map(page => `${page.source_id}::${page.slug}`));
 }
 
-export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { imagesFollow?: boolean; sourceId?: string; limit?: number; repair?: boolean; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; signal?: AbortSignal; deadline?: number; assertOwned?: (tx?: BrainEngine) => Promise<void> } = {}) {
+export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { imagesFollow?: boolean; sourceId?: string; limit?: number; repair?: boolean; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; signal?: AbortSignal; deadline?: number; assertOwned?: (tx?: BrainEngine) => Promise<void>; onRebuilt?: () => void } = {}) {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 100));
   const { where, params } = await pendingProjectionWhere(engine, opts);
   const countBlocked = async () => {
@@ -92,6 +92,7 @@ export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { i
     return remaining.n;
   };
   let rebuilt = 0;
+  const built = () => { rebuilt++; opts.onRebuilt?.(); };
   let blocked = await countBlocked();
   // #6223: a keyset cursor visits each candidate once, so a catch-up run
   // cannot retry the same batch forever. #6803: it walks only the kinds a
@@ -112,7 +113,7 @@ export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { i
         if (await readProjectionSnapshot(engine, row.slug, row.source_id)) continue;
         const [segmented] = await engine.executeRaw(`SELECT 1 FROM pages WHERE id=$1 AND body_storage='segmented'`, [row.id]);
         if (segmented) {
-          if ((await buildSegmentedProjection(engine, { sourceId: row.source_id, slug: row.slug })).sealed) rebuilt++;
+          if ((await buildSegmentedProjection(engine, { sourceId: row.source_id, slug: row.slug })).sealed) built();
           continue;
         }
         const queued = await engine.transaction(async tx => {
@@ -138,7 +139,7 @@ export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { i
           opts.signal?.throwIfAborted();
           if (Date.now() >= (opts.deadline ?? Infinity)) throw new Error('Projection recovery deadline exceeded.');
         });
-        rebuilt++;
+        built();
       } catch {
         if (opts.signal?.aborted) break;
         await opts.assertOwned?.();

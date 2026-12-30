@@ -885,6 +885,8 @@ this rule existed. The answer names each file it kept in the storage
 a kept copy of a deleted page still has, and asks first. Files that lie in the
 notes folder itself are named under `purge.folder_files`; delete them there.
 `gbrain pages kept erase` follows the same rule.
+`gbrain doctor` names files moved to the storage that are no longer there
+(`stored_file_pointers`).
 
 The automatic purge of expired deleted pages does the same for the write journal on a brain without a write owner, in the transaction that deletes the page: the page's timeline entry text, edit diffs and stored write intents are removed from its journal entries, including entries written while the brain had a write owner. A write still pending keeps its intent and then fails on the missing page. Other pages' journal entries that quote the purged text are not swept. An explicit `gbrain delete --purge` now also removes the diff kept in the page's compacted edit receipts.
 

@@ -82,7 +82,7 @@ describe('a save on a managed source', () => {
             await runPersistenceEffects(engine, f.ctx(f.alpha).config, { hostId: localHostId(), limit: 20 });
           }
         };
-        // A save's own answer starts its effects too, so a git command run by hand waits until none is at work.
+        // A save's own answer starts its effects too, so a check of them, or a git command run by hand, waits until none is at work.
         const idle = async () => {
           for (let i = 0; i < 100; i++) {
             await settle();
@@ -92,7 +92,7 @@ describe('a save on a managed source', () => {
           throw new Error('effects still at work');
         };
         await fn({ ...f, idle, tip: () => git(f.remote, 'rev-parse', 'refs/heads/main'),
-          save: async slug => { await f.put(f.alpha, slug, page(slug, `Saved as ${slug}.`)); await settle(); },
+          save: async slug => { await f.put(f.alpha, slug, page(slug, `Saved as ${slug}.`)); await idle(); },
           effects: async () => (await engine.executeRaw<{ s: string }>(`SELECT state||':'||COALESCE(data->'parked'->0->>'error_code',error_code,'') AS s FROM persistence_effects
             WHERE worktree_id=$1::uuid AND kind='git' ORDER BY id`, [f.worktreeId])).map(r => r.s) });
       }));

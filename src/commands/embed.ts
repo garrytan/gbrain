@@ -327,6 +327,8 @@ export interface EmbedResult {
    * real forward progress, so it must not read as a stall. Additive field.
    */
   healed_splits?: number;
+  /** Pages whose text projection this run rebuilt before the drain. Progress for the stall watchdog, as above. */
+  projections_rebuilt?: number;
   /** True if this run was a dry-run. */
   dryRun: boolean;
   /**
@@ -717,7 +719,7 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
           // prelude (thousands of getChunks+upsertChunks before the first
           // embed) is healthy work, not a stall — without this it would
           // abort deterministically at the same point on every resume.
-          readProgress: () => result.embedded + (result.healed_splits ?? 0) + takesEmbedded,
+          readProgress: () => result.embedded + (result.healed_splits ?? 0) + (result.projections_rebuilt ?? 0) + result.chunkless_pages_healed + takesEmbedded,
         })
       : undefined;
 
@@ -1654,7 +1656,7 @@ async function healChunklessPages(
           await assertOwned?.(tx);
           await installPageProjection(tx, prepared, inputs, { seal: true });
         }));
-        pagesHealed++;
+        result.chunkless_pages_healed = ++pagesHealed;
         try {
           await activePacer.pace(signal);
         } catch (e) {
@@ -1762,7 +1764,8 @@ async function embedAllStale(
       result.failure_samples.push('Projection recovery requires a working embedding provider; existing projections were preserved.');
       return;
     }
-    readiness = await prepareEmbeddingProjections(engine, { ...readinessOptions, repair: true, assertOwned: staleOpts?.assertOwned });
+    readiness = await prepareEmbeddingProjections(engine, { ...readinessOptions, repair: true, assertOwned: staleOpts?.assertOwned,
+      onRebuilt: () => { result.projections_rebuilt = (result.projections_rebuilt ?? 0) + 1; } });
     if (isAborted(externalSignal) || Date.now() >= (readinessOptions.deadline ?? Infinity)) return await noteBudgetStop();
   }
   // #6223: pages still blocked after bounded recovery never stop the run; the guarded drain counts them.

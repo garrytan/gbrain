@@ -16,6 +16,8 @@ triggers:
   - "job is slow"
   - "sync is stuck"
   - "raise the timeout"
+  - "which step timed out"
+  - "which step is slow"
 mutating: false
 writes_pages: false
 writes_to: []

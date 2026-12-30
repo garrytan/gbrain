@@ -1,15 +1,7 @@
 ---
 name: citation-graph-ingest
 version: 1.0.0
-description: |
-  Build a TYPED citation/reference graph over an ingested corpus — not just
-  embeddings. Flat similarity retrieval cannot tell you that document A
-  *overrules* B, *distinguishes* C, or *relies_on* D. This skill extracts every
-  inter-document reference, classifies the edge TYPE with LLM judgment, and
-  writes first-class typed edges via `gbrain link`, so `gbrain graph-query
-  --type` can walk the argument ("everything this brief relies on, minus
-  anything overruled since"). Every cite-heavy corpus is the same shape: law,
-  academic papers, patents, regulatory filings, a book's bibliography.
+description: 'Map how documents cite each other, with the kind of each link: overrules, distinguishes, relies on. Use for legal briefs and precedents, papers, patents or filings, to follow an argument through its sources.'
 triggers:
   - "citation graph"
   - "citation graph ingest"

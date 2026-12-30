@@ -12,6 +12,8 @@ triggers:
   - "revoke an MCP client"
   - "delete an MCP client"
   - "edit MCP access levels"
+  - "who has access to my brain"
+  - "who has a key to my brain"
 tools:
   - exec
 mutating: true

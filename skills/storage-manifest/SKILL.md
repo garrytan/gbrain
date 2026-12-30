@@ -13,6 +13,7 @@ triggers:
   - "what's in B2"
   - "what did we archive"
   - "register this archive"
+  - "list what I archived"
 tools:
   - storage_find
   - storage_get

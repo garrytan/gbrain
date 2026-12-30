@@ -138,6 +138,7 @@ test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
+test/conversation-facts-short-writes-11880.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
 test/conversation-parser/llm-fallback-long-messages.test.ts
@@ -200,6 +201,7 @@ test/doctor-image-embedding-coverage.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
 test/doctor-purged-page-facts-count.test.ts
+test/doctor-queue-health-long-job.test.ts
 test/doctor-reached-database-warning.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-second-copy-advice.test.ts
@@ -221,6 +223,7 @@ test/egress-withdrawals-deleted-facts-12833.test.ts
 test/embed-all-every-page-13396.serial.test.ts
 test/embed-backfill-free-model-13159.test.ts
 test/embed-once-per-content-version.serial.test.ts
+test/embed-preparation-counts-as-progress.serial.test.ts
 test/embed-run-breaker-12514.serial.test.ts
 test/embed-skip-facts-takes-13533.test.ts
 test/embed-skip-never-sent-13533.test.ts
@@ -609,6 +612,7 @@ test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
 test/forecast-journal.test.ts
 test/foreign-database-refusal-12629.test.ts
+test/foreign-writers-idle-worktree-14819.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
