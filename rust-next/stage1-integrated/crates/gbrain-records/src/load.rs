@@ -242,8 +242,9 @@ on_page!(
 
 /// The save that has a page's file and isn't in Git.
 pub fn copied_save(page: u64) -> String {
-    format!("copied-{page}")
+    format!("{COPIED}{page}")
 }
+pub const COPIED: &str = "copied-";
 
 type Numbered<T> = Vec<(u64, T)>;
 /// Those that a new text can take away, and what it says besides those that stay.
