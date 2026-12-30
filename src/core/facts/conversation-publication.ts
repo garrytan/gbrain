@@ -100,6 +100,7 @@ import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
 import { bytesToHex, clearWholePageProgress, hexToBytes, hydrateStagedFactRow, isValidStagedSegmentOutput, upsertWholePageDerivationsSafe, validateManagedSegmentsPublication, validateManagedWholePageProgress, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type StagedSegmentEntry } from './conversation-page-progress.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
+import { pipelined } from '../page-state/transactions.ts';
 import { normalizeSlot } from './slots.ts';
 import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
@@ -821,15 +822,17 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     const candidates = priorBlockedFull
       ? (hasActive ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)) : [])
       : (retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)));
-    for (const entry of candidates) {
-      const { row } = entry;
-      const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
+    const priors = await pipelined(tx, candidates.map(({ row }) => async () => row.dimension && row.value && row.entity_slug
+      ? (await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
         WHERE source_id=$1 AND entity_slug=$2 AND dimension=$3 AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${CONVERSATION_SLOT_SQL}
           AND COALESCE(valid_from, created_at) <= $4::timestamptz ORDER BY COALESCE(valid_from, created_at) DESC, id DESC LIMIT 1`,
-        [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]) : [];
-      if (OUTCOME_SOURCES.has(row.source) || (prior && prior.value_hash !== valueHash(row.value!)) || !await findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null,
-        visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
-      else duplicates++;
+        [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]))[0]?.value_hash : undefined)) as Array<string | undefined>;
+    const copies = await pipelined(tx, candidates.map(({ row }, i) => async () =>
+      OUTCOME_SOURCES.has(row.source) || (priors[i] !== undefined && priors[i] !== valueHash(row.value!)) ? null
+        : findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null, visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })));
+    for (const [i, entry] of candidates.entries()) {
+      if (copies[i]) duplicates++;
+      else published.push(entry);
     }
     return { published, duplicates };
   };

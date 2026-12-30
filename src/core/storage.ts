@@ -362,7 +362,7 @@ export interface StorageConfig {
   // Supabase credentials
   projectUrl?: string;
   serviceRoleKey?: string;
-  // Local (for testing)
+  // Local; without it, the storage folder inside the gbrain folder
   localPath?: string;
   privateMode?: boolean;
 }
@@ -381,14 +381,13 @@ export async function createStorage(config: StorageConfig, opts?: { readOnly?: b
       return new SupabaseStorage(config);
     }
     case 'local': {
-      const { LocalStorage } = await import('./storage/local.ts');
-      if (config.privateMode && !config.localPath) {
-        throw new StorageNotPrivateError('/tmp/gbrain-storage', 'privateMode requires an explicit non-world-writable localPath');
+      if (!config.localPath) {
+        const { defaultStorageFolder, openDefaultStorage } = await import('./storage/default-folder.ts');
+        if (config.privateMode) throw new StorageNotPrivateError(defaultStorageFolder(), 'privateMode requires an explicit non-world-writable localPath');
+        return openDefaultStorage(opts?.readOnly === true);
       }
-      return new LocalStorage(
-        config.localPath || '/tmp/gbrain-storage',
-        { privateMode: Boolean(config.privateMode), readOnly: opts?.readOnly === true },
-      );
+      const { LocalStorage } = await import('./storage/local.ts');
+      return new LocalStorage(config.localPath, { privateMode: Boolean(config.privateMode), readOnly: opts?.readOnly === true });
     }
     default:
       throw new Error(`Unknown storage backend: ${config.backend}`);
