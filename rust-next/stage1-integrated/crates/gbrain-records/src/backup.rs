@@ -8,6 +8,7 @@ use crate::beside::{self, AllWaiting, Beside, RESTORED_AS, Waiting};
 use crate::change::{names_of, stay_private};
 use crate::disk::{Io, open_private};
 use crate::engine::{Inner, Options};
+use crate::facts::{fingerprint, first_fingerprint};
 use crate::log::Log;
 use crate::rows::{Body, Fact, Page};
 use crate::store::{
@@ -85,13 +86,10 @@ impl Moment<'_> {
 }
 
 /// What the brain knows whose place a restored one takes.
-pub struct Living {
+pub struct Living<'a> {
     /// It stays on this one, so its backups go on in the same row.
     pub line: String,
-    /// From `Reader::refused`.
-    pub refused: Vec<Vec<u8>>,
-    /// From `Reader::private_facts`.
-    pub private: BTreeSet<Vec<u8>>,
+    pub now: Snapshot<'a>,
 }
 /// What was in the backup and had been forgotten since.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -99,10 +97,18 @@ pub struct Forgotten {
     /// Pages that were purged since: source and name.
     pub pages: Vec<String>,
     pub facts: usize,
+    /// Those facts by number and words, for the host to forget with all that says them.
+    #[serde(skip)]
+    pub to_forget: Vec<(u64, String)>,
+    /// Facts that are private again.
+    #[serde(skip)]
+    pub to_close: Vec<u64>,
     /// Pages that were made private since. They have the older text, and are private.
     pub private: Vec<String>,
     /// Facts that couldn't be forgotten again, and why.
     pub still_there: Vec<String>,
+    /// Pages whose file says openly what a fact said that was private since. Git had that, and has lost it.
+    pub still_open: Vec<String>,
 }
 
 /// Makes the store again in a folder that has none, and what goes with it but for the files that the host keeps there. `living`: `None` for a brain that
@@ -204,10 +210,11 @@ fn number(b: &[u8]) -> Result<u64> {
 /// A brain that follows Git has these beside its store, and all the rest of that file comes from there.
 fn write_beside(dir: &Path, mut waiting: AllWaiting, living: Option<&Living>, o: &Options) -> Result<Forgotten> {
     let io: Arc<Io> = o.io.clone();
-    let store = Store::open_with(dir, o.cache_bytes, io.clone())?;
+    let mut store = Store::open_with(dir, o.cache_bytes, io.clone())?;
+    store.pages.clone_from(&o.pages);
     let mut forgotten = Forgotten::default();
     if let Some(l) = living {
-        forgotten = store.write(Durability::Immediate, |w| w.forget_again(l, &mut waiting, o))?;
+        forgotten = store.write(Durability::Immediate, |w| w.forget_again(&l.now, &mut waiting, o))?;
     }
     let applied = store.snapshot()?.applied;
     drop(Log::open(dir, store.id(), applied, o.log_bytes, io.clone())?);
@@ -217,23 +224,47 @@ fn write_beside(dir: &Path, mut waiting: AllWaiting, living: Option<&Living>, o:
     Ok(forgotten)
 }
 impl Writer<'_> {
-    /// Notes what the same brain refuses since and what is private there now, and takes out what it's about, before anybody has read it here.
-    fn forget_again(&mut self, living: &Living, waiting: &mut AllWaiting, o: &Options) -> Result<Forgotten> {
+    /// Notes what the same brain refuses since, and takes out or closes what it's about before anybody has read it here.
+    fn forget_again(&mut self, living: &Snapshot, waiting: &mut AllWaiting, o: &Options) -> Result<Forgotten> {
         let mut out = Forgotten::default();
+        let there = living.unchecked();
         let mut new = Vec::new();
-        for k in &living.refused {
-            if self.r.found(k)?.is_none() {
-                new.push(k.clone());
+        for k in there.refused(0)? {
+            if self.r.found(&k)?.is_none() {
+                new.push(k);
             }
         }
-        if new.is_empty() && living.private.is_empty() {
-            return Ok(out);
-        }
         self.refuse_again(&new)?;
+        let withdrawn: BTreeSet<_> = there.all_withdrawals()?.into_iter().map(|w| w.fingerprint).collect();
         let lsn = self.applied()?.max(1);
+        let last = self.counter("number")?;
+        // What is noted about a number is never about another page or fact.
+        self.count("number", last.max(living.counter("number")?))?;
         let (mut purged, mut private, mut hides) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-        for id in 1..=self.counter("number")? {
-            if let Some(page) = self.r.get::<Page>(id, 0)? {
+        for id in 1..=last {
+            if let Some(fact) = self.r.get::<Fact>(id, 0)? {
+                let (is_it, same) = there.is_here_as(id, &fact)?;
+                if same.iter().any(|f| f.is_private() == fact.is_private()) {
+                    continue;
+                }
+                // Whoever said it, and wherever: it isn't there any more, and somebody asked to forget these words.
+                let is_gone = !is_it && (withdrawn.contains(&fingerprint(&fact.text)) || withdrawn.contains(&first_fingerprint(&fact.text)) || self.r.is_withdrawn(&fact)?);
+                if is_gone {
+                    out.facts += 1;
+                    out.to_forget.push((id, fact.text));
+                } else if !fact.is_private() {
+                    let subject = self.r.subject_of(&fact)?;
+                    if same.is_empty() && !self.r.stays_private(&fact, &subject)? {
+                        continue;
+                    }
+                    for k in self.r.private_words(&fact.source, &subject, &fact.text) {
+                        self.note_once(&k, lsn)?;
+                    }
+                    hides.insert(fact.page);
+                    out.to_close.push(id);
+                    self.put(id, 0, &Fact { visibility: "private".into(), updated_lsn: lsn, ..fact })?;
+                }
+            } else if !new.is_empty() && let Some(page) = self.r.get::<Page>(id, 0)? {
                 let body = self.r.get::<Body>(id, 0)?.unwrap_or_default();
                 let names = || names_of(&page).map(|n| (page.source.clone(), n.clone()));
                 let itself = self.purged_itself(id, &page).map_or(Ok(None), |k| self.r.found(&k))?;
@@ -247,22 +278,6 @@ impl Writer<'_> {
                     let mut new = page.clone();
                     stay_private(&mut new);
                     self.save_page(id, Some(&page), &new)?;
-                }
-            } else if let Some(fact) = self.r.get::<Fact>(id, 0)? {
-                if self.r.is_withdrawn(&fact)? {
-                    self.drop_fact(id)?;
-                    out.facts += 1;
-                } else if !fact.is_private() {
-                    let subject = self.r.subject_of(&fact)?;
-                    let words = self.r.private_words(&fact.source, &subject, &fact.text);
-                    if !words.iter().any(|k| living.private.contains(k)) && !self.r.stays_private(&fact, &subject)? {
-                        continue;
-                    }
-                    for k in words {
-                        self.note_once(&k, lsn)?;
-                    }
-                    hides.insert(fact.page);
-                    self.put(id, 0, &Fact { visibility: "private".into(), updated_lsn: lsn, ..fact })?;
                 }
             }
         }

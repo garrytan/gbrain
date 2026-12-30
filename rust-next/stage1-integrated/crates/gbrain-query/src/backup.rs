@@ -10,9 +10,11 @@ use gbrain_records::backup::{Forgotten, Living, put_back};
 use gbrain_records::backups::{Backups, Folder, Kept, Made, Of, Room, Run, is_no_room};
 use gbrain_records::beside::{NAME as NOT_IN_GIT, RESTORED_AS};
 use gbrain_records::disk::{Io, open_private, sync_dir};
-use gbrain_records::rows::{Fact, Page, Withdrawal};
+use gbrain_records::load::row_num;
+use gbrain_records::rows::{Fact, Page};
 use gbrain_records::store::{Error, Result};
 use gbrain_save::commands::Key;
+use gbrain_save::facts::facts;
 use gbrain_save::memory::fact_id;
 use gbrain_sources::Place;
 use serde::{Deserialize, Serialize};
@@ -298,16 +300,12 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
     let all = Backups::read(from)?;
     let kept = chosen(&all, from, name)?;
     let about: About = serde_json::from_value(kept.about().clone())?;
-    let mut withdrawn = Vec::new();
     let living = match &old {
         Some(Ok(old)) => {
             if format!("{:032x}", old.records.store().id()) != kept.brain() {
                 return refuse(format!("another_brain: the backup is of another brain than the one in {}. Nothing was changed. Restore it into a new folder", dir.display()));
             }
-            let now = old.records.store().snapshot()?;
-            let refused = now.unchecked().refused(0)?;
-            withdrawn = now.unchecked().all_withdrawals()?;
-            Some(Living { line: line_of(dir)?, refused, private: now.unchecked().private_facts()? })
+            Some(Living { line: line_of(dir)?, now: old.records.store().snapshot()? })
         }
         _ => None,
     };
@@ -335,8 +333,9 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
     // It neither commits nor pushes yet: nobody has looked at it.
     let brain = Brain::open_still(at)?;
     if living.is_some() {
-        forget_again(&brain, &withdrawn, &mut forgotten)?;
+        forget_again(&brain, &kept.name, &mut forgotten)?;
     }
+    drop(living);
     brain.flush()?;
     drop(brain);
     let mut said = json!({ "restored": dir, "from": kept.name, "made_at": kept.at(), "repositories": repositories });
@@ -356,29 +355,9 @@ fn put_in(from: &Path, name: Option<&str>, dir: &Path, old: Option<Result<Brain>
     let brain = Brain::open_still(dir)?;
     Ok((brain, said))
 }
-/// The facts that this withdraws and that are there. On a private page it's for its owner alone, whatever the fact's row says.
-fn said_still(brain: &Brain, w: &Withdrawal) -> Result<Vec<(u64, Fact)>> {
-    let now = brain.records.store().snapshot()?;
-    let r = now.unchecked();
-    let mut all = r.facts_withdrawn_by(w)?;
-    if w.visibility == "private" {
-        for (id, f) in r.facts_withdrawn_by(&Withdrawal { visibility: "world".into(), ..w.clone() })? {
-            if r.get::<Page>(f.page, 0)?.is_some_and(|p| p.is_private()) {
-                all.push((id, f));
-            }
-        }
-    }
-    all.retain(|(_, f)| f.expired_at.is_empty());
-    Ok(all)
-}
-/// What was forgotten since the backup. What Git has of that comes with its newest commit. The rest is forgotten as it was then, so that its page's text
-/// doesn't have it either.
-fn forget_again(brain: &Brain, withdrawn: &[Withdrawal], forgotten: &mut Forgotten) -> Result<()> {
-    let mut there = BTreeSet::new();
-    for w in withdrawn {
-        there.extend(said_still(brain, w)?.into_iter().map(|f| f.0));
-    }
-    forgotten.facts += there.len();
+/// The text of the pages still says what is to be forgotten. This does it as the brain's owner would, on top of the newest commits. No save can close a fact on
+/// an open page, so those that Git's newest commit doesn't close are said.
+fn forget_again(brain: &Brain, from: &str, forgotten: &mut Forgotten) -> Result<()> {
     if let Records::Followed(files) = &brain.records {
         for source in files.sources() {
             // What is wrong with one is said by the next `sync`.
@@ -386,15 +365,27 @@ fn forget_again(brain: &Brain, withdrawn: &[Withdrawal], forgotten: &mut Forgott
         }
         brain.index_changed()?;
     }
-    for w in withdrawn {
-        for (id, fact) in said_still(brain, w)? {
-            let id = fact_id(brain.records.store(), id, &fact);
-            let said = brain.command(Caller::local(), Key::default(), "forget", &json!({ "id": id, "reason": "forgotten before the brain was restored", "request_id": format!("restored {id}") }))?;
-            if !said["refused"].is_null() {
-                forgotten.still_there.push(format!("{id}: {}", said["refused"]["message"].as_str().unwrap_or_default()));
-            }
+    let ask = |name: &str, params: &Value| brain.command(Caller::local(), Key::default(), name, params);
+    let fact = |id: u64| brain.records.store().snapshot()?.unchecked().get::<Fact>(id, 0);
+    for (id, words) in &forgotten.to_forget {
+        let Some(f) = fact(*id)?.filter(|f| f.text == *words) else { continue };
+        let id = fact_id(brain.records.store(), *id, &f);
+        let said = ask("forget", &json!({ "id": id, "reason": "forgotten before the brain was restored", "request_id": format!("restored {from} {id}") }))?;
+        if !said["refused"].is_null() {
+            forgotten.still_there.push(format!("{id}: {}", said["refused"]["message"].as_str().unwrap_or_default()));
         }
     }
+    let mut open = BTreeSet::new();
+    for id in &forgotten.to_close {
+        let Some(f) = fact(*id)?.filter(|f| f.in_file) else { continue };
+        let Some(page) = brain.records.store().snapshot()?.unchecked().get::<Page>(f.page, 0)?.filter(|p| !p.is_private()) else { continue };
+        let is = ask("get_page", &json!({ "slug": page.slug, "source_id": page.source, "include_content": true }))?;
+        let rows = is["answer"]["content"].as_str().and_then(|text| facts(text).ok()).unwrap_or_default();
+        if rows.iter().any(|r| Some(r.row) == row_num(&f.kept) && r.visibility == "world") {
+            open.insert(format!("{}/{}", page.source, page.slug));
+        }
+    }
+    forgotten.still_open = open.into_iter().collect();
     Ok(())
 }
 /// Whose backups these are. See `RESTORED_AS`.

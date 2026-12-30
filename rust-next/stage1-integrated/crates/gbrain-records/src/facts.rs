@@ -334,15 +334,17 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
-    /// By what `stays_private` finds the facts that are private now, but for words that another fact says openly. Their rows say so, and nothing is noted.
-    pub fn private_facts(&self) -> Result<BTreeSet<Vec<u8>>> {
-        let (mut private, mut open) = (BTreeSet::new(), BTreeSet::new());
-        self.scan::<Fact>((0, 0), None, |_, _, f| {
-            let words = self.private_words(&f.source, &self.subject_of(&f)?, &f.text);
-            if f.is_private() { &mut private } else { &mut open }.extend(words);
-            Ok(true)
-        })?;
-        Ok(&private - &open)
+    /// The fact of an older state of this brain as it is here: the one with its number, or else those in the same source that say it about the same. Numbers
+    /// are given anew when the store is made again from Git.
+    pub(crate) fn is_here_as(&self, id: u64, was: &Fact) -> Result<(bool, Vec<Fact>)> {
+        let words = exactly(&was.text);
+        if let Some(f) = self.get::<Fact>(id, 0)?.filter(|f| exactly(&f.text) == words) {
+            return Ok((true, vec![f]));
+        }
+        let everybody = Subject { pages: BTreeSet::new(), names: ["*".to_owned()].into() };
+        let mut all: Vec<_> = self.facts_saying(&was.source, &was.text, &everybody)?.into_iter().map(|f| f.1).collect();
+        all.retain(|f| exactly(&f.text) == words && f.about_whom() == was.about_whom());
+        Ok((false, all))
     }
     /// Facts with these words about this, whatever their punctuation. `*` is everything.
     fn facts_saying(
