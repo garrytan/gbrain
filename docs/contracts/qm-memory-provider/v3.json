@@ -238,13 +238,6 @@
               "type": "string",
               "description": "Resolve entities in this source only. Default: your source first, then every source you can read."
             },
-            "source_ids": {
-              "type": "array",
-              "description": "Resolve entities in these sources only.",
-              "items": {
-                "type": "string"
-              }
-            },
             "entity_refs": {
               "type": "array",
               "description": "Source-qualified entities: [{\"source_id\":\"wiki\",\"slug\":\"people/alice-example\"}].",

@@ -1111,12 +1111,12 @@ export async function assertExplicitSourcesLive(ctx: OperationContext, sourceIdP
   // search/query/get_page/list_pages call that names a source, and the full
   // enumeration hauled every row's config JSONB across the wire each time.
   // Same liveness predicate as listAllSources' default filter.
-  const live = new Set((await ctx.engine.executeRaw<{ id: string }>(
+  const live = await ctx.engine.executeRaw<{ id: string }>(
     `SELECT id FROM sources WHERE id = ANY($1::text[]) AND archived IS NOT TRUE`,
     [named],
-  )).map(r => r.id));
-  const gone = named.find(id => !live.has(id));
-  if (gone !== undefined) throw archivedSourceError(ctx, gone);
+  );
+  if (live.length === named.length) return;
+  throw archivedSourceError(ctx, named.find(id => !live.some(r => r.id === id))!);
 }
 
 /** The #4620 refusal for an explicit source_id that names no live source; also a granted source archived since (GST-3163). */

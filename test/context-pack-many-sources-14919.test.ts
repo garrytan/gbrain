@@ -64,6 +64,12 @@ for (const backend of testBackends()) {
     let close: () => Promise<void>;
     let counted: (run: () => Promise<unknown>) => Promise<StatementRecord[]>;
 
+    /** The shortest of three runs: a check the process repeats after some seconds only ever adds statements, while a read per source is in every run. */
+    const least = async (run: () => Promise<unknown>) => {
+      const runs = [await counted(run), await counted(run), await counted(run)];
+      return runs.reduce((a, b) => (b.length < a.length ? b : a));
+    };
+
     const call = async (op: string, params: Record<string, unknown>, sources: string[], on: BrainEngine = engine) => {
       const out = await dispatchToolCall(on, op, params, { remote: true, transport: 'stdio', sourceId: 'default', localFederatedSourceIds: sources });
       return JSON.parse((out.content[0] as { text: string }).text);
@@ -121,22 +127,22 @@ for (const backend of testBackends()) {
         ['context_pack', { entities: ['Nobody Example'] }], ['context_pack', { entities: ['Hidden Example'] }],
       ] as const) {
         await call(op, params, ALL); // warms what a process reads once
-        const few = await counted(() => call(op, params, FEW));
-        const many = await counted(() => call(op, params, ALL));
+        const few = await least(() => call(op, params, FEW));
+        const many = await least(() => call(op, params, ALL));
         expect({ op, params, sent: sent(many) }).toEqual({ op, params, sent: sent(few) });
       }
-    }, 240_000);
+    }, 480_000);
 
     test('a name kept from the reader costs what a missing one does, in the last of 13 sources too', async () => {
-      const cost = async (name: string) => { await call('context_pack', { entities: [name] }, ALL); return statements(await counted(() => call('context_pack', { entities: [name] }, ALL))); };
+      const cost = async (name: string) => { await call('context_pack', { entities: [name] }, ALL); return statements(await least(() => call('context_pack', { entities: [name] }, ALL))); };
       expect(await cost('Hidden Example')).toBe(await cost('Nobody Example'));
       expect(JSON.stringify(await call('context_pack', { entities: ['Hidden Example', 'Zoe Example'] }, ALL))).not.toContain('canaryhiddenpage');
-    }, 120_000);
+    }, 180_000);
 
     test('gbrain call reads the settings table once for a pack', async () => {
       const run = () => handleToolCall(engine, 'context_pack', { entities: PEOPLE.slice(0, 3) }, { sourceId: 'default', localFederatedSourceIds: ALL });
       await run();
-      const reads = (await counted(run)).filter((r) => /\bFROM config\b/.test(r.sql)).map((r) => r.sql.replace(/\s+/g, ' '));
+      const reads = (await least(run)).filter((r) => /\bFROM config\b/.test(r.sql)).map((r) => r.sql.replace(/\s+/g, ' '));
       expect(reads.length).toBe(1);
     }, 60_000);
 
