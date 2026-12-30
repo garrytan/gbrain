@@ -13,6 +13,7 @@ import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, isHoldingSlug, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows } from '../facts-fence.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { explicitMarkdownTitle, findTimelineSplitIndex, parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../markdown.ts';
@@ -156,10 +157,10 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const { source, ...w } of there.withdrawals()) withdrawn.set(source, [...withdrawn.get(source) ?? [], w]);
   const leaves = new Set<string>();
   for (const p of all) if (isCopied(p.id) && !light.get(p.id)!.gone && nameOf(light.get(p.id)!) !== nameOf(p)) leaves.add(p.source);
-  const ended: number[] = [];
+  const ended: number[] = [], replaced: number[] = [];
   for await (const c of changes()) {
     const id = c.number - seen.factsAfter;
-    if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) ended.push(id);
+    if (id > 0 && id <= n(of.facts) && (c.gone || c.fact?.expired_at)) { ended.push(id); if (!c.gone) replaced.push(id); }
   }
   // What is private in one of the two brains is private here by now.
   const open = new Set(await reading(tx => openFacts(tx, ended)));
@@ -229,6 +230,34 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   for await (const c of pages()) { const at = copied.get(c.number); if (at) await bring(c, at); }
   brought.moved = await moveAll(engine, reading, seen, copied, light, save, folders);
   for await (const c of pages()) if (!copied.has(c.number)) await bring(c, await named(c.page) ?? c.page);
+  // Whatever became of the others, none is valid here that isn't there. One that only got another number still is.
+  const valid = new Map<string, Array<{ key: string; visibility: unknown }>>();
+  for await (const c of pages()) if (c.facts?.length) valid.set(nameOf(c.page), c.facts.filter(([, f]) => !f.expired_at).map(([, f]) => ({ key: factKey(c.page.slug, f.text, f.subject), visibility: c.private ? undefined : f.visibility })));
+  const left = async (ids: number[]) => (await engine.executeRaw<Raw>('SELECT id, source_id, source_markdown_slug, entity_slug, row_num, fact, visibility, expired_at IS NOT NULL AS ended FROM facts WHERE id = ANY($1::bigint[]) ORDER BY id', [ids]))
+    .filter(f => !valid.get(`${s(f.source_id)}/${s(f.source_markdown_slug)}`)?.some(v => v.key === factKey(s(f.source_markdown_slug), f.fact, f.entity_slug) && (v.visibility === undefined || v.visibility === f.visibility)));
+  // A page's text here can have a row that its file there never had. While that row is open, the next save of the page would make a replaced fact valid again.
+  const rows = new Map<string, Raw[]>();
+  for (const f of await left(replaced)) if (f.source_markdown_slug && f.row_num != null) rows.set(`${s(f.source_id)}/${s(f.source_markdown_slug)}`, [...rows.get(`${s(f.source_id)}/${s(f.source_markdown_slug)}`) ?? [], f]);
+  for (const [name, facts] of rows) {
+    const at = await named({ source: s(facts[0]!.source_id), slug: s(facts[0]!.source_markdown_slug) });
+    const p = at && await read(at.id);
+    if (!p) continue;
+    try {
+      const mine = await engine.executeRaw<Raw>("SELECT row_num, fact FROM facts WHERE (source_id, source_markdown_slug) = ($1, $2) AND row_num IS NOT NULL AND visibility = 'private'", [at.source, at.slug]);
+      const whole = await reading(tx => wholeFile(tx, p)), isOne = whole.split(FACTS_FENCE_BEGIN).length <= 2;
+      const content = isOne ? withoutRows(whole, facts, mine, at.slug) : whole;
+      if (content === undefined) continue;
+      const said = `its facts table here still has what was replaced on the Rust engine: ${facts.map(f => `"${s(f.fact)}"`).join(', ')}`;
+      if (at.deleted) brought.differences.push({ name, how: `${said}. It is deleted. If you restore it, that is valid again until you forget it`, what: 'note' });
+      // Its file is the owner's, and only he changes what is in Git. Of two tables, nobody can say which row is meant.
+      else if (git.has(at) || !isOne) brought.differences.push({ name, how: `${said}. The next save of the page makes that valid again, so strike its row out in the page's file, or forget it`, what: 'held' });
+      else await save('put_page', at, { content, force: true, allow_empty: true });
+    } catch (e) {
+      rethrowCapabilityRefusal(e);
+      if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
+      brought.differences.push({ name, how: `its facts table still has a fact that was replaced on the Rust engine, and this brain can't change it: ${e.message}`, what: 'held' });
+    }
+  }
   await folders.finish(page => pageOf.has(nameOf(page)));
   const filed: Array<{ source: string; slug: string }> = [];
   for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
@@ -237,15 +266,10 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
 
   await forget(true, refused.size === 0);
   const end = (ids: number[]) => writeRows(engine, tx => tx.executeRaw('UPDATE facts SET expired_at = now(), valid_until = LEAST(COALESCE(valid_until, now()), now()) WHERE id = ANY($1::bigint[]) AND expired_at IS NULL', [ids]));
-  // Whatever became of the others, none is valid here that isn't there. One that only got another number still is.
-  const valid = new Map<string, Array<{ key: string; visibility: unknown }>>();
-  for await (const c of pages()) if (c.facts?.length) valid.set(nameOf(c.page), c.facts.filter(([, f]) => !f.expired_at).map(([, f]) => ({ key: factKey(c.page.slug, f.text, f.subject), visibility: c.private ? undefined : f.visibility })));
-  const left = await engine.executeRaw<Raw>(`SELECT f.id, f.source_id, f.source_markdown_slug, f.entity_slug, f.fact, f.visibility FROM facts f WHERE f.id = ANY($1::bigint[]) AND f.expired_at IS NULL ORDER BY f.id`, [ended]);
-  for (const f of left) {
-    const slug = s(f.source_markdown_slug), key = factKey(slug, f.fact, f.entity_slug);
-    if (valid.get(`${s(f.source_id)}/${slug}`)?.some(v => v.key === key && (v.visibility === undefined || v.visibility === f.visibility))) continue;
+  for (const f of await left(ended)) {
+    if (f.ended) continue;
     await end([n(f.id)]);
-    brought.differences.push({ name: `${s(f.source_id)}/${slug || s(f.entity_slug)}`, how: `its fact "${s(f.fact)}" isn't valid on the Rust engine any more, so it ended here too`, what: 'note' });
+    brought.differences.push({ name: `${s(f.source_id)}/${s(f.source_markdown_slug) || s(f.entity_slug)}`, how: `its fact "${s(f.fact)}" isn't valid on the Rust engine any more, so it ended here too`, what: 'note' });
   }
   // On a private page there every fact is private. Here it can be one that everybody may read, and that one was forgotten. Not while somebody else's fact says the same.
   const openly = await engine.executeRaw<FiledWithdrawal & { source: string }>(`SELECT DISTINCT f.source_id AS source, f.visibility, COALESCE(f.entity_slug, f.source_markdown_slug) AS subject, w.fact_hash, to_char(w.withdrawn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS withdrawn_on
@@ -423,6 +447,19 @@ function withPrivateCells(file: string, mine: ReadonlySet<string>, open: Readonl
   };
   if (!said.facts.some(f => f.visibility === 'world' && isPrivate(f))) return file;
   return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isPrivate(f) ? { ...f, visibility: 'private' as const } : f))));
+}
+/** The file with the rows of these facts struck out, and with every row private whose fact is one of `mine`. `undefined`: none of them is open. */
+function withoutRows(file: string, facts: Raw[], mine: Raw[], slug: string): string | undefined {
+  const said = factsIn(file, slug);
+  const isOf = (some: Raw[]) => (f: (typeof said.facts)[number]) => some.some(o => n(o.row_num) === f.rowNum && plain(o.fact) === plain(f.claim));
+  const [isOver, isPrivate] = [isOf(facts), isOf(mine)];
+  if (!said.facts.some(f => f.active && isOver(f))) return undefined;
+  assertFenceRewritable('facts', said);
+  const today = new Date().toISOString().slice(0, 10);
+  return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(row => {
+    const f = isPrivate(row) ? { ...row, visibility: 'private' as const } : row;
+    return f.active && isOver(f) ? { ...f, active: false, validUntil: f.validUntil && f.validUntil < today ? f.validUntil : today, context: ['superseded on the Rust engine', f.context].filter(Boolean).join(' | ') } : f;
+  })));
 }
 const factsIn = (text: string, slug: string) => parseFactsFenceFor(text, { slug });
 

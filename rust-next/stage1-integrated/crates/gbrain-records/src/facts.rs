@@ -481,12 +481,23 @@ impl Writer<'_> {
     }
     /// `by` is what replaced it and when that began, or 0.
     pub(crate) fn end_fact(&mut self, id: u64, by: (u64, &str), at: &str, lsn: u64) -> Result<()> {
+        let page = self.end_fact_alone(id, by, at, lsn)?;
+        self.file_waits(page, lsn)
+    }
+    /// The same for a fact that its page's file doesn't have, so that file goes on as it was. Gives the page.
+    pub(crate) fn end_fact_alone(
+        &mut self,
+        id: u64,
+        by: (u64, &str),
+        at: &str,
+        lsn: u64,
+    ) -> Result<u64> {
         let mut f = self.believed(id)?;
         (f.expired_at, f.superseded_by, f.updated_lsn) = (at.into(), by.0, lsn);
         end_by(&mut f, at);
         end_by(&mut f, by.1);
         self.put(id, 0, &f)?;
-        self.file_waits(f.page, lsn)
+        Ok(f.page)
     }
 
     /// The fact as a save gives it. What it is on and about goes by the names the save gives, also if the caller took the row of another fact. A save doesn't lift the mark, neither of the same words about the same subject, nor of the page whose earlier name this one is on. `is_it` says which of them this one can be. Any other is a fact of its own: whoever says the same for everybody may not know of the private one, and must not find out.

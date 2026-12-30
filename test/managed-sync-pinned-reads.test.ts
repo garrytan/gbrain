@@ -124,7 +124,10 @@ async function dump(e: BrainEngine, root: string): Promise<Record<string, string
     if (typeof value === 'string') {
       const text = value.replaceAll(root, '<root>');
       if (UUID.test(text)) return `<uuid:${key}>`;
-      if (TIMESTAMP.test(text) && !/[T ]00:00:00(\.0+)?([+-]00(:00)?|Z)?$/.test(text)) return '<time>';
+      // A run timestamp that lands exactly on midnight UTC (legacy_markers_at is a plain Date, so it can) is still a
+      // timestamp: the arms of one run must not differ only because it crossed 00:00. A date-like fixture value
+      // without a time of day is never touched.
+      if (TIMESTAMP.test(text) && (!/[T ]00:00:00(\.0+)?([+-]00(:00)?|Z)?$/.test(text) || key.endsWith('_at') || key === 'at')) return '<time>';
       return text;
     }
     return value;

@@ -145,6 +145,36 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect(existsSync(join(folder(home), 'notes/gone.md'))).toBe(true);
   }, 300_000);
 
+  test('a private fact that was replaced there is struck out of its page and its file once, also when the way back was stopped', async () => {
+    const home = await brain();
+    const about = ['--entity', 'people/alice-example', '--provenance', 'chat', '--visibility', 'private', '--source-id', 'default'];
+    await done(home, ['remember', 'Alice wants to leave quietly', ...about]);
+    expect((await over(home)).code).toBe(0);
+    const facts = JSON.parse(await done(home, ['recall', '--entity', 'people/alice-example', '--source', 'default', '--json'])).facts as Row[];
+    await done(home, ['remember', 'Alice wants to stay', ...about, '--replaces', String(facts.find(f => f.fact === 'Alice wants to leave quietly')!.id)]);
+    let stopped = 0;
+    for (let after = 1000; ; after += 700, stopped++) {
+      const { code, err } = await gbrain(home, ['engine', 'back'], '', after);
+      if (code === 0 || configOf(home).engine !== 'rust-next') break;
+      expect(after, err).toBeLessThan(60_000);
+    }
+    expect(stopped).toBeGreaterThan(1);
+    const check = async () => {
+      const { page, valid } = await inOld(home, async e => ({
+        page: (await e.executeRaw<Row>("SELECT compiled_truth AS text FROM pages WHERE slug = 'people/alice-example'"))[0]!.text as string,
+        valid: (await e.executeRaw<Row>("SELECT fact, visibility FROM facts WHERE expired_at IS NULL ORDER BY fact")).map(f => [f.fact, f.visibility]),
+      }));
+      expect(valid).toEqual([['Alice likes tea', 'world'], ['Alice wants to stay', 'private']]);
+      expect(page.match(/leave quietly/g)).toEqual(['leave quietly']);
+      expect(page).toMatch(/\| ~~Alice wants to leave quietly~~ \|.*\| private \|.*superseded on the Rust engine/);
+      expect(page.match(/superseded on the Rust engine/g)).toHaveLength(1);
+      expect(parseMarkdown(readFileSync(join(folder(home), 'people/alice-example.md'), 'utf8')).compiled_truth.trim()).toBe(page.trim());
+    };
+    await check();
+    await done(home, ['append', 'people/alice-example', '--source', 'default'], 'She rows too.\n');
+    await check();
+  }, 300_000);
+
   test('comes back too when the folder was changed by hand, and what was in it is kept beside', async () => {
     const home = await brain();
     expect((await over(home)).code).toBe(0);

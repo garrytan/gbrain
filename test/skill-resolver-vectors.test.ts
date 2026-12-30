@@ -162,7 +162,10 @@ describe('vectors in a turn', () => {
     expect(failed.vectors).toMatchObject({ used: false, fallback: { code: 'provider_error' } });
     expect(strip(failed)).toBe(strip(words));
     embedder(req => new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(new Error('aborted')))));
-    const slow = (await turn(h, 'summarize meeting notes', {}, { deadlineMs: 300 })).output;
+    // No turn deadline here: the vector wait itself aborts the provider (VECTOR_WAIT_MS) and the turn still
+    // answers with the word matcher. A 300 ms turn deadline raced a loaded machine's own setup work and
+    // threw skill_resolve_timeout before the fallback could be reported.
+    const slow = (await turn(h, 'summarize meeting notes')).output;
     expect(slow.vectors).toMatchObject({ used: false, fallback: { code: 'timeout' } });
     expect(strip(slow)).toBe(strip(words));
     embedder(async () => [[1, 0]]);
