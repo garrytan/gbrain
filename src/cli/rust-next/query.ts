@@ -261,8 +261,21 @@ const NOT_ALL: Record<string, (p: { limit: number }) => string> = {
   token_budget: () => 'the token budget left some out (ask again with a higher token_budget)',
   no_such_type: () => 'no page has one of these types',
   not_finished: () => 'the search did not finish',
+  other_parts: () => 'the others are in another part of this answer',
   undated_pages: () => 'some pages have no date, so they could belong here',
 };
+
+/** The answer with only these of its rows, when it goes out in parts. */
+export function partOf(answer: QueryAnswer, rows: QueryRow[]): QueryAnswer {
+  const { list, saved_facts: facts, saved_facts_more: more, returned_count: count, ...meta } = answer.meta as { list?: List; saved_facts?: SavedFact[]; saved_facts_more?: string[]; returned_count?: number };
+  const here = new Set(rows.map(r => `${r.source_id}:${r.slug}`));
+  const isAll = rows.length >= answer.rows.length;
+  return { ...answer, rows, meta: {
+    ...meta, ...(list && !isAll ? { complete: false } : {}), ...(list ? { list: { ...list, shown: here.size, why: isAll ? list.why : [...list.why, 'other_parts'] } } : {}),
+    ...(facts ? { saved_facts: facts.filter(f => here.has(`${f.source_id}:${f.slug}`)) } : {}), ...(more ? { saved_facts_more: more.filter(page => here.has(page)) } : {}),
+    ...(count === undefined ? {} : { returned_count: rows.length }),
+  } };
+}
 
 /** What an agent must read next to the results. Most of them never show `_meta` to the model. */
 export function noticesOf(answer: QueryAnswer): string[] {

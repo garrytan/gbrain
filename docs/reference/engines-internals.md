@@ -1258,9 +1258,13 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
   question: "last year" is only words to it. The agent turns them into arguments.
 - **Lists.** Without `query`, the answer is every page of the given types and dates, newest first. Whenever types or dates are given, `list` in `_meta.retrieval` names
   the set, how many pages it has (`total`) and how many of them are here (`shown`). `complete` is true only if all of them are. Otherwise `list.why` says what is
-  in the way: `best_only`, `limit`, `offset`, `token_budget`, `no_such_type`, `undated_pages` or `not_finished`. The
+  in the way: `best_only`, `limit`, `offset`, `token_budget`, `no_such_type`, `undated_pages`, `not_finished` or `other_parts`. The
   `list_coverage` notice says the same in words, as a text block over MCP and on stderr in the command line. Paging with `offset` reaches
   1,100 pages.
+- **Answers that a client shows whole.** Over MCP, `search`, `query` and `recall` answer with up to 24,000 bytes, and with up to 45,000 if the call names a size, as on PostgreSQL and PGLite. The best rows come first. A line says how many are here, with the whole call for
+  the next part (`cursor: "rows:<n>"`). `list.why` then has `other_parts`, and notices speak only of the rows that are here. Other long answers keep to 45,000 bytes: `get_backlinks` gives fewer rows and its own cursor, `traverse_graph` the nearest links, `entity_timeline` the newest events, `context_pack` the first cards,
+  and `delta` leaves the rest for its next call. Each names the call that gives more, if there is one. `get_page` with `include_content` gives the text once, in `content`, and declares that it can be up to 500,000 characters long; a longer page comes as its first lines, with the call for the next ones. Commands on the brain's machine print everything.
+  `mcp.answer_bytes` and `mcp.result_rows` change nothing here.
 - **A title alone.** A question that is exactly a page's title puts that page first, whatever the ranking and the reranker say. Capitals, spaces and quotes around it don't count, accents and signs do, as on PostgreSQL and PGLite. A page that another one `supersedes` isn't put first,
   and if more than three pages have the title, none is; there the first three are. Only pages that the caller may read count. `GBRAIN_SEARCH_STAGES=none` turns this off too.
 - **Other names.** The engine also looks for notes that use only another name of what the question names; `_meta.retrieval.names` has each name with the
@@ -1303,7 +1307,7 @@ What it does differently from the PostgreSQL engine today:
 | `[[source:page]]` is a link to a page of another source | It is no link. Links lead to pages of the same source. Only a page in somebody's private source can also link to others that he reads |
 | `status: "all"` says when a relationship was `recorded_at` and `retired_at` | It says from when to when it held, but not when that was noted: after a rebuild nobody knows. `status: "ended"` and `during` are refused |
 | `group: "page"` also lists pages that only name the page in their text. `origin` says which way it came in | Pages with a link only, and the notice `mention_index` says so. `origin` is `unrecorded` |
-| `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and says so (`graph_walk_truncated`) |
+| `traverse_graph` takes `hops`. A walk is as long as it has to be | It refuses `hops`. A walk stops after 5,000 links or 20,000 pages, nearest first, and over MCP at 45,000 bytes, and says so (`graph_walk_truncated`) |
 | A page type that no page has is accepted if the schema pack has it | Only types of pages that the caller can read |
 | `entity` gives `aka` in small letters, and with `include_meta` also `aka_sources`, `identity_excerpt`, `identity_siblings`, `possible_duplicates`, `records` and `text_mentions` | Names as they are written, and none of the others. If other pages have the name too, or none has it and some are called nearly so, they are in `suggestions` |
 | `entity` lists in `newer_mentions` what other pages said since the page last changed | It doesn't. `get_backlinks` has them, and `delta` what changed since a time |
@@ -1324,7 +1328,7 @@ What it does differently from the PostgreSQL engine today:
 | `gbrain capture` streams a file that is larger than a page may be | It refuses it |
 | `capture` refuses the same text on the same day, and a page type that the schema pack doesn't have | It answers with the page that is there and `noop: true` if the text is still on it, and takes any type |
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
-| `search` takes `mode`, `cursor`, `salience`, `recency`, `where` and others | It refuses them by name |
+| `search` takes `mode`, `salience`, `recency`, `where` and others | It refuses them by name, and takes only the `cursor` of its own "Next part" line |
 | `find_conflicts` lists what notes and facts say differently about somebody or something | There is no such tool: it rests on values that GBrain works out of the text. `recall` with an `entity` gives the saved facts to compare |
 
 ### Saving on the rust-next engine

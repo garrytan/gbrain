@@ -1,4 +1,5 @@
 import type { OperationMeta, ParamDef } from '../core/ops/contract.ts';
+import { WHOLE_TEXT_RESULT_CHARS } from '../core/search/answer-size.ts';
 import { renderToolDescription, type CallableToolPredicate } from '../core/operations-descriptions.ts';
 
 export interface McpToolDef {
@@ -33,8 +34,6 @@ export interface McpToolDef {
  * out: they page with limit and cursor. So do `search`, `query` and `recall`, whose answers are made to fit (answer-size.ts).
  */
 const WHOLE_TEXT_OPS: ReadonlySet<string> = new Set(['assemble_evidence', 'get_page', 'fetch', 'get_chunks']);
-/** The most Claude Code accepts; the server's own budgets stay the real limit. */
-const WHOLE_TEXT_RESULT_CHARS = 500_000;
 
 /**
  * Convert a single ParamDef to a JSON Schema fragment. Recursive on `items`
