@@ -15,6 +15,7 @@
 
 import { describe, expect, it } from 'bun:test';
 
+import { ofDatabase } from '../src/core/call-reach.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
@@ -33,7 +34,7 @@ function throwingEngine(err: Error): BrainEngine {
 function errWithCode(code: string, message: string): Error {
   const e = new Error(message) as Error & { code: string };
   e.code = code;
-  return e;
+  return ofDatabase(e);
 }
 
 const LEAKY_MESSAGE =

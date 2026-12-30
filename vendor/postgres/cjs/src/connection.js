@@ -5,7 +5,7 @@ const Stream = require('stream')
 const { performance } = require('perf_hooks')
 
 const { stringify, handleValue, arrayParser, arraySerializer } = require('./types.js')
-const { Errors, PostgresError } = require('./errors.js')
+const { Errors, PostgresError, markOfDatabase } = require('./errors.js')
 const Result = require('./result.js')
 const Queue = require('./queue.js')
 const { Query, CLOSE } = require('./query.js')
@@ -662,6 +662,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
 
   function error(err) {
+    markOfDatabase(err)
     if (cancelMessage)
       cancelError = err
     if (connection.queue === queues.connecting && options.host[retries + 1])
@@ -675,6 +676,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
 
   function errored(err) {
+    markOfDatabase(err)
     if (cancelMessage)
       cancelError = err
     stream && (stream.destroy(err), stream = null)

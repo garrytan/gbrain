@@ -17,6 +17,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { getLastPushOutcome } from '../src/core/brain-repo-durability.ts';
 import { commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
+import { keepRemoteHad } from '../src/core/brain-copy/own-checkouts.ts';
 import { reconcileCheckout } from '../src/core/git/reconcile.ts';
 import { askSync, pushesElsewhere, readUpstreamReplaced } from '../src/core/git/upstream-history.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
@@ -31,6 +32,7 @@ import { retrySourceParkedPushes } from '../src/core/persistence/git-durability-
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
+import { noteUpstreamFromDatabase, upstreamInDatabase } from '../src/core/sync-upstream-rewrite.ts';
 import { workspacePush } from '../src/core/workspace-push.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -186,6 +188,134 @@ describe('a save on a managed source', () => {
     await f.save('second-note');
     expect(await f.effects()).toEqual(['committed:', 'committed:']);
     expect(git(f.remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('purged');
+  }), 240_000);
+
+  /** A commit made by hand is pushed, the remote set back, and Git's own records of the remote are gone. What is left of them is up to the test. */
+  const takenOut = (f: RefreshFixture & { tip(): string }, name: string) => {
+    const kept = f.tip(), old = commitFile(f.root, `alpha/${name}.md`, page('By hand', 'Taken out of the remote later.'));
+    git(f.remote, 'update-ref', 'refs/heads/main', kept);
+    for (const ref of git(f.root, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main', 'refs/gbrain', 'refs/worktree/gbrain').split('\n').filter(Boolean)) git(f.root, 'update-ref', '-d', ref);
+    rmSync(join(f.root, '.git/logs/refs/remotes'), { recursive: true, force: true });
+    git(f.root, 'fetch', '-q');
+    return { kept, old };
+  };
+  const baseline = (f: RefreshFixture, sha: string | null) => f.engine.updateSourceConfig(f.alpha, { upstream_baseline: sha && { sha, tracking_ref: 'refs/remotes/origin/main', recorded_at: new Date().toISOString() } });
+
+  test('only the database, or the Rust engine\'s note, still knows what the remote had: saves and the refresh wait until it is settled', managed(async f => {
+    for (const who of ['database', 'rust']) {
+      await f.save(`before-${who}`);
+      const { kept, old } = takenOut(f, who);
+      await baseline(f, who === 'database' ? old : null);
+      if (who === 'rust') git(f.root, 'update-ref', 'refs/worktree/gbrain/unknown/origin/main', old);
+      expect((await code(() => refreshWorktree(f.engine, f.alpha))).code).toBe('refresh_diverged');
+      expect([who, f.tip()]).toEqual([who, kept]);
+      await f.save(`after-${who}`);
+      expect([who, f.tip(), (await f.effects()).at(-1)]).toEqual([who, kept, 'failed:upstream_rewritten']);
+      // What was only known to be here may never have been sent, so the printed way on leaves nothing out.
+      const [hold] = (await readSyncStatus(f.engine, f.alpha)).git_push_holds;
+      expect(hold!.fix.argv).toContain(who === 'rust' ? 'log' : 'rebase');
+      git(f.root, 'push', '-q', 'origin', 'main');
+      await retrySourceParkedPushes(f.engine, f.alpha, false);
+      await f.save(`again-${who}`);
+      expect([who, f.tip(), (await f.effects()).at(-1)]).toEqual([who, f.head(), 'committed:']);
+    }
+  }), 240_000);
+
+  test('the database knows a later commit than the local branch has: what was taken out before it stays out', managed(async f => {
+    await f.save('before');
+    const { kept, old } = takenOut(f, 'by-hand');
+    await baseline(f, commitFile(f.root, 'alpha/later.md', page('Later', 'Taken out too.')));
+    git(f.root, 'reset', '-q', '--hard', old);
+    await f.save('after');
+    expect([f.tip(), (await f.effects()).at(-1)]).toEqual([kept, 'failed:upstream_rewritten']);
+  }), 240_000);
+
+  test('what the database knows does not take the place of what Git\'s notes know', managed(async f => {
+    await f.save('before');
+    const { old } = takenOut(f, 'by-hand');
+    git(f.root, 'update-ref', 'refs/gbrain/had/origin/main', old);
+    git(f.upstream, 'pull', '-q');
+    const other = commitFile(f.upstream, 'alpha/other.md', page('Other', 'The new history.'));
+    git(f.upstream, 'push', '-q', 'origin', 'main');
+    git(f.root, 'fetch', '-q');
+    git(f.root, 'merge', '-q', '--no-edit', 'origin/main');
+    await baseline(f, other);
+    await f.save('after');
+    expect([f.tip(), (await f.effects()).at(-1)]).toEqual([other, 'failed:upstream_rewritten']);
+  }), 240_000);
+
+  test('a refresh of another source in the worktree, and one on another branch since, still say what the remote had', managed(async f => {
+    f.push('alpha/taken-in.md', page('Taken in', 'Taken out of the remote later.'));
+    f.push('alpha/taken-in-too.md', page('Taken in too', 'Taken out as well.'));
+    await refreshWorktree(f.engine, f.alpha);
+    const old = git(f.root, 'rev-parse', 'HEAD~1'), kept = git(f.root, 'rev-parse', 'HEAD~2');
+    // The rows as an older refresh of the other source, and a newer one of a branch that lacks the commit, leave them.
+    await f.engine.executeRaw('UPDATE persistence_worktree_refreshes SET source_ids = $2::text[] WHERE worktree_id = $1::uuid', [f.worktreeId, [f.beta]]);
+    // The branch doesn't have the very commit any more, only what came with it.
+    git(f.root, 'commit', '-q', '--amend', '-m', 'Amended');
+    await f.engine.executeRaw(`INSERT INTO persistence_worktree_refreshes SELECT (jsonb_populate_record(r, jsonb_build_object('id', gen_random_uuid(), 'target_head', $2::text, 'created_at', now() + interval '1 minute'))).*
+      FROM persistence_worktree_refreshes r WHERE worktree_id = $1::uuid ORDER BY created_at DESC LIMIT 1`, [f.worktreeId, commitFile(f.upstream, 'alpha/elsewhere.md', page('Elsewhere', 'On another branch.'))]);
+    await baseline(f, null);
+    git(f.remote, 'update-ref', 'refs/heads/main', kept);
+    for (const ref of git(f.root, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main', 'refs/gbrain', 'refs/worktree/gbrain').split('\n').filter(Boolean)) git(f.root, 'update-ref', '-d', ref);
+    rmSync(join(f.root, '.git/logs/refs/remotes'), { recursive: true, force: true });
+    git(f.root, 'fetch', '-q');
+    await f.save('after');
+    expect([f.tip(), (await f.effects()).at(-1), has(f.root, old, 'HEAD')]).toEqual([kept, 'failed:upstream_rewritten', true]);
+  }), 240_000);
+
+  test('a commit that perhaps was never sent is not left out by the printed way on, also after the last one was amended', managed(async f => {
+    await f.save('before');
+    const { kept } = takenOut(f, 'never-sent');
+    commitFile(f.root, 'alpha/newest.md', page('Newest', 'Never sent either.'));
+    git(f.root, 'update-ref', 'refs/worktree/gbrain/unknown/origin/main', 'HEAD');
+    git(f.root, 'commit', '-q', '--amend', '-m', 'Amended');
+    await f.save('after');
+    const [hold] = (await readSyncStatus(f.engine, f.alpha)).git_push_holds;
+    expect([f.tip(), hold!.codes, hold!.fix.argv!.includes('rebase')]).toEqual([kept, ['upstream_rewritten'], false]);
+  }), 240_000);
+
+  test('a note from the database stays until a newer one contains it, whatever another source knows', managed(async f => {
+    await f.save('before');
+    const { kept, old } = takenOut(f, 'by-hand');
+    const notes = () => git(f.root, 'for-each-ref', '--format=%(objectname)', 'refs/worktree/gbrain/known-*/origin/main').split('\n').filter(Boolean);
+    const note = async (sha: string) => { await baseline(f, sha); await noteUpstreamFromDatabase(f.engine, f.alpha, f.root); return notes(); };
+    expect(await note(old)).toEqual([old]);
+    expect(await note(kept)).toEqual([old]);
+    const next = commitFile(f.root, 'alpha/next.md', page('Next', 'Taken out as well.'));
+    const lock = join(f.root, `.git/refs/worktree/gbrain/known-${next}/origin/main.lock`);
+    mkdirSync(join(lock, '..'), { recursive: true });
+    writeFileSync(lock, '');
+    expect(await note(next)).toEqual([old]);
+    rmSync(lock);
+    expect(await note(next)).toEqual([next]);
+    await baseline(f, kept);
+    await f.save('after');
+    expect([f.tip(), (await f.effects()).at(-1)]).toEqual([kept, 'failed:upstream_rewritten']);
+  }), 240_000);
+
+  test('the way back from the Rust engine keeps the later of two records, and tells every worktree', managed(async f => {
+    await f.save('before');
+    const { kept, old } = takenOut(f, 'by-hand');
+    await baseline(f, old);
+    git(f.root, 'update-ref', 'refs/worktree/gbrain/had/origin/main', kept);
+    await keepRemoteHad(f.engine);
+    expect((await upstreamInDatabase(f.engine, f.alpha, 'refs/remotes/origin/main')).baseline).toBe(old);
+    git(f.root, 'update-ref', 'refs/worktree/gbrain/had/origin/main', old);
+    await baseline(f, kept);
+    await keepRemoteHad(f.engine);
+    expect((await upstreamInDatabase(f.engine, f.alpha, 'refs/remotes/origin/main')).baseline).toBe(old);
+    const linked = join(f.root, '..', `linked-${crypto.randomUUID()}`);
+    git(f.root, 'worktree', 'add', '-q', '-b', 'second', linked);
+    git(linked, 'config', 'branch.second.remote', 'origin'); git(linked, 'config', 'branch.second.merge', 'refs/heads/main');
+    // The checkout itself can be on another branch when the brain comes back.
+    for (const ref of git(f.root, 'for-each-ref', '--format=%(refname)', 'refs/gbrain').split('\n').filter(Boolean)) git(f.root, 'update-ref', '-d', ref);
+    git(f.root, 'switch', '-q', '-c', 'scratch');
+    await keepRemoteHad(f.engine);
+    git(f.root, 'switch', '-q', 'main');
+    expect((await code(() => commitAndPush({ repo: linked, pushOnly: true }))).code).toBe('upstream_rewritten');
+    expect(f.tip()).toBe(kept);
+    git(f.root, 'worktree', 'remove', '--force', linked);
   }), 240_000);
 
   test('the branch is gone: saves wait, and the printed push brings it back', managed(async f => {

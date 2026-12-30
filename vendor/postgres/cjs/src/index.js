@@ -21,7 +21,7 @@ const {
 const Connection = require('./connection.js')
 const { Query, CLOSE } = require('./query.js')
 const Queue = require('./queue.js')
-const { Errors, PostgresError } = require('./errors.js')
+const { Errors, PostgresError, markOfDatabase } = require('./errors.js')
 const Subscribe = require('./subscribe.js')
 const largeObject = require('./large.js')
 
@@ -698,7 +698,7 @@ function Postgres(a, b) {
 
   function refuse(query) {
     query.reject(outage.error
-      ? Object.assign(new Error(outage.error.message), outage.error)
+      ? markOfDatabase(Object.assign(new Error(outage.error.message), outage.error))
       : Errors.connection('CONNECTION_ENDED', options))
   }
 

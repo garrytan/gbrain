@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { emptyDatabase } from './empty-database.ts';
 import { contact, madeUpGoogle } from './made-up-google.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!, POSTGRES = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -48,6 +49,7 @@ const THERE = [...NAMES.map(name => `people/${name.toLowerCase()}-example`), 'pe
 describe.skipIf(!PROGRAM)('contacts that Google renames while the brain is on the Rust engine', () => {
   beforeAll(async () => {
     people.all = called('Example');
+    if (POSTGRES) await emptyDatabase(POSTGRES);
     await ok(['init', ...(POSTGRES ? ['--url', POSTGRES] : ['--pglite']), '--no-embedding', '--non-interactive']);
     await ok(['sources', 'add', 'people', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--services', 'contacts']);
     await sync();

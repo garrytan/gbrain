@@ -1205,7 +1205,6 @@ maintain --to
 sources --scopes
 doctor --tags
 recall --tool
-engine --create-reflog
 setup --deadline-ms
 extract --source
 doctor --allow-without-owner
@@ -7207,6 +7206,7 @@ connect --oauth-client-secret
 code-def --force
 onboard --fuzzy
 upgrade --scope
+engine --format
 watch --min-confidence
 bootstrap --active
 reinit-pglite --local-postgres

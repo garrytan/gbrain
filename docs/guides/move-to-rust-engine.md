@@ -23,7 +23,7 @@ Then restart every `gbrain serve` and every agent. The end says how long the bra
 
 With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
 
-If a source is your own Git folder, commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
+If a source is your own Git folder and gbrain commits there by itself ([Git durability](git-canonical.md)), the move finishes those commits when it closes the brain. Otherwise commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
 
 If the disk of the new folder has no room for what comes next, the move stops with `disk_full` while 256 MB are still free, and the old brain takes saves again. Make room and run the same command once more: it goes on from what is copied.
 
