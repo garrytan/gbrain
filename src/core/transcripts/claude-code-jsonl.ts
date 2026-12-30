@@ -272,6 +272,11 @@ export interface ParsedTranscript {
    * compaction replaces the messages that carried the earlier ones.
    */
   injectedContextBlocks: string[];
+  /**
+   * The page revisions that tool results of this session name since the last compaction (pages it read or saved), 6
+   * characters each. With them the user-prompt hook doesn't call a page changed when the session has its text.
+   */
+  seenRevisions: string[];
   /** Bytes actually read (== min(file size, maxBytes)). */
   bytesRead: number;
   /** Non-blank lines that parsed as JSON (turn-bearing or not). */
@@ -408,6 +413,7 @@ export function parseTranscript(
   const genuineUserTurnIndexes: number[] = [];
   const openingUserTurnIndexes: number[] = [];
   const injectedContextBlocks: string[] = [];
+  const seenRevisions = new Set<string>();
   const boundaryTurnIndexes: number[] = [];
   const toolCalls: ToolCallWithId[] = [];
   const toolCallTurnIndexes: number[] = [];
@@ -465,7 +471,9 @@ export function parseTranscript(
       compactBoundaries++;
       boundaryTurnIndexes.push(turns.length);
       injectedContextBlocks.length = 0; // the model no longer holds them
+      seenRevisions.clear();
     }
+    if (t.includes('"tool_result"')) for (const r of revisionsIn(t)) seenRevisions.add(r);
     const injected = entryToInjectedBlock(entry);
     if (injected) {
       injectedContextBlocks.push(injected);
@@ -543,6 +551,7 @@ export function parseTranscript(
     genuineUserTurnIndexes,
     openingUserTurnIndexes,
     injectedContextBlocks,
+    seenRevisions: [...seenRevisions],
     bytesRead,
     parsedLines,
     skippedLines,
@@ -618,6 +627,11 @@ const GBRAIN_BLOCK_MARKERS = [
 export function gbrainBlockFrom(text: string): string | null {
   const at = text.indexOf(GBRAIN_BLOCK_MARKERS[0]);
   return at < 0 ? null : text.slice(at).trim();
+}
+
+/** The page revisions that a line of a session file names, 6 characters each. */
+export function revisionsIn(line: string): string[] {
+  return [...line.matchAll(/revision\\*":\s*\\*"([0-9a-f]{6})[0-9a-f]{2}-[0-9a-f]{4}-/g)].map((m) => m[1]!);
 }
 
 /**

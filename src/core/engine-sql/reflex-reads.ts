@@ -14,8 +14,11 @@ import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 /** Which pages a reflex read hides: none (a trusted local caller), the caller's page policy, or the remote read floor. */
 export type ReflexPrivacy = 'none' | 'caller' | 'floor';
 
-/** The sources a reflex read covers (an empty list reads nothing) and its privacy. */
-export interface ReflexScope { sourceIds: readonly string[]; privacy: ReflexPrivacy }
+/**
+ * The sources a reflex read covers (an empty list reads nothing) and its privacy. With `seen` a row also says which text
+ * of the page it is; `seen` holds the revisions that the session was shown, or read or saved itself, 6 characters each.
+ */
+export interface ReflexScope { sourceIds: readonly string[]; privacy: ReflexPrivacy; seen?: readonly string[] }
 
 /**
  * Which live pages `readReflexPages` returns:
@@ -40,6 +43,24 @@ export interface ReflexPageRow {
   type: string | null;
   frontmatter: Record<string, unknown> | null;
   compiled_truth: string | null;
+  /** With `scope.seen`: the first 6 characters of the page's content hash and of its revision. */
+  text_key?: string;
+  revision_key?: string;
+  /** With `scope.seen`: since one of those revisions nothing but tags changed (they are part of the content hash). */
+  only_tagged?: boolean;
+}
+
+/** The three fields `ReflexScope.seen` asks for. They read stored hashes and the write journal, never a page body. */
+function versionFields(seen: readonly string[] | undefined): SqlFragment {
+  if (!seen) return sqlFragment``;
+  const tagged = seen.length === 0 ? sqlFragment`false` : sqlFragment`EXISTS (SELECT 1 FROM page_versions s
+             WHERE s.page_id = p.id AND left(s.knowledge_revision::text, 6) = ANY(${[...seen]}::text[])
+               AND NOT EXISTS (
+                 SELECT 1 FROM (SELECT v.archived_write_request_id AS id FROM page_versions v WHERE v.page_id = p.id AND v.id >= s.id
+                                UNION ALL SELECT p.revision_write_request_id) w LEFT JOIN persistence_requests r ON r.id = w.id
+                  WHERE COALESCE(r.operation, '') NOT IN ('add_tag', 'remove_tag')))`;
+  return sqlFragment`, left(COALESCE(p.content_hash, p.knowledge_revision::text), 6) AS text_key,
+             left(p.knowledge_revision::text, 6) AS revision_key, ${tagged} AS only_tagged`;
 }
 
 function liveReflexPage(privacy: ReflexPrivacy): SqlFragment {
@@ -69,6 +90,7 @@ export async function readReflexPages(raw: EngineRawRead, scope: ReflexScope, ma
 function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFragment {
   const live = liveReflexPage(scope.privacy);
   const prefix = trustedSql(boundedBodyPrefixSql('p'));
+  const version = versionFields(scope.seen);
   const sources = [...scope.sourceIds];
   switch (match.kind) {
     case 'names': {
@@ -77,7 +99,7 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
       // matches and not on every person page. The second test of an arm is the definition; the first is what the index serves.
       const suffix = sqlFragment`(regexp_replace(p.slug, '^.*/', '') = ANY(${match.slugSuffixes.map((s) => s.slice(s.lastIndexOf('/') + 1))}::text[]) AND p.slug LIKE ANY(${[...match.slugSuffixes]}::text[]))`;
       return surname.length > 0
-        ? sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+        ? sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
@@ -85,7 +107,7 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
                  OR p.slug = ANY(${[...match.exactSlugs]}::text[])
                  OR ${suffix}
                  OR (p.title ILIKE ANY(${[...surname]}::text[]) AND lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id`
-        : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+        : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
@@ -94,17 +116,17 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
              OR ${suffix} ) ORDER BY p.id`;
     }
     case 'slugs':
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
            FROM pages p
           WHERE ${live} AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...match.slugs]}::text[])`;
     case 'cjkExact':
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
              FROM pages p
             WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.norms]}::text[]) OR p.slug = ANY(${[...match.norms]}::text[]) )`;
     case 'titles':
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
          FROM pages p
         WHERE ${live}
           AND p.source_id = ANY(${sources}::text[])
