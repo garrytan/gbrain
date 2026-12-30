@@ -78,6 +78,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && ((startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'Release v') || github.run_attempt != 1) && github.sha || 'master-full')) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_only == true && '-native-only' || '' }}${{ github.event_name == 'workflow_dispatch' && (inputs.race_hunt == true || inputs.stress_files != '' || inputs.stress_base != '') && format('-diagnostic-{0}', github.run_id) || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '40'
+
 jobs:
   # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci). It asks Trunk
   # which of the gated cheap-tier jobs below this pull-request push needs and writes
@@ -159,6 +163,9 @@ jobs:
             scripts/ci-unit-suite-gate.ts
             .gstack/ship-policy.json
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -366,6 +373,9 @@ jobs:
             scripts/ci-native-scope.sh
             scripts/ci-macos-scope.sh
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -502,12 +512,19 @@ jobs:
         continue-on-error: true
         with:
           fetch-depth: 0
+          # Every commit and tag, but file contents only as the scan needs them: the full download took minutes.
+          filter: blob:none
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         with:
           fetch-depth: 0
+          # Every commit and tag, but file contents only as the scan needs them: the full download took minutes.
+          filter: blob:none
       # Use the open-source gitleaks CLI, not gitleaks-action@v2: the v2 action
       # now enforces a paid GITLEAKS_LICENSE (fails the job with "missing
       # gitleaks license" for accounts it can't validate). The CLI is free, uses
@@ -554,6 +571,14 @@ jobs:
             esac
           fi
           echo "Scanning commit range: $RANGE"
+          # Download the range's file contents in one request before the scan: a download that fails must fail the job,
+          # not shorten the scan. One at a time, as `git log -p` would fetch them, takes a second per commit.
+          prefetch() {
+            local blobs
+            blobs=$(git log --format= --raw --no-abbrev --no-renames "$RANGE" | awk '/^:/ { print $3; print $4 }' | { grep -v '^0*$' || true; } | sort -u) || return
+            [ -z "$blobs" ] || git -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin origin <<< "$blobs"
+          }
+          prefetch || { sleep 30; prefetch; }
           gitleaks detect --redact --no-banner --log-opts "$RANGE"
 
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
@@ -577,6 +602,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -658,6 +686,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -733,6 +764,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -763,7 +797,7 @@ jobs:
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       # check:schema-migration-order compares new schema migrations with
       # origin/master's latest version; a depth-1 fetch of the ref is enough.
-      - run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
+      - run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master || { sleep 30; git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master; }
       # check:vendor-postgres rebuilds vendor/postgres from two pinned downloads (npm, GitHub). They are kept by content
       # hash, so a transient outage cannot turn verify red; every file is hash-checked on use, so a mismatch still fails.
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -859,6 +893,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -929,6 +966,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -990,6 +1030,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1091,6 +1134,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1182,6 +1228,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1189,7 +1238,7 @@ jobs:
       - name: Fetch origin/master baseline ref (shallow)
         # The gate reads ONE file via `git show origin/master:...` — a depth-1
         # fetch of the master ref replaces the previous full 3700-commit clone.
-        run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
+        run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master || { sleep 30; git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master; }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -1237,6 +1286,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1381,6 +1433,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1520,6 +1575,9 @@ jobs:
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
           filter: tree:0
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1669,6 +1727,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1735,6 +1796,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1783,6 +1847,9 @@ jobs:
             scripts/ci-manifest.ts
             docs/test-audit/2026-10-04/expected-deltas.tsv
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1908,6 +1975,9 @@ jobs:
             scripts/ci-full-suite-tree.sh
             .github/actions
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1965,6 +2035,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci-unit-suite-gate.ts
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -2005,6 +2078,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci-cheap-tier.sh
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -2089,6 +2165,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

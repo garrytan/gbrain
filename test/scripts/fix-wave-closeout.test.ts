@@ -173,6 +173,6 @@ describe('fix-wave-closeout workflow', () => {
       });
       expect(checkout.with).not.toHaveProperty('repository');
     }
-    expect(job.steps.flatMap(s => s.run ? [s.run] : [])).toEqual(['bun scripts/fix-wave-closeout.ts']);
+    expect(job.steps.flatMap(s => s.run ? [s.run] : [])).toEqual(['sleep 60', 'bun scripts/fix-wave-closeout.ts']);
   });
 });

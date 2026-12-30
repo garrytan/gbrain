@@ -45,6 +45,9 @@ jobs:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '40'
         continue-on-error: true
         with:
           persist-credentials: false
@@ -52,10 +55,16 @@ jobs:
             scripts/fix-wave-gate.ts
             scripts/ci-doc-deletion-guard.ts
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '40'
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -82,6 +91,8 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '40'
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
@@ -152,6 +163,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/fix-wave-gate.ts
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

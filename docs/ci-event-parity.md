@@ -509,6 +509,17 @@ currently active (GHSA-fc5q-39xc-vjpf was withdrawn upstream on 2026-11-18).
 two minutes in December 2026. The Semgrep check starts from a one-commit checkout
 and fetches only its own branch's commits, without file contents
 (`--filter=blob:none`); git downloads the few files the scan compares.
+gitleaks takes every branch and tag without file contents, then downloads the
+contents of the commit range it scans in one request. A download that fails
+fails the job before the scan.
+
+A fetch from GitHub sometimes stops moving data. Every workflow that runs on
+the Ubicloud runners sets `GIT_HTTP_LOW_SPEED_LIMIT` and
+`GIT_HTTP_LOW_SPEED_TIME`, so git ends a fetch that stays under 1,000 bytes a
+second for 40 seconds, and `actions/checkout` tries again (three times in a
+step). If the whole step fails, the job waits a minute and checks out again
+into a new folder. The fetches after the checkout try twice.
+`test/scripts/checkout-stall-workflow.test.ts` holds every workflow to this.
 
 ## Crash robot ceilings
 
