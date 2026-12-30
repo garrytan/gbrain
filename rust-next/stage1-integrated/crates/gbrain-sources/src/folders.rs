@@ -8,6 +8,7 @@ use gbrain_pages::storage::{DbOnly, NAME};
 use gbrain_records::beside;
 use gbrain_records::rows::Saving;
 use gbrain_records::store::Result;
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
@@ -46,7 +47,8 @@ fn read(folder: &Path) -> std::result::Result<Option<DbOnly>, String> {
 }
 fn is_new(file: &Path) -> bool {
     let changed = std::fs::metadata(file).and_then(|m| m.modified());
-    changed.is_ok_and(|at| at.elapsed().is_ok_and(|time| time < Duration::from_secs(10)))
+    // A disk elsewhere can have another clock.
+    changed.is_ok_and(|at| at.elapsed().unwrap_or_else(|ahead| ahead.duration()) < Duration::from_secs(10))
 }
 impl Source {
     pub(crate) fn kept_out(&self) -> Folders {
@@ -67,22 +69,22 @@ impl Source {
     }
 }
 impl Inner {
-    /// Saves that would go to Git now although their folder is kept out of it by now stay here. Whether there were any.
-    pub(crate) fn keep_out(&self, ready: &[Save], folders: &Folders) -> Result<bool> {
-        let mut any = false;
-        for save in ready {
-            let paths: Vec<String> = save.files.iter().filter(|f| folders.keeps(f)).map(|f| f.path.clone()).collect();
-            if !paths.is_empty() {
-                self.engine.keep_out(&save.id, &paths)?;
-                any = true;
-            }
-        }
-        Ok(any)
+    /// Saves that would go to Git although their folder is kept out of it by now stay here.
+    pub(crate) fn keep_out(&self, source: &str, folders: &Folders) -> Result<()> {
+        let stay: Vec<(String, Vec<String>)> = self.engine.look(|all| {
+            let all = all.values().filter(|w| w.held.is_none() && w.saving.source == source);
+            let stay = all.map(|w| {
+                let files = w.saving.save.files.iter().filter(|f| folders.keeps(f) && !w.saving.beside.contains(&f.path));
+                (w.saving.save.id.clone(), files.map(|f| f.path.clone()).collect())
+            });
+            stay.filter(|(_, paths): &(_, Vec<_>)| !paths.is_empty()).collect()
+        });
+        stay.iter().try_for_each(|(id, paths)| self.engine.keep_out(id, paths))
     }
     /// Files are gone from Git, and their folder is kept out of it. That takes no page away: each says from now on what it said there. In a few big
     /// saves, because there can be tens of thousands.
-    pub(crate) fn keep_untracked(&self, s: &Source, at: &str, to: &str, gone: impl Iterator<Item = String>) -> Result<()> {
-        let (source, folders) = (&s.place.source, s.kept_out());
+    pub(crate) fn keep_untracked(&self, s: &Source, folders: &Folders, at: &str, to: &str, gone: impl Iterator<Item = String>) -> Result<()> {
+        let source = &s.place.source;
         let v = self.engine.store.snapshot()?;
         let mut pages = Vec::new();
         for path in gone.filter(|path| folders.has(path)) {
@@ -98,7 +100,8 @@ impl Inner {
             while texts.peek().is_some() {
                 let (mut files, mut private, mut bytes) = (Vec::new(), Vec::new(), 0);
                 while let Some(((path, is_private), text)) = texts.next_if(|_| bytes < BYTES_AT_ONCE) {
-                    let Some(text) = text else { continue };
+                    // What can't be read has no page to say it.
+                    let Some(text) = text.filter(|t| self.pages.read(source, path, t).is_ok_and(|t| t.is_some())) else { continue };
                     bytes += text.len();
                     private.extend(is_private.then(|| path.clone()));
                     files.push(File { path: path.clone(), bytes: Some(Bytes(text)), base: Base::Nothing, from: None });
@@ -120,15 +123,17 @@ impl Inner {
         }
         Ok(())
     }
-    /// Files that somebody gave another name in Git, which has an older text than the brain. That one stays where it was saved, and the file is another page.
-    pub(crate) fn stay_where_saved(&self, s: &Source, moved: &mut Vec<(String, String)>) {
+    /// Files that somebody gave another name in Git, which has an older text than the brain. That one stays where it was saved, and the file is another page:
+    /// these, with their new names.
+    pub(crate) fn stay_where_saved(&self, s: &Source, moved: &[(String, String)]) -> BTreeSet<String> {
         let (source, go) = (&s.place.source, self.for_private());
         self.engine.look(|all| {
             let out = beside::kept_out(all, source, &go);
-            moved.retain(|(from, _)| {
+            let stays = |from: &String| {
                 let newest = newest_save(all, source, from).filter(|n| out.contains(&n.0));
-                newest.is_none_or(|(_, w, now)| now.is_none() || !w.saving.beside.contains(from) || w.saving.private.contains(from) && !go.contains(source))
-            });
-        });
+                newest.is_some_and(|(_, w, now)| now.is_some() && w.saving.beside.contains(from) && (!w.saving.private.contains(from) || go.contains(source)))
+            };
+            moved.iter().filter(|(from, _)| stays(from)).map(|(_, to)| to.clone()).collect()
+        })
     }
 }

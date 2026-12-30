@@ -94,6 +94,8 @@ pub struct OnDisk {
     pub was: Option<String>,
     /// The file it was moved from said in Git that it's private.
     pub was_private: bool,
+    /// The page of `from` stays where it is, so this file is another page. It's as private as that one was in Git.
+    pub is_apart: bool,
     /// When it was first and last changed, in seconds since 1970, as far as Git's commits or the save say. Otherwise it's from when it is read. A store that
     /// only goes on to a newer commit takes the time when it does so for the last.
     pub times: Option<(u64, u64)>,
@@ -125,6 +127,7 @@ pub(crate) struct Read {
     slug: String,
     from: Option<String>,
     was_private: bool,
+    is_apart: bool,
     pub now: Option<std::result::Result<Text, String>>,
     /// It isn't a page then. `Ok(None)`: it's gone.
     withdrawal: Option<std::result::Result<Option<Withdrawal>, String>>,
@@ -142,6 +145,7 @@ pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Rea
                 slug: String::new(),
                 from: None,
                 was_private: false,
+                is_apart: false,
                 now: None,
                 withdrawal,
             });
@@ -160,6 +164,7 @@ pub(crate) fn read(pages: &dyn Pages, source: &str, files: &[OnDisk]) -> Vec<Rea
             path: f.path.clone(),
             from: f.from.clone(),
             was_private: f.was_private,
+            is_apart: f.is_apart,
         })
     };
     files.iter().filter_map(one).collect()
@@ -672,7 +677,8 @@ impl Writer<'_> {
             let there = self.r.page_at(source, &r.slug)?;
             let there = there.map_or(Ok(None), |p| self.r.get::<Page>(p, 0))?;
             let has_newer = there.is_some_and(|p| p.path != *from && p.waits > save(&r.path));
-            if has[&r.slug] == r.path
+            if !r.is_apart
+                && has[&r.slug] == r.path
                 && matches!(r.now, Some(Ok(_)))
                 && (save(&r.path) == 0 || !has_newer)
                 && self.r.page_from(source, slug, from)?.is_some()
@@ -866,7 +872,8 @@ impl Writer<'_> {
             // The save that opened it waits, so what Git has isn't open.
             let is_opened = page.as_ref().is_some_and(|p| p.waits > save(path)) && r.was_private;
             // As in `as_pages`. A newer save that waits keeps its page there, and Git's text comes to that one once the save is held.
-            let goes_along = matches!(r.now, Some(Ok(_)))
+            let goes_along = !r.is_apart
+                && matches!(r.now, Some(Ok(_)))
                 && !is_opened
                 && old.waits <= save(&r.path)
                 && page.map_or(Ok(false), |p| self.r.stays_out(&p).map(|out| !out))?;

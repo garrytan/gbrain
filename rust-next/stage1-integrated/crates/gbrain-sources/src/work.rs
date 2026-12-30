@@ -263,6 +263,7 @@ impl Inner {
         if let Some(head) = head.as_ref().filter(|h| at.as_ref() != Some(h)) {
             if let Some(at) = &at {
                 s.knows(at)?;
+                self.settle(s, Some(at), &s.kept_out())?;
             }
             self.follow(s, at.as_deref(), head)?;
         }
@@ -288,10 +289,8 @@ impl Inner {
             for id in self.stays_after_all(s) {
                 self.hold(s, &id, at.as_deref())?;
             }
+            self.settle(s, at.as_deref(), &folders)?;
             let ready = self.ready(s, at.as_deref());
-            if self.keep_out(&ready, &folders)? || self.has_landed(s, at.as_deref(), &ready)? {
-                continue;
-            }
             let fits = |path: &str, text: &[u8]| {
                 self.pages.slug(path).is_none()
                     || self
@@ -322,16 +321,22 @@ impl Inner {
     }
 
     /// Before 0.60.897.0, a save that came with a copied brain still waited after Git had it. Committed once more, it would undo what was saved since. So it
-    /// ends here, and its pages are as Git has them. Whether there were any.
-    fn has_landed(&self, s: &Source, at: Option<&str>, ready: &[Save]) -> Result<bool> {
-        let mut paths = Vec::new();
-        for save in ready.iter().filter(|save| save.id.starts_with(COPIED)) {
-            if self.engine.has_landed(&s.place.source, &save.id)? {
-                paths.extend(save.files.iter().map(|f| f.path.clone()));
+    /// ends here, and its pages are as Git has them. And what goes to no folder of Git by now stays here.
+    fn settle(&self, s: &Source, at: Option<&str>, folders: &crate::folders::Folders) -> Result<()> {
+        let source = &s.place.source;
+        if let Some(at) = at {
+            let copied = self.engine.look(|all| {
+                let all = all.values().filter(|w| w.held.is_none() && w.saving.source == *source);
+                let all = all.map(|w| &w.saving.save).filter(|save| save.id.starts_with(COPIED));
+                all.map(|save| (save.id.clone(), save.files.iter().flat_map(|f| std::iter::once(&f.path).chain(&f.from)).cloned().collect())).collect::<Vec<(String, Vec<String>)>>()
+            });
+            for (id, paths) in copied {
+                if self.engine.store.snapshot()?.unchecked().has_commit(&id)? {
+                    self.engine.has_landed(&self.as_in_git(s, at, &paths)?, &id)?;
+                }
             }
         }
-        self.read_now(s, at, &paths)?;
-        Ok(!paths.is_empty())
+        self.keep_out(source, folders)
     }
 
     /// Saves that stay out of Git, and it has one of their pages with a text that they weren't made from. Nobody reads that one here, so somebody has to
@@ -427,6 +432,9 @@ impl Inner {
         let Some(at) = at.filter(|_| !paths.is_empty()) else {
             return Ok(());
         };
+        self.engine.read_files(&self.as_in_git(s, at, paths)?)
+    }
+    fn as_in_git(&self, s: &Source, at: &str, paths: &[String]) -> Result<Head> {
         let paths: BTreeSet<&String> = paths.iter().collect();
         let paths: Vec<String> = paths.into_iter().cloned().collect();
         let mut h = s.head(None, at, Vec::new());
@@ -436,7 +444,7 @@ impl Inner {
                 ..gone(path)
             });
         }
-        self.engine.read_files(&h)
+        Ok(h)
     }
 
     /// Git has another page by now where a private save took one away. That one counts from now on, also if somebody changes it here. If the private one said
@@ -702,12 +710,20 @@ impl Inner {
             .look(|all| h.saves.retain(|i| beside::can_land(all, &h.source, i)));
         h.odd = std::mem::take(&mut changed.odd);
         let source = &s.place.source;
+        let folders = s.kept_out();
+        // A page that somebody took out of Git there stays, so it has to be clear which folders they are.
+        let is_clear = |mut gone: Box<dyn Iterator<Item = &String> + '_>| match folders.why_not() {
+            Some(why) if by != By::Gbrain && gone.any(|path| self.pages.slug(path).is_some()) => Err(Error::Refused(why.into())),
+            _ => Ok(()),
+        };
         if changed.anew {
-            if let Some(at) = at {
+            if let Some(at) = at.filter(|_| by != By::Gbrain) {
                 let went: BTreeSet<&String> = changed.moved.iter().map(|m| &m.0).collect();
                 let gone = s.repo.names_between(Some(at), to)?.into_iter();
                 let gone = gone.filter(|(path, was, is)| *was && !is && !went.contains(path));
-                self.keep_untracked(s, at, to, gone.map(|n| n.0))?;
+                let gone: Vec<String> = gone.map(|n| n.0).collect();
+                is_clear(Box::new(gone.iter()))?;
+                self.keep_untracked(s, &folders, at, to, gone.into_iter())?;
             }
             let slugs = |(from, to): &(String, String)| {
                 Some((self.pages.slug(from)?, self.pages.slug(to)?)).filter(|(a, b)| a != b)
@@ -725,6 +741,7 @@ impl Inner {
             h.files.clear();
             return self.engine.follow_head(&h).map(|_| ());
         }
+        is_clear(Box::new(changed.files.iter().filter(|f| f.1.is_none()).map(|f| &f.0)))?;
         let saved = self.engine.look(|all| files_in(all, &h.saves));
         let opened = self.engine.look(|all| {
             let mut left = all.clone();
@@ -735,7 +752,7 @@ impl Inner {
         if !facts.is_empty() {
             self.engine.text_went(source, &facts)?;
         }
-        self.stay_where_saved(s, &mut changed.moved);
+        let apart = self.stay_where_saved(s, &changed.moved);
         let went: BTreeSet<String> = changed.moved.iter().map(|m| m.0.clone()).collect();
         let from: BTreeMap<String, String> = changed
             .moved
@@ -749,6 +766,7 @@ impl Inner {
                 from: from.get(&path).cloned(),
                 was: changed.was.remove(&path),
                 was_private: private.contains(&path),
+                is_apart: apart.contains(&path),
                 path,
                 bytes,
             });
@@ -757,9 +775,10 @@ impl Inner {
         if let Some(at) = since.filter(|_| by == By::Others) {
             self.keep_undone(s, at, to, &h.files)?;
         }
-        if let Some(at) = since {
+        // What a save took away is gone: another brain can have deleted or purged it.
+        if let Some(at) = since.filter(|_| by != By::Gbrain) {
             let gone = h.files.iter().filter(|f| f.bytes.is_none() && !went.contains(&f.path));
-            self.keep_untracked(s, at, to, gone.map(|f| f.path.clone()))?;
+            self.keep_untracked(s, &folders, at, to, gone.map(|f| f.path.clone()))?;
         }
         let mut more: BTreeSet<String> = saved.into_keys().collect();
         // Another file can have the name of one that is gone.

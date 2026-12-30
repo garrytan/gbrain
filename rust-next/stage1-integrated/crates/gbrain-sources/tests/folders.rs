@@ -258,3 +258,90 @@ fn a_file_that_an_editor_has_just_emptied_doesnt_open_the_folders() {
     assert!(!t.history().contains("only here"), "{}", t.history());
     t.same_again();
 }
+
+#[test]
+fn a_file_with_the_old_private_text_opens_nothing_under_another_name() {
+    let mut t = Test::new("private-renamed");
+    let secret = "one\ntwo\nthree\na surprise\n";
+    t.by_hand("raw/p.md", Some(&format!("private\n{secret}")));
+    t.by_hand("archive/over.md", Some("an open page\n"));
+    t.by_hand("raw/q.md", Some(&format!("private\n{secret}and more\n")));
+    t.commits();
+    says(&t, RAW);
+    for (id, path) in [("s1", "raw/p.md"), ("s2", "raw/q.md")] {
+        stays(&t, id, path, "world\nnothing special\n");
+    }
+    // Somebody moves the older texts in Git, and takes their marks off.
+    git(&t.repo(), &["mv", "raw/p.md", "archive/p.md"]);
+    git(&t.repo(), &["mv", "-f", "raw/q.md", "archive/over.md"]);
+    edit(&t.repo().join("archive/p.md"), secret);
+    edit(&t.repo().join("archive/over.md"), &format!("{secret}and more\n"));
+    git(&t.repo(), &["commit", "-qam", "moved"]);
+    t.commits();
+    for slug in ["archive/p", "archive/over"] {
+        assert_eq!((t.sees("owner", slug), t.sees("bob", slug)), (true, false), "{slug}");
+    }
+    for slug in ["raw/p", "raw/q"] {
+        assert_eq!((t.text(slug).as_deref(), t.sees("bob", slug)), (Some("world\nnothing special\n"), true), "{slug}");
+    }
+    t.same_again();
+}
+
+#[test]
+fn what_another_brain_deleted_or_purged_there_is_gone_here_too() {
+    let mut t = Test::new("other-brain");
+    for path in ["raw/one.md", "raw/two.md"] {
+        t.by_hand(path, Some(&format!("{path} said this\n")));
+    }
+    t.commits();
+    says(&t, RAW);
+    git(&t.repo(), &["rm", "-q", "raw/one.md"]);
+    git(&t.repo(), &["commit", "-qm", "delete\n\nGbrain-Save: elsewhere-1 0123456789abcdef somebody"]);
+    t.commits();
+    assert_eq!((t.text("raw/one"), t.text("raw/two").as_deref()), (None, Some("raw/two.md said this\n")));
+    t.same_again();
+}
+
+#[test]
+fn nothing_there_is_lost_while_nobody_can_tell_which_folders() {
+    let mut t = Test::new("unclear-lost");
+    for path in ["raw/one.md", "raw/old.md"] {
+        t.by_hand(path, Some("one\ntwo\nthree\n"));
+    }
+    t.commits();
+    says(&t, "storage:\n  db_only: [raw/,\n    media/]\n");
+    t.put("s1", "raw/old.md", Some("one\ntwo\nonly here\n"));
+    git(&t.repo(), &["rm", "-q", "--cached", "raw/one.md"]);
+    std::fs::create_dir_all(t.repo().join("archive")).unwrap();
+    git(&t.repo(), &["mv", "raw/old.md", "archive/old.md"]);
+    git(&t.repo(), &["commit", "-qm", "out"]);
+    let why = t.round("s").unwrap_err().to_string();
+    assert!(why.contains("db_only_unclear"), "{why}");
+    says(&t, RAW);
+    t.commits();
+    let is_so = |t: &Test| {
+        assert_eq!(t.text("raw/one").as_deref(), Some("one\ntwo\nthree\n"));
+        assert_eq!((t.text("raw/old").as_deref(), t.text("archive/old").as_deref()), (Some("one\ntwo\nonly here\n"), Some("one\ntwo\nthree\n")));
+    };
+    is_so(&t);
+    t.same_again();
+    is_so(&t);
+    assert!(!t.history().contains("only here"), "{}", t.history());
+}
+
+#[test]
+fn a_file_that_cant_be_read_keeps_no_other_from_staying() {
+    let mut t = Test::new("cant-be-read");
+    for path in ["raw/bad.md", "raw/good.md"] {
+        t.by_hand(path, Some("a page\n"));
+    }
+    t.commits();
+    t.by_hand("raw/bad.md", Some("! broken\n"));
+    t.commits();
+    says(&t, RAW);
+    git(&t.repo(), &["rm", "-rq", "--cached", "raw"]);
+    git(&t.repo(), &["commit", "-qm", "out"]);
+    t.commits();
+    assert_eq!(t.text("raw/good").as_deref(), Some("a page\n"));
+    goes(&t, "s1", "b.md", "it goes on\n");
+}

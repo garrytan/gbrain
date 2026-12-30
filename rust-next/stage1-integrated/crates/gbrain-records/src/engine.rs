@@ -559,27 +559,30 @@ impl Inner {
         Ok(())
     }
 
-    /// If this save still waits although a commit that has it is noted, it doesn't any more.
-    pub fn has_landed(&self, source: &str, id: &str) -> Result<bool> {
-        let mut any = false;
+    /// This save waits although the commit that has it is noted. It doesn't any more, and its files are as `h` says Git has them.
+    pub fn has_landed(&self, h: &Head, id: &str) -> Result<()> {
+        let Some(pages) = self.store.pages.clone() else {
+            return refuse("no_files_here: this brain doesn't follow Git");
+        };
+        let read = self.read_from_git(&*pages, h);
         self.with_git(|s| {
-            s.with_git(|w, _| {
+            s.with_git(|w, lsn| {
                 let mut waiting = self.waiting.lock().unwrap();
-                let it = waiting.iter().find(|(_, w)| w.saving.source == source && w.saving.save.id == id);
+                let it = waiting.iter().find(|w| w.1.saving.save.id == id);
                 let Some((n, it)) = it.map(|(n, w)| (*n, w.saving.clone())) else {
                     return Ok(None);
                 };
-                if !w.has_commit(id)? {
-                    return Ok(None);
-                }
-                any = true;
+                has_all_of(&it, &h.files)?;
                 w.lands(id)?;
                 w.not_waited_for(&it, n)?;
                 waiting.remove(&n);
-                Ok(Some(Vec::new()))
+                let save = saves_of(&waiting, h);
+                drop(waiting);
+                let save = |p: &str| save.get(p).copied().unwrap_or(0);
+                w.read_files(&h.source, read, save, &h.at, lsn).map(Some)
             })
         })?;
-        Ok(any)
+        Ok(())
     }
     /// The store and the saves that wait, with no save between the two.
     pub(crate) fn now_and_waiting(&self) -> (Result<Snapshot<'_>>, AllWaiting) {
@@ -805,16 +808,22 @@ mod tests {
         let noted = |w: &mut crate::store::Writer, lsn| w.answer("copied-1", "", lsn, &serde_json::json!({ "commit": "one" })).map(|()| Some(Vec::new()));
         e.with_git(|s| s.with_git(noted)).unwrap();
         assert_eq!(left(&e), ["copied-1", "copied-2"]);
-        assert!(e.has_landed("s", "copied-1").unwrap());
-        assert!(!e.has_landed("s", "copied-1").unwrap());
-        assert!(!e.has_landed("s", "copied-2").unwrap());
+        let is_noted = |id| e.store.snapshot().unwrap().unchecked().has_commit(id).unwrap();
+        assert_eq!((is_noted("copied-1"), is_noted("copied-2"), is_noted("copied-3")), (true, false, false));
+        // Its file is as Git has it by now, in the same step.
+        let now = OnDisk { path: "a.md".into(), bytes: Some(b"newer".to_vec()), ..OnDisk::default() };
+        let h = Head { source: "s".into(), files: vec![now], ..Head::default() };
+        e.has_landed(&h, "copied-1").unwrap();
+        e.has_landed(&h, "copied-1").unwrap();
         assert_eq!(left(&e), ["copied-2"]);
         drop(e);
         let e = Engine::with(&dir, &o).unwrap();
         assert_eq!(left(&e), ["copied-2"]);
         let v = e.store.snapshot().unwrap();
-        let waits = |slug| v.unchecked().page_from("s", slug, &format!("{slug}.md")).unwrap().unwrap().1.waits;
-        assert_eq!((waits("a"), waits("b") > 0), (0, true));
+        let page = |slug| v.unchecked().page_from("s", slug, &format!("{slug}.md")).unwrap().unwrap();
+        assert_eq!((page("a").1.waits, page("b").1.waits > 0), (0, true));
+        let says = |slug| v.unchecked().get::<crate::rows::Body>(page(slug).0, 0).unwrap().unwrap().truth;
+        assert_eq!((&*says("a"), &*says("b")), ("newer", "text"));
         drop(v);
         drop(e);
         std::fs::remove_dir_all(&dir).unwrap();

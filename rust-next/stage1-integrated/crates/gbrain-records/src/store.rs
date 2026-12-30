@@ -440,6 +440,13 @@ impl<T: Tables> Reader<T> {
         let lsn = self.found(&known)?;
         Ok(lsn.map(|n| (n, key(REQUESTS, &[&n.to_be_bytes(), &known[1..]]))))
     }
+    /// Whether the commit with this save was seen.
+    pub fn has_commit(&self, request: &str) -> Result<bool> {
+        let at = self.request_at(request)?.map(|r| r.1).unwrap_or_default();
+        let row = self.t.rows().get(&at[..])?;
+        let row = row.map(|v| unpack::<crate::rows::Request>(v.value()));
+        Ok(row.transpose()?.is_some_and(|row| row.result["commit"].is_string()))
+    }
     pub(crate) fn was_answered(&self, request: &str) -> Result<bool> {
         Ok(self.found(&request_key(&self.names, request))?.is_some())
     }
@@ -964,13 +971,6 @@ impl Writer<'_> {
         } else {
             refuse(IDEMPOTENCY_CONFLICT)
         }
-    }
-    /// Whether the commit with this save was seen.
-    pub(crate) fn has_commit(&self, request: &str) -> Result<bool> {
-        let at = self.r.request_at(request)?.map(|r| r.1).unwrap_or_default();
-        let row = self.r.t.rows.get(&at[..])?;
-        let row = row.map(|v| unpack::<crate::rows::Request>(v.value()));
-        Ok(row.transpose()?.is_some_and(|row| row.result["commit"].is_string()))
     }
     pub(crate) fn add_to_answer(
         &mut self,
