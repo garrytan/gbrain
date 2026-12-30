@@ -104,6 +104,8 @@ export interface EmbedStaleOpts {
     chunksProcessed: number;
     cursor: StaleCursor;
   }) => void;
+  /** Fired for each page whose text projection is rebuilt before the first batch. */
+  onProjectionRebuilt?: () => void;
   /**
    * Optional caller-supplied embed fn. Defaults to `embedBatchWithBackoff`.
    * Test seam: lets unit tests inject a deterministic fake without mocking
@@ -508,7 +510,7 @@ export async function embedStaleForSource(
       return { ...result, blocked: readiness.blocked, complete: false, done: true,
         remaining: await engine.countStaleChunks({ sourceId }), invalidationSkipped: 'embedder_probe_failed' };
     }
-    readiness = await prepareEmbeddingProjections(engine, { ...readinessOptions, repair: true });
+    readiness = await prepareEmbeddingProjections(engine, { ...readinessOptions, repair: true, onRebuilt: opts.onProjectionRebuilt });
     if (stopped()) return { ...result, aborted: true };
   }
   // #6223: pages still waiting for a projection never block the rest of the

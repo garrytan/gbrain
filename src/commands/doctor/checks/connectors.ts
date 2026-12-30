@@ -6,6 +6,8 @@
  *   - sync stalled: `auto_sync` on but `last_sync_at` older than
  *     `connectors.doctor_stale_hours` (default 72 — NOT the dispatch floor, so
  *     a manual sync a few hours ago never nags)
+ *   - list failed: the last sync could not read the whole conversation list
+ *     (it still stamps `last_sync_at`, so staleness never shows it)
  *   - drift: the latest connector receipt reports skipped conversations
  *   - archive incomplete (#6387): the source's failed ledger holds
  *     conversations not archived yet; sync retries them on its own, and a
@@ -30,6 +32,7 @@ import {
   doctorStaleHoursKey,
   DEFAULT_DOCTOR_STALE_HOURS,
   isTruthy,
+  listErrorKey,
   readConnectorState,
   sourceIdKey,
 } from '../../../core/connectors/config-keys.ts';
@@ -84,6 +87,14 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
     if (authErrorAt && cred.savedAt && authErrorAt > cred.savedAt) {
       problems.push(`${provider}: re-auth needed — run \`gbrain connectors auth ${provider}\``);
       continue; // a dead credential subsumes staleness
+    }
+
+    const listError = await engine.getConfig(listErrorKey(provider, sourceId));
+    if (listError) {
+      problems.push(
+        `${provider}: the last sync could not read the whole conversation list (${listError}), so conversations past that point are not archived; ` +
+          `re-run \`gbrain connectors sync ${provider}\`, or use the official export if it persists`,
+      );
     }
 
     if (isTruthy(await engine.getConfig(autoSyncKey(provider)))) {
