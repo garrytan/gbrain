@@ -295,56 +295,8 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   return { installed: null, foreign };
 }
 
-/** Flags that consume the following argv token as their value (#1525). */
-export const AUTOPILOT_VALUE_FLAGS = new Set(['--repo', '--interval', '--target', '--reason', '--phase']);
-
-/** Positional spellings → their canonical flags. A Map (not a plain object)
- * so prototype-chain words like `constructor` stay unknown positionals. */
-export const AUTOPILOT_POSITIONAL_ALIASES = new Map<string, string>([
-  ['status', '--status'],
-  ['install', '--install'],
-  ['uninstall', '--uninstall'],
-  ['pause', '--pause'],
-  ['resume', '--resume'],
-  ['help', '--help'],
-]);
-
-/** The modes that run once and exit; every other `gbrain autopilot` call is the daemon. */
-const AUTOPILOT_ONE_SHOT_FLAGS = new Set(['--install', '--uninstall', '--status', '--pause', '--resume', '--retry-global', '--help', '-h']);
-
-/** One shell word, after a redirection (`2>/dev/null`), which can stand before any other word, or the end of the command. */
-const SHELL_WORD = /\d*(?:&>|[<>]+)&?\s*(?:'[^']*'|"[^"]*"|[^\s'"|;&<>#])+|(?:'[^']*'|"[^"]*"|[^\s'"|;&<>#])+|[|;&#]/g;
-
-/** Do these words after `gbrain autopilot` start the daemon, rather than check, pause or install it? */
-function startsDaemon(words: string): boolean {
-  const args = (words.match(SHELL_WORD) ?? []).filter(word => !/^\d*&?[<>]/.test(word));
-  for (let i = 0; i < args.length && !/^[|;&#]$/.test(args[i]); i++) {
-    const arg = args[i].replace(/['"]/g, '');
-    if (AUTOPILOT_VALUE_FLAGS.has(arg)) i++;
-    else if (AUTOPILOT_ONE_SHOT_FLAGS.has(AUTOPILOT_POSITIONAL_ALIASES.get(arg) ?? arg)) return false;
-  }
-  return true;
-}
-
-/** Where the quote that is open at the end of this text began, or -1. */
-function openQuote(text: string): number {
-  let at = -1;
-  for (let i = 0; i < text.length; i++) {
-    if (at < 0 ? text[i] === '"' || text[i] === "'" : text[i] === text[at]) at = at < 0 ? i : -1;
-  }
-  return at;
-}
-
-/** Does a call on this line start the daemon? The words `gbrain autopilot` inside a quoted argument of an earlier call are no call. */
-function lineStartsDaemon(line: string): boolean {
-  let call = -1;
-  for (const { index, 0: words } of line.matchAll(/gbrain autopilot/g)) {
-    if (call >= 0 && openQuote(line.slice(0, index)) > call) continue;
-    call = index;
-    if (startsDaemon(line.slice(index + words.length))) return true;
-  }
-  return false;
-}
+/** Any word that makes `gbrain autopilot` check, pause or install instead of run. A line with one anywhere after the call is left to its owner: nothing here reads shell. */
+const NOT_THE_DAEMON = /gbrain autopilot\b.*[\s'"](?:(?:--)?(?:install|uninstall|status|pause|resume|retry-global|help)|-h)(?![\w./-])/;
 
 /**
  * Does this crontab contain an autopilot INSTALL line? The installed line
@@ -359,7 +311,7 @@ export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
   return crontab.split('\n').some((line) => {
     if (line.trimStart().startsWith('#')) return false;
     if (line.includes('autopilot-run.sh')) return true;
-    return lineStartsDaemon(line);
+    return line.includes('gbrain autopilot') && !NOT_THE_DAEMON.test(line);
   });
 }
 

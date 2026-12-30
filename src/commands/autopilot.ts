@@ -82,8 +82,6 @@ import {
   brainCommand,
   cronLineBelongsToBrain,
   cronLineStartsBrain,
-  AUTOPILOT_POSITIONAL_ALIASES,
-  AUTOPILOT_VALUE_FLAGS,
   crontabIndicatesAutopilotInstall,
   autopilotJobStatus,
   detectOpenClaw,
@@ -551,6 +549,20 @@ export async function attemptAutopilotSelfUpgrade(
     /* the self-upgrade channel must never break the tick */
   }
 }
+
+/** Flags that consume the following argv token as their value (#1525). */
+const AUTOPILOT_VALUE_FLAGS = new Set(['--repo', '--interval', '--target', '--reason', '--phase']);
+
+/** Positional spellings → their canonical flags. A Map (not a plain object)
+ * so prototype-chain words like `constructor` stay unknown positionals. */
+const AUTOPILOT_POSITIONAL_ALIASES = new Map<string, string>([
+  ['status', '--status'],
+  ['install', '--install'],
+  ['uninstall', '--uninstall'],
+  ['pause', '--pause'],
+  ['resume', '--resume'],
+  ['help', '--help'],
+]);
 
 /**
  * #1525 — positional args were never validated, so `gbrain autopilot status`

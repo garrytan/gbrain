@@ -4,12 +4,11 @@
  * both, and someone else's folder in /tmp is never read.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { acquireBootstrapLock } from '../src/core/bootstrap/lock.ts';
 import { createStorage } from '../src/core/storage.ts';
-import { localStorageFolder, openDefaultStorage } from '../src/core/storage/default-folder.ts';
+import { bringOverOldFolder, localStorageFolder, openDefaultStorage } from '../src/core/storage/default-folder.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let root: string, old: string, folder: string;
@@ -63,7 +62,7 @@ describe('the default folder of local storage', () => {
     });
   });
 
-  test('a link in place of the old folder, or inside it, is not followed', async () => {
+  test('a link in place of the old folder, or inside it, is not copied', async () => {
     if (process.platform === 'win32') return;
     put(join(root, 'elsewhere', 'secret.txt'), 's');
     mkdirSync(dirname(old), { recursive: true });
@@ -72,51 +71,33 @@ describe('the default folder of local storage', () => {
     rmSync(old);
     mkdirSync(old);
     symlinkSync(join(root, 'elsewhere', 'secret.txt'), join(old, 'secret.txt'));
-    expect(await (await here(() => openDefaultStorage(false, old))).list('')).toEqual([]);
+    await here(() => openDefaultStorage(false, old));
+    expect(existsSync(join(folder, 'secret.txt'))).toBe(false);
   });
 
-  test('when a file cannot be copied, everything stays readable in the old folder until all of them can', async () => {
-    if (process.platform === 'win32' || process.getuid?.() === 0) return;
-    put(join(old, 'a.txt'), 'a');
-    put(join(old, 'sealed', 'b.txt'), 'b');
-    chmodSync(join(old, 'sealed'), 0);
-    const said: string[] = [];
-    const error = spyOn(console, 'error').mockImplementation((...a: unknown[]) => { said.push(a.join(' ')); });
-    try {
-      const storage = await here(() => openDefaultStorage(false, old));
-      expect((await storage.download('a.txt')).toString()).toBe('a');
-      expect(existsSync(folder)).toBe(false);
-      expect(existsSync(folder + '.partial')).toBe(false);
-    } finally { error.mockRestore(); chmodSync(join(old, 'sealed'), 0o700); }
-    expect(said.join('\n')).toContain('could not be copied');
-    const storage = await here(() => openDefaultStorage(false, old));
-    expect(readFileSync(join(folder, 'sealed', 'b.txt'), 'utf8')).toBe('b');
-    expect(await storage.exists('a.txt')).toBe(true);
+  test('a copy that was cut short, or a file an older gbrain wrote since, hides nothing, and new bytes win', async () => {
+    put(join(old, 'people', 'a.txt'), 'old a');
+    put(join(old, 'b.txt'), 'old b');
+    const first = await here(() => openDefaultStorage(false, old));
+    await first.uploadFile('b.txt', join(old, 'people', 'a.txt'));
+    rmSync(join(folder, 'people', 'a.txt'));
+    for (const readOnly of [true, false]) {
+      const storage = readOnly ? await here(() => openDefaultStorage(true, old)) : first;
+      expect(await storage.exists('people/a.txt')).toBe(true);
+      expect((await storage.download('people/a.txt')).toString()).toBe('old a');
+      expect((await storage.downloadBounded('people/a.txt', 99)).toString()).toBe('old a');
+      expect((await storage.headMeta('people/a.txt'))?.size).toBe(5);
+      expect((await storage.hashObject('people/a.txt')).size).toBe(5);
+      expect(await storage.getUrl('people/a.txt')).toContain(join(old, 'people', 'a.txt'));
+      expect(await storage.list('people')).toEqual(['people/a.txt']);
+      expect((await storage.listWithMeta('')).map(f => f.key)).toEqual(['b.txt', 'people/a.txt']);
+      expect((await storage.download('b.txt')).toString()).toBe('old a');
+    }
+    await first.delete('people/a.txt');
+    expect(await first.exists('people/a.txt')).toBe(false);
   });
 
-  test('a copy that was cut short starts again, and a file deleted since does not come back', async () => {
-    put(join(old, 'a.txt'), 'a');
-    put(join(folder + '.partial', 'deleted-since.txt'), 'x');
-    const storage = await here(() => openDefaultStorage(false, old));
-    expect(await storage.list('')).toHaveLength(1);
-    expect(existsSync(folder + '.partial')).toBe(false);
-  });
-
-  test('while another gbrain brings the files over, the old folder is used and a delete reaches its copy', async () => {
-    put(join(old, 'a.txt'), 'a');
-    mkdirSync(dirname(folder), { recursive: true });
-    const lock = await acquireBootstrapLock(dirname(folder));
-    try {
-      const storage = await here(() => openDefaultStorage(false, old));
-      expect(existsSync(folder)).toBe(false);
-      put(join(folder + '.partial', 'a.txt'), 'a');
-      await storage.delete('a.txt');
-    } finally { lock.release(); }
-    expect(existsSync(join(old, 'a.txt'))).toBe(false);
-    expect(existsSync(join(folder + '.partial', 'a.txt'))).toBe(false);
-  });
-
-  test('a late file that cannot be copied is named, and the others still come over', async () => {
+  test('a file that cannot be copied is named and stays readable, and the others still come over', async () => {
     put(join(old, 'a.txt'), 'a');
     put(join(old, 'blocked', 'b.txt'), 'b');
     put(join(folder, 'blocked'), 'a file where the folder belongs');
@@ -124,7 +105,9 @@ describe('the default folder of local storage', () => {
     const error = spyOn(console, 'error').mockImplementation((...a: unknown[]) => { said.push(a.join(' ')); });
     try {
       const storage = await here(() => openDefaultStorage(false, old));
-      expect(await storage.exists('a.txt')).toBe(true);
+      expect(readFileSync(join(folder, 'a.txt'), 'utf8')).toBe('a');
+      expect((await storage.download('blocked/b.txt')).toString()).toBe('b');
+      expect(await here(() => bringOverOldFolder(old))).toHaveLength(1);
     } finally { error.mockRestore(); }
     expect(said.join('\n')).toContain('1 file(s) could not be copied');
     expect(said.join('\n')).toContain('blocked/b.txt');
