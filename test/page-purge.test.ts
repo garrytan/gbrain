@@ -6,7 +6,7 @@
  * Real PGLite, local blob storage, no provider calls.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -83,7 +83,7 @@ describe('page purge', () => {
       VALUES ('default','k1','commitment_owed_by_me','Rotate the key',$1,'open','manual',0.9)`, [SLUG]);
     await engine.executeRaw(`INSERT INTO core_edit_notices(source_id,slug,base_text,actor) VALUES ('default',$1,'old body','agent')`, [SLUG]);
     await engine.executeRaw(`INSERT INTO files(source_id,page_slug,page_id,filename,storage_path,mime_type,size_bytes,content_hash,metadata)
-      VALUES ('default',$1,$2,'leaked.png','notes/leaked.png','image/png',10,'fh','{"storage":"local","attached_sha256":"fh"}')`, [SLUG, page.id]);
+      VALUES ('default',$1,$2,'leaked.png','notes/leaked.png','image/png',10,$3,jsonb_build_object('storage','local','attached_sha256',$3::text))`, [SLUG, page.id, createHash('sha256').update('blob-bytes').digest('hex')]);
     const result = await purgePage();
     expect(result.status).toBe('purged');
     expect(result.purge.removed).toMatchObject({ facts: 1, take_proposals: 1, open_loops: 1, core_edit_notices: 1, files: 1, takes: 1, page_versions: 1 });

@@ -73,8 +73,8 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect(JSON.stringify(night)).not.toContain('plan.pdf');
     const [copy] = await at.copies(PAGE);
     expect(copy!.rows.files!.map(row => row.storage_path)).toEqual(['default/plan.pdf']);
-    // No storage is set up here, so the file is named as left instead of deleted. Without a write owner its row outlives the page, and so the file.
-    expect(await at.cli('kept', 'erase', String(copy!.id), '--yes')).toEqual({ erased: 1, ...(managed ? { files_left: ['default/plan.pdf'] } : {}) });
+    // No storage is set up here, so the file is named as left instead of deleted.
+    expect(await at.cli('kept', 'erase', String(copy!.id), '--yes')).toEqual({ erased: 1, files_left: ['default/plan.pdf'] });
     expect(await at.copies()).toEqual([]);
   });
 

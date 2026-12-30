@@ -1290,7 +1290,9 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 - **What comes back.** Each result has a `citation`: source, slug, revision, chunk, and the bytes of the passage in the page's text. `_meta.retrieval` says
   which searches ran (`mode`, `arm_statuses`), whether they ran to their end (`finished`, `degraded`) and which engine and commit answered.
 - **Types and dates are arguments.** `types` takes exact page types. `since` and `until` take a day, a moment or an age such as `7d`, and count the day a page is
-  about (`event_date`, `date`, `published`, or a date at the start of its name) in the brain's time zone. The engine reads neither from the
+  about in the brain's time zone. As on PostgreSQL and PGLite that is `event_date`, `date`, `published`, a date at the start of its name (first of all under
+  `daily/` and `meetings/`) or `created`. A page without any counts by the day it was made, not by its last change, and its row says
+  `effective_date_source: fallback`. In lists it comes after the pages that say their day. The engine reads neither from the
   question: "last year" is only words to it. The agent turns them into arguments.
 - **Lists.** Without `query`, the answer is every page of the given types and dates, newest first. Whenever types or dates are given, `list` in `_meta.retrieval` names
   the set, how many pages it has (`total`) and how many of them are here (`shown`). `complete` is true only if all of them are. Otherwise `list.why` says what is
@@ -1328,6 +1330,8 @@ What it does differently from the PostgreSQL engine today:
 | Titles are searched on their own, as a list beside keywords and vectors | Every passage is found by the words of its page's title too, and the title alone is one more entry in the keyword list. A result says when it matched |
 | Ranks are added up, and mixed with the cosine (0.7 and 0.3) | How well a page fits is added up, not its rank: where its score lies between that of any page and the best one. Keyword points only count for the share of the question's words that the passage has |
 | Title, backlink, salience, recency and intent boosts | None yet |
+| A year or a month in a question ranks pages of that time higher, and a question with a word such as "last week" gets the notice `search_filter_hint` with the call that has `since` | Neither: the agent passes `since` and `until` itself |
+| `since: 1d` is 24 hours back, and a day is one in UTC | A span is whole days in the `timezone` of config.json (UTC without it), so `1d` begins with yesterday. A move doesn't bring `brain.timezone` along |
 | The reranker also gets more passages of the same conversation and of rare words, and `search.reranker.top_n_out` can cut the answer after it | It gets the first passages as they are, and `top_n_out` isn't there: with `offset` every result would no longer come exactly once |
 | In `tokenmax`, a passage is embedded with its page's title and an outline that a model writes for it | With the title only, also in `balanced`; no call is paid for an outline. Embeddings that are there stay as they are: a new title alone embeds nothing again |
 | At most 60% of the results from one page type | No such limit, for lists or anything else |
