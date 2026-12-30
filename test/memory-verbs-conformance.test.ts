@@ -811,7 +811,7 @@ describe('conformance runner — negative self-test [F3]', () => {
     );
     const failures = honest.results.filter(r => r.status === 'fail');
     expect(failures).toEqual([]);
-  }, 20_000); // v0.45.7: two full runConformance passes now exercise 7 verbs;
+  }, 120_000); // v0.45.7: four full runConformance passes (three mutations + honest) over 7 verbs; about 14s idle
 
   it('removes what it seeded: forgets its world fact and soft-deletes the synthetic conformance page', async () => {
     const report = await withNoEmbeddingProvider(() =>
