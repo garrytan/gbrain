@@ -819,6 +819,8 @@ impl Writer<'_> {
                 self.add_to_answer(&s.id, "commit", s.commit.clone().into())
             }
             Ok(None) => {
+                // One that came with a copy waits though nobody asked for it here. Left waiting, it would be committed again over whatever was saved since.
+                self.lands(&s.id)?;
                 let answer = json!({ "commit": s.commit, "source": source, "asked": s.asked });
                 self.answer(&s.id, &payload, lsn, &answer)
             }

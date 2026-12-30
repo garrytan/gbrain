@@ -17,7 +17,7 @@ import { compareInlineExportFile, readBlobs, readHeadTree, type TreeBlob } from 
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { recordSyncImportProvenances } from '../persistence/sync-holds.ts';
-import { loadStorageConfig } from '../storage-config.ts';
+import { foldersOnDisk, loadStorageConfig, slugFolder } from '../storage-config.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { syncContentDirectory } from '../sync-applicability.ts';
 import { gitRead, hasCommit, readUpstreamBaseline, UPSTREAM_BASELINE_KEY } from '../sync-upstream-rewrite.ts';
@@ -102,6 +102,9 @@ export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
   }
 }
 
+/** The folders of `db_only`, also as their new pages' files and the folders on disk are called: `Meeting Notes/` has them in `meeting-notes/`. */
+const staysOut = (root: string) => [...new Set((loadStorageConfig(root)?.db_only ?? []).flatMap(dir => [dir, slugFolder(dir) ?? dir, ...foldersOnDisk(root, dir)]))];
+
 /** Looks at the folders and their branches alone, which takes no time. */
 async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, string>, problems: Problem[], behind: Map<string, string | null>): Promise<Checkout[]> {
   const all: Checkout[] = [], seen: Array<{ source: string; root: string; repository: string }> = [];
@@ -123,7 +126,7 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
     if (other) { problem(`${root} and the folder of ${other.source}, ${other.root}, are in each other or in one repository.`, 'The Rust engine needs a repository for each source.'); continue; }
     seen.push({ source, root, repository });
     const { durable } = await gitDurabilityPolicy(await getWorktreeBinding(engine, source), root);
-    all.push({ source, root, branch, commit, push: durable ? 'usual' : 'never', stay_out: loadStorageConfig(root)?.db_only ?? [], left: {}, remote_had: await remoteHad(engine, source, root) });
+    all.push({ source, root, branch, commit, push: durable ? 'usual' : 'never', stay_out: staysOut(root), left: {}, remote_had: await remoteHad(engine, source, root) });
   }
   return all;
 }
@@ -132,10 +135,10 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
 export type ReadTo = Record<string, { commit: string; unread: Array<[string, string]>; waiting: string[] }>;
 /** What the owner's repositories have now, for the way back. A page whose file is in one of them needs none, and nothing is written there. */
 export class Committed {
-  private constructor(private readonly paths: ReadonlyMap<string, { path: string; blob: TreeBlob }>, private readonly commits: ReadonlyMap<string, { root: string; commit: string }>, readonly unread: Array<{ name: string; how: string }>, private readonly waiting: ReadonlySet<string>) {}
+  private constructor(private readonly names: ReadonlySet<string>, private readonly files: ReadonlyMap<string, TreeBlob>, private readonly commits: ReadonlyMap<string, { root: string; commit: string }>, readonly unread: Array<{ name: string; how: string }>, private readonly waiting: ReadonlySet<string>) {}
 
   static async of(engine: BrainEngine, read: ReadTo): Promise<Committed> {
-    const paths = new Map<string, { path: string; blob: TreeBlob }>(), commits = new Map<string, { root: string; commit: string }>(), unread: Array<{ name: string; how: string }> = [], waiting = new Set<string>();
+    const names = new Set<string>(), files = new Map<string, TreeBlob>(), commits = new Map<string, { root: string; commit: string }>(), unread: Array<{ name: string; how: string }> = [], waiting = new Set<string>();
     for (const [source, root] of await ownFolders(engine)) {
       const to = read[source];
       if (!to) continue;
@@ -143,29 +146,33 @@ export class Committed {
       if (!tree) throw opError('storage_error', `Git couldn't list the files of ${to.commit} in ${root}, the folder of ${source}.`, `Run git -C ${shellQuote([root])} fsck, then gbrain engine back again. The brain on the Rust engine is still in use.`);
       for (const [path, blob] of tree.blobs) {
         if (!isMarkdownFilePath(path)) continue;
-        const name = `${source}/${slugifyPath(path).toLowerCase()}`;
-        if (!paths.has(name) || `${source}/${path}` === `${name}.md`) paths.set(name, { path, blob });
+        names.add(`${source}/${slugifyPath(path).toLowerCase()}`);
+        files.set(`${source}/${path}`, blob);
       }
       commits.set(source, { root, commit: to.commit });
       for (const path of to.waiting) waiting.add(`${source}/${slugifyPath(path).toLowerCase()}`);
       for (const [path, why] of to.unread) unread.push({ name: `${source}/${path}`, how: `the Rust engine couldn't read this file, so the page is as it was before it: ${why}` });
     }
-    return new Committed(paths, commits, unread, waiting);
+    return new Committed(names, files, commits, unread, waiting);
   }
 
-  has(page: { source: string; slug: string }): boolean { return this.paths.has(`${page.source}/${page.slug}`); }
+  has(page: { source: string; slug: string }): boolean { return this.names.has(`${page.source}/${page.slug}`); }
   /** Whether this file is one of them, whoever's page it is by now. */
-  hasFile(source: string, path: string): boolean { return this.paths.get(`${source}/${slugifyPath(path).toLowerCase()}`)?.path === path; }
+  hasFile(source: string, path: string): boolean { return this.files.has(`${source}/${path}`); }
 
   /**
+   * `path`: the page's own file. Another one there can make the same page and say something else.
    * Notes on these pages where their files are and that they were read from them, and on their sources how far their repositories are read. An older commit
    * there would be imported over a newer page, and a later one held for a decision, as if nobody knew whether the page or the file is the newer one.
    * Of a page whose save still waited there nobody knows it, so it isn't noted, and the owner decides when its file changes.
    */
-  async note(engine: BrainEngine, pages: ReadonlyArray<{ source: string; slug: string }>): Promise<void> {
+  async note(engine: BrainEngine, pages: ReadonlyArray<{ source: string; slug: string; path: string }>): Promise<void> {
     const unread = new Set(this.unread.map(u => u.name));
     for (const [source, { root, commit }] of this.commits) {
-      const filed = pages.flatMap(p => { const file = p.source === source && !this.waiting.has(`${source}/${p.slug}`) ? this.paths.get(`${source}/${p.slug}`) : undefined; return file && !unread.has(`${source}/${file.path}`) ? [{ slug: p.slug, ...file }] : []; });
+      const filed = pages.flatMap(({ source: of, slug, path }) => {
+        const blob = of === source && !this.waiting.has(`${source}/${slug}`) && !unread.has(`${source}/${path}`) ? this.files.get(`${source}/${path}`) : undefined;
+        return blob ? [{ slug, path, blob }] : [];
+      });
       for (let at = 0; at < filed.length; at += 500) {
         const some = filed.slice(at, at + 500), texts = await readBlobs(root, some.map(f => f.blob));
         if (!texts) throw opError('storage_error', `Git couldn't read files of ${commit} in ${root}, the folder of ${source}.`, `Run git -C ${shellQuote([root])} fsck, then gbrain engine back again.`);

@@ -42,7 +42,7 @@ export interface Change {
   number: number;
   gone?: true;
   fact?: Raw;
-  page?: { source: string; slug: string; title?: string; kind?: string; frontmatter?: Raw; deleted_at?: string; trust?: string; kept?: { postgres?: string; rows?: Record<string, string[]> } };
+  page?: { source: string; slug: string; path?: string; title?: string; kind?: string; frontmatter?: Raw; deleted_at?: string; trust?: string; kept?: { postgres?: string; rows?: Record<string, string[]> } };
   private?: boolean;
   /** Only certain readers may read it here, and they get it back at the end. */
   limited?: true;
@@ -264,8 +264,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     }
   }
   await folders.finish(page => pageOf.has(nameOf(page)));
-  const filed: Array<{ source: string; slug: string }> = [];
-  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
+  const filed: Array<{ source: string; slug: string; path: string }> = [];
+  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug, path: c.page.path ?? '' });
   await git.note(engine, filed);
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 

@@ -13,6 +13,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { VERSION } from '../version.ts';
+import { nothingSent } from './call-reach.ts';
 import { OperationError, __registerOperationErrorRenderer, provesNotAdmitted, type WithdrawnDetail } from './ops/contract.ts';
 import { StructuredAgentError } from './errors.ts';
 import { canonicalCodeFor, codeEntry, codeClass, codeRetryable, exitCodeForCode } from './error-catalogue.ts';
@@ -140,6 +141,8 @@ export interface AgentErrorContext {
   op?: string;
   command?: string;
   mutating?: boolean;
+  /** The op is a write, also when it failed before it started (`mutating` is set once it has). */
+  writes?: boolean;
   idempotent?: boolean;
   outcome?: 'not_started' | 'failed' | 'unknown' | 'committed' | 'pending';
   render: RenderContext;
@@ -862,6 +865,16 @@ function argvFromPricing(command: string): string[] | undefined {
   return argv?.map(a => a.replace(/^PLACEHOLDER_(.+)$/, '<$1>'));
 }
 
+const LOST_DATABASE: ReadonlySet<string> = new Set(['conn_refused', 'network_unreachable', 'dns_failed', 'conn_dropped', 'server_starting']);
+
+/** #13838: what a write that met a database it could not reach says about the save. */
+function saveDuringOutage(reason: string, ctx: AgentErrorContext): { message: string; next: string; nothingSaved: boolean } | null {
+  if (!LOST_DATABASE.has(reason) || !(ctx.mutating || ctx.writes)) return null;
+  if (!ctx.mutating || nothingSent()) return { message: 'Nothing was saved: the database can\'t be reached.', next: 'Repeat the call when the database answers again.', nothingSaved: true };
+  return { message: 'It isn\'t known whether this was saved: the database stopped answering during the call.', nothingSaved: false,
+    next: 'When the database answers again, repeat the call with the same request_id, which is saved once; without one, first read what the call was to change.' };
+}
+
 function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined {
   const d = classifyPgAccessError(e, { url: ctx.db?.url ?? null, brainId: ctx.db?.brainId });
   if (d.reason === 'unknown') return undefined;
@@ -887,9 +900,13 @@ function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined 
       ...(verb ? { detail: d.reason, protocol_version: 1 as const } : {}),
     };
   }
+  const save = saveDuringOutage(d.reason, ctx);
   return {
     error: verb ? 'unavailable' : 'database_error', code: verb ? 'unavailable' : 'database_error', reason: d.reason,
-    message: d.message, suggestion: `${formatDbAccessMarker(d)}. ${d.remediation} Run: gbrain db-repair`,
+    message: save ? `${d.message}. ${save.message}` : d.message,
+    suggestion: `${save ? `${save.next} ` : ''}${formatDbAccessMarker(d)}. ${d.remediation} Run: gbrain db-repair`,
+    ...(save?.nothingSaved ? { not_admitted: true as const } : {}),
+    ...(save && d.transient && (save.nothingSaved || ctx.idempotent) ? { retryable: true } : {}),
     fix: {
       argv: ['gbrain', 'db-repair'], consent: [], actor: 'agent',
       why: 'db-repair diagnoses the database connection without changing anything.', requires_exclusive: false,
