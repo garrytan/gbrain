@@ -151,9 +151,15 @@ fn dates_are_days_in_the_callers_zone_and_both_ends_count() {
     // One in the morning in Greenwich is still March on the American west coast.
     assert_eq!((days("2025-03-05", "2025-03-31", 0).1, days("2025-03-05", "2025-03-31", -480).1), (1, 2));
     assert_eq!(days("2025-03-04", "2025-03-01", 0).1, 0);
-    // Any type, and a page that doesn't say its day.
+    // Any type, and a page that doesn't say its day: it counts by the day it was made, which is this one's first of January 2026.
     t.put("notes/when", "note", json!({}), &["No day."]);
-    assert_eq!(state(&t.ask(&march(ask("", 10)))), is("undated_pages", 5, 5));
+    assert_eq!(state(&t.ask(&march(ask("", 10)))), is("complete", 5, 5));
+    let a = t.ask(&Ask { since: Day::parse("2025-04-02"), ..ask("", 10) });
+    assert_eq!((state(&a), slugs(&a), a.results[0].date.as_deref()), (is("complete", 1, 1), vec!["notes/when"], None));
+    assert!(a.results[0].made.as_deref().is_some_and(|m| m == "2026-01-01T00:00:00Z"), "{:?}", a.results[0].made);
+    assert!(a.list.unwrap().set.ends_with(" dated 2025-04-02 or later (1 without a date of their own, by the day they were made)"));
+    let a = t.ask(&Ask { since: Day::parse("2025-03-05"), ..ask("", 10) });
+    assert_eq!(slugs(&a), ["met/late", "met/meeting-05", "notes/when"], "those about the days asked for come first");
     assert_eq!(state(&t.ask(&march(every("meeting", 10)))), is("complete", 5, 5));
 }
 
@@ -200,6 +206,7 @@ fn hidden_pages_change_no_count_and_no_reason() {
         if std::ptr::eq(t, &among) {
             t.many("private", "recipe", 20, "Stir the soup, pot");
             t.many("private", "meeting", 20, "The green rack has a tag, number");
+            // It counts by when it was made, which is in the span without an end.
             t.put("private/when", "meeting", json!({}), &["We spoke about the fence."]);
             t.put("private/invoice", "invoice", json!({ "date": "2025-03-09" }), &["One soup."]);
             t.put("private/held", "recipe", json!({ "quarantine": true }), &["Stir."]);
@@ -213,13 +220,15 @@ fn hidden_pages_change_no_count_and_no_reason() {
         for kinds in [vec![], vec!["recipe"], vec!["meeting", "note"], vec!["invoice"]] {
             for mode in [Mode::Hybrid, Mode::Keyword, Mode::Vector] {
                 for limit in [2, 20] {
-                    let ask = march(Ask { mode, kinds: kinds.iter().map(|k| (*k).into()).collect(), ..ask(text, limit) });
-                    let show = |t: &Test| {
-                        let a = t.ask(&ask);
-                        (a.complete, serde_json::to_string_pretty(&a).unwrap())
-                    };
-                    assert_eq!(show(&alone), show(&among), "{ask:?}");
-                    complete += u32::from(show(&among).0 == Some(true));
+                    for until in [Day::parse("2025-03-31"), None] {
+                        let ask = Ask { until, ..march(Ask { mode, kinds: kinds.iter().map(|k| (*k).into()).collect(), ..ask(text, limit) }) };
+                        let show = |t: &Test| {
+                            let a = t.ask(&ask);
+                            (a.complete, serde_json::to_string_pretty(&a).unwrap())
+                        };
+                        assert_eq!(show(&alone), show(&among), "{ask:?}");
+                        complete += u32::from(show(&among).0 == Some(true));
+                    }
                 }
             }
         }

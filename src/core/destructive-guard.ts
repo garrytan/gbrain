@@ -496,7 +496,7 @@ async function unverifiedArchives(engine: BrainEngine): Promise<PurgeExpiredResu
 
 export async function purgeExpiredSources(
   engine: BrainEngine,
-  opts?: { dryRun?: boolean },
+  opts?: { dryRun?: boolean; keepStorage?: boolean },
 ): Promise<PurgeExpiredResult> {
   if(await managedPersistenceEnabled(engine)){
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
@@ -504,7 +504,7 @@ export async function purgeExpiredSources(
     const result:PurgeExpiredResult={purged:[],blocked:await unverifiedArchives(engine)};
     if (opts?.dryRun) return { purged: candidates.map(c => c.id), blocked: result.blocked };
     for(const source of candidates){
-      try{const receipt=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true});if(!receipt.noop)result.purged.push(source.id);}
+      try{const receipt=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true,...(opts?.keepStorage?{keepStorage:true}:{})});if(!receipt.noop)result.purged.push(source.id);}
       catch(error){
         const opErr = error instanceof OperationError && ['source_pages_remain', 'source_referenced', 'episodes_busy', 'migrations_pending'].includes(error.code) ? error : null;
         result.blocked.push({
@@ -532,7 +532,7 @@ export async function purgeExpiredSources(
         engine,
         { sourceId: id, operation: 'expired_purge', holder: 'unmanaged:expired-purge', expiredArchiveOnly: true },
         (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
-          removeOwnedFolderThen(engine, id, { existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, id, { expiredArchiveOnly: true, claim: activeClaim }))),
+          removeOwnedFolderThen(engine, id, { keep: opts?.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, id, { expiredArchiveOnly: true, claim: activeClaim, keepStorage: opts?.keepStorage }))),
         () => false,
       );
       if (deleted) {
@@ -547,7 +547,7 @@ export async function purgeExpiredSources(
           const cfg = (typeof candidate.config === 'string'
             ? JSON.parse(candidate.config)
             : (candidate.config ?? {})) as Record<string, unknown>;
-          if (cfg.kind === 'github' && cfg.gh_managed === true && candidate.local_path) {
+          if (!opts?.keepStorage && cfg.kind === 'github' && cfg.gh_managed === true && candidate.local_path) {
             // STRICT containment: isPathContained accepts child === parent, so
             // a corrupt row whose local_path IS the clone root would rm -rf
             // every mirror. Require a real subtree AND pin the gh_managed

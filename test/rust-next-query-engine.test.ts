@@ -17,6 +17,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// The workflow that builds the engine runs the files it names. This brings along what both engines find for the same days.
+import './helpers/rust-next-days-engine.ts';
+
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
 const BATTERY = [1, 0, 0, 0];

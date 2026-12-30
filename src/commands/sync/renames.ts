@@ -41,7 +41,7 @@ import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
 
-type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'company' | 'syncScopeRelPath'>;
+type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'company' | 'syncScopeRelPath' | 'uncommitted'>;
 
 type RenameContext = {
   renameOpts: { sourceId: string } | undefined;
@@ -371,6 +371,7 @@ async function applyRename(
   // the sentinel — the rename did not converge.
   if (!reconcileFailed && !importErrored) succeededPaths.push(renameSentinelPath(to));
   pagesAffected.push(newSlug);
+  if (importResult?.status === 'imported') await plan.uncommitted?.wrote(to);
   deletedSlugs.delete(newSlug); // #1284: rename landed on a previously-deleted slug → embeddable again
   // A failed reconcile OR a failed destination import must NOT checkpoint:
   // banking `to` would make the resume filter skip this rename on the

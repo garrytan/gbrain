@@ -50,6 +50,10 @@ impl Search<'_> {
             }
             pages = lookup.dated(&span, &ask.zone, &pages);
             set += &format!(" dated {span}");
+            let made = lookup.by_when_made(&pages).len();
+            if made > 0 {
+                set += &format!(" ({made} without a date of their own, by the day they were made)");
+            }
         }
         let total = pages.len() as usize;
         Ok((pages, Some(Listed { set, total, shown: 0, why })))
