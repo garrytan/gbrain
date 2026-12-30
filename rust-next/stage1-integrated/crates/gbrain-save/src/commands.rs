@@ -7,7 +7,7 @@ use crate::{Result, refuse};
 use gbrain_git::{Base, File, Save};
 use gbrain_records::access::{Access, Caller, Rights};
 use gbrain_records::beside::Held;
-use gbrain_records::rows::{Body, Page, Source};
+use gbrain_records::rows::{Body, Loose, Page, Source};
 use gbrain_sources::{Known, Newest, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -337,6 +337,8 @@ pub(crate) struct Plan {
     pub files: Vec<File>,
     /// It holds something that only an owner of the source can read.
     pub is_private: bool,
+    /// Facts of a copy that no file has, and what becomes of them.
+    pub loose: Option<Loose>,
     pub answer: Value,
 }
 
@@ -661,10 +663,10 @@ impl Ask<'_> {
     }
     /// A copy of another brain has pages whose names no file can have, such as `people/müller`. Whoever names one doesn't mean `people/muller`.
     fn is_not_without_a_file(&self, source: &str, given: &str) -> Result<()> {
-        let found = self.without_a_file_at(source, given)?;
+        let found = self.unsayable(source, given)?;
         found.map_or(Ok(()), |(_, page)| without_a_file(source, &page))
     }
-    fn without_a_file_at(&self, source: &str, given: &str) -> Result<Option<(u64, Page)>> {
+    fn unsayable(&self, source: &str, given: &str) -> Result<Option<(u64, Page)>> {
         let given: String = given.trim().nfc().collect();
         for name in BTreeSet::from([given.to_lowercase(), given]) {
             let found = self.number_of(&name, source, false)?;
@@ -674,13 +676,23 @@ impl Ask<'_> {
         }
         Ok(None)
     }
+    /// The page that he names so, if it has no file.
+    pub fn without_file(&self, source: &str, given: &str) -> Result<Option<Page>> {
+        Ok(self.no_file_at(source, given)?.map(|f| f.1))
+    }
+    fn no_file_at(&self, source: &str, given: &str) -> Result<Option<(u64, Page)>> {
+        if let Some(found) = self.unsayable(source, given)? {
+            return Ok(Some(found));
+        }
+        let Ok(slug) = normal(given) else {
+            return Ok(None);
+        };
+        let called = self.number_of(&slug, source, true)?;
+        Ok(called.filter(|f| f.1.path.is_empty()))
+    }
     /// A page without a file, as the store has it for him. It has the text and the rights of every other page, so it's read like one.
     fn in_store(&self, source: &str, given: &str) -> Result<Option<(Shown, Body)>> {
-        let mut found = self.without_a_file_at(source, given)?;
-        if let (None, Ok(name)) = (&found, normal(given)) {
-            found = (self.number_of(&name, source, true)?).filter(|f| f.1.path.is_empty());
-        }
-        let Some((number, page)) = found else {
+        let Some((number, page)) = self.no_file_at(source, given)? else {
             return Ok(None);
         };
         let now = self.host.store().snapshot()?;
@@ -925,14 +937,14 @@ impl Ask<'_> {
 
     /// Saves what `make` finishes, once. It's asked again if somebody was quicker.
     pub fn save(&self, make: impl Fn() -> Result<Plan>) -> Result<Value> {
-        self.save_with(make, |source, save, answer, check| {
-            self.host.save(source, save, answer, check)
+        self.save_with(make, |plan, save, check| {
+            (self.host).save(&plan.source, save, plan.loose.clone(), plan.answer.clone(), check)
         })
     }
     pub fn save_with(
         &self,
         make: impl Fn() -> Result<Plan>,
-        write: impl Fn(&str, Save, Value, &Check) -> Result<Known>,
+        write: impl Fn(&Plan, Save, &Check) -> Result<Known>,
     ) -> Result<Value> {
         let request = self.need("request_id", self.p.request_id.as_ref())?;
         let mut asked = self.asked.clone();
@@ -976,7 +988,7 @@ impl Ask<'_> {
                 }
             };
             let save = self.finished(&number, &asked, &plan)?;
-            match write(&plan.source, save, plan.answer.clone(), &check) {
+            match write(&plan, save, &check) {
                 Err(e) if e.code == "changed_meanwhile" => {}
                 // The other file may be one that he can't read.
                 Err(e)
@@ -1135,7 +1147,7 @@ pub(crate) fn name_taken<T>() -> Result<T> {
 }
 
 /// Only a copy of another brain has such pages.
-fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
+pub(crate) fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
     refuse(
         "engine_capability_missing",
         format!(

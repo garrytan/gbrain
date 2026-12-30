@@ -7,8 +7,9 @@ use crate::beside::{self, Held};
 use crate::change::{date_and_time, purged_text, stay_private};
 use crate::follow::{Commit, Content, File, Followed, Outcome, Since};
 use crate::goes_along::Place;
+use crate::load::row_num;
 use crate::rows::{
-    Before, Body, Chunk, Link, Older, Page, Saving, TimelineEntry, Unread, Withdrawal,
+    Before, Body, Chunk, Fact, Link, Loose, NewRow, Older, Page, Saving, TimelineEntry, Unread, Withdrawal,
 };
 use crate::store::{
     Called, Error, IDEMPOTENCY_CONFLICT, Reader, Result, STORE, Tables, WAITS, Writer, hex, key,
@@ -206,6 +207,7 @@ impl Saving {
             moved_from: None,
             after: String::new(),
             frees: Vec::new(),
+            loose: None,
         }
     }
 }
@@ -254,6 +256,30 @@ impl<T: Tables> Reader<T> {
         let page = self.page_at(source, slug)?;
         let row = page.map_or(Ok(None), |p| self.get::<Page>(p, 0))?;
         Ok(page.zip(row).filter(|(_, r)| r.path == path))
+    }
+    /// The fact that this row is, and when it began, or that of the earlier row that says the same.
+    fn fact_in_row(
+        &self,
+        source: &str,
+        by: &NewRow,
+        pages: &dyn Pages,
+    ) -> Result<Option<(u64, String)>> {
+        let page = pages.slug(&by.path).map(|slug| self.page_from(source, &slug, &by.path));
+        let Some((page, _)) = page.transpose()?.flatten() else {
+            return Ok(None);
+        };
+        let mut same = None;
+        for id in self.facts_of(page)? {
+            let Some(f) = self.get::<Fact>(id, 0)?.filter(|f| f.page == page && f.in_file) else {
+                continue;
+            };
+            match row_num(&f.kept) {
+                Some(row) if row == by.row => return Ok(Some((id, f.valid_from))),
+                Some(row) if row == by.same => same = Some((id, f.valid_from)),
+                _ => (),
+            }
+        }
+        Ok(same)
     }
     /// Whether this save isn't in Git yet, and if so, whether it's held.
     pub(crate) fn waits_for_git(&self, id: &str) -> Result<Option<Option<Held>>> {
@@ -378,6 +404,9 @@ impl Writer<'_> {
             }
             all.push(json!({ "page": d.page, "slug": f.slug }));
         }
+        if let Some(loose) = &s.loose {
+            self.end_loose(&s.source, loose, pages, &date_and_time(at), lsn)?;
+        }
         for id in &s.save.settles {
             self.lands(id)?;
         }
@@ -385,6 +414,45 @@ impl Writer<'_> {
             self.note(&self.r.waits_key(&s.save.id), Held::number(None))?;
         }
         Ok(answer(all, purged))
+    }
+
+    /// Once the save's files are read, so the row that takes their place is there.
+    fn end_loose(
+        &mut self,
+        source: &str,
+        loose: &Loose,
+        pages: &dyn Pages,
+        at: &str,
+        lsn: u64,
+    ) -> Result<()> {
+        let quicker = |what: &str| refuse(format!("changed_meanwhile: {what}"));
+        let by = match &loose.by {
+            None => None,
+            Some(by) => match self.r.fact_in_row(source, by, pages)? {
+                // Somebody forgot the same words meanwhile. Without what takes its place, nothing ends.
+                None if !self.again => return quicker(&by.path),
+                None => return Ok(()),
+                by => by,
+            },
+        };
+        for id in &loose.facts {
+            let Some(by) = &by else {
+                self.drop_fact(*id)?;
+                continue;
+            };
+            // The page's file says it now, and it's still the same fact.
+            if by.0 == *id {
+                continue;
+            }
+            match self.believed(*id) {
+                // Somebody was quicker.
+                Err(Error::Refused(_)) if !self.again => return quicker(&format!("fact {id}")),
+                Err(Error::Refused(_)) => {}
+                Err(e) => return Err(e),
+                Ok(_) => drop(self.end_fact_alone(*id, (by.0, &by.1), at, lsn)?),
+            }
+        }
+        Ok(())
     }
 
     /// The page of this file is in another source from now on. Gives its number, or 0 if there is none.

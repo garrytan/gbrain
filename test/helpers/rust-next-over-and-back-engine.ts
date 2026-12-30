@@ -101,6 +101,35 @@ function rust(home: string) {
   const remove = async (slug: string, more: Row = {}, source_id = 'default') => on('delete_page', { slug, source_id, expected_revision: (await read(slug, source_id)).revision, ...more });
   return { on, read, put, edit, remove };
 }
+/** Facts that no file on the Rust engine has: on no page, and on one whose name no file can have. What becomes of each there: it stays, is forgotten, or is put right. */
+const LOOSE = [
+  [null, 'The harbour closes at nine', 'world', null], ['charlie-example', 'Charlie rows', 'world', null], [null, 'The harbour master is ill', 'private', null], ['calendar:event-1', 'Lunch is at one', 'world', 'calendar:event-1'],
+].flatMap(([about, text, visibility, on]) => ['stays', 'goes', 'wrong'].map(fate => ({ about, text: `${text}: ${fate}`, visibility, on, fate })));
+const addLoose = (home: string) => inOld(home, async e => {
+  for (const f of LOOSE) await e.executeRaw("INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence) VALUES ('default', $1, $2, 'fact', $3, 'chat', $4, 0.9)", [f.about, f.text, f.visibility, f.on]);
+  await e.executeRaw("UPDATE facts SET valid_until = NULL WHERE fact = 'Alice wants to leave quietly'");
+});
+async function workOnLoose(home: string): Promise<void> {
+  const { on } = rust(home);
+  const facts = JSON.parse((await gbrain(home, ['recall', '--limit', '100', '--json'])).out).facts as Row[];
+  for (const f of LOOSE.filter(f => f.fate !== 'stays')) {
+    const id = String(facts.find(there => there.fact === f.text)?.id);
+    if (f.fate === 'wrong' && f.about === 'charlie-example') {
+      const done = await gbrain(home, ['correct', 'Ask Charlie before you write down what he does.', '--fact-id', id, '--corrected-fact', f.text.replace('wrong', 'right')]);
+      expect(done.code, done.err).toBe(0);
+    } else if (f.fate === 'goes') { const done = await gbrain(home, ['forget', id]); expect(done.code, done.err).toBe(0); }
+    else expect(await on('remember', { source_id: 'default', fact: f.text.replace('wrong', 'right'), visibility: f.visibility, provenance: 'chat', replaces: id })).toMatchObject({ status: 'superseded' });
+  }
+  // This one is in the page's text here, and beside the page's file there.
+  const quiet = String(facts.find(f => f.fact === 'Alice wants to leave quietly')?.id);
+  expect(await on('remember', { source_id: 'default', entity: 'people/alice-example', fact: 'Alice wants to stay', visibility: 'private', provenance: 'chat', replaces: quiet })).toMatchObject({ status: 'superseded' });
+}
+const expectLoose = async (home: string) => {
+  const facts = await sql(home, "SELECT fact, visibility FROM facts WHERE expired_at IS NULL AND fact ~ ': (stays|goes|wrong|right)$' ORDER BY fact COLLATE \"C\"");
+  const quiet = await sql(home, "SELECT fact, visibility FROM facts WHERE expired_at IS NULL AND fact IN ('Alice wants to leave quietly', 'Alice wants to stay')");
+  expect(quiet).toEqual([{ fact: 'Alice wants to stay', visibility: 'private' }]);
+  expect(facts).toEqual(LOOSE.filter(f => f.fate !== 'goes').map(f => ({ fact: f.text.replace('wrong', 'right'), visibility: f.visibility })).sort((a, b) => (a.fact < b.fact ? -1 : 1)));
+};
 const makePrivate = (text: string) => text.replace(/^---\n/, '---\nvisibility: private\n');
 
 /** A day of work on the Rust engine: one of everything that can be done to a page or a fact. */
@@ -242,6 +271,71 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     Bun.spawnSync([PROGRAM, 'stop', join(home, 'r2')]);
     expect((await back(home)).code).toBe(0);
     await expectTheWork(home);
+  }, 300_000);
+
+  test('a fact that no file has can be forgotten or put right, and stays so after the way back', async () => {
+    const home = await brain();
+    await addLoose(home);
+    const over = await move(home);
+    expect(over.code, over.err).toBe(0);
+    await workOnLoose(home);
+    stop(home);
+    const there = JSON.parse((await gbrain(home, ['recall', '--limit', '100', '--json'])).out).facts as Row[];
+    for (const f of LOOSE) expect(there.some(t => t.fact === f.text), f.text).toBe(f.fate === 'stays');
+    const done = await back(home);
+    expect(done.code, done.err).toBe(0);
+    await expectLoose(home);
+    // Nothing that reads the pages again brings it back.
+    const changed = await gbrain(home, ['append', 'people/alice-example'], 'She rows too.\n');
+    expect(changed.code, changed.err).toBe(0);
+    await expectLoose(home);
+  }, 300_000);
+
+  test('only the row of a replaced fact is struck out here, and one that can\'t be is told every time', async () => {
+    const home = await brain();
+    const ok = async (args: string[], stdin = '') => { const { code, out, err } = await gbrain(home, args, stdin); expect(code, `${args.join(' ')}\n${out}\n${err}`).toBe(0); return out; };
+    for (const [slug, fact, visibility] of [['notes/twice', 'The kiln is hot', 'world'], ['notes/leaves', 'The kiln is cold', 'private'], ['notes/torn', 'The kiln is new', 'private'], ['notes/shut', 'The flue is open', 'world'], ['notes/shut', 'The flue is old', 'private'], ['notes/split', 'The flue is long', 'private']] as const) {
+      if (fact !== 'The flue is old') await ok(['put', slug, '--source', 'default'], `# ${slug}\n\nAbout a kiln.\n`);
+      await ok(['remember', fact, '--entity', slug, '--provenance', 'chat', '--visibility', visibility, '--source-id', 'default']);
+    }
+    // It was made private, and its row still says otherwise.
+    await sql(home, "UPDATE facts SET visibility = 'private' WHERE fact = 'The flue is open'");
+    // So was this one, in a second table of its page.
+    await sql(home, `UPDATE pages SET timeline = $1 WHERE slug = 'notes/split'`, ['<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 2 | The flue is wide | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->']);
+    await sql(home, "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, confidence) VALUES ('default', 'notes/split', 'The flue is wide', 'fact', 'private', 'chat', 'notes/split', 2, 1.0)");
+    // The same words again, in no row of the page.
+    await sql(home, "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence) VALUES ('default', 'notes/twice', 'The kiln is hot', 'fact', 'world', 'mail', 'notes/twice', 0.9)");
+    const torn = await sql(home, "UPDATE pages SET compiled_truth = replace(compiled_truth, '<!--- gbrain:facts:end', E'Who wrote this?\\n<!--- gbrain:facts:end') WHERE slug = 'notes/torn' RETURNING compiled_truth AS text");
+    expect(torn[0]!.text).toContain('Who wrote this?');
+    const over = await move(home);
+    expect(over.code, over.err).toBe(0);
+    const { on, remove } = rust(home);
+    const facts = JSON.parse(await ok(['recall', '--limit', '100', '--json'])).facts as Row[];
+    const [inRow, beside] = await sql(home, "SELECT id, row_num FROM facts WHERE fact = 'The kiln is hot' ORDER BY id");
+    expect([inRow!.row_num, beside!.row_num]).toEqual([1, null]);
+    const loose = facts.filter(f => f.fact === 'The kiln is hot' && f.confidence < 1);
+    expect(loose).toHaveLength(1);
+    const instead = (fact: string, id: unknown, more: Row) => on('remember', { source_id: 'default', fact, provenance: 'chat', replaces: String(id), ...more });
+    expect(await instead('The oven is hot', loose[0]!.id, { entity: 'notes/other', share: true })).toMatchObject({ status: 'superseded' });
+    for (const [was, now] of [['The kiln is cold', 'The oven is cold'], ['The kiln is new', 'The oven is new'], ['The flue is old', 'The oven is clean'], ['The flue is long', 'The oven is dark']] as const) expect(await instead(now, facts.find(f => f.fact === was)!.id, { visibility: 'private' })).toMatchObject({ status: 'superseded' });
+    await remove('notes/leaves');
+    stop(home);
+    for (let i = 0; i < 2; i++) {
+      const stays = await back(home, ['--only-if-same']);
+      expect([stays.code, stays.err]).toEqual([1, expect.stringContaining('default/notes/torn: its facts table still has a fact that was replaced')]);
+    }
+    const done = await back(home);
+    expect(done.code, done.err).toBe(0);
+    expect(readFileSync(join(home, '.gbrain', 'moved-back', 'held.md'), 'utf8')).toContain('default/notes/split: its facts table here still has what was replaced on the Rust engine: "The flue is long"');
+    // A deleted page stays as it is, and he is told what restoring it does.
+    expect(done.err).toContain('default/notes/leaves: its facts table here still has what was replaced on the Rust engine: "The kiln is cold". It is deleted.');
+    expect((await sql(home, "SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE slug = 'notes/leaves'"))[0]!.deleted).toBe(true);
+    const valid = async () => (await sql(home, "SELECT fact, source FROM facts WHERE expired_at IS NULL AND fact ~ '^The (kiln|oven) is' ORDER BY fact")).map(f => [f.fact, f.source]);
+    const all = [['The kiln is hot', 'chat'], ['The oven is clean', 'chat'], ['The oven is cold', 'chat'], ['The oven is dark', 'chat'], ['The oven is hot', 'chat'], ['The oven is new', 'chat']];
+    expect(await valid()).toEqual(all);
+    for (const slug of ['notes/twice', 'notes/shut']) await ok(['append', slug, '--source', 'default'], 'It cools.\n');
+    expect(await valid()).toEqual(all);
+    expect(await sql(home, "SELECT DISTINCT visibility FROM facts WHERE fact IN ('The flue is open', 'The flue is wide')")).toEqual([{ visibility: 'private' }]);
   }, 300_000);
 
   test('killed anywhere, the same command finishes it', async () => {

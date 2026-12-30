@@ -304,6 +304,26 @@ pub struct Saving {
     /// more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frees: Vec<(String, String)>,
+    /// Facts of a copied brain that no file has. Without them, nothing here says that they end with this save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loose: Option<Loose>,
+}
+/// Facts that only the store of a copy has, and what this save does to them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Loose {
+    pub facts: Vec<u64>,
+    /// The row that takes their place. Without one they are forgotten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<NewRow>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NewRow {
+    /// The file it's in, and its number there.
+    pub path: String,
+    pub row: u64,
+    /// An earlier row that says the same, or 0. The two are one fact.
+    #[serde(default)]
+    pub same: u64,
 }
 
 impl Change {

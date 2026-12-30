@@ -391,6 +391,7 @@ impl Ask<'_> {
             source,
             files,
             is_private,
+            loose: None,
             answer,
         })
     }
@@ -453,7 +454,7 @@ impl Ask<'_> {
                 _ => "It stays in Git's history, and restore_page brings it back.",
             };
             let answer = json!({ "slug": old.page.slug, "status": "soft_deleted", "noop": false, "recoverable_until": kept });
-            Ok(Plan { source, files: vec![file_of(&old, None)], is_private: false, answer })
+            Ok(Plan { source, files: vec![file_of(&old, None)], is_private: false, loose: None, answer })
         })
     }
 
@@ -486,11 +487,12 @@ impl Ask<'_> {
                     from: None,
                 }],
                 is_private,
+                loose: None,
                 answer,
             })
         };
-        self.save_with(make, |source, save, answer, check| {
-            self.host.restore(source, save, answer, check)
+        self.save_with(make, |plan, save, check| {
+            (self.host).restore(&plan.source, save, plan.answer.clone(), check)
         })
     }
 
@@ -537,11 +539,12 @@ impl Ask<'_> {
                     from: None,
                 }],
                 is_private: false,
+                loose: None,
                 answer,
             })
         };
-        self.save_with(make, |source, save, answer, check| {
-            self.host.purge(source, save, answer, check)
+        self.save_with(make, |plan, save, check| {
+            (self.host).purge(&plan.source, save, plan.answer.clone(), check)
         })
     }
 
@@ -614,6 +617,7 @@ impl Ask<'_> {
                 source: to.into(),
                 files: Vec::new(),
                 is_private: false,
+                loose: None,
                 answer: Value::Null,
             };
             let new = self
@@ -639,8 +643,8 @@ impl Ask<'_> {
             return Ok(plan.answer);
         }
         self.need("expected_revision", self.p.expected_revision.as_ref())?;
-        self.save_with(make, |_, save, answer, check| match &*which.borrow() {
-            Some(m) => self.host.move_to(m, save, answer, check),
+        self.save_with(make, |plan, save, check| match &*which.borrow() {
+            Some(m) => (self.host).move_to(m, save, plan.answer.clone(), check),
             None => self.gone(from, &slug),
         })
     }
