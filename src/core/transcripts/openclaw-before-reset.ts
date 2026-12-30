@@ -10,7 +10,7 @@
  * A session without a reset row costs no further call. A stretch whose start OpenClaw does not return is left out:
  * a tool result there decides whether later replies quote a reference library.
  */
-import { applyRedaction, planRedaction } from '../secret-scan.ts';
+import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, trailingDanglingLabel } from '../secret-scan.ts';
 
 type Row = Record<string, unknown>;
 export type HistoryAround = (messageId: string) => Promise<Row[]>;
@@ -33,12 +33,13 @@ function rethrowConnection(err: unknown): void {
 /**
  * Up to 12 words of a preview, from its longest run of plain words. They become an argument of the openclaw command, which
  * other programs on the machine can see, so nothing that looks like a secret goes in, and no word with a digit or a sign.
+ * `before` is the message before it, which can end in the label of a password that is this whole message.
  */
-function searchWords(preview: string): string {
-  const clean = applyRedaction(planRedaction(preview, { highEntropy: true, labeledCredentials: true, transcriptRules: true }));
+function searchWords(preview: string, before: string): string {
+  const clean = applyRedaction(planRedaction(preview, { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling: trailingDanglingLabel(before, TRANSCRIPT_LANE_SCAN_OPTS) }));
   const runs: string[][] = [[]];
-  for (const word of clean.replace(/\S*<REDACTED[^>]*>\S*/g, ' 0 ').replace(/\S*…$/, '').split(/\s+/)) {
-    if (!/^\p{P}*[\p{L}\p{M}'’]+\p{P}*$/u.test(word)) runs.push([]);
+  for (const word of clean.replace(/\S*<REDACTED[^>]*>\S*/g, ' 0 ').replace(/[\u3000-\u303f\uff01-\uff20]/g, ' ').replace(/\S*…$/, '').split(/\s+/)) {
+    if (!/^\p{P}*[\p{L}\p{M}\p{Cf}'’]+\p{P}*$/u.test(word)) runs.push([]);
     else if (runs.at(-1)!.length < 12) runs.at(-1)!.push(word);
   }
   return runs.map(run => run.join(' ')).reduce((best, run) => (run.length > best.length ? run : best)).slice(0, 200);
@@ -93,7 +94,7 @@ export async function readBeforeReset(o: {
     if (isRead(entry)) continue;
     if (failed >= MAX_FAILED) break;
     try {
-      const query = searchWords(entry.text);
+      const query = searchWords(entry.text, listed[listed.indexOf(entry) - 1]?.text ?? '');
       const { results } = query ? asRecord(await o.call('sessions.search', { query, sessionKeys: [o.sessionKey], limit: SEARCH_LIMIT })) : { results: [] };
       const hits = (Array.isArray(results) ? results : []).map(asRecord)
         .filter(h => typeof h.messageId === 'string' && h.role === entry.role && !known.has(h.messageId))

@@ -158,12 +158,23 @@ for (const backend of testBackends()) describe(`openclaw before a reset (${backe
     sim.say(s, '2026-11-10T08:01:00Z', 'user', 'machine api.example.com login alice password mysecretpass');
     sim.say(s, '2026-11-10T08:02:00Z', 'user', 'password:');
     sim.say(s, '2026-11-10T08:03:00Z', 'user', 'hunter2secret');
+    sim.say(s, '2026-11-10T08:04:00Z', 'assistant', 'and the other password:');
+    sim.say(s, '2026-11-10T08:05:00Z', 'user', 'velvetthunder');
     sim.say(s, '2026-11-10T08:30:00Z', 'reset');
     sim.say(s, '2026-11-10T09:00:00Z', 'user', 'after');
     await archive();
     const searches = JSON.stringify(sim.calls.filter(([m]) => m === 'sessions.search'));
-    for (const secret of ['abcdEfgh', 'mysecretpass', 'hunter2']) expect(searches).not.toContain(secret);
+    for (const secret of ['abcdEfgh', 'mysecretpass', 'hunter2', 'velvetthunder']) expect(searches).not.toContain(secret);
     expect(await text()).toContain('try the shop again');
+  });
+
+  test('text without spaces between its words is found too', async () => {
+    const s = sim.session();
+    sim.say(s, '2026-11-10T08:00:00Z', 'user', '「鍵」は植木鉢の下です。明日も出かけます。');
+    sim.say(s, '2026-11-10T08:30:00Z', 'reset');
+    sim.say(s, '2026-11-10T09:00:00Z', 'user', 'after');
+    await archive();
+    expect(await text()).toContain('植木鉢の下です');
   });
 
   test('a message found under an id that history no longer knows leaves the session and the others readable', async () => {
