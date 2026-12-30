@@ -552,7 +552,13 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
   const targetHead = await revParse(git, root, '@{upstream}');
   if (!oldHead || !targetHead) throw refusal('refresh_no_upstream', `The checkout HEAD or its upstream ${upstreamRef} does not resolve to a commit.`,
     `git -C ${q(root)} fetch ${remote || 'origin'}, then gbrain sources refresh ${sourceId}`);
-  if (oldHead !== targetHead && !await isAncestor(git, root, oldHead, targetHead)) {
+  let behind = oldHead === targetHead || await isAncestor(git, root, oldHead, targetHead);
+  if (!behind && remote && remote !== '.' && (await read(['rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true') {
+    // In a shallow clone the commits in between may only not be here; a fetch that fails leaves the refusal below.
+    await timedPhase(run, 'fetch', () => git(['-C', root, 'fetch', '--no-tags', '--quiet', '--unshallow', remote, merge || branch], fetchTimeoutMs));
+    behind = await isAncestor(git, root, oldHead, targetHead);
+  }
+  if (!behind) {
     if (!publishDiverged) throw await divergedRefusal(git, root, sourceId, upstreamRef, oldHead, targetHead);
     const optedOut = await publishOptedOut(engine, members);
     if (optedOut.length) throw await divergedRefusal(git, root, sourceId, upstreamRef, oldHead, targetHead,
