@@ -127,7 +127,7 @@ async function itemKeys(engine: BrainEngine, sourceId: string, render: Frontmatt
 }
 
 /** A stored page and who made it: `text`, it is as a connector wrote it; `outside`, it was made over a connection; `local`, this machine wrote it last. */
-type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; outside: boolean; local: boolean };
+type StoredPage = { slug: string; type: string; title: string; frontmatter: unknown; live: boolean; hidden_at: number | null; text: boolean; kept: boolean; outside: boolean; local: boolean };
 
 const lastPart = (slug: string) => slug.slice(slug.lastIndexOf('/') + 1);
 /** Connectors end the name of a page with a hash of its item's id where the rest of the name can change. */
@@ -136,15 +136,22 @@ export const endsInHashOf = (slug: string, id: unknown) => {
   return !!end && typeof id === 'string' && createHash('sha256').update(id).digest('hex').startsWith(end);
 };
 
+/** `sources.config`: the contacts' pages that the Rust engine kept while Google gave the contact another name, which their own no longer tells. */
+export const KEPT_CONTACT_PAGES = 'google_pages_there';
+export const keptContactPage = (slug: string, id: string) => createHash('sha256').update(`${slug}\n${id}`).digest('hex');
+export const keptMarkSql = (alias: string) => `encode(sha256(convert_to(${alias}.slug || chr(10) || (${alias}.frontmatter->>'google_contact_id'), 'UTF8')), 'hex')`;
+/** SQL: page `alias` is one of them. */
+export const keptPageSql = (alias: string) => `COALESCE((SELECT kept_in.config->'${KEPT_CONTACT_PAGES}' @> to_jsonb(${keptMarkSql(alias)}) FROM sources kept_in WHERE kept_in.id = ${alias}.source_id), false)`;
+
 const isContact = (item: Frontmatter) => item.google_contact_id != null || item.apple_contact_id != null;
 
 /**
  * Whether a page that names the item in `item` (`{ event_id: … }`) is the page a connector made for it. Anybody may put an item's id on
- * a page of their own, so its text is a connector's or its name is one a connector gives this item, whoever edited it since.
+ * a page of their own, so its text is a connector's, its name is one a connector gives this item, whoever edited it since, or it is `kept` (`keptPageSql`).
  * `contactsDir` limits what only a contact's name says to the pages in that folder.
  */
-export function isPageOfItem(page: { slug: string; type: string; title: string; frontmatter: unknown; text: boolean }, item: Frontmatter, contactsDir?: string): boolean {
-  if (page.text || ITEM_IDS.some(key => endsInHashOf(page.slug, item[key]))) return true;
+export function isPageOfItem(page: { slug: string; type: string; title: string; frontmatter: unknown; text: boolean; kept?: boolean }, item: Frontmatter, contactsDir?: string): boolean {
+  if (page.text || page.kept && item.google_contact_id != null || ITEM_IDS.some(key => endsInHashOf(page.slug, item[key]))) return true;
   if (isContact(item)) {
     const { aliases, emails } = headerOf(page.frontmatter);
     const texts = (value: unknown) => [value].flat().filter((name): name is string => typeof name === 'string');
@@ -159,7 +166,7 @@ export function isPageOfItem(page: { slug: string; type: string; title: string; 
 async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontmatter, slug: string) {
   const ids = await itemKeys(engine, sourceId, render);
   const found = await engine.executeRaw<StoredPage>(
-    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, EXTRACT(EPOCH FROM deleted_at)::float8 AS hidden_at, ${connectorTextSql('pages')} AS text, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
+    `SELECT slug, type, title, frontmatter, deleted_at IS NULL AS live, EXTRACT(EPOCH FROM deleted_at)::float8 AS hidden_at, ${connectorTextSql('pages')} AS text, ${keptPageSql('pages')} AS kept, COALESCE(ingested_via NOT IN ('put_page', 'capture-cli'), false) AS outside,
       COALESCE(revision_principal_kind = 'local_cli', true) AS local FROM pages WHERE source_id=$1 AND (slug=$2${ids.map((_, i) => ` OR frontmatter @> $${i + 3}::text::jsonb`).join('')}) ORDER BY slug=$2 DESC, slug`,
     [sourceId, slug, ...ids]);
   // The Gmail sweep removes every email page that names the thread, so what each of them says counts.
@@ -168,7 +175,7 @@ async function pagesOfItem(engine: BrainEngine, sourceId: string, render: Frontm
   const known = (page: StoredPage) => (page.slug !== slug ? isPageOfItem(page, render) || ofThread(page)
     : page.live || !ITEM_IDS.some(key => typeof render[key] === 'string' && typeof headerOf(page.frontmatter)[key] === 'string' && render[key] !== headerOf(page.frontmatter)[key]));
   // Made here, not over a connection, under a name that somebody's own page about the item would not have: a contact's name alone does not say that.
-  const sure = (page: StoredPage) => page.text || !page.outside && (page.slug === slug || ITEM_IDS.some(key => endsInHashOf(page.slug, render[key])) || isPageOfItem(page, render) && page.local && !isContact(render));
+  const sure = (page: StoredPage) => page.text || page.kept && known(page) || !page.outside && (page.slug === slug || ITEM_IDS.some(key => endsInHashOf(page.slug, render[key])) || isPageOfItem(page, render) && page.local && !isContact(render));
   // A page in the contacts folder that has the contact's name may be its page or one its owner wrote: what it says counts, but it hides nothing.
   const named = (page: StoredPage) => ofThread(page) || isContact(render) && !page.outside && page.local && isPageOfItem(page, render, slug.slice(0, slug.lastIndexOf('/')));
   // The live page at `slug` is the one this write replaces: its limits count also when it is not surely the item's.

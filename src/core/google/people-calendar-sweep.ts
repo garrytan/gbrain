@@ -33,7 +33,7 @@ import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventDa
 import { carryContextFacts } from '../persistence/context-facts.ts';
 import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
-import { connectorTextSql, isPageOfItem } from '../connectors/owner-labels.ts';
+import { connectorTextSql, isPageOfItem, keptPageSql } from '../connectors/owner-labels.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
@@ -418,7 +418,7 @@ async function resolveContactGroups(
   }
 }
 
-type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean };
+type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean; kept: boolean };
 
 /** A page from before gbrain noted who writes one, in the shape the calendar sweep gives an event. */
 const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS NULL AND ingested_via IS NULL AND type = 'meeting'
@@ -427,7 +427,7 @@ const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS N
 /** The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's. */
 async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event_id', id?: string): Promise<ItemPage[]> {
   const rows = await deps.engine.executeRaw<ItemPage>(
-    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} OR ${OLD_EVENT_PAGE} AS text FROM pages
+    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} OR ${OLD_EVENT_PAGE} AS text, ${keptPageSql('pages')} AS kept FROM pages
       WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $3::boolean)
         AND frontmatter->>'${key}' IS NOT NULL AND ($2::text IS NULL OR frontmatter->>'${key}' = $2) ORDER BY id`, [deps.sourceId, id ?? null, !!deps.managed]);
   return rows.filter(page => isPageOfItem(page, { [key]: page.frontmatter[key] }, deps.cfg.contactsDir));

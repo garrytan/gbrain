@@ -18,10 +18,13 @@ import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Acce
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
+import { readSourceConfig } from '../core/sync-upstream-rewrite.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { LATEST_VERSION } from '../core/migrate.ts';
+import { isPageOfItem, KEPT_CONTACT_PAGES, keptContactPage } from '../core/connectors/owner-labels.ts';
 import { markRendered } from '../core/google/own-text.ts';
+import { parseGoogleSourceConfig } from '../core/google/source-config.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
@@ -273,7 +276,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   }
 }
 
-/** What the old brain has to know before it reads from Google again: which pages came from there meanwhile and nobody has changed since, or else their text would count as somebody's notes, and which items were purged, as it reads all that has changed since the move. */
+/** What the old brain has to know before it reads from Google again: which pages came from there meanwhile and nobody has changed since, or else their text would count as somebody's notes, which are a contact's under another name, and which items were purged, as it reads all that has changed since the move. */
 async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, there: There, held: ReadonlySet<string>): Promise<void> {
   const google = new Map(linkedGoogle(dir).map(({ id }) => [id, broughtByGoogle(dir, id)]));
   if (!google.size) return;
@@ -287,8 +290,23 @@ async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, ther
     const some = marks.slice(at, at + PAGES_AT_ONCE), are = (await session.ask({ purged: { source, hashes: some.map(m => m.mark) } })).purged as boolean[];
     purges.push(...some.filter((_, i) => are[i]).map(m => ({ source, ...m })));
   }
+  /** A contact's page keeps its name there when Google changes the contact's, so nothing else says later that it's the contact's once somebody wrote on it. */
+  const kept = new Map<string, string[]>();
+  for (const [source, { contacts }] of google) {
+    const config = await readSourceConfig(engine, source), { contactsDir } = parseGoogleSourceConfig(config, '');
+    const slugs = [...new Set(contacts.map(c => c.slug))], isWritten = new Map(contacts.map(c => [`${c.slug}\n${c.id}`, c.isWritten])), pagesThere = new Set((config[KEPT_CONTACT_PAGES] as string[] | undefined) ?? []), had = pagesThere.size;
+    for (let at = 0; at < slugs.length; at += PAGES_AT_ONCE) {
+      const some = await engine.executeRaw<{ slug: string; type: string; title: string; frontmatter: Record<string, unknown>; deleted: boolean }>('SELECT slug, type, title, frontmatter, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [source, slugs.slice(at, at + PAGES_AT_ONCE)]);
+      for (const page of some) {
+        const id = String(page.frontmatter.google_contact_id), written = isWritten.get(`${page.slug}\n${id}`);
+        if (written !== undefined && (written || page.deleted) && !isPageOfItem({ ...page, text: false }, { google_contact_id: id }, contactsDir)) pagesThere.add(keptContactPage(page.slug, id));
+      }
+    }
+    if (pagesThere.size > had) kept.set(source, [...pagesThere]);
+  }
   // A mark without a purge of its own would keep out every item of that name.
   await writeRows(engine, async tx => {
+    for (const [source, are] of kept) await tx.updateSourceConfig(source, { [KEPT_CONTACT_PAGES]: are });
     for (const { source, slug } of pages) await markRendered(tx, 'google', source, slug);
     for (const { source, slug, mark } of purges) await tx.executeRaw('INSERT INTO page_purges (source_id, content_hash, slug, request_id) SELECT $1, $2, $3, gen_random_uuid() WHERE EXISTS (SELECT 1 FROM sources WHERE id = $1) ON CONFLICT DO NOTHING', [source, mark, slug]);
   });

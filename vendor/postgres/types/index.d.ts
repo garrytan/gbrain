@@ -137,6 +137,13 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
    */
   inflight_timeout: number | null;
   /**
+   * GBrain (#13838): seconds a statement may go without an answer before the driver asks the server's address for a new
+   * connection. When nothing answers there either, the connection is retired with `CONNECTION_STUCK` (`reason:
+   * 'unreachable'`) and its pool looks for the server again. Null never asks.
+   * @default null
+   */
+  silence_timeout: number | null;
+  /**
    * GBrain (#6543): seconds a head statement may run in total, whatever the server keeps sending, before the
    * connection is retired with `CONNECTION_STUCK` (`reason: 'age'`). A statement after a declared
    * `statement_timeout` above the budget gets that timeout plus `inflight_grace`; a declared 0 disables both clocks.
@@ -260,6 +267,12 @@ type Return<T, K extends readonly any[]> =
   postgres.Helper<T, K>
 
 declare namespace postgres {
+  /**
+   * GBrain (#13838): called as a statement is issued by any pool, in its caller's own async context; what it returns is
+   * called once the statement goes out to the server.
+   */
+  let onquery: (() => (() => void) | null) | null;
+
   function parseSecurityOptions(options: Record<string, unknown>, query: Record<string, string>, env: Record<string, string | undefined>): {
     source: 'option' | 'url' | 'env' | null;
     ssl_explicit: boolean;

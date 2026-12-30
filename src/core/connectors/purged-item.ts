@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { connectorTextSql, endsInHashOf, isPageOfItem, ITEM_IDS, itemIds } from './owner-labels.ts';
+import { connectorTextSql, endsInHashOf, isPageOfItem, ITEM_IDS, itemIds, keptPageSql } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -15,7 +15,7 @@ const CHAT_PAGE = /^(.+-([0-9a-f]{12})[0-9a-f]{4}-p)[1-9]\d*$/;
 const markOf = (item: Record<string, unknown>) => `${MARK}${sha256Hex(JSON.stringify(item))}`;
 
 type LivePage = Parameters<typeof isPageOfItem>[0];
-const pageSql = `SELECT slug, type, title, frontmatter, ${connectorTextSql('pages')} AS text FROM pages`;
+const pageSql = `SELECT slug, type, title, frontmatter, ${connectorTextSql('pages')} AS text, ${keptPageSql('pages')} AS kept FROM pages`;
 
 /** Whether the item has a live page, not counting page `except`. Somebody's own page that names the item is not one. */
 async function hasLivePage(engine: BrainEngine, sourceId: string, item: Record<string, unknown>, except: number): Promise<boolean> {
