@@ -85,7 +85,7 @@ const entity_identity_link: Operation = {
   params: {
     entity_id: { type: 'string', required: true, description: "Opaque identity handle grouping the members, e.g. 'alice-chen'. Lowercase [a-z0-9._/-], max 128 chars." },
     slug: { type: 'string', required: true, description: 'Slug of the member page to link.' },
-    source_id: { type: 'string', description: "Source the member page lives in. Defaults to the routed source ('default')." },
+    source_id: { type: 'string', strictOptional: true, description: "Source the member page lives in. Defaults to the routed source ('default')." },
     confidence: { type: 'number', description: 'Assertion confidence in [0,1]. Default 1.0 (manual assertions are certain).' },
     canonical: { type: 'boolean', description: "Mark this member as the identity's canonical/primary page (at most one per group)." },
   },
@@ -94,7 +94,7 @@ const entity_identity_link: Operation = {
   localOnly: true,
   cliHints: { name: 'entity-identity-link', positional: ['entity_id', 'slug'] },
   handler: async (ctx, p) => {
-    const sourceId = resolveWriteSourceId(ctx, p);
+    const sourceId = resolveWriteSourceId(ctx, p, { opName: 'entity_identity_link', rejectNull: true });
     if (ctx.dryRun) {
       return { dry_run: true, action: 'entity_identity_link', entity_id: p.entity_id, slug: p.slug, source_id: sourceId };
     }

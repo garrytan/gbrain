@@ -356,10 +356,12 @@ async function modelVerdicts(engine: BrainEngine, sourceId: string, ids: number[
   return new Map(rows.map(r => [Number(r.fact_id), r.outcome]));
 }
 
+/** Only while the fact is still unlinked, under its lock: a link another run saved meanwhile keeps its `linked` record (#14961). */
 async function recordModelVerdict(engine: BrainEngine, sourceId: string, factId: number, outcome: string, model: string, runId: string): Promise<void> {
   await engine.executeRaw(
     `INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
-     VALUES ($1, $2, $3, $3, 'model', $4, NULL, $5, now())
+     SELECT source_id, id, $3, $3, 'model', $4, NULL, $5, now() FROM facts
+      WHERE source_id = $1 AND id = $2::bigint AND entity_slug IS NULL AND expired_at IS NULL FOR UPDATE
      ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = 'model',
        model = EXCLUDED.model, target_slug = NULL, run_id = EXCLUDED.run_id, attempted_at = EXCLUDED.attempted_at`,
     [sourceId, factId, outcome, model, runId]);
