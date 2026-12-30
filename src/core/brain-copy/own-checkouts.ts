@@ -20,6 +20,7 @@ import { recordSyncImportProvenances } from '../persistence/sync-holds.ts';
 import { loadStorageConfig } from '../storage-config.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { syncContentDirectory } from '../sync-applicability.ts';
+import { gitRead, hasCommit, readUpstreamBaseline, UPSTREAM_BASELINE_KEY } from '../sync-upstream-rewrite.ts';
 import { isMarkdownFilePath, slugifyPath } from '../sync.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { isPrivateSource } from '../access/private-source.ts';
@@ -33,7 +34,9 @@ export type How = 'in_git' | 'beside' | Rule;
 /** A repository that its source keeps, as the other side reads it. */
 export interface Checkout { source: string; root: string; branch: string; commit: string; push: 'never' | 'usual'; stay_out: string[];
   /** Files of private pages that this brain wrote there without a commit, by their hash. Such a page can be opened later, and its file takes the place of this one. */
-  left: Record<string, string> }
+  left: Record<string, string>;
+  /** Commits that this brain knows the remote to have had. If it doesn't have them any more, somebody took them out there, and nothing may bring them back. */
+  remote_had: string[] }
 export interface OwnPage { path: string; how: How; blob?: TreeBlob }
 export interface OwnCheckouts {
   checkouts: Checkout[];
@@ -72,6 +75,20 @@ export async function ownFolders(engine: BrainEngine): Promise<Map<string, strin
   return own;
 }
 
+async function remoteHad(engine: BrainEngine, source: string, root: string): Promise<string[]> {
+  const refreshed = await engine.executeRaw<{ commit: string }>("SELECT target_head AS commit FROM persistence_worktree_refreshes WHERE worktree_id = $1::uuid AND state = 'completed' ORDER BY created_at DESC LIMIT 100", [(await getWorktreeBinding(engine, source))?.worktree_id ?? null]);
+  const known = [(await readUpstreamBaseline(engine, source))?.sha, ...refreshed.map(r => r.commit)];
+  return [...new Set(known.filter((c): c is string => !!c && hasCommit(root, c)))];
+}
+/** The way back: what the Rust engine knows the remotes to have had, for the next sync here. */
+export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
+  for (const [source, root] of await ownFolders(engine)) {
+    const upstream = existsSync(root) ? gitRead(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']) : null;
+    const sha = upstream?.startsWith('refs/remotes/') ? gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', 'refs/worktree/gbrain/had/')]) : null;
+    if (sha) await engine.updateSourceConfig(source, { [UPSTREAM_BASELINE_KEY]: { sha, tracking_ref: upstream, recorded_at: new Date().toISOString() } });
+  }
+}
+
 /** Looks at the folders and their branches alone, which takes no time. */
 async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, string>, problems: Problem[], behind: Map<string, string | null>): Promise<Checkout[]> {
   const all: Checkout[] = [], seen: Array<{ source: string; root: string; repository: string }> = [];
@@ -93,7 +110,7 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
     if (other) { problem(`${root} and the folder of ${other.source}, ${other.root}, are in each other or in one repository.`, 'The Rust engine needs a repository for each source.'); continue; }
     seen.push({ source, root, repository });
     const { durable } = await gitDurabilityPolicy(await getWorktreeBinding(engine, source), root);
-    all.push({ source, root, branch, commit, push: durable ? 'usual' : 'never', stay_out: loadStorageConfig(root)?.db_only ?? [], left: {} });
+    all.push({ source, root, branch, commit, push: durable ? 'usual' : 'never', stay_out: loadStorageConfig(root)?.db_only ?? [], left: {}, remote_had: await remoteHad(engine, source, root) });
   }
   return all;
 }

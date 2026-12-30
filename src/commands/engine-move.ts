@@ -14,7 +14,7 @@ import { bringBack, type Difference, type There } from '../core/brain-copy/bring
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
-import { Committed, lookAtCheckouts, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
+import { Committed, keepRemoteHad, lookAtCheckouts, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
@@ -256,6 +256,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       await session.ask({ done: {} });
     }
     if (isRustNext(file)) await returnSettings(engine, file);
+    await keepRemoteHad(engine);
     await openAgain(engine);
     return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', 'Restart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
