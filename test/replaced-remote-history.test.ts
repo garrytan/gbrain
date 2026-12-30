@@ -71,7 +71,7 @@ const printed = (text: string, start: string) => text.slice(text.indexOf(start))
 
 describe('a save on a managed source', () => {
   const PURGED = 'alpha/purged.md';
-  const managed = (fn: (f: RefreshFixture & { tip(): string; save(slug: string): Promise<void>; effects(): Promise<string[]> }) => Promise<void>) => async () => {
+  const managed = (fn: (f: RefreshFixture & { tip(): string; save(slug: string): Promise<void>; effects(): Promise<string[]>; idle(): Promise<void> }) => Promise<void>) => async () => {
     for (const engine of engines) {
       await withEnv({ ...env(''), GBRAIN_HOME: undefined, HOME: process.env.HOME }, () => withRefreshFixture(engine, async f => {
         await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled' WHERE worktree_id=$1::uuid", [f.worktreeId]);
@@ -82,7 +82,16 @@ describe('a save on a managed source', () => {
             await runPersistenceEffects(engine, f.ctx(f.alpha).config, { hostId: localHostId(), limit: 20 });
           }
         };
-        await fn({ ...f, tip: () => git(f.remote, 'rev-parse', 'refs/heads/main'),
+        // A save's own answer starts its effects too, so a git command run by hand waits until none is at work.
+        const idle = async () => {
+          for (let i = 0; i < 100; i++) {
+            await settle();
+            if (!(await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND state IN ('queued','running')", [f.worktreeId])).length) return;
+            await Bun.sleep(100);
+          }
+          throw new Error('effects still at work');
+        };
+        await fn({ ...f, idle, tip: () => git(f.remote, 'rev-parse', 'refs/heads/main'),
           save: async slug => { await f.put(f.alpha, slug, page(slug, `Saved as ${slug}.`)); await settle(); },
           effects: async () => (await engine.executeRaw<{ s: string }>(`SELECT state||':'||COALESCE(data->'parked'->0->>'error_code',error_code,'') AS s FROM persistence_effects
             WHERE worktree_id=$1::uuid AND kind='git' ORDER BY id`, [f.worktreeId])).map(r => r.s) });
@@ -132,6 +141,7 @@ describe('a save on a managed source', () => {
     expect(refresh.fix.argv).toEqual(hold!.fix.argv!);
     expect(refresh.fix.user_message).toContain(`--expect-remote ${replaced}`);
 
+    await f.idle();
     run(hold!.fix.argv!);
     expect((await readSyncStatus(f.engine, f.alpha)).git_push_holds[0]!.fix.argv).toContain('--parked-pushes');
     await retrySourceParkedPushes(f.engine, f.alpha, false);
