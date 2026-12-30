@@ -523,25 +523,15 @@
       },
       {
         "name": "get_page",
-        "description": "Read a page, or many in one call; `section`/`grep` reads one part of each. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.",
+        "description": "Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.",
         "scope": "read",
         "mutating": false,
         "input_schema": {
           "type": "object",
           "properties": {
             "slug": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              ],
-              "description": "Slug; many: [slugs] or \"chats/*\"."
+              "type": "string",
+              "description": "Page slug."
             },
             "fuzzy": {
               "type": "boolean",
