@@ -37,7 +37,7 @@ const FOUND = {
   cursor,
   offset: { type: 'integer', description: 'Results to skip.' },
   types: { type: 'array', items: { type: 'string' }, description: 'Only pages of these types.' },
-  since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. Turn "last year" into since and until.' },
+  since: { type: 'string', description: 'Only pages about this day or later: YYYY-MM-DD or 7d/2w/1y. A page without a date counts by the day it was made. Turn "last year" into since and until.' },
   until: { type: 'string', description: 'Only pages about this day or earlier.' },
   fields: { type: 'string', enum: ['lean', 'full'], description: 'lean (default) or full.' },
   explain: { type: 'boolean', description: 'Show which search found each result, and at which rank.' },
