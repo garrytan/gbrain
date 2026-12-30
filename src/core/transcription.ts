@@ -92,7 +92,7 @@ export async function transcribe(
 // Provider detection
 // ---------------------------------------------------------------------------
 
-/** The same OpenAI key every other OpenAI call uses: environment, then config.json, then the saved one. */
+/** The same OpenAI key every other OpenAI call uses: a saved one that goes first, then environment, config.json and any other saved one. */
 function openAiKey(): string | undefined {
   let cfg: ReturnType<typeof loadConfig> = null;
   try { cfg = loadConfig(); } catch { /* silent-read-ok: an unreadable config supplies no key; the environment still counts */ }

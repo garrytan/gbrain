@@ -10,7 +10,7 @@ import { getGatewayModelSource } from './gateway-model-sources.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { getRecipe } from './recipes/index.ts';
 import { mergedProviderEnv, providerKeySource, type ProviderKeySource } from './provider-env.ts';
-import { savedKeyReason, savedKeyStatuses, savedProviderKeys, SAVED_KEY_PROVIDERS, type SavedKeyProvider, type SavedKeyState, type SavedKeyStatus } from './saved-provider-keys.ts';
+import { firstSavedKeys, savedKeyCanGoFirst, savedKeyReason, savedKeyStatuses, savedProviderKeys, SAVED_KEY_PROVIDERS, type SavedKeyProvider, type SavedKeyState, type SavedKeyStatus } from './saved-provider-keys.ts';
 
 type Env = Record<string, string | undefined>;
 export type KeyInUse = 'environment' | 'config_file' | 'saved' | 'none';
@@ -26,6 +26,13 @@ export interface ProviderKeyReport {
   env_var_name: string | null;
   saved_key: SavedKeySwitch;
   saved_key_note: string | null;
+  /** Whether a key saved now with `use_first` would be used before the server's own. */
+  saved_key_can_go_first: boolean;
+  /** The saved key is marked to go first. It stays marked while it is off or expired; `key_in_use` says what is used. */
+  saved_key_first: boolean;
+  /** While the saved key is in use: the server's own key, which is used again once the saved one is removed, switched off or expired. */
+  fallback_key: Exclude<KeyInUse, 'saved'>;
+  fallback_env_var_name: string | null;
   used_for: KeyUse[];
   background_jobs: Array<{ name: string; label: string }>;
   sources: 'all';
@@ -63,10 +70,10 @@ const fileConfig = (): GBrainConfig | null => {
 };
 
 function sourceOf(p: SavedKeyProvider, env: Env, cfg: GBrainConfig | null): ProviderKeySource {
-  return providerKeySource(cfg, env, p.env, savedProviderKeys());
+  return providerKeySource(cfg, env, p.env, savedProviderKeys(), firstSavedKeys());
 }
 
-const IN_USE: Record<ProviderKeySource['kind'], KeyInUse> = { env: 'environment', config: 'config_file', saved: 'saved', missing: 'none' };
+const IN_USE = { env: 'environment', config: 'config_file', saved: 'saved', missing: 'none' } as const satisfies Record<ProviderKeySource['kind'], KeyInUse>;
 const SWITCH: Record<SavedKeyState, SavedKeySwitch> = {
   none: 'none', usable: 'on', waiting: 'off', declined: 'off', off: 'off', removed: 'removed', expired: 'expired', redirected: 'unavailable',
   other_brain: 'unavailable', brain_unclear: 'unavailable', config_unreadable: 'unavailable', unreadable: 'unavailable',
@@ -95,11 +102,11 @@ export function savedKeySavedNotice(provider: string, env: Env = process.env): s
     ?? `GBrain now calls ${find(provider)?.name ?? provider} with it, background jobs included. To stop that and keep the key: gbrain creds use ${provider} off`;
 }
 
-/** After a removal or a switch: the other key that is still in use, or null when none is. */
-export function otherKeyInUseNotice(provider: string, env: Env = process.env): string | null {
+/** After a removal or a switch: the other key that is in use, or null when none is. `wentFirst`: the saved key had been used before it. */
+export function otherKeyInUseNotice(provider: string, env: Env = process.env, wentFirst = false): string | null {
   const p = find(provider);
   const other = p && winner(sourceOf(p, env, fileConfig()));
-  return other ? `GBrain still calls ${p!.name} with ${other}.` : null;
+  return other ? wentFirst ? `GBrain calls ${p!.name} with ${other} again.` : `GBrain still calls ${p!.name} with ${other}.` : null;
 }
 
 const callsWith = (model: string | null | undefined, envName: string): model is string => {
@@ -183,12 +190,15 @@ export async function providerKeyReport(provider: string, env: Env, engine?: Bra
   if (!p) return null;
   const cfg = fileConfig();
   const source = sourceOf(p, env, cfg);
+  const fallback = source.kind === 'saved' ? providerKeySource(cfg, env, p.env, {}, {}) : null;
   const status = savedKeyStatuses().find(s => s.provider === provider)!;
   const used_for = await usesOf(p, cfg, engine);
   const saved_key = SWITCH[status.state];
   return {
     provider, display_name: p.name, key_in_use: IN_USE[source.kind], env_var_name: source.kind === 'env' ? source.variable : null,
     saved_key, saved_key_note: noteFor(status, source),
+    saved_key_can_go_first: savedKeyCanGoFirst(p.env), saved_key_first: status.first,
+    fallback_key: fallback && fallback.kind !== 'saved' ? IN_USE[fallback.kind] : 'none', fallback_env_var_name: fallback?.kind === 'env' ? fallback.variable : null,
     used_for, background_jobs: jobsOf(used_for), sources: 'all', spending_limits: await limitsOf(used_for, engine),
   };
 }

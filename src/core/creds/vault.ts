@@ -91,6 +91,8 @@ export interface CredentialMetaFields {
   use_allowed_at?: string;
   /** When the owner last said no to that. It stays through a replacement or an import until they say yes. */
   use_declined_at?: string;
+  /** When the owner typed this key with the wish that GBrain uses it before a key from the environment or config.json, and the provider accepted it. A replacement needs the wish again. */
+  use_first_at?: string;
   last_refresh_ok_at?: string;
   /** Gmail send-as aliases — the "my addresses" identity set. */
   sendas_aliases?: string[];
