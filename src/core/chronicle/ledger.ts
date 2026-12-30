@@ -188,11 +188,9 @@ async function carryWaitingChronicleRow(tx: BrainEngine, sourceId: string, page:
     [sourceId, Number(page.id), String(page.content_hash), CHRONICLE_EXTRACTOR_VERSION, page.slug, CHRONICLE_DEFAULTS.maxAttempts]);
 }
 
-/** Does an extracted generation with events exist for this page, reopened ones included (so an ineligible revision must retire it)? */
-async function hasExtractedEvents(engine: BrainEngine, sourceId: string, pageId: number): Promise<boolean> {
-  return await engine.hasExtractedEvents(sourceId, pageId) || (await engine.executeRaw(
-    "SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND state IN ('pending','failed') AND cardinality(event_hashes) > 0 LIMIT 1",
-    [sourceId, pageId])).length > 0;
+/** Does an extracted generation with events exist for this page (so an ineligible revision must retire it)? */
+function hasExtractedEvents(engine: BrainEngine, sourceId: string, pageId: number): Promise<boolean> {
+  return engine.hasExtractedEvents(sourceId, pageId);
 }
 
 /** Record a skipped decision and schedule retirement of the page's earlier automatic events when it has any. */
@@ -201,10 +199,13 @@ async function recordSkip(engine: BrainEngine, base: Omit<ChronicleRowWrite, 'st
   await upsertChronicleRow(engine, { ...base, state: 'skipped', reason, nextAttemptAt: retire ? new Date() : null });
 }
 
-/** #14952: let the next decision replace an extracted row; its events stay live, and recorded on it, until the page is extracted again. */
-export async function reopenExtractedRow(engine: BrainEngine, page: { sourceId: string; pageId: number; contentHash: string }): Promise<void> {
+/**
+ * #14952: set a page's extraction aside so its content can be asked about again. The row stays an extracted generation of the
+ * page and keeps the events it recorded, whatever the next answer is; only its key no longer names the live content.
+ */
+export async function setExtractionAside(engine: BrainEngine, page: { sourceId: string; pageId: number; contentHash: string }): Promise<void> {
   await engine.executeRaw(
-    `UPDATE chronicle_page_state SET state='skipped', reason='superseded', next_attempt_at=NULL, updated_at=now()
+    `UPDATE chronicle_page_state SET content_hash=content_hash || '#' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISSUS')
       WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='extracted'`,
     [page.sourceId, page.pageId, page.contentHash, CHRONICLE_EXTRACTOR_VERSION]);
 }

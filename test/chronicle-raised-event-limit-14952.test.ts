@@ -1,12 +1,13 @@
 /**
  * Protects: after `chronicle.max_events_per_page` is raised, a backfill asks again about a page whose extraction reached the
- * old limit, once, and about no other page; until then its events stay, and they still go when the page is retired.
+ * old limit, once, and about no other page; its events stay until an answer replaces them, and they still go when the page is
+ * retired, whatever came of the second question.
  * Fails when: the backfill calls such a page done, pays for a page that dropped nothing, or leaves events of a retired page.
  * Existing coverage: chronicle-max-events-5329 pins the limit itself.
  * Seams: the phase's `judge` stands in for the chat model.
  */
 import { expect, test } from 'bun:test';
-import type { ChronicleEventProposal } from '../src/core/chronicle/extract-events.ts';
+import type { ChronicleEventProposal, ChronicleJudgeResult } from '../src/core/chronicle/extract-events.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -27,10 +28,10 @@ const tools = (b: ManagedBrain) => {
       await operationsByName.put_page.handler(b.ctx, { slug, content, ...(current ? { expected_revision: current.revision } : {}) });
     },
     /** One phase run; answers how often the model was asked. */
-    extract: async (found = proposals) => {
+    extract: async (found: ChronicleJudgeResult = { events: proposals }) => {
       calls = 0;
       await b.engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at=now()-interval '1 second', decided_at=now()-interval '1 hour' WHERE state='pending'");
-      await runPhaseChronicle(b.engine, { judge: async () => { calls++; return { events: found }; } });
+      await runPhaseChronicle(b.engine, { judge: async () => { calls++; return found; } });
       return calls;
     },
     backfill: async (opts: { dryRun?: boolean; yes?: boolean; maxUsd?: number; model?: string }) => {
@@ -77,14 +78,33 @@ for (const backend of testBackends()) {
     expect(await b.backfill({ yes: true })).toEqual({ queued: 0, already_done: 1 });
   });
 
-  brain('the events of a page retired while it waits to be asked again go', async b => {
+  for (const [name, answer] of [
+    ['waits to be asked again', null],
+    ['got no events the second time', { events: [] }],
+    ['was refused the second time', { events: [], failure: 'refused' }],
+  ] as const) {
+    brain(`the events of a page that ${name} stay, and go when it is retired`, async b => {
+      await b.limit(2);
+      await b.put(meeting());
+      await b.extract();
+      await b.limit(10);
+      await b.backfill({ yes: true });
+      if (answer) expect(await b.extract({ ...answer, events: [] })).toBe(1);
+      expect(await b.live()).toEqual(ALL.slice(0, 2));
+      await b.put(`---\ntype: meeting\ntitle: Quarter review\ndate: ${DAY}\n---\n\nMoved.`);
+      expect(await b.extract()).toBe(0);
+      expect(await b.live()).toEqual([]);
+    });
+  }
+
+  brain('a limit set back before the page is asked again costs nothing and keeps its events', async b => {
     await b.limit(2);
     await b.put(meeting());
     await b.extract();
     await b.limit(10);
     await b.backfill({ yes: true });
-    await b.put(`---\ntype: meeting\ntitle: Quarter review\ndate: ${DAY}\n---\n\nMoved.`);
+    await b.limit(2);
     expect(await b.extract()).toBe(0);
-    expect(await b.live()).toEqual([]);
+    expect(await b.live()).toEqual(ALL.slice(0, 2));
   });
 }

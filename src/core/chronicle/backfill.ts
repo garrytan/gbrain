@@ -34,7 +34,7 @@ import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND } from
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES, chroniclePageDate, isChronicleEligible } from './eligibility.ts';
 import { extractedAtLowerEventLimit } from './execute.ts';
-import { reopenExtractedRow, upsertChronicleRow } from './ledger.ts';
+import { setExtractionAside, upsertChronicleRow } from './ledger.ts';
 import { dateRefusal, readDateFilter } from '../date-filter.ts';
 import { isDatetimeInputError } from '../utils.ts';
 
@@ -180,7 +180,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       if (page.done && !reopen) { result.already_done++; continue; }
       if (result.queued >= limit) { result.limit_reached = true; continue; }
       if (maxUsd !== null && worst + perPage! > maxUsd + 1e-9) { result.cap_reached = true; continue; }
-      if (reopen && !dryRun && opts.yes) await reopenExtractedRow(engine, row);
+      if (reopen && !dryRun && opts.yes) await setExtractionAside(engine, row);
       if (stamp && !(await queueCampaignRow(engine, row, stamp))) { result.already_done++; continue; }
       if (!stamp && !dryRun && opts.yes) {
         await upsertChronicleRow(engine, { ...row, state: 'pending', reason: null, trigger: 'backfill', nextAttemptAt: null });
