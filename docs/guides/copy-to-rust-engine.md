@@ -9,12 +9,7 @@ command changes nothing in it: it reads in one read-only transaction.
 
 ## Do it
 
-1. The engine needs Git 2.40 or newer (`git --version`). Debian 12 and Ubuntu 22.04 come with an older one. The first command that needs the engine's program fetches it (`gbrain engine install rust-next` does only that). A release that has none says so. Then build it from a checkout of this repository, of the same release as your `gbrain`:
-
-   ```bash
-   cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo.toml -p gbrain-query --bin gbrain-engine
-   export GBRAIN_RUST_NEXT_BIN="$PWD/rust-next/stage1-integrated/target/release/gbrain-engine"
-   ```
+1. The engine needs Git 2.40 or newer (`git --version`). Debian 12 and Ubuntu 22.04 come with an older one. The first command that needs the engine's program fetches it (`gbrain engine install rust-next` does only that), for [Mac and Linux](rust-engine.md#the-engines-program). To use one that you built, see [the reference](../reference/engines-internals.md#the-rust-next-engine-a-preview).
 
 2. Copy, where `~/.gbrain/config.json` names the Postgres brain. The folder is new, and only you can open it. It holds your whole brain, private pages included, so
    treat it like the brain itself.

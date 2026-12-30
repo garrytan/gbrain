@@ -68,6 +68,9 @@ export function archiveState(dir: string): State {
 }
 const keep = (dir: string, change: Partial<State>) => atomicWriteFileSync(join(dir, FILE), `${JSON.stringify({ ...archiveState(dir), ...change }, null, 2)}\n`, { mode: 0o600 });
 
+/** Whether the timer saves chats: once somebody turned that on, or ran it by hand and didn't turn it off. */
+export const savesByItself = ({ off, timezone }: State) => off === false || (off === undefined && timezone !== undefined);
+
 /** The brain, as the archive uses it. */
 function pages(config: GBrainConfig, source: string) {
   const run = (name: string, params: Record<string, unknown>) => runRustNextCommand(config, { local: true }, { program: 'gbrain', source }, name, { ...params, source_id: source });
@@ -294,7 +297,7 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
 
 function status(dir: string) {
   const state = archiveState(dir);
-  return { enabled: !state.off, source_id: state.source ?? DEFAULT_ARCHIVE_SOURCE, timezone: state.timezone ?? null, last: state.last ?? null };
+  return { enabled: savesByItself(state), source_id: state.source ?? DEFAULT_ARCHIVE_SOURCE, timezone: state.timezone ?? null, last: state.last ?? null };
 }
 
 export async function runRustNextTranscripts(config: GBrainConfig, args: string[]): Promise<void> {
