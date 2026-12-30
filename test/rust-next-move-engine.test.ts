@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import './helpers/rust-next-copy-engine.ts';
 import './helpers/rust-next-over-and-back-engine.ts';
 import './helpers/rust-next-own-folder-engine.ts';
+import './helpers/rust-next-google-moved-engine.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -62,7 +63,7 @@ describe.skipIf(!PROGRAM)('moving pages with the real engine', () => {
     } }) as typeof server;
     mkdirSync(join(home, '.gbrain'));
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust-next', database_path: dir, rust_next_bin: PROGRAM, embedding_model: 'llama-server:tiny', embedding_dimensions: 3 }));
-    const sources = ['default', 'mine'];
+    const sources = ['default', 'mine', 'bobs'];
     for (const source of sources) {
       mkdirSync(repo(source), { recursive: true });
       git(source, 'init', '-q', '-b', 'main', '.');
@@ -70,7 +71,7 @@ describe.skipIf(!PROGRAM)('moving pages with the real engine', () => {
     writeFileSync(join(home, 'sources.json'), JSON.stringify(sources.map(source => ({ source, root: repo(source), branch: 'main' }))));
     const run = async (...args: string[]) => expect(await Bun.spawn([PROGRAM, ...args], { stdout: 'ignore', stderr: 'inherit' }).exited).toBe(0);
     await run('create', dir, '--columns', '{"llama_server_tiny_3":3}', '--sources', join(home, 'sources.json'));
-    const changes = [{ PutSettings: { owner: 'alice' } }, ...['alice', 'bob'].map(id => ({ PutMember: { id, email: `${id}@example.com` } })), { PutSource: { id: 'default' } }, { PutSource: { id: 'mine', private_to: 'alice' } }];
+    const changes = [{ PutSettings: { owner: 'alice' } }, ...['alice', 'bob'].map(id => ({ PutMember: { id, email: `${id}@example.com` } })), { PutSource: { id: 'default' } }, { PutSource: { id: 'mine', private_to: 'alice' } }, { PutSource: { id: 'bobs', owners: ['bob'] } }];
     writeFileSync(join(home, 'changes.jsonl'), changes.map(change => `${JSON.stringify({ change })}\n`).join(''));
     writeFileSync(join(home, 'vectors.jsonl'), '');
     await run('load', dir, '--changes', join(home, 'changes.jsonl'), '--vectors', join(home, 'vectors.jsonl'));
@@ -139,6 +140,17 @@ describe.skipIf(!PROGRAM)('moving pages with the real engine', () => {
     expect((await gbrain(['get', 'notes/other', '--source', 'mine'])).out).toContain('changed');
     expect((await gbrain(['get', 'notes/taken', '--source', 'mine'])).out).toContain('there');
   }, 90_000);
+
+  test('before a private page goes to a member\'s source, the preview says who reads it there', async () => {
+    expect((await gbrain(['put', 'notes/safe'], '---\nvisibility: private\n---\n\nThe harbour code is 4711.\n')).err).not.toContain('private_for_others');
+    const go = (to: string, ...more: string[]) => gbrain(['pages', 'move', 'notes/safe', '--from', 'default', '--to', to, ...more]);
+    expect((await go('mine')).out).not.toContain('is for');
+    expect((await go('bobs')).out).toContain('What is private in the source bobs is for bob, and also for their agents.');
+    const { hash, notes } = (await go('bobs', '--json')).json();
+    expect(notes).toHaveLength(1);
+    expect((await go('bobs', '--apply', '--expect', hash, '--json')).json().status).toBe('moved');
+    expect((await gbrain(['put', 'notes/other', '--source', 'bobs'], '---\nvisibility: private\n---\n\nHello.\n')).err).toContain('Note [private_for_others]: What is private in the source bobs');
+  }, 60_000);
 
   test('nobody but the owner at the brain\'s own machine moves a page', async () => {
     const args = ['pages', 'move', 'notes/taken', '--from', 'default', '--to', 'mine'];

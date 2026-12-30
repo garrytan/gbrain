@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { canonicalLookup } from '../src/core/model-pricing.ts';
 import { appendRecord, completedReaderText, freezeEvidence, inputUpperBound, pairedSummary, readRecords, readerRequest, recordedCall, reportSummaries, saveJson, selectCohorts, usageCost, READER } from '../scripts/eval-answer-packet.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
 import { generateAnswer, resolveReaderConfig } from '../src/eval/longmemeval/reader.ts';
@@ -43,7 +44,7 @@ describe('frozen presentation experiment', () => {
     const pages = haystackToPages(question).map((p, i) => ({ ...p, date: question.haystack_dates[i] }));
     await generateAnswer({ create: async (params: any) => { captured = params; return { content: [{ type: 'text', text: 'x' }] } as any; } }, question,
       [pages[1], pages[0], pages[1]].map(p => ({ slug: p.slug, chunk_text: 'not the full text' }) as SearchResult), pages,
-      new Map(pages.map((p, i) => [p.slug, [question.haystack_sessions[i].session_id]])), READER, '', resolveReaderConfig({ mode: 'direct' }));
+      new Map(pages.map((p, i) => [p.slug, [question.haystack_sessions[i].session_id]])), READER, '', resolveReaderConfig({ mode: 'direct', maxTokens: request.maxTokens }));
     expect(request.system).toBe(captured.system);
     expect(request.messages).toEqual(captured.messages);
     expect(request.maxTokens).toBe(captured.max_tokens);
@@ -80,8 +81,9 @@ describe('frozen presentation experiment', () => {
     const first = await recordedCall(path, 'dev/q/v1/reader', request, 20, fake(path));
     expect(first.responseModel).toBe('snapshot');
     const events = readRecords(path);
+    const price = canonicalLookup(READER)!;
     expect(events.map(r => r.event)).toEqual(['admit', 'settle', 'response']);
-    expect(events[1].cost_usd).toBeCloseTo((100 * 3 + 10 * 15 + 20 * .3 + 30 * 3.75) / 1e6, 10);
+    expect(events[1].cost_usd).toBeCloseTo((100 * price.input + 10 * price.output + 20 * price.cache_read! + 30 * price.cache_write!) / 1e6, 10);
     expect(await recordedCall(path, 'dev/q/v1/reader', request, 20, async () => { throw new Error('must not dispatch'); })).toEqual(first);
     await expect(recordedCall(path, 'dev/q/v1/reader', { ...request, system: 'changed' }, 20, fake(path))).rejects.toThrow('Changed');
   });

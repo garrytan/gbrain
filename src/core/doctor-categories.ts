@@ -94,7 +94,6 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'write_gate_holds_stranded',
   'credential_projection_pending',
   'derived_visibility',
-  'privacy_label_ignored',
   // GBRA-218: member read access (doctor/checks/member-access.ts).
   'access_readers_malformed',
   'access_unknown_readers',
@@ -151,7 +150,6 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'child_table_orphans',
   'chronicle_projection_health',
   'auto_chronicle',
-  'auto_chronicle_default_on',
   'chronicle_config_invalid',
   'chronicle_duplicate_events',
   // #13349: an on/off setting whose stored word does not do what it says.
@@ -441,6 +439,11 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'dream_write_deferred',
   'embedding_restamp_stalled',
   'connection',
+  // A brain on the opt-in rust-next engine (doctor/checks/rust-engine.ts).
+  'rust_saves',
+  'rust_files',
+  'rust_embeddings',
+  'rust_upkeep',
   'db_only_collector_collision',
   'federation_health',
   'google_file_modes',

@@ -39,8 +39,7 @@ default.
 - **The ask fires once.** On personal brains, `gbrain init` and the
   post-upgrade banner print a one-time `[AGENT]`-relayed disclosure + ask
   (sentinel `memory.auto_writeback_notice_shown`); declining is permanent.
-  `gbrain advisor` keeps a quiet reminder afterward — informational only,
-  never `--apply`-able: consent is never automated.
+  Without an answer it comes back at the next upgrade, nowhere else.
 - **Silence everywhere else:** shared/unknown brains, mounted team brains,
   thin clients, remote MCP callers, and any classifier failure.
 - Explicitly enabling on a shared-classified brain works (operator
@@ -108,7 +107,13 @@ the file's claim and before any provider call:
   places the off-period turns (they are skipped by hash, not only as a leading
   run). Dream synthesis reads the same transcripts without those turns, and
   skips a transcript that holds nothing else. A record written by another
-  brain sharing the corpus directory is ignored.
+  brain sharing the corpus directory is ignored. What counts is the setting at
+  the moment the session is saved (closed or compacted), not at the moment
+  something was said: if you turn writeback off in the middle of a session and
+  on again before that session is saved, what was said in between is read too.
+  Close the session before you turn writeback back on. A session forked from
+  one saved under `off` is a new session, and its copy of those turns is read
+  if writeback is on when the fork is saved.
 - **In-flight calls.** Facts from a capture lane carry their provenance into
   the fact request, and admission re-checks the gate (code
   `ambient_capture_off`). `off` applies to every capture-lane request admitted
@@ -211,7 +216,14 @@ the file's claim and before any provider call:
    `dream.synthesize.corpus_retention_days` (30 by default), names the folder,
    and gives the command that reads them. For a file gbrain has started to
    read it also says what that one waits for, and how to delete it. Delete
-   files you don't need yourself. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   files you don't need yourself. gbrain 0.60.817.0 to 0.60.894.0 left out
+   what you typed after a slash command (`/note Alice moved to Acme`) and
+   still marked the session as read; such a file is kept too, whatever its
+   age, and also when capture is switched off. The conversation archive,
+   where it is on, has the same text word for word. To have such a file read
+   again (this costs one read of that session), delete its `.ingested` and
+   `.progress` files and leave the `.txt`. `GBRAIN_SWEEP=0` turns every serve
+   sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's

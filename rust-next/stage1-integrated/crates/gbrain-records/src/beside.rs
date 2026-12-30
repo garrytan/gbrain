@@ -13,11 +13,22 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
+use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const NAME: &str = "not-in-git";
+/// In the folder of a brain that was made from a copy: a name that no other one has. Another brain can go on from the same copy, or be the one that made
+/// it. By its number each of them is the same brain, and this tells whose a later copy is.
+pub const RESTORED_AS: &str = "restored-as";
+/// Empty for a brain that was never made from a copy.
+pub(crate) fn restored_as(dir: &Path) -> Result<String> {
+    match std::fs::read_to_string(dir.join(RESTORED_AS)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        name => Ok(name?),
+    }
+}
 const FORMAT: u64 = 1;
 
 /// Why Git's version of a file stays, and not the save's.
@@ -47,7 +58,61 @@ pub struct Waiting {
     pub saving: Arc<Saving>,
 }
 /// By their numbers.
-pub type AllWaiting = BTreeMap<u64, Waiting>;
+///
+/// Every private page of a source with a folder waits here for good, so there can be hundreds of thousands. Which of them stay out of Git is asked with
+/// every read and in every round, so it's worked out once and forgotten with the next change.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AllWaiting {
+    all: BTreeMap<u64, Waiting>,
+    #[serde(skip)]
+    known: Mutex<BTreeMap<String, Known>>,
+}
+/// Of one source.
+#[derive(Clone, Debug, Default)]
+struct Known {
+    private: Option<Arc<BTreeSet<u64>>>,
+    gone: Option<Arc<Vec<Gone>>>,
+}
+impl AllWaiting {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn into_values(self) -> impl Iterator<Item = Waiting> {
+        self.all.into_values()
+    }
+    fn known(&self, source: &str) -> Known {
+        self.known.lock().unwrap().get(source).cloned().unwrap_or_default()
+    }
+    fn knows(&self, source: &str, what: impl FnOnce(&mut Known)) {
+        what(self.known.lock().unwrap().entry(source.into()).or_default());
+    }
+}
+impl Clone for AllWaiting {
+    fn clone(&self) -> Self {
+        let all = self.all.clone();
+        Self { all, ..Self::default() }
+    }
+}
+impl IntoIterator for AllWaiting {
+    type Item = (u64, Waiting);
+    type IntoIter = std::collections::btree_map::IntoIter<u64, Waiting>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.all.into_iter()
+    }
+}
+impl Deref for AllWaiting {
+    type Target = BTreeMap<u64, Waiting>;
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+impl DerefMut for AllWaiting {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.known.get_mut().unwrap().clear();
+        &mut self.all
+    }
+}
 
 /// Its files, by their names before it and after it.
 pub fn paths(s: &Saving) -> impl Iterator<Item = &String> {
@@ -58,7 +123,15 @@ pub fn paths(s: &Saving) -> impl Iterator<Item = &String> {
 }
 /// Those of this source that stay out of Git because of a private page: they have its text, or are about a file that one of those is about as well.
 /// One that is held goes nowhere, and keeps nothing else back.
-pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
+pub fn private(all: &AllWaiting, source: &str) -> Arc<BTreeSet<u64>> {
+    if let Some(known) = all.known(source).private {
+        return known;
+    }
+    let out = Arc::new(work_out_private(all, source));
+    all.knows(source, |k| k.private = Some(out.clone()));
+    out
+}
+fn work_out_private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
     let ours = || {
         let all = all.iter().filter(|(_, w)| w.held.is_none());
         all.filter(|(_, w)| w.saving.source == source)
@@ -81,6 +154,7 @@ pub fn private(all: &AllWaiting, source: &str) -> BTreeSet<u64> {
 }
 
 /// A file that a private save has taken away.
+#[derive(Clone, Debug)]
 pub struct Gone {
     pub path: String,
     /// The save that did it.
@@ -89,7 +163,15 @@ pub struct Gone {
     pub said: Option<Bytes>,
 }
 /// Those of this source that no later save is about.
-pub fn gone(all: &AllWaiting, source: &str) -> Vec<Gone> {
+pub fn gone(all: &AllWaiting, source: &str) -> Arc<Vec<Gone>> {
+    if let Some(known) = all.known(source).gone {
+        return known;
+    }
+    let out = Arc::new(work_out_gone(all, source));
+    all.knows(source, |k| k.gone = Some(out.clone()));
+    out
+}
+fn work_out_gone(all: &AllWaiting, source: &str) -> Vec<Gone> {
     let private = private(all, source);
     let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
     let ours = all.iter().rev().filter(|(_, w)| w.held.is_none());
@@ -213,7 +295,7 @@ pub(crate) fn took(all: &mut AllWaiting, lsn: u64, at: u64, s: Saving) {
     let out = if all.values().any(is_about) {
         private(all, &s.source)
     } else {
-        BTreeSet::new()
+        Arc::default()
     };
     for (n, w) in all.iter_mut().filter(|(_, w)| w.saving.source == s.source) {
         // One that is held waits for somebody to settle it, and this one doesn't have what it says.
@@ -261,6 +343,9 @@ pub(crate) struct Beside {
     #[serde(default)]
     pub private_texts: Vec<PrivateTexts>,
     pub waiting: AllWaiting,
+    /// Of a copy: `restored_as` of the brain that made it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub line: String,
     /// Of a new brain that isn't whole yet, so there is nothing of it to lose.
     #[serde(default)]
     pub begun: bool,
@@ -281,6 +366,7 @@ impl Beside {
             names: Vec::new(),
             private_texts: Vec::new(),
             waiting: AllWaiting::new(),
+            line: String::new(),
             begun: false,
         }
     }
@@ -360,5 +446,46 @@ impl Beside {
             ));
         }
         Ok(Some(serde_json::from_slice(what)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn save(id: &str, path: &str, is_private: bool) -> Waiting {
+        let file = File { path: path.into(), bytes: Some(Bytes(Vec::new())), base: Base::Nothing, from: None };
+        let private = if is_private { vec![path.to_string()] } else { Vec::new() };
+        let who = gbrain_git::Who { name: "alice-example".into(), email: String::new() };
+        let save = gbrain_git::Save {
+            id: id.into(),
+            files: vec![file],
+            who,
+            with: String::new(),
+            why: String::new(),
+            at: 0,
+            settles: Vec::new(),
+            asked: String::new(),
+        };
+        let saving = Arc::new(Saving { private, ..Saving::new("s", save) });
+        Waiting { at: 0, held: None, saving }
+    }
+
+    #[test]
+    fn what_stays_out_of_git_is_worked_out_again_after_each_change_and_only_then() {
+        let mut all = AllWaiting::new();
+        all.insert(1, save("a", "a.md", true));
+        all.insert(2, save("b", "b.md", false));
+        let first = private(&all, "s");
+        assert_eq!(*first, BTreeSet::from([1]));
+        assert!(Arc::ptr_eq(&first, &private(&all, "s")));
+        assert!(private(&all, "other").is_empty());
+        all.insert(3, save("c", "b.md", true));
+        assert_eq!(*private(&all, "s"), BTreeSet::from([1, 2, 3]));
+        all.get_mut(&3).unwrap().held = Some(Held::Conflict);
+        assert_eq!(*private(&all, "s"), BTreeSet::from([1]));
+        all.retain(|n, _| *n == 2);
+        assert!(private(&all, "s").is_empty());
+        assert!(gone(&all, "s").is_empty());
     }
 }

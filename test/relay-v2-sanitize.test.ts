@@ -109,6 +109,15 @@ describe('relayV2Sanitize & buildEnvSecretNeedles', () => {
     expect(needles).toContain(Buffer.from('custom-secret-value-1234').toString('base64'));
   });
 
+  test.each([['a quote', 'made-up"login-000222'], ['a backslash', 'made-up\\login-000333'], ['neither', 'made-up-login-000111']])('a secret with %s stays blocked when it is shown as JSON', (_, secret) => {
+    const env = { EXAMPLE_API_KEY: secret };
+    for (const text of [`The file says: ${JSON.stringify({ service: 'exa', token: secret })}`, `The file says: ${secret}`]) {
+      const out = relayV2Sanitize(text, { env });
+      expect(JSON.stringify(out)).not.toContain('login-000');
+    }
+    expect(JSON.stringify(relayV2Sanitize('The file says: {"plan":"garden \\"house\\" opens in May"}', { env }))).toContain('opens in May');
+  });
+
   test('blocks gbrain_rl_, gbrain_rs_, and gbrain_l1_ tokens in both scanText and relayV2Sanitize', () => {
     const rlToken = `gbrain_rl_${SAMPLE_HEX_64}`;
     const rsToken = `gbrain_rs_${SAMPLE_HEX_64}`;

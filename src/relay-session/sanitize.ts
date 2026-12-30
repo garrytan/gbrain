@@ -107,7 +107,7 @@ const FORBIDDEN_PATH_RES: readonly RegExp[] = [
 const SENSITIVE_QUERY_KEY_RE = /(?:key|token|secret|pass|auth|sig|cred|cookie)/i;
 
 function needleForms(value: string): string[] {
-  const forms = [value, encodeURIComponent(value)];
+  const forms = [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)];
   const bytes = Buffer.from(value, 'utf8');
   const b64 = bytes.toString('base64');
   forms.push(b64, b64.replace(/=+$/, ''), bytes.toString('base64url'));

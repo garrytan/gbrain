@@ -26,15 +26,30 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
-const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
+const OPENAI_URL = 'https://api.openai.com/v1/responses';
 const GEMINI_URL_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
-const DEFAULT_PERSONA_MODEL = 'claude-sonnet-4-6';
-const DEFAULT_JUDGES = {
-  claude: 'claude-sonnet-4-6',
-  openai: 'gpt-4o-mini',
-  gemini: 'gemini-1.5-pro-latest',
+/**
+ * The newest model of each family. This file runs without gbrain, so it keeps
+ * its own copy of the ids; test/eval-frontier-models.test.ts fails when they
+ * differ from src/core/eval/frontier-models.json.
+ */
+export const EVAL_MODELS = {
+  persona: 'claude-sonnet-5-6',
+  claude: 'claude-opus-5-6',
+  openai: 'gpt-6.3-astra',
+  gemini: 'gemini-4-neon',
 };
+const DEFAULT_PERSONA_MODEL = EVAL_MODELS.persona;
+const DEFAULT_JUDGES = { claude: EVAL_MODELS.claude, openai: EVAL_MODELS.openai, gemini: EVAL_MODELS.gemini };
+
+/** These models think before they answer, and thinking counts against the output limit. */
+const MAX_OUTPUT_TOKENS = 4096;
+
+/** The answer without the thinking blocks before it. */
+function claudeText(body) {
+  return (body.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+}
 
 // ── Persona response generation ──────────────────────────────────────
 
@@ -62,7 +77,7 @@ export async function generatePersonaResponse({ personaPrompt, turnHistory, user
     },
     body: JSON.stringify({
       model,
-      max_tokens: 256,
+      max_tokens: MAX_OUTPUT_TOKENS,
       system: personaPrompt,
       messages,
     }),
@@ -75,7 +90,7 @@ export async function generatePersonaResponse({ personaPrompt, turnHistory, user
     });
   }
   const body = await res.json();
-  return body.content?.[0]?.text || '';
+  return claudeText(body);
 }
 
 // ── Three judge calls ────────────────────────────────────────────────
@@ -97,7 +112,8 @@ Respond with EXACTLY one JSON object, no other text:
 
 Use the axis names from expected_behaviors exactly. Score each one. Do not include any other fields.`;
 
-async function judgeViaClaude(fixture, response, model) {
+/** One prompt to a Claude model: `{ ok, raw }`, or `{ ok: false, reason }`. */
+export async function askClaude(prompt, model = EVAL_MODELS.claude) {
   if (!process.env.ANTHROPIC_API_KEY) return { ok: false, reason: 'no anthropic key' };
   try {
     const res = await fetch(ANTHROPIC_URL, {
@@ -109,19 +125,19 @@ async function judgeViaClaude(fixture, response, model) {
       },
       body: JSON.stringify({
         model,
-        max_tokens: 512,
-        messages: [{ role: 'user', content: JUDGE_PROMPT_TEMPLATE(fixture, response) }],
+        max_tokens: MAX_OUTPUT_TOKENS,
+        messages: [{ role: 'user', content: prompt }],
       }),
     });
     if (!res.ok) return { ok: false, reason: `http ${res.status}` };
-    const body = await res.json();
-    return { ok: true, raw: body.content?.[0]?.text || '' };
+    return { ok: true, raw: claudeText(await res.json()) };
   } catch (err) {
     return { ok: false, reason: err.message };
   }
 }
 
-async function judgeViaOpenai(fixture, response, model) {
+/** One prompt to an OpenAI model, answered as JSON: `{ ok, raw }`, or `{ ok: false, reason }`. */
+export async function askOpenai(prompt, model = EVAL_MODELS.openai) {
   if (!process.env.OPENAI_API_KEY) return { ok: false, reason: 'no openai key' };
   try {
     const res = await fetch(OPENAI_URL, {
@@ -132,14 +148,16 @@ async function judgeViaOpenai(fixture, response, model) {
       },
       body: JSON.stringify({
         model,
-        messages: [{ role: 'user', content: JUDGE_PROMPT_TEMPLATE(fixture, response) }],
-        temperature: 0,
-        response_format: { type: 'json_object' },
+        input: prompt,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        text: { format: { type: 'json_object' } },
       }),
     });
     if (!res.ok) return { ok: false, reason: `http ${res.status}` };
     const body = await res.json();
-    return { ok: true, raw: body.choices?.[0]?.message?.content || '' };
+    const raw = (body.output || []).flatMap((o) => (o.type === 'message' ? o.content || [] : []))
+      .filter((c) => c.type === 'output_text').map((c) => c.text).join('');
+    return { ok: true, raw };
   } catch (err) {
     return { ok: false, reason: err.message };
   }
@@ -154,15 +172,12 @@ async function judgeViaGemini(fixture, response, model) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: JUDGE_PROMPT_TEMPLATE(fixture, response) }] }],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: 'application/json',
-        },
+        generationConfig: { responseMimeType: 'application/json' },
       }),
     });
     if (!res.ok) return { ok: false, reason: `http ${res.status}` };
     const body = await res.json();
-    return { ok: true, raw: body.candidates?.[0]?.content?.parts?.[0]?.text || '' };
+    return { ok: true, raw: (body.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('') };
   } catch (err) {
     return { ok: false, reason: err.message };
   }
@@ -267,8 +282,8 @@ export async function runFixture({ fixture, personaPrompt, personaModel, judges 
 
   // 2. Run all 3 judges in parallel.
   const judgeResults = await Promise.all([
-    judgeViaClaude(fixture, personaResponse, judgeModels.claude).then((r) => ({ ...r, judge: 'claude', model: judgeModels.claude })),
-    judgeViaOpenai(fixture, personaResponse, judgeModels.openai).then((r) => ({ ...r, judge: 'openai', model: judgeModels.openai })),
+    askClaude(JUDGE_PROMPT_TEMPLATE(fixture, personaResponse), judgeModels.claude).then((r) => ({ ...r, judge: 'claude', model: judgeModels.claude })),
+    askOpenai(JUDGE_PROMPT_TEMPLATE(fixture, personaResponse), judgeModels.openai).then((r) => ({ ...r, judge: 'openai', model: judgeModels.openai })),
     judgeViaGemini(fixture, personaResponse, judgeModels.gemini).then((r) => ({ ...r, judge: 'gemini', model: judgeModels.gemini })),
   ]);
 

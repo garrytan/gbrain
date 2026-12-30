@@ -48,7 +48,7 @@ beforeEach(async () => {
 afterEach(() => { __setChatTransportForTests(null); resetGateway(); });
 
 describe('doctor auto_chronicle', () => {
-  test('default on, fresh brain, no provider: ok/info, no stale no-op text, default-on notice with both answers', async () => {
+  test('default on, fresh brain, no provider: ok/info, no stale no-op text, the opt-out named, nothing to confirm', async () => {
     const checks = await doctor();
     const main = byName(checks, 'auto_chronicle');
     expect(main.status).toBe('ok');
@@ -56,19 +56,17 @@ describe('doctor auto_chronicle', () => {
     expect(main.message).toContain('No chat provider is configured');
     expect(main.message).not.toContain('no effect');
     expect(main.details).toMatchObject({ severity: 'info', readiness: 'missing', daily_limit: 200, ledger_available: true });
-    const notice = byName(checks, 'auto_chronicle_default_on');
-    expect(notice).toMatchObject({ status: 'ok', details: { code: 'auto_chronicle_default_on', severity: 'info', ask_user: true } });
-    expect(notice.message).toContain('gbrain config set auto_chronicle false');
-    expect(notice.message).toContain('$50.00 per day');
+    expect(main.message).toContain('gbrain config set auto_chronicle false');
+    expect(main.fix).toBeUndefined();
+    expect(checks.some((c) => c.name === 'auto_chronicle_default_on')).toBe(false);
     for (const c of checks) expect(categorizeCheck(c.name)).toBe('brain');
   });
 
-  test('off by choice is ok + info + disabled_by_choice, with no default-on notice', async () => {
+  test('off by choice is ok + info + disabled_by_choice', async () => {
     await engine.setConfig('auto_chronicle', 'false');
     const checks = await doctor();
     expect(byName(checks, 'auto_chronicle')).toMatchObject({ status: 'ok',
       details: { enabled: false, severity: 'info', readiness: 'disabled_by_choice' } });
-    expect(byName(checks, 'auto_chronicle_default_on').details).toBeUndefined();
   });
 
   test('an invalid word reads as off and warns with a fix', async () => {
@@ -120,31 +118,12 @@ describe('doctor auto_chronicle', () => {
     expect(main).toMatchObject({ status: 'warn', details: { code: 'no_pricing', fix: { actor: 'agent' } } });
     expect((main.details!.fix as { argv: string[] }).argv.slice(0, 3)).toEqual(['gbrain', 'pricing', 'set']);
   });
-
-  test('the default-on notice survives a stamped banner and clears on an explicit answer', async () => {
-    await engine.setConfig('auto_chronicle', 'true');
-    await engine.setConfig(CHRONICLE_NOTICE_SHOWN_KEY, '2026-10-04T00:00:00Z');
-    expect(byName(await doctor(), 'auto_chronicle_default_on').details).toMatchObject({ code: 'auto_chronicle_default_on' });
-    await engine.setConfig(CHRONICLE_ACK_KEY, '2026-10-04T00:00:00Z');
-    expect(byName(await doctor(), 'auto_chronicle_default_on').details).toBeUndefined();
-  });
 });
 
 describe('advisor', () => {
-  test('default on: ask_user default-on finding with the keep command and no stale no-op finding', async () => {
+  test('default on and unconfirmed: nothing to ask and no stale no-op finding', async () => {
     const findings = await collectChronicle.collect(advisorCtx());
-    expect(findings.some((f) => f.id === 'auto_chronicle_no_effect')).toBe(false);
-    const f = findings.find((x) => x.id === 'auto_chronicle_default_on')!;
-    expect(f).toMatchObject({ severity: 'info', ask_user: true, fix: { command_argv: ['gbrain', 'config', 'set', 'auto_chronicle', 'true'] } });
-    expect(f.detail).toContain('gbrain config set auto_chronicle false');
-  });
-
-  test('swap-only upgrade: the stamped banner does not clear the finding; an explicit set does', async () => {
-    await engine.setConfig(CHRONICLE_NOTICE_SHOWN_KEY, '2026-10-04T00:00:00Z');
-    expect((await collectChronicle.collect(advisorCtx())).some((f) => f.id === 'auto_chronicle_default_on')).toBe(true);
-    await engine.setConfig('auto_chronicle', 'true');
-    await engine.setConfig(CHRONICLE_ACK_KEY, '2026-10-04T00:00:00Z');
-    expect((await collectChronicle.collect(advisorCtx())).some((f) => f.id === 'auto_chronicle_default_on')).toBe(false);
+    expect(findings.filter((f) => f.id.startsWith('auto_chronicle'))).toEqual([]);
   });
 
   test('off by choice: no automatic-extraction findings', async () => {
@@ -179,13 +158,15 @@ describe('advisor', () => {
   });
 
   test('remote advisor callers see the largest writer\'s share but not who it is', async () => {
+    await engine.setConfig('chronicle.auto_daily_limit', '1');
     await insertChronicleLedgerRow(engine, { slug: 'meetings/a', state: 'extracted', principal: ['oauth_client', 'client-a'], cost: 0.01 });
+    await insertChronicleLedgerRow(engine, { slug: 'meetings/b', state: 'pending' });
     const remote = { engine, remote: true, now: new Date('2026-10-04T12:00:00Z') } as unknown as AdvisorContext;
-    const remoteDetail = (await collectChronicle.collect(remote)).find((f) => f.id === 'auto_chronicle_default_on')!.detail!;
-    expect(remoteDetail).toContain('largest writer used 1% of the daily limit');
+    const remoteDetail = (await collectChronicle.collect(remote)).find((f) => f.id === 'chronicle_daily_limit')!.detail!;
+    expect(remoteDetail).toContain('largest writer used 100% of the daily limit');
     expect(remoteDetail).not.toContain('client-a');
-    expect((await collectChronicle.collect(advisorCtx())).find((f) => f.id === 'auto_chronicle_default_on')!.detail)
-      .toContain('largest writer oauth_client:client-a used 1%');
+    expect((await collectChronicle.collect(advisorCtx())).find((f) => f.id === 'chronicle_daily_limit')!.detail)
+      .toContain('largest writer oauth_client:client-a used 100%');
   });
 
   test('pending pages with no chat provider warn', async () => {

@@ -2,7 +2,7 @@
 import { assertSourceFilesystemActive } from '../../core/minions/source-filesystem.ts';
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { currentCompanyBrainSync, softDeleteSyncPages } from '../../core/company-brain/profile.ts';
-import { relative, sep } from 'path';
+import { join, relative, sep } from 'path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { collectSyncableFiles } from '../import.ts';
@@ -33,7 +33,7 @@ import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { autoConcurrency } from '../../core/sync-concurrency.ts';
 import { slog, serr } from '../../core/console-prefix.ts';
 import { newestCommitMs } from '../../core/source-health.ts';
-import { gitRelativePath } from '../../core/sync-git.ts';
+import { gitRelativePath, isPathSafe } from '../../core/sync-git.ts';
 import {
   readSyncAnchor,
   sourceCommitAnchorAllowed,
@@ -67,7 +67,7 @@ import type { SyncActivePack } from './sync-run.ts';
 import { hasCommit } from '../../core/sync-upstream-rewrite.ts';
 import { hasSyncedCommit, recordLostHistory } from '../../core/synced-history.ts';
 import { stalePageOrigins } from './stale-page-origins.ts';
-import { splitDbOnly } from './db-only.ts';
+import { editedBeforeLeavingGit, splitDbOnly } from './db-only.ts';
 import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
@@ -175,7 +175,6 @@ export async function performFullSync(
       // shared gate below; don't let runImport double-record or write its own.
       managedBookmark: true,
       noExtract: true,
-      noticeRun: 'sync',
       // #5988: a held rename destination whose old page changed is held, never imported as a new page.
       heldPaths: new Set([...holds?.heldPaths ?? [], ...followed.unclear.flatMap(({ files }) => files)]),
       // #5988: content refusals are held, not failed (never gating the bookmark).
@@ -237,7 +236,7 @@ export async function performFullSync(
   let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
   const advanceFull = async (): Promise<void> => {
     if (followed.unclear.length) throw new UnclearRenameAbort();
-    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, baseline });
+    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, headCommit, syncActivePack: roots.syncActivePack, holds, baseline });
     // #12104: abort before advancing last_commit (and before applySyncFailureGate
     // acknowledges/auto-skips failures) when unreadable paths prevented checking
     // live pages or walking non-excluded directories.
@@ -369,7 +368,6 @@ export async function performFullSync(
     ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
     ...(result.type_warnings ? { type_warnings: result.type_warnings } : {}),
     ...(result.resealed ? { resealed: result.resealed } : {}),
-    ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}),
     ...(reexportFailures.length ? { reexport_failures: reexportFailures } : {}),
   }, reasons, opts.sourceId);
 }
@@ -567,9 +565,9 @@ async function reconcileFullSyncDeletes(
   engine: BrainEngine,
   opts: SyncOpts,
   input: { company: ReturnType<typeof currentCompanyBrainSync>; gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
-    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null; baseline: DeleteBaseline | null },
+    metafilePages: MetafilePagesMode; previousCommit: string | null; headCommit: string; syncActivePack?: SyncActivePack; holds: LegacyHolds | null; baseline: DeleteBaseline | null },
 ): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] }> {
-  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, baseline } = input;
+  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, headCommit, syncActivePack, holds, baseline } = input;
   // #1970 (F-A): runImport is import-only — it never purges pages whose backing
   // file was deleted since the last sync. A full re-import is authoritative for
   // the whole tree, so reconcile deletes here too (this is what makes the
@@ -630,12 +628,22 @@ async function reconcileFullSyncDeletes(
     // #13034: a db_only page whose file is gone is no missing page, for the delete limits either.
     const onDisk = new Set(currentFiles.map(file => file.replace(/\\/g, '/')));
     const dbOnly = classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, scopeGitPath, !!slugRoot);
-    const { gone: rows } = splitDbOnly(filePages.filter(row => !heldOrigins.has(row.source_path)),
+    const { gone: rows, kept: dbOnlyRows } = splitDbOnly(filePages.filter(row => !heldOrigins.has(row.source_path)),
       row => !company && !onDisk.has(row.source_path.replace(/\\/g, '/')) && dbOnly(row.source_path, row.slug), row => row.slug);
     // #13778: before the bookmark moves on, remember that the synced commit is lost: its history could not be fetched above.
     const lost = !company && !!previousCommit && !hasCommit(gitContextRoot, previousCommit);
     if (lost) await recordLostHistory(engine, sid, previousCommit!, filePages);
     const mayFetch = !opts.noPull && !lost;
+    if (dbOnlyRows.length && previousCommit && !lost) {
+      const { importFile } = await import('../../core/import-file.ts');
+      const paths = dbOnlyRows.map(row => row.source_path.replace(/\\/g, '/'));
+      for (const path of editedBeforeLeavingGit(gitContextRoot, previousCommit, headCommit, paths, p => slugRoot || !scopeGitPath ? p : `${scopeGitPath}/${p}`)) {
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- isPathSafe holds the file inside the repository before importFile reads it
+        const file = join(rowRoot, path);
+        const imported = isPathSafe(file, gitContextRoot) ? await importFile(engine, file, path, { noEmbed: opts.noEmbed, sourceId: opts.sourceId, activePack: syncActivePack }) : null;
+        if (!imported || imported.error) serr(`  WARNING: ${sanitizePathForDisplay(path)} changed before it left Git, and its new text could not be read${imported?.error ? ` (${imported.error})` : ''}. The page still has the older one. Fix the file and run gbrain sync --include-gitignored.`);
+      }
+    }
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must

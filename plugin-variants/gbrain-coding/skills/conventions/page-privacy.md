@@ -13,7 +13,7 @@ remote caller gets `not_found`. A page without the mark is open to everyone the 
   world default: `gbrain repair open-facts`).
 
 Write no other label. GBrain reads only a few values of `access:` and `confidentiality:` as private and ignores the rest
-(`access: personal` reads as world and can reach git; the write says so with `privacy_label_ignored`). Leave a page's
+(`access: personal` reads as world and can reach git). Leave a page's
 `readable_by` as it is unless the user asks; on the brain host, `gbrain repair visibility --slug <page> --readers <list>`
 changes it.
 

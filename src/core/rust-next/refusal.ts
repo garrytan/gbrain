@@ -33,6 +33,7 @@ const COMMANDS = [
   '`transcripts archive`',
   '`google` (connect, status, calendars, disconnect)',
   '`autopilot`',
+  '`doctor`',
   '`config` for the settings of search and briefs',
   '`serve`',
 ];

@@ -58,7 +58,7 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
-import { splitDbOnly } from './db-only.ts';
+import { editedBeforeLeavingGit, splitDbOnly } from './db-only.ts';
 import { classicDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
@@ -1299,7 +1299,9 @@ async function computeFilteredDelta(
 
   // A company source follows its own manifest.
   const dbOnly = company ? () => false : classicDbOnlyVerdict(gitContextRoot, syncScopeRoot, syncScopeRelPath, !sourceRootMode);
-  filtered.deleted = splitDbOnly(filtered.deleted, path => dbOnly(path), path => path).gone;
+  const split = splitDbOnly(filtered.deleted, path => dbOnly(path), path => path);
+  filtered.deleted = split.gone;
+  filtered.modified = unique([...filtered.modified, ...editedBeforeLeavingGit(gitContextRoot, lastCommit, pin, split.kept, path => sourceRootMode ? `${syncScopeRelPath}/${path}` : path)]);
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
   // full-reconcile valve (#2828), but the hazard is the same — a transient

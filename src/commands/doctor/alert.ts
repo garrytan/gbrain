@@ -37,6 +37,9 @@ import { checkPriority } from './priority.ts';
 import type { DoctorPriority } from '../../core/doctor-priority.ts';
 import { DOCTOR_CHECK_REGISTRY } from './registry.ts';
 
+/** Pages too, but only a brain on the opt-in rust-next engine has it. */
+const RUST_SAVES = 'rust_saves';
+
 export type AlertLevel = 'none' | 'act' | 'unknown';
 export type AlertUnknownReason = 'budget' | 'bound' | 'errored' | 'last_known' | 'not_run';
 
@@ -80,10 +83,10 @@ export const ALERT_DOCS = 'docs/guides/troubleshooting.md#doctor-alert';
 const STATE_FILE = 'doctor-alert-state.json';
 
 /** The arguments --alert runs with: the page class alone (unless --tier / --only is given) under the alert budget, skill checks skipped. */
-export function alertRunArgs(args: readonly string[]): string[] {
+export function alertRunArgs(args: readonly string[], onRustNext = false): string[] {
   const has = (flag: string) => args.some((a) => a === flag || a.startsWith(`${flag}=`));
   const out = [...args];
-  if (!has('--tier') && !has('--only')) out.push('--only', [...PAGE_CHECK_NAMES].join(','));
+  if (!has('--tier') && !has('--only')) out.push('--only', [...PAGE_CHECK_NAMES, ...(onRustNext ? [RUST_SAVES] : [])].join(','));
   if (!has('--budget-ms')) out.push('--budget-ms', String(ALERT_BUDGET_MS_DEFAULT));
   if (!args.includes('--scope=brain')) out.push('--scope=brain');
   return out;
@@ -135,7 +138,7 @@ export function computeAlert(checks: readonly Check[], opts: { ran?: ReadonlySet
   const remote = render.transport !== 'cli';
   const items: AlertActItem[] = [];
   const unknown: AlertUnknownItem[] = [];
-  for (const name of PAGE_CHECK_NAMES) {
+  for (const name of [...PAGE_CHECK_NAMES, ...(checks.some((c) => c.name === RUST_SAVES) ? [RUST_SAVES] : [])]) {
     const found = checks.filter((c) => c.name === name);
     if (found.length === 0) {
       if (!opts.ran?.has(name)) unknown.push(unknownItem(name, 'not_run', null, render));

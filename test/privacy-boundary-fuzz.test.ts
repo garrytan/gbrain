@@ -152,7 +152,7 @@ const EXOTIC_FM_KEYS = [
 ] as const;
 
 describe('privacy boundary fuzz — publish surface (makeShareable + runPublish)', () => {
-  test('arbitrary randomized brain pages never leak private frontmatter, fences, comments, citations, cross-links, confirmation codes, or timelines', () => {
+  test('arbitrary randomized brain pages never leak private frontmatter, fences, comments, citations, cross-links or timelines, and confirmation codes stay as written', () => {
     const arbToken = (tag: string) =>
       fc.stringMatching(/^[a-z0-9]{6,10}$/).map(s => `CANARY_${tag}_${s}`);
 
@@ -242,7 +242,6 @@ describe('privacy boundary fuzz — publish surface (makeShareable + runPublish)
         const forbidden = [
           d.fmSecret,
           d.citationSecret,
-          d.confirmCode,
           d.relLinkSlug,
           d.rawLinkFile,
           d.seeAlsoSlug,
@@ -254,6 +253,9 @@ describe('privacy boundary fuzz — publish surface (makeShareable + runPublish)
           if (shareable.includes(secret)) {
             throw new Error(`publish makeShareable leaked ${secret} (seed=${PUBLISH_SEED})`);
           }
+        }
+        if (!shareable.includes(d.confirmCode)) {
+          throw new Error(`publish makeShareable changed the page's own text ${d.confirmCode} (seed=${PUBLISH_SEED})`);
         }
         if (bodySurvives && !shareable.includes(d.pubBody)) {
           throw new Error(`publish makeShareable vacuously dropped public canary ${d.pubBody}`);
@@ -344,7 +346,7 @@ describe('privacy boundary fuzz — publish surface (makeShareable + runPublish)
         const htmlOut = readFileSync(outHtml, 'utf8');
         const encOut = readFileSync(outEnc, 'utf8');
 
-        for (const priv of [fm, fence, tl, cite, rel, conf]) {
+        for (const priv of [fm, fence, tl, cite, rel]) {
           expect(mdOut).not.toContain(priv);
           expect(htmlOut).not.toContain(priv);
           expect(encOut).not.toContain(priv);
@@ -353,6 +355,9 @@ describe('privacy boundary fuzz — publish surface (makeShareable + runPublish)
         expect(mdOut).toContain(pub);
         expect(htmlOut).toContain(pub);
         expect(encOut).not.toContain(pub);
+        expect(mdOut).toContain(conf);
+        expect(htmlOut).toContain(conf);
+        expect(encOut).not.toContain(conf);
       }
     } finally {
       console.log = origLog;

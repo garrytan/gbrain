@@ -36,7 +36,9 @@ bun scripts/eval-answer-packet.ts report OUT
 `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` and spend money. They share a $20 ceiling
 in one output directory. Development stops at $8, leaving $12 for holdout. Do not
 start a new directory to bypass exhausted or uncertain accounting. Models are
-Sonnet 4.6 for reading and GPT-4o for judging, without automatic substitution.
+the newest Sonnet for reading and the newest OpenAI frontier model for judging
+(`src/core/eval/frontier-models.json`), without automatic substitution. Results
+from before December 2026 used Sonnet 4.6 and GPT-4o; don't compare across the two.
 
 Before freezing, an optional second development run with `v2` widens the selected
 rounds and neighboring context. It reuses baseline answers and judges, preserving

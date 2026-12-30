@@ -221,6 +221,11 @@ enum Wish {
         claims: Vec<Claim>,
     },
     Held {},
+    /// Whether each of these was purged here or before.
+    Purged {
+        source: String,
+        hashes: Vec<String>,
+    },
     /// The other brain has it all now, so nobody may save here any more.
     Done {},
 }
@@ -255,6 +260,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::PrivateFacts { after, most } => tell(out, &private_facts(&brain, after, most)?)?,
             Wish::Withdrawals { after, most } => tell(out, &withdrawals(&brain, after, most)?)?,
             Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
+            Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
             Wish::Held {} => tell(out, &held(&brain))?,
             Wish::Done {} => {
                 keep(dir, MOVED_BACK, b"{}")?;

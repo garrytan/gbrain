@@ -315,6 +315,11 @@ describe('createPrivateRepo', () => {
     const without = git('commit-tree', 'HEAD^{tree}', '-m', 'a main that never had them').trim();
     git('checkout', '-q', '-B', 'main', without); git('merge', '-q', '--no-ff', '--allow-unrelated-histories', '-m', 'merge phone', 'phone');
     expect((await expectBootstrapError(attempt())).code).toBe('REPO_NOT_PRIVATE');
+    // Cut off with git replace: Git no longer shows those commits, and the push would still send them.
+    git('checkout', '-q', '-B', 'main', 'phone'); git('replace', '--graft', 'HEAD');
+    expect(git('rev-list', '--count', 'HEAD', '--full-history', '--', '.gbrain-owned').trim()).toBe('0');
+    expect((await expectBootstrapError(attempt())).code).toBe('REPO_NOT_PRIVATE');
+    git('replace', '-d', git('rev-parse', 'HEAD').trim());
     git('checkout', '-q', '-B', 'main', tip);
     await withEnv({ GBRAIN_HOME: home }, async () => writeVisibilityCache('https://github.com/alice/chats', { verdict: 'private', via: 'rest', detail: '', rungs: [] }));
     expect((await expectBootstrapError(attempt())).code).toBe('REPO_NOT_PRIVATE'); // private an hour ago, public now
