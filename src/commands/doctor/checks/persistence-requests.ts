@@ -6,6 +6,8 @@ import { claimStall, claimStateOf, MAX_CLAIM_CONFIG_KEY, readMaxClaimMs } from '
 import { preparationBudgetMs } from '../../../core/persistence/preparation-budget.ts';
 import { readPreparationPolicy } from '../../../core/persistence/switches.ts';
 import { resolvePrepare, resolveSessionTimeouts } from '../../../core/db.ts';
+import type { Action } from '../../../core/agent-output.ts';
+import { recoveryUpgradeFix, recoveryVersionKnown } from '../../../core/persistence/recovery-version.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
 import { lostCallerWrites } from '../../../core/repair/failed-writes.ts';
 import { readCapacityThresholds } from '../../../core/persistence/capacity-forecast.ts';
@@ -129,6 +131,37 @@ export async function requestGrowthCheck(engine: BrainEngine): Promise<Check> {
   }
 }
 
+/** Recovery settles what it can within about two minutes, so an older one waits for a running owner or for a person. */
+const UNFINISHED_AFTER_MS = 5 * 60_000;
+interface UnfinishedSave { request_id: string; source_id: string; slug: string; reason: string | null; age_ms: number; why: string; fix: Action }
+
+/**
+ * #6841: the saves with a recovery record (a page write, a shared-skill bundle or a withdrawal mirror) older than
+ * `UNFINISHED_AFTER_MS`, each with the command that settles it: the stuck-recovery preview where a person chooses, an
+ * upgrade for a newer gbrain's record, the writer status for a staging file gbrain did not write, else a sync, whose owner
+ * finishes the save.
+ */
+async function unfinishedSaves(engine: BrainEngine, now: number): Promise<UnfinishedSave[]> {
+  const rows = await engine.executeRaw<{ request_id: string; source_id: string; slug: string; reason: string | null; version: unknown; kind: 'request' | 'effect'; claimed_at: string | null; created_at: string | Date }>(
+    `SELECT r.request_id::text,r.source_id,r.slug,r.blocked_reason AS reason,r.recovery->'version' AS version,'request' AS kind,r.claim_phase->>'claimed_at' AS claimed_at,r.created_at
+      FROM persistence_requests r WHERE r.recovery IS NOT NULL AND (r.state<>'running' OR r.claim_expires_at<now())
+    UNION ALL SELECT r.request_id::text,r.source_id,COALESCE(e.recovery->>'slug',r.slug),e.error_code,e.recovery->'version','effect',NULL,r.created_at
+      FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE e.recovery IS NOT NULL
+    ORDER BY created_at LIMIT 100`);
+  return rows.flatMap(row => {
+    const age = now - Math.max(new Date(row.created_at).getTime(), Date.parse(row.claimed_at ?? '') || 0);
+    if (age < UNFINISHED_AFTER_MS) return [];
+    const known = recoveryVersionKnown(row.kind === 'effect' ? 'persistence_effects' : 'persistence_requests', { version: row.version });
+    const [argv, why] = row.reason === 'unexpected_file_bytes'
+      ? [['gbrain', 'repair', 'stuck-recovery', '--source', row.source_id, '--request-id', row.request_id], 'Its file was changed by hand since. The command shows both versions and the choices, and changes nothing until the user has chosen.']
+      : row.reason === 'unexpected_staging_bytes'
+        ? [['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'], 'A staging file beside the page holds something gbrain did not write. The command names it; the user decides what it is.']
+        : [['gbrain', 'sync', '--source', row.source_id, '--no-pull'], 'No running gbrain on the folder\'s own host has finished it. The command does, on that host.'];
+    const fix = known ? agentFix(argv, why, 'persistence_write_stall', { docs: 'docs/guides/troubleshooting.md#persistence-write-stall' }) : recoveryUpgradeFix(row.source_id);
+    return [{ request_id: row.request_id, source_id: row.source_id, slug: row.slug, reason: known ? row.reason : 'recovery_version_unsupported', age_ms: age, why: fix.why, fix }];
+  });
+}
+
 /**
  * #6176: a write request that has held its claim longer than
  * `persistence.max_claim_ms` (default 10 minutes). The queue checks only see
@@ -140,6 +173,7 @@ export async function requestGrowthCheck(engine: BrainEngine): Promise<Check> {
  * #6278: each stall also carries the claim's step, what it waits on, the owner
  * process and, for a preparation past its budget, `claim.stall`
  * (`preparation_overdue`); the budgets in effect are in the details.
+ * #6841: it also names every save that stopped half-way and is still unfinished after `UNFINISHED_AFTER_MS` (`unfinishedSaves`).
  * A claim that is released and taken again every few seconds never ages past
  * `max_claim_ms`, so a running request is also a stall once it is that old and
  * no request on its root reached a terminal state within the same window.
@@ -176,18 +210,22 @@ export async function writeStallCheck(engine: BrainEngine): Promise<Check> {
         why: stalledWithoutProgress && !(held !== null && held >= maxClaimMs)
           ? `${claim.why} No request on this root reached a terminal state during the claim window, even though its claim was renewed.` : claim.why }];
     });
-    const details = { max_claim_ms: maxClaimMs, config_key: MAX_CLAIM_CONFIG_KEY, count: stalls.length, stalls, docs,
+    const unfinished = await unfinishedSaves(engine, now);
+    const details = { max_claim_ms: maxClaimMs, config_key: MAX_CLAIM_CONFIG_KEY, count: stalls.length + unfinished.length, stalls, ...(unfinished.length ? { unfinished } : {}), docs,
       preparation_policy: { sync_preparation_ms: policy.syncMs, maintenance_preparation_ms: policy.maintenanceMs, preparation_ceiling_ms: policy.ceilingMs, max_preparation_attempts: policy.maxAttempts, max_transient_retries: policy.transientRetries } };
+    const minutes = (ms: number) => `${Math.round(ms / 60_000)} min`;
+    const halted = unfinished.slice(0, 3).map(save => `Save ${save.request_id} of ${save.slug} in source ${save.source_id} stopped half-way ${minutes(save.age_ms)} ago and is not finished`
+      + `${save.reason ? ` (${save.reason})` : ''}, so other writes to that folder wait. ${save.why} Next: ${save.fix.argv!.join(' ')}`).join(' ');
+    if (!stalls.length && unfinished.length) return { name: 'persistence_write_stall', status: 'warn', details, message: halted, fix: unfinished[0]!.fix };
     if (!stalls.length) return { name: 'persistence_write_stall', status: 'ok', details,
       message: `No write request has held its claim longer than ${MAX_CLAIM_CONFIG_KEY} (${maxClaimMs} ms).` };
     const first = stalls[0]!;
-    const minutes = (ms: number) => `${Math.round(ms / 60_000)} min`;
     return { name: 'persistence_write_stall', status: 'warn', details,
       message: `${stalls.length} write request(s) have stalled beyond ${MAX_CLAIM_CONFIG_KEY} (${maxClaimMs} ms). `
         + stalls.slice(0, 3).map(stall => `Request ${stall.request_id} (${stall.operation}) on source ${stall.source_id}, root ${stall.root ?? 'database-only'}, `
           + `is stuck in phase ${stall.phase} after ${minutes(Math.max(stall.claim_age_ms, stall.request_age_ms))}; ${stall.waiting_behind} queued write(s) wait behind it. ${stall.why}`).join(' ')
         + ` Next: inspect it with gbrain sources writer status --source ${first.source_id} --json, then restart the gbrain serve that owns the root`
-        + `${first.resumes_on_its_own ? ' if it is still stuck after its transaction ends' : ''}. The root trigger of a hang is not known yet; attach that status output when reporting it.`,
+        + `${first.resumes_on_its_own ? ' if it is still stuck after its transaction ends' : ''}. The root trigger of a hang is not known yet; attach that status output when reporting it.${halted ? ` ${halted}` : ''}`,
       fix: agentFix(['gbrain', 'sources', 'writer', 'status', '--source', first.source_id, '--json'],
         'Read-only: shows the owner, the stuck request\'s claim phase and every write waiting behind it on that root.', 'persistence_write_stall', { docs }) };
   } catch (error) {

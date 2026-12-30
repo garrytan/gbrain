@@ -40,7 +40,7 @@ import { FILE_DRIFT_VERSION, type GitHoldMeta, type GitHoldRecord, type PageWrit
 import { classifyTerminal } from './terminal-classify.ts';
 import { VERSION } from '../../version.ts';
 import { concurrentWriteHold, concurrentWriteProof } from './sync-concurrent-write.ts';
-import { KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
+import { keptDiskMessage } from './verb-errors.ts';
 
 export { HOLD_ATTEMPTS_NEEDS_HUMAN } from './sync-fault-class.ts';
 
@@ -227,7 +227,7 @@ export function pinnedWorktreeConflict(done: Pick<WriteRequest, 'state' | 'error
 export function fileChangedAfterAdmission(done: Pick<WriteRequest, 'state' | 'error_code' | 'error_message'>): boolean {
   return done.state !== 'committed' && done.error_code === 'source_changed'
     && (['The imported file changed after sync admission.', 'The canonical file changed after preparation.', 'The canonical file changed during preparation.'].includes(done.error_message ?? '')
-      || (done.error_message ?? '').startsWith(KEEP_DISK_ABANDONED_PREFIX));
+      || keptDiskMessage(done.error_message));
 }
 
 /** The message of a held deletion refused because HEAD moved past the commit its move check read (sync-prepare.ts). */

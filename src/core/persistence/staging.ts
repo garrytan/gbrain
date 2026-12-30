@@ -11,6 +11,11 @@ import { beforeStageCopyPath, hashDescriptor, streamingStagePath, validateBefore
 import { declarePersistenceProtocol } from './protocol.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 
+/**
+ * #6841: how long a file recovery cannot account for must stay unchanged before recovery settles it without a person: an
+ * edit of the page's file (recovery-resolve.ts `giveBackCutOffWrite`) or a staging file a kill cut short (below).
+ */
+export const CUT_OFF_QUIET_MS = 120_000;
 export interface RecoveryStagingFile { path: string; hash: string; bytes: number }
 /**
  * `before` (model.ts): the staged copy of a prior canonical file over the single-string ceiling,
@@ -91,8 +96,28 @@ function removeUnread(path: string): void {
 }
 
 /**
- * Called under the owner lock. Partial/unknown stages are preserved, never guessed, with two exceptions that hold no
- * bytes recovery needs: a before stage's copy still under its temporary name (`beforeStageCopyPath`: the copy was never
+ * Removes, unread, a publication or restoration stage a kill or a power cut left incomplete: a regular file with one link,
+ * at most its recorded length, unchanged for `CUT_OFF_QUIET_MS`. Its name is random and reserved by the record, it was never
+ * renamed into place, and what it was to hold is still in the request or the record. Returns whether it removed one.
+ */
+function removeCutOffStage(stage: RecoveryStagingFile): boolean {
+  const leaf = statIfPresent(stage.path);
+  if (!leaf?.isFile() || leaf.nlink !== 1 || leaf.size > stage.bytes || Date.now() - leaf.ctimeMs < CUT_OFF_QUIET_MS) return false;
+  unlinkSync(stage.path);
+  return true;
+}
+
+/** Removes a stage that holds its recorded bytes, or one that was cut off when `mayBeCutOff`. */
+function removeVerifiedStage(stage: RecoveryStagingFile, mayBeCutOff: boolean): void {
+  try { withVerifiedStage(stage, () => unlinkSync(stage.path)); }
+  catch (error) {
+    if (!mayBeCutOff || !(error instanceof OperationError) || error.code !== 'unexpected_staging_bytes' || !removeCutOffStage(stage)) throw error;
+  }
+}
+
+/**
+ * Called under the owner lock. Partial/unknown stages are preserved, never guessed, until they are quiet
+ * (`removeCutOffStage`), with two exceptions that hold no bytes recovery needs: a before stage's copy still under its temporary name (`beforeStageCopyPath`: the copy was never
  * renamed, so publication never started) is always removed, and `priorIntact` (the canonical file still holds the
  * recorded prior bytes, `beforeHash`) removes the before stage itself unread, so a copy a crash cut short at the stage's
  * name (a binary that copied in place) cannot block the worktree. `keepBefore`: a live request's recovery keeps the
@@ -107,7 +132,7 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
       if (opts.keepBefore) continue;
       if (opts.priorIntact) { removeUnread(stage.path); continue; }
     }
-    withVerifiedStage(stage, () => unlinkSync(stage.path));
+    removeVerifiedStage(stage, stage !== before);
     flushParent(stage.path);
   }
 }
