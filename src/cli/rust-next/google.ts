@@ -9,7 +9,7 @@ import { defaultGoogleAddTuning, parseGoogleAddFlag, preflightGoogleAccess } fro
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { writeJsonDocument } from '../../core/cli-force-exit.ts';
 import type { GBrainConfig } from '../../core/config.ts';
-import { isPageOfItem, withLabels } from '../../core/connectors/owner-labels.ts';
+import { isPageOfItem, KEPT_CONTACT_PAGES, keptContactPage, withLabels } from '../../core/connectors/owner-labels.ts';
 import { FACTS_FENCE_BEGIN } from '../../core/facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../../core/takes-fence.ts';
 import { CredentialError } from '../../core/creds/errors.ts';
@@ -459,14 +459,14 @@ async function movedHere(config: RustNextConfig, source: string): Promise<{ sett
   const { g_dir: _dir, g_managed: _managed, ...kept } = Object.fromEntries(Object.entries(said).filter(([key]) => key.startsWith('g_')));
   const cfg = parseGoogleSourceConfig(kept, ''), far = JSON.parse(beside?.[0] ?? '{}') as Partial<GoogleSoFar>;
   const since = Date.now() - cfg.historyDays * DAY, calendar = far.calendar_id ?? cfg.calendarId;
-  const items = new Map<string, Item>();
+  const items = new Map<string, Item>(), keptPages = new Set(said[KEPT_CONTACT_PAGES] as string[] | undefined);
   // One without that day was deleted here.
   const order = (p: OldPage) => p.deleted ? p.was?.deleted_at ?? '~' : '~~';
   // Whether Google's item or a person was why one is deleted the old brain didn't note, and there either came back with its item, as it does here.
   // The last one counts: the live page, or else the one that was deleted last.
   for (const p of pages.sort((a, b) => order(a) < order(b) ? -1 : 1)) for (const [kind, key] of Object.entries(ID_KEY)) {
     const id = p.fields[key], date = p.fields[kind === 'e' ? 'start' : 'date'];
-    if (typeof id !== 'string' || !isPageOfItem({ ...p, frontmatter: p.fields, text: hasOnlyGoogles(p) }, { [key]: id })) continue;
+    if (typeof id !== 'string' || !isPageOfItem({ ...p, frontmatter: p.fields, text: hasOnlyGoogles(p), kept: keptPages.has(keptContactPage(p.slug, id)) }, { [key]: id })) continue;
     items.set(`${kind}:${id}`, {
       k: `${kind}:${id}`, slug: p.slug, revision: '', old: true, ...(typeof date === 'string' ? { date } : {}), ...(kind === 'e' ? { cal: calendar } : {}),
       ...(!p.deleted ? {} : p.was?.deleted_at ? { gone: true as const } : { left: true as const }),

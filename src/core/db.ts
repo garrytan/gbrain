@@ -20,6 +20,9 @@ import { classifyPgAccessError } from './pg-access-classify.ts';
 import { isMissingSchemaObject } from './utils.ts';
 import { redactDisplayDatabasePath } from './url-redact.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
+import { noteQuery } from './call-reach.ts';
+
+postgres.onquery = noteQuery;
 
 let sql: ReturnType<typeof postgres> | null = null;
 let connectedUrl: string | null = null;
@@ -439,8 +442,8 @@ export function gbrainApplicationName(): string {
  * set per pool. `PoolHealthHooks` is what an engine passes to every pool it
  * opens; `poolHealthOptions` turns it into postgres.js options.
  */
-/** #6543 (A4): `reason` is `age` when the statement kept receiving bytes past its budget, `idle` when nothing came back; `budget_ms` is that statement's own cap. */
-export interface StuckConnectionInfo { age_ms: number; queued: number; statement: string; reason?: 'age' | 'idle'; budget_ms?: number }
+/** #6543 (A4): `reason` is `age` when the statement kept receiving bytes past its budget, `idle` when nothing came back, `unreachable` when the server answered no new connection either (#13838); `budget_ms` is that statement's own cap. */
+export interface StuckConnectionInfo { age_ms: number; queued: number; statement: string; reason?: 'age' | 'idle' | 'unreachable'; budget_ms?: number }
 /** #6543 (A6): a connection the driver retired for an incident (`stuck`, `desync`, `closed` under statements) reconnected, or failed to. */
 export interface ConnectionRecoveryInfo { connection: number; cause: 'stuck' | 'desync' | 'closed'; code?: string }
 export interface PoolHealthHooks {
@@ -514,6 +517,7 @@ export function poolHealthOptions(hooks: PoolHealthHooks | undefined, statementT
     onrecoveryfailed: hooks?.onrecoveryfailed,
     inflight_timeout: seconds,
     inflight_max: seconds,
+    silence_timeout: seconds === null ? null : 5,
     inflight_grace: seconds === null || grace === null ? null : grace / 1000,
   };
 }
