@@ -38,13 +38,18 @@ const lines = (out: string) => out.split('\n').map(sha => sha.trim());
 
 /**
  * The newest commit the remote branch is known to have had, kept beside the tracking ref because a reflog expires and
- * `fetch --prune` drops both. While the remote's history is another one, it stays. The Rust engine keeps the same ref.
- * A remote named by its URL can't be part of a ref, so its hash is.
+ * `fetch --prune` drops both. While the remote's history is another one, it stays. Every worktree of a repository reads
+ * the first one; the second is the ref the Rust engine keeps. A tracking name that is no remote-tracking ref (a remote
+ * named by its URL) can't be part of a ref, so its hash is.
  */
-const hadRef = (trackingRef: string) => /:|\/\/|\/\./.test(trackingRef) ? `refs/worktree/gbrain/had/url-${createHash('sha256').update(trackingRef).digest('hex').slice(0, 32)}`
-  : trackingRef.replace(/^refs\/remotes\//, 'refs/worktree/gbrain/had/');
-/** The git arguments that note `sha` as what the remote branch has; a note that fails costs only the record. */
-export const noteUpstream = (trackingRef: string, sha: string): string[] => ['-c', 'core.hooksPath=/dev/null', 'update-ref', hadRef(trackingRef), sha];
+const hadRefs = (trackingRef: string): string[] => {
+  const name = /:|\/\/|\/\./.test(trackingRef) || !trackingRef.startsWith('refs/remotes/') ? `url-${createHash('sha256').update(trackingRef).digest('hex').slice(0, 32)}` : trackingRef.slice('refs/remotes/'.length);
+  return [`refs/gbrain/had/${name}`, `refs/worktree/gbrain/had/${name}`];
+};
+/** Notes `sha` as what the remote branch has; a note that fails costs only the record. */
+export function* noteUpstream(trackingRef: string, sha: string): GitAsk<void> {
+  for (const ref of hadRefs(trackingRef)) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', ref, sha];
+}
 
 /** Whether `remote` is pushed to at another URL than it is fetched from: what a push put there says nothing about what the fetched repository has. */
 export function* pushesElsewhere(remote: string): GitAsk<boolean> {
@@ -54,8 +59,9 @@ export function* pushesElsewhere(remote: string): GitAsk<boolean> {
 
 /** Every commit the remote branch behind `trackingRef` is recorded at: its reflog, the reflog file's first and last lines, and gbrain's own note. */
 function* loggedTips(trackingRef: string, onlyFetched = false): GitAsk<string[]> {
-  const had = (yield ['rev-parse', '--verify', '-q', hadRef(trackingRef)]).stdout.trim();
-  if (onlyFetched) return [had, ...(yield ['log', '-g', '-n', '1000', '--format=%H %gs', trackingRef, '--']).stdout.split('\n')
+  const had: string[] = [];
+  for (const ref of hadRefs(trackingRef)) had.push((yield ['rev-parse', '--verify', '-q', ref]).stdout.trim());
+  if (onlyFetched) return [...had, ...(yield ['log', '-g', '-n', '1000', '--format=%H %gs', trackingRef, '--']).stdout.split('\n')
     .filter(line => !line.includes(' update by push')).map(line => line.split(' ')[0]!)].filter(isSha);
   const logged = lines((yield ['log', '-g', '-n', '1000', '--format=%H', trackingRef, '--']).stdout);
   let reflog = '';
@@ -71,7 +77,7 @@ function* loggedTips(trackingRef: string, onlyFetched = false): GitAsk<string[]>
     } finally { closeSync(fd); }
   } catch { /* silent-read-ok: no reflog file (a reftable repository, or no reflog); git log -g and the note above still answer */ }
   const columns = reflog.split('\n').flatMap(line => line.split(' ').slice(0, 2));
-  return [...logged, ...columns, had].filter(isSha);
+  return [...logged, ...columns, ...had].filter(isSha);
 }
 
 /** Every commit the remote branch behind `trackingRef` is known to have had, the tracking ref's own included. */
@@ -83,8 +89,12 @@ export function* upstreamHeld(trackingRef: string, remote: string): GitAsk<strin
 
 export async function upstreamBeforeFetch(read: GitRead, alsoRecorded: readonly string[] = []): Promise<UpstreamRecord> {
   const upstreamFull = (await read(['rev-parse', '--symbolic-full-name', '@{upstream}'])).stdout.trim();
-  const recorded = [...await askAsync(loggedTips(upstreamFull), async args => ({ code: 0, ...await read(args, 1, 128) })), ...alsoRecorded].filter(isSha);
-  const preFetch = (await read(['rev-parse', '--verify', '-q', '@{upstream}^{commit}'], 1)).stdout.trim();
+  const branch = (await read(['symbolic-ref', '-q', 'HEAD'], 1)).stdout.trim();
+  const remote = branch && (await read(['for-each-ref', '--format=%(upstream:remotename)', branch])).stdout.trim();
+  const ask = async (args: string[]) => ({ code: 0, ...await read(args, 1, 2, 128) });
+  const elsewhere = Boolean(remote) && remote !== '.' && await askAsync(pushesElsewhere(remote), ask);
+  const recorded = [...await askAsync(loggedTips(upstreamFull, elsewhere), ask), ...alsoRecorded].filter(isSha);
+  const preFetch = elsewhere ? '' : (await read(['rev-parse', '--verify', '-q', '@{upstream}^{commit}'], 1)).stdout.trim();
   const unlogged = ['false', 'no', 'off', '0'].includes((await read(['config', '--get', 'core.logAllRefUpdates'], 1)).stdout.trim().toLowerCase());
   return { held: [...new Set([preFetch, ...recorded].filter(isSha))], recorded: recorded.length > 0 || (isSha(preFetch) && !unlogged) };
 }
@@ -123,13 +133,17 @@ export function* upstreamReplaced(there: string | null, head: string, held: read
 }
 
 /** The refusal for a remote whose history was replaced: what happened, and the owner's two ways on. */
-export interface UpstreamBranch { root: string; branch: string; remote: string; mergeRef: string; trackingRef: string }
-export function upstreamReplacedError(at: Pick<UpstreamBranch, 'root' | 'branch' | 'remote' | 'mergeRef'>, r: UpstreamReplaced): OperationError {
+export interface UpstreamBranch {
+  root: string; branch: string; remote: string; mergeRef: string; trackingRef: string;
+  /** The remote branch is one the caller named (`--branch`), not the local branch's own upstream. */
+  named?: boolean;
+}
+export function upstreamReplacedError(at: Omit<UpstreamBranch, 'trackingRef'>, r: UpstreamReplaced): OperationError {
   const name = `${at.remote}/${at.mergeRef.replace(/^refs\/heads\//, '')}`;
   const back = r.there
-    ? ['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--scan-secrets', '--path', at.root, '--expect-remote', r.there]
+    ? ['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--scan-secrets', '--path', at.root, ...(at.named ? ['--branch', at.mergeRef.replace(/^refs\/heads\//, '')] : []), '--expect-remote', r.there]
     : ['git', '-C', at.root, 'push', at.remote, `${r.head}:${at.mergeRef}`];
-  const over = r.there && r.since !== null ? ['git', '-C', at.root, 'rebase', '--onto', r.there, r.last, at.branch] : null;
+  const over = r.there && r.since !== null && !at.named ? ['git', '-C', at.root, 'rebase', '--onto', r.there, r.last, at.branch] : null;
   const what = r.there
     ? `The history of ${name} was replaced: it doesn't have the commit ${r.last} any more, and ${at.root} still does. Sending or merging would bring back what somebody took out there, so gbrain does neither. Saves go on here, and nothing is lost.`
     : `${name} was there and is gone, so nothing is sent: that could bring back what somebody took out. Saves go on in ${at.root}, and nothing is lost.`;
@@ -146,7 +160,8 @@ const REPLACED_STATE_NAME = 'brain-upstream-replaced.json';
 
 /** Records what was found, for doctor and the source's status, and returns the refusal. */
 export function refuseReplaced(at: UpstreamBranch, r: UpstreamReplaced): OperationError {
-  git(at.root, noteUpstream(at.trackingRef, r.last));
+  askSync(noteUpstream(at.trackingRef, r.last), args => git(at.root, args));
+  if (at.named) return upstreamReplacedError(at, r);
   const tracking = git(at.root, ['rev-parse', '--verify', '-q', at.trackingRef]).stdout.trim();
   try { writeFileSync(absGitPath(at.root, REPLACED_STATE_NAME), JSON.stringify({ at, r, tracking, since: new Date().toISOString() })); } catch { /* the refusal itself says it */ }
   return upstreamReplacedError(at, r);
@@ -169,24 +184,26 @@ export function clearUpstreamReplaced(root: string): void { rmSync(absGitPath(ro
 /**
  * Throws unless `head` can be sent to, or merged with, the remote branch at `there` (null: the remote has no such branch)
  * without bringing back what the remote had and lacks now; otherwise notes `there` as what it has. In a shallow clone the
- * missing history may only not be here: `fetchAll` brings it before the remote's history counts as replaced.
+ * missing history may only not be here: `fetchAll` brings it before the remote's history counts as replaced, and says whether it could.
  */
-export function assertUpstreamKept(at: UpstreamBranch, there: string | null, head: string, held: readonly string[], fetchAll: () => void): void {
+export function assertUpstreamKept(at: UpstreamBranch, there: string | null, head: string, held: readonly string[], fetchAll: () => boolean): void {
   const ask = (args: string[]) => git(at.root, args);
   let replaced = askSync(upstreamReplaced(there, head, held), ask);
   if (replaced?.there && ask(['rev-parse', '--is-shallow-repository']).stdout.trim() === 'true') {
-    fetchAll();
+    const fetched = fetchAll();
     replaced = askSync(upstreamReplaced(there, head, held), ask);
+    if (replaced && !fetched) throw opError('push_unconfirmed', `${at.root} is a shallow clone, and the rest of the history of ${at.remote} could not be fetched, so nothing was sent or merged.`,
+      `Try again when ${at.remote} can be reached, or run ${shellQuote(['git', '-C', at.root, 'fetch', '--unshallow', at.remote])}.`, { detail: head, retryable: true });
   }
   if (replaced) throw refuseReplaced(at, replaced);
-  if (there) ask(noteUpstream(at.trackingRef, there));
+  if (there) askSync(noteUpstream(at.trackingRef, there), ask);
 }
 
 /** Why this checkout must not publish on its own, and (when the remote's history was replaced) the owner's ways on; null when it may. */
-export async function upstreamRewrite(read: GitRead, before: UpstreamRecord, at: Omit<UpstreamBranch, 'trackingRef'>, targetHead: string, oldHead: string): Promise<{ reason: string; ways?: string } | null> {
+export async function upstreamRewrite(read: GitRead, before: UpstreamRecord, at: Omit<UpstreamBranch, 'trackingRef'>, targetHead: string, oldHead: string): Promise<{ reason: string; ways?: OperationError } | null> {
   const name = `${at.remote}/${at.mergeRef.replace(/^refs\/heads\//, '')}`;
   const replaced = await askAsync(upstreamReplaced(targetHead, oldHead, before.held), async args => ({ code: 0, ...await read(args) }));
-  if (replaced) return { reason: `${name} no longer contains ${replaced.last}, which it held before: its history was rewritten (a force-push), and publishing would merge back the commits the rewrite removed.`, ways: upstreamReplacedError(at, replaced).suggestion };
+  if (replaced) return { reason: `${name} no longer contains ${replaced.last}, which it held before: its history was rewritten (a force-push), and publishing would merge back the commits the rewrite removed.`, ways: upstreamReplacedError(at, replaced) };
   if (!before.recorded) return { reason: `gbrain has no record of what ${name} held before this fetch (no reflog entry and no completed refresh), so it cannot tell a force-push from local commits.` };
   return null;
 }

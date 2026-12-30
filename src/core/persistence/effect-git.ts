@@ -19,7 +19,7 @@ import { obeyCommitHook, obeyPrePush } from '../git/user-hooks.ts';
 import { supersededBy } from './import-deferral.ts';
 import { rangeSecretRefusal, scanRange } from '../git/range-secret-scan.ts';
 import { pushableHead } from '../git/commit-ledger.ts';
-import { askAsync, noteUpstream, pushesElsewhere, refuseReplaced, upstreamHeld, upstreamReplaced } from '../git/upstream-history.ts';
+import { askAsync, clearUpstreamReplaced, noteUpstream, pushesElsewhere, refuseReplaced, upstreamHeld, upstreamReplaced } from '../git/upstream-history.ts';
 import { onPushMode } from '../git/redact-unpushed.ts';
 import { BACKGROUND_BUDGET_FACTOR, backgroundPublish, clearBackgroundPublish, overBudget, startBackgroundPublish } from '../git/background-publish.ts';
 
@@ -997,13 +997,14 @@ export async function pushGitRoot(root: string, signal?: AbortSignal, scanBudget
         // A shallow clone may only lack the history; the shared publish fetches it and looks again.
         if (replaced && (!tip || (await ask(['rev-parse', '--is-shallow-repository'])).stdout.trim() !== 'true')) throw heldReplaced(refuseReplaced(upstream, replaced));
         if (!refusal && !replaced) {
-          if (tip) await ask(noteUpstream(upstream.trackingRef, tip));
+          if (tip) await askAsync(noteUpstream(upstream.trackingRef, tip), ask);
           signal?.throwIfAborted();
           await obeyPrePush(root, { remote: remote.stdout.trim(), branch: branch.stdout.trim(), sha, ref, tip }, signal)
             .catch(error => { throw heldHook(root, error); });
           const push = await git(session, ['push', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=${ref}:${tip}`, '--', remote.stdout.trim(), `${sha}:${ref}`]);
           if (push.code === 0) {
-            if (!await askAsync(pushesElsewhere(upstream.remote), ask)) await ask(noteUpstream(upstream.trackingRef, sha));
+            if (!await askAsync(pushesElsewhere(upstream.remote), ask)) await askAsync(noteUpstream(upstream.trackingRef, sha), ask);
+            clearUpstreamReplaced(root);
             return { push: 'committed' } as const;
           }
           if (!NON_FAST_FORWARD.test(push.stderr) && !STALE_LEASE.test(push.stderr)) throw unavailable();

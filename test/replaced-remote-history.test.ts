@@ -5,7 +5,8 @@
  * the database and in a local commit, and the next save's answer and `gbrain sync status` name the command for each way on; each command, run as
  * printed, settles it. The same holds for the shared publish, the shared pull and `gbrain sources push`, after the
  * reflog is gone too. Ordinary work goes on: commits from another machine, a first push, a new branch, a shallow
- * clone, a remote pushed to at another URL, a remote that can't be reached.
+ * clone, a remote pushed to at another URL, a remote that can't be reached. The record of what the remote had holds in
+ * another worktree, without a reflog, and when the remote is replaced between two attempts of one push.
  * Seams: real repositories and bare remotes; the shared publish's child runs this checkout's own CLI.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
@@ -16,6 +17,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { getLastPushOutcome } from '../src/core/brain-repo-durability.ts';
 import { commitAndPush, pullShared } from '../src/core/git/commit-push.ts';
+import { reconcileCheckout } from '../src/core/git/reconcile.ts';
 import { readUpstreamReplaced } from '../src/core/git/upstream-history.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import type { Notice } from '../src/core/agent-output.ts';
@@ -124,6 +126,11 @@ describe('a save on a managed source', () => {
     const [remote] = await told(true);
     expect(remote!.fix!.argv).toEqual(['gbrain', 'sync', 'status', '--source', f.alpha]);
     expect(JSON.stringify(remote)).not.toContain(f.root);
+
+    const refresh = await code(() => refreshWorktree(f.engine, f.alpha)) as unknown as { code: string; fix: { argv: string[]; user_message: string } };
+    expect(refresh.code).toBe('refresh_diverged');
+    expect(refresh.fix.argv).toEqual(hold!.fix.argv!);
+    expect(refresh.fix.user_message).toContain(`--expect-remote ${replaced}`);
 
     run(hold!.fix.argv!);
     expect((await readSyncStatus(f.engine, f.alpha)).git_push_holds[0]!.fix.argv).toContain('--parked-pushes');
@@ -267,6 +274,63 @@ describe('a checkout gbrain does not manage', () => {
     expect(git(p.remote, 'ls-tree', '-r', '--name-only', 'main').split('\n')).toEqual(['mine.md', 'one.md', 'purged.md', 'three.md', 'two.md']);
   }), 60_000);
 
+  test('a shallow clone that cannot get the rest of the history tries again later and settles nothing', at(async p => {
+    const shallow = join(p.home, 'shallow');
+    git(p.home, 'clone', '-q', '--depth', '1', `file://${p.remote}`, shallow);
+    commitFile(p.other, 'two.md', 'Two\n'); commitFile(p.other, 'three.md', 'Three\n'); git(p.other, 'push', '-q');
+    git(shallow, 'fetch', '-q', '--depth', '1');
+    renameSync(p.remote, `${p.remote}.away`);
+    expect(await code(() => pullShared(shallow))).toMatchObject({ code: expect.not.stringMatching('upstream_rewritten') });
+    expect(readUpstreamReplaced(shallow)).toBeNull();
+  }), 60_000);
+
+  test('another worktree of the repository knows it too, after a prune took the tracking ref and its reflog', at(async p => {
+    const linked = join(p.home, 'linked');
+    save(p);
+    git(p.root, 'worktree', 'add', '-q', '-b', 'second', linked);
+    git(p.remote, 'update-ref', '-d', 'refs/heads/main');
+    git(p.root, 'fetch', '-q', '--prune');
+    git(linked, 'config', 'branch.second.remote', 'origin'); git(linked, 'config', 'branch.second.merge', 'refs/heads/main');
+    expect((await code(() => commitAndPush({ repo: linked, pushOnly: true }))).code).toBe('upstream_rewritten');
+    expect(() => p.tip()).toThrow();
+  }), 60_000);
+
+  test('sources push reads what the remote had before its own fetch replaces it, also without a reflog', at(async p => {
+    const kept = git(p.root, 'rev-parse', 'HEAD~1');
+    git(p.root, 'config', 'core.logAllRefUpdates', 'false');
+    rmSync(join(p.root, '.git/logs'), { recursive: true, force: true });
+    git(p.root, 'config', 'branch.main.remote', 'elsewhere');
+    git(p.remote, 'update-ref', 'refs/heads/main', kept);
+    writeFileSync(join(p.root, 'mine.md'), 'Mine\n');
+    expect(await workspacePush({ dir: p.root, branch: 'main', allowUnverifiedRemote: true })).toMatchObject({ ok: false });
+    expect(p.tip()).toBe(kept);
+  }), 60_000);
+
+  test('a remote replaced between two attempts of a push that settles a conflict does not get the replaced commit back', at(async p => {
+    const kept = p.tip();
+    commitFile(p.other, 'one.md', 'Theirs\n'); git(p.other, 'push', '-q');
+    const theirs = p.tip();
+    commitFile(p.root, 'one.md', 'Mine\n');
+    git(p.root, 'fetch', '-q');
+    const hook = join(p.root, '.git/hooks/pre-push');
+    writeFileSync(hook, `#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE\ngit -C '${p.remote}' update-ref refs/heads/main ${kept}\n`); chmodSync(hook, 0o755);
+    const refused = await code(() => commitAndPush({ repo: p.root, pushOnly: true, expectRemote: theirs, resolutions: new Map([['one.md', { kind: 'ours' }]]) }));
+    expect(refused.code).toBe('push_unconfirmed');
+    expect(p.tip()).toBe(kept);
+  }), 60_000);
+
+  test('a push to another branch by name refuses with the command for that branch, and says nothing about the checkout itself', at(async p => {
+    const kept = git(p.root, 'rev-parse', 'HEAD~1');
+    expect(commitAndPush({ repo: p.root, pushOnly: true, branch: 'backup' }).outcome).toBe('pushed');
+    git(p.remote, 'update-ref', 'refs/heads/backup', kept);
+    const refused = await code(() => commitAndPush({ repo: p.root, pushOnly: true, branch: 'backup' }));
+    expect(refused.code).toBe('upstream_rewritten');
+    expect(refused.suggestion).not.toContain('rebase');
+    expect(getLastPushOutcome('main', p.root)?.source).not.toBe('upstream_rewritten');
+    run(printed(refused.suggestion, 'gbrain git commit-push'));
+    expect(git(p.remote, 'rev-parse', 'refs/heads/backup')).toBe(git(p.root, 'rev-parse', 'HEAD'));
+  }), 60_000);
+
   test('pushing to another repository than the one fetched from is not a replaced history', at(async p => {
     const mirror = join(p.home, 'mirror.git');
     git(p.home, 'clone', '-q', '--bare', p.remote, mirror);
@@ -275,5 +339,7 @@ describe('a checkout gbrain does not manage', () => {
     git(p.root, 'fetch', '-q');
     expect(save(p, 'more.md').outcome).toBe('pushed');
     expect(git(mirror, 'ls-tree', '-r', '--name-only', 'main').split('\n')).toEqual(['mine.md', 'more.md', 'one.md', 'purged.md']);
+    commitFile(p.other, 'two.md', 'Two\n'); git(p.other, 'push', '-q');
+    expect((await reconcileCheckout(p.root).catch((e: { code: string }) => ({ status: e.code }))).status).not.toBe('upstream_rewritten');
   }), 60_000);
 });

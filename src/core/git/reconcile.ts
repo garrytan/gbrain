@@ -150,7 +150,7 @@ async function reconcileLocked(root: string, opts: ReconcileCheckoutOptions): Pr
     }
     const rewrite = await upstreamRewrite(read, before, { root, branch, remote, mergeRef }, target, head);
     if (rewrite) throw opError('upstream_rewritten', `${rewrite.reason} Nothing was pushed from ${root}.`,
-      `${rewrite.ways ?? 'Ask the user.'} git -C ${root} log --stat ${upstream}..HEAD lists the local commits${rewrite.ways ? '' : `; publishing them anyway is gbrain git commit-push --push-only --scan-secrets --path ${root} --expect-remote ${target}`}.`);
+      `${rewrite.ways?.suggestion ?? 'Ask the user.'} git -C ${root} log --stat ${upstream}..HEAD lists the local commits${rewrite.ways ? '' : `; publishing them anyway is gbrain git commit-push --push-only --scan-secrets --path ${root} --expect-remote ${target}`}.`);
     try {
       const pushed = await commitPushChild(root, ['--push-only', '--scan-secrets', '--expect-remote', target], opts.childTimeoutMs);
       return { root, status: pushed.checkout === 'lagging' ? 'lagging' : 'published', ahead, behind, ...(typeof pushed.sha === 'string' ? { sha: pushed.sha } : {}),

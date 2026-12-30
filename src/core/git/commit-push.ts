@@ -173,6 +173,8 @@ interface Ctx {
   remote: string;
   mergeRef: string;
   trackingRef: string;
+  /** `--branch` named another remote branch than the upstream. */
+  named?: boolean;
   keepCheckout?: boolean;
   scanTimeoutMs?: number;
   /** One wall-clock bound for a publish: its scans, the redaction and the scans after it share scanTimeoutMs. */
@@ -1094,7 +1096,7 @@ const branchGone = (ctx: Ctx) => git(ctx.root, [...transportFlags(), 'ls-remote'
 function assertRemoteKept(ctx: Ctx, there: string | null, head: string): void {
   const held = askSync(upstreamHeld(ctx.trackingRef, ctx.remote), args => git(ctx.root, args));
   if (!held.length || (!there && !branchGone(ctx))) return;
-  assertUpstreamKept(ctx, there, head, held, () => remoteGit(ctx.root, 'fetch', ['--unshallow', ...fetchFlags(ctx.root), '--', ctx.remote, ctx.mergeRef], 300_000));
+  assertUpstreamKept(ctx, there, head, held, () => remoteGit(ctx.root, 'fetch', ['--unshallow', ...fetchFlags(ctx.root), '--', ctx.remote, ctx.mergeRef], 300_000).code === 0);
 }
 
 function isAncestor(root: string, a: string, b: string): boolean {
@@ -1199,8 +1201,8 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
   // The tip the commits to send were last checked against (assertRemoteKept); --expect-remote is the caller's word for the one it names.
   let checked: string | null | undefined;
   const assertKept = () => {
-    if (bound || checked === there || (there && resolutions?.size && expectRemote && there.startsWith(expectRemote.toLowerCase()))) return;
-    assertRemoteKept(ctx, there, start);
+    if (bound || checked === there) return;
+    if (!(there && resolutions?.size && expectRemote && there.startsWith(expectRemote.toLowerCase()))) assertRemoteKept(ctx, there, start);
     if (there && checked && !isAncestor(ctx.root, checked, there)) throw opError('push_unconfirmed', `The history of ${ctx.remote}/${ctx.mergeRef.replace(/^refs\/heads\//, '')} was replaced during this push, so nothing was pushed.`,
       `Rerun gbrain git commit-push --push-only${ctx.keepCheckout ? ' --keep-checkout' : ''} --scan-secrets: it starts again from this checkout's own commits.`, { detail: start, retryable: true });
     checked = there;
@@ -1234,7 +1236,7 @@ function publish(ctx: Ctx, start: string, resolutions: Map<string, Resolution> |
       }
       const push = !pushes ? null
         : remoteGit(ctx.root, 'push', ['--no-follow-tags', '--recurse-submodules=no', '--no-verify', `--force-with-lease=${ctx.mergeRef}:${lease}`, '--', ctx.remote, `${candidate}:${ctx.mergeRef}`]);
-      if (push?.code === 0) { if (!pushedElsewhere) git(ctx.root, noteUpstream(ctx.trackingRef, candidate)); return { sha: candidate, integrated, confirmed: 'push', ...notes() }; }
+      if (push?.code === 0) { if (!pushedElsewhere) askSync(noteUpstream(ctx.trackingRef, candidate), args => git(ctx.root, args)); return { sha: candidate, integrated, confirmed: 'push', ...notes() }; }
       if (push) lastError = push.stderr.trim();
       if (remoteContains(ctx, candidate)) return onRemote();
       const refused = push ? credentialRefusal(push.stderr) : null;
@@ -1512,6 +1514,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
   const ctx: Ctx = { ...withBranch(upstream, opts.branch), ...(opts.keepCheckout ? { keepCheckout: true } : {}),
     ...(opts.scanTimeoutMs ? { scanTimeoutMs: opts.scanTimeoutMs } : {}), ...(opts.scanProgress ? { scanProgress: opts.scanProgress } : {}), ...(opts.assertAllowedCommits ? { assertAllowedCommits: opts.assertAllowedCommits } : {}) };
   const elsewhere = ctx.mergeRef !== upstream.mergeRef;
+  ctx.named = elsewhere;
   assertNoOperationInProgress(root);
 
   let committed: string | null = null;
