@@ -21,6 +21,7 @@
  *    row the new file does not hold) refuses `fact_rows_collide` before anything is written, naming the rows.
  *    Classic sources only: on a managed brain page tables take writes only through coordinated publications, so carrying
  *    is unavailable there (`managed_remedy_unavailable`): the preview says so and names `--close`, and an apply refuses.
+ *    A new page with readers the old one doesn't have refuses `rename_readers_differ`: they would get what the old page holds.
  *  - `close`: settles the record `closed`, which releases the purge hold, and moves nothing. Classic and managed.
  *
  * Explicit-only, preview-bound and destructive: `--all`, the maintenance cycle and the doctor remediation plan never
@@ -44,7 +45,8 @@ import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem,
 import { lockedBeliefBatch } from '../belief/writers.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { purgedSlug } from '../../commands/sync/rename-collision.ts';
-import { IDENTITY_DOWNGRADE_OP, IDENTITY_HOLD_RELEASE, MANAGED_REMEDY_UNAVAILABLE, identityDowngradeReasonText, identityRemedyParts, identityRestoreArgv, listIdentityDowngrades,
+import { keepsReaders } from '../persistence/same-readers.ts';
+import { IDENTITY_DOWNGRADE_OP, IDENTITY_HOLD_RELEASE, MANAGED_REMEDY_UNAVAILABLE, RENAME_READERS_DIFFER, identityDowngradeReasonText, identityRemedyParts, identityRestoreArgv, listIdentityDowngrades,
   renameIdentityPreviewArgv, settleIdentityDowngrade, withIdentityRemedies, type IdentityDowngrade, type IdentityRemedyDisposition, type IdentityRemedyParts } from '../sync-identity-downgrades.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions } from './core.ts';
 import { assertOriginUnclaimed } from '../persistence/origin-guard.ts';
@@ -64,8 +66,9 @@ export const RENAME_IDENTITY_CONSENT_TEXT = {
   what: 'Carry the previewed old page\'s identity onto its new page (or, with --close, release its purge hold)',
   why: 'Sync split an inexact rename into a delete plus an add because the files did not confirm it; the user picked this pair and the preview bound both pages and their revisions.',
   risk: 'Carry: the old page id takes the new slug and the new file is imported onto it as an edit; the provisional page is retired (soft-deleted under a purged slug, its history and edges moved). '
+    + 'Whoever may read the new page then reads what the old page holds too. '
     + 'Facts of both pages stay; colliding fence rows refuse before anything changes. Close: the old page is purged once its soft-delete window ends. Undo neither from gbrain; where the source admits a restore, keep the old page instead with gbrain restore <old-slug> --source-id <id> --force.',
-  user_message: 'Carry the old page\'s history, facts and links onto its new page as previewed (or release the hold with --close)? The provisional page is retired',
+  user_message: 'Join the two pages as previewed: the old page\'s history, timeline, takes, facts and links go onto the new page, and whoever may read the new page then reads them (or, with --close, release the hold, so the old page is purged with all of these)? The provisional page is retired',
 };
 
 const previewCommand = (sourceId: string, opts: Pick<RepairPlanOptions, 'slugs' | 'from' | 'close'> = {}) =>
@@ -125,13 +128,21 @@ const managedRemedyRefusal = (record: IdentityDowngrade) => {
     readFix('Previews closing this pair, which releases the purge hold without carrying identity; writes nothing.', { argv: unavailable.close }));
 };
 
+function readersDiffer(record: IdentityDowngrade): OperationError {
+  const restore = restoreRoute(record);
+  return refuse(RENAME_READERS_DIFFER, `${record.new_slug} has other readers than ${record.old_slug}, so carrying would show them what ${record.old_slug} holds; nothing was written.`,
+    `${restore ? `Keep ${record.old_slug} as its own page: ${restore}. Or g` : 'G'}ive ${record.new_slug} the readers ${record.old_slug} had (readable_by, visibility or its folder), sync, and preview again: ${renameIdentityPreviewArgv(record).join(' ')}. `
+      + `Or release the hold, so ${record.old_slug} is purged with what it holds: ${renameIdentityPreviewArgv(record, { close: true }).join(' ')}.`,
+    listFix(record.source_id));
+}
+
 const changedSincePreview = (record: IdentityDowngrade, why: string) => refuse('changed_since_preview',
   `The pair ${record.old_slug} -> ${record.new_slug ?? record.to} changed since its preview: ${why}.`,
   `Nothing was written. Preview again (${renameIdentityPreviewArgv(record).join(' ')}), review the new plan and approve its new hash.`, listFix(record.source_id));
 
 function describe(record: IdentityDowngrade, disposition: IdentityRemedyDisposition): string {
   return `${record.from} -> ${record.to} (git similarity ${record.similarity}%; ${identityDowngradeReasonText(record.reason)}): ${disposition === 'carry'
-    ? `page ${record.old_page_id} moves from ${record.old_slug} to ${record.new_slug} with ${record.facts} fact(s), ${record.links} link(s) and ${record.aliases} alias(es); the new file is imported onto it and the provisional page is retired`
+    ? `page ${record.old_page_id} moves from ${record.old_slug} to ${record.new_slug} with its history, timeline, takes, ${record.facts} fact(s), ${record.links} link(s) and ${record.aliases} alias(es), and whoever may read ${record.new_slug} then reads them; the new file is imported onto it and the provisional page is retired`
     : `the record closes and ${record.old_slug} purges once its soft-delete window ends; nothing moves`}`;
 }
 
@@ -222,9 +233,10 @@ export const renameIdentityRepair = {
   },
 } satisfies Omit<RepairHandler, 'kind'> & { kind: 'rename-identity' };
 
-/** A carry must be possible before a preview hash is printed: both pages as recorded, and no fence row that would drop a fact. */
+/** A carry must be possible before a preview hash is printed: both pages as recorded, no reader who gets more, and no fence row that would drop a fact. */
 async function assertCarryable(engine: BrainEngine, record: IdentityDowngrade, parts: IdentityRemedyParts): Promise<void> {
   if (!parts.old?.deleted || !parts.new) throw changedSincePreview(record, 'the old page is no longer soft-deleted or the new page is gone');
+  if (!await keepsReaders(engine, parts.old.page_id, parts.new.page_id)) throw readersDiffer(record);
   const checks = await fenceRowChecks(engine, record.source_id, parts.old.slug, parts.new.slug, (await readNewFile(engine, record)).text);
   if (checks.some(collides)) throw factRowsCollide(record, checks);
 }
@@ -245,6 +257,7 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
     const live = await identityRemedyParts(tx, record, 'carry');
     const [open] = await tx.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 AND completed_keys->0->>'disposition' IS NULL`, [IDENTITY_DOWNGRADE_OP, String(record.old_page_id)]);
     if (previewHash(live) !== hash || !open || !live.old || !live.new) throw changedSincePreview(record, 'a page of the pair changed or its record closed');
+    if (!await keepsReaders(tx, live.old.page_id, live.new.page_id)) throw readersDiffer(record);
     const checks = await fenceRowChecks(tx, sourceId, oldSlug, live.new.slug, file.text);
     if (checks.some(collides)) throw factRowsCollide(record, checks);
     const oldId = live.old.page_id, provisionalId = live.new.page_id, retired = purgedSlug(newSlug, provisionalId);
@@ -272,6 +285,7 @@ async function carryIdentity(engine: BrainEngine, record: IdentityDowngrade, has
     });
     const imported = await importFile(tx, file.path, record.to, { noEmbed: true, sourceId, text: file.text });
     if (imported.slug !== newSlug || imported.error) throw changedSincePreview(record, `the new file did not import onto ${newSlug} (${imported.error ?? imported.slug})`);
+    if (!await keepsReaders(tx, provisionalId, oldId)) throw readersDiffer(record);
     if (!await settleIdentityDowngrade(tx, oldId, 'remedied')) throw changedSincePreview(record, 'its record was settled since the preview');
     return { applied: true, outcome: 'carried', detail: { old_page_id: oldId, from: oldSlug, to: newSlug, retired_page_id: provisionalId, retired_slug: retired,
       facts_merged: merged.length, import: imported.status } } satisfies RepairItemOutcome;

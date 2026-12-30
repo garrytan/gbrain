@@ -3812,6 +3812,7 @@
     "rename_file_first": 1,
     "rename_held": 1,
     "rename_identity_unreadable": 1,
+    "rename_readers_differ": 1,
     "rename_reconcile_failed": 1,
     "repair_preview_timeout": 1,
     "repair_propose_dir_in_git": 1,
