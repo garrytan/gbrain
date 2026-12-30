@@ -205,6 +205,26 @@ async function judgedOnSameInput(engine: BrainEngine, row: ChronicleLedgerRow, i
 }
 
 /**
+ * #14952: whether the page's extraction at this content reached a lower `chronicle.max_events_per_page` than `maxEvents`. The
+ * stored judged-input hash covers the limit, and an extraction that dropped events over it wrote exactly that many, so the
+ * hash made with the written count as the limit is the stored one. One that wrote exactly the limit and dropped nothing reads the same.
+ */
+export async function extractedAtLowerEventLimit(engine: BrainEngine, page: { sourceId: string; pageId: number; contentHash: string; slug: string }, maxEvents: number): Promise<boolean> {
+  const [row] = await engine.executeRaw<{ judge_input_hash: string; written: number | string }>(
+    `SELECT judge_input_hash, cardinality(event_hashes) AS written FROM chronicle_page_state
+      WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state='extracted'
+        AND judge_input_hash IS NOT NULL AND cardinality(event_hashes) BETWEEN 1 AND $5::int - 1`,
+    [page.sourceId, page.pageId, page.contentHash, CHRONICLE_EXTRACTOR_VERSION, maxEvents]);
+  if (!row) return false;
+  const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.sourceId });
+  if (!snapshot || Number(snapshot.page.id) !== page.pageId || String(snapshot.page.content_hash ?? '') !== page.contentHash) return false;
+  const pin = await pinDepth(engine, snapshot), tz = await chronicleTz(engine), judged = await judgePage(engine, snapshot);
+  const context = chronicleJudgeContext(judged.page, judged.lastMessage);
+  const { inputHash } = chronicleJudgedInput(context.input, { visibility: pin.visibility, incarnation: pin.incarnation, tz, maxEvents: Number(row.written) });
+  return row.judge_input_hash === inputHash || row.judge_input_hash === cutoffInputHash(inputHash, chronicleEventCutoff(context, tz, new Date()));
+}
+
+/**
  * A page that moved to another source (persistence/page-move.ts) took its ledger along, but what its judge read is
  * recorded together with the source it was in. Input that still is the page's own is recorded again for the new source,
  * so nobody pays to have it judged a second time.
@@ -347,7 +367,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const auto = row.trigger === 'auto';
   // The length rule reads the stored page: short typed text beside a paste is judged, or its events would retire unread.
   const eligible = isChronicleEligible({
-    type: page.type, slug: page.slug, body: isSegmentedPage(snapshot.page) ? undefined : snapshot.page.compiled_truth ?? '',
+    type: page.type, slug: page.slug, title: page.title, body: isSegmentedPage(snapshot.page) ? undefined : snapshot.page.compiled_truth ?? '',
     dreamGenerated: page.frontmatter?.dream_generated === true,
     effectiveDate: page.effective_date ?? null, effectiveDateSource: page.effective_date_source ?? null,
     frontmatter: page.frontmatter ?? null, changedAt: row.decided_at,
