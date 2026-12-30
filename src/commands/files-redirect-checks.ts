@@ -193,7 +193,7 @@ export function dropRestoredPointer(pointerPath: string, content: string): void 
 type OpenStorage = { storage: StorageBackend; storageConfig: StorageConfig };
 
 /** True when a pointer names this backend and bucket, and the same stored file in every field. */
-function pointsHere(fields: Record<string, string>, config: StorageConfig, storagePath: string): boolean {
+export function pointsHere(fields: Record<string, string>, config: StorageConfig, storagePath: string): boolean {
   const bucket = config.bucket || 'brain-files';
   return fields.bucket === bucket
     && (fields.target ? fields.target === `${config.backend}://${bucket}/${storagePath}` : fields.moved_to === config.backend);

@@ -104,6 +104,8 @@ block nothing. `gskills more` lists further ones to add.
   `gbrain config set gskills.install off`. For one run: `GBRAIN_NO_GSKILLS=1`.
 - **Not added** in CI, on Windows, with `--scope project`, or when GSkills is
   already on the computer.
+- **Removed with `gskills uninstall`:** setup doesn't add them again. It says so
+  and names the command that does.
 - **Usage counts** of GSkills start only on a really new gbrain install and
   follow the same rule as [gbrain's own](telemetry.md); its notice is shown
   after gbrain's. Everybody else's stay off.

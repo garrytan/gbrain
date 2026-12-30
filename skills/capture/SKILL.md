@@ -8,6 +8,17 @@ triggers:
   - "ingest this into my brain"
   - "drop this in the inbox"
   - "save to brain"
+  - "make a note"
+  - "write this down"
+  - "jot this down"
+  - "put this in my notes"
+  - "save this to my notes"
+  - "file this under"
+  - "save my highlights"
+  - "note for next time"
+  - "quick hunch"
+  - "quick thought"
+  - "quick note to self"
 writes_pages: true
 writes_to:
   - inbox/

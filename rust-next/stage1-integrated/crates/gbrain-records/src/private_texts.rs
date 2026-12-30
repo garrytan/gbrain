@@ -170,6 +170,12 @@ impl Writer<'_> {
         }
         Ok(())
     }
+    /// A page that is loaded again says it again.
+    pub(crate) fn forget_private_text(&mut self, source: &str, slug: &str) -> Result<()> {
+        self.unnote(&self.r.private_name(source, slug))?;
+        let at = self.r.private_texts_at(source, slug);
+        self.drop_row::<PrivateTexts>(STORE, at).map(|_| ())
+    }
     fn change_private_texts(
         &mut self,
         source: &str,

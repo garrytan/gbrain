@@ -86,5 +86,6 @@ wants an empty folder.
 
 `gbrain engine compare --to ~/brain-copy` does the comparison again later. A Postgres brain that has changed since the copy shows as different: there is no
 sync between the two. So does a copy in which you have changed something: the pages you changed are the ones it names. `--json` answers in JSON, for both commands.
+The result is also in the file `compared` in the copy's folder: a comparison of a big brain takes hours, and there it is whatever happens to the command that shows it.
 
 To undo it, delete the folder. Nothing else was changed.
