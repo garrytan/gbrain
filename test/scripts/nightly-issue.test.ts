@@ -165,6 +165,51 @@ describe('nightly-watch incidents', () => {
     expect(String(skipped.calls.find(c => c.path.endsWith('/comments'))!.body!.body)).toContain('did not execute and pass');
   });
 
+  describe('a previously failing job under another name', () => {
+    const job = (name: string, conclusion = 'success'): JobInfo => ({ id: 1, name, conclusion, steps: [] });
+    const [OLD, NEW] = ['Freshness gate (vs baseline +25%)', 'Freshness gate (vs an older commit +25%)'];
+    const recheck = async (failing: string, before: JobInfo[] | 'gone', now: JobInfo[]) => {
+      const green = fakeClient({
+        run: { ...heavy().run, id: 60000000002, conclusion: 'success' }, jobs: { total_count: now.length, jobs: now },
+        issues: [issueWith('open', { run_id: 60000000001, run_attempt: 2, failing: [{ job: failing, job_id: 1, step: 's', errors: [] }] })],
+      });
+      const client: GitHubClient = { request: async (method, path, body) => {
+        if (!path.includes('/actions/runs/60000000001/')) return green.client.request(method, path, body);
+        expect(path).toContain('/attempts/2/jobs?');
+        if (before === 'gone') throw new Error('HTTP 404');
+        return { total_count: before.length, jobs: before } as never;
+      } };
+      return (await watchRun({ client, repo: REPO, runId: 60000000002, rows: [], today: TODAY, dryRun: false })).plan;
+    };
+
+    test('its run id as the seed is not another job (#6841)', async () => {
+      const seeded = (id: string) => `Convergence nightly / Bun 1.4.4 / seed ${id}`;
+      expect(await recheck(seeded('60000000001'), 'gone', [job(seeded('60000000002')), job('Soak')])).toMatchObject({ action: 'close', issue: 7 });
+      expect(await recheck(seeded('60000000001'), 'gone', [job(seeded('60000000002'), 'skipped'), job('Soak')])).toMatchObject({ action: 'none' });
+      expect(await recheck('scale pglite 20000', [job('scale pglite 20000', 'failure'), job('Soak')], [job('scale pglite 10000', 'skipped'), job('Soak')])).toMatchObject({ action: 'none' });
+    });
+
+    test('a renamed job that passed closes the issue and is named (#7338)', async () => {
+      const plan = await recheck(OLD, [job(OLD, 'failure'), job('Soak')], [job(NEW), job('Soak')]);
+      expect(plan.action).toBe('close');
+      expect(plan.comment).toContain(`renamed since: \`${OLD}\``);
+    });
+
+    test('a removed job, a skipped job or an unreadable red run keeps it open', async () => {
+      const red = [job(OLD, 'failure'), job('Soak')];
+      for (const [before, now] of [
+        [red, [job('Soak')]],
+        [red, [job(NEW, 'skipped'), job('Soak')]],
+        [red, [job(NEW), job('Soak', 'skipped')]],
+        [[...red, job('Second gate')], [job(NEW), job('Soak')]],
+        [[job('Soak')], [job(NEW), job('Soak')]],
+        ['gone', [job(NEW), job('Soak')]],
+      ] as Array<[JobInfo[] | 'gone', JobInfo[]]>) {
+        expect(await recheck(OLD, before, now)).toMatchObject({ action: 'none', reason: 'green but previously failing jobs did not run' });
+      }
+    });
+  });
+
   const scaleRun = (message: string) => ({
     run: { ...load<RunInfo>('run-heavy.json'), name: 'Scale tier', path: '.github/workflows/scale-tier.yml' },
     jobs: { total_count: 2, jobs: [
