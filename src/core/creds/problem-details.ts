@@ -63,6 +63,7 @@ export type ConnectionErrorCode =
   | 'KEY_VIEW_PRIVATE_ONLY'
   | 'KEY_VIEW_NOT_LOGGED'
   | 'PROBE_FAILED'
+  | 'KEY_NOT_CONFIRMED'
   | 'PROBE_UNSUPPORTED'
   | 'WRITE_SCOPE_REFUSED'
   | 'WRONG_ACCOUNT_CONSENTED'
@@ -375,6 +376,16 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultRetryAfter: null,
     defaultReconcileHint: 'The previously saved credential (if any) was kept intact.',
     defaultNextAction: 'Check the credential and retry, or submit with save_mode: "save_unverified" to store without probing.',
+    anchor: 'secret-entry',
+  },
+  KEY_NOT_CONFIRMED: {
+    status: 422,
+    title: 'The provider did not confirm this key',
+    retryable: false,
+    defaultSideEffects: 'prior_secret_retained',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Nothing was saved. A key saved before stays as it was.',
+    defaultNextAction: 'Use a key without limits, or save this one without use_first.',
     anchor: 'secret-entry',
   },
   PROBE_UNSUPPORTED: {

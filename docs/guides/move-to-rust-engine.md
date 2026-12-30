@@ -50,7 +50,7 @@ Before it closes the brain, the move holds each page against its file in the las
 After that:
 
 - **Each save is committed** to your repository, on this machine. The old engine did that only with [Git durability](git-canonical.md) on.
-- **It's pushed only if the old brain pushed.** Otherwise nothing leaves this machine.
+- **It's pushed only if the old brain pushed.** Otherwise nothing leaves this machine. When somebody replaced the remote's history, pushing stops until you say which one counts, as before. `gbrain doctor` names the commands.
 - **Private pages aren't committed.** The old engine commits them too when Git durability is on. A file of theirs that is in Git already stays there as it is, and the move names it.
 - **Pages that were never in Git stay out of it,** such as those in folders that `gbrain.yml` lists under `db_only`. The move names the others.
 - **What you change in a file by hand isn't written over.** A page saved meanwhile waits until you commit the file or undo the change.

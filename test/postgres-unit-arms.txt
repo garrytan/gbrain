@@ -1379,6 +1379,7 @@ test/run-child-engine-scope.test.ts
 test/said-facts-both-stay.test.ts
 test/salience-enrich-parity.test.ts
 test/save-names-purged-rows.test.ts
+test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
@@ -1549,6 +1550,7 @@ test/sync-prescreen-both-delta-6712.test.ts
 test/sync-prescreen-drift-6712.test.ts
 test/sync-proof-reads.test.ts
 test/sync-rename-entering-source-12406.test.ts
+test/sync-rename-page-lookup.test.ts
 test/sync-restored-deleted-file-lc1.test.ts
 test/sync-restored-file-purge.test.ts
 test/sync-sigint-ends-by-signal-12712.test.ts

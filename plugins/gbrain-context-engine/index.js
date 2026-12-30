@@ -14015,7 +14015,7 @@ var init_builtins = __esm(() => {
     {
       id: "signal-export",
       origin: "builtin",
-      regex: /^(.+?)\s+\((\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+UTC\):\s+(.*)$/,
+      regex: /^(.+?)(?<![\s\S]\s)\s+\((\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+UTC\):\s+(.*)$/,
       captures: {
         speaker_group: 1,
         date_group: 2,
@@ -14027,7 +14027,7 @@ var init_builtins = __esm(() => {
       time_format: "24h",
       timezone_policy: "inline_utc",
       multi_line: true,
-      quick_reject: /\s+\(\d{4}-\d{2}-\d{2}/,
+      quick_reject: /\s\(\d{4}-\d{2}-\d{2}/,
       test_positive: [
         "Alice Example (2024-03-15 18:37:00 UTC): hello",
         "Bob Example (2024-01-01 00:00:00 UTC): nye"
