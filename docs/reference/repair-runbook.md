@@ -2634,7 +2634,7 @@ ledger line only for a page write that landed, so a page that declined under
 them has no record, and the first preview after the upgrade lists it like a
 page not tried yet. If five or more such pages head the window, that apply
 stops once with `item_failures_systemic` after its first batch, which is at
-most one admission window (up to 64 pages, fewer when the writer's
+most one admission window (up to 8 pages, fewer when the writer's
 outstanding-request cap is low). Nothing is written to the declined pages; the
 pages of that batch after them that published stay published and are counted
 in the result. Every page of the batch sent for writing got its intent line
@@ -5029,8 +5029,9 @@ remediation run and the replay of a restore a previous `extractor-facts` apply l
 A write that is accepted but still pending when its wait ends does not stop the run while a consumer
 on this host is publishing (#6543). The run keeps the receipt, leaves its saved position before that
 item, and admits the remaining items without a per-item wait. At most half the principal's
-outstanding-request cap (`persistence.limits.principal_outstanding`, at most 64) stays unresolved at
-once; past that the run waits for earlier receipts first. All receipts settle against one shared wait:
+outstanding-request cap (`persistence.limits.principal_outstanding`, at most 8) stays unresolved at
+once; past that the run waits for earlier receipts first. So a page somebody saves while a repair runs
+waits for at most that many of its pages. All receipts settle against one shared wait:
 the run gives up only when nothing it admitted has published for the write wait. A preview-bound kind
 (`--expect`) settles every earlier receipt before its last item, so its approved set is kept until
 every admitted item is accounted for. When the run still stops, `pending` lists the receipts (item and
