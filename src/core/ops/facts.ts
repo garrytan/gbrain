@@ -7,7 +7,7 @@ import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { refuseUnknownCursor, ROWS_CURSOR_PARAM } from './rows-cursor.ts';
-import { fittedBudget } from '../search/answer-size.ts';
+import { bytesOf, fittedBudget, howManyFit, LISTING_AROUND_BYTES, listingBytes } from '../search/answer-size.ts';
 import { RECALL_PASSAGES } from '../search/question-passages.ts';
 import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, showMatchingPassages, withLongPagePolicy, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
 import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
@@ -1206,6 +1206,18 @@ const delta: Operation = {
       beliefBudget = remaining - factPack.meta.used;
       droppedCount = pagePack.meta.dropped + factPack.meta.dropped;
       factsDropped = factPack.meta.dropped;
+    }
+    const most = await listingBytes(ctx);
+    if (most !== null) {
+      // #13137: what no agent's client would show waits for the next call too. The text says each one again.
+      const room = most - LISTING_AROUND_BYTES - bytesOf(threads) - threads.reduce((n, t) => n + bytesOf(renderThreadLine(t)), 0);
+      const pageBytes = (pg: (typeof pages)[number]) => bytesOf(pg) + bytesOf(renderPageLine(pg));
+      const factBytes = (f: (typeof facts)[number]) => bytesOf(f) + bytesOf(renderFactLine(f));
+      pages = pages.slice(0, howManyFit(pages, room, pageBytes));
+      const left = room - pages.reduce((n, pg) => n + pageBytes(pg) + 1, 0);
+      facts = pages.length > 0 && facts[0] && factBytes(facts[0]) > left ? [] : facts.slice(0, howManyFit(facts, left, factBytes));
+      factsDropped = fetchedFacts - facts.length;
+      if (droppedCount !== undefined) droppedCount = fetchedPages - pages.length + factsDropped;
     }
     const pagesDropped = fetchedPages - pages.length;
     const factsOverflowRow = res.deltaFactsOverflowRow ?? null;

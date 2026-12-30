@@ -243,6 +243,8 @@ An MCP client does not show a tool result of any size. Claude Code shows up to 5
 
 The next part runs the same call and leaves out the rows you have, so parts join without a gap or a repeat while the brain doesn't change in between.
 
+`get_links`, `get_backlinks`, `traverse_graph` and `delta` fit too, in at most 45,000 bytes, and each says how to go on: the link listings and `delta` with their own cursor (`next_cursor`, or `cursor` with `group: "page"`), and a walk, which has none, with its nearest links first, how many there are, and the call to narrow it.
+
 `gbrain config set mcp.answer_bytes <n>` sets the size of an answer whose call names none, from 10,000 bytes: 11000 suits a Codex on a model it doesn't know. `0` never cuts an answer. gbrain's own CLI, thin client included, and hosts with `gbrain config set mcp.result_rows full` always read whole answers.
 
 #### What `recall` shortens
