@@ -147,7 +147,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
   if (!managed) it('an agent over MCP that removes its own source takes the attached files along, and removes no other', async d => {
     await sourced(d);
     const remove = (sourceId: string) => d.at.raw(async () => operationsByName.sources_remove!.handler({ ...d.at.ctx, remote: true, sourceId } as never, { id: 'work', confirm_destructive: true }));
-    await said(() => expect(remove('default')).rejects.toMatchObject({ code: 'not_found' }));
+    await said(async () => { await expect(remove('default')).rejects.toMatchObject({ code: 'not_found' }); });
     expect(await there(d)).toEqual([true, true]);
     await said(() => remove('work'));
     expect(await there(d)).toEqual([false, true]);

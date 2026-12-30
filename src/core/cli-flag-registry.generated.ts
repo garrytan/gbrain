@@ -1351,6 +1351,7 @@ frontmatter --name-only
 doctor --explain
 auth --disable
 relay --require-route
+files --keep-storage
 @compile-context --source
 doctor --strategy
 doctor --approval-out
