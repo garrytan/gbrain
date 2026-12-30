@@ -1,5 +1,6 @@
 import { load, loadAll, dump, Type, DEFAULT_SCHEMA, type LoadOptions, type Schema } from 'js-yaml';
 import { NAIVE_DATETIME } from './effective-date.ts';
+import { readJson } from './exact-json.ts';
 
 // js-yaml's timestamp type builds `2024-02-30` as March 1 (Date.UTC rolls the
 // day over). A calendar-invalid timestamp stays the string the author wrote,
@@ -197,7 +198,7 @@ export function parseDataFrontmatter(input: string): DataFrontmatter {
   const { language, block } = fenced;
   let value: unknown;
   try {
-    value = block.trim() === '' ? {} : language === 'json' ? JSON.parse(block) : loadBoundedYaml(block, { schema: FRONTMATTER_SCHEMA });
+    value = block.trim() === '' ? {} : language === 'json' ? readJson(block) : loadBoundedYaml(block, { schema: FRONTMATTER_SCHEMA });
   } catch (error) {
     // Parser messages can contain the document itself. Report only location,
     // so request/job diagnostics never copy private frontmatter into logs.

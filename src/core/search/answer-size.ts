@@ -64,3 +64,23 @@ export async function fittedBudget(ctx: Parameters<typeof answerBytes>[0], p: Re
   const bytes = await answerBytes(ctx, p);
   return bytes === null ? undefined : { conversation: Math.floor(bytes / 7), asked: Math.floor(bytes / 5), answer: Math.floor(bytes / 4.5), blockBytes: Math.min(60_000, Math.floor(bytes * 0.8)) };
 }
+
+/** The byte size of one part of a listing (links, a graph walk, `delta`), which names its own next part: the most any answer holds, or null when it is never cut. */
+export async function listingBytes(ctx: Parameters<typeof answerBytes>[0]): Promise<number | null> {
+  return answerBytes(ctx, { limit: 1 });
+}
+
+/** Room in such a listing for its cursor, and for the headings, times and notices beside the rows. */
+export const LISTING_AROUND_BYTES = 3_000;
+
+export const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? '', 'utf8');
+
+/** As many of the first ones as have room, and at least one. */
+export function howManyFit(items: readonly unknown[], room = MAX_ANSWER_BYTES, cost: (item: never) => number = bytesOf): number {
+  let [n, used] = [0, 2];
+  for (; n < items.length; n++) {
+    used += cost(items[n] as never) + 1;
+    if (used > room && n > 0) break;
+  }
+  return n;
+}

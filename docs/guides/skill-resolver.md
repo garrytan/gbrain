@@ -676,6 +676,11 @@ every-turn pins join the brief too. gbrain records each session by OpenClaw's du
 `~/.gbrain/openclaw-session-briefs.jsonl`, so a gateway restart or a retried
 run never repeats the brief; a new session (`/new`, a reset) gets a new one.
 
+**A conversation that starts over.** Within one conversation a skill is
+offered once. After `/new`, `/reset`, OpenClaw's daily or idle reset, or a
+compaction, gbrain forgets what it offered there, and the same question gets
+the same skill again. OpenClaw keeps the session key across all of these.
+
 ## Pi extension
 
 Pi runs extensions inside its own Node process, so the resolver goes there as
@@ -1545,7 +1550,8 @@ worker while that is still loading, which delays suggestions after a start on a
 busy machine, and before version 24 the first turn after a gateway start is
 slower and may get no suggestions, and before version 25 a turn OpenClaw retries
 after its first skill lookup failed can carry the session-start brief or the
-suggestions twice. This happens when only the state was refreshed
+suggestions twice, and before version 26 a new conversation (`/new`, a reset)
+gets no suggestion the old one already had. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

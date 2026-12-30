@@ -329,3 +329,38 @@ fn a_brain_whose_first_start_was_cut_short_starts() {
     println!("{stop} steps");
     assert!(stop > 10);
 }
+
+/// Walking through a big store takes a minute, so what one start has found out the next one knows, however the first one ended.
+#[test]
+fn a_store_is_walked_through_once_at_most() {
+    const COUNTERS: redb::TableDefinition<&str, u64> = redb::TableDefinition::new("counters");
+    let dir = Dir::new("walked-once");
+    let (now, cut) = (dir.at("now"), dir.at("cut"));
+    let walks = |at: &Path| {
+        let io = Arc::<Io>::default();
+        let e = Engine::with(at, &options(&io)).unwrap();
+        // As if the power went while it's open.
+        copy(at, &cut);
+        drop(e);
+        copy(&cut, at);
+        io.walks.load(Relaxed)
+    };
+    assert_eq!([walks(&now), walks(&now)], [0, 0]);
+    // From a version before this one, and then from a program that never saved what it found.
+    for (format, first) in [(11, 0), (12, 1)] {
+        let db = redb::Database::open(now.join("records.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        (tx.open_table(COUNTERS).unwrap())
+            .insert("format", format)
+            .unwrap();
+        tx.commit().unwrap();
+        if first == 1 {
+            copy(&now, &cut);
+            drop(db);
+            copy(&cut, &now);
+        } else {
+            drop(db);
+        }
+        assert_eq!([walks(&now), walks(&now)], [first, 0], "format {format}");
+    }
+}
