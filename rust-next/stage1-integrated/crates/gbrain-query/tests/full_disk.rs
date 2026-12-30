@@ -92,6 +92,16 @@ fn fill(disk: &Path, room: u64) {
     let _ = Command::new("fallocate").args(["-l", &free.saturating_sub(room).max(4096).to_string()]).arg(disk.join("filler")).output().unwrap();
 }
 
+fn mount(d: &Folder) -> PathBuf {
+    let disk = d.0.join("disk");
+    std::fs::create_dir_all(&disk).unwrap();
+    run("truncate", &d.0, &["-s", "300M", "image"]);
+    let me = run("id", &d.0, &["-u"]);
+    run("mkfs.ext4", &d.0, &["-q", "-m", "0", "-E", &format!("root_owner={0}:{0}", me.trim()), "image"]);
+    run("sudo", &d.0, &["-n", "mount", "-o", "loop", "image", "disk"]);
+    disk
+}
+
 #[test]
 fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room() {
     if std::env::var_os("GBRAIN_POWER").is_none() {
@@ -99,12 +109,8 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
     }
     let rounds: usize = std::env::var("ROUNDS").map_or(16, |n| n.parse().unwrap());
     let d = Folder(std::env::temp_dir().join(format!("gbrain-full-{}", std::process::id())));
-    let disk = &d.0.join("disk");
-    std::fs::create_dir_all(disk).unwrap();
-    run("truncate", &d.0, &["-s", "300M", "image"]);
-    let me = run("id", &d.0, &["-u"]);
-    run("mkfs.ext4", &d.0, &["-q", "-m", "0", "-E", &format!("root_owner={0}:{0}", me.trim()), "image"]);
-    run("sudo", &d.0, &["-n", "mount", "-o", "loop", "image", "disk"]);
+    std::fs::create_dir_all(&d.0).unwrap();
+    let disk = &mount(&d);
 
     let repo = disk.join("team");
     std::fs::create_dir_all(&repo).unwrap();
@@ -248,4 +254,63 @@ fn a_full_disk_loses_no_confirmed_save_and_the_brain_goes_on_once_there_is_room(
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), all, "a save is in Git twice");
+}
+
+/// Backups on a disk of their own that fills up: the oldest go, the newest whole one never does, and the brain doesn't notice.
+#[test]
+fn a_backup_that_finds_no_room_gives_up_old_ones_and_never_the_last() {
+    use gbrain_query::{backup, brain::Brain};
+    use gbrain_records::backups::Room;
+    if std::env::var_os("GBRAIN_POWER").is_none() {
+        return println!("skipped: GBRAIN_POWER isn't set");
+    }
+    let d = Folder(std::env::temp_dir().join(format!("gbrain-full-backups-{}", std::process::id())));
+    std::fs::create_dir_all(&d.0).unwrap();
+    let disk = mount(&d);
+    let repo = d.0.join("team");
+    std::fs::create_dir_all(&repo).unwrap();
+    run("git", &repo, &["init", "-q", "-b", "main", "."]);
+    std::fs::write(d.0.join("sources.json"), json!([{ "source": "team", "root": repo, "branch": "main" }]).to_string()).unwrap();
+    std::fs::write(d.0.join("changes.jsonl"), json!({ "change": { "PutSource": { "id": "team" } } }).to_string()).unwrap();
+    std::fs::write(d.0.join("vectors.jsonl"), "").unwrap();
+    run(PROGRAM, &d.0, &["create", "brain", "--columns", r#"{"m":2}"#, "--sources", "sources.json"]);
+    run(PROGRAM, &d.0, &["load", "brain", "--changes", "changes.jsonl", "--vectors", "vectors.jsonl"]);
+    let (at, to) = (d.0.join("brain"), disk.join("kept"));
+    let names = || -> Vec<String> { backup::list(&to).unwrap()["backups"].as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap().into()).collect() };
+    let mut state = 1_u64;
+    // 60 MB that nothing can be saved on, in a file that the brain's folder has.
+    let mut other = || {
+        let mut bytes = Vec::with_capacity(60 << 20);
+        while bytes.len() < 60 << 20 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            bytes.extend_from_slice(&state.to_le_bytes());
+        }
+        std::fs::write(at.join("chats.json"), bytes).unwrap();
+    };
+    let brain = Brain::open(&at).unwrap();
+    for (room, most) in [(Room::Bytes(0), 4), (Room::Bytes(30 << 20), 3)] {
+        for _ in 0..7 {
+            other();
+            let said = brain.back_up_into(&at, &to, 7, room, "test").unwrap();
+            assert_eq!(names()[0], said["backup"]["name"].as_str().unwrap());
+            assert!((1..=most).contains(&names().len()), "{said}");
+        }
+    }
+    // Somebody else fills the disk.
+    let before = names();
+    for (round, room) in [Room::Bytes(0), Room::Usual, Room::Bytes(0)].into_iter().enumerate() {
+        fill(&disk, [0, 3 << 20, 300 << 10][round]);
+        other();
+        let why = brain.back_up_into(&at, &to, 7, room, "test").unwrap_err().to_string();
+        assert!(why.contains("no_room_for_a_backup"), "{why}");
+        assert_eq!(names(), before[..1], "the newest is there");
+        std::fs::remove_file(disk.join("filler")).unwrap();
+    }
+    let files = std::fs::read_dir(&to).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().ends_with(".pieces")).count();
+    assert!(files <= 2, "nothing is left of those that failed: {files}");
+    drop(brain);
+    let (_, said) = backup::restore(&to, None, &d.0.join("again")).unwrap();
+    assert_eq!(said["from"].as_str(), Some(before[0].as_str()));
 }

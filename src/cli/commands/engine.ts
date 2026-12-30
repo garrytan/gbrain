@@ -34,6 +34,11 @@ export async function run(args: string[]): Promise<void> {
     setCliExitVerdict(await runEngineMove(args[0], args.slice(1)));
     return;
   }
+  if (args[0] === 'backup' || args[0] === 'restore') {
+    const { runEngineBackup } = await import('../../commands/engine-backup.ts');
+    setCliExitVerdict(await runEngineBackup(args[0], args.slice(1)));
+    return;
+  }
   const { runEngineStatus } = await import('../../commands/engine-status.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   const cliBrain = getCliOptions().brain;

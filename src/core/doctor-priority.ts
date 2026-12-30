@@ -50,7 +50,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
-  'rust_embeddings', 'rust_files', 'rust_upkeep',
+  'rust_backup', 'rust_embeddings', 'rust_files', 'rust_upkeep',
   'abandoned_threads', 'access_audience_members', 'access_labelled_only_members', 'access_members_read_lineage',
   'access_owner_reads_restricted', 'access_page_readers_backfill', 'access_pages_read_by_nobody',
   'access_policy_invalid', 'access_policy_pending', 'access_policy_store_mismatch', 'access_policy_widening_held',

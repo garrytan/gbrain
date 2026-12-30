@@ -6,7 +6,7 @@ use crate::files::{self, Head, OnDisk, Pages, Went};
 use crate::follow::{Commit, File, Followed};
 use crate::log::{self, Log};
 use crate::rows::{Change, Saving};
-use crate::store::{Error, Reader, Result, Store, WriteTables, Writer, hex, json, refuse};
+use crate::store::{Error, Reader, Result, Snapshot, Store, WriteTables, Writer, hex, json, refuse};
 use redb::Durability;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -580,6 +580,10 @@ impl Inner {
             })
         })?;
         Ok(any)
+    }
+    /// The store and the saves that wait, with no save between the two.
+    pub(crate) fn now_and_waiting(&self) -> (Result<Snapshot<'_>>, AllWaiting) {
+        self.store.between_saves(|| (self.store.snapshot(), self.waiting.lock().unwrap().clone()))
     }
 
     /// What the saves that wait say, without a copy of them.

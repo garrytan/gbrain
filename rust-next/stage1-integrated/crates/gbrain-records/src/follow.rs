@@ -682,17 +682,20 @@ impl Writer<'_> {
             if let Some(n) = new.kept["row_num"].as_u64() {
                 rows.insert(n, id);
             }
-            // The file says of it what it said when it was copied.
+            // The file says of it what it said when it was copied, but for a reason to forget it. That isn't in the print.
             if let Some((id, old)) = &found
                 && still_says(&old.kept, &print)
             {
+                let mut now = old.clone();
                 if new.is_private() && !old.is_private() {
-                    let new = Fact {
-                        visibility: new.visibility,
-                        updated_lsn: lsn,
-                        ..old.clone()
-                    };
-                    self.put(*id, 0, &new)?;
+                    now.visibility = new.visibility;
+                }
+                if fact.says_forgotten() && !old.says_forgotten() {
+                    now.kept["context"] = fact.kept["context"].clone();
+                }
+                if now != *old {
+                    now.updated_lsn = lsn;
+                    self.put(*id, 0, &now)?;
                 }
                 continue;
             }
