@@ -27,7 +27,7 @@ export interface QueueHealthSpec {
   oldWaitingHours: number;
   /** The look-back of the watchdog-kill and prompt_too_long counts, in hours. */
   windowHours: number;
-  /** An active job is stalled-forever when it started more than this many hours ago. */
+  /** An active job is stalled-forever when it started more than this many hours ago, unless its lease is live and its own deadline lies ahead (#14737). */
   stalledAfterHours: number;
 }
 
@@ -53,6 +53,8 @@ export async function readQueueHealthSignals(tx: Raw, spec: QueueHealthSpec): Pr
           WHERE status = 'active'
             AND started_at IS NOT NULL
             AND started_at < now() - interval '1 hour'
+            AND (lock_until IS NULL OR lock_until < now()
+                 OR COALESCE(timeout_at, started_at + interval '1 hour') < now())
           ORDER BY started_at ASC
           LIMIT 5`,
     );

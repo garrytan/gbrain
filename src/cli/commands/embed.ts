@@ -9,6 +9,7 @@ import { writeCliError } from '../cli-error.ts';
 import { type EmbedBackfillPlan } from '../../core/embed-consent.ts';
 import { jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { getCliOptions, lastBackgroundJob } from '../../core/cli-options.ts';
+import { withEmbedRunBreaker } from '../../core/embed-run-breaker.ts';
 import { BUDGET_STOP_EXIT_CODE } from '../../core/exit-codes.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { Authorization } from '../../core/consent.ts';
@@ -40,12 +41,13 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   // result, so a run where every chunk failed to embed still exited 0
   // and cron/CI/health gates read total silence as success. Surface
   // non-zero on failures > 0. (undefined = backgrounded via --background.)
-  let embedResult = await runEmbed(engine, args, SELECTED_CONFIG_BY_ENGINE.get(engine) ?? null, consent);
+  const embed = (approved: typeof consent) => withEmbedRunBreaker(() => runEmbed(engine, args, SELECTED_CONFIG_BY_ENGINE.get(engine) ?? null, approved));
+  let embedResult = await embed(consent);
   while (embedResult && 'reason' in embedResult && embedResult.reason === 'ask_first') {
     process.stderr.write('[embed] More text needs embedding than first counted, so nothing was sent yet.\n');
     consent = await authorizeEmbed(engine, args);
     if (!consent) return;
-    embedResult = await runEmbed(engine, args, SELECTED_CONFIG_BY_ENGINE.get(engine) ?? null, consent);
+    embedResult = await embed(consent);
   }
   // #6803: large pages waiting for embedding approval left the stale queue; say so (informational, never a failure).
   if (embedResult && args.includes('--stale') && !args.some(a => a === '--images' || a === '--facts' || a === '--held')) {

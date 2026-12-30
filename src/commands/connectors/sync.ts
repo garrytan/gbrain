@@ -16,7 +16,7 @@ import type { CliDispatchContext } from '../../cli/command-table.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { createProgress } from '../../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../../core/cli-options.ts';
-import { runConnectorSync } from '../../core/connectors/sync.ts';
+import { isFailedConnectorSync, runConnectorSync } from '../../core/connectors/sync.ts';
 import type { ConnectorSyncResult } from '../../core/connectors/sync.ts';
 import { connectorProviderNames, isConnectorProviderName } from '../../core/connectors/registry.ts';
 import { loadCredential } from '../../core/connectors/credentials.ts';
@@ -153,6 +153,7 @@ export async function runConnectorSyncCmd(engine: BrainEngine, args: string[], d
       });
       results.push(r);
       reporter.finish();
+      if (isFailedConnectorSync(r)) setCliExitVerdict(1);
       if (!flags.json) printResult(r, sourceId);
     } catch (e) {
       reporter.finish();

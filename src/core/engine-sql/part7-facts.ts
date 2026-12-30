@@ -14,7 +14,7 @@ export async function stampConversationSourceWindows(exec: SqlExecutor, pairs: r
 }
 export async function deleteConversationOutcomeRows(exec: SqlExecutor, sourceId: string, slug: string): Promise<Array<{ id: number }>> {
   return exec.executeRaw(`DELETE FROM facts
-      WHERE source_id=$1 AND source_markdown_slug=$2 AND source = ANY($3::text[]) RETURNING id`, [sourceId, slug, [...AUDIT_ROW_SOURCES]]);
+      WHERE source_id=$1 AND source_markdown_slug=$2 AND source = ANY($3::text[]) AND (expired_at IS NULL OR row_num IS NOT NULL) RETURNING id`, [sourceId, slug, [...AUDIT_ROW_SOURCES]]);
 }
 export async function maxConversationRowNum(exec: SqlExecutor, sourceId: string, slug: string): Promise<number | string | null> {
   const [row] = await exec.executeRaw<{ n: number | string | null }>('SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
@@ -23,7 +23,7 @@ export async function maxConversationRowNum(exec: SqlExecutor, sourceId: string,
 /** A fact this makes private keeps when in `write_origin.narrowed`, so `gbrain repair conversation-run` can name it. */
 export async function narrowConversationExpiredCopies(exec: SqlExecutor, sourceId: string, slug: string, facts: readonly string[]): Promise<void> {
   await exec.executeRaw(`UPDATE facts SET visibility='private', write_origin=COALESCE(write_origin, '{}'::jsonb) || jsonb_build_object('narrowed', now()) WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
+    AND source LIKE 'cli:extract-conversation-facts%' AND visibility = 'world'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, [...facts]]);
 }
 /** A fact this replaces keeps its slot and the time in `write_origin.replaced`, so `gbrain repair conversation-run` can give it back. */
@@ -37,7 +37,7 @@ export async function clearConversationPageFacts(exec: SqlExecutor, sourceId: st
   }
   const params = [sourceId, slug, [...AUDIT_ROW_SOURCES]];
   await exec.executeRaw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
-  const [audit] = await exec.executeRaw<{ count: string }>(`WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) RETURNING 1)
+  const [audit] = await exec.executeRaw<{ count: string }>(`WITH del AS (DELETE FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source = ANY($3::text[]) AND (f.expired_at IS NULL OR f.row_num IS NOT NULL) RETURNING 1)
     SELECT COUNT(*)::text AS count FROM del`, params);
   const [expired] = await exec.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), write_origin=COALESCE(f.write_origin, '{}'::jsonb) || jsonb_build_object('replaced', jsonb_strip_nulls(jsonb_build_object('at', now(), 'dimension', f.dimension, 'value', f.value, 'value_hash', f.value_hash, 'dim_status', f.dim_status))), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
     WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) AND NOT COALESCE(f.trust_tier, '') = 'user_confirmed' RETURNING 1)
