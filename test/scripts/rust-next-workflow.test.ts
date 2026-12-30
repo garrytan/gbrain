@@ -54,7 +54,7 @@ describe('rust-next.yml path scoping and durability jobs', () => {
   });
 
   test('moves brains on PGLite and on Postgres', () => {
-    const move = workflow.jobs['linux-move'] as Job & { strategy?: { matrix?: { database?: string[] } }; services?: Record<string, unknown>; steps?: Array<Step & { env?: Record<string, string> }> };
+    const move = workflow.jobs['linux-move'] as Omit<Job, 'steps'> & { strategy?: { matrix?: { database?: string[] } }; services?: Record<string, unknown>; steps?: Array<Step & { env?: Record<string, string> }> };
     expect(move?.strategy?.matrix?.database).toEqual(['pglite', 'postgres']);
     expect(Object.keys(move?.services ?? {})).toEqual(['postgres']);
     expect(move?.steps?.find(s => s.run?.includes('rust-next-move-engine'))?.env?.GBRAIN_TEST_COPY_DATABASE_URL).toContain("matrix.database == 'postgres'");
