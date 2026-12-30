@@ -12,13 +12,14 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { exactNumbers } from '../../src/core/brain-copy/exact-numbers.ts';
 import { FATES } from '../../src/core/brain-copy/tables.ts';
 import { ask, rustNextConfig } from '../../src/cli/rust-next/client.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { LATEST_VERSION } from '../../src/core/migrate.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { fillBrain } from './brain-with-everything.ts';
+import { fillBrain, LONG_NUMBERS_SAID } from './brain-with-everything.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -142,6 +143,7 @@ async function work(home: string): Promise<void> {
   await edit('notes/salary', t => `${t}\nMore payroll.\n`, 'work');
   await edit('notes/long', t => `${t}\nAnd more.\n`);
   await edit('people/held', makePrivate);
+  await edit('notes/exact', t => t.replace('It was counted.', 'It was counted again.'));
   await edit('notes/cut', t => t.replace('And more.', 'And\u2028more\u2029again.'));
   await put('notes/new-cut', '---\ntitle: "New\u2028cut"\n---\n\nNew,\u2028and cut.\n');
   await put('notes/new', '# Brand new\n\nThe new page.\n');
@@ -176,6 +178,15 @@ async function expectTheWork(home: string): Promise<void> {
   expect(page('meetings/secret')).toMatchObject({ visibility: 'private', compiled_truth: expect.stringContaining('is lit') });
   expect(page('notes/salary', 'work').compiled_truth).toContain('More payroll.');
   expect(page('people/held').visibility).toBe('private');
+  expect(page('notes/exact').compiled_truth).toContain('counted again');
+  const [changed, same, ...was] = (await sql(home, `SELECT frontmatter::text AS f FROM pages WHERE slug IN ('notes/exact', 'notes/numbers') ORDER BY slug`)).concat(
+    await sql(home, `SELECT v.frontmatter::text AS f FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.slug = 'notes/exact'`)).map(r => r.f as string);
+  expect(JSON.parse(exactNumbers(changed!))).toMatchObject(LONG_NUMBERS_SAID);
+  // What nobody changed is as it was, and still a number.
+  expect(same).toContain('"id": 1234567890123456789, "of": [{"deep": -9223372036854775807}, 9007199254740991]');
+  expect(was.length).toBeGreaterThan(1);
+  // gbrain saves these versions itself, and it reads a fraction as JavaScript does.
+  for (const f of was) expect(JSON.parse(exactNumbers(f))).toMatchObject({ ...LONG_NUMBERS_SAID, share: expect.anything() });
   expect(page('notes/cut')).toMatchObject({ compiled_truth: 'One half\u2028and the other.\u2029\nAnd\u2028more\u2029again.', timeline: expect.stringContaining('Cut\u2028in two.') });
   expect(page('notes/new-cut').compiled_truth.trim()).toBe('New,\u2028and cut.');
   expect(page('notes/new')).toMatchObject({ visibility: null, compiled_truth: expect.stringContaining('The new page.') });

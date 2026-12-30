@@ -126,6 +126,31 @@ for (const kind of testBackends()) describe(`#11492 content_sanity_audit_recent 
     expect((await runAuditRecent(engine)).status).toBe('warn');
   }));
 
+  test('#14818: the size of a page gbrain keeps facts on is told, not warned about; every other event on it still counts', () => withAuditDir(async () => {
+    const ledgers = ['memory/unattributed', 'people/memory/unattributed', 'memory/scope', 'memory/members/alice-example'];
+    for (const slug of ledgers) {
+      logPureOversizeWarns(slug, 'default', 30);
+      await engine.executeRaw(`INSERT INTO pages (slug, source_id, title, type, compiled_truth, timeline, content_hash)
+        VALUES ($1, 'default', 'Facts', 'note', repeat('a', 60000), '', 'h')`, [slug]);
+    }
+    const facts = await runAuditRecent(engine);
+    expect(facts.status).toBe('ok');
+    expect(facts.message).toContain('Not counted: 120 size notice(s)');
+
+    logPureOversizeWarns('notes/big', 'default', 12);
+    const mixed = await runAuditRecent(engine);
+    expect(mixed.status).toBe('ok');
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, title, type, compiled_truth, timeline, content_hash)
+      VALUES ('notes/big', 'default', 'Big', 'note', repeat('a', 60000), '', 'h')`);
+    const big = await runAuditRecent(engine);
+    expect(big.status).toBe('warn');
+    expect(big.message).toMatch(/^12 events /);
+
+    const refused = assessContentSanity({ compiled_truth: 'x'.repeat(600_000), timeline: '', title: 'Facts' });
+    logContentSanityAssessment('memory/scope', 'default', refused, { disposition: 'soft_block' });
+    expect((await runAuditRecent(engine)).message).toMatch(/^13 events /);
+  }));
+
   test('only 64 distinct inline boundary pages are probed per run; the rest remain active', () => withAuditDir(async () => {
     await engine.setConfig('content_sanity.bytes_warn', '100');
     for (let i = 1; i <= 74; i++) logPureOversizeWarns(`notes/cap-${i}`, 'default', 1, 101, 100);

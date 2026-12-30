@@ -37,7 +37,7 @@ import { redactKeptClaims } from './kept-claims.ts';
 import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
 import { passOn, settleDroppedFiles, sortDroppedFiles, type DroppedFile, type SortedFiles } from './stored-files.ts';
 import { noteErased } from './kept-orders.ts';
-import { FORGET_KEPT_PAGE } from '../connectors/owner-labels.ts';
+import { KEPT_CONTACT_PAGES, keptMarkSql, keptPageSql } from '../connectors/owner-labels.ts';
 import { purgedItemMarks, readAllAgain } from '../connectors/purged-item.ts';
 import { isConnectorSourceKind } from './connector-kinds.ts';
 import { readManagedMode } from './managed-mode.ts';
@@ -571,8 +571,10 @@ export async function deletePurgedPage(tx: BrainEngine, input: { sourceId: strin
   Promise<{ shas: string[]; removed: Record<string, number> }> {
   const { sourceId, slug, pageId } = input;
   const has = (store: SweptStore) => !input.present || input.present.has(store);
+  // One that somebody writes at its address later is his own, whatever contact it names.
+  await tx.executeRaw(`UPDATE sources s SET config = jsonb_set(s.config, '{${KEPT_CONTACT_PAGES}}', (s.config->'${KEPT_CONTACT_PAGES}') - ${keptMarkSql('p')})
+    FROM pages p WHERE p.id = $1 AND s.id = p.source_id AND ${keptPageSql('p')}`, [pageId]);
   if (input.origin) await writeOriginDeletedMarker(tx, { sourceId, page: { id: pageId, slug, source_path: input.origin.source_path } });
-  await tx.executeRaw(FORGET_KEPT_PAGE, [pageId]);
   const { shas, ...removed } = await deletePageWithSegments(tx, sourceId, slug, pageId, input.claims, input.sharedFacts);
   if (has('retrieval_event_pages')) Object.assign(removed, await scrubPurgedSlugs(tx, sourceId, [slug]));
   if (has('mention_gazetteer_entries')) Object.assign(removed, await scrubPurgedNameStores(tx, sourceId, [slug]));

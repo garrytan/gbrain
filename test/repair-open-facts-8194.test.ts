@@ -32,7 +32,10 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { registerLocalWriter, readLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
+import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { FENCE_GROUP_MAX } from '../src/core/repair/open-facts.ts';
 import { REPAIR_KINDS, resolveRepairScope, runRepair } from '../src/core/repair/core.ts';
 import { AUTO_REPAIR_REGISTRY, EXPLICIT_REPAIR_REGISTRY, REPAIR_REGISTRY, explicitRepairNotices, repairSpec } from '../src/core/repair/registry.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
@@ -762,3 +765,173 @@ describe('test 18: a lapsed fact stays private, and a fence in the timeline open
   }
 });
 
+
+/** #14900: a transcript lane's fact in a page's table was opened in the database only, so the next save closed it. */
+describe('repair open-facts: a transcript lane\'s fact follows its page', () => {
+  const lane = 'sweep:corpus', cls = ['--class', `unpaged:${lane}`], claim = 'Orchardline lane fact';
+  const lanePage = (rows: Row[], from: string, front = '') => pageText('companies/lane-example', front, rows).replaceAll('| fixture |', `| ${from} |`);
+  const slug = 'companies/lane-example';
+  const editPage = async (b: Brain) => {
+    const { revision } = await run(b.local, 'get_page', { slug });
+    const [stored] = await b.engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE source_id=$1 AND slug=$2', [b.sourceId, slug]);
+    await run(b.local, 'put_page', { slug, expected_revision: revision, content: `---\ntype: company\ntitle: ${slug}\n---\n\n${stored!.body.replace('Orchardline body.', 'Orchardline body, edited.')}\n` });
+  };
+
+  for (const managed of [false, true]) {
+    test(`a fact the table states stays open after the next save, one it lacks opens too, and undo closes both (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) for (const from of [lane, 'cli:extract-conversation-facts:example']) {
+        const b = await brain(engine, managed);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private'], [2, 'Orchardline fixture row', 'private']], from).replace(new RegExp(`(Orchardline fixture row.*)${from}`), '$1fixture') });
+        const [stated] = await facts(b, claim);
+        expect([stated!.row_num, stated!.source, stated!.visibility]).toEqual([1, from, 'private']);
+        const numbered = await dbOnly(b, 'Orchardline numbered fact of no table', slug, { source: from });
+        await coordinated(b, 'UPDATE facts SET row_num=70 WHERE id=$1', [numbered]);
+        const { applied } = await previewAndApply(b, ['--class', `unpaged:${from}`]);
+        expect([applied!.failed, applied!.complete]).toEqual([[], true]);
+        const open = async () => (await b.engine.executeRaw<{ id: number }>(`SELECT id::int AS id FROM facts WHERE source_id=$1 AND visibility='world' AND expired_at IS NULL ORDER BY id`, [b.sourceId])).map(f => f.id);
+        expect(await open()).toEqual([stated!.id, numbered]);
+        await editPage(b);
+        expect(await open()).toEqual([stated!.id, numbered]);
+        expect([(await fenceCell(b, slug, 1))?.visibility, (await fenceCell(b, slug, 2))?.visibility]).toEqual(['world', 'private']);
+        const undo = await openFacts(b, ['--undo', applied!.details.ledger as string]);
+        await openFacts(b, ['--undo', applied!.details.ledger as string, '--apply', '--expect', undo.preview_hash]);
+        expect(await open()).toEqual([]);
+        expect((await fenceCell(b, slug, 1))?.visibility).toBe('private');
+      }
+    }), 180_000);
+
+    test(`a fact on a private page, or on one closed after the preview, stays closed (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const closed = await brain(engine, managed);
+        await run(closed.local, 'put_page', { slug, content: lanePage([[1, claim, 'private']], lane, 'access: private\n') });
+        expect((await previewAndApply(closed, cls)).planned.listing ?? []).toEqual([]);
+        expect((await facts(closed, claim)).map(f => f.visibility)).toEqual(['private']);
+
+        const b = await brain(engine, managed);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private']], lane) });
+        const planned = await preview(b, cls);
+        expect(planned.listing).toHaveLength(1);
+        await coordinated(b, `UPDATE pages SET frontmatter = frontmatter || '{"access":"private"}'::jsonb WHERE source_id=$1 AND slug=$2`, [b.sourceId, slug]);
+        const applied = await openFacts(b, ['--created-before', CUT, ...cls, '--apply', '--expect', planned.preview_hash]);
+        expect(applied.outcomes).toEqual({ fact_left_private: 1 });
+        expect((await facts(b, claim)).map(f => f.visibility)).toEqual(['private']);
+        expect((await fenceCell(b, slug, 1))?.visibility).toBe('private');
+      }
+    }), 180_000);
+
+    test(`a run stopped after any of its writes leaves none out, opening or closing (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) for (const stop of [3, 4, 5]) {
+        const b = await brain(engine, managed), stated = Array.from({ length: 401 }, (_, i): Row => [i + 1, `${claim} ${i + 1}`, 'private']);
+        await run(b.local, 'put_page', { slug, content: lanePage(stated, lane) });
+        const loose = await dbOnly(b, 'Orchardline lane fact of no table', slug, { source: lane });
+        const visible = async () => (await engine.executeRaw<{ visibility: string; n: number }>('SELECT visibility, count(*)::int AS n FROM facts WHERE source_id=$1 AND expired_at IS NULL GROUP BY 1', [b.sourceId])).map(r => ({ ...r }));
+        const whole = async (args: string[]) => {
+          const first = await openFacts(b, [...args, '--limit', String(stop)]);
+          return first.complete ? first : openFacts(b, args);
+        };
+        const planned = await preview(b, cls);
+        expect(planned.affected).toBe(6);
+        const applied = await whole(['--created-before', CUT, ...cls, '--apply', '--expect', planned.preview_hash]);
+        expect([applied.failed, applied.complete, await visible()]).toEqual([[], true, [{ visibility: 'world', n: 402 }]]);
+        const undo = await openFacts(b, ['--undo', applied.details.ledger]);
+        expect(undo.details.listed).toBe(402);
+        const undone = await whole(['--undo', applied.details.ledger, '--apply', '--expect', undo.preview_hash]);
+        expect([undone.failed, undone.complete, await visible()]).toEqual([[], true, [{ visibility: 'private', n: 402 }]]);
+        expect((await facts(b, 'Orchardline lane fact of no table')).map(f => f.id)).toEqual([loose]);
+      }
+    }), 240_000);
+
+    if (managed) test('undo closes a fact whose write was still pending when the run stopped and had committed when it resumed', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private']], lane) });
+        const planned = await preview(b, cls), args = ['--created-before', CUT, ...cls, '--apply', '--expect', planned.preview_hash];
+        const open = async () => (await engine.executeRaw(`SELECT id FROM facts WHERE source_id=$1 AND visibility='world' AND expired_at IS NULL`, [b.sourceId])).length;
+        installFaultHook(async point => { if (point === 'consumer:prepared') await Bun.sleep(1_500); });
+        let stopped: Record<string, any>;
+        __setMaintenanceWriteWaitForTests(100);
+        try { stopped = await withEnv({ GBRAIN_WRITE_WAIT_MS: '100' }, () => openFacts(b, args)); } finally { __setMaintenanceWriteWaitForTests(null); installFaultHook(undefined); }
+        expect(stopped.complete).toBe(false);
+        for (let i = 0; i < 200 && !await open(); i++) await Bun.sleep(50);
+        const resumed = await openFacts(b, args);
+        expect([resumed.complete, await open()]).toEqual([true, 1]);
+        const undo = await openFacts(b, ['--undo', resumed.details.ledger]);
+        await openFacts(b, ['--undo', resumed.details.ledger, '--apply', ...(undo.preview_hash ? ['--expect', undo.preview_hash] : [])]);
+        expect(await open()).toBe(0);
+      }
+    }), 180_000);
+
+    test(`undo closes a fact whose page's table can no longer be edited, and says the table still states it (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private'], [2, 'Orchardline fixture row', 'private']], lane) });
+        const { planned, applied } = await previewAndApply(b, cls);
+        expect(planned.warnings.join(' ')).not.toContain('cannot be edited');
+        await coordinated(b, `UPDATE pages SET compiled_truth=replace(compiled_truth, '| 2 |', '| two |') WHERE source_id=$1 AND slug=$2`, [b.sourceId, slug]);
+        const undo = await openFacts(b, ['--undo', applied!.details.ledger as string]);
+        expect(undo.warnings.join(' ')).toContain(`The facts table of ${slug} cannot be edited here`);
+        await openFacts(b, ['--undo', applied!.details.ledger as string, '--apply', '--expect', undo.preview_hash]);
+        expect((await facts(b, claim)).map(f => f.visibility)).toEqual(['private']);
+      }
+    }), 180_000);
+
+    test(`undo closes a fact an older version opened in the database only (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private']], lane) });
+        const { applied } = await previewAndApply(b, cls);
+        await coordinated(b, `UPDATE pages SET compiled_truth=replace(compiled_truth, '| world |', '| private |') WHERE source_id=$1 AND slug=$2`, [b.sourceId, slug]);
+        const undo = await openFacts(b, ['--undo', applied!.details.ledger as string]);
+        await openFacts(b, ['--undo', applied!.details.ledger as string, '--apply', '--expect', undo.preview_hash]);
+        expect((await facts(b, claim)).map(f => f.visibility)).toEqual(['private']);
+      }
+    }), 180_000);
+  }
+});
+
+/** #11880: every row of a page's table went in one write, which ran past a publication's 5 s per statement. */
+describe('repair open-facts: a page with many facts', () => {
+  const slug = 'companies/many-example', COUNT = 250;
+  const rows = Array.from({ length: COUNT }, (_, i): Row => [i + 1, `Orchardline many fact number ${i + 1}`, 'private']);
+  const stored = (b: Brain) => b.engine.executeRaw<{ id: number; visibility: string }>('SELECT id::int AS id, visibility FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY row_num', [b.sourceId]);
+  const committed = (applied: Record<string, any>) => readFileSync(applied.details.ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(line => line.phase === 'committed');
+
+  for (const managed of [false, true]) {
+    test(`opens and closes again in short writes on a slow database, each fact keeping its id (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      for (const engine of engines) {
+        const b = await brain(engine, managed);
+        await page(b, slug, '', rows);
+        const ids = (await stored(b)).map(f => f.id);
+        expect(ids).toHaveLength(COUNT);
+        await engine.executeRaw(`CREATE FUNCTION slow_fact_move() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFORM pg_sleep(0.025); RETURN NEW; END $f$`);
+        await engine.executeRaw(`CREATE TRIGGER slow_fact_move BEFORE UPDATE OF row_num ON facts FOR EACH ROW WHEN (NEW.source_id = '${b.sourceId}') EXECUTE FUNCTION slow_fact_move()`);
+        try {
+          const { planned, applied } = await previewAndApply(b);
+          expect([applied!.failed, applied!.complete]).toEqual([[], true]);
+          expect(await stored(b)).toEqual(ids.map(id => ({ id, visibility: 'world' })));
+          expect([planned.affected, applied!.applied]).toEqual([3, 3]);
+          expect(committed(applied!).filter(line => line.source_id === b.sourceId).map(line => line.facts.length)).toEqual([FENCE_GROUP_MAX, FENCE_GROUP_MAX, 50]);
+          const undo = await openFacts(b, ['--undo', applied!.details.ledger]);
+          expect(await openFacts(b, ['--undo', applied!.details.ledger, '--apply', '--expect', undo.preview_hash])).toMatchObject({ applied: 3, complete: true, failed: [] });
+          expect((await stored(b)).map(f => f.visibility)).toEqual(ids.map(() => 'private'));
+        } finally { await engine.executeRaw('DROP FUNCTION slow_fact_move CASCADE'); }
+      }
+    }), 240_000);
+  }
+
+  test('a page closed between two of its writes keeps the facts of the later ones closed', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      const b = await brain(engine, true);
+      await page(b, slug, '', rows);
+      const planned = await preview(b);
+      let writes = 0;
+      installFaultHook(async point => {
+        if (point === 'consumer:preparing' && ++writes === 2) await coordinated(b, `UPDATE pages SET frontmatter = frontmatter || '{"access":"private"}'::jsonb WHERE source_id=$1 AND slug=$2`, [b.sourceId, slug]);
+      });
+      let applied: Record<string, any>;
+      try { applied = await openFacts(b, ['--created-before', CUT, '--apply', '--expect', planned.preview_hash]); } finally { installFaultHook(undefined); }
+      expect(applied.outcomes).toEqual({ opened: 1, fact_left_private: 2 });
+      expect((await stored(b)).map(f => f.visibility)).toEqual(rows.map((_, i) => i < FENCE_GROUP_MAX ? 'world' : 'private'));
+    }
+  }), 180_000);
+});
