@@ -67,7 +67,7 @@ fn refuse<T>(why: String) -> Result<T> {
 impl Brain {
     /// Writes a backup into `to` and removes the oldest beyond `keep`. If the disk hasn't the room, the oldest goes first, and the newest whole one never.
     pub fn back_up_into(&self, dir: &Path, to: &Path, keep: usize, room: Room, engine: &str) -> Result<Value> {
-        let (dir, to) = (dir.canonicalize()?, real(to));
+        let (dir, to) = (dir.canonicalize()?, real(&std::path::absolute(to)?));
         if to.starts_with(&dir) {
             return refuse(format!("folder_in_the_brain: {} is in the brain's own folder, and would be lost with it. Give another one", to.display()));
         }
@@ -310,7 +310,7 @@ pub fn restore(from: &Path, name: Option<&str>, dir: &Path) -> Result<(Brain, Va
 /// Where each source's files are from now on.
 fn places(about: &About, from: &Path, dir: &Path) -> Result<Value> {
     let mut places: Vec<Place> = listed(SOURCES, &std::fs::read(dir.join(SOURCES))?)?;
-    let mirror = Mirror::new(&from.join(GIT));
+    let mirror = Mirror::new(&from.canonicalize()?.join(GIT));
     // Two brains in one repository would each commit what the other doesn't know of.
     let is_moved = !about.was_at.join("records.redb").exists();
     let mut roots = Vec::new();

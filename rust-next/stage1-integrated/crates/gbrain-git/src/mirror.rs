@@ -124,7 +124,7 @@ impl Mirror {
         let to = self.folder(&b.format);
         if !to.join("HEAD").exists() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&to)?;
-            output(git(&to).args(["init", "-q", "--bare", "--template=", &format!("--object-format={}", b.format), "."]), b"")?;
+            output(git(&to).args(["init", "-q", "--bare", "--shared=0600", "--template=", &format!("--object-format={}", b.format), "."]), b"")?;
         }
         let all = b.all(also);
         if all.is_empty() {
