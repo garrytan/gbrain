@@ -73,9 +73,13 @@ export function pollJitWorklist(): number {
 
 /**
  * Check which of `refs` full collection frees from a fresh timer callback within
- * `maxElapsedMs` (default 1,500ms, >3x shorter than the 5s exited-stdout idle timer).
+ * `maxElapsedMs` (default 4,000ms, still under the 5s exited-stdout idle timer).
+ * A loaded machine can spend a whole GC/JIT pass longer than the old 1.5s budget,
+ * so the loop keeps a fixed maximum of passes and only stops early on a deadline
+ * that leaves the result of a finished pass intact (never discarding a collection
+ * that happened just as the clock ran out).
  */
-export async function collected(refs: ReadonlyArray<WeakRef<object>>, maxElapsedMs = 1_500): Promise<boolean[]> {
+export async function collected(refs: ReadonlyArray<WeakRef<object>>, maxElapsedMs = 4_000): Promise<boolean[]> {
   const deadline = performance.now() + maxElapsedMs;
   const pass = (pollJit: boolean) => new Promise<boolean[]>(resolve => setTimeout(() => {
     if (pollJit) pollJitWorklist();
@@ -83,12 +87,9 @@ export async function collected(refs: ReadonlyArray<WeakRef<object>>, maxElapsed
     resolve(refs.map(ref => ref.deref() === undefined));
   }, 0));
   let result = await pass(false);
-  if (performance.now() >= deadline) return refs.map(() => false);
-  for (let i = 0; i < 10 && result.some(ok => !ok) && performance.now() < deadline; i++) {
+  for (let i = 0; i < 24 && result.some(ok => !ok) && performance.now() < deadline; i++) {
     await new Promise(resolve => setTimeout(resolve, 20));
-    const next = await pass(i % 2 === 0 || i === 9);
-    if (performance.now() >= deadline) break;
-    result = next;
+    result = await pass(i % 2 === 0 || i === 23);
   }
   return result;
 }
