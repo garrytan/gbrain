@@ -23,7 +23,7 @@ import { checkPostgresCancellationDriver } from './postgres-cancellation.ts';
 import { checkProjectionReadiness } from './projection-readiness.ts';
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry, doctorHealth } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry, doctorHealth } from '../context.ts';
 import { embeddingsDisabled } from '../../../core/embedding-disabled.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from '../../../core/search/embedding-column.ts';
 import { agentFix, checkError, doctorVerify, infoCheck, keylessEnablementFix } from '../check-fix.ts';
@@ -37,7 +37,7 @@ const MISSING_TABLES_DOCS = 'docs/guides/repair.md#missing-tables';
 async function runPgvector(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 4. pgvector extension
   progress.heartbeat('pgvector');
@@ -206,7 +206,7 @@ async function publicSchemaExposure(sql: ReturnType<typeof db.getConnection>): P
 async function runSchemaVersion(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 6. Schema version — also surfaces the #218 state: if schema_version is
   // 0/missing but the DB connected, migrations never ran. That's the same

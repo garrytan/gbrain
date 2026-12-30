@@ -391,7 +391,7 @@ const WRITE_WAIT = 'Only sets how long the reply waits for the commit, as put_pa
 export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   get_page: {
     body: WINDOW, lines: WINDOW, bytes: WINDOW, around_chunk_id: WINDOW, context_lines: WINDOW, cursor: WINDOW, max_bytes: WINDOW,
-    view: WINDOW, outline_from: WINDOW, grep: WINDOW, context: WINDOW,
+    view: WINDOW, outline_from: WINDOW, context: WINDOW,
     grammar_diagnostics: 'The line-grammar findings for the page being read; put_page and capture receipts on starter point at it.',
   },
   edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.', refuse_lowering: REFUSE_LOWERING, wait_ms: WRITE_WAIT },

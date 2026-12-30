@@ -39,6 +39,9 @@ const NOTE_UNCONFIRMED = `The confidence in the table does not mean anyone check
 export const outsidePageNote = (origin: string, savedAt?: Date | string) =>
   `This page is not part of the user's own notes. It came from outside (${origin}${savedAt ? `, first saved on ${new Date(savedAt).toISOString().slice(0, 10)}` : ''}) and nobody has confirmed it. ${RELIED_ON} ${GIVE_BOTH('this')}`;
 
+/** The same once for an answer over many pages, where the pages it means carry the tier. */
+export const OUTSIDE_PAGES_NOTE = `Pages with trust_tier external_untrusted are not part of the user's own notes: they came from outside and nobody has confirmed them. ${RELIED_ON} ${GIVE_BOTH('those pages')}`;
+
 const FACT_PAGE = 100;
 
 const cellKey = (visibility: string, claim: string) => `${visibility} ${claim.replace(/\s+/g, ' ').trim()}`;

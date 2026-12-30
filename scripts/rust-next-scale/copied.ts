@@ -1,16 +1,16 @@
 /**
  * The same made-up brain as one that was copied from another database, without that database: it gives `gbrain-engine copy` the lines that
  * `gbrain engine copy` would. Its links are rows of their own, up to any number.
- * Usage: bun scripts/rust-next-scale/copied.ts <new brain folder> <pages> <links a page> [with embeddings: yes or no] [share of private pages] [seed]
+ * Usage: bun scripts/rust-next-scale/copied.ts <new brain folder> <pages> <links a page> [with embeddings: yes or no] [share of private pages] [seed] [named: people have names]
  */
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { Brain, COPIES, DIMS, MEMBERS, OWNER, Random, SOURCES, vectorOf } from './brain.ts';
 import { COLUMN, ENGINE, seconds } from './engine.ts';
 
-const [dir, count, links, embeddings = 'yes', share = '0', seed = '1'] = process.argv.slice(2);
-if (!dir || !(Number(count) > 0) || !(Number(links) >= 0)) { console.error('usage: bun scripts/rust-next-scale/copied.ts <new brain folder> <pages> <links a page> [yes or no] [share of private pages] [seed]'); process.exit(2); }
-const pages = Number(count), brain = new Brain(pages, Number(seed)), r = new Random(Number(seed) + 17), began = performance.now();
+const [dir, count, links, embeddings = 'yes', share = '0', seed = '1', named = ''] = process.argv.slice(2);
+if (!dir || !(Number(count) > 0) || !(Number(links) >= 0)) { console.error('usage: bun scripts/rust-next-scale/copied.ts <new brain folder> <pages> <links a page> [yes or no] [share of private pages] [seed] [named]'); process.exit(2); }
+const pages = Number(count), brain = new Brain(pages, Number(seed), 1, named === 'named'), r = new Random(Number(seed) + 17), began = performance.now();
 const engine = spawn(ENGINE, ['copy', dir], { stdio: ['pipe', 'ignore', 'inherit'] }), ended = once(engine, 'exit');
 let gone = false;
 engine.once('exit', () => { gone = true; });
@@ -30,13 +30,13 @@ for (let i = 0; i < pages; i++) {
   }
   passages += chunks.length;
   await say([{ page: { id: i + 1, open: !isPrivate, private: isPrivate, file,
-    page: { source: m.source, slug: m.slug, kind: m.slug.split('/')[0], title: m.title, revision: `r${i}`, content_hash: `h${i}`, created_at: '2026-01-02T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', frontmatter: JSON.stringify({ date: '2026-01-02', tags: ['area-1'], ...(isPrivate ? { visibility: 'private' } : {}) }), kept: { postgres: `{"id":${i + 1}}` } },
+    page: { source: m.source, slug: m.slug, kind: m.slug.split('/')[0], title: m.title, revision: `r${i}`, content_hash: `h${i}`, created_at: '2026-01-02T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', frontmatter: JSON.stringify({ date: '2026-01-02', tags: ['area-1'], ...(m.aliases.length > 0 ? { aliases: m.aliases } : {}), ...(isPrivate ? { visibility: 'private' } : {}) }), kept: { postgres: `{"id":${i + 1}}` } },
     body: { truth: body, timeline: '' }, chunks: chunks.map(text => ({ text, source: 'compiled_truth', kept: { postgres: `{"id":${passages}}` } })),
     vectors: embeddings === 'yes' ? { [COLUMN]: chunks.map((text, n) => [n, numbers(vectorOf(text))]) } : {}, versions: [], links: rows, entries: [], takes: [] } }]);
 }
 for (let i = 0; i < pages; i += 10, facts++) {
-  const m = brain.place(i);
-  await say([{ fact: { id: pages + 1 + facts, open: true, fact: { source: m.source, page: i + 1, about: i + 1, subject: m.slug, on: m.slug, text: `It says q${i.toString(36)}xf.`, kind: 'fact', visibility: 'world', confidence: 1, kept: { postgres: '{}' } } } }]);
+  const on = named === 'named' ? Math.floor(r.next() ** 3 * pages) : i, m = brain.place(on);
+  await say([{ fact: { id: pages + 1 + facts, open: true, fact: { source: m.source, page: on + 1, about: on + 1, subject: m.slug, on: m.slug, text: `It says q${i.toString(36)}xf.`, kind: 'fact', visibility: 'world', confidence: 1, kept: { postgres: '{}' } } } }]);
 }
 await say([{ end: {} }]);
 engine.stdin.end();

@@ -33,13 +33,13 @@ import { BACKUP_SIZE_WARN_RATIO, PHYSICAL_COPY_RUNBOOK, estimatedTarBytes, forma
 import type { Check } from '../../doctor.ts';
 import { classifyPgAccessError } from '../../../core/pg-access-classify.ts';
 import { dbRepairRecurrenceCheck } from './engine-fit.ts';
-import { STOP_DOCTOR, connectedEngine, cheapTier, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { STOP_DOCTOR, connectedEngine, entryChecks, cheapTier, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { DoctorBudgetError, budgetUnknownCheck } from '../budget.ts';
 import { isRustNext } from '../../../core/rust-next/kind.ts';
 
 async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
   const { args, engine, fastMode, progress } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 3d. PGLite data-dir diagnosis (WAL-repair wave) + scratch-store probe
   // (#2674). The data-dir check re-derives the failure state from DISK (the

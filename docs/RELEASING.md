@@ -1620,20 +1620,46 @@ flipping the repo-wide "send secrets to fork PRs" toggle, both broaden
 secret distribution to every fork PR from that account or any fork. Moving
 the branch keeps secret scope tight to just the one PR being shipped.
 
-## OpenClaw plugin on ClawHub (manual, not released yet)
+## OpenClaw plugin on ClawHub
 
 [`packages/openclaw-plugin`](../packages/openclaw-plugin/README.md) is the
-plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`. `release.yml`
-does not publish it. The first release and every later one need the owner's
-explicit go. Publish only once the stable release contains the plugin's own commit:
-the plugin installs stable, and an older `gbrain call` still refuses `query`,
-`search` and `recall` beside a program with other provider keys. From a clean
-checkout of the release tag:
+plugin OpenClaw users install from ClawHub as `@gbrain/gbrain`.
+`.github/workflows/publish-openclaw.yml` publishes it for each version that
+becomes Stable. The plugin installs the stable GBrain, so no other version goes there.
+
+- **When.** Each time a daily stable check or a promotion by hand ends, it looks
+  whether ClawHub lacks the current Stable. If so, it starts a second run on that
+  version's `v<version>` tag, which packs the plugin from that commit, looks
+  again, and hands the archive to ClawHub. A release that has no
+  `publish-openclaw.yml` of its own is skipped.
+- **What it never publishes.** A version that isn't Stable, a rollback, or a
+  version older than ClawHub's latest. A version that is there already from the
+  same commit is left alone. From another commit, or when ClawHub can't be read,
+  the run fails. After a rollback ClawHub keeps the newer plugin, which installs
+  the older Stable; withdraw it on ClawHub if the plugin itself is the problem.
+- **Stable never waits.** It starts only after the promotion has ended, so
+  a failure can't stop, delay or undo one.
+- **Try again.** The next stable check does it by itself. At once:
+  `gh workflow run publish-openclaw.yml --ref v<version> -f dry_run=false`.
+  GitHub's "Re-run failed jobs" publishes nothing, because it skips the second look.
+- **Stop it.** Set the repository variable `OPENCLAW_AUTO_PUBLISH=off`. Taking away
+  the connection on ClawHub stops it from that side too.
+- **Try it without publishing.** `gh workflow run publish-openclaw.yml --ref <branch or tag>`
+  packs that ref and runs ClawHub's checks on it (`dry_run` is on by default).
+- **Sign-in.** No key is stored. ClawHub is connected to `garrytan/gbrain` and
+  `publish-openclaw.yml`, without an environment, and checks GitHub's short-lived
+  token for that run. Only the job with ClawHub's own reusable workflow can ask for
+  one. That workflow is pinned to a full commit: read it again before you move the pin.
+  A ClawHub organization admin makes or removes the connection
+  (`clawhub package trusted-publisher set|delete @gbrain/gbrain`).
+
+By hand, from a clean checkout of the stable release's tag:
 
 ```bash
+bun install --frozen-lockfile --ignore-scripts
 bun scripts/pack-openclaw-plugin.ts /tmp/gbrain-plugin   # writes /tmp/gbrain-plugin/package and a .tgz; publishes nothing
 clawhub package validate /tmp/gbrain-plugin/package
-clawhub package publish <that .tgz>                      # only with the go; validate leaves reports in the folder
+clawhub package publish <that .tgz>                      # only with the owner's go; validate leaves reports in the folder
 ```
 
 ClawHub takes three-part versions, so GBrain `A.B.C.D` is published as

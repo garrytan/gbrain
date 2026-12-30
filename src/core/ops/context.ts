@@ -729,8 +729,9 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
  * (#4433 wave-L posture; used by sources_status — the destructive
  * sources_remove keys on `assertSourceInCallerWriteScope` below instead):
  * EVERY untrusted caller (anything not strictly `remote === false`) may only
- * name a source inside the canonical `sourceScopeOpts` ladder — federated
- * grant > scalar bound source. An out-of-scope id answers `not_found`, exactly
+ * name a source an explicit `source_id` read admits (`remoteReadableSourceIds`,
+ * #14949: the set sources_list lists) — federated grant > scalar source plus
+ * the transport's federated set. An out-of-scope id answers `not_found`, exactly
  * like a nonexistent source (anti-enumeration). The trusted local CLI passes
  * unconditionally (full operator view). Returns void; throws otherwise.
  */
@@ -744,8 +745,7 @@ export function assertSourceInCallerScope(ctx: OperationContext, id: string): vo
     return;
   }
   const scope = sourceScopeOpts(ctx);
-  const allowed = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
-  if (allowed && !allowed.includes(id)) {
+  if ((scope.sourceIds ?? scope.sourceId) !== undefined && !remoteReadableSourceIds(ctx).includes(id)) {
     throw opError('not_found', `Unknown source: ${id}`, 'Pass a source id from sources_list, which lists the sources this connection can read.',
       { fix: sourcesListFix('Lists the sources this connection can read.') });
   }

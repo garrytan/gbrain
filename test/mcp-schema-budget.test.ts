@@ -63,16 +63,16 @@ import { stdioVisibleTools } from '../src/mcp/server.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
 import { cl100kAvailable, estimateTokens } from '../src/core/chunkers/token-estimate.ts';
 
-const SERVED_STARTER_MAX_CHARS = 19_905; // GBRA-2098: +until on recall (prev 19,820); GBRA-2134: +content_origin on remember (prev 19,600); GST-5395 (ossgb-1206 A1): exposed get_page section: on starter + compact edit_page section: param (expect_matches hidden via #9669); core stays strictly <= 16,500 / 18,000 (prev 19,200 after GST-4984 B2)
+const SERVED_STARTER_MAX_CHARS = 20_150; // GBRA-2403: get_page reads many pages in one call, and `grep` is on the small lists (prev 19_905); GBRA-2098: +until on recall (prev 19,820); GBRA-2134: +content_origin on remember (prev 19,600); GST-5395 (ossgb-1206 A1): exposed get_page section: on starter + compact edit_page section: param (expect_matches hidden via #9669); core stays strictly <= 16,500 / 18,000 (prev 19,200 after GST-4984 B2)
 /** Headroom the served starter list must keep under the ceiling (wave 16: 24,998 of 25,000 left 2 characters; 200 is what the wave reaches without touching text other threads own, raised to 300 once the entity card and query/search trims land). */
 const SERVED_STARTER_MIN_HEADROOM = 200;
-const SERVED_STARTER_MAX_TOKENS = 4_500; // GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 4,400 after GST-4984 B2)
+const SERVED_STARTER_MAX_TOKENS = 4_575; // GBRA-2403: the same (prev 4_500); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 4,400 after GST-4984 B2)
 /** The whole tools/list JSON, annotations included. */
-const SERVED_STARTER_MAX_JSON_CHARS = 21_900; // #13137: +_meta result size on get_page, which clients read and models never see (prev 21,845); GBRA-2098: +until on recall (prev 21,760); GBRA-2134: +content_origin on remember (prev 21,700); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,300 after GST-4984 B2)
+const SERVED_STARTER_MAX_JSON_CHARS = 22_140; // GBRA-2403: the same (prev 21_900); #13137: +_meta result size on get_page, which clients read and models never see (prev 21,845); GBRA-2098: +until on recall (prev 21,760); GBRA-2134: +content_origin on remember (prev 21,700); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,300 after GST-4984 B2)
 /** GBRA-156: the UTF-8 bytes of the served starter tools/list result (`{"tools":[...]}`, annotations included) that harnesses re-fetch every turn. */
-const SERVED_STARTER_MAX_RESULT_BYTES = 21_955; // #13137: +_meta result size on get_page, which clients read and models never see (prev 21,900); GBRA-2098: +until on recall (prev 21,820); GBRA-2134: +content_origin on remember (prev 21,800); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,400 after GST-4984 B2)
+const SERVED_STARTER_MAX_RESULT_BYTES = 22_195; // GBRA-2403: the same (prev 21_955); #13137: +_meta result size on get_page, which clients read and models never see (prev 21,900); GBRA-2098: +until on recall (prev 21,820); GBRA-2134: +content_origin on remember (prev 21,800); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,400 after GST-4984 B2)
 /** 4,042 at the cost wave + 586 for the operator contract's error protocol, notice prefix and memory loop (F1); no schema guidance moved here. */
-const INSTRUCTIONS_MAX_CHARS = 5_968; // #14184: +499 for the private-mark clause (prev 5_469); GST-6435 (GBEV-267 P0): +142 for Clause 5 simple-lookup stop rule (prev 5_327); GST-4628: +108 for the one-line find_conflicts and entity_timeline clause after the governing rule (5,327 maximal); prev 5_219 — // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
+const INSTRUCTIONS_MAX_CHARS = 6_084; // GBRA-2403: +116 for the line on a summary over many pages (prev 5_968); #14184: +499 for the private-mark clause (prev 5_469); GST-6435 (GBEV-267 P0): +142 for Clause 5 simple-lookup stop rule (prev 5_327); GST-4628: +108 for the one-line find_conflicts and entity_timeline clause after the governing rule (5,327 maximal); prev 5_219 — // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
 const DESCRIPTION_HARD_CAP = 1_200;
 const PARAM_DESCRIPTION_HARD_CAP = 200;
 /** GBRA-2134: the wording measured with real agents, kept whole on every surface; a shorter one saves 29 tokens. */
@@ -128,11 +128,13 @@ const PARAM_DESCRIPTION_CAPS: Readonly<Record<string, number>> = { 'remember.con
  * that a pasted page is tool_output, so its claim was saved like the agent's own note. +96 cl100k tokens on each list; measured at 1,494.
  * recall 840 -> 925 (GBRA-2098): until joins the small lists, so a question about a period can put that period's pages first; measured at 922.
  * get_page 810 -> 865 (#13137): `_meta` declares the size of the result, so Claude Code shows a long page instead of a file path; measured at 845.
+ * get_page 865 -> 1096 (GBRA-2403): `slug` takes a list or a beginning such as chats/*, and `grep` joins the small lists. A summary over 120 chats
+ * cost 125 calls, and an agent had to call request_tools to learn that `grep` exists; measured at 1,096.
  */
 const TOOL_BUDGETS: Record<string, number> = {
   add_timeline_entry: 730, cancel_job: 270, cancel_write_request: 350, capture: 710, context_pack: 500,
   correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
-  get_backlinks: 710, get_ingest_log: 280, get_page: 865, get_recent_salience: 450, get_write_request: 360,
+  get_backlinks: 710, get_ingest_log: 280, get_page: 1096, get_recent_salience: 450, get_write_request: 360,
   library_cite: 430, library_list: 280, list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
   memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 925, remember: 1495, request_tools: 530, resolve_slugs: 410, search: 1420,
   submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
@@ -187,8 +189,8 @@ async function served(publishSkills: boolean): Promise<Operation[]> {
   return stdioVisibleTools(engine, filterOpsForSurface(operations, 'starter'));
 }
 
-const SERVED_CORE_MAX_MODEL_CHARS = 16_885; // GBRA-2098: +until on recall (prev 16,800); GBRA-2134: +content_origin on remember (prev 16,500)
-const SERVED_CORE_MAX_JSON_CHARS = 18_510; // #13137: +_meta result size on get_page, which clients read and models never see (prev 18,455); GBRA-2098: +until on recall (prev 18,370); GBRA-2134: +content_origin on remember (prev 18,000)
+const SERVED_CORE_MAX_MODEL_CHARS = 17_130; // GBRA-2403: get_page reads many pages in one call, and `grep` is on the small lists (prev 16_885); GBRA-2098: +until on recall (prev 16,800); GBRA-2134: +content_origin on remember (prev 16,500)
+const SERVED_CORE_MAX_JSON_CHARS = 18_755; // GBRA-2403: the same (prev 18_510); #13137: +_meta result size on get_page, which clients read and models never see (prev 18,455); GBRA-2098: +until on recall (prev 18,370); GBRA-2134: +content_origin on remember (prev 18,000)
 const SERVED_CORE_MAX_TOKENS = 5_000;
 
 describe('served core tool list (<5K token profile for non-reloading hosts)', () => {
