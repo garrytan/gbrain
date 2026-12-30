@@ -123,6 +123,8 @@ pub struct Checkout {
     pub stay_out: Vec<String>,
     #[serde(default)]
     pub left: BTreeMap<String, String>,
+    #[serde(default)]
+    pub remote_had: Vec<String>,
 }
 /// What a page and its file are to each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +334,7 @@ pub(crate) fn finish(dir: &Path, store: &Store, checkouts: &[Checkout]) -> Resul
             push: Push::Never,
             stay_out: Vec::new(),
             left: BTreeMap::new(),
+            remote_had: Vec::new(),
         });
         commits.push((source, new.end().map_err(git)?));
     }
@@ -343,6 +346,7 @@ pub(crate) fn finish(dir: &Path, store: &Store, checkouts: &[Checkout]) -> Resul
             push: c.push.clone(),
             stay_out: c.stay_out.clone(),
             left: c.left.clone(),
+            remote_had: c.remote_had.clone(),
         });
         commits.push((c.source.clone(), c.commit.clone()));
     }
