@@ -13,7 +13,7 @@ import { bringBack, type Difference, type There } from '../core/brain-copy/bring
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
-import { Committed, keepBaselines, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
+import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { LEFT_OUT, LEFT_OUT_COLUMNS } from '../core/brain-copy/tables.ts';
 import { configDir, effectiveEnvDatabaseUrl, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
@@ -247,16 +247,14 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       const isMixed = closed?.state === 'returning';
       if (isMixed && existsSync(dir)) throw opError('config_error', 'gbrain engine back had begun before, so the old brain has part of what was saved on the Rust engine, and pages that were purged there are gone from it.', `Run gbrain engine back again to finish it: ${dir} has everything. If that folder can't be read any more, give it another name first.`);
       const inUse = (await ownFolders(engine)).size > 0;
-      await keepRemoteHad(engine);
       await openAgain(engine);
-      await keepBaselines(engine);
+      await keepRemoteHad(engine);
       return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}) }, [isMixed
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
       ...(inUse ? ['What it committed to your own repositories stays there, and the next gbrain sync reads it. To go on without it, take those commits back with git revert first.'] : [])]);
     }
     session = await talk(await engineProgram(file), dir);
-    await keepRemoteHad(engine);
     if (session.first.moved_back !== true) {
       if (!closed) throw opError('config_error', 'The old brain takes saves, so somebody opened it since the move. It and the brain on the Rust engine are two different ones now.', 'gbrain engine back --discard returns to the old one without what was saved on the Rust engine.');
       if (!isDeepStrictEqual(session.first.of, JSON.parse(JSON.stringify(closed.of ?? null)))) throw opError('config_error', `The brain in ${dir} isn't the one that this brain was moved to.`, 'Put the right folder there, and run the command again.');
@@ -266,7 +264,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       await session.ask({ done: {} });
     }
     if (isRustNext(file)) await returnSettings(engine, file);
-    await keepBaselines(engine);
+    await keepRemoteHad(engine);
     await openAgain(engine);
     return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', 'Restart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {

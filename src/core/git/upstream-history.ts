@@ -42,9 +42,17 @@ const lines = (out: string) => out.split('\n').map(sha => sha.trim());
  * the first one; the second is the ref the Rust engine keeps. A tracking name that is no remote-tracking ref (a remote
  * named by its URL) can't be part of a ref, so its hash is.
  */
-export const hadRefs = (trackingRef: string): string[] => {
+const hadRefs = (trackingRef: string): string[] => {
   const name = /:|\/\/|\/\./.test(trackingRef) || !trackingRef.startsWith('refs/remotes/') ? `url-${createHash('sha256').update(trackingRef).digest('hex').slice(0, 32)}` : trackingRef.slice('refs/remotes/'.length);
   return [`refs/gbrain/had/${name}`, `refs/worktree/gbrain/had/${name}`];
+};
+/**
+ * What says something about the past of the remote branch. The last one is the Rust engine's: where the local branch was when it found that nobody knew
+ * what the remote had had. A brain that came back from there waits for the owner too, and once that is settled, the ref says nothing any more.
+ */
+export const heldRefs = (trackingRef: string): string[] => {
+  const [shared, own] = hadRefs(trackingRef) as [string, string];
+  return [shared, own, own.replace('/gbrain/had/', '/gbrain/unknown/')];
 };
 /** Notes `sha` as what the remote branch has; a note that fails costs only the record. */
 export function* noteUpstream(trackingRef: string, sha: string): GitAsk<void> {
@@ -60,7 +68,7 @@ export function* pushesElsewhere(remote: string): GitAsk<boolean> {
 /** Every commit the remote branch behind `trackingRef` is recorded at: its reflog, the reflog file's first and last lines, and gbrain's own note. */
 function* loggedTips(trackingRef: string, onlyFetched = false): GitAsk<string[]> {
   const had: string[] = [];
-  for (const ref of hadRefs(trackingRef)) had.push((yield ['rev-parse', '--verify', '-q', ref]).stdout.trim());
+  for (const ref of heldRefs(trackingRef)) had.push((yield ['rev-parse', '--verify', '-q', ref]).stdout.trim());
   if (onlyFetched) return [...had, ...(yield ['log', '-g', '-n', '1000', '--format=%H %gs', trackingRef, '--']).stdout.split('\n')
     .filter(line => !line.includes(' update by push')).map(line => line.split(' ')[0]!)].filter(isSha);
   const logged = lines((yield ['log', '-g', '-n', '1000', '--format=%H', trackingRef, '--']).stdout);

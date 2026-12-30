@@ -173,6 +173,31 @@ describe('a save on a managed source', () => {
     expect(git(f.remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('purged');
   }), 240_000);
 
+  test('the remote was set back and only the database, or the Rust engine\'s note, still knows what it had: saves wait', managed(async f => {
+    for (const who of ['database', 'rust']) {
+      await f.save(`before-${who}`);
+      const kept = f.tip();
+      const old = commitFile(f.root, `alpha/by-hand-${who}.md`, page('By hand', 'Taken out of the remote later.'));
+      git(f.root, 'push', '-q', 'origin', 'main');
+      const forget = () => {
+        for (const ref of git(f.root, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main', 'refs/gbrain/had', 'refs/worktree/gbrain').split('\n').filter(Boolean)) git(f.root, 'update-ref', '-d', ref);
+        rmSync(join(f.root, '.git/logs/refs/remotes'), { recursive: true, force: true });
+      };
+      await f.engine.updateSourceConfig(f.alpha, { upstream_baseline: who === 'database' ? { sha: old, tracking_ref: 'refs/remotes/origin/main', recorded_at: new Date().toISOString() } : null });
+      git(f.remote, 'update-ref', 'refs/heads/main', kept);
+      forget();
+      if (who === 'rust') git(f.root, 'update-ref', 'refs/worktree/gbrain/unknown/origin/main', old);
+      git(f.root, 'fetch', '-q');
+      await f.save(`after-${who}`);
+      expect([who, f.tip(), (await f.effects()).at(-1)]).toEqual([who, kept, 'failed:upstream_rewritten']);
+      // Once the remote has it again, saves go on.
+      git(f.root, 'push', '-q', 'origin', 'main');
+      await retrySourceParkedPushes(f.engine, f.alpha, false);
+      await f.save(`again-${who}`);
+      expect([who, f.tip(), (await f.effects()).at(-1)]).toEqual([who, f.head(), 'committed:']);
+    }
+  }), 240_000);
+
   test('the branch is gone: saves wait, and the printed push brings it back', managed(async f => {
     git(f.remote, 'update-ref', '-d', 'refs/heads/main');
     await f.save('first-note');

@@ -8,7 +8,7 @@ import { join, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { readExportPages, readExportWithdrawals } from '../export-snapshot.ts';
 import { shellQuote } from '../agent-output.ts';
-import { hadRefs } from '../git/upstream-history.ts';
+import { heldRefs } from '../git/upstream-history.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { isHostAbsolutePath } from '../path-confine.ts';
 import { opError } from '../ops/contract.ts';
@@ -22,7 +22,7 @@ import { recordSyncImportProvenances } from '../persistence/sync-holds.ts';
 import { loadStorageConfig } from '../storage-config.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { syncContentDirectory } from '../sync-applicability.ts';
-import { gitRead, hasCommit, readUpstreamBaseline, UPSTREAM_BASELINE_KEY } from '../sync-upstream-rewrite.ts';
+import { branchUpstream, gitRead, hasCommit, UPSTREAM_BASELINE_KEY, upstreamInDatabase } from '../sync-upstream-rewrite.ts';
 import { isMarkdownFilePath, slugifyPath } from '../sync.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { isPrivateSource } from '../access/private-source.ts';
@@ -80,39 +80,16 @@ export async function ownFolders(engine: BrainEngine): Promise<Map<string, strin
 }
 
 async function remoteHad(engine: BrainEngine, source: string, root: string): Promise<string[]> {
-  const refreshed = await engine.executeRaw<{ commit: string }>("SELECT target_head AS commit FROM persistence_worktree_refreshes WHERE worktree_id = $1::uuid AND state = 'completed' ORDER BY created_at DESC LIMIT 100", [(await getWorktreeBinding(engine, source))?.worktree_id ?? null]);
-  const known = [(await readUpstreamBaseline(engine, source))?.sha, ...refreshed.map(r => r.commit)];
+  const upstream = branchUpstream(root);
+  if (!upstream) return [];
+  // Another worktree of the repository can have noted more than this one.
+  const known = [...await upstreamInDatabase(engine, source, upstream), ...heldRefs(upstream).map(ref => gitRead(root, ['rev-parse', '--verify', '--quiet', ref]))];
   return [...new Set(known.filter((c): c is string => !!c && hasCommit(root, c)))];
 }
-/**
- * The way back: what the Rust engine knows the remotes to have had, noted where every push and merge here looks. Where nobody knew it, that is the commit
- * that was here then, so what was fetched since doesn't count as the whole record. It has to be there before anything is saved into the old brain:
- * with the first save it goes on with the commits and pushes that it still owes. It's about every branch that the engine asked for, also where Git's own ref for it is gone.
- */
+/** The way back: what the Rust engine knows the remotes to have had, for the next sync here. Whatever publishes reads the engine's own notes in Git. */
 export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
-  for (const [, root] of await ownFolders(engine)) {
-    const kept = existsSync(root) ? gitRead(root, ['for-each-ref', '--format=%(refname)', 'refs/worktree/gbrain/had', 'refs/worktree/gbrain/unknown']) : null;
-    for (const name of new Set((kept ?? '').split('\n').filter(Boolean).map(ref => ref.replace(/^refs\/worktree\/gbrain\/(had|unknown)\//, '')))) {
-      const at = (ref: string) => gitRead(root, ['rev-parse', '--verify', '--quiet', ref]);
-      const branch = `refs/remotes/${name}`, now = at(branch), had = at(`refs/worktree/gbrain/had/${name}`), unknown = at(`refs/worktree/gbrain/unknown/${name}`), known = unknown || had;
-      const failed = () => opError('config_error', `Git couldn't note in ${root} what ${branch} was at.`, `Look at what git -C ${shellQuote([root])} status says, and run the command again. The brain on the Rust engine is still in use.`);
-      if (now && known && known !== now && !gitRead(root, ['rev-list', '-g', '-n', '1000', branch, '--'])?.split('\n').includes(known)) {
-        for (const [to, from] of [[known, now], [now, known]]) {
-          if (gitRead(root, ['-c', 'core.hooksPath=/dev/null', 'update-ref', '--create-reflog', '-m', 'gbrain: known before', branch, to, from]) === null) throw failed();
-        }
-      }
-      // That log goes when its ref does. A note that says something else stays: the old brain waits for the owner then, too.
-      for (const ref of known ? hadRefs(branch) : []) {
-        const there = at(ref);
-        if (there !== known && (!there || gitRead(root, ['merge-base', '--is-ancestor', there, known!]) !== null) && gitRead(root, ['-c', 'core.hooksPath=/dev/null', 'update-ref', ref, known!]) === null) throw failed();
-      }
-    }
-  }
-}
-/** The same for the next sync, which looks in the database. */
-export async function keepBaselines(engine: BrainEngine): Promise<void> {
   for (const [source, root] of await ownFolders(engine)) {
-    const upstream = existsSync(root) ? gitRead(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']) : null;
+    const upstream = existsSync(root) ? branchUpstream(root) : null;
     const had = upstream?.startsWith('refs/remotes/') ? gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', 'refs/worktree/gbrain/had/')]) : null;
     if (had) await engine.updateSourceConfig(source, { [UPSTREAM_BASELINE_KEY]: { sha: had, tracking_ref: upstream!, recorded_at: new Date().toISOString() } });
   }

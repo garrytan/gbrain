@@ -303,7 +303,8 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
   }, 300_000);
 
   test('what somebody took out of the remote stays out, before the move, on the Rust engine and after the way back', async () => {
-    for (const when of ['before', 'there', 'unknown']) {
+    // `elsewhere`: only another worktree of the repository noted what the remote had.
+    for (const when of ['before', 'there', 'unknown', 'elsewhere']) {
       const code = when === 'unknown' ? 'remote_unknown' : 'remote_replaced';
       const home = await brain();
       const { admin_state: state } = JSON.parse(await done(home, ['sources', 'writer', 'status', 'vault', '--json'])) as { admin_state: string };
@@ -316,7 +317,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
         git(home, 'update-ref', 'refs/remotes/origin/main', old);
       };
       if (when === 'before') { await put(home, 'notes/gone', '# Gone\n\nTaken out.\n'); await soon(home, () => git(home, 'ls-files').includes('notes/gone.md') && pushed()); takeOut(); }
-      if (when === 'unknown') {
+      if (when === 'unknown' || when === 'elsewhere') {
         write(home, 'notes/gone.md', '# Gone\n\nTaken out.\n');
         commit(home, 'notes/gone.md');
         const mine = git(home, 'rev-parse', 'HEAD').trim();
@@ -326,6 +327,7 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
         await inOld(home, async e => { await e.executeRaw("UPDATE sources SET config = config - 'upstream_baseline'"); await e.executeRaw('DELETE FROM persistence_worktree_refreshes'); });
         for (const ref of ['refs/remotes/origin/main', ...git(home, 'for-each-ref', '--format=%(refname)', 'refs/gbrain/had', 'refs/worktree/gbrain/had').split('\n').filter(Boolean)]) git(home, 'update-ref', '-d', ref);
         rmSync(join(notes(home), '.git/logs/refs/remotes/origin'), { recursive: true, force: true });
+        if (when === 'elsewhere') git(home, 'update-ref', 'refs/gbrain/had/origin/main', mine);
       }
       let is = remote();
       expect((await over(home)).code).toBe(0);
@@ -340,8 +342,12 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
       if (when === 'there') expect((await back(home, '--discard')).code).toBe(0); else await returns(home);
       const refused = await gbrain(home, ['sources', 'refresh', 'vault']);
       expect([refused.code === 0, refused.err + refused.out, remote()]).toEqual([false, expect.stringContaining('its history was rewritten'), is]);
+      await put(home, 'notes/last', '# Last\n\nSaved in the old brain.\n');
+      const waits = () => inOld(home, e => e.executeRaw<Row>("SELECT 1 FROM persistence_effects WHERE kind = 'git' AND (error_code = 'upstream_rewritten' OR data->'parked'->0->>'error_code' = 'upstream_rewritten')"));
+      for (let i = 0; i < 30 && !(await waits()).length; i++) await Bun.sleep(1000);
+      expect([when, (await waits()).length > 0, remote()]).toEqual([when, true, is]);
     }
-  }, 600_000);
+  }, 900_000);
 
   test('names pages that differ from their file, changes nothing, and takes one rule for all of them', async () => {
     const home = await brain();
