@@ -5,11 +5,18 @@ triggers:
   - "share this page"
   - "publish page"
   - "create shareable link"
+  - "let people without an account read it"
+  - "share it with a password"
+  - "put this page online"
+  - "send a view-only link"
+  - "generate a private link"
+  - "share it so they can view it"
+  - "read-only access to this page"
 tools:
   - get_page
   - search
 mutating: false
-when_to_use: "Use when the user asks: \"share this page\", \"publish page\", \"create shareable link\"."
+when_to_use: "Use when the user asks: \"share this page\", \"publish page\", \"create shareable link\", \"let people without an account read it\", \"share it with a password\"."
 ---
 
 If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).

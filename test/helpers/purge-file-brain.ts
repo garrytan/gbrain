@@ -54,8 +54,8 @@ export async function fileBrain(kind: TestBackend, durable = false, attached: st
     await engine.addTimelineEntriesBatch([{ slug: 'people/alice-example', date: '2026-12-22', source: 'event_fact', summary: 'Files moved.', detail: `fact_id=${ids.ALPHATOKEN}`, source_id: 'notes' }]);
     for (const path of attached) {
       const slug = path.slice(0, path.lastIndexOf('/'));
-      await engine.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash)
-        SELECT 'notes', $1, id, $2, $3, 'hash' FROM pages WHERE source_id='notes' AND slug=$1`, [slug, path.slice(slug.length + 1), path]);
+      await engine.executeRaw(`INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, metadata)
+        SELECT 'notes', $1, id, $2, $3, 'hash', '{"storage":"local","attached_sha256":"hash"}' FROM pages WHERE source_id='notes' AND slug=$1`, [slug, path.slice(slug.length + 1), path]);
     }
     startPersistenceConsumer(engine, config as never);
     for (const until = Date.now() + 30_000; (await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE state<>'committed'")).length && Date.now() < until;) await Bun.sleep(50);

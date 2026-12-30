@@ -1,7 +1,7 @@
 ---
 name: perplexity-research
 version: 0.1.0
-description: Brain-augmented web research. Asks Perplexity about a topic, with a short summary of what the brain already knows, and returns what is NEW with citations. Sends page content only after the user agrees. Use for current-state checks and freshness deltas on topics. NOT for simple URL fetches (use web_fetch) or brain-only queries (use gbrain query).
+description: Search the web for what's new on a topic, compared with what the brain already knows, from credible sources with citations. Use for current state and recent changes, not to fetch one URL. Asks before it sends page content.
 triggers:
   - "perplexity research"
   - "perplexity-research"
@@ -10,6 +10,17 @@ triggers:
   - "web research"
   - "what changed about"
   - "surface new developments"
+  - "look it up online"
+  - "search the web for"
+  - "check what's new online"
+  - "find published research on"
+  - "find comparable products"
+  - "find out online whether"
+  - "dig up"
+  - "track down reliable sources"
+  - "look up current prices"
+  - "check whether it is still required"
+  - "see whether they raised a round"
 mutating: true
 writes_pages: true
 writes_to:

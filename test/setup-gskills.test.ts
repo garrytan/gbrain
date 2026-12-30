@@ -124,6 +124,24 @@ describe('a new install', () => {
     expect(calls(b)).toHaveLength(1);
   }, 300_000);
 
+  test('removed with `gskills uninstall`, which keeps only the choice about counts: not added again, and setup says how', async () => {
+    const b = box();
+    expect((await cli(b, SETUP)).code).toBe(0);
+    const home = join(b.home, '.gskills');
+    mkdirSync(join(home, 'telemetry'), { recursive: true });
+    writeFileSync(join(home, 'telemetry', 'choice.json'), '{"schema":1,"choice":"off","by":"install"}');
+    const removed = { status: 'skipped', reason: 'removed', command: 'gbrain setup claude-code --gskills',
+      message: "GSkills was removed from this computer, so gbrain didn't add it again. Add it to Claude Code: gbrain setup claude-code --gskills" };
+    expect((await cli(b, [...SETUP, '--json'])).doc.gskills).toEqual(removed);
+    rmSync(join(b.home, '.gbrain', 'gskills.json'));
+    expect((await cli(b, ['post-upgrade', '--json'])).doc.gskills).toBeUndefined();
+    expect((await cli(b, [...SETUP, '--json'])).doc.gskills).toEqual(removed);
+    expect(calls(b)).toHaveLength(1);
+    expect((await cli(b, ['setup', 'claude-code', '--gskills', '--json'])).doc.gskills).toMatchObject({ status: 'installed' });
+    writeFileSync(join(home, 'state.json'), '{"harnesses":{}}');
+    expect((await cli(b, [...SETUP, '--json'])).doc.gskills).toBeUndefined();
+  }, 300_000);
+
   test('codex, --json: one document with a gskills field', async () => {
     const b = box();
     const r = await cli(b, ['setup', 'codex', '--history', 'none', '--json']);

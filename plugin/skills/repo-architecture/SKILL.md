@@ -9,12 +9,16 @@ triggers:
   - "filing rules"
   - "create new page"
   - "which directory"
+  - "which folder"
+  - "file by subject"
+  - "put it with similar entries"
+  - "where should this be filed"
 tools:
   - search
   - get_page
   - list_pages
 mutating: false
-when_to_use: "Use when the user asks: \"where does this go\", \"filing rules\", \"create new page\", \"which directory\"."
+when_to_use: "Use when the user asks: \"where does this go\", \"filing rules\", \"create new page\", \"which directory\", \"which folder\"."
 ---
 
 If a gbrain tool this skill names is not in your tool list, load it first: `request_tools {"tools":["<name>"]}` (one call takes several names).

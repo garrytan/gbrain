@@ -15,6 +15,7 @@
  * predicate a caller already gets still applies.
  */
 import { joinFragments, sqlFragment, type SqlFragment } from '../engine-sql/fragment.ts';
+import { isKept } from '../exact-json.ts';
 
 export type FrontmatterValue = string | number | boolean;
 /** Normalized: every key maps to a non-empty value list. */
@@ -56,18 +57,22 @@ export function parseFrontmatterWhere(raw: unknown): FrontmatterWhere | undefine
   return entries.length > 0 ? out : undefined;
 }
 
+const NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?$/;
 /** A value, and a numeric or boolean reading of it if it's a string. */
 export function valueForms(value: FrontmatterValue): FrontmatterValue[] {
   const forms = new Set<FrontmatterValue>([value]);
   if (typeof value === 'string') {
-    if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(value)) forms.add(Number(value));
+    if (NUMBER.test(value)) forms.add(Number(value));
     if (value === 'true' || value === 'false') forms.add(value === 'true');
   }
   return [...forms];
 }
 /** The JSON documents one value matches by containment: itself, and as a list member. */
 function containmentDocs(key: string, value: FrontmatterValue): string[] {
-  return valueForms(value).flatMap(v => [JSON.stringify({ [key]: v }), JSON.stringify({ [key]: [v] })]);
+  const forms = valueForms(value).map(v => JSON.stringify(v));
+  // JavaScript rounds a long number, so its digits are looked for as they are too.
+  if (typeof value === 'string' && NUMBER.test(value) && !isKept(value)) forms.push(value);
+  return forms.flatMap(v => [`{${JSON.stringify(key)}:${v}}`, `{${JSON.stringify(key)}:[${v}]}`]);
 }
 
 /** One `AND (...)` clause per key, values bound through `bind` (which returns the placeholder). */

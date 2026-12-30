@@ -45,6 +45,7 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
+import { EXACT_JSON } from './exact-json.ts';
 import { MainPoolCrossCheckError, isDirectDatabaseMismatch, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
 import { addressKey, addressOf, atKeptAddress, dropBeside, keepAddress, type Place } from './pg-address.ts';
 
@@ -353,7 +354,7 @@ export class ConnectionManager {
       connect_timeout: resolveUrlConnectTimeout(this.opts.url),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),
-      types: { bigint: postgres.BigInt },
+      types: { bigint: postgres.BigInt, json: EXACT_JSON },
       onnotice: process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {},
       shared_types: resolveSharedTypes(this.opts.url),
       array_types: resolveArrayTypes(this.opts.url),
@@ -522,7 +523,7 @@ export class ConnectionManager {
       connect_timeout: resolveUrlConnectTimeout(this._directUrl),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),
-      types: { bigint: postgres.BigInt },
+      types: { bigint: postgres.BigInt, json: EXACT_JSON },
       // Always use prepared statements on the direct pool — no PgBouncer
       // here, so the prepare-cache invalidation issue doesn't apply.
       prepare: true,
@@ -616,7 +617,7 @@ export class ConnectionManager {
       idle_timeout: 5,
       connect_timeout: resolveUrlConnectTimeout(targetUrl),
       max_lifetime: resolveMaxLifetimeSeconds(),
-      types: { bigint: postgres.BigInt },
+      types: { bigint: postgres.BigInt, json: EXACT_JSON },
       onnotice: this.resolveOnNotice(),
       shared_types: resolveSharedTypes(targetUrl),
       array_types: resolveArrayTypes(targetUrl),

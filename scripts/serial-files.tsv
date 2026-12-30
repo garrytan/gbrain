@@ -577,3 +577,4 @@ test/own-session-server-turn.serial.test.ts	R1	R1: mutates process.env (GBRAIN_H
 test/autopilot-stop-pglite.serial.test.ts	global-state	global-state: spawns autopilot children that each run one on-disk PGLite brain and end themselves with SIGKILL after a short silence; a busy neighbour in the same process group would change when that silence is noticed
 test/private-notes-stay-private.serial.test.ts	R1	R1: mutates GBRAIN_HOME, GBRAIN_SOURCE and the database URLs for in-process hook runs, and __setChatTransportForTests is process-wide
 test/sweep-hook-corpus-folder-13376.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_BRAIN_ID, DATABASE_URL) for in-process session-end hook runs, sweeps and doctor checks
+test/embed-preparation-counts-as-progress.serial.test.ts	global-state	global-state: process-wide test seams __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway
