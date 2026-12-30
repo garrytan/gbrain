@@ -8,7 +8,7 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { factOriginAllowedInSourceSql } from '../access/member-facts.ts';
 import { endedWithoutInputSql } from '../facts/private-fact-pages.ts';
-import { readHonorAliases, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateTimelineEventFilterFragment } from '../search/private-visibility.ts';
+import { openLinkSql, readHonorAliases, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateTimelineEventFilterFragment } from '../search/private-visibility.ts';
 import { safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
 import { VERSION } from '../../version.ts';
 import { sha256 } from '../persistence/digest.ts';
@@ -68,13 +68,14 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
     FROM (SELECT unit, bit_xor(h) AS h FROM (${parts.join('\n UNION ALL ')}) every GROUP BY unit) units GROUP BY unit / ${AT_ONCE} ORDER BY unit / ${AT_ONCE}`;
 }
 
-/** How many entries and takes the copy keeps beside an open page, because Postgres shows them only to the owner or to nobody. */
-export async function countBeside(tx: BrainEngine, closed: readonly string[]): Promise<{ entries: number; takes: number }> {
+/** How many entries, takes and links the copy keeps beside an open page, because Postgres shows them only to the owner or to nobody. */
+export async function countBeside(tx: BrainEngine, closed: readonly string[]): Promise<{ entries: number; takes: number; links: number }> {
   const policy = await resolveReadEligibility({ engine: tx });
   const beside = (table: 'timeline_entries' | 'takes', open: string) => `(SELECT count(*) FROM ${table} t JOIN pages p ON p.id = t.page_id
     WHERE (${projectionEligibleSql(table, 't', policy)} AND (${open} OR NOT ${openPage('p')} OR p.source_id = ANY($1::text[]))) IS NOT TRUE)::text`;
-  const [row] = await tx.executeRaw<{ entries: string; takes: string }>(`SELECT ${beside('timeline_entries', openEntry())} AS entries, ${beside('takes', openTake())} AS takes`, [closed]);
-  return { entries: Number(row!.entries), takes: Number(row!.takes) };
+  const [row] = await tx.executeRaw<{ entries: string; takes: string; links: string }>(`SELECT ${beside('timeline_entries', openEntry())} AS entries, ${beside('takes', openTake())} AS takes,
+    (SELECT count(*) FROM links l JOIN pages p ON p.id = l.from_page_id WHERE NOT ${openLinkSql('l')} AND ${openPage('p')} IS TRUE AND p.source_id <> ALL($1::text[]))::text AS links`, [closed]);
+  return { entries: Number(row!.entries), takes: Number(row!.takes), links: Number(row!.links) };
 }
 
 /** The hashes of all that is there. `closed` are the sources that only the brain's owner reads. */

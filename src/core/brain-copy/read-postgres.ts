@@ -32,7 +32,7 @@ import { isTrustTier } from '../trust/tier.ts';
 import type { Page } from '../types.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import {
-  namesReadersSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment,
+  namesReadersSql, openLinkSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment,
   privateTimelineEventFilterFragment, readHonorAliases, readersAllowedSql,
 } from '../search/private-visibility.ts';
 import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
@@ -230,8 +230,8 @@ export async function countAgain(tx: Reader): Promise<Record<string, number>> {
 }
 
 /** What was sent, and the few rows that went into `kept` because the other side would have shown them to somebody. */
-export interface Sent { private_pages: number; private_versions: number; private_facts: number; hidden_pages: number; hidden_facts: number; hidden_entries: number; hidden_takes: number; zero_embeddings: number; hidden_passages: number; missing_version_texts: number }
-export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0, private_facts: 0, hidden_pages: 0, hidden_facts: 0, hidden_entries: 0, hidden_takes: 0, zero_embeddings: 0, hidden_passages: 0, missing_version_texts: 0 });
+export interface Sent { private_pages: number; private_versions: number; private_facts: number; hidden_pages: number; hidden_facts: number; hidden_entries: number; hidden_takes: number; hidden_links: number; zero_embeddings: number; hidden_passages: number; missing_version_texts: number }
+export const nothingSent = (): Sent => ({ private_pages: 0, private_versions: 0, private_facts: 0, hidden_pages: 0, hidden_facts: 0, hidden_entries: 0, hidden_takes: 0, hidden_links: 0, zero_embeddings: 0, hidden_passages: 0, missing_version_texts: 0 });
 
 /** Pages and facts by their numbers in Postgres, in ascending order. */
 export interface Only { pages: number[]; facts: number[] }
@@ -471,7 +471,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       v.compiled_truth, v.timeline, v.body_storage, v.body_generation, v.body_bytes, NOT ${openVersion()} AS private, v.successor_pruned,
       (to_jsonb(v) - ARRAY['compiled_truth', 'timeline'] || CASE WHEN v.timeline IS NULL THEN '{"timeline": null}' ELSE '{}' END::jsonb)::text AS row FROM page_versions v WHERE v.page_id = ANY($1::int[]) ORDER BY v.page_id, v.id`), 'page_id');
   const links = group(await read(`SELECT l.id, l.from_page_id, l.to_page_id, l.link_type, l.context, l.link_source, l.link_kind, l.origin_page_id, ${time('l.created_at')} AS created_at, l.assertion_tense,
-      p.source_id AS from_source_id, p.slug AS from_slug, o.source_id AS to_source_id, o.slug AS to_slug, to_jsonb(l)::text AS row
+      p.source_id AS from_source_id, p.slug AS from_slug, o.source_id AS to_source_id, o.slug AS to_slug, ${openLinkSql('l')} AS open, to_jsonb(l)::text AS row
     FROM links l JOIN pages p ON p.id = l.from_page_id JOIN pages o ON o.id = l.to_page_id WHERE l.from_page_id = ANY($1::int[]) ORDER BY l.from_page_id, l.id`), 'from_page_id');
   const entries = group(await read(`SELECT t.id, t.page_id, t.date::text AS date, t.source, t.summary, t.detail, t.event_page_id, ${time('t.created_at')} AS created_at, to_jsonb(t)::text AS row,
       (${privateTimelineEventFilterFragment('t')}${ownerOnlyTimelineAllowedSql('t')} AND ${projectionEligibleSql('timeline_entries', 't', policy)}) AS open, (${projectionEligibleSql('timeline_entries', 't', policy)}) AS shown FROM timeline_entries t WHERE t.page_id = ANY($1::int[]) ORDER BY t.page_id, t.id`), 'page_id');
@@ -538,7 +538,14 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     }
     // What Postgres would show only the owner on a page others may read says so, for the day they may read this one.
     const forOwner = (row: Raw, isOpen: boolean) => ({ ...kept(row.row), ...(isOpen ? {} : { private: true }) });
-    const edges: Raw[] = (links.get(id) ?? []).map(l => (everybody ? { ...l, context: said.get(l) ?? '' } : { ...l, for_owner: said.get(l) !== s(l.context) }));
+    // The other side shows a link to whoever reads its page. One that only text for the owner states stays beside an open page.
+    const stated = (links.get(id) ?? []).filter(l => {
+      if (!everybody || l.open === true) return true;
+      sent.hidden_links++;
+      keep(id, 'links', l.row);
+      return false;
+    });
+    const edges: Raw[] = stated.map(l => (everybody ? { ...l, context: said.get(l) ?? '' } : { ...l, for_owner: said.get(l) !== s(l.context) }));
     // The other side hides an entry only with its page. What Postgres shows nobody else, such as one from a private meeting or somebody's own take, stays beside an open page, where only the owner sees it. So does what it shows nobody at all.
     const mayGo = (table: string, row: Raw) => {
       if (row.shown === true && (!everybody || row.open === true)) return true;

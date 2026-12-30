@@ -40,6 +40,7 @@ import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPage
 import { ACCESS_TABLES_READABLE_SQL, factKeyRuledSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql, sharedFromClosedPageSql } from '../facts/provenance-slug-sql.ts';
 import { PAID_CALLS_OFF_KEY, readConfigRows, type ConfigReader } from '../config-values.ts';
 import { meetingEntryReadableSql } from './meeting-timeline-access.ts';
+import { linksBesideClosedRowsSql, openBesideClosedRowsSql, openReferenceSql, storedLink, storedWanted, type StoredReference } from '../closed-mark.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
 
@@ -1082,13 +1083,35 @@ export function strictestVisibility(values: Iterable<Visibility>): Visibility {
   return 'world';
 }
 
+/** A link that text open to everybody states, whoever asks. */
+export const openLinkSql = (linkAlias: string): string => openReferenceSql(storedLink(linkAlias));
+
+/**
+ * A link that only closed text states (closed-text.ts) reaches the callers who can read that text: the owner, and for a
+ * private facts row also a caller whose grant reads the private facts of the source of the page that states it.
+ */
+export const closedReferenceFilterForCaller = (r: StoredReference): string => callerIsOwner() ? 'TRUE' : orOwnPrivateFacts(r, openReferenceSql(r, privateFactSources()));
+function orOwnPrivateFacts(r: StoredReference, open: string): string {
+  const sources = privateFactSources();
+  return sources.length ? `(${open} OR (${r.mark} = 'private_fact'
+    AND (SELECT closed_origin.source_id FROM pages closed_origin WHERE closed_origin.id = ${r.page}) IN (${sources.map(id => `'${id}'`).join(', ')})))` : open;
+}
+export const closedLinkFilterForCaller = (linkAlias: string): string => closedReferenceFilterForCaller(storedLink(linkAlias));
+/** closedLinkFilterForCaller for a statement that goes over every link: what it reads links from, and the filter on them. */
+export function everyLinkForCaller(linkAlias: string): { from: string; open: string } {
+  if (callerIsOwner()) return { from: 'links', open: 'TRUE' };
+  const sources = privateFactSources();
+  return { from: linksBesideClosedRowsSql(sources), open: orOwnPrivateFacts(storedLink(linkAlias), openBesideClosedRowsSql(linkAlias, sources)) };
+}
+export const closedWantedFilterForCaller = (alias: string): string => closedReferenceFilterForCaller(storedWanted(alias));
+
 /** Check the actual origin, independently of joins that redact its source. */
 export function privateLinkOriginFilterFragment(linkAlias: string): string {
-  return `(${linkAlias}.origin_page_id IS NULL OR EXISTS (
+  return `((${linkAlias}.origin_page_id IS NULL OR EXISTS (
     SELECT 1 FROM pages origin_private
     WHERE origin_private.id = ${linkAlias}.origin_page_id
       AND ${privatePagesFilterFragment('origin_private')}
-  ))`;
+  )) AND ${openLinkSql(linkAlias)})`;
 }
 
 /** A projection's private event must stay hidden even when its join is source-redacted; an entry copied from a meeting reads as the meeting. */
@@ -1101,11 +1124,11 @@ export function privateTimelineEventFilterFragment(timelineAlias: string): strin
 
 /** privateLinkOriginFilterFragment for a remote read: an origin page in a private-readable source passes. */
 export function privateLinkOriginFilterForCaller(linkAlias: string): string {
-  return `(${linkAlias}.origin_page_id IS NULL OR EXISTS (
+  return `((${linkAlias}.origin_page_id IS NULL OR EXISTS (
     SELECT 1 FROM pages origin_private
     WHERE origin_private.id = ${linkAlias}.origin_page_id
       AND ${privatePagesFilterForCaller('origin_private')}
-  ))`;
+  )) AND ${closedLinkFilterForCaller(linkAlias)})`;
 }
 
 /** The owner reads an entry whose meeting is gone and isn't held to a source list. */

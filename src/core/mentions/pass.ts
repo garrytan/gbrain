@@ -81,6 +81,8 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 
 import { rethrowIfAborted } from '../abort-check.ts';
+import { closedMark, closedRank } from '../closed-mark.ts';
+import { closesTheRest } from '../closed-text.ts';
 import { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION } from './versions.ts';
 
 export { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION };
@@ -291,8 +293,26 @@ async function disableSource(engine: BrainEngine, managed: boolean, sourceId: st
 interface DuePage { id: number; slug: string; source_id: string; revision: string; title: string | null; type: string | null;
   compiled_truth: string | null; timeline: string | null; mention_ignore: unknown; frontmatter?: Record<string, unknown> | null; body_storage?: string }
 
-/** What one run of a segmented body holds for the mention pass: its UTF-16 length and each target's first mention in it (offset run-local). */
-interface MentionRunOutput { chars: number; mentions: Mention[] }
+/** Each target's mention among the blocks added so far: the first one, or the one from the most open text (closed-text.ts). */
+class PageMentionSet {
+  readonly found = new Map<string, Mention>();
+  private closedRegion: string | null = null;
+  /** `region` names the block's page region: a table marker that nothing closes closes the rest of it. */
+  add(mentions: Mention[], at: number, region = '', closes = false): void {
+    for (const mention of mentions) {
+      const m = region && this.closedRegion === region ? { ...mention, origin_field: 'closed_text' as const } : mention;
+      const key = `${m.source_id}\0${m.slug}`, prior = this.found.get(key);
+      if (!prior || closedRank(m.origin_field) < closedRank(prior.origin_field)) this.found.set(key, { ...m, offset: m.offset + at });
+    }
+    if (closes) this.closedRegion = region;
+  }
+}
+
+/**
+ * What one run of a segmented body holds for the mention pass: its UTF-16 length, each target's mention in it (offset
+ * run-local) and whether a table marker in it is never closed.
+ */
+interface MentionRunOutput { chars: number; mentions: Mention[]; closesTheRest?: boolean }
 
 const gazetteerDigests = new WeakMap<Gazetteer, string>();
 
@@ -317,18 +337,16 @@ async function segmentedRunMentions(engine: BrainEngine, p: { id: number; slug: 
   if (!scope) return null;
   const inputs = { extractor: MENTION_EXTRACTOR_VERSION, gazetteer: gazetteerDigest(gazetteer), opts, separator: '\n\n' };
   const plan = await planRuns<MentionRunOutput>(engine, 'mentions', scope, () => inputs);
-  const fresh = new Map(plan.todo.map(run => [run.index, { chars: 0, mentions: [] as Mention[], seen: new Set<string>() }]));
+  const fresh = new Map(plan.todo.map(run => [run.index, { chars: 0, set: new PageMentionSet(), closes: false }]));
   await readRuns(engine, scope, new Set(fresh.keys()), (run, block) => {
     const out = run && fresh.get(run.index);
     if (!out) return;
-    for (const m of findMentionedEntities(block.text, gazetteer, opts)) {
-      if (out.seen.has(`${m.source_id}\0${m.slug}`)) continue;
-      out.seen.add(`${m.source_id}\0${m.slug}`);
-      out.mentions.push(detachedValue({ ...m, offset: m.offset + out.chars }));
-    }
+    const closes = closesTheRest(block.text);
+    out.set.add(detachedValue(findMentionedEntities(block.text, gazetteer, opts)), out.chars, run.region, closes);
+    out.closes ||= closes;
     out.chars += block.text.length;
   }, { separator: '\n\n' });
-  const outputs = new Map([...fresh].map(([index, { chars, mentions }]) => [index, { chars, mentions }]));
+  const outputs = new Map([...fresh].map(([index, { chars, set, closes }]): [number, MentionRunOutput] => [index, { chars, mentions: [...set.found.values()], ...(closes ? { closesTheRest: true } : {}) }]));
   await commitRuns(engine, 'mentions', scope, outputs, () => inputs);
   return scope.runs.map(run => ({ run, output: outputs.get(run.index) ?? plan.current.get(run.index)! }));
 }
@@ -343,27 +361,24 @@ export async function pageMentions(engine: BrainEngine,
   if (p.body_storage !== 'segmented') {
     return (p.title || p.compiled_truth || p.timeline) ? findMentionedEntities(`${p.title ?? ''}\n\n${p.compiled_truth ?? ''}\n\n${p.timeline ?? ''}`, gazetteer, opts) : [];
   }
-  const found = new Map<string, Mention>();
-  const add = (mentions: Mention[], at: number) => {
-    for (const m of mentions) if (!found.has(`${m.source_id}\0${m.slug}`)) found.set(`${m.source_id}\0${m.slug}`, { ...m, offset: m.offset + at });
-  };
-  add(findMentionedEntities(p.title ?? '', gazetteer, opts), 0);
+  const set = new PageMentionSet();
+  set.add(findMentionedEntities(p.title ?? '', gazetteer, opts), 0);
   const base = (p.title ?? '').length + 2;
   const runs = await segmentedRunMentions(engine, p, gazetteer, opts).catch(error => {
     if (error instanceof SegmentDerivationRaced) return null;
     throw error;
   });
   if (!runs) {
-    for await (const block of bodyBlocks(engine, p, { separator: '\n\n' })) add(findMentionedEntities(block.text, gazetteer, opts), base + block.at);
-    return [...found.values()];
+    for await (const block of bodyBlocks(engine, p, { separator: '\n\n' })) set.add(findMentionedEntities(block.text, gazetteer, opts), base + block.at, block.region ?? '', closesTheRest(block.text));
+    return [...set.found.values()];
   }
   let at = base;
   for (const { run, output } of runs) {
     if (run.region === 'timeline' && (run.index === 0 || runs[run.index - 1]!.run.region === 'truth')) at += 2;
-    add(output.mentions, at);
+    set.add(output.mentions, at, run.region, output.closesTheRest);
     at += output.chars;
   }
-  return [...found.values()];
+  return [...set.found.values()];
 }
 
 /** Alias derivation options from the mention policy (`mentions.alias_deny`, `mentions.multiword_aliases`). */
@@ -786,8 +801,8 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
         [readable.map(p => p.id)])).map(r => [Number(r.id), r.revision]));
       const fresh = readable.filter(p => current.get(Number(p.id)) === p.revision);
       if (!fresh.length) return { fresh: 0, created: 0, removed: 0 };
-      const rows = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean }>(
-        `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id,
+      const rows = await tx.executeRaw<{ id: number; from_page_id: number; to_slug: string; to_source_id: string; plain: boolean; origin_field: string | null }>(
+        `SELECT l.id, l.from_page_id, t.slug AS to_slug, t.source_id AS to_source_id, l.origin_field,
                 (l.link_source = 'mentions' AND (l.link_kind IS NULL OR l.link_kind = 'plain')) AS plain
            FROM links l JOIN pages t ON t.id = l.to_page_id
           WHERE l.from_page_id = ANY($1::int[]) AND t.source_id = ANY($2::text[])`,
@@ -795,17 +810,24 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
       const existing = rows.filter(r => r.plain);
       // One link per page pair: a pair another producer already links (markdown, frontmatter, typed_ner, manual) gets no plain mention.
       // A cross-source mention is also covered by an explicit link to the same slug in any source (the resolver may pick another twin).
-      const covered = new Set(rows.filter(r => !r.plain).flatMap(r => [`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`, `${r.from_page_id}\0*\0${r.to_slug}`]));
+      // A link from closed text covers only a mention that isn't from more open text (closed-text.ts).
+      const coverRank = new Map<string, number>();
+      for (const r of rows) if (!r.plain) for (const key of [`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`, `${r.from_page_id}\0*\0${r.to_slug}`]) {
+        coverRank.set(key, Math.min(coverRank.get(key) ?? Infinity, closedRank(r.origin_field)));
+      }
+      const covered = (key: string, m: Mention) => (coverRank.get(key) ?? Infinity) <= closedRank(m.origin_field);
+      const wantKey = (pageId: number, m: Mention) => `${pageId}\0${m.source_id}\0${m.slug}\0${m.origin_field ?? ''}`;
+      const haveKey = (r: (typeof rows)[number]) => `${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}\0${closedMark(r.origin_field) ?? ''}`;
       const pageSource = new Map(fresh.map(p => [Number(p.id), p.source_id]));
       const want = new Set(fresh.flatMap(p => (found.get(Number(p.id)) ?? [])
-        .filter(m => !covered.has(`${p.id}\0${m.source_id}\0${m.slug}`) && !(m.source_id !== pageSource.get(Number(p.id)) && covered.has(`${p.id}\0*\0${m.slug}`)))
-        .map(m => `${p.id}\0${m.source_id}\0${m.slug}`)));
-      const have = new Set(existing.map(r => `${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`));
-      const drop = existing.filter(r => !want.has(`${r.from_page_id}\0${r.to_source_id}\0${r.to_slug}`)).map(r => Number(r.id));
+        .filter(m => !covered(`${p.id}\0${m.source_id}\0${m.slug}`, m) && !(m.source_id !== pageSource.get(Number(p.id)) && covered(`${p.id}\0*\0${m.slug}`, m)))
+        .map(m => wantKey(p.id, m))));
+      const have = new Set(existing.map(haveKey));
+      const drop = existing.filter(r => !want.has(haveKey(r))).map(r => Number(r.id));
       const add: LinkBatchInput[] = fresh.flatMap(p => (found.get(Number(p.id)) ?? [])
-        .filter(m => want.has(`${p.id}\0${m.source_id}\0${m.slug}`) && !have.has(`${p.id}\0${m.source_id}\0${m.slug}`))
+        .filter(m => want.has(wantKey(p.id, m)) && !have.has(wantKey(p.id, m)))
         .map(m => ({ from_slug: p.slug, to_slug: m.slug, link_type: 'mentions', link_source: 'mentions', context: m.name,
-          from_source_id: p.source_id, to_source_id: m.source_id })));
+          from_source_id: p.source_id, to_source_id: m.source_id, origin_field: m.origin_field })));
       const write = async () => {
         if (drop.length) await tx.executeRaw('DELETE FROM links WHERE id = ANY($1::int[])', [drop]);
         return add.length ? await tx.addLinksBatch(add, { auditSite: 'extract.mentions' }) : 0; // gbrain-allow-direct-insert: mention pass — reconciling write of the scan's own plain mention rows

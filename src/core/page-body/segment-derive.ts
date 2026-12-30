@@ -34,8 +34,9 @@ import type { SegmentDerivationStoreRow } from '../engine-sql/segment-derive-sto
  * links 2: rows derived before the GST-4896 direction and type fixes keep edges today's typing does not yield.
  * links 3: #12830 drops authoredRef on shell-expression and non-note-asset wikilinks so stale cached candidates re-derive.
  * links 4: #14749 role phrases leave out linked pages' names and bare `portfolio`, which could hide a later phrase.
+ * links 5, mentions 2: each candidate says whether only closed text of its segment states it (closed-text.ts).
  */
-export const SEGMENT_PIPELINE_VERSIONS = { links: 4, mentions: 1, timeline: 3, fences: 3 } as const satisfies Partial<Record<SegmentDerivationKind, number>>;
+export const SEGMENT_PIPELINE_VERSIONS = { links: 5, mentions: 2, timeline: 3, fences: 3 } as const satisfies Partial<Record<SegmentDerivationKind, number>>;
 export type UnpaidDerivationKind = keyof typeof SEGMENT_PIPELINE_VERSIONS;
 
 /**

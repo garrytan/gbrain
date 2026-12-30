@@ -180,7 +180,7 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
 /** `again`: how many pages and facts were saved while the rest was copied, and so were sent a second time. */
 export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared; again?: number }
 const countsOf = ({ counted, sent, found }: Copied) => {
-  const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes };
+  const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes, links: sent.hidden_links };
   return Object.entries(counted).map(([kind, there]) => ({ kind, postgres: there, copy: (found.here[kind] ?? 0) + (beside[kind] ?? 0) }));
 };
 export const isSame = (all: Copied) => all.found.private_marks.count === 0 && all.found.differences.count === 0 && countsOf(all).every(c => c.postgres === c.copy);
@@ -241,6 +241,7 @@ export function report(all: Copied, json: boolean, out: (line: string) => void, 
   if (found.hidden_only_here.count) out(`${found.hidden_only_here.count} facts are open in Postgres and only for the owner in the copy.`);
   if (sent.hidden_pages || sent.hidden_facts) out(`${sent.hidden_pages} pages and ${sent.hidden_facts} facts that Postgres shows nobody, not even the owner, such as one made from something purged since: they are kept, and no search in the copy finds them.`);
   if (sent.hidden_entries || sent.hidden_takes) out(`${sent.hidden_entries} timeline entries and ${sent.hidden_takes} takes that Postgres shows only the owner or nobody, such as one from a private page or one that somebody holds, are kept beside their page for the owner.`);
+  if (sent.hidden_links) out(`${sent.hidden_links} links that only a private or closed row of an open page states are kept beside that page for the owner.`);
   if (sent.hidden_passages) out(`${sent.hidden_passages} passages that search in Postgres shows only in part, only to the owner or to nobody: what it hides is kept beside the page for the owner, and no search in the copy finds it.`);
   if (sent.missing_version_texts) out(`${sent.missing_version_texts} older versions have no text in Postgres any more, so they have none here.`);
   if (sent.zero_embeddings) out(`${sent.zero_embeddings} embeddings are all zeros, which finds nothing, and were left out.`);
