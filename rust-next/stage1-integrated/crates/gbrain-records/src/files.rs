@@ -99,6 +99,8 @@ pub struct OnDisk {
 /// How many older texts of a file are kept in mind, and for how many days.
 const OLDER: (usize, u64) = (10, 7);
 const HAS_THE_NAME: &str = " has the name ";
+/// Its page is there with another text, and somebody said that the file counts.
+const COUNTS: &str = "it counts, and it wasn't read yet";
 /// What Git has since the commit that the store is at.
 #[derive(Clone, Debug, Default)]
 pub struct Head {
@@ -195,6 +197,7 @@ impl Saving {
             save,
             opens: Vec::new(),
             private: Vec::new(),
+            beside: Vec::new(),
             undone: false,
             restores: false,
             answer: Value::Null,
@@ -215,11 +218,13 @@ impl<T: Tables> Reader<T> {
         all.sort_by(|a, b| a.1.path.cmp(&b.1.path));
         Ok(all.into_iter().map(|u| u.1).collect())
     }
-    /// Files that aren't pages because another one had the name, which nobody has any more.
+    /// Files that aren't pages because another one had the name, which nobody has any more, and those that count and weren't read yet.
     pub fn can_be_read_now(&self, source: &str) -> Result<Vec<String>> {
         let mut out = Vec::new();
         for u in self.unread(source)? {
-            if u.why.contains(HAS_THE_NAME) && self.page_at(source, &u.slug)?.is_none() {
+            if u.why == COUNTS
+                || u.why.contains(HAS_THE_NAME) && self.page_at(source, &u.slug)?.is_none()
+            {
                 out.push(u.path);
             }
         }
@@ -822,6 +827,10 @@ impl Writer<'_> {
             self.unread(source, path, slug, partly, why.join("\n"))?;
         }
         Ok(())
+    }
+    /// What this file says is read by the next round, whatever its page says now.
+    pub fn file_counts(&mut self, source: &str, path: &str, slug: &str) -> Result<()> {
+        self.unread(source, path, slug, false, COUNTS.into())
     }
     fn unread(
         &mut self,

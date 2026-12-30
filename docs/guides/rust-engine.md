@@ -8,11 +8,10 @@ with one command. If you don't, nothing changes: GBrain neither downloads nor ru
 It's a preview, for people who want to try it and can do without the parts below. Expect about the same answers, sooner: with a reranker on both, search is about
 level with Postgres and about twice as fast, and it needs no database. If you count on the nightly upkeep, wait.
 
-It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (2018), so it doesn't run on Alpine. There is none for Windows.
+It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (2018), so it doesn't run on Alpine. It needs Git 2.40 or newer: Debian 12 and Ubuntu 22.04 come with an older one. There is none for Windows.
 
 ## What doesn't work yet
 
-- A brain with a source in a Git checkout of your own can't be moved. `gbrain engine move` says so and changes nothing.
 - There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders and at Google, and saves your chats, but does nothing more.
 - Other commands that the engine doesn't have say `engine_capability_missing` and change nothing. [What it has](../reference/engines-internals.md#the-rust-next-engine-a-preview) is listed in the reference.
 
@@ -44,6 +43,7 @@ It brings what you saved in the meantime into the old brain, checks that it's al
 
 GBrain downloads the program when it first needs it, about 3 MB from the same GitHub release as your GBrain, and checks that our release workflow built it before
 starting it. You need no Rust and no compiler. `gbrain engine install rust-next` does only that, for example before you go offline. An upgrade of GBrain brings the program that goes with it.
-It never opens a brain whose format it doesn't know: it says so and leaves it alone.
+It never opens a brain whose format it doesn't know: it says so and leaves it alone. If you go back to an earlier GBrain after a later one raised the format, GBrain goes on with the later program, as long as that is still in `~/.gbrain/engines`.
+Only `gbrain engine back` needs the later GBrain then.
 
 `gbrain engine status` shows the program and the folder. To remove the engine after you went back, delete `~/.gbrain/engines` and the brain's folder.

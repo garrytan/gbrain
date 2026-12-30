@@ -59,6 +59,38 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
   });
 
+  test('what a row was made from is found by the row\'s key, and kept beside its source once the row is gone', async () => {
+    const page = ids['notes/plan'] ?? Object.values(ids)[0]!;
+    const odd = [String(page), `0${page}`, `${page} `, `+${page}`, `${page}.0`, '', 'abc', '-5', '0', '2147483648', '9999999999', '99999999999', '999999999999999999', '9223372036854775807', '9223372036854775808', '1e3', '１２', `${page}\n`];
+    await get().executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) SELECT t, i, 'odd', 'x' FROM unnest($1::text[]) t, unnest($2::text[]) i`, [['pages', 'facts', 'no_table'], odd]);
+    try {
+      const asked: string[] = [];
+      const lines = await atOnce(async tx => {
+        const seen = await survey(tx, column, []);
+        const watched = new Proxy(tx, { get: (of, name) => { const v = Reflect.get(of, name, of) as unknown; return typeof v !== 'function' ? v : name !== 'executeRaw' ? v.bind(of) : (sql: string, args?: unknown[]) => { if (/FROM (derivation_inputs|needs_rederive|owner_only_marks) t\s+WHERE NOT/.test(sql)) asked.push(sql); return of.executeRaw(sql, args); }; } });
+        const all: Line[] = [];
+        for await (const line of readBrain(watched, seen, 0, nothingSent())) all.push(JSON.parse(line) as Line);
+        return all;
+      });
+      const kept = (l: Line) => (((l.page?.page ?? l.fact?.fact ?? l.source)?.kept.rows?.derivation_inputs ?? []) as string[]).map(r => JSON.parse(r) as Line).filter(r => r.input_table === 'odd');
+      const beside = lines.filter(l => l.source).flatMap(kept), with_row = lines.filter(l => l.page || l.fact).flatMap(kept);
+      const facts = new Set((await get().executeRaw<{ id: string }>('SELECT id::text AS id FROM facts')).map(f => f.id));
+      const has = (r: Line) => (r.derived_table === 'pages' && r.derived_id === String(page)) || (r.derived_table === 'facts' && facts.has(r.derived_id));
+      expect(beside.length + with_row.length).toBe(3 * odd.length);
+      expect(beside.filter(has)).toEqual([]);
+      expect(with_row.filter(r => !has(r))).toEqual([]);
+      // Compared as text, no index helps, and Postgres goes through every page of the brain for each of these rows.
+      expect(asked.length).toBeGreaterThan(0);
+      for (const sql of asked) {
+        const plan = (await get().executeRaw<Line>(`EXPLAIN (VERBOSE) ${sql}`)).map(r => String(r['QUERY PLAN'])).join('\n');
+        expect(plan).toMatch(/\br(_\d+)?\.id\b/);
+        expect(plan).not.toMatch(/\br(_\d+)?\.id\)::text/);
+      }
+    } finally {
+      await get().executeRaw("DELETE FROM derivation_inputs WHERE input_table = 'odd'");
+    }
+  });
+
   test('what only the owner may read is marked, and an open page has no private word in it', async () => {
     const { page, lines, sent } = await read();
     for (const slug of ['meetings/secret', 'notes/labelled', 'ledger/notes/plan']) expect({ slug, private: page(slug).private, open: page(slug).open }).toEqual({ slug, private: true, open: false });
@@ -215,6 +247,54 @@ export function brainCopyCases(get: () => BrainEngine): void {
     await expect(look(...all)).rejects.toThrow(/something_new \(1 rows\): this version doesn't know/);
     await get().executeRaw('DROP TABLE something_new');
     await look();
+  });
+
+  test('leaves tables that gbrain didn\'t make where they are, once somebody says so', async () => {
+    for (const table of ['tweets', 'My "own" table']) {
+      const name = `"${table.replaceAll('"', '""')}"`;
+      await get().executeRaw(`CREATE TABLE ${name} (id int)`);
+      await get().executeRaw(`INSERT INTO ${name} VALUES (1), (2)`);
+    }
+    try {
+      const kinds = Object.keys(LEFT_OUT);
+      const refusal = await look(...kinds).then(() => '', e => `${e.message} ${e.suggestion}`);
+      for (const part of ['tweets (2 rows): this version', 'My "own" table (2 rows): this version', `--leave-out ${kinds.join(',')},other-tables.`]) expect(refusal).toContain(part);
+      expect(refusal).not.toContain('other-tables (4 rows)');
+      const seen = await look(...kinds, 'other-tables');
+      expect(seen.leftOut.find(l => l.kind === 'other-tables')).toEqual({ kind: 'other-tables', what: 'tables that gbrain didn\'t make: My "own" table, tweets', rows: 4 });
+      expect(Object.keys(seen.from.rows as object)).not.toContain('tweets');
+    } finally {
+      await get().executeRaw('DROP TABLE IF EXISTS tweets, "My ""own"" table"');
+    }
+  });
+
+  test('names another program\'s table that gbrain may not read, and never counts it', async () => {
+    const run = (sql: string) => get().executeRaw(sql);
+    const role = `copy_case_${crypto.randomUUID().slice(0, 8)}`;
+    await run(`CREATE ROLE ${role} BYPASSRLS`);
+    try {
+      for (const what of ['TABLES', 'SEQUENCES']) await run(`GRANT ALL ON ALL ${what} IN SCHEMA public TO ${role}`);
+      await run('CREATE TABLE tweets (id int)');
+      const kinds = Object.keys(LEFT_OUT);
+      const lookAs = (...leaveOut: string[]) => atOnce(async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); return survey(tx, column, leaveOut); });
+      await expect(lookAs(...kinds)).rejects.toThrow(/tweets: gbrain may not read this table/);
+      expect((await lookAs(...kinds, 'other-tables')).leftOut.find(l => l.kind === 'other-tables')).toEqual({ kind: 'other-tables', what: 'tables that gbrain didn\'t make: tweets (not counted, because gbrain may not read it)', rows: 0 });
+    } finally {
+      await run('DROP TABLE IF EXISTS tweets');
+      await run(`DROP OWNED BY ${role}`);
+      await run(`DROP ROLE ${role}`);
+    }
+  });
+
+  test('what the retired shadow mode left counts as gbrain\'s own', async () => {
+    const own = ['engine_shadow_capture_gaps', 'engine_shadow_capture_state', 'engine_shadow_row_images'];
+    try {
+      for (const table of own) await get().executeRaw(`CREATE TABLE ${table} AS SELECT 1 AS id`);
+      const seen = await look(...Object.keys(LEFT_OUT));
+      expect(own.map(table => seen.notNeeded.find(t => t.table === table)?.rows)).toEqual([1, 1, 1]);
+    } finally {
+      await get().executeRaw(`DROP TABLE IF EXISTS ${own.join(', ')}`);
+    }
   });
 
   test('what is limited to certain readers is for the owner alone in the copy, and only if he says so', async () => {

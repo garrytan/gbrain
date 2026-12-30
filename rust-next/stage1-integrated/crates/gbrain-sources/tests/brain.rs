@@ -292,6 +292,56 @@ fn nothing_of_a_private_page_goes_to_git_until_it_is_opened() {
 }
 
 #[test]
+fn a_page_in_a_folder_that_stays_out_is_read_by_all_and_never_in_git() {
+    let mut t = Test::new("stays-out");
+    t.places[0].stay_out = vec!["raw/".into()];
+    t.open();
+    let open = |t: &Test, id: &str, text: &str| {
+        t.put(id, "raw/new.md", Some(text));
+        t.commits();
+        assert_eq!((t.state(id), t.in_git("raw/new.md")), (State::Private, None));
+        assert!(t.sees("bob", "raw/new"));
+        assert_eq!(t.text("raw/new").as_deref(), Some(text));
+    };
+    open(&t, "s1", "only here-1\n");
+    open(&t, "s2", "only here-2\n");
+    t.same_again();
+    open(&t, "s3", "only here-3\n");
+    // A person commits it himself, and it's in Git from then on.
+    t.put("s4", "a.md", Some("goes there\n"));
+    t.commits();
+    assert_eq!(t.in_git("a.md").unwrap(), "goes there\n");
+    assert!(!t.history().contains("only here"), "{}", t.history());
+    t.same_again();
+    assert!(t.sees("bob", "raw/new"));
+}
+
+#[test]
+fn a_file_that_another_program_left_makes_way_for_its_page_and_an_edit_does_not() {
+    for edited in [false, true] {
+        let mut t = Test::new(if edited { "left-edited" } else { "left" });
+        t.put("s1", "new.md", Some("private\nsecret\n"));
+        let (at, left) = (t.repo().join("new.md"), "private\nas the other one writes it\n");
+        edit(&at, left);
+        t.places[0].left = [("new.md".to_string(), gbrain_git::hash(left.as_bytes()))].into();
+        t.open();
+        if edited {
+            edit(&at, "private\nand somebody changed it\n");
+        }
+        t.put("s2", "new.md", Some("world\nfor all\n"));
+        t.commits();
+        let there = std::fs::read_to_string(&at).unwrap();
+        if edited {
+            assert!(matches!(t.state("s2"), State::Waiting(Some(_))));
+            assert_eq!((t.in_git("new.md"), &*there), (None, "private\nand somebody changed it\n"));
+        } else {
+            assert_eq!((t.in_git("new.md").as_deref(), &*there), (Some("world\nfor all\n"), "world\nfor all\n"));
+        }
+        assert!(!t.history().contains("private"), "{}", t.history());
+    }
+}
+
+#[test]
 fn private_pages_go_to_git_in_a_source_that_is_for_them() {
     let mut t = Test::new("for-private");
     t.source("s", "owner");

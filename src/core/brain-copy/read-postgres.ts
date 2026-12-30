@@ -7,6 +7,8 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors/item-holds-store.ts';
+import { readBlobs } from '../persistence/git-gap.ts';
+import type { OwnCheckouts } from './own-checkouts.ts';
 import type { BrainEngine } from '../engine.ts';
 import { gmailRedactionOn } from '../google/gmail-redact.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
@@ -64,6 +66,8 @@ export interface Survey {
   column: { name: string; dims: number; model: string };
   /** What is limited to certain readers is for the brain's owner alone in the copy, because its owner said so. */
   limitedAsPrivate: boolean;
+  /** The sources that go on in the repository they have, and where each of their pages is in it. */
+  own?: OwnCheckouts;
 }
 
 /** The one of the refused tables that a copy can keep beside its source, once the pages under its rules are private. */
@@ -117,18 +121,25 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   noteSchemaVersion(tx, version);
   await readHonorAliases(tx);
   const count = async (sql: string) => n((await tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${sql}`))[0]?.n);
-  const names = await tx.executeRaw<{ name: string }>(`SELECT c.relname AS name FROM pg_class c
+  const names = await tx.executeRaw<{ name: string; readable: boolean }>(`SELECT c.relname AS name, has_table_privilege(c.oid, 'SELECT') AS readable FROM pg_class c
     WHERE c.relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'pages'::regclass) AND c.relkind IN ('r', 'p') AND NOT c.relispartition
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') ORDER BY 1`);
   const rows = new Map<string, number>();
-  for (const { name } of names) { const there = await count(quoted(name)); if (there > 0) rows.set(name, there); }
+  // Another program's table may belong to a role that lets nobody else read it, and counting it would end the transaction.
+  const closed = new Set(names.filter(t => !t.readable && !FATES.has(t.name)).map(t => t.name));
+  for (const { name } of names) { const there = closed.has(name) ? 0 : await count(quoted(name)); if (there > 0 || closed.has(name)) rows.set(name, there); }
 
   const refusals: string[] = [];
   const left = new Map<string, number>();
   const notNeeded: Survey['notNeeded'] = [];
+  const unknown: string[] = [];
   for (const [table, there] of rows) {
     const fate = FATES.get(table);
-    if (fate === undefined) refusals.push(`${table} (${there} rows): this version doesn't know what is in this table.`);
+    if (fate === undefined) {
+      unknown.push(closed.has(table) ? `${table} (not counted, because gbrain may not read it)` : table);
+      left.set('other-tables', (left.get('other-tables') ?? 0) + there);
+      if (!leaveOut.includes('other-tables')) refusals.push(closed.has(table) ? `${table}: gbrain may not read this table.` : `${table} (${there} rows): this version doesn't know what is in this table.`);
+    }
     else if (fate === 'refused' && limitedAsPrivate && table === FOLDER_RULES) continue;
     else if (fate === 'refused') refusals.push(`${table} (${there} rows): ${REFUSED[table]}. A copy without them would show pages to people who may not read them.`);
     else if (fate === 'not_needed') notNeeded.push({ table, rows: there });
@@ -162,9 +173,9 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   // Without a model nobody can say what a question has to be embedded with, so none of them is of use.
   const others = await count(`content_chunks cc WHERE cc.${quoted(active.name)} IS NOT NULL${model ? ` AND cc.model IS NOT NULL AND ${short('cc.model')} <> ${short(`'${model.replaceAll("'", "''")}'`)}` : ''}`);
   if (others) left.set('other-embeddings', (left.get('other-embeddings') ?? 0) + others);
-  const what = (kind: string) => LEFT_OUT[kind]?.what ?? LEFT_OUT_COLUMNS[kind as keyof typeof LEFT_OUT_COLUMNS];
+  const what = (kind: string) => kind === 'other-tables' ? `${LEFT_OUT_COLUMNS[kind]}: ${unknown.join(', ')}` : LEFT_OUT[kind]?.what ?? LEFT_OUT_COLUMNS[kind as keyof typeof LEFT_OUT_COLUMNS];
   const unnamed = [...left].filter(([kind]) => !leaveOut.includes(kind));
-  refusals.push(...unnamed.map(([kind, there]) => `${kind} (${there} rows): ${what(kind)}. The copy has no place for them.`));
+  refusals.push(...unnamed.filter(([kind]) => kind !== 'other-tables').map(([kind, there]) => `${kind} (${there} rows): ${what(kind)}. The copy has no place for them.`));
   if (refusals.length) {
     const limited = !limitedAsPrivate && (readers || labelled || rows.has(FOLDER_RULES)) ? ' To make what is limited private in a copy, for the brain\'s owner alone, add --limited-as-private to gbrain engine copy.' : '';
     throw opError('invalid_params', `Nothing was copied, because the copy can't hold all of this brain:\n${refusals.map(r => `  - ${r}`).join('\n')}`,
@@ -278,9 +289,9 @@ async function* sources(tx: Reader, seen: Survey): AsyncGenerator<Raw> {
   }
   for (const [table, on] of Object.entries(WITH_ROW)) {
     if (!seen.rows.has(table)) continue;
-    const there = Object.keys(ROWS_OF_PAGE).map(of => `t.${on.table} = '${of}' AND EXISTS (SELECT 1 FROM ${of} r WHERE r.id::text = t.${on.id})`);
+    const there = Object.keys(ROWS_OF_PAGE).map(of => `t.${on.table} = '${of}' AND EXISTS (SELECT 1 FROM ${of} r WHERE r.id = ${asId(`t.${on.id}`)})`);
     for (const r of await tx.executeRaw<Raw>(`SELECT ${on.source}::text AS source, to_jsonb(t)::text AS row FROM ${table} t
-      WHERE NOT (${[...there, `t.${on.table} = 'facts' AND EXISTS (SELECT 1 FROM facts r WHERE r.id::text = t.${on.id})`].join(' OR ')}) ORDER BY 1, 2`)) keep(table, r.source, r.row);
+      WHERE NOT (${[...there, `t.${on.table} = 'facts' AND EXISTS (SELECT 1 FROM facts r WHERE r.id = ${asId(`t.${on.id}`)})`].join(' OR ')}) ORDER BY 1, 2`)) keep(table, r.source, r.row);
   }
   // The copy has less room for these than Postgres: a hash, a name.
   for (const table of ['access_groups', 'access_group_members', 'access_member_sources', 'page_purges', 'fact_withdrawals', 'fact_purges', FOLDER_RULES]) {
@@ -312,6 +323,8 @@ const WITH_ROW: Record<string, { table: string; id: string; source: string }> = 
   needs_rederive: { table: 'derived_table', id: 'derived_id', source: 't.source_id' },
   owner_only_marks: { table: 'row_table', id: 'row_id', source: 'NULL' },
 };
+/** A row's number that a table keeps as text, as a number again, or null if no row can have it. Compared as text, every row of the brain would be read for each of them. */
+const asId = (column: string) => `(CASE WHEN ${column} ~ '^(0|-?[1-9][0-9]{0,17})$' THEN ${column} END)::bigint`;
 /** What the page of a row is, in SQL over `r`. */
 const ROWS_OF_PAGE: Record<string, string> = { pages: 'r.id', timeline_entries: 'r.page_id', takes: 'r.page_id', links: 'r.from_page_id', page_versions: 'r.page_id' };
 
@@ -402,6 +415,21 @@ export async function versionsOf(tx: Reader, page: number): Promise<Array<{ id: 
     .map(v => ({ id: n(v.id), at: s(v.at), text: s(v.text), open: v.open === true }));
 }
 
+/** Where each of these pages is in the repository that its source keeps, and what Git has there. */
+async function committed(own: OwnCheckouts, rows: Raw[]): Promise<Map<number, { path: string; how: string; text?: string }>> {
+  const all = new Map<number, { path: string; how: string; text?: string }>();
+  for (const { source, root } of own.checkouts) {
+    const its = rows.filter(p => p.source_id === source && !p.deleted_at).map(p => ({ id: n(p.id), slug: s(p.slug), at: own.pages.get(n(p.id)) }));
+    const blobs = await readBlobs(root, its.flatMap(p => p.at?.blob ?? []));
+    if (!blobs) throw opError('storage_error', `Git couldn't read committed files of ${root}.`, `Run git -C ${root} fsck, then the command again.`);
+    for (const { id, slug, at } of its) {
+      if (!at) throw opError('internal_error', `The page ${source}/${slug} wasn't there when its files were looked at.`, 'Run the command again.');
+      all.set(id, { path: at.path, how: at.how, ...(at.blob ? { text: blobs.get(at.blob.oid)!.toString('utf8') } : {}) });
+    }
+  }
+  return all;
+}
+
 async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySet<string>, policy: ReadEligibility, sent: Sent): Promise<Raw[]> {
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
@@ -459,9 +487,10 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     const shown = await worldLinkContexts(tx, true, some as Array<Raw & { context: string }>, l => ({ from: { sourceId: s(l.from_source_id), slug: s(l.from_slug) }, to: { sourceId: s(l.to_source_id), slug: s(l.to_slug) }, linkType: s(l.link_type) }));
     for (const [i, l] of some.entries()) said.set(l, s(shown[i]?.context));
   }
+  const files = seen.own ? await committed(seen.own, rows) : undefined;
   const all: Raw[] = [];
   for (const p of rows) {
-    const id = n(p.id);
+    const id = n(p.id), own = files?.get(id);
     const everybody = isOpen.get(id) === true;
     if (p.hidden) sent.hidden_pages++; else if (p.private) sent.private_pages++;
     const [truth, timeline] = [s(p.compiled_truth), s(p.timeline)];
@@ -513,7 +542,8 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       id, open: everybody && !p.deleted_at, private: p.private === true,
       page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at, created_at: p.created_at, updated_at: p.updated_at }),
         other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: s(p.frontmatter) || '{}', kept: kept(p.row, beside.get(id)) },
-      ...(p.deleted_at ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
+      ...(own ? { own } : {}),
+      ...(p.deleted_at || own?.how === 'in_git' ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
       body: filled({ truth, timeline, open: await openText(tx, p, truth, timeline) }),
       chunks: passages.map(c => ({ ...filled({ text: c.shown, source: c.chunk_source }), kept: kept(c.row, c.shown === s(c.chunk_text) ? undefined : { chunk_text: [s(c.chunk_text)] }) })),
       vectors: vectors.length ? Object.fromEntries(Object.keys(seen.columns).map(name => [name, vectors])) : {},

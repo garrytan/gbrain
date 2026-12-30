@@ -4,7 +4,7 @@
 //! Pages come first, then facts, both in the order of their numbers, so a copy that was stopped goes on after the last one.
 
 use crate::brain::{Brain, COLUMNS, Columns, RECORDS, SOURCES, indexed};
-use crate::filed::{self, Staged, There, file_of};
+use crate::filed::{self, Checkout, How, Own, Staged, There, file_of};
 use crate::records::Records;
 use gbrain_records::access::Caller;
 use gbrain_records::files::Text;
@@ -41,6 +41,9 @@ const TOLD: usize = 100;
 pub struct Begin {
     pub from: Value,
     pub columns: Columns,
+    /// The sources that keep the repository they have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkouts: Vec<Checkout>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +87,9 @@ pub struct CopiedPage {
     /// Why it has none.
     #[serde(default)]
     no_file: Option<String>,
+    /// Where it is in the repository that its source keeps.
+    #[serde(default)]
+    own: Option<Own>,
     body: Body,
     chunks: Vec<Chunk>,
     /// By column: the chunk, and its numbers as eight hexadecimal digits each.
@@ -152,18 +158,30 @@ impl CopiedPage {
             vectors.insert(column, ready);
         }
         let filed = self.page.deleted_at.is_none().then(|| {
-            if let Some(why) = self.no_file.take() {
-                return Err(why);
-            }
-            let (path, said) = file_of(&self.page, &self.body, self.file.as_deref())?;
-            self.page.path.clone_from(&path);
-            let staged = Staged {
+            let mut staged = Staged {
                 id: self.id,
                 source: self.page.source.clone(),
-                path,
-                stays_out: self.page.is_private(),
-                text: self.file.take().unwrap_or_default(),
+                path: format!("{}.md", self.page.slug),
+                how: if self.page.is_private() {
+                    How::Beside
+                } else {
+                    How::InGit
+                },
+                had: None,
+                open: !self.page.is_private(),
+                text: String::new(),
             };
+            let file = self.no_file.take().map_or(Ok(self.file.take()), Err);
+            let said = match self.own.take() {
+                None => {
+                    let file = file?;
+                    let said = file_of(&self.page, &self.body, file.as_deref(), &staged.path)?;
+                    staged.text = file.unwrap_or_default();
+                    said
+                }
+                Some(own) => own.read(&self.page, &self.body, file, &mut staged)?,
+            };
+            self.page.path.clone_from(&staged.path);
             Ok((staged, said))
         });
         Ok(Ready {
@@ -245,6 +263,8 @@ fn has_a_name(s: &Source) -> Result<()> {
 /// Answers the first line with the number it goes on after, or with `whole` if everything is in already. Until the last line is in, the brain
 /// doesn't open.
 pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()> {
+    // The repositories come last, and nobody should wait hours to hear that they can't be made here.
+    gbrain_git::check_git(Path::new(".")).map_err(filed::git)?;
     let mut lines = lines.lines();
     let begin = first(&mut lines)?;
     match copy_of(dir)? {
@@ -351,13 +371,13 @@ pub fn copy(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
                 .push(Item::Withdrawn(source, subject, fingerprint)),
             Line::End {} => {
                 target.save()?;
-                let places = filed::finish(dir, &target.store)?;
+                let places = filed::finish(dir, &target.store, &begin.checkouts)?;
                 keep(dir, SOURCES, &serde_json::to_vec_pretty(&places)?)?;
                 target.store.write(Durability::Immediate, |w| w.copied())?;
                 drop(target);
                 filed::forget(dir)?;
                 // Opened once, so that whatever the indexes lack is there before anybody searches.
-                drop(Brain::open(dir)?);
+                drop(Brain::open_still(dir)?);
                 return tell(out, &json!({ "whole": true }));
             }
         }
@@ -465,11 +485,20 @@ fn places_of(dir: &Path) -> Result<Vec<Place>> {
     Ok(serde_json::from_slice(&std::fs::read(dir.join(SOURCES))?)?)
 }
 
+fn is_none(n: &u64) -> bool {
+    *n == 0
+}
 /// How many pages have a file, and which have none.
 #[derive(Debug, Default, Serialize)]
 struct Filed {
     in_git: u64,
     kept_out: u64,
+    /// Their files in Git say something else. These pages count, and get there with the first commit.
+    #[serde(skip_serializing_if = "is_none")]
+    page_counts: u64,
+    /// And here the files count.
+    #[serde(skip_serializing_if = "is_none")]
+    file_counts: u64,
     deleted: u64,
     none: Vec<Value>,
 }
@@ -477,8 +506,14 @@ impl Filed {
     fn see(&mut self, p: &Option<std::result::Result<(Staged, Text), String>>, name: &str) {
         match p {
             None => self.deleted += 1,
-            Some(Ok((f, _))) if f.stays_out => self.kept_out += 1,
-            Some(Ok(_)) => self.in_git += 1,
+            Some(Ok((f, _))) => {
+                *match f.how {
+                    How::InGit => &mut self.in_git,
+                    How::Beside => &mut self.kept_out,
+                    How::Page => &mut self.page_counts,
+                    How::File => &mut self.file_counts,
+                } += 1
+            }
             Some(Err(why)) => self.none.push(json!({ "name": name, "why": why })),
         }
     }
@@ -554,7 +589,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
             "not_a_copy: this folder has no copy of a brain with these embeddings".into(),
         ));
     };
-    let brain = Brain::open(dir)?;
+    let brain = Brain::open_still(dir)?;
     let (Records::Followed(files), false) = (&brain.records, filed::is_waiting(dir)) else {
         return Err(Error::Refused(
             "copy_not_finished: the files of this copy aren't all there. Run the copy again to go on"
@@ -654,7 +689,7 @@ pub fn compare(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<
                 filed.see(&p.filed, name);
                 if let Some(Ok((file, said))) = &p.filed {
                     let row = there.get::<Page>(id, 0)?.unwrap_or_default();
-                    let wrong = files.check(&row, &file.path, &file.text, file.stays_out);
+                    let wrong = files.check(&row, file);
                     if let Some((is_mark, how)) = wrong {
                         let all = if is_mark { &mut marks } else { &mut other };
                         all.add("file", name, how.into());

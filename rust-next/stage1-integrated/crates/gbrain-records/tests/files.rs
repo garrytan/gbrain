@@ -244,6 +244,7 @@ fn saving(id: &str, files: &[(&str, Option<&str>)]) -> Saving {
         },
         opens: Vec::new(),
         private: Vec::new(),
+        beside: Vec::new(),
         purges: Vec::new(),
         purged: Vec::new(),
         undone: false,

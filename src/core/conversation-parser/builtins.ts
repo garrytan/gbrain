@@ -773,8 +773,10 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
     id: 'signal-export',
     origin: 'builtin',
     // signal-cli backup render: `Alice Example (2024-03-15 18:37:00 UTC): hello`
+    // The lookbehind tries a whitespace run only from its start (a one-character speaker may itself be a space);
+    // without it a line with one long run costs the square of its length.
     regex:
-      /^(.+?)\s+\((\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+UTC\):\s+(.*)$/,
+      /^(.+?)(?<![\s\S]\s)\s+\((\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+UTC\):\s+(.*)$/,
     captures: {
       speaker_group: 1,
       date_group: 2,
@@ -786,7 +788,7 @@ export const BUILTIN_PATTERNS: readonly PatternEntry[] = [
     time_format: '24h',
     timezone_policy: 'inline_utc',
     multi_line: true,
-    quick_reject: /\s+\(\d{4}-\d{2}-\d{2}/,
+    quick_reject: /\s\(\d{4}-\d{2}-\d{2}/,
     test_positive: [
       'Alice Example (2024-03-15 18:37:00 UTC): hello',
       'Bob Example (2024-01-01 00:00:00 UTC): nye',

@@ -22,15 +22,15 @@ export type Keep = (name: string, bytes: Uint8Array) => string;
 
 export class Folders {
   readonly notes: Array<{ name: string; how: string }> = [];
-  private constructor(private readonly engine: BrainEngine, private readonly roots: ReadonlyMap<string, string>, private readonly keep: Keep, private readonly saveAgain: (page: Place) => Promise<void>) {}
+  private constructor(private readonly engine: BrainEngine, private readonly roots: ReadonlyMap<string, string>, private readonly keep: Keep, private readonly saveAgain: (page: Place) => Promise<void>, private readonly isCommitted: (source: string, path: string) => boolean) {}
 
-  static async of(engine: BrainEngine, keep: Keep, saveAgain: (page: Place) => Promise<void>): Promise<Folders> {
+  static async of(engine: BrainEngine, keep: Keep, saveAgain: (page: Place) => Promise<void>, isCommitted: (source: string, path: string) => boolean): Promise<Folders> {
     const roots = new Map<string, string>();
     for (const { id } of await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')) {
       const at = await getWorktreeBinding(engine, id);
       if (at?.local_path) roots.set(id, join(at.local_path, at.relative_path));
     }
-    return new Folders(engine, roots, keep, saveAgain);
+    return new Folders(engine, roots, keep, saveAgain, isCommitted);
   }
 
   /** The hash of the file in a page's place, once a copy of it is kept. Somebody has changed it, and the page's own text gets its place. */
@@ -45,11 +45,12 @@ export class Folders {
     return hash;
   }
 
-  /** The file of a page that goes to another source leaves the folder. Asked for in the same transaction, so one that was stopped still does it. */
+  /** The file of a page that goes to another source, or gets another name, leaves the folder, unless its owner's repository has it now. Asked for in the same transaction, so one that was stopped still does it. */
   async leaving(page: Place, to: string): Promise<(tx: BrainEngine) => Promise<void>> {
     if (!this.roots.has(page.source)) return async () => undefined;
     const look = () => liveFileDrift(this.engine, page.source, page.slug);
     let file = await look();
+    if (file.path !== undefined && this.isCommitted(page.source, file.path)) return async () => undefined;
     if (file.still_present) { await this.saveAgain(page); file = await look(); }
     // A field that somebody wrote into the file by hand stays in it when the page is saved, and would go with it.
     const hash = file.still_present ? await this.keepChanged(page) : file.file_hash;
@@ -73,19 +74,19 @@ export class Folders {
   /** Notes on the page's row that its file is still to be written. In the transaction that moves it, so that one that was stopped does it when it's run again. */
   async arrive(tx: BrainEngine, page: Place): Promise<void> {
     const root = this.roots.get(page.source);
-    if (root === undefined || publishesDatabaseOnly(root, page.slug, { page: { deleted_at: null, source_path: null, source_uri: null } })) return;
+    if (root === undefined || this.isCommitted(page.source, `${page.slug}.md`) || publishesDatabaseOnly(root, page.slug, { page: { deleted_at: null, source_path: null, source_uri: null } })) return;
     await tx.executeRaw('UPDATE pages SET withheld_source_path = $3 WHERE (source_id, slug) = ($1, $2) AND source_path IS NULL AND deleted_at IS NULL', [page.source, page.slug, `${page.slug}.md`]);
   }
 
   /** The files of pages that came from another source, and of those that were only marked private. */
-  async finish(): Promise<void> {
+  async finish(isChanged: (page: Place) => boolean): Promise<void> {
     await this.left();
     for (const source of this.roots.keys()) {
       for (let after = 0; ;) {
         const some = await this.engine.executeRaw<{ id: number; slug: string; came: boolean }>(`SELECT id, slug, withheld_source_path IS NOT NULL AS came FROM pages
           WHERE source_id = $1 AND deleted_at IS NULL AND id > $2 AND database_only_reason IS NULL AND (withheld_source_path IS NOT NULL OR frontmatter->>'visibility' = 'private') ORDER BY id LIMIT 500`, [source, after]);
         if (!some.length) break;
-        for (const { slug, came } of some) if (came || (await liveFileDrift(this.engine, source, slug)).still_present) await this.saveAgain({ source, slug });
+        for (const { slug, came } of some) if (came || isChanged({ source, slug }) && (await liveFileDrift(this.engine, source, slug)).still_present) await this.saveAgain({ source, slug });
         const came = some.filter(p => p.came).map(p => p.id);
         if (came.length) await writeRows(this.engine, tx => tx.executeRaw('UPDATE pages SET withheld_source_path = NULL WHERE id = ANY($1::int[]) AND source_path IS NOT NULL', [came]));
         after = Number(some.at(-1)!.id);

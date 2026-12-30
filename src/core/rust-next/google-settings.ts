@@ -62,6 +62,11 @@ export function googleSettings(dir: string, source: string): GoogleSettings | nu
   try { return JSON.parse(readFileSync(file, 'utf8')) as GoogleSettings; } catch { throw opError('config_error', `${file} can't be read, so nothing was taken from Google for ${source}.`, 'Correct it. To read everything again, keep only its config.'); }
 }
 
+/** Google sources that came with a moved brain (`moved_from.google` in config.json) and that nobody has added yet, each with what to do. */
+export const notAddedYet = (config: object, dir: string, sources: Array<{ id: string; archived: boolean }>): Array<{ id: string; says: string }> =>
+  ((config as { moved_from?: { google?: string[] } }).moved_from?.google ?? []).filter(id => sources.some(s => s.id === id && !s.archived) && !existsSync(googleSettingsFile(dir, id)))
+    .map(id => ({ id, says: `it gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google` }));
+
 /** Each Google source with its account, for `gbrain google status`. */
 export const linkedGoogle = (dir: string) => (existsSync(join(dir, 'google')) ? readdirSync(join(dir, 'google')) : []).filter(f => f.endsWith('.json')).sort().map(f => {
   const id = f.slice(0, -5), { account, services } = parseGoogleSourceConfig(googleSettings(dir, id)!.config, '');

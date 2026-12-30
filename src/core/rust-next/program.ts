@@ -7,6 +7,7 @@ import { isAbsolute, join } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { gbrainPath } from '../config.ts';
 import { opError } from '../ops/contract.ts';
+import { parseSemver, semverGt } from '../semver.ts';
 import { execFileSync } from '../spawn.ts';
 
 const NAME = 'gbrain-engine';
@@ -22,6 +23,16 @@ export function engineAssetName(platform: string = process.platform, arch: strin
 }
 /** Where the program of a release is kept once it's fetched. */
 export const enginePath = (release: string = VERSION) => gbrainPath('engines', release, NAME);
+
+/** The program of a later release that is still here, or null. Only that one opens a brain whose format the later release raised, once its owner went back to this one. */
+export function laterEngine(release: string = VERSION): string | null {
+  const all = gbrainPath('engines'), ours = parseSemver(release);
+  const later = (existsSync(all) ? readdirSync(all) : []).flatMap(name => {
+    const its = parseSemver(name);
+    return its && ours && semverGt(its, ours) && existsSync(enginePath(name)) ? [{ name, its }] : [];
+  }).sort((a, b) => (semverGt(a.its, b.its) ? -1 : 1))[0];
+  return later ? enginePath(later.name) : null;
+}
 
 /** The path somebody chose, or null: then gbrain takes care of the program. */
 export function configuredEngine(config: object | null): string | null {

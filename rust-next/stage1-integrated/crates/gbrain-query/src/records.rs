@@ -39,12 +39,15 @@ pub fn put_back(backup: &Path, dir: &Path) -> Result<()> {
 }
 
 impl Records {
-    pub fn open(dir: &Path, places: Option<&[Place]>) -> Result<Self> {
+    /// `follows`: whether it looks what others commit, and commits what waits, until it's closed.
+    pub fn open(dir: &Path, places: Option<&[Place]>, follows: bool) -> Result<Self> {
         let engine = options(places.is_some());
         let open = match places {
             None => Engine::with(dir, &engine).map(Self::Loaded),
             Some(places) => {
-                gbrain_sources::Brain::open(dir, places, &gbrain_sources::Options { engine, ..Default::default() }).map(Self::Followed)
+                let mut all = gbrain_sources::Options { engine, ..Default::default() };
+                all.every = all.every.filter(|_| follows);
+                gbrain_sources::Brain::open(dir, places, &all).map(Self::Followed)
             }
         };
         open.map_err(in_use)
