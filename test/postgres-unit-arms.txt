@@ -143,6 +143,7 @@ test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
 test/corpus-retention-command-text-13131.test.ts
 test/corrected-claim-stays-replaced-13259.test.ts
+test/corrected-fact-stays.test.ts
 test/correction-ends-own-fact-behind-copies-14603.test.ts
 test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
