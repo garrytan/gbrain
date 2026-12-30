@@ -262,7 +262,7 @@ fn pack(row: &impl Serialize) -> Result<Vec<u8>> {
     out.extend(json(row)?);
     Ok(seal(out))
 }
-fn unpack<R: DeserializeOwned>(value: &[u8]) -> Result<R> {
+pub(crate) fn unpack<R: DeserializeOwned>(value: &[u8]) -> Result<R> {
     match unseal(value).and_then(<[u8]>::split_first) {
         Some((0, json)) => Ok(serde_json::from_slice(json)?),
         _ => Err(Error::Storage("damaged row".into())),
@@ -682,7 +682,7 @@ pub(crate) fn small(page: u64) -> u32 {
 }
 
 pub struct Store {
-    db: Database,
+    pub(crate) db: Database,
     file: Arc<Backend>,
     pub(crate) names: Names,
     instance: u128,
@@ -1003,7 +1003,7 @@ impl Store {
         }
         Ok(store)
     }
-    fn open_any(
+    pub(crate) fn open_any(
         dir: &Path,
         cache_bytes: usize,
         io: Arc<Io>,

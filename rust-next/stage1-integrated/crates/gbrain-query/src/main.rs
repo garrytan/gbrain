@@ -345,6 +345,24 @@ fn run(args: &[String]) -> Result<()> {
                 &mut std::io::stdout().lock(),
             )?;
         }
+        (Some("change"), Some(dir)) => {
+            gbrain_query::copy::change(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+        }
+        (Some("compare-some"), Some(dir)) => {
+            gbrain_query::copy::compare_some(
+                Path::new(dir),
+                std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+        }
+        (Some("tidy-copy"), Some(dir)) => {
+            gbrain_query::copy::tidy(Path::new(dir))?;
+            println!("{}", json!({ "tidy": true }));
+        }
         (Some("compare"), Some(dir)) => {
             gbrain_query::copy::compare(
                 Path::new(dir),

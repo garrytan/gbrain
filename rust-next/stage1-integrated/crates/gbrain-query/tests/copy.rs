@@ -2130,3 +2130,157 @@ fn a_copy_that_went_back_holds_still_and_opens_for_nobody_afterwards() {
     assert!(ok, "{why}");
     assert_eq!(said[0]["moved_back"], true);
 }
+
+/// The lines that bring a copy of `was` up to date with `is`, with the pages and facts of `again` once more.
+fn what_changed(was: &[Value], is: &[Value], again: &[u64]) -> Vec<Value> {
+    let id = |l: &Value| l["page"]["id"].as_u64().or(l["fact"]["id"].as_u64());
+    let by_id = |all: &[Value]| -> std::collections::BTreeMap<u64, Value> {
+        all.iter()
+            .filter_map(|l| Some((id(l)?, l.clone())))
+            .collect()
+    };
+    let (had, has) = (by_id(was), by_id(is));
+    let mut ids: std::collections::BTreeSet<u64> = (had.keys().chain(has.keys()).copied())
+        .filter(|n| had.get(n) != has.get(n))
+        .chain(again.iter().copied())
+        .collect();
+    // A page comes with the facts on it.
+    let on = |l: &Value| l["fact"]["fact"]["page"].as_u64().filter(|p| *p != 0);
+    for l in was.iter().chain(is).chain(was).chain(is) {
+        if let (Some(p), Some(n)) = (on(l), id(l))
+            && (ids.contains(&p) || ids.contains(&n))
+        {
+            ids.extend([p, n]);
+        }
+    }
+    let mut out = vec![is[0].clone(), json!({ "gone": { "ids": ids } })];
+    let rest = is[1..].iter();
+    out.extend(
+        rest.filter(|l| id(l).is_none_or(|n| ids.contains(&n)))
+            .cloned(),
+    );
+    out
+}
+fn texts_in(repo: &Path) -> String {
+    let mut c = Command::new("git");
+    c.current_dir(repo).args([
+        "cat-file",
+        "--batch",
+        "--batch-all-objects",
+        "--unordered",
+    ]);
+    String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned()
+}
+
+#[test]
+fn a_copy_is_brought_up_to_date_as_often_as_somebody_asks() {
+    let dir = folder("up-to-date");
+    let mut first = brain();
+    first[0]["begin"]["goes_on"] = true.into();
+    let end = first.split_off(9);
+    first.extend((20..40).map(|n| {
+        let text = format!("Note {n} of the first day.");
+        page(n, &format!("notes/{n}"), n % 7 == 0, &text)
+    }));
+    first.extend(end.into_iter().map(|mut l| {
+        if let Some(id) = l["fact"]["id"].as_u64() {
+            l["fact"]["id"] = (id + 5000).into();
+        }
+        l
+    }));
+    let (_, why, ok) = run("copy", &dir.0, &first);
+    assert!(ok, "{why}");
+
+    let at = |all: &[Value], n: u64| {
+        let found = all.iter().position(|l| l["page"]["id"] == n);
+        found.unwrap()
+    };
+    let mut second = first.clone();
+    second[0]["begin"]["from"]["pages"] = 41.into();
+    // One gets private, one is open now, one is gone, one has another name and text, and one is deleted.
+    for (n, private) in [(22, true), (21, false)] {
+        second[at(&first, n)] = page(n, &format!("notes/{n}"), private, &format!("Now {n}."));
+    }
+    second.remove(at(&second, 23));
+    let i = at(&second, 24);
+    second[i] = page(24, "elsewhere/24", false, "It has moved.");
+    let i = at(&second, 25);
+    second[i]["page"]["page"]["deleted_at"] = "2026-02-02T00:00:00Z".into();
+    // Two are new: one under the name of the one that went, and one in a new source.
+    let i = at(&second, 39);
+    let mut there = page(41, "a", false, "In the new source.");
+    there["page"]["page"]["source"] = "new".into();
+    second.splice(
+        i + 1..=i,
+        [page(40, "notes/23", true, "Another one."), there],
+    );
+    second.retain(|l| l["source"]["id"] != "hers" && l["fact"]["id"] != 5013);
+    second.insert(2, json!({ "source": { "id": "new" } }));
+    second.insert(2, json!({ "member": { "id": "carol" } }));
+    let i = second.iter().position(|l| l["purged"].is_object()).unwrap();
+    second[i] = json!({ "purged": { "source": "s", "content_hash": "def" } });
+
+    let changes = what_changed(&first, &second, &[]);
+    // Stopped after its first pages, it's no brain, and nothing but the changes goes on with it.
+    assert!(!run("change", &dir.0, &changes[..8]).2);
+    assert!(Brain::open(&dir.0).is_err());
+    assert!(run("copy", &dir.0, &second).1.contains("copy_not_finished"));
+    let (said, why, ok) = run("change", &dir.0, &changes);
+    assert!(ok, "{why}");
+    assert_eq!(said.last().unwrap(), &json!({ "whole": true }));
+
+    let (said, why, ok) = run("compare-some", &dir.0, &changes);
+    assert!(ok, "{why}");
+    assert_eq!(differ(said.last().unwrap()), (0, 0), "{said:?}");
+    let s = dir.0.join("files/s");
+    assert!(texts_in(&s).contains("Note 22 of the first day."));
+    let (_, why, ok) = run("tidy-copy", &dir.0, &[]);
+    assert!(ok, "{why}");
+    assert!(!texts_in(&s).contains("Note 22 of the first day."));
+    assert_eq!(git(&s, &["rev-list", "--count", "HEAD"]).trim(), "1");
+    assert_eq!(git(&s, &["status", "--porcelain"]), "");
+    assert!(!dir.0.join("files/hers").exists());
+    let same = compared(&dir.0, &second);
+    assert_eq!(differ(&same), (0, 0), "{same}");
+
+    // What isn't as it should be is found among the few that are compared too.
+    let mut other = changes.clone();
+    let i = at(&other, 24);
+    other[i] = page(24, "elsewhere/24", true, "It has moved.");
+    let (said, ..) = run("compare-some", &dir.0, &other);
+    assert_ne!(differ(said.last().unwrap()).0, 0);
+    other = changes.clone();
+    other[1]["gone"]["ids"] = json!([30]);
+    let (said, ..) = run("compare-some", &dir.0, &other);
+    assert_eq!(differ(said.last().unwrap()), (0, 1), "{said:?}");
+
+    // Back to how it was, which is a change like any other.
+    let (_, why, ok) = run("change", &dir.0, &what_changed(&second, &first, &[]));
+    assert!(ok, "{why}");
+    assert!(run("tidy-copy", &dir.0, &[]).2);
+    let same = compared(&dir.0, &first);
+    assert_eq!(differ(&same), (0, 0), "{same}");
+    let (_, why, ok) = run("change", &dir.0, &what_changed(&first, &second, &[]));
+    assert!(ok, "{why}");
+
+    // Search finds what is there now, and once somebody has saved in it, it's no copy to bring up to date any more.
+    let b = Brain::open(&dir.0).unwrap();
+    let bob = Caller {
+        member: Some("bob".into()),
+        ..Caller::default()
+    };
+    let everything = b.records.store().newest().readable(&bob);
+    let found = |words: &str| {
+        let hits = b.indexes.search_text(words, &everything, 100).unwrap();
+        hits.hits.iter().map(|h| h.page).collect::<Vec<_>>()
+    };
+    assert_eq!(found("moved"), [24]);
+    assert_eq!(found("23"), Vec::<u32>::new());
+    let new = json!({ "slug": "notes/new", "source_id": "s", "content": "New here.", "request_id": "one" });
+    let key = serde_json::from_value(json!({})).unwrap();
+    let done = b.command(Caller::local(), key, "put_page", &new).unwrap();
+    assert_eq!(done["answer"]["state"], "committed", "{done}");
+    drop(b);
+    let (_, why, ok) = run("change", &dir.0, &what_changed(&second, &first, &[]));
+    assert!(!ok && why.contains("copy_was_used"), "{why}");
+}

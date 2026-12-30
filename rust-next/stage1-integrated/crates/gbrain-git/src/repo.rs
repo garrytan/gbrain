@@ -1243,6 +1243,26 @@ impl Repo {
         }
     }
 
+    /// Its files in this commit, one at a time.
+    pub fn files_of(&self, commit: &str) -> Result<FilesOf> {
+        Ok(FilesOf {
+            objects: self.objects()?,
+            commit: commit.into(),
+            under: self.files.prefix.clone(),
+        })
+    }
+    /// Without the texts that no file of the newest commit has. Only for a repository that nobody uses meanwhile.
+    pub fn forget_others(&self) -> Result<()> {
+        for how in [
+            &["reflog", "expire", "--expire=now", "--all"][..],
+            &["repack", "-a", "-d", "-l", "--quiet"],
+            &["prune", "--expire=now"],
+        ] {
+            output(self.git().args(how), b"")?;
+        }
+        Ok(())
+    }
+
     /// Every file of the source in this commit, in the order of their paths, some at a time. They don't have to fit into memory together. Gives the
     /// names that aren't UTF-8. Those files are left out.
     pub fn each_file<E: From<Error>>(
@@ -1690,5 +1710,18 @@ impl Repo {
     /// Edits that somebody saved in the moment in which the file was swapped. They went back, but may have been saved over since.
     pub fn kept(&self) -> Result<Vec<PathBuf>> {
         self.files.kept()
+    }
+}
+
+/// The files of one commit.
+pub struct FilesOf {
+    objects: Objects,
+    commit: String,
+    under: String,
+}
+impl FilesOf {
+    pub fn get(&mut self, path: &str) -> Result<Option<Vec<u8>>> {
+        let path = format!("{}{path}", self.under);
+        self.objects.file(&self.commit, &path)
     }
 }

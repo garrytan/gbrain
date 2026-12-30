@@ -240,6 +240,11 @@ on_page!(
     ]
 );
 
+/// The save that has a page's file and isn't in Git.
+pub fn copied_save(page: u64) -> String {
+    format!("copied-{page}")
+}
+
 type Numbered<T> = Vec<(u64, T)>;
 /// Those that a new text can take away, and what it says besides those that stay.
 pub(crate) fn with_copied<T: OnPage + Clone>(
@@ -349,7 +354,7 @@ fn found<T: OnPage>(mut rows: Vec<(u64, T)>, said: &[T]) -> Result<Vec<(u64, Pri
 }
 
 impl Writer<'_> {
-    fn is_loading(&self) -> Result<()> {
+    pub(crate) fn is_loading(&self) -> Result<()> {
         if self.r.get::<Loading>(STORE, 0)?.is_none() {
             return refuse("a_brain_is_there: only one that was begun is loaded");
         }
@@ -366,6 +371,10 @@ impl Writer<'_> {
     }
     /// Links and entries go by the numbers they have, and those pages can come later.
     pub fn load_page(&mut self, id: u64, w: &Whole) -> Result<()> {
+        self.load_page_at(id, w, COPIED_AT)
+    }
+    /// `text` is the number that the indexes have its words under.
+    pub fn load_page_at(&mut self, id: u64, w: &Whole, text: u64) -> Result<()> {
         self.is_loading()?;
         if id == 0 || id >= u64::from(u32::MAX) {
             return refuse(format!("number_too_high: page {id}"));
@@ -377,7 +386,7 @@ impl Writer<'_> {
         self.put_chunks(id, &w.chunks)?;
         let page = Page {
             updated_lsn: COPIED_AT,
-            text_lsn: COPIED_AT,
+            text_lsn: text,
             versions: w.versions.len() as u64,
             ..w.page.clone()
         };
@@ -473,12 +482,18 @@ pub enum Now {
 }
 
 /// Notes the saves that keep private pages out of Git, and writes all that Git doesn't have beside the store. Their numbers are those that `load_file` was
-/// given: from `COPIED_AT + 1` on, in the order they come in.
-pub fn write_beside(store: &Store, dir: &Path, at: u64, all: Vec<Saving>) -> Result<()> {
-    let mut waiting = AllWaiting::new();
+/// given: from `after + 1` on, in the order they come in. `waiting` is what is there already and stays.
+pub fn write_beside(
+    store: &Store,
+    dir: &Path,
+    at: u64,
+    after: u64,
+    mut waiting: AllWaiting,
+    all: Vec<Saving>,
+) -> Result<()> {
     store.write(redb::Durability::Immediate, |w| {
         w.is_loading()?;
-        let mut lsn = COPIED_AT;
+        let mut lsn = after;
         for saving in all {
             lsn += 1;
             w.waits_for_git_as(&saving.save.id)?;
