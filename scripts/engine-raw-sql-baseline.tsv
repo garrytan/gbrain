@@ -141,6 +141,7 @@ src/commands/doctor/checks/slug-collisions.ts	execute_raw	2
 src/commands/doctor/checks/slug-path-mismatch.ts	execute_raw	2
 src/commands/doctor/checks/stale-embedding-effects.ts	execute_raw	2
 src/commands/doctor/checks/storage-manifest.ts	execute_raw	2
+src/commands/doctor/checks/stored-file-pointers.ts	execute_raw	1	#13447: reads the folders of the sources, as the other folder checks do
 src/commands/doctor/checks/strict-facts-outside-git.ts	execute_raw	1
 src/commands/doctor/checks/supervisor-health.ts	execute_raw	1
 src/commands/doctor/checks/sync-failures.ts	execute_raw	1
