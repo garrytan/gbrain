@@ -567,7 +567,10 @@ coordination lock, requires the worktree draining at that epoch under this owner
 <a id="lost-owner"></a>**Releasing a computer that is gone.** `gbrain sources writer release --lost-owner <host-id>`
 is the user's word that the owner of a set of worktrees won't come back; nothing infers it from silence.
 It refuses for this host, for a host that owns nothing here, and while that host has a live consumer or a
-current claim. In one transaction it retires that host's worktrees with a new epoch, removes their
+current claim; that refusal says how many minutes the claim still counts. A host that fell asleep in the
+middle of a write can hold a lock that every save and this command need: Postgres ends that transaction
+after 15 seconds without a statement (up to five minutes if it was writing a page's file or changing a source's folder), and the command
+waits up to 30 seconds for it. In one transaction it retires that host's worktrees with a new epoch, removes their
 bindings and the sources' `local_path`, moves the waiting saves and their effects to the database lane,
 ends imports and skill work that needed the lost files (`source_changed`), and records the change as a
 topology receipt. The command then waits up to 60 seconds for the moved saves and names any that are

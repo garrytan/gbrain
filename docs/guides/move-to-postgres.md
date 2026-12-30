@@ -534,7 +534,8 @@ Tell gbrain that it is gone:
    connected it has no file. It stays in the database only, and you can read, search and edit it there.
 
 Only do this when the computer won't come back. gbrain refuses while that computer runs gbrain, but
-one that is only switched off looks the same as a lost one. If it does come back, it changes no
+one that is only switched off looks the same as a lost one. If it stopped in the middle of a save,
+the command says how many minutes to wait before you run it again. If it does come back, it changes no
 pages with its old files: its saves go to the database, and its sync is refused until you connect a
 folder to it again.
 

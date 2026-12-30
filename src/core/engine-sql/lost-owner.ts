@@ -26,10 +26,12 @@ export async function lostOwnerWorktrees(exec: RawSql, host: string): Promise<st
   return (await exec.executeRaw<{ id: string }>("SELECT id::text AS id FROM persistence_worktrees WHERE owner_host_id=$1::uuid AND state<>'retired' ORDER BY id", [host])).map(row => row.id);
 }
 
-/** Whether a save, or work after a save, is claimed right now: only a running gbrain renews a claim. */
-export async function lostOwnerIsWorking(exec: RawSql, worktrees: readonly string[]): Promise<boolean> {
-  return (await exec.executeRaw(`SELECT 1 FROM persistence_requests WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now()
-    UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now() LIMIT 1`, [worktrees])).length > 0;
+/** How many seconds a save, or work after a save, stays claimed from now on; 0 when none is. Only a running gbrain renews a claim. */
+export async function lostOwnerClaimSeconds(exec: RawSql, worktrees: readonly string[]): Promise<number> {
+  const [row] = await exec.executeRaw<{ seconds: number }>(`SELECT COALESCE(ceil(extract(epoch FROM max(claim_expires_at)-now())),0)::int AS seconds FROM (
+    SELECT claim_expires_at FROM persistence_requests WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now()
+    UNION ALL SELECT claim_expires_at FROM persistence_effects WHERE worktree_id=ANY($1::uuid[]) AND state='running' AND claim_expires_at>now()) claims`, [worktrees]);
+  return row?.seconds ?? 0;
 }
 
 export async function lostOwnerHeld(exec: RawSql, worktrees: readonly string[]): Promise<LostOwnerHeld> {

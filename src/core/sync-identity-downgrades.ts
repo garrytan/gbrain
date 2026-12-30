@@ -12,7 +12,8 @@
  *
  * Every surface names the remedy per pair (`identityRemedy`): the preview `gbrain repair rename-identity --source <id>
  * --slug <new>`, its apply with the plan hash (destructive consent), and what releases the purge hold. On a managed brain
- * carrying identity is unavailable (`managed_remedy_unavailable`), so the remedy there is `--close`.
+ * carrying identity is unavailable (`managed_remedy_unavailable`), and so it is for a pair whose new page has other readers
+ * (`rename_readers_differ`); the remedy there is `--close`.
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
@@ -29,6 +30,7 @@ import { getWorktreeBinding } from './persistence/ownership.ts';
 import { readDatabaseOnlyActivatedSources } from './persistence/unbound-source.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 import { previewHash } from './persistence/preview-approval.ts';
+import { keepsReaders, pageReaders } from './persistence/same-readers.ts';
 import { canonicalOriginPage, pickCanonicalOrigin } from './persistence/origin-guard.ts';
 import { resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason } from './sync.ts';
 export { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen, identityDowngradePurgeHold } from './engine-sql/identity-downgrade-purge-hold.ts';
@@ -175,6 +177,8 @@ export type IdentityRemedyDisposition = 'carry' | 'close';
 export const IDENTITY_HOLD_RELEASE = 'the remedy carries or closes the pair, or the old page is restored or purged';
 /** A carry is a classic-source maintenance transaction; on a managed brain the remedy can only close the pair. */
 export const MANAGED_REMEDY_UNAVAILABLE = 'managed_remedy_unavailable';
+/** The new page has readers the old one doesn't have, who would get what the old page holds. */
+export const RENAME_READERS_DIFFER = 'rename_readers_differ';
 
 /** One page side of a pair as the remedy binds it: id, slug, revision and whether it is soft-deleted. */
 export interface IdentityRemedySide { page_id: number; slug: string; revision: string; deleted: boolean }
@@ -183,8 +187,8 @@ export interface IdentityRemedySide { page_id: number; slug: string; revision: s
 export interface IdentityRemedy {
   /** `carry`, or `close` when the new file did not import or carrying is unavailable. */
   disposition: IdentityRemedyDisposition;
-  /** `managed_remedy_unavailable` on a managed brain (the pair can only be closed there), else null. */
-  carry_unavailable: typeof MANAGED_REMEDY_UNAVAILABLE | null;
+  /** Why the pair can only be closed: a managed brain, or a new page with other readers; else null. */
+  carry_unavailable: typeof MANAGED_REMEDY_UNAVAILABLE | typeof RENAME_READERS_DIFFER | null;
   plan_hash: string; preview_argv: string[]; argv: string[]; consent: ['destructive'];
   hold_releases: string;
 }
@@ -217,12 +221,21 @@ export function renameIdentityPreviewArgv(record: Pick<IdentityDowngrade, 'sourc
     ...(opts.from || !record.new_slug ? ['--from', record.old_slug] : []), ...(opts.close ? ['--close'] : [])];
 }
 
+/** Whether the records of both pages may go onto one page with the new page's readers, with nobody reading more of them afterwards. */
+export async function joinKeepsReaders(engine: Pick<BrainEngine, 'executeRaw'>, oldId: number, newId: number): Promise<boolean> {
+  const [old, fresh] = await pageReaders(engine, oldId, newId);
+  return keepsReaders(old, fresh) && keepsReaders(fresh, fresh);
+}
+
 /** The remedy one pair names: its preview, the apply bound to the current plan hash, consent, and the hold release. */
 export async function identityRemedy(engine: Pick<BrainEngine, 'executeRaw'>, record: IdentityDowngrade, opts: { from?: boolean; managed?: boolean } = {}): Promise<IdentityRemedy> {
-  const close = !!opts.managed || !record.new_slug;
-  const plan_hash = previewHash(await identityRemedyParts(engine, record, close ? 'close' : 'carry'));
+  const carry = await identityRemedyParts(engine, record, 'carry');
+  const carry_unavailable = !record.new_slug ? null : opts.managed ? MANAGED_REMEDY_UNAVAILABLE
+    : carry.old && carry.new && !await joinKeepsReaders(engine, carry.old.page_id, carry.new.page_id) ? RENAME_READERS_DIFFER : null;
+  const close = !record.new_slug || !!carry_unavailable;
+  const plan_hash = previewHash(close ? await identityRemedyParts(engine, record, 'close') : carry);
   const preview_argv = renameIdentityPreviewArgv(record, { from: opts.from, close });
-  return { disposition: close ? 'close' : 'carry', carry_unavailable: opts.managed && record.new_slug ? MANAGED_REMEDY_UNAVAILABLE : null,
+  return { disposition: close ? 'close' : 'carry', carry_unavailable,
     plan_hash, preview_argv, argv: [...preview_argv, '--apply', '--expect', plan_hash, '--yes'], consent: ['destructive'], hold_releases: IDENTITY_HOLD_RELEASE };
 }
 
@@ -280,10 +293,14 @@ export const identityRestoreArgv = (record: Pick<IdentityDowngrade, 'source_id' 
 /** The read-only listing of a source's open records. */
 export const identityStatusArgv = (sourceId: string): string[] => ['gbrain', 'sync', 'status', '--source', sourceId, '--json'];
 
+/** Why a pair can only be closed, for the report line and doctor. */
+export const carryUnavailableText = (reason: NonNullable<IdentityRemedy['carry_unavailable']>): string =>
+  reason === RENAME_READERS_DIFFER ? 'would show the old page\'s records to other readers' : 'is unavailable on a managed source';
+
 /** What the remedy of one pair does, for the report line and doctor. */
 export function remedyAction(record: IdentityDowngradeEntry): string {
   if (record.remedy.disposition === 'carry') return `Carry ${record.old_slug}'s identity onto ${record.new_slug} (asks the user first: destructive)`;
-  if (record.remedy.carry_unavailable) return `Carrying ${record.old_slug}'s identity onto ${record.new_slug} is unavailable on a managed source (${record.remedy.carry_unavailable}); `
+  if (record.remedy.carry_unavailable) return `Carrying ${record.old_slug}'s identity onto ${record.new_slug} ${carryUnavailableText(record.remedy.carry_unavailable)} (${record.remedy.carry_unavailable}); `
     + 'release the purge hold without carrying it (asks the user first: destructive)';
   return 'Release the purge hold (asks the user first: destructive)';
 }
