@@ -2,10 +2,9 @@
  * `gbrain engine copy --to <folder>`: a whole Postgres brain in a new folder of the opt-in Rust engine, and the proof that nothing is missing.
  * `gbrain engine compare --to <folder>`: the proof alone. Postgres is only read, in one read-only transaction, so both see one moment of it.
  */
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { createInterface } from 'node:readline';
-import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../core/brain-copy/read-postgres.ts';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { atOneMoment, countAgain, nothingSent, numbersOf, readBrain, survey, type Sent, type Survey } from '../core/brain-copy/read-postgres.ts';
 import type { OwnCheckouts } from '../core/brain-copy/own-checkouts.ts';
 import { loadConfig, toEngineConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -37,12 +36,52 @@ const HELP = [
 ].join('\n');
 
 export interface EngineCopyDeps { open?: () => Promise<BrainEngine>; bin?: string; out?: (line: string) => void; err?: (line: string) => void }
-interface Differences { count: number; first: Array<{ what: string; name: string; how: unknown }> }
+export interface Differences { count: number; first: Array<{ what: string; name: string; how: unknown }> }
 interface Files { in_git: number; kept_out: number; page_counts?: number; file_counts?: number; deleted: number; none: Array<{ name: string; why: string }> }
-interface Compared { compared: Record<string, number>; here: Record<string, number>; files: Files; private_marks: Differences; differences: Differences; hidden_only_here: Differences }
+export interface Compared { compared: Record<string, number>; here: Record<string, number>; files: Files; private_marks: Differences; differences: Differences; hidden_only_here: Differences }
 
+/** What the program says, cut at line feeds alone: a page's name may have a character in it where `readline` ends a line too, such as U+2028. */
+export async function* linesOf(said: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
+  let parts: Uint8Array[] = [];
+  for await (const chunk of said) {
+    let from = 0;
+    for (let at = chunk.indexOf(10); at >= 0; at = chunk.indexOf(10, from)) {
+      parts.push(chunk.subarray(from, at));
+      yield Buffer.concat(parts).toString('utf8');
+      parts = [];
+      from = at + 1;
+    }
+    if (from < chunk.length) parts.push(chunk.subarray(from));
+  }
+  if (parts.length) yield Buffer.concat(parts).toString('utf8');
+}
+
+type Heard = (said: Record<string, unknown>) => void;
 /** Sends the lines to the program, which answers in lines. `from` gets its answer to the first one and says what comes next, or nothing. */
-async function converse(bin: string, what: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string> | null, heard: (said: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
+export async function converse(bin: string, what: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string> | null, heard?: Heard): Promise<Record<string, unknown>> {
+  return JSON.parse(await lastSaid(bin, what, dir, begin, from, heard)) as Record<string, unknown>;
+}
+
+interface Result { of?: string; sent: Sent; found: Compared }
+/** The result of a comparison, which can take hours, and what was sent for it. It's in a file before anybody reads it, with the name `of` that the caller gave it. */
+export async function compareAll(bin: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string>, sent: Sent, file: string, of?: string): Promise<Result> {
+  rmSync(file, { force: true });
+  const said = await lastSaid(bin, 'compare', dir, begin, from);
+  writeFileSync(`${file}.part`, `${JSON.stringify({ of, sent })}\n${said}\n`, { mode: 0o600, flush: true });
+  renameSync(`${file}.part`, file);
+  return readCompared(file);
+}
+export function readCompared(file: string): Result {
+  const text = readFileSync(file, 'utf8'), end = text.indexOf('\n');
+  try {
+    return { ...JSON.parse(text.slice(0, end)) as Omit<Result, 'found'>, found: JSON.parse(text.slice(end + 1)) as Compared };
+  } catch (e) {
+    throw opError('internal_error', `Both brains are compared, but the result can't be read: ${(e as Error).message}`, `The result is kept in ${file}. Run gbrain doctor --json and report this. To compare again instead, delete that file and run the same command again.`);
+  }
+}
+
+/** The last line that the program says. */
+async function lastSaid(bin: string, what: string, dir: string, begin: unknown, from: (first: Record<string, unknown>) => AsyncIterable<string> | null, heard?: Heard): Promise<string> {
   const cannotStart = (e: unknown) => opError('config_error', `${bin} couldn't be started: ${(e as Error).message}`, 'If GBRAIN_RUST_NEXT_BIN or rust_next_bin in config.json names it, correct that, or remove it, and gbrain fetches the program of its own release.');
   // One that still answers questions from this copy has it open. The next question starts it again.
   if (existsSync(dir)) spawnSync(bin, ['stop', dir], { stdio: 'ignore' });
@@ -57,8 +96,8 @@ async function converse(bin: string, what: string, dir: string, begin: unknown, 
   // Not `close`: that waits for a pipe nobody reads any more.
   const exit = new Promise<[number | null, string | null]>(done => child.once('exit', (...how) => done(how)));
   const allErrors = new Promise(done => child.stderr.once('close', done));
-  const said = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  const next = async () => { const line = await Promise.race([said.next(), failed]); return line.done ? null : JSON.parse(line.value) as Record<string, unknown>; };
+  const said = linesOf(child.stdout);
+  const next = async () => { const line = await Promise.race([said.next(), failed]); return line.done ? null : line.value; };
   // One waiter at a time: a race against `exit` for every line would keep a million of them until the end.
   let goOn: () => void = () => undefined;
   const wake = () => goOn();
@@ -69,12 +108,12 @@ async function converse(bin: string, what: string, dir: string, begin: unknown, 
     const drained = new Promise<void>(done => { goOn = done; });
     if (!child.stdin.write(line)) await drained;
   };
-  let last: Record<string, unknown> | null = null;
+  let last: string | null = null;
   try {
     await write(`${JSON.stringify({ begin })}\n`);
     last = await next();
-    const listening = (async () => { for (let line = await next(); line; line = await next()) { last = line; heard(line); } })();
-    const lines = last && from(last);
+    const listening = (async () => { for (let line = await next(); line; line = await next()) { last = line; heard?.(JSON.parse(line) as Record<string, unknown>); } })();
+    const lines = last && from(JSON.parse(last) as Record<string, unknown>);
     if (lines) for await (const line of lines) { if (broken || child.exitCode !== null || child.signalCode !== null) break; await write(line); }
     child.stdin.end();
     await listening;
@@ -138,13 +177,18 @@ export async function runEngineCopy(command: 'copy' | 'compare', args: string[],
   }
 }
 
-export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared }
+/** `again`: how many pages and facts were saved while the rest was copied, and so were sent a second time. */
+export interface Copied { counted: Record<string, number>; seen: Survey; sent: Sent; found: Compared; again?: number }
+const countsOf = ({ counted, sent, found }: Copied) => {
+  const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes };
+  return Object.entries(counted).map(([kind, there]) => ({ kind, postgres: there, copy: (found.here[kind] ?? 0) + (beside[kind] ?? 0) }));
+};
+export const isSame = (all: Copied) => all.found.private_marks.count === 0 && all.found.differences.count === 0 && countsOf(all).every(c => c.postgres === c.copy);
 /** Copies the brain, or goes on with it, and compares both. All of it sees one moment of the brain. */
-export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy', limitedAsPrivate = false, own?: OwnCheckouts): Promise<Copied> {
+export async function copyBrain(engine: BrainEngine, bin: string, dir: string, leaveOut: readonly string[], say: (line: string) => void, command: 'copy' | 'compare' = 'copy', limitedAsPrivate = false): Promise<Copied> {
   return engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
-    const seen: Survey = { ...await survey(tx, columnOf, leaveOut, limitedAsPrivate), own };
-    const begin = { from: seen.from, columns: seen.columns, ...(own?.checkouts.length ? { checkouts: own.checkouts } : {}) };
+    const seen = await survey(tx, columnOf, leaveOut, limitedAsPrivate), begin = { from: seen.from, columns: seen.columns };
     if (command === 'copy') {
       await converse(bin, 'copy', dir, begin, first => {
         if (first.whole) { say('This copy is complete already.'); return null; }
@@ -155,7 +199,7 @@ export async function copyBrain(engine: BrainEngine, bin: string, dir: string, l
       say('Everything is in. Comparing both brains, row by row.');
     }
     const sent = nothingSent();
-    const found = await converse(bin, 'compare', dir, begin, first => readBrain(tx, { ...seen, factsAfter: Number((first.from as { pages?: unknown } | undefined)?.pages ?? seen.factsAfter) }, 0, sent), () => undefined) as unknown as Compared;
+    const { found } = await compareAll(bin, dir, begin, first => readBrain(tx, { ...seen, factsAfter: first.from ? numbersOf(first.from as Record<string, unknown>).factsAfter : seen.factsAfter }, 0, sent), sent, join(dir, 'compared'));
     return { counted: await countAgain(tx), seen, sent, found };
   }), { readOnly: true });
 }
@@ -175,17 +219,16 @@ function aboutCheckouts(own: OwnCheckouts, files: Files): string[] {
 }
 
 /** Says what was compared, and whether everything is there. */
-export function report({ counted, seen, sent, found }: Copied, json: boolean, out: (line: string) => void, about: string, more: Record<string, unknown> = {}): boolean {
-  const beside: Record<string, number> = { entries: sent.hidden_entries, takes: sent.hidden_takes };
-  const counts = Object.entries(counted).map(([kind, there]) => ({ kind, postgres: there, copy: (found.here[kind] ?? 0) + (beside[kind] ?? 0) }));
-  const ok = found.private_marks.count === 0 && found.differences.count === 0 && counts.every(c => c.postgres === c.copy);
+export function report(all: Copied, json: boolean, out: (line: string) => void, about: string, more: Record<string, unknown> = {}): boolean {
+  const { seen, sent, found, again } = all, counts = countsOf(all), ok = isSame(all);
   if (json) {
-    out(JSON.stringify({ ok, about, ...more, private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, files: found.files, private: sent, hidden_only_here: found.hidden_only_here,
+    out(JSON.stringify({ ok, about, ...more, ...(again === undefined ? {} : { sent_again: again }), private_marks: found.private_marks, differences: found.differences, counts, compared: found.compared, files: found.files, private: sent, hidden_only_here: found.hidden_only_here,
       ...(seen.own?.checkouts.length ? { checkouts: seen.own.checkouts, never_in_git: seen.own.neverInGit, still_in_git: seen.own.stillInGit, not_pages: seen.own.notPages, different: seen.own.different } : {}),
       left_out: seen.leftOut, not_needed: seen.notNeeded, settings_not_copied: seen.settings, search_settings: seen.searchSettings, notes: seen.notes }));
     return ok;
   }
   const rows = (d: Differences) => d.first.slice(0, 20).map(r => `    ${r.what} ${r.name}: ${typeof r.how === 'string' ? r.how : JSON.stringify(r.how)}`);
+  if (again) out(`${again} pages and facts were saved while the rest was copied. They were sent again and compared, and count in the numbers of rows. The other numbers here are from before that.`);
   out(`Private marks: ${found.private_marks.count === 0 ? 'the same' : `${found.private_marks.count} differ`} (${sent.private_pages} pages, ${sent.private_versions} versions and ${sent.private_facts} facts are for the owner alone).`);
   rows(found.private_marks).forEach(r => out(r));
   out(`Contents: ${found.differences.count === 0 ? 'the same' : `${found.differences.count} rows differ`}.`);

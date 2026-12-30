@@ -17,7 +17,7 @@ It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (201
 
 ## Switch it on
 
-Update GBrain first (`gbrain upgrade`), and make sure nothing important is being saved: the brain takes no saves while it moves.
+Update GBrain first (`gbrain upgrade`). On Postgres you can go on reading and saving while the brain moves, and only the last part takes no saves. Nothing else can use a PGLite brain until it's done.
 
 ```bash
 gbrain engine move --to ~/brain-rust

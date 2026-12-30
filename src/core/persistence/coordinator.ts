@@ -48,7 +48,7 @@ import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
 import { beforeStagePath, fileContentBytes, fileContentHash, hashDescriptor, hashFile, isStreamedContent, LARGE_FILE_MIN_BYTES, stageBeforeCopy, stageStreamedContent, type StreamedFileContent } from './large-file.ts';
 import { declarePublication, publicationTransaction } from './publication-deadline.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE, writeFailureDiagnostic } from './verb-errors.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, declareDurablePersistence, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertBundleRecoveryBinding, bundleFileHash, prepareBundleRecovery, publishStagedBundleFile, stageBundleFile, type MutationFile } from './bundle-files.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
@@ -70,6 +70,7 @@ import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
 import { deleteSettledFiles, hideDerivedOfErased, settleOrderedRequest } from './kept-orders.ts';
+import type { DroppedFile } from './stored-files.ts';
 import { assertFileBackedRetirementWorktree } from '../facts/fence-fact-append.ts';
 import { retireAliasUnderLivePage } from '../engine-sql/links-fence-targets.ts';
 import { refreshRelationshipsForPages } from '../link-relationships.ts';
@@ -454,12 +455,12 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     return (await getWriteRequestById(engine, row.id))!;
   }
   await hideDerivedOfErased(engine, row, failure.code);
-  let files: string[] = [];
+  let files: DroppedFile[] = [];
   const done = await engine.transaction(async tx => {
     files = await settleOrderedRequest(tx, row, failure.code);
     return completeWrite(tx, row, failureState(failure.code), {}, failure);
   });
-  await deleteSettledFiles(engine, files);
+  await deleteSettledFiles(engine, row.source_id, files);
   return done;
 }
 
@@ -938,7 +939,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
     const adoptionPin = (request: WriteRequest) => stableJson([request.intent, request.state, request.execution_token]);
     const pinned = adoptionPin(row);
     row = await engine.transaction(async tx => {
-      await declareDurablePersistence(tx);
+      await declarePublication(tx);
       await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [row!.worktree_id]);
       await lockCounters(tx, ['brain', principalKey(requestPrincipal(row!)), `worktree:${row!.worktree_id}`]);
       const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [id]);

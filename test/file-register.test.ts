@@ -176,7 +176,7 @@ describe('file_register', () => {
     expect((await failure(() => run('file_register', ctxFor(b), params)))?.code).toBe('storage_error');
     expect(await fileRows(b)).toBe(0);
     const [{ metadata }] = await a.executeRaw<{ metadata: unknown }>('SELECT metadata FROM files');
-    expect(metadata).toEqual({ storage: 'local', prefix: 'brain-a' });
+    expect(metadata).toEqual({ storage: 'local', prefix: 'brain-a', attached_sha256: sha(bytes) });
   });
 
   test('a store that cannot be reached is store_unavailable and records nothing', async () => {

@@ -40,6 +40,8 @@
  * CAPTURE_FOLD_NOOP=1 and differ only in those three statements; same positions, same order.
  * #12181: the read of the fence trend names the column it orders by, so a text alias of the same name can't take its place. Only the end of
  * that statement changed in both entries; same position, same order.
+ * #14793: on Postgres the publication's opening statement marks its idle bound as its own, and the statement that creates missing counter rows also
+ * bounds how long the rows may be held. Only those two statements changed in both Postgres entries; same positions, same order.
  * CAPTURE_FOLD_NOOP=1 rewrites the fixture for the engine under test (only ever from the pre-hook commit).
  */
 import { describe, expect, test } from 'bun:test';

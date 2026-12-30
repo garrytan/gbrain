@@ -97,6 +97,7 @@ test/carbon-en-us-sql-collation.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/chronicle-pre-upgrade-renames.test.ts
+test/chronicle-raised-event-limit-14952.test.ts
 test/chronicle-rename-bindings-13022.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
@@ -137,12 +138,14 @@ test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
+test/conversation-facts-short-writes-11880.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
 test/conversation-parser/llm-fallback-long-messages.test.ts
 test/conversation-reextract-facts.test.ts
 test/corpus-retention-command-text-13131.test.ts
 test/corrected-claim-stays-replaced-13259.test.ts
+test/corrected-fact-stays.test.ts
 test/correction-ends-own-fact-behind-copies-14603.test.ts
 test/cycle-registered-checkouts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
@@ -198,6 +201,7 @@ test/doctor-image-embedding-coverage.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
 test/doctor-purged-page-facts-count.test.ts
+test/doctor-queue-health-long-job.test.ts
 test/doctor-reached-database-warning.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-second-copy-advice.test.ts
@@ -219,6 +223,7 @@ test/egress-withdrawals-deleted-facts-12833.test.ts
 test/embed-all-every-page-13396.serial.test.ts
 test/embed-backfill-free-model-13159.test.ts
 test/embed-once-per-content-version.serial.test.ts
+test/embed-preparation-counts-as-progress.serial.test.ts
 test/embed-run-breaker-12514.serial.test.ts
 test/embed-skip-facts-takes-13533.test.ts
 test/embed-skip-never-sent-13533.test.ts
@@ -607,6 +612,7 @@ test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
 test/forecast-journal.test.ts
 test/foreign-database-refusal-12629.test.ts
+test/foreign-writers-idle-worktree-14819.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
@@ -701,6 +707,7 @@ test/hold-page-id-migration.test.ts
 test/hold-page-id-postgres.test.ts
 test/holding-page-saves-gst2497.test.ts
 test/holding-read-transient-gst2667.test.ts
+test/hook-changed-page-comes-back.test.ts
 test/hook-long-sessions.serial.test.ts
 test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
@@ -1229,6 +1236,7 @@ test/purge-fact-unseen-and-restored.test.ts
 test/purge-fact.test.ts
 test/purge-follows-retention-setting-14116.test.ts
 test/purge-global-marker.test.ts
+test/purge-keeps-only-copies-13447.test.ts
 test/purge-keeps-own-lines-13031.test.ts
 test/purge-keeps-restored-file.test.ts
 test/purge-mirror-fact-replay-12501.test.ts
@@ -1324,6 +1332,7 @@ test/removed-source-grants.test.ts
 test/removed-text-stays-13300.test.ts
 test/rename-after-night-purge.test.ts
 test/rename-atom-lineage-7462.test.ts
+test/rename-identity-readers.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
 test/rename-rekeys-attachments.test.ts
 test/renamed-page-keeps-unfiled-facts-13977.test.ts
@@ -1382,6 +1391,7 @@ test/rules-retire-ends-the-saved-fact-13562.test.ts
 test/run-child-engine-scope.test.ts
 test/said-facts-both-stay.test.ts
 test/salience-enrich-parity.test.ts
+test/salience-future-dates.test.ts
 test/save-names-purged-rows.test.ts
 test/saved-key-goes-first.test.ts
 test/saved-rule-shared-check.test.ts
@@ -1441,6 +1451,7 @@ test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
 test/slack-large-day.test.ts
 test/slash-command-args-scrubber.test.ts
+test/sleeping-computer-save.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts

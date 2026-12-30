@@ -28,7 +28,8 @@ A page is extracted automatically when all of these hold:
 
 - Its type is `meeting`, `conversation` or `calendar-event`, or its slug starts
   with `meetings/`, `conversations/`, `cal/` or `calendar/`.
-- Its body has at least 80 characters. Dream-generated pages, diary pages
+- Its body has at least 80 characters; a calendar page with a title, `start` and
+  `end` needs no body. Dream-generated pages, diary pages
   (`life/diary/`) and event pages themselves are never extracted.
 - It was written or changed while automatic extraction was active on the brain
   (v0.60.45.0 or later). History is never swept automatically.
@@ -330,7 +331,9 @@ changes nothing extraction reads (for example only a long conversation's
 newest messages, past the window) makes no call at all and records
 `judge_input_unchanged`, and text the judge keeps failing on is paid for at
 most the attempt limit across revisions (`judge_input_failed`). An extraction
-that dropped proposals over `chronicle.max_events_per_page` is asked again
-when that setting changes, and one that dropped proposals dated after the
+that dropped proposals over `chronicle.max_events_per_page` is asked again when
+the page changes, or when you set a higher limit and run `chronicle-backfill`
+(set it also to go back to the default; a page that had exactly as many events
+as the old limit is asked again too), and one that dropped proposals dated after the
 page's last day is asked again once that day moves. Text past the
 first 12,000 characters is not extracted yet.

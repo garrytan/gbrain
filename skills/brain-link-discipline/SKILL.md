@@ -18,6 +18,9 @@ triggers:
   - "report the pages you created"
   - "send me a clickable link"
   - "link the page in the same message"
+  - "link to the saved page"
+  - "check that the link opens"
+  - "does the link work"
 mutating: true
 writes_pages: false
 # brain_first: exempt — this skill governs outbound-message link formatting

@@ -20,7 +20,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { noteDatabaseWasEmpty, saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, usageCounts } from './usage-counts.ts';
+import { noteDatabaseWasEmpty, saveUsageCounts, SHOWN_BY_SETUP, showUsageCounts, usageCounts, usageCountsState } from './usage-counts.ts';
 import { takeFirstRunNote } from '../core/telemetry/new-install.ts';
 import { configuredEngine, keepRustNextBrain, keptEngineConfig, refuseKeptRustBrain, refuseReplacingGoneBrain } from './init-existing-engine.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
@@ -43,7 +43,7 @@ export async function runInit(args: string[]) {
   if (fresh && existsSync(configPath())) (await import('../core/funnel.ts')).recordFunnelEvent('clean_install');
   if (args.includes('--json')) await flushInitJsonResult();
   if (process.env[SHOWN_BY_SETUP] !== '1') saveUsageCounts(usage);
-  if (usage) (await import('./setup-gskills.ts')).noteNewInstallForGskills();
+  if (usageCountsState()) (await import('./setup-gskills.ts')).noteNewInstallForGskills();
 }
 
 async function runInitBranches(args: string[]) {

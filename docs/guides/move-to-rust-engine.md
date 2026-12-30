@@ -14,11 +14,18 @@ The engine's program is fetched if it isn't here yet ([more](copy-to-rust-engine
 
 1. It checks that everything can come along, and stops before it changes anything if not. [What can't](copy-to-rust-engine.md#what-it-cant-bring-over) is the same as for a copy, and is named with its number of rows. The skills and the empty history that gbrain itself puts into a new brain don't count. `--leave-out skills,tasks` moves the rest. The old brain keeps
    what was left out.
-2. It closes the old brain for saves, and finishes those that were accepted. Reading goes on. Whoever saves meanwhile, also from a `gbrain serve` that has been running for days, is told that nothing was saved, and why.
-3. It copies everything into the new folder and compares both, row by row.
-4. If they are the same, `config.json` names the new brain. The settings for searching, such as a reranker you turned off, go along. If they aren't, or if anything fails, the old one takes saves again.
+2. It copies everything into the new folder and compares both, row by row. Everybody can go on reading and saving meanwhile. (A PGLite brain is open in one program at a time, so there nobody else can.)
+3. It closes the old brain for saves, and finishes those that were accepted. Reading goes on. Whoever saves now, also from a `gbrain serve` that has been running for days, is told that nothing was saved, and why.
+4. It brings over what was saved since it began, and compares that too.
+5. If all is the same, `config.json` names the new brain. The settings for searching, such as a reranker you turned off, go along. If they aren't, or if anything fails, the old one takes saves again.
 
-Then restart every `gbrain serve` and every agent, and run `gbrain transcripts archive on` if new chats should be saved. Nobody can save while it runs: about five minutes for 20,000 pages. The end says how long it was.
+Then restart every `gbrain serve` and every agent, and run `gbrain transcripts archive on` if new chats should be saved. The end says how long the brain was closed.
+
+With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
+
+If a source is your own Git folder, commit and push what gbrain saved there meanwhile before the end. If something is uncommitted by then, the move stops, says so, and takes saves again. Run the same command once more after that, and it goes on from what is copied.
+
+Pages that an agent changes meanwhile can leave proposals in the old brain, which the new one has no place for. If the move names them at the end, run it again with `--leave-out proposals`: it goes on from what is copied.
 
 **Gmail, contacts and calendar get nothing new until you run** `gbrain sources add <name> --kind google` **once for each such source.** The end of the move names them, and `gbrain sync` and `gbrain doctor` do until then. The source keeps its settings and goes on where the old brain stopped, on the same pages, with what you wrote there. What you purged stays out. A page that was only deleted
 in the old brain comes back with your notes when its mail thread, contact or event changes, as it did there. If it has a table of facts or takes, it comes back marked private. A source that sorts mail by sender (`--ingest-tiers`), keeps a list of private senders or gets its access through gbrain.io is refused, and its pages stay as they are.

@@ -124,6 +124,24 @@ describe('a new install', () => {
     expect(calls(b)).toHaveLength(1);
   }, 300_000);
 
+  test('removed with `gskills uninstall`, which keeps only the choice about counts: not added again, and setup says how', async () => {
+    const b = box();
+    expect((await cli(b, SETUP)).code).toBe(0);
+    const home = join(b.home, '.gskills');
+    mkdirSync(join(home, 'telemetry'), { recursive: true });
+    writeFileSync(join(home, 'telemetry', 'choice.json'), '{"schema":1,"choice":"off","by":"install"}');
+    const removed = { status: 'skipped', reason: 'removed', command: 'gbrain setup claude-code --gskills',
+      message: "GSkills was removed from this computer, so gbrain didn't add it again. Add it to Claude Code: gbrain setup claude-code --gskills" };
+    expect((await cli(b, [...SETUP, '--json'])).doc.gskills).toEqual(removed);
+    rmSync(join(b.home, '.gbrain', 'gskills.json'));
+    expect((await cli(b, ['post-upgrade', '--json'])).doc.gskills).toBeUndefined();
+    expect((await cli(b, [...SETUP, '--json'])).doc.gskills).toEqual(removed);
+    expect(calls(b)).toHaveLength(1);
+    expect((await cli(b, ['setup', 'claude-code', '--gskills', '--json'])).doc.gskills).toMatchObject({ status: 'installed' });
+    writeFileSync(join(home, 'state.json'), '{"harnesses":{}}');
+    expect((await cli(b, [...SETUP, '--json'])).doc.gskills).toBeUndefined();
+  }, 300_000);
+
   test('codex, --json: one document with a gskills field', async () => {
     const b = box();
     const r = await cli(b, ['setup', 'codex', '--history', 'none', '--json']);
@@ -142,6 +160,27 @@ describe('a new install', () => {
     await cli(berlin, ['init', '--pglite', '--no-embedding'], { TZ: 'Europe/Berlin' });
     await cli(berlin, SETUP, { TZ: 'Europe/Berlin' });
     expect(calls(berlin)[0]).toContain('--from-gbrain upgrade --harness claude-code --usage-counts off');
+  }, 300_000);
+
+  test('DO_NOT_TRACK keeps the counts off and nothing else: GSkills is added, no notice, and off also without it later', async () => {
+    const said: Array<[Vars, string | null]> = [[{ DO_NOT_TRACK: '1' }, null], [{ GBRAIN_TELEMETRY: 'off' }, null], [{}, 'export DO_NOT_TRACK=1\n']];
+    for (const [vars, profile] of said) {
+      const b = box();
+      if (profile) writeFileSync(join(b.home, '.bashrc'), profile);
+      expect((await cli(b, [...SETUP, '--dry-run', '--json'], vars)).doc.gskills).toMatchObject({ status: 'planned' });
+      const r = await cli(b, [...SETUP, '--json'], vars);
+      expect(r.code).toBe(0);
+      expect(r.doc.gskills).toMatchObject({ status: 'installed' });
+      expect(r.doc.usage_counts).toBeUndefined();
+      expect(r.stdout + r.stderr).not.toContain('gbrain telemetry');
+      await cli(b, ['setup', 'codex', '--history', 'none']);
+      expect(calls(b)).toEqual([expect.stringContaining('--from-gbrain upgrade --harness claude-code --usage-counts off')]);
+      expect(JSON.parse((await cli(b, ['telemetry', 'show', '--json'])).stdout)).toMatchObject({ tier: 'off' });
+    }
+    const separate = box();
+    expect((await cli(separate, ['init', '--pglite', '--no-embedding'], { DO_NOT_TRACK: '1' })).stdout).not.toContain(USAGE_NOTICE);
+    await cli(separate, SETUP);
+    expect(calls(separate)).toEqual([expect.stringContaining('--from-gbrain upgrade --harness claude-code --usage-counts off')]);
   }, 300_000);
 
   test('after a first setup without GSkills, the next one adds it with the counts off', async () => {

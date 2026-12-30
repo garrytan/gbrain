@@ -41,7 +41,7 @@ With that home, `gbrain query`, `search`, `recall`, `get`, `put`, `edit`, `delet
   A forgotten one is gone from the copy, and its words are refused from then on. One that was replaced ends, and what took its place goes into a file, as every new fact does. A move back with `gbrain engine back` takes both along. If a page in Postgres still has a replaced fact in its own text, the row is struck there. On a deleted page, or one whose file is in your Git repository, it isn't: the command names the fact and says what to do.
   A private fact is replaced only by a private one, as everywhere on this engine: `correct` sees to that, and `remember` needs `visibility: private`.
   If the page without a file has the words in its text too, they stay there, and `forget` says so. What you put right about such a page stands on `memory/unattributed` or a private page; if no table can name the page (`people/müller`), only the fact's own words say whom it's about, and the answer says that.
-- **A page that has no file can be found, but not opened or changed.** The end of the copy counts them and says why: a name that can't be a file's name (`people/müller`, `calendar:event-1`), fields that can't be written as they are, or a broken facts or takes table in an open page.
+- **A page that has no file can be found and read, but not changed.** The end of the copy counts them and says why: a name that can't be a file's name (`people/müller`, `calendar:event-1`), fields that can't be written as they are, or a broken facts or takes table in an open page.
 - **To back up a copy, back up its whole folder,** not only `files`. The engine can't make `records.redb` again from the repositories, because they don't have everything that came from Postgres, and `gbrain-engine backup` refuses a copy for the same reason.
 - **A page that was deleted in Postgres** can't be restored in the copy. Its name is free there.
 - **`gbrain pages move` takes along all that came with a page:** its facts, takes, links, entries and older versions, also those that no file has. If only the brain's owner could read
@@ -81,5 +81,6 @@ wants an empty folder.
 
 `gbrain engine compare --to ~/brain-copy` does the comparison again later. A Postgres brain that has changed since the copy shows as different: there is no
 sync between the two. So does a copy in which you have changed something: the pages you changed are the ones it names. `--json` answers in JSON, for both commands.
+The result is also in the file `compared` in the copy's folder: a comparison of a big brain takes hours, and there it is whatever happens to the command that shows it.
 
 To undo it, delete the folder. Nothing else was changed.
