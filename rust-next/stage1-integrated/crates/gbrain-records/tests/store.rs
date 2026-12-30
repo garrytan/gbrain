@@ -431,3 +431,12 @@ fn a_refused_change_leaves_nothing_behind() {
         assert_eq!(state(&b.e), before, "{c:?}");
     }
 }
+
+#[test]
+fn a_very_long_number_that_was_stored_is_read_with_all_its_digits() {
+    let said = r#"{"frontmatter":{"id":1234567890123456789,"of":[{"deep":-9223372036854775807},18446744073709551615],"near":[9007199254740991,-9007199254740991],"half":1.5}}"#;
+    let want = json!({ "id": "1234567890123456789", "of": [{ "deep": "-9223372036854775807" }, "18446744073709551615"],
+                       "near": [9_007_199_254_740_991_i64, -9_007_199_254_740_991_i64], "half": 1.5 });
+    assert_eq!(serde_json::from_str::<Page>(said).unwrap().frontmatter, want);
+    assert_eq!(serde_json::from_str::<Version>(said).unwrap().frontmatter, want);
+}

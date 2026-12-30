@@ -2,9 +2,10 @@ import { beforeAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { atOneMoment, countAgain, nothingSent, readBrain, survey, type Sent, type Survey } from '../../src/core/brain-copy/read-postgres.ts';
 import { COPIED, FATES, KEPT_WITH_PAGE, KEPT_WITH_ROW, LEFT_OUT, NOT_NEEDED, REFUSED } from '../../src/core/brain-copy/tables.ts';
+import { parseMarkdown } from '../../src/core/markdown.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
-import { fillBrain } from './brain-with-everything.ts';
+import { fillBrain, LONG_NUMBERS_SAID } from './brain-with-everything.ts';
 
 type Line = Record<string, any>;
 const column = (model: string, dims: number) => `${model}_${dims}`;
@@ -55,7 +56,11 @@ export function brainCopyCases(get: () => BrainEngine): void {
       expect([page.page.created_at, page.page.updated_at]).toEqual([row.created_at, row.updated_at].map(t => new Date(t).toISOString()));
     }
     // No number is rounded on the way.
-    expect(lines.find(l => l.page?.id === ids['notes/exact'])!.page.page.frontmatter).toContain('12345678901234567890');
+    const exact = lines.find(l => l.page?.id === ids['notes/exact'])!.page as Line;
+    expect(exact.page.frontmatter).toContain('12345678901234567890');
+    expect([exact.page.frontmatter, exact.versions[0][2].frontmatter].map(f => JSON.parse(f) as Line)).toEqual([LONG_NUMBERS_SAID, LONG_NUMBERS_SAID]);
+    expect(parseMarkdown(exact.file as string).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
+    for (const row of [exact.page, exact.versions[0][2]]) expect(row.kept.postgres).toContain('"id": 1234567890123456789, "of": [{"deep": -9223372036854775807}');
     expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
   });
 

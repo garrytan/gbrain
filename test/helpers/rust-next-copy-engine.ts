@@ -12,9 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { A_COPY, runEngineCopy } from '../../src/commands/engine-copy.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { parseMarkdown } from '../../src/core/markdown.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { fillBrain } from './brain-with-everything.ts';
+import { fillBrain, LONG_NUMBERS_SAID } from './brain-with-everything.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -329,8 +330,18 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       expect((await finds('kazoo', 'alice', mine)).slice(0, 3)).toEqual(['bench/notes/plan', 'desk/notes/alarm', expect.stringMatching(/^ledger\//)]);
     }, 120_000);
 
+    test('a very long number keeps every digit where the page is read, in its file and when it is changed', async () => {
+      const read = async (slug: string) => JSON.parse((await gbrain(mine, ['call', 'get_page', JSON.stringify({ slug, source_id: 'default' })])).out) as { frontmatter: object };
+      expect((await read('notes/exact')).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
+      expect(git(to, 'default', 'show', 'HEAD:notes/exact.md')).toContain("id: '1234567890123456789'");
+      const page = await get('notes/exact');
+      expect((await gbrain(mine, ['put', 'notes/exact', '--expected-revision', revision(page)], page.out.replace('It was counted.', 'It was counted twice.'))).code).toBe(0);
+      expect((await read('notes/exact')).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
+      expect(parseMarkdown(await soon(committed('default', 'notes/exact'), t => t.includes('twice'))).frontmatter).toMatchObject(LONG_NUMBERS_SAID);
+    }, 60_000);
+
     test('a page without a file is never written over, and a deleted one\'s name is free', async () => {
-      for (const slug of ['notes/exact', 'notes/broken', 'people/müller', 'calendar:event-1']) {
+      for (const slug of ['notes/broken', 'people/müller', 'calendar:event-1']) {
         const said = [await get(slug), await gbrain(mine, ['put', slug], 'Over it.\n')];
         expect(said.map(s => [s.code === 0, s.err.includes('engine_capability_missing')])).toEqual([[false, true], [false, true]]);
       }
@@ -354,7 +365,7 @@ describe.skipIf(!PROGRAM)('copying a brain into the real engine', () => {
       const found = JSON.parse((await run('compare', to, ['--json'])).out) as Record<'private_marks' | 'differences', { count: number; first: Array<{ what: string; name: string; how: unknown }> }>;
             const { count, first } = found.differences;
       expect(first.length).toBe(count);
-      const changed = /^(default\/(people\/(alice-example|taker)|companies\/acme-example|meetings\/secret|notes\/(linked|deleted))|(desk|bench)\/notes\/plan)(\.md)?( #\d+)?$/;
+      const changed = /^(default\/(people\/(alice-example|taker)|companies\/acme-example|meetings\/secret|notes\/(linked|deleted|exact))|(desk|bench)\/notes\/plan)(\.md)?( #\d+)?$/;
       expect(first.filter(d => !changed.test(d.name) && d.how !== 'extra')).toEqual([]);
       // The commits have the older text of those pages too, and no other.
       expect(found.private_marks.first.filter(d => !changed.test(d.name) && d.what !== 'repository')).toEqual([]);
