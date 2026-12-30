@@ -48,13 +48,26 @@ const hadRefs = (trackingRef: string): string[] => {
   return [`refs/gbrain/had/${name}`, `refs/worktree/gbrain/had/${name}`];
 };
 /**
- * What says something about the past of the remote branch. The last one is the Rust engine's: where the local branch was when it found that nobody knew
- * what the remote had had. A brain that came back from there waits for the owner too, and once that is settled, the ref says nothing any more.
+ * Every note on the remote branch, whoever wrote it, as patterns for git for-each-ref. Beside the two above, each kind in a ref of its own, so that none
+ * overwrites another: `baseline` and `refreshed` say what the brain's database knows; the Rust engine keeps `had`, `remotes` (what it fetched) and `unknown`
+ * (where the local branch was when nobody knew what the remote had had). Once a history is settled, what they say does no harm.
  */
-export const heldRefs = (trackingRef: string): string[] => {
-  const [shared, own] = hadRefs(trackingRef) as [string, string];
-  return [shared, own, own.replace('/gbrain/had/', '/gbrain/unknown/')];
-};
+const noted = (trackingRef: string): string[] => ['refs/gbrain/*/', 'refs/worktree/gbrain/*/'].map(kind => hadRefs(trackingRef)[0]!.replace('refs/gbrain/had/', kind));
+export function* notedTips(trackingRef: string): GitAsk<string[]> {
+  return lines((yield ['for-each-ref', '--format', '%(objectname)', ...noted(trackingRef)]).stdout).filter(isSha);
+}
+/** Notes what the brain's database knows, before a push looks at the notes. */
+export function* noteFromDatabase(trackingRef: string, known: { baseline?: string; refreshed?: string }): GitAsk<void> {
+  for (const [kind, sha] of Object.entries(known)) if (sha) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', hadRefs(trackingRef)[1]!.replace('/had/', `/${kind}/`), sha];
+}
+/** Before another engine takes over: every worktree of the repository can read what the Rust engine noted in this one. */
+export function* shareNotes(trackingRef: string): GitAsk<void> {
+  const own = hadRefs(trackingRef)[1]!;
+  for (const kind of ['had', 'remotes', 'unknown']) {
+    const sha = (yield ['rev-parse', '--verify', '-q', own.replace('/had/', `/${kind}/`)]).stdout.trim();
+    if (isSha(sha)) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', hadRefs(trackingRef)[0]!.replace('/had/', `/rust-${kind}/`), sha];
+  }
+}
 /** Notes `sha` as what the remote branch has; a note that fails costs only the record. */
 export function* noteUpstream(trackingRef: string, sha: string): GitAsk<void> {
   for (const ref of hadRefs(trackingRef)) yield ['-c', 'core.hooksPath=/dev/null', 'update-ref', ref, sha];
@@ -70,8 +83,7 @@ export function* pushesElsewhere(remote: string): GitAsk<boolean> {
 
 /** Every commit the remote branch behind `trackingRef` is recorded at: its reflog, the reflog file's first and last lines, and gbrain's own note. */
 function* loggedTips(trackingRef: string, onlyFetched = false): GitAsk<string[]> {
-  const had: string[] = [];
-  for (const ref of heldRefs(trackingRef)) had.push((yield ['rev-parse', '--verify', '-q', ref]).stdout.trim());
+  const had = yield* notedTips(trackingRef);
   if (onlyFetched) return [...had, ...(yield ['log', '-g', '-n', '1000', '--format=%H %gs', trackingRef, '--']).stdout.split('\n')
     .filter(line => !line.includes(' update by push')).map(line => line.split(' ')[0]!)].filter(isSha);
   const logged = lines((yield ['log', '-g', '-n', '1000', '--format=%H', trackingRef, '--']).stdout);
@@ -140,7 +152,9 @@ export function* upstreamReplaced(there: string | null, head: string, held: read
   const last = onlyHere.find(sha => old.has(sha));
   if (!last) return null;
   const since = yield* listed(head, `^${last}`, `^${there}`);
-  return { there, last, head, since: since.some(sha => old.has(sha)) ? null : since.length };
+  // Commits up to one that is only known to have been here may never have been sent, so no command may leave them out.
+  const wasHere = (yield ['for-each-ref', '--format', '%(refname)', '--points-at', last, 'refs/worktree/gbrain/unknown', 'refs/gbrain/rust-unknown']).stdout.trim() !== '';
+  return { there, last, head, since: wasHere || since.some(sha => old.has(sha)) ? null : since.length };
 }
 
 /** The refusal for a remote whose history was replaced: what happened, and the owner's two ways on. */

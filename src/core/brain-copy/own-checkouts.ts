@@ -8,7 +8,8 @@ import { join, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { readExportPages, readExportWithdrawals } from '../export-snapshot.ts';
 import { shellQuote } from '../agent-output.ts';
-import { heldRefs } from '../git/upstream-history.ts';
+import { git as runGit } from '../git/git-run.ts';
+import { askSync, notedTips, shareNotes } from '../git/upstream-history.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { isHostAbsolutePath } from '../path-confine.ts';
 import { opError } from '../ops/contract.ts';
@@ -22,7 +23,7 @@ import { recordSyncImportProvenances } from '../persistence/sync-holds.ts';
 import { loadStorageConfig } from '../storage-config.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { syncContentDirectory } from '../sync-applicability.ts';
-import { branchUpstream, gitRead, hasCommit, UPSTREAM_BASELINE_KEY, upstreamInDatabase } from '../sync-upstream-rewrite.ts';
+import { branchUpstream, gitRead, hasCommit, isAncestor, UPSTREAM_BASELINE_KEY, upstreamInDatabase } from '../sync-upstream-rewrite.ts';
 import { isMarkdownFilePath, slugifyPath } from '../sync.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { isPrivateSource } from '../access/private-source.ts';
@@ -82,16 +83,20 @@ export async function ownFolders(engine: BrainEngine): Promise<Map<string, strin
 async function remoteHad(engine: BrainEngine, source: string, root: string): Promise<string[]> {
   const upstream = branchUpstream(root);
   if (!upstream) return [];
-  // Another worktree of the repository can have noted more than this one.
-  const known = [...await upstreamInDatabase(engine, source, upstream), ...heldRefs(upstream).map(ref => gitRead(root, ['rev-parse', '--verify', '--quiet', ref]))];
+  const { baseline, taken } = await upstreamInDatabase(engine, source, upstream);
+  const known = [baseline, ...taken, ...askSync(notedTips(upstream), args => runGit(root, args))];
   return [...new Set(known.filter((c): c is string => !!c && hasCommit(root, c)))];
 }
-/** The way back: what the Rust engine knows the remotes to have had, for the next sync here. Whatever publishes reads the engine's own notes in Git. */
+/** The way back: what the Rust engine knows the remotes to have had, for whatever publishes or syncs here. */
 export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
   for (const [source, root] of await ownFolders(engine)) {
     const upstream = existsSync(root) ? branchUpstream(root) : null;
-    const had = upstream?.startsWith('refs/remotes/') ? gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', 'refs/worktree/gbrain/had/')]) : null;
-    if (had) await engine.updateSourceConfig(source, { [UPSTREAM_BASELINE_KEY]: { sha: had, tracking_ref: upstream!, recorded_at: new Date().toISOString() } });
+    if (!upstream?.startsWith('refs/remotes/')) continue;
+    askSync(shareNotes(upstream), args => runGit(root, args));
+    const had = gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', 'refs/worktree/gbrain/had/')]);
+    const { baseline } = await upstreamInDatabase(engine, source, upstream, 0);
+    // The brain can know of a later commit than the Rust engine ever saw.
+    if (had && (!baseline || isAncestor(root, baseline, had) !== false)) await engine.updateSourceConfig(source, { [UPSTREAM_BASELINE_KEY]: { sha: had, tracking_ref: upstream, recorded_at: new Date().toISOString() } });
   }
 }
 
