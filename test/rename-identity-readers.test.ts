@@ -16,6 +16,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -202,6 +203,15 @@ for (const backend of testBackends()) describe(`rename-identity and who reads th
     const s = await pair('open/plan', 'open/roadmap', { front: ['readable_by: ["alice-example", "bob-example"]\n', 'readable_by: ["member:bob-example", "member:alice-example"]\n'] });
     await s.join();
     expect(await s.read()).toEqual([]);
+  }), 240_000);
+
+  test('a label this brain does not count as private: the records of a private page don\'t go onto it', () => withEnv(env, async () => {
+    __resetPrivateVisibilityCacheForTests();
+    await engine.setConfig('visibility.honor_aliases', 'false');
+    try {
+      const s = await pair('open/plan', 'open/roadmap', { front: [PRIVATE, 'access: confidential\n'] });
+      expect((await refusal(() => command(s.preview))).code).toBe('rename_readers_differ');
+    } finally { await engine.unsetConfig('visibility.honor_aliases'); __resetPrivateVisibilityCacheForTests(); }
   }), 240_000);
 
   test('a member who reads only what names him gets nothing more', () => withEnv(env, async () => {

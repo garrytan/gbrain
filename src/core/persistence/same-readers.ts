@@ -4,7 +4,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import type { BrainEngine } from '../engine.ts';
 import { openToEveryReaderSql } from '../facts/gone-page-readers.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { originAllowedSql, privacyPartSql, privateSnapshotFilterFragment } from '../search/private-visibility.ts';
+import { originAllowedSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 
 /**
  * Who reads a page: what the page itself says (`key`: its readers, folder rules, privacy label, whether it is owner-only or a member's own),
@@ -14,7 +14,10 @@ import { originAllowedSql, privacyPartSql, privateSnapshotFilterFragment } from 
 export interface PageReaders { open: boolean; settled: boolean; key: string }
 
 async function read(engine: Pick<BrainEngine, 'executeRaw'>, ids: number[], openSql: () => string): Promise<Array<PageReaders | undefined>> {
-  if (schemaVersionSeen(engine) === undefined && 'getConfig' in engine) await recordSchemaVersionIfKnown(engine as Pick<BrainEngine, 'getConfig'>);
+  if ('getConfig' in engine) {
+    if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine as BrainEngine);
+    await readHonorAliases(engine as BrainEngine, { onError: 'fail_closed' });
+  }
   const form = ownerOnlyForm(schemaVersionSeen(engine));
   const rows = await withEngineScope(engine, () => engine.executeRaw<{ id: number | string; open: boolean; settled: boolean } & Record<string, unknown>>(`SELECT p.id, p.page_readers AS readers, p.folder_rule_ids AS folder,
     p.frontmatter ? 'readable_by' AS named, p.frontmatter ? 'pinned_question' AS pinned, ${privateSnapshotFilterFragment('p')} AS world, ${ownerOnlyPageSql('p', form)} AS owner_only,
