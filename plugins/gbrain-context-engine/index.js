@@ -20525,7 +20525,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     if (initial) {
       noteRoundTrip(performance2.now() - startupAt);
       connection.live = true;
-      onlive();
+      onlive(initial);
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState();
@@ -21621,7 +21621,6 @@ function Postgres(a, b) {
     reservation.enqueue = (q) => {
       if (c.reserved !== reservation || releasing || discarding)
         return q.reject(Errors.generic("CONNECTION_CLOSED", "Connection is no longer owned"));
-      q.onsent = Postgres.onquery && Postgres.onquery();
       queue.push(q);
       pump();
     };
@@ -21755,7 +21754,7 @@ function Postgres(a, b) {
       move(c, reserved);
       const reservation = own(c);
       reservation.release = true;
-      const sql = Sql(reservation.enqueue);
+      const sql = Sql((q) => reservation.enqueue(issued(q)));
       sql.release = reservation.releaseConnection;
       sql.discard = reservation.discard;
       sql.cancelAndDiscard = reservation.cancelAndDiscard;
@@ -21866,7 +21865,7 @@ function Postgres(a, b) {
             return opening.then(() => handler(q), q.reject);
           }
         }
-        reservation.enqueue(q);
+        reservation.enqueue(issued(q));
       }
     }
     function onexecute(c) {
@@ -21891,12 +21890,16 @@ function Postgres(a, b) {
       return array(Array.from(arguments));
     return new Parameter(x, type || (x.length ? inferType(x) || 25 : 0), options.shared.typeArrayMap);
   }
+  function issued(query) {
+    query.onsent = Postgres.onquery && Postgres.onquery();
+    return query;
+  }
   function handler(query) {
     if (ending)
       return query.reject(Errors.connection("CONNECTION_ENDED", options, options));
     if (query.cancelled)
       return;
-    query.onsent = Postgres.onquery && Postgres.onquery();
+    issued(query);
     if (outOfReach())
       return awaitServer(query);
     if (open.length)
@@ -21943,11 +21946,11 @@ function Postgres(a, b) {
     return connections.some((c) => c.live && c.queue !== ended);
   }
   function refuse(query) {
-    query.reject(Object.assign(new Error(outage.error.message), outage.error));
+    query.reject(outage.error ? Object.assign(new Error(outage.error.message), outage.error) : Errors.connection("CONNECTION_ENDED", options));
   }
   function refuseWaiting() {
     stopLooking();
-    if (!outage.error || connected())
+    if (connected() || !outage.error && !ending)
       return look();
     outwaited = connecting.length > 0;
     while (queries.length)
@@ -22041,12 +22044,12 @@ function Postgres(a, b) {
     query.reserve || queries.push(query);
     return true;
   }
-  function onlive() {
+  function onlive(initial) {
     stopLooking();
     reached = true;
     outwaited = false;
     outage.error = null;
-    for (let more = queries.length;--more > 0 && closed.length && !ending; )
+    for (let more = queries.length - (initial.reserve ? 1 : 0);more-- > 0 && closed.length && !ending; )
       dial();
   }
   function onopen(c, released) {
