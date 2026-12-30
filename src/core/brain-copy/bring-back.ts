@@ -242,10 +242,14 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const p = at && await read(at.id);
     if (!p) continue;
     try {
-      const content = withoutRows(await reading(tx => wholeFile(tx, p)), facts, at.slug);
+      const mine = await engine.executeRaw<Raw>("SELECT row_num, fact FROM facts WHERE (source_id, source_markdown_slug) = ($1, $2) AND row_num IS NOT NULL AND visibility = 'private'", [at.source, at.slug]);
+      const content = withoutRows(await reading(tx => wholeFile(tx, p)), facts, mine, at.slug);
       if (content === undefined) continue;
-      if (!at.deleted) await save('put_page', at, { content, force: true, allow_empty: true });
-      else brought.differences.push({ name, how: `it is deleted, and its facts table still has what was replaced on the Rust engine: ${facts.map(f => `"${s(f.fact)}"`).join(', ')}. If you restore the page, that is valid again until you forget it`, what: 'note' });
+      const said = `its facts table here still has what was replaced on the Rust engine: ${facts.map(f => `"${s(f.fact)}"`).join(', ')}`;
+      if (at.deleted) brought.differences.push({ name, how: `${said}. It is deleted. If you restore it, that is valid again until you forget it`, what: 'note' });
+      // Its file is the owner's, and only he changes what is in Git.
+      else if (git.has(at)) brought.differences.push({ name, how: `${said}. The next save of the page makes that valid again, so strike its row out in the page's file, or forget it`, what: 'held' });
+      else await save('put_page', at, { content, force: true, allow_empty: true });
     } catch (e) {
       if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
       brought.differences.push({ name, how: `its facts table still has a fact that was replaced on the Rust engine, and this brain can't change it: ${e.message}`, what: 'held' });
@@ -441,16 +445,17 @@ function withPrivateCells(file: string, mine: ReadonlySet<string>, open: Readonl
   if (!said.facts.some(f => f.visibility === 'world' && isPrivate(f))) return file;
   return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isPrivate(f) ? { ...f, visibility: 'private' as const } : f))));
 }
-/** The file with the rows of these facts struck out, and for the fact's own readers whatever the row says. `undefined`: none of them is open. */
-function withoutRows(file: string, facts: Raw[], slug: string): string | undefined {
+/** The file with the rows of these facts struck out, and with every row private whose fact is one of `mine`. `undefined`: none of them is open. */
+function withoutRows(file: string, facts: Raw[], mine: Raw[], slug: string): string | undefined {
   const said = factsIn(file, slug);
-  const over = (f: (typeof said.facts)[number]) => (f.active ? facts.find(o => n(o.row_num) === f.rowNum && plain(o.fact) === plain(f.claim)) : undefined);
-  if (!said.facts.some(over)) return undefined;
+  const isOf = (some: Raw[]) => (f: (typeof said.facts)[number]) => some.some(o => n(o.row_num) === f.rowNum && plain(o.fact) === plain(f.claim));
+  const [isOver, isPrivate] = [isOf(facts), isOf(mine)];
+  if (!said.facts.some(f => f.active && isOver(f))) return undefined;
   assertFenceRewritable('facts', said);
   const today = new Date().toISOString().slice(0, 10);
-  return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => {
-    const was = over(f);
-    return was ? { ...f, active: false, visibility: was.visibility === 'world' ? f.visibility : 'private' as const, validUntil: f.validUntil && f.validUntil < today ? f.validUntil : today, context: ['superseded on the Rust engine', f.context].filter(Boolean).join(' | ') } : f;
+  return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(row => {
+    const f = isPrivate(row) ? { ...row, visibility: 'private' as const } : row;
+    return f.active && isOver(f) ? { ...f, active: false, validUntil: f.validUntil && f.validUntil < today ? f.validUntil : today, context: ['superseded on the Rust engine', f.context].filter(Boolean).join(' | ') } : f;
   })));
 }
 const factsIn = (text: string, slug: string) => parseFactsFenceFor(text, { slug });
