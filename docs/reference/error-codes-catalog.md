@@ -6659,7 +6659,7 @@ More: [docs/guides/troubleshooting.md#runtime-build-skew](../../docs/guides/trou
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The opt-in rust-next engine is running but not ready yet, so the command read and saved nothing. | A large brain takes up to a minute to open, and some minutes when the engine makes its database again from the Git repositories, for example after it was deleted. It goes on by itself; nothing is lost. | Wait a minute, then run the same command again. Do not stop the engine or delete anything in the brain folder: it would begin anew. | agent | `repeat the read that failed` | 1 | yes |
+| The opt-in rust-next engine is running but not ready yet, so the command read and saved nothing. | A brain opens in seconds, also a large one, but takes some minutes when the engine makes its database again from the Git repositories, for example after it was deleted. It goes on by itself; nothing is lost. | Wait a minute, then run the same command again. Do not stop the engine or delete anything in the brain folder: it would begin anew. | agent | `repeat the read that failed` | 1 | yes |
 
 More: [docs/reference/engines-internals.md#the-rust-next-engine-a-preview](../../docs/reference/engines-internals.md#the-rust-next-engine-a-preview)
 

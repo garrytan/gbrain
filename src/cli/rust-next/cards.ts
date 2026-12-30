@@ -10,8 +10,7 @@ import { RECENT_FACTS_CAP, type EntityCard, type ReferenceGroupView } from '../.
 import type { OperationContext } from '../../core/ops/contract.ts';
 import type { ReferenceRow } from '../../core/mentions/referrers.ts';
 import type { Link } from '../../core/types.ts';
-import { MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
-import { howManyFit } from './fit.ts';
+import { howManyFit, MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
 import { isPlace, text, type Call } from './links.ts';
 import { iso } from './recall.ts';
 import { invalid } from './query.ts';
