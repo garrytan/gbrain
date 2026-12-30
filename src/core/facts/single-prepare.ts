@@ -292,7 +292,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       }
     }
   }
-  return { status: 'inserted', candidate: null, alike };
+  return { status: 'inserted', candidate: null, ...(alike.length ? { alike } : {}) };
 }
 
 /** #6764: a conversation-derived fact changes when its page is re-extracted (forget + remember would only withdraw it). */
