@@ -43,6 +43,7 @@ import { join, relative, resolve } from 'node:path';
 import {
   commentIssue, createIssue, ensureLabel, findIssueByTitle, inert, jsonBlock, linkedPulls, listLabeled, restClient, updateIssue, type GitHubClient,
 } from './lib/gh-issue.ts';
+import { pool } from './ci-cost-ledger.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 export const LABEL = 'ci-health';
@@ -349,7 +350,7 @@ async function series(client: GitHubClient, wf: typeof WORKFLOWS[number], event:
   const classification: Classification = { stress_gate: 0, test: 0, infrastructure: 0, unread: 0 };
   let stress = 0;
   const jobs = new Map<number, Job[]>();
-  for (const run of failed) {
+  await pool(failed, 8, async run => {
     try {
       const js = await jobsOf(client, run, 1);
       jobs.set(run.id, js);
@@ -358,7 +359,7 @@ async function series(client: GitHubClient, wf: typeof WORKFLOWS[number], event:
     } catch {
       classification.unread++;
     }
-  }
+  });
   if (classification.unread) truncated.push(`${wf.file} ${event}: jobs of ${classification.unread} failed run(s) could not be read`);
   return {
     s: { workflow: wf.file, event, runs: fa.runs, fork_runs_excluded: listed.runs.length - listed.runs.filter(sameRepo).length, first_attempt_pass: fa.pass, first_attempt_rate: fa.rate, complete: listed.complete, coverage: coverage(mine), classification, stress_gate_failures: stress },
