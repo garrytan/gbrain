@@ -59,6 +59,38 @@ export function brainCopyCases(get: () => BrainEngine): void {
     expect(JSON.stringify(lines)).toContain('\\"big\\": 12345678901234567890');
   });
 
+  test('what a row was made from is found by the row\'s key, and kept beside its source once the row is gone', async () => {
+    const page = ids['notes/plan'] ?? Object.values(ids)[0]!;
+    const odd = [String(page), `0${page}`, `${page} `, `+${page}`, `${page}.0`, '', 'abc', '-5', '0', '2147483648', '9999999999', '99999999999', '999999999999999999', '9223372036854775807', '9223372036854775808', '1e3', '１２', `${page}\n`];
+    await get().executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) SELECT t, i, 'odd', 'x' FROM unnest($1::text[]) t, unnest($2::text[]) i`, [['pages', 'facts', 'no_table'], odd]);
+    try {
+      const asked: string[] = [];
+      const lines = await atOnce(async tx => {
+        const seen = await survey(tx, column, []);
+        const watched = new Proxy(tx, { get: (of, name) => { const v = Reflect.get(of, name, of) as unknown; return typeof v !== 'function' ? v : name !== 'executeRaw' ? v.bind(of) : (sql: string, args?: unknown[]) => { if (/FROM (derivation_inputs|needs_rederive|owner_only_marks) t\s+WHERE NOT/.test(sql)) asked.push(sql); return of.executeRaw(sql, args); }; } });
+        const all: Line[] = [];
+        for await (const line of readBrain(watched, seen, 0, nothingSent())) all.push(JSON.parse(line) as Line);
+        return all;
+      });
+      const kept = (l: Line) => (((l.page?.page ?? l.fact?.fact ?? l.source)?.kept.rows?.derivation_inputs ?? []) as string[]).map(r => JSON.parse(r) as Line).filter(r => r.input_table === 'odd');
+      const beside = lines.filter(l => l.source).flatMap(kept), with_row = lines.filter(l => l.page || l.fact).flatMap(kept);
+      const facts = new Set((await get().executeRaw<{ id: string }>('SELECT id::text AS id FROM facts')).map(f => f.id));
+      const has = (r: Line) => (r.derived_table === 'pages' && r.derived_id === String(page)) || (r.derived_table === 'facts' && facts.has(r.derived_id));
+      expect(beside.length + with_row.length).toBe(3 * odd.length);
+      expect(beside.filter(has)).toEqual([]);
+      expect(with_row.filter(r => !has(r))).toEqual([]);
+      // Compared as text, no index helps, and Postgres goes through every page of the brain for each of these rows.
+      expect(asked.length).toBeGreaterThan(0);
+      for (const sql of asked) {
+        const plan = (await get().executeRaw<Line>(`EXPLAIN (VERBOSE) ${sql}`)).map(r => String(r['QUERY PLAN'])).join('\n');
+        expect(plan).toMatch(/\br(_\d+)?\.id\b/);
+        expect(plan).not.toMatch(/\br(_\d+)?\.id\)::text/);
+      }
+    } finally {
+      await get().executeRaw("DELETE FROM derivation_inputs WHERE input_table = 'odd'");
+    }
+  });
+
   test('what only the owner may read is marked, and an open page has no private word in it', async () => {
     const { page, lines, sent } = await read();
     for (const slug of ['meetings/secret', 'notes/labelled', 'ledger/notes/plan']) expect({ slug, private: page(slug).private, open: page(slug).open }).toEqual({ slug, private: true, open: false });
