@@ -31,6 +31,7 @@ import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
 import { holdAgainst } from './bring-check.ts';
 import { Folders, type Keep } from './bring-files.ts';
+import { closedInFile, giveBack } from './limited.ts';
 import type { Committed } from './own-checkouts.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
 import { atOneMoment, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
@@ -41,8 +42,10 @@ export interface Change {
   number: number;
   gone?: true;
   fact?: Raw;
-  page?: { source: string; slug: string; path?: string; title?: string; kind?: string; frontmatter?: Raw; created_at?: string; deleted_at?: string; trust?: string; kept?: { rows?: Record<string, string[]> } };
+  page?: { source: string; slug: string; path?: string; title?: string; kind?: string; frontmatter?: Raw; created_at?: string; deleted_at?: string; trust?: string; kept?: { postgres?: string; rows?: Record<string, string[]> } };
   private?: boolean;
+  /** Only certain readers may read it here, and they get it back at the end. */
+  limited?: true;
   /** Whether its name means this page there. */
   current?: boolean;
   file?: string | null;
@@ -80,8 +83,11 @@ export interface There {
 /** Where a page waits while another one has its place. Nobody reads it without being told of it. */
 const ASIDE = 'moved-back-aside';
 
-export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, there: There, git: Committed, keep: Keep, say: (line: string) => void): Promise<Brought> {
+export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen: Survey, of: { facts?: unknown }, since: string, said: There, git: Committed, keep: Keep, say: (line: string) => void): Promise<Brought> {
   const brought: Brought = { saved: 0, deleted: 0, purged: 0, moved: 0, forgotten: 0, versions: 0, same: 0, differences: [] };
+  const isCopied = (id: number) => id <= seen.highestPage;
+  // It's the same for every step, so none of them opens a page that only certain readers may read.
+  const there: There = !seen.limitedAsPrivate ? said : { ...said, changes: async function* () { for await (const c of said.changes()) yield closedInFile(c, isCopied); } };
   const { changes } = there;
   const run = randomUUID().slice(0, 8);
   let writes = 0;
@@ -125,7 +131,6 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     if (c.current) pageOf.set(nameOf(c.page), c.number);
     if (c.current && !c.private) openVersions.push(...c.open_versions ?? []);
   }
-  const isCopied = (id: number) => id <= seen.highestPage;
   const pages = async function* () { for await (const c of changes()) if (c.page && c.current) yield c as Change & { page: NonNullable<Change['page']> }; };
   const here = async (): Promise<Here[]> => (await engine.executeRaw<Raw>('SELECT id, source_id AS source, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::int[]) OR id > $2 ORDER BY id', [[...light.keys()].filter(isCopied), seen.highestPage]))
     .map(p => ({ id: n(p.id), source: s(p.source), slug: s(p.slug), deleted: p.deleted === true }));
@@ -325,6 +330,10 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const claims = await engine.executeRaw<Raw>('SELECT claim, holder, active FROM takes WHERE page_id = $1', [now!.id]);
     for (const t of hidden.takes) if (t.active && !claims.some(o => o.active === true && takeKey(o) === takeKey(t))) differ(`what ${t.holder} thinks, "${t.claim}", is missing`, 'held');
   }
+  if (seen.limitedAsPrivate) brought.differences.push(...await giveBack(engine, reading, { changes: said.changes, isCopied, refused: new Set(refused.keys()), saveAgain: async page => {
+    const [p] = await reading(tx => readPages(tx, seen, [page.id]));
+    if (p) await save('put_page', page, { content: await reading(tx => wholeFile(tx, { ...p, private: false })), force: true, allow_empty: true });
+  } }));
   return brought;
 }
 
@@ -422,13 +431,16 @@ const factKey = (slug: string, text: unknown, subject: unknown) => (isHoldingSlu
  * `facts` and `takes` are what the brain there has of a page and its file doesn't say, because others get that file. `torn`: the
  * page has a private fact, and a facts table that can't be read whole. `here` is the page in this brain.
  */
-function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private'>, here: (Raw & { body: Body; facts: HereFact[] }) | undefined, forgotten: ReadonlySet<string> = new Set()): { file?: string; hidden: Hidden; torn: boolean } {
+function saidOf(page: NonNullable<Change['page']>, { file, facts, ...c }: Pick<Change, 'file' | 'facts' | 'private' | 'limited'>, here: (Raw & { body: Body; facts: HereFact[] }) | undefined, forgotten: ReadonlySet<string> = new Set()): { file?: string; hidden: Hidden; torn: boolean } {
   const mine = (facts ?? []).map(([, f]) => f).filter(f => f.visibility !== 'world');
   const inFile = new Set(mine.filter(f => f.in_file === true).map(f => factKey(page.slug, f.text, f.subject)));
   const live = new Set((facts ?? []).filter(([, f]) => !f.expired_at).map(([, f]) => factKey(page.slug, f.text, f.subject)));
   const said = typeof file === 'string' ? withForgotten(file, here ? textOf(here.body) : '', live, forgotten, page.slug) : undefined;
   const open = new Set((facts ?? []).filter(([, f]) => f.visibility === 'world').map(([, f]) => factKey(page.slug, f.text, f.subject)));
-  const whole = said == null || c.private ? said : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
+  // There every fact of such a page is private, so what its readers may not see is what they don't see here.
+  const keyOf = (f: { text: string; subject: string }) => factKey(page.slug, f.text, f.subject), closed = new Set((c.limited && here?.facts || []).filter(f => f.private).map(keyOf));
+  for (const f of here?.facts ?? []) if (!f.private) closed.delete(keyOf(f));
+  const whole = said == null || (c.private && !closed.size) ? said : c.private ? withPrivateCells(said, closed, new Set(factsIn(said, page.slug).facts.map(f => factKey(page.slug, f.claim, f.entity))), '', page.slug) : withPrivateCells(said, inFile, open, shownOf(here), page.slug);
   return {
     ...(typeof file === 'string' ? { file: whole ?? said ?? file } : {}), torn: said === null || (whole === null && (mine.length > 0 || here?.facts.some(f => f.private) === true)),
     hidden: { facts: new Set(mine.map(f => factKey(page.slug, f.text, f.subject))), takes: (page.kept?.rows?.takes ?? []).map(row => JSON.parse(row) as Raw).map(t => ({ claim: s(t.claim), holder: s(t.holder), active: t.active === true })) },
