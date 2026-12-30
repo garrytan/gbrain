@@ -931,6 +931,103 @@ for (const backend of testBackends()) describe(`[${backend}] saved chats`, () =>
       }
     }, 120_000);
 
+    describe('a chat of an earlier release that was whole at its first save after the update', () => {
+      const WHOLE: Turn[] = [...NAMED, ['assistant', day(9, 0), 'Mail bob@widget-co.example and p@ss.co today.'], ['user', day(9, 1), 'Can somebody reset the password of alice@acme-example.test?']];
+      const from = (date: number, to: number, said: Turn[]) => local(() => runTranscriptArchive(engine, {
+        mode: 'backfill', from: `2026-12-${String(date).padStart(2, '0')}`, to: `2026-12-${to}`, now: new Date('2026-12-20T20:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }),
+        readers: [staticReader('codex', [conversation('codex', 'thread-said-again', said)])],
+      }));
+      const later: Turn[] = [['user', day(10, 0), 'Tell carol@widget-co.example and p@ss.co too.']];
+      const row = async () => (await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'"))[0]!.value;
+      const right = async () => {
+        const text = (await pages()).join('\n');
+        expect(text).not.toContain('p@ss.co');
+        once(text, 'Mail bob@widget-co.example and <REDACTED:user-pattern> today.', 'Tell carol@widget-co.example and <REDACTED:user-pattern> too.');
+      };
+
+      test('shows and hides by its record alone, whatever it loses after that', async () => {
+        await byRelease(9, WHOLE);
+        await from(10, 10, [...WHOLE, ...later]);
+        for (let run = 0; run < 2; run++) {
+          await from(8, 10, [...WHOLE.slice(1), ...later]);
+          await right();
+        }
+        expect(await row()).not.toContain('p@ss.co');
+      }, 120_000);
+
+      test('also when the page that named the login is gone', async () => {
+        await byRelease(9, WHOLE);
+        await from(10, 10, [...WHOLE, ...later]);
+        await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+        await from(9, 10, [...WHOLE.slice(2), ...later]);
+        await right();
+      }, 120_000);
+
+      test('keeps the login hidden when an earlier version saved it in between', async () => {
+        await byRelease(9, WHOLE);
+        await from(10, 10, [...WHOLE, ...later]);
+        for (const lost of ["value::jsonb - 'complete'", "value::jsonb - 'complete' - 'logins'"]) {
+          await engine.executeRaw(`UPDATE config SET value = (${lost})::text WHERE key LIKE 'transcripts.archive.ledger.~redacted.%'`);
+          await from(8, 10, [...WHOLE.slice(1), ...later]);
+          expect((await pages()).join('\n')).not.toContain('p@ss.co');
+        }
+      }, 120_000);
+
+      test('an import', async () => {
+        const turns: Turn[] = [['user', at(0), NAMED[0]![2]], ['assistant', at(1), 'Mail bob@widget-co.example and p@ss.co today.'], ['user', at(2), 'Thanks.']];
+        const more: Turn = ['user', at(3), 'Tell carol@widget-co.example and p@ss.co too.'];
+        masked();
+        await ingest(turns);
+        unmasked();
+        await placesOnly();
+        await ingest([...turns, more]);
+        for (const left of [turns.slice(1), turns.slice(2)]) {
+          await ingest([...left, more, ['assistant', at(4 + left.length), 'Dan is dan@acme-example.test.']]);
+          const text = await says('default', ['Mail bob@widget-co.example and <REDACTED:user-pattern> today.', 'Tell carol@widget-co.example and <REDACTED:user-pattern> too.', 'Dan is dan@acme-example.test.']);
+          expect(text).not.toContain('p@ss.co');
+        }
+      }, 120_000);
+    });
+
+    test('when somebody took the message that named it off its page', async () => {
+      await byRelease(9, [...NAMED, ...again(9)]);
+      await savedAs("replace(compiled_truth, 'Connect with smtp://sam:<REDACTED:user-pattern>:587', '')");
+      await engine.executeRaw("UPDATE pages SET compiled_truth = regexp_replace(compiled_truth, '[*][*]User[*][*] [^\\n]*: \\n+', '') WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await save(9, again(9));
+      expect((await pages()).join('\n')).not.toContain('p@ss.co');
+    }, 120_000);
+
+    test('when its day was held and never got a page', async () => {
+      await byRelease(9, [...NAMED, ...again(9)]);
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      await engine.executeRaw(`UPDATE config SET value = ((value::jsonb - 'ids' - 'hash' - 'slug' - 'messages' - 'parts') || '{"held":{"code":"archive_redaction_failed","message":"held"}}'::jsonb)::text WHERE key LIKE 'transcripts.archive.ledger.conversations.codex.%2026-12-08'`);
+      await save(9, again(9));
+      expect((await pages()).join('\n')).not.toContain('p@ss.co');
+    }, 120_000);
+
+    test('when the page that named it is gone and the last message, which says it again, grew', async () => {
+      const [first, last] = [['user', day(9, 4), 'Good morning.'], ['assistant', day(9, 5), 'I tried p@ss.co and it worked for the first two']] as [Turn, Turn];
+      await byRelease(9, [...NAMED, first, last]);
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await save(9, [first, [last[0], last[1], `${last[2]} servers, and for the third.`]]);
+      const text = (await pages()).join('\n');
+      once(text, 'I tried <REDACTED:user-pattern> and it worked for the first two servers, and for the third.');
+      expect(text).not.toContain('p@ss.co');
+    }, 120_000);
+
+    test('in a brain built again from its pages, that a version saved which did not note it', async () => {
+      const said = again(9);
+      await byRelease(9, [...NAMED, ...said]);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.%'");
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'conversations' AND slug LIKE '%2026-12-08%'");
+      await save(9, said);
+      await engine.executeRaw("DELETE FROM config WHERE key LIKE '%~redacted.%'");
+      await engine.executeRaw(`UPDATE config SET value = jsonb_set(value::jsonb || '{"redaction":"earlier"}'::jsonb, '{ids}', '["only-on-page"]'::jsonb || ((value::jsonb->'ids') - 'no-ledger' - 'only-on-page'))::text WHERE key LIKE 'transcripts.archive.ledger.conversations.codex.%2026-12-09'`);
+      await save(9, said);
+      expect((await pages()).join('\n')).not.toContain('p@ss.co');
+    }, 120_000);
+
     test('in an imported chat every address stays when it lost a question about a password', async () => {
       masked();
       await ingest([['user', at(0), ORDINARY[1]!], ['assistant', at(1), 'Noted.']]);

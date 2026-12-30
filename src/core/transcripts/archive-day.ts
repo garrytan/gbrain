@@ -166,8 +166,9 @@ export interface ArchiveDayInput {
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
 
-const dayLabel = (input: ArchiveDayInput) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, input.redacted.echoValues);
-const daySlug = (input: ArchiveDayInput) => archiveDayBaseSlug(input.harness, input.day, dayLabel(input), input.conversationKey);
+type DayName = Pick<ArchiveDayInput, 'harness' | 'conversationKey' | 'scopeKey' | 'channel' | 'redactionPatterns' | 'redacted'>;
+const dayLabel = (input: DayName) => conversationLabel(input.harness, input.scopeKey ?? input.conversationKey, input.channel, input.redactionPatterns, input.redacted.echoValues);
+const daySlug = (input: DayName & { day: string }) => archiveDayBaseSlug(input.harness, input.day, dayLabel(input), input.conversationKey);
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
@@ -278,6 +279,30 @@ function lostFrom(rows: readonly ArchiveLedgerEntry[], session: ParsedSession): 
   // A write that is not settled can have put a part of the day on its page.
   return rows.filter(row => [...row.ids ?? [], ...row.pending?.ids ?? []].some(id => !held.has(id)));
 }
+
+/**
+ * Whether the chat still has every message that is on a page of it, so that what those pages hide can be told from the file:
+ * a day saved before gbrain kept lists of messages, or one that only its page knows, can't say so. A brain that was built
+ * again from its pages has no rows; then the pages are looked up, all of them only when the chat lost its beginning.
+ */
+export async function holdsEverySavedMessage(engine: BrainEngine, sourceId: string, rows: readonly ArchiveLedgerEntry[], session: ParsedSession, chat: DayName & { timezone: string }): Promise<boolean> {
+  if (rows.some(row => !row.ids && (row.hash || !row.pending?.ids)) || lostFrom(rows, session).length) return false;
+  const days = sliceSessionByDay(chat.redacted.session.messages, chat.timezone).map(slice => slice.day);
+  const unknown = days.filter(day => !rows.some(row => row.day === day)).map(day => daySlug({ ...chat, day }));
+  const startGone = lostStart(session, chat.timezone);
+  if (startGone && rows.length) return false;
+  if (!unknown.length) return true;
+  const [page] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${startGone ? "starts_with(slug, $2) AND slug LIKE $3" : 'slug = ANY($2::text[])'} LIMIT 1`,
+    startGone ? [sourceId, `conversations/${chat.harness}/`, `%-${transcriptSlugId(chat.conversationKey).slice(0, 8)}%`] : [sourceId, unknown]);
+  return !page;
+}
+
+/** Whether the file begins later than the chat did. */
+function lostStart(session: ParsedSession, timezone: string): boolean {
+  const first = session.messages.find(m => m.timestamp)?.timestamp;
+  return !!first && !!session.meta.startedAt && localDay(session.meta.startedAt, timezone) < localDay(first, timezone);
+}
+
 /**
  * What the pages of those days say, one list per day, the earliest first. The day before and after each is read along: `pw:`
  * can be the last message of a day and the password the first of the next. A row from before ids can't tell what is lost.
@@ -309,13 +334,14 @@ export async function turnsOfLostDays(engine: BrainEngine, rows: readonly Archiv
  * because the page is not the newest. After one that failed or was published only in part, the pages can hold either version.
  */
 export async function keepSavedDay(engine: BrainEngine, sourceId: string, before: ArchiveLedgerEntry | undefined, resolved: ResolvedPendingDay, input: ArchiveDayInput, session: ParsedSession, own: string[],
-  redact: (session: ParsedSession) => RedactedSession, explains: KnownRedaction['explains'], otherDays: () => ArchiveLedgerEntry[] = () => [], chatDays: readonly string[] = []): Promise<SavedDay> {
+  redact: (session: ParsedSession) => RedactedSession, { explains, complete }: Pick<KnownRedaction, 'explains' | 'complete'>, otherDays: () => ArchiveLedgerEntry[] = () => [], chatDays: readonly string[] = []): Promise<SavedDay> {
   const { messages } = input.slice;
   const times = session.messages[0]?.position === undefined ? undefined : messages.map(m => m.timestamp);
   const write: SavedDay = { input, ids: own, ...(times ? { times } : {}), reread: holdsContextMarks(messages), names: [], onPage: [], state: 'write' };
   // A login that a message of another day gave away, before the chat lost it: this day can say it again, and only that day's page tells.
   const others = [...otherDays()].sort((a, b) => (a.day < b.day ? -1 : 1));
-  const hasAddress = messages.some(m => shownBefore(m.text) !== m.text);
+  // A chat with a complete record needs no look at them.
+  const hasAddress = !complete && messages.some(m => shownBefore(m.text) !== m.text);
   const lostDays = hasAddress ? await turnsOfLostDays(engine, others, input.harness, input.conversationKey, session) : [];
   const elsewhere = lostDays.filter((turns, i) => hasLostLogin([...lostDays[i - 1]?.slice(-1) ?? [], ...turns], input.redacted.session.messages, fileHasTimes(session), explains)).flat();
   const chatAlone = (): ArchiveDayInput => {
@@ -346,7 +372,8 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
   const gone = [...new Set(rows.flatMap(row => row.ids ?? []))].filter(id => !own.includes(id) && !filtered.has(id));
   const fewer = rows.some(row => (row.messages ?? 0) > messages.length);
   const first = session.messages.find(m => m.timestamp)?.timestamp;
-  const lost = lostFrom(others, session);
+  // A day that was held never got a page, and its row can't say what it had.
+  const lost = [...lostFrom(others, session), ...others.filter(row => !row.ids && !row.pending?.ids && !chatDays.includes(row.day))];
   const began = first && session.meta.startedAt ? localDay(session.meta.startedAt, input.timezone) : undefined;
   const firstDay = first ? localDay(first, input.timezone) : input.day;
   const startGone = began !== undefined && began < firstDay;
@@ -357,9 +384,10 @@ export async function keepSavedDay(engine: BrainEngine, sourceId: string, before
     const whole = [firstDay, ...lost.map(row => row.day)].sort().at(-1)!;
     return (startGone && began! < known[0]!) || known.some((day, i) => i > 0 && day <= whole && day > addDays(known[i - 1]!, QUIET_DAYS + 1));
   };
-  // What the chat lost and no page says: a day whose page is gone, or days that were never archived.
-  const unread: Unread | undefined = !hasAddress ? undefined : rows.some(row => row.ids?.includes(NO_LEDGER)) ? 'all'
-    : lost.some(row => !lostDays[others.indexOf(row)]!.length) || (shortened && skipped()) ? 'place' : undefined;
+  // What the chat lost and no page says: a day whose page is gone or was cut, or days that were never archived. A version
+  // that didn't note NO_LEDGER left a turn that is only on the page, with nothing else that the chat lost.
+  const unread: Unread | undefined = !hasAddress ? undefined : rows.some(row => row.ids?.includes(NO_LEDGER) || (row.ids?.includes(ONLY_ON_PAGE) && !lost.length && !startGone)) ? 'all'
+    : lost.some(row => lostDays[others.indexOf(row)]!.length < (row.messages || 1)) || (shortened && skipped()) ? 'place' : undefined;
   if (rows.every(row => row.hash && row.ids && row.reread === false && row.slug === target) && !gone.length && !fewer && !shortened && !elsewhere.length) return { ...write, names };
   // An older copy of a session can hold a turn that was taken back since: it adds nothing to a page that is there.
   const olderCopy = isOlderCopy(session);
