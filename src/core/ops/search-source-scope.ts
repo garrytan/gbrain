@@ -16,7 +16,7 @@
  */
 import { ALL_SOURCES, isValidSourceId } from '../source-id.ts';
 import type { OperationContext } from './contract.ts';
-import { assertExplicitSourceLive, federatedSearchScope } from './context.ts';
+import { assertExplicitSourceLive, assertExplicitSourcesLive, federatedSearchScope } from './context.ts';
 import { invalidParam } from './op-fix.ts';
 
 export const SOURCE_IDS_PARAM = {
@@ -26,7 +26,7 @@ export const SOURCE_IDS_PARAM = {
 };
 
 /** `source_ids` as distinct, trimmed source ids; undefined when absent. */
-export function parseSourceIdsParam(ctx: OperationContext, tool: 'search' | 'query' | 'recall' | 'list_pages' | 'memory_recall' | 'get_timeline' | 'find_experts' | 'volunteer_context', raw: unknown): string[] | undefined {
+export function parseSourceIdsParam(ctx: OperationContext, tool: 'search' | 'query' | 'recall' | 'list_pages' | 'memory_recall' | 'get_timeline' | 'find_experts' | 'volunteer_context' | 'context_pack', raw: unknown): string[] | undefined {
   if (raw === undefined || raw === null) return undefined;
   // #5390: OpenAI-family MCP clients fill every optional param with an empty value; [] and a blank string mean absent.
   if (Array.isArray(raw) && raw.length === 0) return undefined;
@@ -55,7 +55,7 @@ export async function requestSourceScope(ctx: OperationContext, sourceIdParam: s
     return scope;
   }
   for (const id of sourceIds) federatedSearchScope(ctx, id);
-  for (const id of [sourceIdParam, ...sourceIds]) await assertExplicitSourceLive(ctx, id);
+  await assertExplicitSourcesLive(ctx, [sourceIdParam, ...sourceIds]);
   const narrowed = sourceIdParam === undefined || sourceIdParam === ALL_SOURCES ? sourceIds : sourceIds.filter(id => id === sourceIdParam);
   if (narrowed.length === 0) {
     ctx.emitNotice?.({ code: 'empty_retrieval', kind: 'info', why: `source_ids does not include source_id '${sourceIdParam}', so no source was searched.` });

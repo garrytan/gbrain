@@ -56,6 +56,8 @@ async function session(member: string | undefined, source?: string, more: string
       const said = JSON.parse(result.content[0].text);
       return result.isError ? { refused: said.error, why: said.message, instead: said.suggestion } : said;
     },
+    /** All that the client gets, not only the answer itself. */
+    whole: (name: string, args: object): Promise<{ content: Array<{ text: string }>; _meta?: any }> => ask('tools/call', { name, arguments: args }),
     tools: async () => (await ask('tools/list', {})).tools as Array<{ name: string; inputSchema: { properties: object } }>,
     end: async () => { p.stdin.end(); await p.exited; },
   };
@@ -748,6 +750,48 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
       rmSync(bare, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test('a long answer comes in parts that together are the whole one, and no part names a page that somebody may not read', async () => {
+    const [bob, olga] = [await session('bob', 'team'), await session('olga', 'team')];
+    const since = new Date(Date.now() - 1000).toISOString();
+    const text = (i: number) => `Zorbel ${i} meets [[people/zorbel-example]]. ${`The zorbel ${i} has größer wheels than the last one. `.repeat(45)}`;
+    const names = Array.from({ length: 30 }, (_, i) => `zorbels/z-${String(i).padStart(2, '0')}`);
+    await bob.call('put_page', { slug: 'people/zorbel-example', content: '---\ntitle: Zed Example\ntype: person\n---\nHe is here.\n' });
+    for (const [i, slug] of names.entries()) await bob.call('put_page', { slug, content: `---\ntitle: Number ${i}\ntype: zorbel\n---\n${text(i)}\n` });
+    for (const i of [1, 2, 3]) await olga.call('put_page', { slug: `zorbels/secret-${i}`, content: `---\ntitle: Secret ${i}\ntype: zorbel\nvisibility: private\n---\n${text(i)}\n` });
+    /** Every part, each asked for as the one before it says. */
+    const parts = async (who: typeof bob, name: string, args: object) => {
+      const all = [];
+      for (let next: any = args; next;) {
+        const part = await who.whole(name, next);
+        all.push(part);
+        expect(part.content.reduce((n, c) => n + Buffer.byteLength(c.text), 0)).toBeLessThanOrEqual(48_000);
+        expect(all.length).toBeLessThan(30);
+        const said = part.content.slice(1).map(c => c.text).join('\n');
+        next = [`Next part: ${name} `, `fix: ${name} `].flatMap(call => (said.includes(call) ? [JSON.parse(said.split(call)[1]!.split('\n')[0]!)] : []))[0];
+      }
+      return all;
+    };
+    const slugs = (all: Awaited<ReturnType<typeof parts>>) => all.flatMap(part => { const said = JSON.parse(part.content[0]!.text); return said.results ?? said; }).map((r: any) => r.slug ?? r.from_slug);
+    for (const [name, args] of [['search', { query: 'zorbel wheels', limit: 40 }], ['query', { query: 'zorbel wheels' }], ['query', { types: ['zorbel'], limit: 40 }], ['recall', { query: 'zorbel wheels' }], ['get_backlinks', { slug: 'people/zorbel-example', limit: 200 }]] as Array<[string, any]>) {
+      const all = await parts(bob, name, args);
+      if (name !== 'get_backlinks') expect(all.length).toBeGreaterThan(1);
+      expect(JSON.stringify(all)).not.toContain('secret-');
+      if (name === 'search' || name === 'query') {
+        const typed = await gbrain(['--as', 'bob', name, ...(args.query ? [args.query] : ['--types', 'zorbel']), '--limit', String(args.limit ?? 10), '--json']);
+        const whole = typed.json();
+        expect(slugs(all)).toEqual((whole.results ?? whole).map((r: any) => r.slug));
+      } else expect(slugs(all).toSorted()).toEqual(names);
+      if (name !== 'recall') expect(slugs(await parts(olga, name, { ...args, limit: 60 }))).toContain('zorbels/secret-1');
+    }
+    const news = [await bob.whole('delta', { since, session_id: 'zorbels' })];
+    while (JSON.parse(news.at(-1)!.content[0]!.text).has_more) news.push(await bob.whole('delta', { session_id: 'zorbels' }));
+    expect(JSON.stringify(news)).not.toContain('secret-');
+    expect(new Set(news.flatMap(d => JSON.parse(d.content[0]!.text).pages.map((r: any) => r.slug)))).toEqual(new Set(['people/zorbel-example', ...names]));
+    const edit = await bob.call('get_page', { slug: names[0]!, include_content: true });
+    expect([edit.content.includes(text(0)), 'compiled_truth' in edit]).toEqual([true, false]);
+    await Promise.all([bob.end(), olga.end()]);
+  }, 120_000);
 
   test('how much is remembered in a conversation is said, and nothing is saved', async () => {
     const [alice, reader] = await Promise.all([session('alice', 'team'), session('alice', 'team', ['--access', 'read-only'])]);

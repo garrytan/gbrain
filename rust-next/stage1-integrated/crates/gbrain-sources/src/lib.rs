@@ -46,6 +46,9 @@ pub struct Place {
     /// Files of pages that stay out of Git which another program wrote into the folder, by their hash. A page that goes to Git takes the place of its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub left: BTreeMap<String, String>,
+    /// Commits that the program that had this source before knows its remote to have had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_had: Vec<String>,
 }
 /// Where a source's commits are sent. That's the user's choice, also if the repository has a remote.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,7 +294,7 @@ impl Source {
         ))
     }
     fn at(p: &Place, step: &Step) -> Result<Self> {
-        let repo = Repo::open(&p.root, &p.branch, step.clone())?.with_left(p.left.clone());
+        let repo = Repo::open(&p.root, &p.branch, step.clone())?.with_left(p.left.clone()).with_had(p.remote_had.clone());
         let now = Now {
             pushes: p.push != Push::Never,
             skipped_hooks: repo.skipped_hooks()?,
@@ -308,7 +311,10 @@ impl Source {
             older: Mutex::default(),
             deleted: Mutex::default(),
         };
-        source.now.lock().unwrap().push = source.find_remote().err();
+        source.now.lock().unwrap().push = match source.find_remote() {
+            Ok(Some(remote)) => source.repo.was_replaced(&remote).unwrap_or_else(|e| Some(e.to_string())),
+            other => other.err(),
+        };
         Ok(source)
     }
 }

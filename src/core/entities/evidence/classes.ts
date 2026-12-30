@@ -50,7 +50,7 @@ export interface ClassesReport {
 
 export interface ClassifyOptions {
   sourceId?: string;
-  exa?: { mode: ExaMode; settings: ExaSettings; apiKey?: string; fetch?: typeof fetch };
+  exa?: { mode: ExaMode; settings: ExaSettings; apiKey?: string | (() => string | null); fetch?: typeof fetch };
 }
 
 const member = (p: PersonPage): PairMember => ({ source_id: p.source_id, slug: p.slug, title: p.title });

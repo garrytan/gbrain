@@ -355,9 +355,16 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
   const stored = await perPath(titled, paths => engine.executeRaw<{ slug: string; source_path: string | null; title: string | null }>(
     `SELECT slug, source_path, title FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (source_path = ANY($2::text[]) OR slug = ANY($3::text[]))`,
     [opts.sourceId, [...new Set(paths.flatMap(path => [path, sourcePathOf(path)]))], paths.map(path => resolveSlugForPath(sourcePathOf(path)))]));
+  // Each key keeps its first row's index, so a path takes the row a scan of `stored` in order would reach first.
+  const bySourcePath = new Map<string, number>(), pathlessBySlug = new Map<string, number>();
+  stored.forEach((page, index) => {
+    const [rows, key] = page.source_path === null ? [pathlessBySlug, page.slug] as const : [bySourcePath, page.source_path] as const;
+    if (!rows.has(key)) rows.set(key, index);
+  });
   for (const path of titled) {
-    const row = stored.find(page => page.source_path === path || page.source_path === sourcePathOf(path))
-      ?? stored.find(page => page.source_path === null && page.slug === resolveSlugForPath(sourcePathOf(path)));
+    const sourcePath = sourcePathOf(path);
+    const byPath = Math.min(bySourcePath.get(path) ?? Infinity, bySourcePath.get(sourcePath) ?? Infinity);
+    const row = stored[byPath !== Infinity ? byPath : pathlessBySlug.get(resolveSlugForPath(sourcePath)) ?? -1];
     if (row) baseIdentity.set(path, { ...baseIdentity.get(path)!, title: row.title?.trim() || null });
   }
   const identityOf = (path: string) => [baseIdentity.get(path), targetIdentity.get(path)].filter((identity): identity is FrontmatterIdentity => !!identity);
