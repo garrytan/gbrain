@@ -139,26 +139,24 @@ function load(path: string): HookFile {
   return doc as HookFile;
 }
 
-/** Replace this lane's group in place (dropping extra copies) or append it; `want: null` removes it. Returns the index and whether anything changed. */
-function converge(doc: HookFile, event: PolicyHookEvent, want: Group | null): { changed: boolean; index: number | null; dropped: Group[] } {
+/** Replace this lane's group in place (dropping extra copies) or append it. Returns the index and whether anything changed. */
+function converge(doc: HookFile, event: PolicyHookEvent, want: Group): { changed: boolean; index: number; dropped: Group[] } {
   const groups = Array.isArray(doc.hooks?.[event]) ? doc.hooks![event]! : [];
   const ours = groups.flatMap((g, i) => isOurs(g, event) ? [i] : []);
   const first = ours[0];
-  const next = want
-    ? first === undefined ? [...groups, want] : groups.flatMap((g, i) => i === first ? [want] : ours.includes(i) ? [] : [g])
-    : groups.filter((_, i) => !ours.includes(i));
+  const next = first === undefined ? [...groups, want] : groups.flatMap((g, i) => i === first ? [want] : ours.includes(i) ? [] : [g]);
   const changed = JSON.stringify(next) !== JSON.stringify(groups);
   const hooks = { ...(doc.hooks ?? {}) };
-  if (next.length) hooks[event] = next; else delete hooks[event];
+  hooks[event] = next;
   doc.hooks = hooks;
-  return { changed, index: want ? first ?? next.length - 1 : null, dropped: ours.map(i => groups[i]!) };
+  return { changed, index: first ?? next.length - 1, dropped: ours.map(i => groups[i]!) };
 }
 
 const trustPath = (key: string) => ['hooks', 'state', key];
 const trustKey = (hooksPath: string, event: PolicyHookEvent, index: number) => `${hooksPath}:${EVENTS[event].state}:${index}:0`;
-const handlerOf = (g: Group | undefined) => g?.hooks?.find(h => typeof h.command === 'string') as { command: string; timeout?: unknown } | undefined;
-const trustHashOf = (event: PolicyHookEvent, g: Group | undefined) => {
-  const h = handlerOf(g);
+type Handler = { command: string; timeout?: unknown };
+const handlerOf = (g: Group | undefined) => g?.hooks?.find(h => typeof h.command === 'string') as Handler | undefined;
+const trustHashOf = (event: PolicyHookEvent, g: Group | undefined, h = handlerOf(g)) => {
   return h ? codexHookTrustHash(EVENTS[event].state, h.command, typeof h.timeout === 'number' ? Math.max(1, h.timeout) : 600) : null;
 };
 
@@ -178,7 +176,7 @@ export function syncPolicyHook(opts: { harness: PolicyHookHarness; gbrainBin: st
     const groups = Object.fromEntries(POLICY_HOOK_EVENTS.map(event => [event, { hooks: [{ type: 'command', command: policyHookCommand({ harness: opts.harness, event, gbrainBin: opts.gbrainBin!, gbrainHome: opts.gbrainHome, launcher, policyDir: dir }), timeout: POLICY_HOOK_TIMEOUT_SECS, ...(opts.harness === 'claude-code' ? { [GBRAIN_HOOK_MARKER_KEY]: POLICY_HOOK_MARKER } : {}) }] }])) as unknown as Record<PolicyHookEvent, Group>;
     const results = POLICY_HOOK_EVENTS.map(event => ({ event, ...converge(doc, event, groups[event]) }));
     const config = configOf(paths);
-    const trust = opts.harness === 'codex' ? results.map(r => ({ event: r.event, key: trustKey(path, r.event, r.index!), hash: trustHashOf(r.event, groups[r.event])!, dropped: r.dropped })) : [];
+    const trust = opts.harness === 'codex' ? results.map(r => ({ event: r.event, key: trustKey(path, r.event, r.index), hash: trustHashOf(r.event, groups[r.event])!, dropped: r.dropped })) : [];
     const trusted = trust.every(t => (readCodexTomlTable(config, trustPath(t.key)) as { trusted_hash?: unknown } | undefined)?.trusted_hash === t.hash);
     const detail = opts.harness === 'codex' ? `policy hooks (PreToolUse, PostToolUse) in ${path}, trusted in ${config}` : `policy hooks (PreToolUse, PostToolUse) in ${path}`;
     if (!results.some(r => r.changed) && trusted && scriptFresh) return { harness: opts.harness, action: 'keep', path, detail, restart: false };
@@ -249,26 +247,51 @@ export function policyHookHealth(paths: PolicyHookPaths = {}): PolicyHookHealth[
   });
 }
 
-/** Remove both hooks and their Codex trust entries. The prefilter script stays (harmless without a hook). Never throws. */
+/** A policy hook entry whose command runs the prefilter of this gbrain folder's policy directory. */
+function runsPrefilterOf(entry: unknown, event: PolicyHookEvent, dir: string): boolean {
+  const script = prefilterScriptPath(dir);
+  const command = (entry as { command?: unknown } | null)?.command;
+  return isPolicyHookEntry(entry, event) && typeof command === 'string' && [script, hookShellPath(script)].some(s => command.includes(` ${shellQuote(s)} `));
+}
+
+/** Remove this gbrain folder's hooks and their Codex trust entries. Another folder's hooks and the user's own stay, and so does the prefilter script (harmless without a hook). Never throws. */
 export function removePolicyHook(opts: { harness: PolicyHookHarness; paths?: PolicyHookPaths; dryRun?: boolean }): PolicyHookOutcome {
   const paths = opts.paths ?? {};
   const path = fileOf(opts.harness, paths);
   try {
+    const dir = dirOf(paths);
     const doc = load(path);
-    const results = POLICY_HOOK_EVENTS.map(event => ({ event, ...converge(doc, event, null) }));
-    if (!results.some(r => r.changed)) return { harness: opts.harness, action: 'skip', path, detail: `no policy hook in ${path}`, restart: false };
+    const hooks = { ...(doc.hooks ?? {}) };
+    const dropped: Array<{ event: PolicyHookEvent; hash: string | null }> = [];
+    let shifted = 0;
+    for (const event of POLICY_HOOK_EVENTS) {
+      const groups = Array.isArray(hooks[event]) ? hooks[event]! : [];
+      const mine = groups.map(g => Array.isArray(g?.hooks) && g.hooks.some(h => runsPrefilterOf(h, event, dir)));
+      const first = mine.indexOf(true);
+      if (first < 0) continue;
+      const next = groups.flatMap((g, i) => {
+        if (!mine[i]) return [g];
+        dropped.push({ event, hash: trustHashOf(event, g, g.hooks!.find(h => runsPrefilterOf(h, event, dir)) as Handler) });
+        const rest = g.hooks!.filter(h => !runsPrefilterOf(h, event, dir));
+        return rest.length ? [{ ...g, hooks: rest }] : [];
+      });
+      shifted += groups.filter((_, i) => i > first && !mine[i]).length;
+      if (next.length) hooks[event] = next; else delete hooks[event];
+    }
+    if (!dropped.length) return { harness: opts.harness, action: 'skip', path, detail: `no policy hook of this gbrain folder in ${path}`, restart: false };
     if (!opts.dryRun) {
       if (opts.harness === 'codex') {
         const config = configOf(paths);
-        for (const r of results) for (let i = 0; i < 64; i++) {
-          const key = trustKey(path, r.event, i);
+        for (const d of dropped) for (let i = 0; i < 64; i++) {
+          const key = trustKey(path, d.event, i);
           const table = readCodexTomlTable(config, trustPath(key)) as { trusted_hash?: unknown } | undefined;
-          if (table && r.dropped.some(g => trustHashOf(r.event, g) === table.trusted_hash)) removeCodexTomlTable(config, trustPath(key));
+          if (table && table.trusted_hash === d.hash) removeCodexTomlTable(config, trustPath(key));
         }
       }
-      atomicWriteTextFile(path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
+      atomicWriteTextFile(path, `${JSON.stringify({ ...doc, hooks }, null, 2)}\n`, { freshMode: 0o600 });
     }
-    return { harness: opts.harness, action: 'remove', path, detail: `policy hooks removed from ${path}`, restart: true };
+    const retrust = opts.harness === 'codex' && shifted > 0 ? `; ${shifted} of your own hook group(s) moved up one place, so trust them again in Codex's /hooks if they stop running` : '';
+    return { harness: opts.harness, action: 'remove', path, detail: `gbrain's policy hooks in ${path}${retrust}`, restart: true };
   } catch (e) {
     return { harness: opts.harness, action: 'skip', path, detail: `policy hooks left as they are (${(e as Error).message})`, restart: false };
   }
