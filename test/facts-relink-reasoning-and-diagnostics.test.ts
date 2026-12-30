@@ -108,6 +108,17 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
     expect(parseSubjects(completeDraftThenTruncatedFinal, 1, { allowTruncated: true })).toBeNull();
   });
 
+  test('#14965: a final answer cut anywhere before its array opens rules out the draft before it', () => {
+    const draft = '{"subjects":[{"i":0,"subject":"Finch Example"}]}';
+    for (const allowTruncated of [true, false]) {
+      expect(parseSubjects(draft, 1, { allowTruncated })).toEqual(new Map([[0, 'Finch Example']]));
+      for (const cut of ['{', '{"sub', '{"subjects"', '{"subjects":', '{ "subjects" :  ', '{\n  "subjects": [']) {
+        expect(parseSubjects(`${draft}\nRevision\n${cut}`, 1, { allowTruncated })).toBeNull();
+      }
+    }
+    expect(parseSubjects('{"subjects":', 1, { allowTruncated: true })).toBeNull();
+  });
+
   test('rejects ambiguous conflicting fenced draft + unfenced final JSON and strips unclosed <think> after prose', () => {
     const conflictingDraft = [
       'Example:',

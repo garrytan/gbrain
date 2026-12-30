@@ -7921,6 +7921,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
+        "strictOptional": true,
         "description": "Source the member page lives in. Defaults to the routed source ('default')."
       },
       "confidence": {

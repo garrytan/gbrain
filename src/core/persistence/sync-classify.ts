@@ -64,8 +64,9 @@ export interface SyncPathState {
    * a side-`unknown` drift hold an older gbrain wrote before the drift screen compared the page with the file at the baseline commit.
    * GST-2201 `deletionSide`: a `file_drift` hold on the deletion side (`tombstone_edited`, `purged_differs`, `file_gone`).
    * GST-2843 `moved`: the hold's basis or drift moved since it was written (`holdBasisMoved`, `movedDriftHolds`).
+   * #14929 `pageWritten`: a moved `file_drift` hold: its page was written after sync held it.
    */
-  hold: { atLevel: boolean; rescreenDue: boolean; retried: boolean; unscreened?: boolean; deletionSide?: boolean; moved?: boolean; retryOnly?: boolean } | null;
+  hold: { atLevel: boolean; rescreenDue: boolean; retried: boolean; unscreened?: boolean; deletionSide?: boolean; moved?: boolean; pageWritten?: boolean; retryOnly?: boolean } | null;
   /** #12197: named in `sync-hold-retry` (e.g. `sources retry-held --unindexed`), with or without an existing hold row. */
   retried?: boolean;
   /**
@@ -201,6 +202,12 @@ function firstMatch(s: SyncPathState, strict = false): Matched {
   // its guard still applies; one that settles any other way (database ahead, a deleted page, an uncommitted edit, a legacy
   // page) must not be imported over, so the hold stands.
   if (s.hold && s.level !== null && (rest.cls === 'matched' || rest.cls === 'import')) return { cls: 'held', settled: false, action: 'import', rescreenDue: true };
+  // #14929: a drift hold whose page was written since, over a file that is back at its last import: standing, it names an old
+  // revision for good, so no later sync is idle and a page a repair made equal to its file stays held. It re-runs as
+  // database-side drift: released when the file holds the page, held again at the current revision when not, never imported over.
+  if (s.hold?.pageWritten && !strict && !s.openWork && !s.dbOnly && (rest.cls === 'adopt' || (rest.cls === 'db_ahead' && !rest.keepDbWrite))) {
+    return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
+  }
   if (s.hold && rest.settled) return { cls: 'held', settled: true, action: 'none' };
   return rest;
 }
