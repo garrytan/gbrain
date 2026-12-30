@@ -1260,6 +1260,7 @@ book-mirror --accept-pending
 household --include
 decide --threshold
 profile --as
+projections --reason
 init --remove
 capture --what
 skillpack --json
@@ -2640,6 +2641,7 @@ quarantine --path
 lint --progress-json
 skillpack --force-unlock
 doctor --retry-failed
+projections --target
 autopilot --exit-code
 doctor --slugs
 household --kinds
@@ -4520,6 +4522,7 @@ jobs --refresh-ms
 calibration --voice-ref
 sync --dry-run
 agent --tools
+projections --retry-global
 facts --brain
 doctor --session
 calibration --id
@@ -6556,6 +6559,7 @@ skill-resolver --require-owner-sender
 calibration --refresh-operations
 doctor --no-embedding
 quarantine --help
+projections --interval
 identity --accept-pending
 eval --qrels
 code-callees --source
@@ -6800,6 +6804,7 @@ hook --channels
 jobs --labelled-only
 setup --limit
 setup --conversation-operator-rule
+projections --repo
 doctor --assign-corpus
 setup --catalog
 household --help
@@ -6986,6 +6991,7 @@ maintain --explain
 relay --experimental-acp-v2
 sync --held
 db-repair --supabase
+projections --uninstall
 doctor --embedding-dimensions
 jobs --shm-mb
 calibration --regenerate
@@ -7125,6 +7131,7 @@ jobs --no-pull
 skillpack-check --timings
 takes --accept
 conversation-parser --brain
+projections --phase
 status --cached
 doctor --error-unmatch
 access --raw-only
@@ -7241,6 +7248,7 @@ mcp --bound-tools
 setup --yes
 mcp --surface
 sync --concurrency
+projections --pause
 upgrade --limit
 sync --target-score
 maintain --require-owner-sender
@@ -7884,6 +7892,7 @@ protocol --since
 upgrade --no-inject
 lint --abbrev-ref
 init --runtime
+projections --resume
 jobs --no-confirm
 profile --title
 maintain --pack
