@@ -1,4 +1,5 @@
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { confirmRepeatedFacts } from './confirm-facts.ts';
 import { isEmbedSkippedByOwner } from '../embed-skip.ts';
 import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
@@ -254,7 +255,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     const inDatabase = duplicate.row_num == null && duplicate.entity_slug === row.slug && await isConnectorPage(engine, row.source_id, row.slug);
     return { observedRevision, noop: true, ...(inDatabase ? { databaseOnlyReason: 'connector_page' as const } : {}), validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
       ...(reworded ? { status_text: `already knew this — kept fact #${duplicate.id}, whose text differs from yours; if yours is the correction, call remember again with replaces: ${duplicate.id}` } : {}),
-      ...(inDatabase ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}) }) };
+      ...(inDatabase ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}) }),
+      ...(p.content_origin === 'user_said' ? { afterCommit: (e: BrainEngine) => confirmRepeatedFacts(e, row.source_id, [duplicate.id], new Date(row.created_at)) } : {}) };
   }
   const details = decision.carried ?? input.stated!;
   const validUntil = details.valid_until ?? null;

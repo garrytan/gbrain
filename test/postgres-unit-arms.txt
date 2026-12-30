@@ -1699,3 +1699,5 @@ test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
 test/writes-keep-your-frontmatter-13043.test.ts
 test/written-dates-day-first-13158.test.ts
+test/fact-repeat-confirmed.test.ts
+test/transcripts-openclaw-before-reset.test.ts
