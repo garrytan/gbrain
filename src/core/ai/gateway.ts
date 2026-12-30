@@ -78,7 +78,7 @@ import { getProviderCapabilities } from './capabilities.ts';
 import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.ts';
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
-import { mergedProviderEnv, serverProviderKeys } from './provider-env.ts';
+import { mergedProviderEnv, serverKeysToScrub, serverProviderKeys } from './provider-env.ts';
 import { savedKeySnapshot, syncSavedProviderKeys, withAllowedSavedKeys } from './saved-key-sync.ts';
 import { savedKeyNote, savedKeyStopped, seenSavedKeys, setRedirectedKeys } from './saved-provider-keys.ts';
 import { redactProviderKeys } from './key-redact.ts';
@@ -166,7 +166,7 @@ function configFor(recipe: Recipe, touchpoint: string): AIGatewayConfig {
   return requireConfig();
 }
 /** #5137: provider auth errors echo keys; scrub every key in effect before the text leaves the gateway. */
-const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...gw().config?.server_keys, ...releasedKeyEnv(), ...seenSavedKeys() });
+const redactKeys = (text: string): string => redactProviderKeys(text, { ...gw().config?.env, ...releasedKeyEnv(), ...serverKeysToScrub(gw().config?.server_keys), ...seenSavedKeys() });
 
 /**
  * Materialize `applyResolveAuth`'s SDK-shaped result ({apiKey}|{headers}) into
@@ -491,7 +491,7 @@ export function configureGateway(config: AIGatewayConfig): void {
   processState.savedKeys = savedKeySnapshot(processState.config.env);
   _discoverySettings = _discovery = null;
   clearGatewayModelSources();
-  stashGatewayAnthropicKeyFromEnv({ ...config.env, ...config.server_keys }); // #2119: filter + rationale in anthropic-key.ts
+  stashGatewayAnthropicKeyFromEnv({ ...config.env, ...config.server_keys }, !config.server_keys); // #2119: filter + rationale in anthropic-key.ts
   setThinkingOffBaseUrls(config.base_urls);
   processState.modelCache.clear();
   clearQueryEmbedCache();
