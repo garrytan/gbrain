@@ -45,6 +45,6 @@ export function withDigitsOf<T>(file: unknown, value: T): T {
   return isRounded(value, file) ? file as T : value;
 }
 
-/** Whether `value` is what JavaScript makes of the long number `exact`. */
-const isRounded = (value: unknown, exact: unknown): boolean => typeof exact === 'string' && /^-?\d{16,}$/.test(exact) && !isKept(exact)
-  && (typeof value === 'number' ? value === Number(exact) : value === String(Number(exact)));
+/** Whether `value` is what JavaScript makes of the long number `exact`, or that number itself read from an older row. */
+const isRounded = (value: unknown, exact: unknown): boolean => typeof exact === 'string' && /^-?\d{16,}$/.test(exact)
+  && (typeof value === 'number' ? value === Number(exact) : value !== exact && value === String(Number(exact)));
