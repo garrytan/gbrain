@@ -20,7 +20,6 @@ interface Place { id: number; source: string; slug: string }
 interface Limit { source: string; type: string; frontmatter: Raw; rules: string[] }
 const s = (v: unknown) => (v == null ? '' : String(v));
 const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
-const MADE_FROM_OTHERS = ['atom', 'question', 'concept', 'event'];
 const NAMED = 20;
 const some = (names: string[]) => names.slice(0, NAMED).join(', ') + (names.length > NAMED ? ` and ${names.length - NAMED} more` : '');
 const pages = (n: number) => (n === 1 ? '1 page' : `${n} pages`);
@@ -64,8 +63,8 @@ function limitOf(c: Change): Limit | null {
   const was = JSON.parse(row) as Raw, rules = (was.folder_rule_ids ?? []) as string[], frontmatter = (was.frontmatter ?? {}) as Raw;
   return rules.length || 'readable_by' in frontmatter ? { source: s(was.source_id), type: s(was.type), frontmatter, rules } : null;
 }
-/** Whether the list and the rules were all that hid it. What was made from other pages can be hidden with those, so it isn't opened here. */
-const wasOnlyLimited = ({ type, frontmatter }: { type: string; frontmatter: Raw }) => !isPrivacyDerivationPrivate({ type, frontmatter }) && !MADE_FROM_OTHERS.includes(type) && !('derived_from' in frontmatter);
+/** What gbrain made from other pages, or says it was. It can be hidden with those, whatever it says itself. */
+const isMadeFromOthers = ({ type, frontmatter: f }: { type: string; frontmatter: Raw }) => ['atom', 'question'].includes(type) || 'derived_from' in f || (type === 'concept' && f.synthesized_by != null) || (type === 'event' && s(f.captured_via).startsWith('life-chronicle:'));
 
 /**
  * A page as it comes back: one that was limited is private until the end, also if somebody opened it there, and has its list of readers in its file again.
@@ -93,9 +92,10 @@ export async function giveBack(engine: BrainEngine, reading: Reading, { changes,
     if (!isCopied(c.number)) { if (c.private && !c.page.deleted_at) added.push({ id: c.number, source, slug }); continue; }
     if (!was) continue;
     if (c.private !== true) stays(name, 'it is open there, and here only its former readers read it');
-    if (!wasOnlyLimited(was)) continue;
+    if (isPrivacyDerivationPrivate(was)) continue;
     const now = typeof c.file === 'string' ? parseMarkdown(c.file) : null;
-    if (refused.has(name) || (now && 'derived_from' in now.frontmatter)) { stays(name, 'only certain readers read it before, and it is private here now'); continue; }
+    if (isMadeFromOthers(was) || (now && isMadeFromOthers(now))) { stays(name, 'it was made from other pages, and only certain readers read it before. It is private here now, for you alone'); continue; }
+    if (refused.has(name)) { stays(name, 'only certain readers read it before. It is private here now, for you alone'); continue; }
     const isBack = await writeRows(engine, async tx => {
       const sealed = await sealedOf(tx, [c.number]);
       // A list that was changed there counts only if this brain has it so, and only for those who were on the old one.

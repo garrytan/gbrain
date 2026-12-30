@@ -77,6 +77,9 @@ const PAGES: Array<[slug: string, type: string, fields: Row]> = [
   ['page/ruled', 'note', {}],
   ['atoms/from-board', 'atom', { source_slug: 'board/minutes' }],
   ['notes/retold', 'note', { derived_from: ['notes/for-bob'] }],
+  ['notes/goes', 'note', { readable_by: ['member:bob'] }],
+  ['notes/from-goes', 'note', { derived_from: ['notes/goes'] }],
+  ['board/idea', 'concept', {}],
 ];
 /** Of its two facts one is for the owner alone: the first says so in the page, the second only in its row. */
 const FENCED = `
@@ -257,10 +260,11 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect(await heardOf(home, 'bob', slugs)).toEqual(there);
     const out = await returns(home);
     expect(out).toContain('Those who read them before read the new text now');
+    for (const slug of ['atoms/from-board', 'notes/retold', 'notes/from-goes']) expect(out).toContain(`desk/${slug}: it was made from other pages`);
     const now = await limits(home);
     const [olds, made] = [new Set(was.map(p => p.slug)), now.filter(p => !was.some(o => o.slug === p.slug))];
     // What was made from another page is hidden with it, so it doesn't open by itself.
-    const derived = ['atoms/from-board', 'notes/retold', 'notes/secret-for-bob'];
+    const derived = ['atoms/from-board', 'notes/retold', 'notes/from-goes', 'notes/secret-for-bob'];
     for (const p of now.filter(p => olds.has(p.slug))) {
       const old = was.find(o => o.slug === p.slug)!;
       expect(p.text).toContain(p.slug === 'board/unchanged' ? 'It says' : 'Now it says');
@@ -288,6 +292,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     expect((await as({ local: true }, 'put_page', { slug: 'board/minutes', source_id: 'desk', content: plain('board/minutes', 'visibility: world\n'), force: true })).answer).toBeUndefined();
     await remove('notes/for-dana', { purge: true, force: true });
     await put('notes/for-dana', plain('notes/for-dana', 'visibility: private\n'));
+    await remove('notes/goes', { purge: true, force: true });
     await remove('page/ruled', { purge: true, force: true });
     await put('page/ruled', plain('page/ruled'));
     await remove('board/inner/plan');
@@ -330,7 +335,7 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     const home = await brain(), reads = await readsInOld(home), was = await limits(home), facts = await factsOf(home);
     await over(home);
     const { edit } = rust(home);
-    const limited = PAGES.map(p => p[0]).filter(s => !['notes/open', 'notes/secret', 'atoms/from-board', 'notes/retold'].includes(s));
+    const limited = PAGES.map(p => p[0]).filter(s => !['notes/open', 'notes/secret', 'atoms/from-board', 'notes/retold', 'notes/from-goes'].includes(s));
     for (const slug of limited) await edit(slug, t => t.replace('It says', 'Now it says'));
     let tries = 0;
     for (let after = 1500; ; after = after * 1.05 + 150, tries++) {
@@ -371,9 +376,9 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
       await run(RESTAMP_ALL_SQL, ['desk']);
       await expect(round(false)).rejects.toMatchObject({ suggestion: expect.stringContaining('--limited-as-private') });
       for (const [change, open] of [
-        [null, ['board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
-        ["UPDATE access_rules SET readable_by = ARRAY['member:bob'], revision = 2", ['board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
-        ["UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE slug = 'page/ruled'", ['board/inner/plan', 'board/minutes', 'notes/open']],
+        [null, ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
+        ["UPDATE access_rules SET readable_by = ARRAY['member:bob'], revision = 2", ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
+        ["UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE slug = 'page/ruled'", ['board/idea', 'board/inner/plan', 'board/minutes', 'notes/open']],
         ["INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'board', 'board/', ARRAY['member:bob'], 1)", ['notes/open']],
         ["UPDATE access_members SET labelled_only = true WHERE id = 'erin-example'", ['notes/open']],
         ["DELETE FROM access_rules WHERE rule_id = 'partners'", ['notes/open', 'partners/deal']],
