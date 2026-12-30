@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { protocol, types, type PGlite, type Results, type Transaction } from '@electric-sql/pglite';
 import type { ReservedConnection } from './engine.ts';
+import { noteQuery } from './call-reach.ts';
 import { duringSilentWork } from './forward-progress.ts';
 import { eventLoopTurns, sharesEventLoop } from './pglite-event-loop.ts';
 
@@ -336,6 +337,7 @@ export class PgliteStatementCache {
         return (...args: unknown[]) => {
           const refusal = this.refusal();
           if (refusal) return Promise.reject(refusal);
+          noteQuery()?.();
           return (value as (...a: unknown[]) => unknown)(...args);
         };
       },
@@ -436,6 +438,7 @@ export class PgliteStatementCache {
     // Finished ancestors refuse nothing; dropping them keeps a recurring worker from accumulating every past reservation.
     const enclosing = (reservations.getStore() ?? []).filter(ancestor => ancestor.held);
     this.refuseOutOfOrder();
+    noteQuery()?.();
     await db._checkReady();
     const reservation: Reservation = { cache: this, held: true };
     const execute = <R,>(sql: string, params?: unknown[]) => db._runExclusiveQuery(async () => {
