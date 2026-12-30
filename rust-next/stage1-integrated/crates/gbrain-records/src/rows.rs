@@ -383,4 +383,10 @@ impl Fact {
     pub fn is_private(&self) -> bool {
         self.visibility != "world"
     }
+    /// Whether its row in the page's file, or in the database it was copied from, was struck out because somebody asked to forget it.
+    pub(crate) fn says_forgotten(&self) -> bool {
+        let says = |kept: &Value| kept["context"].as_str().is_some_and(|c| c.starts_with("forgotten:"));
+        let copied = self.kept["postgres"].as_str().and_then(|row| serde_json::from_str(row).ok());
+        says(&self.kept) || copied.is_some_and(|row| says(&row))
+    }
 }

@@ -229,13 +229,15 @@ describe('the nested-transaction gate on a PGLite handle', () => {
     const tx = composablePgliteTransaction(handle);
     let finish!: () => void;
     let held: Promise<string> = Promise.resolve('unset');
+    const queued = Promise.withResolvers<void>();
     const nested = tx.transaction(async (child) => {
       void asPglite(child).transaction(async () => { await new Promise<void>((r) => { finish = r; }); }).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 0));
       held = tx.query('LEAK').then(() => 'sent', () => 'rejected'); // held for the grandchild
+      queued.resolve();
       throw new Error('the nested transaction rolls back');
     }).catch(() => undefined);
-    await new Promise((r) => setTimeout(r, 5));
+    await queued.promise;
     expect(await held).toBe('rejected'); // refused when the callback failed, before the grandchild ends
     finish(); // the nested transaction ends only after its open grandchild
     await nested;
@@ -277,15 +279,18 @@ describe('the nested-transaction gate on a PGLite handle', () => {
     let finish!: () => void;
     let held: Promise<string> = Promise.resolve('unset');
     let ended = false;
+    const queued = Promise.withResolvers<void>();
     const done = runTransaction(tx, async () => {
       void tx.transaction(async (child) => {
         const grandchild = asPglite(child).transaction(async () => { await new Promise<void>((r) => { finish = r; }); });
         await new Promise((r) => setTimeout(r, 0));
         held = child.query('HELD IN CHILD').then(() => 'sent', () => 'rejected');
+        queued.resolve();
         await held;
         await grandchild;
       });
     }).then(() => { ended = true; });
+    await queued.promise;
     await new Promise((r) => setTimeout(r, 5));
     expect(ended).toBe(false); // its COMMIT waits for the open child and grandchild
     finish();

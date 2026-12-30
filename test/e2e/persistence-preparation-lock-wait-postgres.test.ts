@@ -109,19 +109,21 @@ async function holdPagesLock(url: string) {
 }
 
 /**
- * Intercepts the consumer's origin check of `path` (the claimed request's, never the feeder's screen): `onFirst` runs before the
- * statement the first time (it takes the lock), and while `gate` is closed every later origin check of this source waits in
+ * Intercepts the consumer's origin check of the member to stall (the claimed request's, never the feeder's screen): `onFirst`
+ * runs before that statement (it takes the lock), and while `gate` is closed every later origin check of this source waits in
  * process, so a statement seen active on the server after the release can only be a statement the release left behind.
+ * The stalled member is the first claimed one at or after `from`: an ordered group charges only the first member to reach the
+ * deadline, and one behind it may be released uncharged and charged on its next claim, after whatever else the lock blocks.
  */
-function interceptOriginChecks(e: BrainEngine, sourceId: string, path: string, slug: string, onFirst: () => Promise<void>) {
+function interceptOriginChecks(e: BrainEngine, sourceId: string, from: string, onFirst: (slug: string) => Promise<void>) {
   const original = e.executeRaw;
+  let stuck: string | undefined;
   let gate: Promise<void> = Promise.resolve();
   let holds = 0;
   (e as { executeRaw: unknown }).executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[], opts?: unknown) {
     if (typeof sql === 'string' && sql.startsWith(ORIGIN_CHECK_SQL) && params?.[0] === sourceId) {
-      const target = Array.isArray(params?.[1]) && (params![1] as string[]).includes(path);
-      const [claimed] = target ? await original.call(this, "SELECT 1 FROM persistence_requests WHERE source_id=$1 AND slug=$2 AND state='running' AND intent->>'kind'='managed_sync_import'", [sourceId, slug]) : [];
-      if (claimed && ++holds === 1) await onFirst();
+      const [head] = stuck ? [] : await original.call(this, "SELECT slug FROM persistence_requests WHERE source_id=$1 AND state='running' AND intent->>'kind'='managed_sync_import' ORDER BY sequence LIMIT 1", [sourceId]) as Array<{ slug: string }>;
+      if (!stuck && head && head.slug >= from && (params![1] as string[]).includes(`${head.slug}.md`)) { stuck = head.slug; holds++; await onFirst(head.slug); }
       else await gate;
     }
     return original.call(this, sql, params, opts as never);
@@ -151,11 +153,12 @@ describe.skipIf(!hasDatabase())('a lock-blocked preparation read ends at the bud
   test('the member is released preparation_deadline at the budget with no statement left on the server, and commits once the lock is dropped', async () => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_SYNC_BULK_SIZE: '4' }, async () => {
     if (!engine) return;
     const f = await fixture(engine, 200);
-    const stuckSlug = 'notes/n052', stuckPath = 'notes/n052.md';
+    let stuckSlug = '';
     let lock: Awaited<ReturnType<typeof holdPagesLock>> | undefined;
     const observed: { released?: ImportSnapshot; leftover?: Array<Record<string, unknown>>; clearedAfterMs?: number } = {};
     let watcher: Promise<void> = Promise.resolve();
-    const intercept = interceptOriginChecks(engine, f.id, stuckPath, stuckSlug, async () => {
+    const intercept = interceptOriginChecks(engine, f.id, 'notes/n052', async slug => {
+      stuckSlug = slug;
       lock = await holdPagesLock(databaseUrl);
       // The watcher: once the member is released, nothing new reaches the server, the leftover statements are counted, then the lock drops.
       watcher = (async () => {
@@ -203,12 +206,13 @@ describe.skipIf(!hasDatabase())('a lock-blocked preparation read ends at the bud
   test('a lock held past both attempts finishes the member preparation_stalled and the run ends blocked instead of waiting for the watchdog', async () => withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, GBRAIN_SYNC_BULK_SIZE: '1' }, async () => {
     if (!engine) return;
     const f = await fixture(engine, 60);
-    const stuckSlug = 'notes/n024', stuckPath = 'notes/n024.md';
+    let stuckSlug = '';
     let lock: Awaited<ReturnType<typeof holdPagesLock>> | undefined;
     let lockedAt = 0;
     // The holder's poll is awaited before the holder ends, so no poll can land on an ended connection.
     let terminal: Promise<unknown> = Promise.resolve();
-    const intercept = interceptOriginChecks(engine, f.id, stuckPath, stuckSlug, async () => {
+    const intercept = interceptOriginChecks(engine, f.id, 'notes/n024', async slug => {
+      stuckSlug = slug;
       lock = await holdPagesLock(databaseUrl);
       lockedAt = performance.now();
       // Dropped only after the terminal receipt lands, so the second attempt also waits on the lock.

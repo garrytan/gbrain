@@ -28,7 +28,7 @@ pub(crate) fn in_use(e: Error) -> Error {
     }
 }
 
-fn options(follows: bool) -> Options {
+pub(crate) fn options(follows: bool) -> Options {
     let pages = follows.then(|| Arc::new(gbrain_pages::Files) as Arc<dyn gbrain_records::files::Pages>);
     Options { cache_bytes: CACHE_BYTES, pages, ..Options::default() }
 }
