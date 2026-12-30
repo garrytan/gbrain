@@ -97,7 +97,11 @@ this channel production-grade rather than spammy-and-invisible:
   of the session transcript (Claude Code records them as structured
   `hook_additional_context` attachments, Codex as `developer` messages; only
   gbrain-marked blocks count) and passes them as prior context — so a page is
-  volunteered once per session, not once per mention. A compaction starts the
+  volunteered once per session, not once per mention. A pointer ends with the
+  version of the page's text it showed (`[version 3b2666.69aaad]`): once somebody
+  changes the page, it comes back one time, marked "changed since you read it".
+  A tag is no change, and neither is what the session saved itself or has read
+  since. A compaction starts the
   count again, because the model no longer holds what was injected before it.
   The dedupe horizon is bounded (the recent transcript window, byte-capped),
   so a marathon session can eventually re-volunteer its oldest injections. The
