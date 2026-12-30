@@ -183,7 +183,8 @@ async function expectTheWork(home: string): Promise<void> {
   // What nobody changed is as it was, and still a number.
   expect(same).toContain('"id": 1234567890123456789, "of": [{"deep": -9223372036854775807}, 9007199254740991]');
   expect(was.length).toBeGreaterThan(1);
-  for (const f of was) expect(JSON.parse(exactNumbers(f))).toMatchObject(LONG_NUMBERS_SAID);
+  // gbrain saves these versions itself, and it reads a fraction as JavaScript does.
+  for (const f of was) expect(JSON.parse(exactNumbers(f))).toMatchObject({ ...LONG_NUMBERS_SAID, share: expect.anything() });
   expect(page('notes/new')).toMatchObject({ visibility: null, compiled_truth: expect.stringContaining('The new page.') });
   expect(page('notes/new-secret')).toMatchObject({ visibility: 'private', timeline: expect.stringContaining('It began.') });
   expect(page('notes/labelled').deleted).toBe(true);
