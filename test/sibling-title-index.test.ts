@@ -1,9 +1,10 @@
 /**
- * The identity siblings of a page are found through the title index, not by reading every person and company of the source.
+ * On Postgres the identity siblings of a page are found through the title index, not by reading every person and company
+ * of the source. PGLite keeps the plain statement: there the index made a card with 20,000 pages a fifth slower.
  *
  * 1. Protects: the first card or session start after a quiet spell. `readIdentitySiblings` runs for every card, and
  *    reading each typed page of a large source from a cold disk took seconds.
- * 2. Fails when: the statement can no longer use `idx_pages_trgm`, or the condition added for it drops a sibling the
+ * 2. Fails when: the statement can no longer use `idx_pages_trgm` on Postgres, PGLite is sent the title index's condition, or the condition added for it drops a sibling the
  *    title comparison finds (capitals, a `Company: Name` title, `%`, `_` or `\` in a name).
  * 3. Seams: the statement the real read sends, explained on the engine that ran it. Made-up names only.
  */
@@ -39,7 +40,7 @@ for (const kind of testBackends()) {
       expect(found).toEqual(PAIRS.map((_, i) => [`companies/pair-${i}-b`]));
     }, 60_000);
 
-    test('the read uses the title index', async () => {
+    test(kind === 'postgres' ? 'the read uses the title index' : 'PGLite reads without the title index', async () => {
       const sent: Array<[string, unknown[]]> = [];
       const seen = new Proxy(engine, { get(target, prop) {
         const value = Reflect.get(target, prop, target);
@@ -48,6 +49,7 @@ for (const kind of testBackends()) {
       } });
       await readIdentitySiblings(seen, 'default', { slug: 'companies/pair-0-a', title: 'Acme Example' }, { excludePrivate: true });
       const [sql, params] = sent.find(([s]) => /lower\(title\) LIKE/.test(s))!;
+      if (kind !== 'postgres') { expect(sql).not.toContain('ILIKE'); return; }
       const plan = await engine.executeRaw<Record<string, string>>(`EXPLAIN ${sql}`, params);
       expect(plan.map(r => Object.values(r)[0]).join('\n')).toContain('idx_pages_trgm');
     }, 60_000);
