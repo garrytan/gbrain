@@ -19925,7 +19925,7 @@ import tls from "tls";
 import crypto from "crypto";
 import Stream from "stream";
 import { performance as performance2 } from "perf_hooks";
-function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop } = {}) {
+function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose = noop, onstuck = noop, ondesync = noop, onunreachable = noop, onunsent = noop, onlive = noop } = {}) {
   const {
     sslnegotiation,
     ssl,
@@ -19949,19 +19949,22 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     backoff,
     target_session_attrs
   } = options;
-  const sent = queue_default(), id = uid2++, backend = { pid: null, secret: null }, idleTimer = timer(end, options.idle_timeout), lifeTimer = timer(end, options.max_lifetime), connectTimer = timer(connectTimedOut, options.connect_timeout), inflightTimer = budgetTimer("idle"), ageTimer = budgetTimer("age");
-  let socket = null, cancelMessage, cancelResolve, cancelReject, cancelError, errorResponse = null, result = new Result, incoming = Buffer.alloc(0), needsTypes = options.fetch_types, backendParameters = {}, statements = {}, statementId = Math.random().toString(36).slice(2), statementCount = 1, statementGeneration = planGeneration, closedTime = 0, remaining = 0, hostIndex = 0, retries = 0, length = 0, delay = 0, rows = 0, scram = null, hostSsl = ssl, nextWriteTimer = null, lastWritten = null, lastExecuted = null, deferredRetries = [], terminated = false, incomings = null, results = null, initial = null, ending = null, stream = null, chunk = null, ended = null, query = null, queryStart = 0, sentAlone = false, startupAt = 0, received = 0, localBudget = undefined, sessionBudget = undefined, recovering = null, final = null, inTransactionAfterSent = false;
+  const sent = queue_default(), id = uid2++, backend = { pid: null, secret: null }, idleTimer = timer(end, options.idle_timeout), lifeTimer = timer(end, options.max_lifetime), connectTimer = timer(connectTimedOut, options.connect_timeout), inflightTimer = budgetTimer("idle"), ageTimer = budgetTimer("age"), silenceTimer = timer(silent, options.silence_timeout);
+  let socket = null, cancelMessage, cancelResolve, cancelReject, cancelError, errorResponse = null, result = new Result, incoming = Buffer.alloc(0), needsTypes = options.fetch_types, backendParameters = {}, statements = {}, statementId = Math.random().toString(36).slice(2), statementCount = 1, statementGeneration = planGeneration, closedTime = 0, remaining = 0, hostIndex = 0, retries = 0, length = 0, delay = 0, rows = 0, scram = null, hostSsl = ssl, nextWriteTimer = null, lastWritten = null, lastExecuted = null, deferredRetries = [], terminated = false, incomings = null, results = null, initial = null, ending = null, stream = null, chunk = null, ended = null, query = null, queryStart = 0, sentAlone = false, startupAt = 0, dialedAt = 0, unreachable = null, received = 0, localBudget = undefined, sessionBudget = undefined, recovering = null, final = null, inTransactionAfterSent = false;
   const connection = {
     queue: queues.closed,
     idleTimer,
     inflightSince: 0,
     inflightCap: 0,
+    live: false,
     get waiting() {
       return sent.length;
     },
-    connect(query) {
+    connect(query, now) {
       initial = query;
       retries = 0;
+      dialedAt = performance2.now();
+      now && (delay = 0);
       reconnect();
     },
     terminate,
@@ -20018,6 +20021,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       noteTransaction(q);
       lastWritten = q;
       lastExecuted = { string: q.string, strings: q.strings };
+      q.onsent && q.onsent();
       return write(toBuffer(q)) && !q.describeFirst && !q.cursorFn && sent.length < pipelineLimit() && mayPipeline;
     } catch (error) {
       q.retried = error;
@@ -20062,6 +20066,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connection.inflightCap = query.inflightCaps.age;
     inflightTimer.start();
     ageTimer.start();
+    silenceTimer.start();
+  }
+  async function silent() {
+    const asked = query, since = received, { host, port } = socket || {}, declared = localBudget !== undefined ? localBudget : sessionBudget;
+    if (!asked || !port || options.socket || declared === 0 || declared > options.inflight_timeout * 1000)
+      return;
+    const answers = await answering(host, port);
+    if (query !== asked || received !== since || !socket)
+      return;
+    if (answers)
+      return silenceTimer.start();
+    onunreachable(Errors.connection("CONNECT_TIMEOUT", options, socket));
+    inflightTimedOut("unreachable");
   }
   function noteRoundTrip(ms) {
     options.shared.roundTrip = Math.min(options.shared.roundTrip || Infinity, ms);
@@ -20108,8 +20125,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       return;
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     const reason = kind === "age" && received > 0 ? "age" : "idle";
     const stuck = { age_ms: Math.round(performance2.now() - queryStart), queued: sent.length, statement: statementText(query), reason, budget_ms: query.inflightCaps ? query.inflightCaps[kind] : 0 };
+    if (kind === "unreachable")
+      stuck.reason = kind, stuck.budget_ms = options.silence_timeout * 1000;
     const s = socket;
     recovering = recovering || "stuck";
     error(Errors.connection("CONNECTION_STUCK", options, socket));
@@ -20237,6 +20257,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
   }
   function data(x) {
     query && (received += x.length, inflightTimer.start());
+    query && silenceTimer.start();
     if (incomings) {
       incomings.push(x);
       remaining -= x.length;
@@ -20330,7 +20351,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     stream && (stream.destroy(err), stream = null);
     query && queryError(query, err);
     initial && recovering && recoveryFailed(err);
-    initial && (queryError(initial, err), initial = null);
+    initial && !terminated && !(err instanceof PostgresError) && (unreachable = err);
+    initial && (unreachable && onunsent(initial) || queryError(initial, err), initial = null);
   }
   function recoveryFailed(err) {
     try {
@@ -20373,6 +20395,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     ended && (ended(), ending = ended = null);
   }
   async function closed(hadError) {
+    connection.live = false;
     scram = null;
     incoming = Buffer.alloc(0);
     remaining = 0;
@@ -20387,6 +20410,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connectTimer.cancel();
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     connection.inflightSince = connection.inflightCap = 0;
     localBudget = sessionBudget = undefined;
     socket.removeAllListeners();
@@ -20397,7 +20421,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       query && query !== initial && queryError(query, Errors.connection("CONNECTION_CLOSED", options, socket));
       query = results = errorResponse = null;
       retries++;
-      return reconnect();
+      if (performance2.now() - dialedAt < (options.connect_timeout || 30) * 1000 && retries < Math.max(3, options.host.length + 1))
+        return delay = 100 * retries, closedTime = performance2.now(), reconnect();
+      errored(Errors.connection("CONNECTION_CLOSED", options));
     }
     (query || sent.length) && (recovering = recovering || "closed");
     (query || sent.length || deferredRetries.length) && error(Errors.connection("CONNECTION_CLOSED", options, socket));
@@ -20407,7 +20433,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     closedTime = performance2.now();
     hadError && options.shared.retries++;
     delay = (typeof backoff === "function" ? backoff(options.shared.retries) : backoff) * 1000;
-    onclose(connection, Errors.connection("CONNECTION_CLOSED", options, socket));
+    const failed = unreachable;
+    unreachable = null;
+    onclose(connection, Errors.connection("CONNECTION_CLOSED", options, socket), failed);
   }
   function handle(xs, x = xs[0]) {
     if (!query && !initial && !stream && answersStatement(xs, x)) {
@@ -20432,6 +20460,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     error(Errors.connection("CONNECTION_DESYNC", options, socket));
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     query = null;
     connection.inflightSince = connection.inflightCap = 0;
     ondesync(connection, info);
@@ -20492,8 +20521,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connectTimer.cancel();
     inflightTimer.cancel();
     ageTimer.cancel();
+    silenceTimer.cancel();
     if (initial) {
       noteRoundTrip(performance2.now() - startupAt);
+      connection.live = true;
+      onlive();
       if (target_session_attrs) {
         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
           return fetchState();
@@ -21066,6 +21098,31 @@ function timeoutMs(raw, parameters) {
   const unit = (m[2] || "ms").toLowerCase();
   return Math.round(+m[1] * { us: 0.001, ms: 1, s: 1000, min: 60000, h: 3600000, d: 86400000 }[unit]);
 }
+function answering(host, port) {
+  const key = host + ":" + port;
+  asking.has(key) || asking.set(key, ask().finally(() => asking.delete(key)));
+  return asking.get(key);
+  async function ask() {
+    for (let failed = 0;failed < 2; ) {
+      const start = performance2.now();
+      if (await once())
+        return true;
+      performance2.now() - start < ANSWER_TIMEOUT + 1000 && failed++;
+    }
+    return false;
+  }
+  function once() {
+    return new Promise((resolve) => {
+      const s = new net2.Socket, done = (x) => (clearTimeout(t), s.destroy(), resolve(x)), t = setTimeout(done, ANSWER_TIMEOUT, false);
+      let reached = false;
+      s.on("connect", () => (reached = true, s.write(SSLRequest)));
+      s.on("data", () => done(true));
+      s.on("error", () => done(reached));
+      s.on("close", () => done(reached));
+      s.connect(port, host);
+    });
+  }
+}
 function timer(fn, seconds) {
   seconds = typeof seconds === "function" ? seconds() : seconds;
   if (!seconds)
@@ -21085,7 +21142,7 @@ function timer(fn, seconds) {
     timer = null;
   }
 }
-var connection_default, uid2 = 1, Sync, Flush, SSLRequest, ExecuteUnnamed, DescribeUnnamed, Unbuildable, noop = () => {}, retryRoutines, planGeneration = 0, errorFields, budgetSyntax;
+var connection_default, uid2 = 1, Sync, Flush, SSLRequest, ExecuteUnnamed, DescribeUnnamed, Unbuildable, noop = () => {}, retryRoutines, planGeneration = 0, errorFields, budgetSyntax, asking, ANSWER_TIMEOUT = 4000;
 var init_connection = __esm(() => {
   init_types5();
   init_errors2();
@@ -21127,6 +21184,7 @@ var init_connection = __esm(() => {
   };
   budgetSyntax = /(?:^|;)\s*(begin|start\s+transaction|commit|end|abort|rollback(?!\s+(?:to|prepared)\b))\b|\bset\s+(local\s+|session\s+)?statement_timeout\s*(?:=|\bto\b)\s*('(?:[^']|'')*'|[^\s;)]+)|\breset\s+(?:statement_timeout|all)\b|\bdiscard\s+all\b|\bset_config\s*\(\s*'statement_timeout'\s*,\s*('(?:[^']|'')*'|\$\d+)\s*,\s*([^)\s]+)\s*\)/gi;
   Connection.statementTimeoutChanges = statementTimeoutChanges;
+  asking = new Map;
 });
 
 // vendor/postgres/src/subscribe.js
@@ -21398,8 +21456,9 @@ import fs from "fs";
 function Postgres(a, b) {
   const options = parseOptions(a, b), subscribe = options.no_subscribe || Subscribe(Postgres, { ...options });
   let ending = false;
-  const queries = WaitQueue(), connecting = queue_default(), reserved = queue_default(), closed = queue_default(), ended = queue_default(), open = queue_default(), busy = queue_default(), full = queue_default(), draining = queue_default(), queues = { connecting, reserved, closed, ended, open, busy, full };
-  const connections = [...Array(options.max)].map(() => connection_default(options, queues, { onopen, onend, onclose, onstuck, ondesync }));
+  const queries = WaitQueue(), connecting = queue_default(), reserved = queue_default(), closed = queue_default(), ended = queue_default(), open = queue_default(), busy = queue_default(), full = queue_default(), draining = queue_default(), queues = { connecting, reserved, closed, ended, open, busy, full }, outage = outageAt(options);
+  let reached = false, tried = false, looking = 0, waitTimer = null, redial = null;
+  const connections = [...Array(options.max)].map(() => connection_default(options, queues, { onopen, onend, onclose, onstuck, ondesync, onunreachable, onunsent, onlive }));
   const sql = Sql(handler);
   Object.defineProperty(sql, "pool", {
     enumerable: false,
@@ -21656,6 +21715,7 @@ function Postgres(a, b) {
     signal && signal.throwIfAborted();
     if (ending)
       throw Errors.connection("CONNECTION_ENDED", options, options);
+    const onsent = Postgres.onquery && Postgres.onquery();
     const sql = open.length ? claim(open.pop()) : await new Promise((resolve, reject) => {
       let settled = false;
       const query = {
@@ -21679,9 +21739,12 @@ function Postgres(a, b) {
       }
       if (signal)
         signal.addEventListener("abort", abort, { once: true });
+      if (outOfReach())
+        return awaitServer(query);
       queries.push(query);
       closed.length && connect(closed.shift(), query);
     });
+    onsent && onsent();
     if (signal && signal.aborted) {
       sql.release();
       signal.throwIfAborted();
@@ -21832,6 +21895,9 @@ function Postgres(a, b) {
       return query.reject(Errors.connection("CONNECTION_ENDED", options, options));
     if (query.cancelled)
       return;
+    query.onsent = Postgres.onquery && Postgres.onquery();
+    if (outOfReach())
+      return awaitServer(query);
     if (open.length)
       return go(open.pop(), query);
     if (closed.length)
@@ -21840,6 +21906,62 @@ function Postgres(a, b) {
       return go(busy.shift(), query);
     queries.push(query);
     claimsConnection(query) || dispatch();
+  }
+  function awaitServer(query) {
+    const now = performance.now();
+    if (!connecting.length && !redial) {
+      if (!closed.length || !young() && now - outage.at < OUTAGE_PAUSE)
+        return refuse(query);
+      looking = now;
+      clearTimeout(waitTimer);
+      waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT);
+      queries.push(query);
+      return look();
+    }
+    if (now - looking > OUTAGE_WAIT)
+      return refuse(query);
+    queries.push(query);
+  }
+  function look() {
+    redial = null;
+    if (!queries.length || connecting.length || !closed.length)
+      return;
+    const rest = outage.at + OUTAGE_REDIAL - performance.now();
+    if (rest > 0)
+      return redial = setTimeout(look, rest);
+    connect(closed.shift(), { reserve: () => {}, reject: () => {} }, true);
+  }
+  function young() {
+    return performance.now() - outage.since < OUTAGE_WAIT;
+  }
+  function outOfReach() {
+    return outage.error && !connected() && (reached || tried);
+  }
+  function connected() {
+    return connections.some((c) => c.live && c.queue !== ended);
+  }
+  function refuse(query) {
+    query.reject(Object.assign(new Error(outage.error.message), outage.error));
+  }
+  function refuseWaiting() {
+    clearTimeout(waitTimer);
+    clearTimeout(redial);
+    redial = null;
+    if (!outage.error || connected())
+      return;
+    outage.at = performance.now();
+    while (queries.length)
+      refuse(queries.shift());
+  }
+  function onunreachable(error) {
+    outage.error = error;
+    outage.at = performance.now();
+    outage.since = -Infinity;
+    while (open.length) {
+      const c = open.peek();
+      move(c, ended);
+      c.terminate();
+    }
   }
   function dispatch() {
     for (let c;queries.statements && (c = pipelineTarget()); )
@@ -21885,6 +22007,10 @@ function Postgres(a, b) {
   async function end({ timeout = null } = {}) {
     if (ending)
       return ending;
+    if (timeout !== null && outage.error && !connected()) {
+      timeout = 0;
+      refuseWaiting();
+    }
     await 1;
     let timer;
     return ending = Promise.race([
@@ -21901,13 +22027,24 @@ function Postgres(a, b) {
       queries.shift().reject(Errors.connection("CONNECTION_DESTROYED", options));
     resolve();
   }
-  function connect(c, query) {
+  function connect(c, query, now) {
     move(c, connecting);
-    c.connect(query);
+    c.connect(query, now);
     return c;
   }
   function onend(c) {
     move(c, ended);
+  }
+  function onunsent(query) {
+    if (!reached || ending || connected())
+      return false;
+    query.reserve || queries.push(query);
+    return true;
+  }
+  function onlive() {
+    clearTimeout(waitTimer);
+    reached = true;
+    outage.error = null;
   }
   function onopen(c, released) {
     if (c.status && c.status !== 73 && (released || options.max !== 1))
@@ -21962,23 +22099,47 @@ function Postgres(a, b) {
     } catch (_) {}
     c.terminate();
   }
-  function onclose(c, e) {
+  function onclose(c, e, unreachable) {
     move(c, closed);
     const reservation = c.reserved;
     c.reserved = null;
     reservation && reservation.reject(e);
     c.onclose && (c.onclose(e), c.onclose = null);
     options.onclose && options.onclose(c.id);
+    const lost = unreachable && !connected();
+    if (lost) {
+      tried = true;
+      outage.error || (outage.since = unreachable.code === "CONNECT_TIMEOUT" ? -Infinity : performance.now());
+      outage.error = unreachable;
+      outage.at = performance.now();
+    }
     if (ending) {
       while (queries.length)
         queries.shift().reject(Errors.connection("CONNECTION_ENDED", options));
       return;
     }
+    if (lost) {
+      if (!queries.length || !connecting.length && !young())
+        return refuseWaiting();
+      if (performance.now() - looking > OUTAGE_WAIT) {
+        looking = performance.now();
+        clearTimeout(waitTimer);
+        waitTimer = setTimeout(refuseWaiting, OUTAGE_WAIT);
+      }
+      return look();
+    }
+    if (outage.error && !connected())
+      return;
     if (queries.length) {
       const query = queries.peek();
       connect(c, query.reserve ? query : queries.shift());
     }
   }
+}
+function outageAt({ host, port, path, socket }) {
+  const key = path || host.map((x, i) => x + ":" + port[i]).join();
+  socket || outages.has(key) || outages.set(key, { error: null, at: 0, since: 0 });
+  return socket ? { error: null, at: 0, since: 0 } : outages.get(key);
 }
 function parseSecurityOptions(o, query, env) {
   const nonEmpty = (v) => v === "" ? undefined : v;
@@ -22033,7 +22194,7 @@ function parseOptions(a, b) {
     if (!sslrootcert_pem.includes("-----BEGIN CERTIFICATE-----"))
       throw new Error("sslrootcert must contain a PEM certificate");
   }
-  const ints = ["idle_timeout", "connect_timeout", "max_lifetime", "max_pipeline", "transaction_pipeline", "backoff", "keep_alive", "inflight_timeout", "inflight_max", "inflight_grace"];
+  const ints = ["idle_timeout", "connect_timeout", "max_lifetime", "max_pipeline", "transaction_pipeline", "backoff", "keep_alive", "inflight_timeout", "inflight_max", "inflight_grace", "silence_timeout"];
   const defaults = {
     max: globalThis.Cloudflare ? 3 : 10,
     sslnegotiation: null,
@@ -22045,6 +22206,7 @@ function parseOptions(a, b) {
     inflight_timeout: null,
     inflight_max: null,
     inflight_grace: null,
+    silence_timeout: null,
     backoff,
     keep_alive: 60,
     prepare: true,
@@ -22105,7 +22267,7 @@ function tsa(o, url, env) {
   throw new Error("target_session_attrs " + x + " is not supported");
 }
 function backoff(retries) {
-  return (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 20);
+  return (0.5 + Math.random() / 2) * Math.min(3 ** retries / 100, 1);
 }
 function max_lifetime() {
   return 60 * (30 + Math.random() * 30);
@@ -22177,7 +22339,7 @@ function osUsername() {
     return process.env.USERNAME || process.env.USER || process.env.LOGNAME;
   }
 }
-var src_default, clientSecurityOptions, unsupportedSecurityOptions;
+var src_default, OUTAGE_REDIAL = 200, OUTAGE_PAUSE = 500, OUTAGE_WAIT = 2000, outages, clientSecurityOptions, unsupportedSecurityOptions;
 var init_src = __esm(() => {
   init_types5();
   init_connection();
@@ -22204,7 +22366,9 @@ var init_src = __esm(() => {
       serialize: (x) => x.toString()
     }
   });
+  Postgres.onquery = null;
   src_default = Postgres;
+  outages = new Map;
   clientSecurityOptions = new Set([
     "ssl",
     "sslmode",

@@ -7,6 +7,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import postgres from '#postgres';
+import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
+import { tellingOutage } from '../src/commands/serve-http-mcp.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { createDegradedEngine } from '../src/core/degraded-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -42,6 +44,22 @@ describe('without a database', () => {
       expect(body.message).toContain(NOT_SAVED);
       expect(body.not_admitted).toBe(true);
     }
+  });
+
+  test('over HTTP a token that cannot be checked is not called a bad one, and the client is told about the outage', async () => {
+    const answer = async (error: Error) => {
+      const sent: { status?: number; body?: any; header?: string } = {};
+      const res = { set: (name: string) => { sent.header = name; }, status: (n: number) => { sent.status = n; return res; }, json: (body: unknown) => { sent.body = body; } };
+      await requireBearerAuth({ verifier: tellingOutage({ verifyAccessToken: async () => { throw error; } }) })(
+        { headers: { authorization: 'Bearer example' } } as never, res as never, () => { throw new Error('let through'); });
+      return sent;
+    };
+    const down = await answer(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED', syscall: 'connect' }));
+    expect(down.status).toBe(500);
+    expect(down.header).toBeUndefined();
+    expect(down.body.error_description).toContain('nothing was saved');
+    const other = await answer(new Error('unrelated'));
+    expect(other.body.error_description).toBe('Internal Server Error');
   });
 });
 
