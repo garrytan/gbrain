@@ -30,13 +30,18 @@ function rethrowConnection(err: unknown): void {
   if (['archive_gateway_unreachable', 'archive_gateway_auth'].includes(String((err as { code?: string } | null)?.code))) throw err;
 }
 
-/** The first whole words of a preview. They become an argument of the openclaw command, which other programs on the machine can see, so nothing that looks like a secret goes in. */
+/**
+ * Up to 12 words of a preview, from its longest run of plain words. They become an argument of the openclaw command, which
+ * other programs on the machine can see, so nothing that looks like a secret goes in, and no word with a digit or a sign.
+ */
 function searchWords(preview: string): string {
-  const clean = applyRedaction(planRedaction(preview, { highEntropy: true, labeledCredentials: true }));
-  const parts = clean.split(/\S*<REDACTED[^>]*>\S*/).map(t => t.trim()).sort((a, b) => Math.min(b.length, 200) - Math.min(a.length, 200));
-  const words = parts[0]!.slice(0, 200).split(/\s+/);
-  if (parts[0]!.length > 200 && words.length > 1) words.pop();
-  return words.slice(0, 12).join(' ');
+  const clean = applyRedaction(planRedaction(preview, { highEntropy: true, labeledCredentials: true, transcriptRules: true }));
+  const runs: string[][] = [[]];
+  for (const word of clean.replace(/\S*<REDACTED[^>]*>\S*/g, ' 0 ').replace(/\S*…$/, '').split(/\s+/)) {
+    if (!/^\p{P}*[\p{L}\p{M}'’]+\p{P}*$/u.test(word)) runs.push([]);
+    else if (runs.at(-1)!.length < 12) runs.at(-1)!.push(word);
+  }
+  return runs.map(run => run.join(' ')).reduce((best, run) => (run.length > best.length ? run : best)).slice(0, 200);
 }
 
 /** The whole stretch around a message, or null when OpenClaw does not return its start. */
@@ -97,6 +102,7 @@ export async function readBeforeReset(o: {
         const stretch = await readStretch(o.around, String(hit.messageId));
         if (!stretch || stretch.some(r => !isResetRow(r) && known.has(rowId(r)))) continue;
         const rows = stretch.filter(r => !known.has(rowId(r)));
+        if (!rows.length) continue;
         for (const r of rows) known.add(rowId(r));
         stretches.push(rows);
         if (isRead(entry)) break;

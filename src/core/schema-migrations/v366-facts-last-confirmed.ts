@@ -11,7 +11,7 @@ const LOCK_WAIT_MS = 2_000;
 /** While ALTER TABLE waits for its lock, every read of facts waits behind it: wait briefly, let them through, try again. */
 async function addColumn(engine: BrainEngine): Promise<void> {
   if (engine.kind === 'pglite') return runMigrationStatement(engine, 366, ADD_COLUMN);
-  const timeoutMs = resolveSchemaLockTimeoutMs();
+  const timeoutMs = Math.max(1, Math.round(resolveSchemaLockTimeoutMs()));
   for (const giveUp = Date.now() + timeoutMs; ; await new Promise(r => setTimeout(r, 500))) {
     try {
       return await engine.transaction(async tx => {
