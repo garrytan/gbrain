@@ -9,6 +9,7 @@ export const integrityHandler: MinionHandler = async (job) => {
   args.push(job.data.mode === 'auto' ? 'auto' : 'check');
   if (typeof job.data.confidence === 'number') args.push('--confidence', String(job.data.confidence));
   if (job.data.dryRun) args.push('--dry-run');
-  await runIntegrity(args);
+  const result = await runIntegrity(args);
+  if (result?.errors) throw new Error(`integrity ${args[0]}: ${result.errors} lookup(s) or write(s) failed; first: ${result.firstError}`);
   return { ran: 'integrity', mode: args[0] };
 };

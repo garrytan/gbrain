@@ -100,6 +100,10 @@ describe('embedded file store', () => {
     expect([existsSync(join(root, 'process-store-2')), await fileRows(engine)]).toEqual([false, 0]);
   });
 
+  /** What the transaction that purged the page records about a file attached to it. */
+  const attached = async (engine: Parameters<typeof addPage>[0], path: string, body: string) => (await import('../src/core/persistence/stored-files.ts')).recordDroppedFiles(engine, 'default',
+    [{ path, content_hash: sha(Buffer.from(body)), metadata: { storage: 'local', prefix: 'brain-a', attached_sha256: sha(Buffer.from(body)) } }]);
+
   test('a purge on an engine opened from settings deletes its blobs from that store, never the process store', async () => {
     const engine = await embedded({ storage: { ...storage, prefix: 'brain-a' } });
     const processDir = join(root, 'process-store-3');
@@ -107,6 +111,7 @@ describe('embedded file store', () => {
     mkdirSync(join(processDir, 'notes/plan'), { recursive: true });
     writeFileSync(join(processDir, 'notes/plan/p.txt'), 'another brain');
     const { finishPagePurge } = await import('../src/core/persistence/page-purge.ts');
+    await attached(engine, 'notes/plan/p.txt', 'embedded');
     const purged = { status: 'purged', source_id: 'default', slug: 'notes/plan', request_id: randomUUID(), purge: { blobs: ['notes/plan/p.txt'], blobs_kept: [], removed: {} } };
     const result = await finishPagePurge({ engine, config: { storage: { backend: 'local', bucket: 'test', localPath: processDir } } } as never, purged) as { purge: { blobs_remaining: string[] } };
     expect([result.purge.blobs_remaining, existsSync(join(storageRoot, 'brain-a/notes/plan/p.txt')), existsSync(join(processDir, 'notes/plan/p.txt'))]).toEqual([[], false, true]);
@@ -122,6 +127,7 @@ describe('embedded file store', () => {
     writeFileSync(join(processDir, 'notes/plan/old.txt'), 'uploaded before this release');
     store('brain-a/notes/plan/new.txt', Buffer.from('embedded'));
     const { finishPagePurge } = await import('../src/core/persistence/page-purge.ts');
+    await attached(engine, 'notes/plan/new.txt', 'embedded');
     const purged = { status: 'purged', source_id: 'default', slug: 'notes/plan', request_id: randomUUID(), purge: { blobs: ['notes/plan/old.txt', 'notes/plan/new.txt'], blobs_kept: [], removed: {} } };
     const result = await finishPagePurge({ engine, config: { storage: { backend: 'local', bucket: 'test', localPath: processDir } } } as never, purged) as { purge: { blobs_remaining: string[]; blobs_deleted: number } };
     expect([result.purge.blobs_remaining, result.purge.blobs_deleted]).toEqual([['notes/plan/old.txt'], 1]);

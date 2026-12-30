@@ -20,6 +20,7 @@ import {
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError, withSkippedSegmented } from '../check-fix.ts';
+import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 /** Pages `markdown_body_completeness` lists before it reports a floor. */
@@ -51,6 +52,8 @@ async function runIntegrity(ctx: DoctorContext): Promise<Check[]> {
       // v0.40.3.0 T8b (D8): emit integrity-auto RemediationStep.
       // Three-bucket repair handled by `gbrain integrity auto` (the
       // existing CLI). Deterministic — no LLM cost.
+      // A brain with coordinated writes refuses that repair (commands/integrity.ts), so it isn't offered there.
+      const repairable = !await managedPersistenceEnabled(engine);
       const { makeRemediationStep } = await import('../../../core/remediation-step.ts');
       const integrityStep = makeRemediationStep({
         id: 'integrity-auto',
@@ -68,9 +71,8 @@ async function runIntegrity(ctx: DoctorContext): Promise<Check[]> {
       checks.push({
         name: 'integrity',
         status: 'warn',
-        message: `Sampled ${res.pagesScanned} pages; ${res.bareHits.length} bare-tweet phrase(s), ${res.externalHits.length} external link(s). Run: gbrain integrity check (or integrity auto to repair).${unread}`,
-        remediation: [integrityStep],
-        remediation_status: 'remediable',
+        message: `Sampled ${res.pagesScanned} pages; ${res.bareHits.length} bare-tweet phrase(s), ${res.externalHits.length} external link(s). Run: gbrain integrity check${repairable ? ' (or integrity auto to repair)' : ' to list them, then add each citation with gbrain timeline-add'}.${unread}`,
+        ...(repairable ? { remediation: [integrityStep], remediation_status: 'remediable' as const } : { remediation_status: 'human_only' as const }),
       });
     } else {
       checks.push({

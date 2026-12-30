@@ -87,7 +87,7 @@ export function formatManagedStaleExtraction(result: ManagedLinkExtraction, dryR
 const changedSkips = (result: ManagedLinkExtraction) => result.skipped - (result.attendance_skipped ?? 0);
 
 /** The failure lines of a run: each listed page with its code and state, then each source the breaker stopped, each with its fix. */
-function formatLinkFailures(result: ManagedLinkExtraction): string {
+export function formatLinkFailures(result: Pick<ManagedLinkExtraction, 'failed' | 'failures' | 'systemic'>): string {
   const lines = (result.failures ?? []).map(f => `\n  ${f.source_id}:${f.slug}: ${f.code} (${f.held ? 'held; fix the page, then run' : f.class === 'content' ? `failed ${f.attempts} run(s); retried by` : 'transient; retried by'} ${f.fix.argv!.join(' ')}): ${f.message}`);
   const head = result.failed ? `\n${result.failed} page(s) failed link extraction and stay stale${result.failed > lines.length ? ` (first ${lines.length} listed)` : ''}; the other pages were derived:` : '';
   const systemic = (result.systemic ?? []).map(s => `\nSource ${s.source_id} stopped (${s.code}, most often ${s.reason}): ${s.message}`);

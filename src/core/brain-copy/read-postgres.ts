@@ -178,7 +178,7 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
   const unnamed = [...left].filter(([kind]) => !leaveOut.includes(kind));
   refusals.push(...unnamed.filter(([kind]) => kind !== 'other-tables').map(([kind, there]) => `${kind} (${there} rows): ${what(kind)}. The copy has no place for them.`));
   if (refusals.length) {
-    const limited = !limitedAsPrivate && (readers || labelled || rows.has(FOLDER_RULES)) ? ' To make what is limited private in a copy, for the brain\'s owner alone, add --limited-as-private to gbrain engine copy.' : '';
+    const limited = !limitedAsPrivate && (readers || labelled || rows.has(FOLDER_RULES)) ? ' To have what is limited private there, for the brain\'s owner alone, add --limited-as-private to the command.' : '';
     throw opError('invalid_params', `${begun ? 'This came into the brain while it was copied, and the copy can\'t hold it' : 'Nothing was copied, because the copy can\'t hold all of this brain'}:\n${refusals.map(r => `  - ${r}`).join('\n')}`,
       unnamed.length ? `To copy the rest without these kinds, name them: --leave-out ${[...new Set([...leaveOut, ...unnamed.map(u => u[0])])].join(',')}. The brain itself keeps them.${begun ? ' The same command with that goes on from what is copied.' : ''}${limited}` : `Keep this brain on Postgres.${limited}`);
   }
@@ -196,7 +196,7 @@ export async function survey(tx: Reader, columnName: (model: string, dims: numbe
     searchSettings: searchSettingsOf(key => said.get(key)),
     notes: {
       'pages are limited to certain readers in Postgres, and only for the owner in the copy': readers,
-      'folder rules are kept for the owner. No rule closes a page that is saved in the copy later': rows.get(FOLDER_RULES) ?? 0,
+      'folder rules are kept for the owner. What is saved in those folders of the copy is private': rows.get(FOLDER_RULES) ?? 0,
       'members read only pages that name them in Postgres, and are disabled in the copy': labelled,
       'embeddings of facts and takes, which are made again from their text': await count('facts WHERE embedding IS NOT NULL') + await count('takes WHERE embedding IS NOT NULL'),
       'chunks of older texts, which no search reads': await count(`content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE NOT ${chunkGenerationFilter('p', 'cc')}`),

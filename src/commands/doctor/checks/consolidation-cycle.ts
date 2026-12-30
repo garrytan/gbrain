@@ -262,10 +262,18 @@ export async function checkCycleFreshness(
       }
     }
 
-    const fix = firstStale ? cycleFix(firstStale, isAvailable('chat') || isAvailable('embedding')) : undefined;
+    // A cycle whose phase failed stamps last_full_cycle_at too, so the age alone can't show a phase that fails every time.
+    const failing = await repeatedPhaseFailures(engine, sources.filter((s) => !isSyncDisabledConfig(s.config)).map((s) => s.id), new Date(now - failMs));
+    for (const f of failing) {
+      issues.push(`Source '${f.source_id}': phase ${f.phase} failed in each of its last ${PHASE_FAILURE_RUNS} cycles (\`gbrain jobs get ${f.job_id}\` shows the error)`);
+      hasWarnings = true;
+    }
+    const paid = isAvailable('chat') || isAvailable('embedding');
+    const fix = firstStale ? cycleFix(firstStale, paid) : failing[0] ? phaseFix(failing[0], paid) : undefined;
     const offNote = (syncOff.length ? ` Sync off (not checked; only an explicit gbrain sync --source <id> syncs ${syncOff.length > 1 ? 'them' : 'it'}): ${syncOff.join(', ')}.` : '')
       + (walking.length ? ` ${walking.join('; ')}.` : '');
-    const details = sourceWindows.length ? { details: { source_windows: sourceWindows } } : {};
+    const details = sourceWindows.length || failing.length
+      ? { details: { ...(sourceWindows.length ? { source_windows: sourceWindows } : {}), ...(failing.length ? { failing_phases: failing } : {}) } } : {};
     if (hasFailures) {
       return {
         name: 'cycle_freshness',
@@ -332,6 +340,32 @@ async function sourcePageCensus(engine: BrainEngine, ids: string[], cursors: Map
     afterCursor.set(r.source_id, Number(r.after_cursor));
   }
   return { young, afterCursor };
+}
+
+/** Cycles in a row that must fail at one phase, as many as global_maintenance_stalled and unattended_maintenance wait for. */
+const PHASE_FAILURE_RUNS = 3;
+interface FailingPhase { source_id: string; phase: string; job_id: number }
+
+/** Sources whose last PHASE_FAILURE_RUNS autopilot cycles all failed at one phase, the newest after `since`; skipped runs don't count. */
+async function repeatedPhaseFailures(engine: BrainEngine, ids: string[], since: Date): Promise<FailingPhase[]> {
+  if (!ids.length) return [];
+  return engine.executeRaw<FailingPhase>(
+    `SELECT source_id, max(phase) AS phase, max(id)::int AS job_id
+       FROM (SELECT id, finished_at, data->>'source_id' AS source_id,
+                    CASE WHEN status <> 'completed' THEN result->>'failed_phase' END AS phase,
+                    row_number() OVER (PARTITION BY data->>'source_id' ORDER BY finished_at DESC, id DESC) AS n
+               FROM minion_jobs
+              WHERE name = 'autopilot-cycle' AND data->>'source_id' = ANY($1::text[]) AND finished_at IS NOT NULL
+                AND status IN ('completed', 'failed', 'dead') AND COALESCE(result->>'status', '') <> 'skipped') runs
+      WHERE n <= ${PHASE_FAILURE_RUNS}
+      GROUP BY source_id
+     HAVING count(phase) = ${PHASE_FAILURE_RUNS} AND count(DISTINCT phase) = 1 AND max(finished_at) > $2::timestamptz
+      ORDER BY source_id`, [ids, since.toISOString()]);
+}
+
+function phaseFix(f: FailingPhase, paid: boolean): Action {
+  return agentFix(['gbrain', 'dream', '--source', f.source_id, '--phase', f.phase],
+    `Runs phase ${f.phase} for source '${f.source_id}' in the foreground, so its error is visible.`, 'cycle_freshness', { consent: paid ? ['paid'] : [], requires_exclusive: true });
 }
 
 /** GBRA-438: a keyless brain has no paid phase to run, so the fix asks no paid consent there. */
