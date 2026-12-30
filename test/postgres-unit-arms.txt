@@ -1441,6 +1441,7 @@ test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
 test/slack-large-day.test.ts
 test/slash-command-args-scrubber.test.ts
+test/sleeping-computer-save.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
@@ -1678,4 +1679,3 @@ test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
 test/writes-keep-your-frontmatter-13043.test.ts
 test/written-dates-day-first-13158.test.ts
-test/sleeping-computer-save.test.ts
