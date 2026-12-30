@@ -369,6 +369,99 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     expect((await pagesOf(home)).find(p => p.slug === 'notes/plain')!.text).toContain('Only the page');
   }, 300_000);
 
+  test('keeps the new pages of a db_only folder out of Git, however gbrain.yml spells its name', async () => {
+    const home = await brain();
+    write(home, 'gbrain.yml', 'storage:\n  db_only:\n    - "Meeting Notes/"\n    - "R&D/Café"\n    - library/\n');
+    commit(home, 'gbrain.yml');
+    git(home, 'push', '-q');
+    await sync(home);
+    await moves(home);
+    const kept = ['meeting-notes/new', 'rd/cafe/new', 'library/new'];
+    for (const slug of kept) await put(home, slug, '# New\n\nOnly in the brain.\n');
+    await put(home, 'meeting-notes-of-others/new', '# New\n\nIn another folder.\n');
+    await put(home, 'meeting-notes/new', '# New\n\nOnly in the brain, and changed.\n');
+    await soon(home, () => git(home, 'ls-files').includes('meeting-notes-of-others/new.md'));
+    // Whatever waited before this one had its turn.
+    await put(home, 'notes/last', '# Last\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/last.md'));
+    expect(git(home, 'log', '-p', '--all')).not.toContain('Only in the brain');
+    for (const slug of kept) expect(await get(home, slug)).toContain('Only in the brain');
+    await returns(home);
+    await sync(home);
+    expect(git(home, 'log', '-p', '--all')).not.toContain('Only in the brain');
+    expect((await pagesOf(home)).filter(p => kept.includes(p.slug))).toHaveLength(kept.length);
+  }, 300_000);
+
+  test('commits a page that counts once, and what is taken out of it afterwards stays out when the engine starts again', async () => {
+    const home = await brain(), line = 'Only the page says this.';
+    await put(home, 'notes/plain', `${await get(home, 'notes/plain')}\n${line}\n`);
+    git(home, 'checkout', '-q', '--', 'notes/plain.md');
+    expect((await over(home, '--where-different', 'page')).code).toBe(0);
+    await get(home, 'notes/plain');
+    await soon(home, () => git(home, 'show', 'HEAD:notes/plain.md').includes(line));
+    await put(home, 'notes/plain', (await get(home, 'notes/plain')).replace(`\n${line}\n`, ''));
+    await soon(home, () => !git(home, 'show', 'HEAD:notes/plain.md').includes(line));
+    Bun.spawnSync([PROGRAM, 'stop', join(home, 'rust')]);
+    await put(home, 'notes/last', '# Last\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/last.md'));
+    expect(await get(home, 'notes/plain')).not.toContain(line);
+    expect(git(home, 'show', 'HEAD:notes/plain.md')).not.toContain(line);
+    expect(git(home, 'log', '--format=%s').split('\n').filter(l => l === 'Copy the pages from another brain')).toHaveLength(1);
+    await returns(home);
+    await sync(home);
+    expect((await pagesOf(home)).find(p => p.slug === 'notes/plain')!.text).not.toContain(line);
+  }, 300_000);
+
+  /** Two files in Git that make the same page. The old brain keeps the first one and says so. */
+  async function twoFiles(home: string) {
+    write(home, 'notes/Quux Note.md', '# Quux\n\nThe page is made of this file.\n');
+    commit(home, 'notes/Quux Note.md');
+    await sync(home);
+    write(home, 'notes/quux-note.md', '# Another\n\nThis file is no page.\n');
+    commit(home, 'notes/quux-note.md');
+    await sync(home);
+    expect((await pagesOf(home)).find(p => p.slug === 'notes/quux-note')!.path).toBe('notes/Quux Note.md');
+    await moves(home);
+  }
+
+  test('brings a page back with its own file when another file makes the same page', async () => {
+    const home = await brain();
+    await twoFiles(home);
+    await put(home, 'notes/quux-note', '# Quux\n\nSaved on the Rust engine.\n');
+    await soon(home, () => git(home, 'show', 'HEAD:notes/Quux Note.md').includes('Saved on the Rust engine.'));
+    const before = repository(home), own = { path: 'notes/Quux Note.md', text: expect.stringContaining('Saved on the Rust engine.') };
+    await returns(home);
+    const page = async () => (await pagesOf(home)).find(p => p.slug === 'notes/quux-note');
+    expect(await page()).toMatchObject(own);
+    await sync(home);
+    expect(await page()).toMatchObject(own);
+    expect(repository(home)).toEqual(before);
+  }, 300_000);
+
+  test('leaves a committed file alone when its page got another name, a new one began there and another file makes the same page', async () => {
+    const home = await brain();
+    const says = async (slug: string, text: string) => {
+      for (let i = 0; i < 50 && !(await gbrain(home, ['get', slug, '--source', 'vault'])).out.includes(text); i++) await Bun.sleep(200);
+      expect(await get(home, slug)).toContain(text);
+    };
+    await twoFiles(home);
+    git(home, 'mv', 'notes/Quux Note.md', 'notes/Zed Note.md');
+    git(home, 'commit', '-qm', 'Another name');
+    await says('notes/zed-note', 'The page is made of this file.');
+    write(home, 'notes/Quux Note.md', '# Quux\n\nA new note of the owner.\n');
+    commit(home, 'notes/Quux Note.md');
+    await says('notes/quux-note', 'A new note of the owner.');
+    const before = repository(home);
+    await returns(home);
+    expect(existsSync(join(notes(home), 'notes/Quux Note.md'))).toBe(true);
+    expect(repository(home)).toEqual(before);
+    await sync(home);
+    expect(repository(home)).toEqual(before);
+    const pages = await pagesOf(home);
+    expect(pages.find(p => p.slug === 'notes/quux-note')).toMatchObject({ path: 'notes/Quux Note.md', text: expect.stringContaining('A new note of the owner.') });
+    expect(pages.find(p => p.slug === 'notes/zed-note')).toMatchObject({ path: 'notes/Zed Note.md', text: expect.stringContaining('The page is made of this file.') });
+  }, 300_000);
+
   test('leaves the owner\'s file and page as they are when a private fact beside them was replaced, and says so', async () => {
     const home = await brain();
     const about = ['--entity', 'notes/plain', '--provenance', 'chat', '--visibility', 'private', '--source-id', 'vault'];

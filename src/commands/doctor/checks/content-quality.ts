@@ -13,7 +13,7 @@ import { EMBED_SKIP_FILTER_FRAGMENT } from '../../../core/embed-skip.ts';
 import { startHeartbeat } from '../../../core/progress.ts';
 import { checkUnverifiedExtractions } from './extraction-sync.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix, checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { scanDeadline } from '../budget.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
@@ -203,7 +203,7 @@ async function settleOversizeWarnEvents(
 async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
   const { args, progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 11b. Content sanity checks (v0.41).
   //
@@ -475,7 +475,7 @@ export const partialEmbeddingEntry: DoctorEntry = {
 async function runQuarantine(ctx: DoctorContext): Promise<Check[]> {
   const { orphanRatioSourceId, progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // v0.42 (#1699) content-quality gate: quarantined (hidden junk) +
   // flagged (warned, still searchable) page counts. Both are simple
@@ -539,7 +539,7 @@ export const quarantineEntry: DoctorEntry = {
 async function runFrontmatter(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 11a. Frontmatter integrity (v0.22.4, hardened in v0.38.2.0).
   // scanBrainSources walks every registered source's local_path on disk

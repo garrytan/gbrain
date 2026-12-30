@@ -17,7 +17,7 @@ import type { Action } from '../../../core/agent-output.ts';
 import type { ReadinessState } from '../../../core/readiness.ts';
 import type { Check } from '../../doctor.ts';
 import { doctorVerify, infoCheck } from '../check-fix.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 export const AUTO_CHRONICLE_DOCS = 'docs/guides/life-chronicle.md';
 
@@ -47,7 +47,7 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
   const raw = await engine.getConfig('auto_chronicle');
   const setting = autoChronicleSetting(raw);
   const settings = await chronicleSettings(engine);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const backfillPreview = command(chronicleBackfillArgv({ since: daysAgo(30), dryRun: true }));
 
   if (setting === 'invalid') {

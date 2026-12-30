@@ -5,7 +5,7 @@
  */
 import type { Check } from '../../doctor.ts';
 import { doctorVerify, agentFix } from '../check-fix.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { loadConfig, type GBrainConfig } from '../../../core/config.ts';
 import type { GoogleRun } from '../../../core/rust-next/google-settings.ts';
 import { isRustNext } from '../../../core/rust-next/kind.ts';
@@ -25,7 +25,7 @@ const joined = (all: string[]) => `${all.slice(0, SHOWN).join('; ')}${all.length
 const statusFix = (check: string) => agentFix(['gbrain', 'sources', 'status'], 'Shows every source with each of its files and saves.', check);
 
 async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const config = rustNextDoctorConfig(ctx);
   // The `connection` check says it when the engine wasn't asked or doesn't answer.
   if (!config || ctx.fastMode) return checks;

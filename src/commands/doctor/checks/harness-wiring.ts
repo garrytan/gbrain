@@ -44,7 +44,7 @@ import { resolveGbrainHome } from '../../../core/gbrain-home.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, infoCheck } from '../check-fix.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { VERSION } from '../../../version.ts';
 import { shellQuote } from '../../../core/shell-quote.ts';
 import { TURN_HOOK_NATIVE_INSPECT, hookLauncherProblem, inspectTurnHook, turnHookFix, type HookLauncherProblem, type TurnHookState } from '../../../core/setup/turn-hook-check.ts';
@@ -786,7 +786,7 @@ async function registrationCheck(opts: { smoke: boolean }, regs: HarnessRegistra
 }
 
 async function runHarnessWiring(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const { skillResolverCheck, skillResolverView } = await import('./skill-resolver.ts');
   let skillResolver: SkillResolverView | null = null;
   let resolverError: unknown = null;
