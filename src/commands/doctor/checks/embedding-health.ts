@@ -24,7 +24,7 @@ import type { Action } from '../../../core/agent-output.ts';
 import { embeddingProviderIsFree } from '../../../core/embed-consent.ts';
 import { providerDeclineRecord } from '../../../core/setup/local-receipts.ts';
 import { providerConsentFix } from './provider-consent.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 /** The opt-in live probe: one ~9-token embedding request. Asking for it is the approval, so it carries no consent. */
 export function embeddingProbeFix(model: string): Action {
@@ -485,7 +485,7 @@ export const embeddingColumnRegistryEntry: DoctorEntry = {
 async function runEmbeddingEnvOverride(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   progress.heartbeat('embedding_env_override');
   checks.push(await checkEmbeddingEnvOverride(engine));

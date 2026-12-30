@@ -36,9 +36,23 @@ pub struct Name {
     pub alias: bool,
 }
 
+/// That a page has a name, without the name itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Has {
+    pub page: u32,
+    pub alias: bool,
+    /// `names::spelling` of the name as written.
+    pub spelling: u32,
+}
+
 pub trait View {
     /// None if it doesn't exist or the caller can't read it. The two look the same.
     fn page(&self, page: u32) -> io::Result<Option<Page>>;
-    /// Live pages with this title, alias or slug ending. The key comes from `name_key`.
-    fn named(&self, key: &str) -> io::Result<Vec<Name>>;
+    /// Live pages with this title, alias or slug ending, by their numbers. The key comes from `name_key`. In a big brain that can be thousands of
+    /// pages, so none of them is read.
+    fn having(&self, key: &str) -> io::Result<Vec<Has>>;
+    /// The names of this page that have the key, read from the page.
+    fn named(&self, key: &str, page: u32) -> io::Result<Vec<Name>>;
+    /// The first `most` of these pages, by source and slug.
+    fn first(&self, pages: Vec<u32>, most: usize) -> io::Result<Vec<u32>>;
 }

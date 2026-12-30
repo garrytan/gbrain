@@ -405,7 +405,7 @@ export function segmentedReadFix(slug: string, sourceId: string) {
 }
 
 /** The largest window this caller may receive: the request, the per-window ceiling and the egress cap minus metadata room. */
-async function windowBudget(ctx: OperationContext, requested: number | undefined, fallback: number): Promise<number> {
+export async function windowBudget(ctx: OperationContext, requested: number | undefined, fallback: number): Promise<number> {
   const cap = await resultByteCap({ remote: ctx.remote, transport: ctx.transport, engine: ctx.engine, config: ctx.config });
   // A window's text can grow ~2x through the two JSON levels of a frame (newlines, quotes).
   const egressRoom = Number.isFinite(cap) ? Math.max(4096, Math.floor((cap - ENVELOPE_RESERVE_BYTES) / 2)) : Number.POSITIVE_INFINITY;
@@ -760,9 +760,9 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
     return 'chars' in result ? result : { ...result, chars: typeof text === 'string' ? text.length : 0 };
   };
   if (req.slice) {
-    const budget = await sliceCharBudget(ctx);
+    const budget = req.slice.part?.room ?? await sliceCharBudget(ctx);
     if (req.slice.kind === 'grep') {
-      const sliced = await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap);
+      const sliced = await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap, req.slice.part);
       return confirmed({ ...out, ...sliced });
     }
     const { fields, hit, matchCount } = await readSectionWithSpan(

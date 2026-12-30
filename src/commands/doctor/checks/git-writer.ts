@@ -28,7 +28,7 @@ import { join, relative, sep } from 'node:path';
 import type { Check } from '../../doctor.ts';
 import { isManagedFilesystemPath } from '../../../core/persistence/filesystem-guard.ts';
 import { configuredSourceRoots, localCommitsOutsideRoots, pendingWriteThroughStillDirty, readQuarantine } from '../../../core/git/commit-push.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
 import { sourceRoots } from './git-convergence.ts';
 import { relativeEscapesRoot } from '../../../core/path-confine.ts';
@@ -149,7 +149,7 @@ function quarantined(found: Checkout[]): Omit<Check, 'name'> {
 }
 
 async function runGitWriter(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   ctx.progress.heartbeat('checkout_lagging');
   const found = await checkouts(ctx);
   if (!found.length) return checks;

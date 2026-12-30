@@ -30,13 +30,13 @@ import {
 } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, withSkippedSegmented } from '../check-fix.ts';
-import type { DoctorContext, DoctorEntry } from '../context.ts';
+import { entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { scanDeadline } from '../budget.ts';
 import { localProbe } from '../local-probe.ts';
 
 async function runStubGuard(ctx: DoctorContext): Promise<Check[]> {
   const { engine, orphanRatioSourceId } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 3b-tris. Stub-guard fire count (last 24h). The v0.34.5 stub guard in
   // fence-write.ts refuses to spawn unprefixed entity pages (bare `alice.md`
@@ -136,7 +136,7 @@ export const stubGuardEntry: DoctorEntry = {
 
 async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   const { engine } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const want = (name: string) => (!ctx.only || ctx.only.has(name)) && (!ctx.priority || ctx.priority === 'all' || checkPriority(name) === ctx.priority);
 
   // 3d.05 Malformed-path pages. DB pages whose backing FILENAME contains
@@ -401,7 +401,7 @@ export const extractionBacklogsEntry: DoctorEntry = {
 };
 
 async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const { entryDeadlineAt } = ctx;
 
   // 3e. home_dir_in_worktree (v0.35.8.0; peeled to doctor/checks/home-worktree.ts).
@@ -563,7 +563,7 @@ export const homeDirInWorktreeEntry: DoctorEntry = {
 
 async function runDefaultSourcePath(ctx: DoctorContext): Promise<Check[]> {
   const { engine } = ctx;
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
 
   // 3a-bis. default_source_local_path (#4739, narrowed). A null
   // default.local_path is the DESIGNED fallback topology (pages nest under

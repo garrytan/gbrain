@@ -1270,6 +1270,16 @@ impl Repo {
             under: self.files.prefix.clone(),
         })
     }
+    /// How much its texts take on the disk.
+    pub fn taken(&self) -> Result<u64> {
+        let all = output(self.git().args(["count-objects", "-v"]), b"")?;
+        let all = text(&all);
+        let of = |name: &str| {
+            all.lines()
+                .find_map(|l| l.strip_prefix(name)?.parse::<u64>().ok())
+        };
+        Ok((of("size: ").unwrap_or(0) + of("size-pack: ").unwrap_or(0)) << 10)
+    }
     /// Without the texts that no file of the newest commit has. Only for a repository that nobody uses meanwhile.
     pub fn forget_others(&self) -> Result<()> {
         let alone = crate::made::alone(&self.files.top)?;

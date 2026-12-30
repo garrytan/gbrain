@@ -3,7 +3,8 @@
 mod brain;
 
 use brain::Brain;
-use gbrain_steps::called::{alone, others};
+use gbrain_steps::called::{alone, others, titled};
+use gbrain_steps::names::{Meant, resolve};
 
 /// The other names of what a question names, for this reader.
 fn also(b: &Brain, reader: &str, question: &str) -> Vec<String> {
@@ -71,10 +72,39 @@ fn a_question_that_is_nothing_but_another_name_means_each_page_that_has_it() {
     b.page("notes/zed", "Zed");
     b.only(bob, &["bob"]);
     for text in ["Lix Quill", "lix quill?", " LIX-QUILL "] {
-        assert_eq!(alone(&b.seen_by("alice"), text).unwrap(), [alice], "{text}");
-        assert_eq!(alone(&b.seen_by("bob"), text).unwrap(), [alice, bob], "{text}");
+        assert_eq!(alone(&b.seen_by("alice"), text, 9).unwrap(), [alice], "{text}");
+        assert_eq!(alone(&b.seen_by("bob"), text, 9).unwrap(), [alice, bob], "{text}");
     }
     for text in ["Zed", "What did Lix Quill say?", "Lix", "?", ""] {
-        assert_eq!(alone(&b.seen_by("bob"), text).unwrap(), [0; 0], "{text}");
+        assert_eq!(alone(&b.seen_by("bob"), text, 9).unwrap(), [0; 0], "{text}");
     }
+}
+
+#[test]
+fn an_exact_spelling_comes_before_the_rest_and_a_title_before_another_name() {
+    let mut b = Brain::default();
+    let [cafe, plain, other] = ["Café Example", "Cafe Example", "Copper Heron"].map(|t| b.page(&format!("places/{}", t.len()), t));
+    b.alias(other, "Cafe Example");
+    b.alias(other, "Quill");
+    let is = |name: &str| match resolve(&b.seen_by("alice"), name).unwrap() {
+        Meant::One(n) => vec![n.page],
+        Meant::Unclear(pages, _) => pages,
+        Meant::Unknown => vec![],
+    };
+    assert_eq!((is("cafe\u{301} example"), is("CAFE Example"), is("cafe-example")), (vec![cafe], vec![plain], vec![cafe, plain]));
+    assert_eq!((is("quill"), is("Heron")), (vec![other], vec![]));
+}
+
+#[test]
+fn of_very_many_pages_with_one_name_the_first_come_by_their_slugs() {
+    let mut b = Brain::default();
+    for n in (0..300).rev() {
+        let page = b.page(&format!("people/{n:03}"), "Weekly sync");
+        b.alias(page, "Lix");
+    }
+    let seen = b.seen_by("alice");
+    assert_eq!(alone(&seen, "lix", 3).unwrap(), [300, 299, 298]);
+    assert_eq!(titled(&seen, "weekly sync", 3, |_| Ok(true)).unwrap(), [0; 0]);
+    assert_eq!(titled(&seen, "weekly sync", 3, |page| Ok(page % 100 == 7)).unwrap(), [7, 107, 207]);
+    assert_eq!(titled(&seen, "weekly-sync", 3, |_| Ok(true)).unwrap(), [0; 0]);
 }

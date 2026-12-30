@@ -20,6 +20,7 @@ import { switchWord } from '../../core/config-switches.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { isReadOnlyEngine } from '../../core/read-only-state.ts';
 import type { Check } from '../doctor.ts';
+import { isBudgetUnknown } from './budget.ts';
 import type { DoctorContext, DoctorEntry } from './context.ts';
 
 export const LAST_KNOWN_OP = 'doctor-last-known';
@@ -110,7 +111,7 @@ export function lastKnownCheck(check: Check, measuredAt: string, reason: 'not_in
 
 /**
  * Apply the last known results to a finished run: an entry that expired or was not run at this tier reports its
- * last known checks when they are fresh; otherwise its checks are listed in one `doctor_last_known` warning (and an
+ * last known checks when they are fresh (never for a check this run measured before the entry expired, #14701); otherwise its checks are listed in one `doctor_last_known` warning (and an
  * expired entry keeps its unknown checks). Returns the checks to report and the entries a refresh should measure.
  */
 export function applyLastKnown(checks: Check[], outcomes: readonly EntryOutcome[], cache: ReadonlyMap<string, LastKnownEntry>, now = Date.now()): { checks: Check[]; stale: EntryOutcome[]; refresh: string[] } {
@@ -126,10 +127,11 @@ export function applyLastKnown(checks: Check[], outcomes: readonly EntryOutcome[
     if (last && age <= LAST_KNOWN_MAX_AGE_MS) {
       // GST-1209 follow-up: a check the recorded result never covered keeps this run's unknown (expired) or is named unmeasured (not run).
       const covered = new Set(last.emits ?? last.checks.map(c => c.name));
+      const measured = new Set(outcome.checks.filter(c => !isBudgetUnknown(c)).map(c => c.name));
       const uncovered = outcome.entry.emits.filter(name => !covered.has(name));
-      if (outcome.state === 'expired') for (const name of outcome.entry.emits) if (covered.has(name)) replaced.add(name);
+      if (outcome.state === 'expired') for (const name of outcome.entry.emits) if (covered.has(name) && !measured.has(name)) replaced.add(name);
       if (outcome.state === 'not_run' && uncovered.length) stale.push({ ...outcome, entry: { ...outcome.entry, emits: uncovered } });
-      served.push(...last.checks.filter(c => outcome.entry.emits.includes(c.name)).map(c => lastKnownCheck(c, last.measured_at, outcome.state === 'expired' ? 'budget' : 'not_in_tier', now)));
+      served.push(...last.checks.filter(c => outcome.entry.emits.includes(c.name) && !measured.has(c.name)).map(c => lastKnownCheck(c, last.measured_at, outcome.state === 'expired' ? 'budget' : 'not_in_tier', now)));
     } else if (outcome.state === 'not_run') {
       stale.push(outcome);
     }

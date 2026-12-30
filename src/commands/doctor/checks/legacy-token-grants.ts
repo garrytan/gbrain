@@ -21,13 +21,13 @@ import type { Action } from '../../../core/agent-output.ts';
 import { GRANT_MIRROR_WINDOW_ENDS, grantFromTokenRow, type LegacyGrantAxis } from '../../../core/grants/model.ts';
 import type { Check } from '../../doctor.ts';
 import { doctorVerify } from '../check-fix.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, entryChecks, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 const DOCS = 'docs/mcp/ADMIN.md#legacy-token-grants';
 const NULL_SCOPE_DOCS = 'docs/mcp/ADMIN.md#tokens-without-scopes';
 
 async function runLegacyTokenGrants(ctx: DoctorContext): Promise<Check[]> {
-  const checks: Check[] = [];
+  const checks: Check[] = entryChecks(ctx);
   const rows = await connectedEngine(ctx).executeRaw<Record<string, unknown>>(
     'SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY created_at, id');
   const legacy: Array<{ name: string; id: string; malformed: boolean }> = [];
