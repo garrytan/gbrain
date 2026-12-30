@@ -608,6 +608,18 @@ export interface QuerySessionDetailOptions extends UsageLedgerPathOptions {
   harness?: string;
 }
 
+// Prefer the listed session key shown by `usage sessions`; only fall back
+// to raw session_id when no row in the requested scope matches that key.
+function sessionPredicate(db: import('bun:sqlite').Database, ref: string, harness?: string): string {
+  const exact = "COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref";
+  const scope = harness ? ' AND harness = $harness' : '';
+  const params: Record<string, string> = { $ref: ref };
+  if (harness) params.$harness = harness;
+  return db.prepare(`SELECT 1 FROM usage_events WHERE ${exact}${scope} LIMIT 1`).get(params)
+    ? exact
+    : 'session_id = $ref';
+}
+
 export function querySessionDetail(
   sessionRefRaw: string,
   opts: QuerySessionDetailOptions = {},
@@ -619,13 +631,14 @@ export function querySessionDetail(
 
   const session = withUsageLedger(opts, (db) => {
     const requestedHarness = opts.harness?.trim().toLowerCase();
+    const match = sessionPredicate(db, sessionRef, requestedHarness);
     let resolvedHarness = requestedHarness;
     if (!resolvedHarness) {
       const harnessRows = db
         .prepare(`
           SELECT DISTINCT harness
           FROM usage_events
-          WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
+          WHERE ${match}
           LIMIT 2
         `)
         .all({ $ref: sessionRef }) as Array<{ harness: string }>;
@@ -652,7 +665,7 @@ export function querySessionDetail(
                input_cost_usd, output_cost_usd, cache_read_cost_usd,
                cache_write_cost_usd, cost_usd
         FROM usage_events
-        WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
+        WHERE ${match}
           ${harnessClause}
         ORDER BY timestamp_ms ASC
       `)
@@ -699,7 +712,7 @@ export function querySessionDetail(
                MIN(duration_ms) AS min_duration_ms,
                MAX(duration_ms) AS max_duration_ms
         FROM tool_events
-        WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
+        WHERE ${match}
           ${harnessClause}
         GROUP BY tool_name
         ORDER BY call_count DESC, tool_name ASC
@@ -783,13 +796,14 @@ export function querySessionTimeSeries(
 
   const points = withUsageLedger(opts, (db) => {
     const requestedHarness = opts.harness?.trim().toLowerCase();
+    const match = sessionPredicate(db, sessionRef, requestedHarness);
     let resolvedHarness = requestedHarness;
     if (!resolvedHarness) {
       const harnessRows = db
         .prepare(`
           SELECT DISTINCT harness
           FROM usage_events
-          WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
+          WHERE ${match}
           LIMIT 2
         `)
         .all({ $ref: sessionRef }) as Array<{ harness: string }>;
@@ -814,7 +828,7 @@ export function querySessionTimeSeries(
                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                total_tokens, pricing_status, cost_usd
         FROM usage_events
-        WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
+        WHERE ${match}
           ${harnessClause}
         ORDER BY timestamp_ms ASC
       `)
