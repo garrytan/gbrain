@@ -91,7 +91,7 @@ export async function keepRemoteHad(engine: BrainEngine): Promise<void> {
     if (!upstream || !now) continue;
     const noted = (kind: string) => gitRead(root, ['rev-parse', '--verify', '--quiet', upstream.replace('refs/remotes/', `refs/worktree/gbrain/${kind}/`)]);
     const had = noted('had'), known = noted('unknown') || had;
-    if (known && known !== now && !gitRead(root, ['log', '-g', '-n', '1000', '--format=%H', upstream, '--'])?.split('\n').includes(known)) {
+    if (known && known !== now && !gitRead(root, ['rev-list', '-g', '-n', '1000', upstream, '--'])?.split('\n').includes(known)) {
       for (const [to, from] of [[known, now], [now, known]]) {
         if (gitRead(root, ['-c', 'core.hooksPath=/dev/null', 'update-ref', '--create-reflog', '-m', 'gbrain: known before', upstream, to, from]) === null) throw opError('config_error', `Git couldn't note in ${root} what ${upstream} was at.`, `Look at what git -C ${shellQuote([root])} status says, and run the command again.`);
       }
