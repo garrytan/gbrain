@@ -12,11 +12,14 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BringOver } from '../../src/commands/engine-bring-over.ts';
+import { runEngineCopy } from '../../src/commands/engine-copy.ts';
 import { ask, rustNextConfig } from '../../src/cli/rust-next/client.ts';
 import { folderAccessFor } from '../../src/core/access/caller.ts';
 import { identityFor } from '../../src/core/access/principals.ts';
 import { FATES } from '../../src/core/brain-copy/tables.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { RESTAMP_ALL_SQL } from '../../src/core/engine-sql/access-policy.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
@@ -321,5 +324,68 @@ describe.skipIf(!PROGRAM)('a brain with pages for certain readers', () => {
     });
     expect(was.length).toBe(PAGES.length);
     for (const member of MEMBERS) expect([member, after[member]!.filter(s => !reads[member]!.includes(s))]).toEqual([member, []]);
+  }, 600_000);
+
+  test('wherever the way back is stopped, nobody reads more than before, and the next one finishes it', async () => {
+    const home = await brain(), reads = await readsInOld(home), was = await limits(home), facts = await factsOf(home);
+    await over(home);
+    const { edit } = rust(home);
+    const limited = PAGES.map(p => p[0]).filter(s => !['notes/open', 'notes/secret', 'atoms/from-board', 'notes/retold'].includes(s));
+    for (const slug of limited) await edit(slug, t => t.replace('It says', 'Now it says'));
+    let tries = 0;
+    for (let after = 1500; ; after = after * 1.05 + 150, tries++) {
+      const { code, out, err } = await back(home, after);
+      const now = await readsInOld(home);
+      for (const member of MEMBERS) expect([after, member, now[member]!.filter(s => !reads[member]!.includes(s))]).toEqual([after, member, []]);
+      if (configOf(home).engine !== 'rust-next') break;
+      if (after > 60_000) throw new Error(`it never ends: ${code} ${out} ${err}`);
+    }
+    expect(tries).toBeGreaterThan(3);
+    if ((await gbrain(home, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code !== 0) await returns(home);
+    expect(await readsInOld(home)).toEqual(reads);
+    expect(await limits(home)).toEqual(was.map(p => ({ ...p, text: limited.includes(p.slug) ? expect.stringContaining('Now it says') : p.text })));
+    expect(await factsOf(home)).toEqual(facts);
+  }, 900_000);
+
+  test('a limit that is set, changed or lifted while the brain is copied arrives, also after a start without the flag', async () => {
+    const home = await brain(async e => {
+      await e.executeRaw("DELETE FROM pages WHERE frontmatter ? 'readable_by' OR frontmatter ? 'derived_from'");
+      await e.executeRaw('DELETE FROM access_rules');
+      await e.executeRaw(RESTAMP_ALL_SQL, ['desk']);
+      await e.executeRaw("UPDATE access_members SET labelled_only = false");
+    });
+    const at = join(home, 'rounds');
+    await inOld(home, async engine => {
+      const run = (text: string, params: unknown[] = []) => engine.executeRaw<Row>(text, params);
+      const round = (limited: boolean) => new BringOver(engine, PROGRAM, at, [], undefined, () => undefined, limited).open();
+      const compared = async (): Promise<Row> => {
+        const out: string[] = [], open = async () => Object.create(engine, { disconnect: { value: async () => undefined } }) as BrainEngine;
+        await runEngineCopy('compare', ['--to', at, '--limited-as-private', '--json'], { open, bin: PROGRAM, out: l => out.push(l), err: () => undefined });
+        const { ok, private_marks, differences, error } = JSON.parse(out.join('\n')) as Row;
+        return { ok, private_marks: private_marks?.count, differences: differences?.count, error };
+      };
+      const openThere = () => String(Bun.spawnSync(['git', '-C', join(at, 'files', 'desk'), 'ls-files']).stdout).trim().split('\n').filter(f => f.endsWith('.md')).sort();
+      expect(await round(false)).toBeNull();
+      expect(openThere()).toContain('partners/deal.md');
+      await run("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'partners', 'partners/', ARRAY['group:team'], 1)");
+      await run(RESTAMP_ALL_SQL, ['desk']);
+      await expect(round(false)).rejects.toMatchObject({ suggestion: expect.stringContaining('--limited-as-private') });
+      for (const [change, open] of [
+        [null, ['board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
+        ["UPDATE access_rules SET readable_by = ARRAY['member:bob'], revision = 2", ['board/inner/plan', 'board/minutes', 'notes/open', 'page/ruled']],
+        ["UPDATE pages SET frontmatter = '{\"readable_by\": [\"member:bob\"]}' WHERE slug = 'page/ruled'", ['board/inner/plan', 'board/minutes', 'notes/open']],
+        ["INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ('desk', 'board', 'board/', ARRAY['member:bob'], 1)", ['notes/open']],
+        ["UPDATE access_members SET labelled_only = true WHERE id = 'erin-example'", ['notes/open']],
+        ["DELETE FROM access_rules WHERE rule_id = 'partners'", ['notes/open', 'partners/deal']],
+        ["UPDATE pages SET frontmatter = '{}' WHERE slug = 'page/ruled'", ['notes/open', 'page/ruled', 'partners/deal']],
+      ] as const) {
+        if (change) { await run(change); await run(RESTAMP_ALL_SQL, ['desk']); }
+        const said = await round(true);
+        expect([change, said?.found.private_marks, said?.found.differences]).toEqual([change, undefined, undefined]);
+        Bun.spawnSync([PROGRAM, 'tidy-copy', at]);
+        expect([change, await compared()]).toEqual([change, { ok: true, private_marks: 0, differences: 0, error: undefined }]);
+        expect([change, openThere()]).toEqual([change, open.map(s => `${s}.md`)]);
+      }
+    });
   }, 600_000);
 });
