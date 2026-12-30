@@ -180,6 +180,7 @@ sync --dim
 relay --expired
 identity --apply
 recall --as-context
+engine --cached
 @think --source
 upgrade --slugs-file
 bootstrap --minimal
@@ -8854,7 +8855,6 @@ creds --content-root
 facts --dry-run
 embeddings --shm-mb
 book-mirror --patch
-engine --absolute-git-dir
 works --follow
 edge-proposals --json
 extract --timings
