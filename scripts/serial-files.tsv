@@ -3,6 +3,7 @@
 # Before adding a row, run: bash scripts/check-test-isolation.sh --as-parallel <file>  (docs/TESTING.md#when-to-quarantine-instead-of-fix)
 path	class	reason
 test/cloud-session-push.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, PATH and the cloud sandbox signals for the real hooks, bootstrap attach and the CLI push child
+test/embed-background-slug-target.serial.test.ts	R2	R2: mock.module(../src/core/embedding.ts) replaces modules for every file in the process; also mutates process.env.OPENAI_API_KEY (R1)
 test/fts-language-stamp.serial.test.ts	global-state	global-state: the search language is process-wide state (resetFtsLanguageCache); a real gbrain CLI child opens one on-disk PGLite brain in a temp GBRAIN_HOME
 test/git-gap-path-history-8693.serial.test.ts	global-state	global-state: spyOn hardenedGitStream export to count the bytes a real Git history walk streams; restored in finally
 test/query-expansion-deadline.serial.test.ts	global-state	global-state: configureGateway/resetGateway and the generateObject/generateText transport overrides are process-wide

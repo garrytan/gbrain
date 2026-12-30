@@ -930,6 +930,14 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   if (args.includes('--background')) {
     const { maybeBackground } = await import('../core/cli-options.ts');
     const { jobSpendAuthorization } = await import('../core/minions/spend-authorization.ts');
+    // `embed <slug> --background` must carry the positional slug into the job,
+    // the way --slugs/--all/--stale do. Without it the queued job has no
+    // target, so runEmbedCore throws "No embed target specified" and the
+    // worker dead-letters it after the operator was handed a job_id. The
+    // inline PGLite fallback reads the slug from args, so only the queued
+    // (non-PGLite) path lost it. The embed handler already reads opts.slug.
+    const { embedSlugTarget } = await import('./embed-slug-args.ts');
+    const backgroundSlug = args.some(a => ['--all', '--stale', '--slugs', '--held', '--facts', '--images'].includes(a)) ? undefined : embedSlugTarget(args);
     const backgrounded = await maybeBackground({
       engine,
       args,
@@ -948,6 +956,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
           noImages: cleanArgs.includes('--no-images'),
           dryRun: cleanArgs.includes('--dry-run'),
           slugs: slugsI >= 0 ? slugsAfter(cleanArgs, slugsI) : undefined,
+          ...(backgroundSlug ? { slug: backgroundSlug } : {}),
           sourceId: srcI >= 0 ? cleanArgs[srcI + 1] : undefined,
           // Background parity (D7): these four used to be silently DROPPED,
           // degrading the documented recovery command to a plain stale run.
