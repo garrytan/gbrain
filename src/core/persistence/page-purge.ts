@@ -35,6 +35,7 @@
 import { join } from 'node:path';
 import { redactKeptClaims } from './kept-claims.ts';
 import { blobsNoCopyNeeds, closeKeptDerived, dropKeptPages, keepPages } from './kept-pages.ts';
+import { passOn, settleDroppedFiles, sortDroppedFiles, type DroppedFile, type SortedFiles } from './stored-files.ts';
 import { noteErased } from './kept-orders.ts';
 import { purgedItemMarks, readAllAgain } from '../connectors/purged-item.ts';
 import { isConnectorSourceKind } from './connector-kinds.ts';
@@ -466,9 +467,9 @@ type SweptStore = typeof PURGE_SWEEP_STORES[number];
  * holds and receipts naming it or its rows, the query cache, the facts filed on or extracted from it, the slug stores,
  * the journal (the census of requests carrying its claims, its own requests, those recording its change reasons and its
  * add_timeline_entry receipts), its Git effects' commit notes, its file records and the generation ledger. Returns the
- * rows removed per store, the file blobs to delete after commit and whether the journal sweep covered every request.
+ * rows removed per store, the stored files to delete or to name after commit and whether the journal sweep covered every request.
  */
-export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; blobs: string[]; missingCaches: string[]; complete: boolean; closed: boolean; copies: Pick<PurgeMirrorIntent, 'copies' | 'cut'> }> {
+export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): Promise<{ removed: Record<string, number>; files: SortedFiles; missingCaches: string[]; complete: boolean; closed: boolean; copies: Pick<PurgeMirrorIntent, 'copies' | 'cut'> }> {
   const { sourceId, slug, pageId, requestId, factIds, takeIds, needles, reasons } = input;
   const closed = await keepFactReadersWithoutPages(tx, { ids: [Number(pageId)], shared: input.sharedFacts, closed: input.closed }); // this sweep takes the page's earlier slugs, which facts may name
   const allFactIds = input.derivedFactIds?.length ? [...new Set([...factIds, ...input.derivedFactIds])] : factIds;
@@ -535,26 +536,28 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
     complete = complete && census.complete && timelineRows.length <= timelineCap;
     if (has('persistence_effects')) removed.persistence_effects = await stripPageGitNotes(tx, sourceId, slug);
   }
-  const files = has('files') ? await tx.executeRaw<{ storage_path: string }>(`DELETE FROM files WHERE (page_id=$1 OR (page_id IS NULL AND page_slug=$2 AND (source_id=$3 OR source_id IS NULL)))
-    RETURNING storage_path`, [pageId, slug, sourceId]) : [];
+  const files = has('files') ? await tx.executeRaw<DroppedFile>(`DELETE FROM files WHERE (page_id=$1 OR (page_id IS NULL AND page_slug=$2 AND (source_id=$3 OR source_id IS NULL)))
+    RETURNING storage_path AS path, metadata, content_hash`, [pageId, slug, sourceId]) : [];
   if (has('files')) removed.files = files.length;
   if (has('derived_generations') && has('derived_generation_items')) {
     const gen = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, sourceId, { slug });
     removed.derived_generation_items = (removed.derived_generation_items ?? 0) + gen.derived_generation_items;
     removed.derived_generations = (removed.derived_generations ?? 0) + gen.derived_generations;
   }
-  let blobs = files.map(f => f.storage_path).filter(Boolean), keys: Pick<PurgeMirrorIntent, 'copies' | 'cut'> = {};
+  let dropped = files, keys: Pick<PurgeMirrorIntent, 'copies' | 'cut'> = {};
   if (has('kept_pages')) {
     if (!input.keepCopy) {
       const copies = await dropKeptPages(tx, sourceId, { slugs: [slug], pageIds: [pageId] });
       keys = { ...(copies.dropped.length ? { copies: copies.dropped } : {}), ...(copies.cut.length ? { cut: copies.cut } : {}) };
       removed.kept_pages = copies.copies;
       removed.kept_page_rows = copies.rows + await redactKeptClaims(tx, sourceId, input.derivedTombstonedClaims ?? []);
-      blobs.push(...copies.blobs);
+      dropped = [...files, ...copies.files];
     }
-    blobs = await blobsNoCopyNeeds(tx, blobs);
+    const free = new Set(await blobsNoCopyNeeds(tx, dropped.map(file => file.path)));
+    await passOn(tx, dropped.filter(file => !free.has(file.path)));
+    dropped = dropped.filter(file => free.has(file.path));
   }
-  return { removed, blobs, missingCaches, complete, closed, copies: keys };
+  return { removed, files: sortDroppedFiles(dropped), missingCaches, complete, closed, copies: keys };
 }
 
 /**
@@ -692,7 +695,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const sweptSet = new Set(prepared.needles);
   const lateNeedles = needles.filter(n => !sweptSet.has(n));
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
-  const { removed, blobs, missingCaches, complete, closed, copies } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
+  const { removed, files, missingCaches, complete, closed, copies } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
@@ -741,7 +744,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       ...(missingCaches.length ? { missing_caches: missingCaches } : {}),
       ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}),
       derived: { ...derived, truncated: derivedFrom.truncated },
-      blobs } };
+      ...files } };
   // Validate target count and terminal_reservation BEFORE writing the out-of-transaction purge mirror intent.
   if (derivedScrub.rewrittenPages.length) {
     assertDerivedPurgeEffectsFit(row, derivedScrub.rewrittenPages, retention, derivedScrub.strippedRows, outcome);
@@ -767,42 +770,8 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   return outcome;
 }
 
-/** Deletes stored files after the rows that named them are gone; returns the paths it could not delete. */
-export async function deleteStoredFiles(ctx: Pick<OperationContext, 'engine' | 'config'>, paths: readonly string[]): Promise<string[]> {
-  const remaining: string[] = [];
-  if (!paths.length) return remaining;
-  try {
-    const { createStorage, settingsStorage } = await import('../storage.ts');
-    const embedded = isEmbeddedEngine(ctx.engine);
-    const mountRefusal = embedded ? null : (await import('../brain-storage.ts')).mountStorageRefusal('purge');
-    if (mountRefusal) throw mountRefusal;
-    const storage = embedded ? await settingsStorage(ctx.engine)
-      : await createStorage((ctx.config as { storage?: unknown } | undefined)?.storage as never);
-    if (!storage) throw new Error('This engine was opened with no settings.storage.');
-    for (const path of paths) {
-      try {
-        if (embedded && !(await storage.exists(path))) { remaining.push(path); continue; }
-        await storage.delete(path);
-      } catch { remaining.push(path); }
-    }
-  } catch { return [...paths]; }
-  return remaining;
-}
-
 /**
- * Deletes a purged page's attached files from the file storage, except one another page has attached or an owner-only copy
- * needs since, and records which are left, for `--status`.
- */
-export async function deletePurgedFiles(ctx: Pick<OperationContext, 'engine' | 'config'>, request: string | null, paths: string[]): Promise<string[]> {
-  if (!paths.length) return [];
-  const used = await listFilesInUse(ctx.engine.executeRaw.bind(ctx.engine), paths);
-  const remaining = await deleteStoredFiles(ctx, await blobsNoCopyNeeds(ctx.engine, paths.filter(at => !used.includes(at))));
-  if (request) await (await import('../facts/purge-verify.ts')).saveAttachedFilesLeft(ctx.engine, request, remaining);
-  return remaining;
-}
-
-/**
- * After commit: delete the purged page's stored blobs (any that remain are listed by storage path), then build the
+ * After commit: delete the files attached to the purged page from the storage and name those that stay, then build the
  * store-by-store receipt the fact purge returns: residuals first, every swept inventory store with a status.
  */
 export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'config' | 'remote'>, result: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -812,7 +781,7 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
     const kept = await describeKeptFacts(ctx.engine, ids as number[], ctx.remote);
     result = kept.length ? { ...rest, kept_facts: kept } : rest;
   }
-  const { attachedFilesLeft, attachedFilesTried, PAGE_PURGE_RECEIPT_NOTE, purgeCompletion, verifyPagePurge } = await import('../facts/purge-verify.ts'), { queuedWorkFinisher } = await import('../facts/purge.ts');
+  const { PAGE_PURGE_RECEIPT_NOTE, purgeCompletion, readPurgedFiles, savePurgedFiles, verifyPagePurge } = await import('../facts/purge-verify.ts'), { queuedWorkFinisher } = await import('../facts/purge.ts');
   const sourceId = String(result.source_id), slug = String(result.slug), key = `${sourceId}:${String(result.request_id)}`;
   // A same-id replay in this process returns what the purge call returned (blobs and verification are not re-run).
   const finished = purgeReceipts.get(key);
@@ -822,19 +791,24 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   }
   const request = (await ctx.engine.readDeletePageRequest(sourceId, String(result.request_id)))?.id ?? null;
   await queuedWorkFinisher(ctx, false)(sourceId, request);
-  const purge = (result.purge ?? {}) as { blobs?: string[]; removed?: Record<string, number>; hidden_derived_pages?: HeldDerivedPagesNotice; hidden_derived_pages_compact?: CompactHeldDerivedPagesNotice };
+  const purge = (result.purge ?? {}) as Partial<SortedFiles> & { removed?: Record<string, number>; hidden_derived_pages?: HeldDerivedPagesNotice; hidden_derived_pages_compact?: CompactHeldDerivedPagesNotice };
   // A repeat in another process deletes nothing: a file at that path may be another page's now.
-  const remaining = request && await attachedFilesTried(ctx.engine, request) ? await attachedFilesLeft(ctx.engine, request, purge.blobs ?? []) : await deletePurgedFiles(ctx, request, purge.blobs ?? []);
+  let files = await readPurgedFiles(ctx.engine, request, purge);
+  if (!files.tried) {
+    files = { ...files, ...await settleDroppedFiles(ctx, sourceId, files.sorted) };
+    if (request) await savePurgedFiles(ctx.engine, request, files);
+  }
   const context = purgeContext.get(key) ?? null;
   const hiddenDerivedNotice = context?.heldDerivedPages?.length
     ? formatHeldDerivedPagesNotice(context.heldDerivedPages)
     : unpackCompactHeldDerivedPages(purge.hidden_derived_pages_compact) ?? purge.hidden_derived_pages ?? null;
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
-    blobsRemaining: remaining, context, hiddenDerivedPages: hiddenDerivedNotice });
+    blobsRemaining: files.left, filesKept: files.kept, context, hiddenDerivedPages: hiddenDerivedNotice });
   purgeContext.delete(key);
   const { hidden_derived_pages_compact: _compact, ...purgeRest } = purge;
   // `residuals` stays the delete_page prose string; the store-by-store receipt (same shape as purge_fact's) rides as `receipt`.
-  const extra = { receipt, purge: { ...purgeRest, ...(hiddenDerivedNotice ? { hidden_derived_pages: hiddenDerivedNotice } : {}), blobs_deleted: (purge.blobs?.length ?? 0) - remaining.length, blobs_remaining: remaining } };
+  const extra = { receipt, purge: { ...purgeRest, ...(hiddenDerivedNotice ? { hidden_derived_pages: hiddenDerivedNotice } : {}), blobs_deleted: files.sorted.blobs.length - files.left.length, blobs_remaining: files.left,
+    blobs_kept: files.kept.stored, folder_files: files.kept.folder } };
   purgeReceipts.set(key, extra);
   while (purgeReceipts.size > PURGE_CONTEXT_LIMIT) purgeReceipts.delete(purgeReceipts.keys().next().value!);
   return withPurgeAnswer({ ...result, ...extra }, { ...receipt, next: (receipt.next as string[]).filter(step => step !== PAGE_PURGE_RECEIPT_NOTE) });
@@ -844,7 +818,7 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
 function withPurgeAnswer(result: Record<string, unknown>, answer: Record<string, unknown> | null): Record<string, unknown> {
   if (!answer || answer.completion === undefined) return result;
   const own = answer.next as string[] | undefined ?? [];
-  return { ...result, ...Object.fromEntries(['page_deleted', 'text_elsewhere', 'completion', 'exit_code', 'message', 'incomplete_reason', 'waiting', 'last_commit', 'staged', 'not_checked'].filter(key => answer[key] !== undefined).map(key => [key, answer[key]])), ...(own.length ? { next: own } : {}) };
+  return { ...result, ...Object.fromEntries(['page_deleted', 'text_elsewhere', 'completion', 'exit_code', 'message', 'incomplete_reason', 'kept_files', 'waiting', 'last_commit', 'staged', 'not_checked'].filter(key => answer[key] !== undefined).map(key => [key, answer[key]])), ...(own.length ? { next: own } : {}) };
 }
 
 export const PAGE_PURGE_TOMBSTONES_SQL = 'SELECT content_hash,slug FROM page_purges WHERE source_id=$1 ORDER BY purged_at DESC LIMIT $2';
