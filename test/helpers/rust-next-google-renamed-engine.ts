@@ -79,13 +79,15 @@ describe.skipIf(!PROGRAM)('contacts that Google renames while the brain is on th
 
   test('after the way back each has one page, what was purged stays away and what Google deletes goes', async () => {
     await purge('people/purged-example');
+    await ok(['put', 'people/purged-example', '--source', 'people'], '---\ntype: person\ntitle: Mine\ngoogle_contact_id: people/c3\n---\n\nMy own page after the purge.\n');
     people.all = called('Third');
     people.changed = people.all.map((c, i) => (NAMES[i] === 'Deleted' ? { resourceName: c.resourceName, metadata: { deleted: true } } : c));
     await sync();
-    expect(await slugs()).toEqual(['people/about-noted', 'people/closed-third', 'people/noted-third', 'people/untouched-third']);
+    expect(await slugs()).toEqual(['people/about-noted', 'people/closed-third', 'people/noted-third', 'people/purged-example', 'people/untouched-third']);
     const noted = await page('people/noted-third');
     expect([noted.split('My note on noted.').length, noted.includes('title: Noted Third')], noted).toEqual([2, true]);
     expect(await page('people/closed-third')).toContain('visibility: private');
     expect(await page('people/about-noted')).toContain('My own page about them.');
+    expect(await page('people/purged-example')).toContain('My own page after the purge.');
   }, 120_000);
 });
