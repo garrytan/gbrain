@@ -663,7 +663,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     process.exit(1);
   }
 
-  const files = collectFiles(dir);
+  const files = collectFiles(dir).filter(f => !isRedirectBreadcrumb(f));
   if (dryRun) {
     for (const f of files) { console.log(`  Would sync: ${relative(dir, f)}`); }
     console.log(`Dry run: ${files.length} file(s) would be synced from ${dir}. (no side effects)`);
