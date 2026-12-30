@@ -953,7 +953,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     const toTurn = (msg: GeminiMessage): TranscriptMessage | null => {
       const turnText = msg.type === 'user' || msg.type === 'gemini' ? extractMessageText(msg) : '';
       if (!turnText) return null;
-      const timestamp = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
+      const timestamp = utcTimestamp(msg.timestamp);
       return { role: msg.type === 'user' ? 'user' : 'assistant', timestamp, text: turnText };
     };
     const summaries = log.loneSummaries();

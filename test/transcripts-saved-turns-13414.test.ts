@@ -108,7 +108,7 @@ describe('lining up a saved page with a shorter chat file', () => {
       expect(texts(again(both, chat([ask, short], 'chatgpt')))).toEqual([ask.text, short.text, long, 'And the spacing?']);
     }
     // A message without a time borrows its neighbour's, and Grok's own times move: neither says it is the same answer.
-    for (const [agent, extra, timestamp] of [['chatgpt', undefined, undefined], ['grok', GROK, at(1)]] as const) {
+    for (const [agent, extra, timestamp] of [['chatgpt', undefined, ''], ['grok', GROK, at(1)]] as const) {
       const now = chat([ask, { ...short, timestamp, text: long }], agent, extra);
       const kept = again(bodies(chat([ask, { ...short, timestamp: at(0) }], agent, extra)), now)!;
       expect(texts(kept)).toEqual([ask.text, short.text, long]);

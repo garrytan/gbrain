@@ -72,6 +72,11 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await unclear(log)).toBe(0);
   });
 
+  test('a message without a time does not get the time the chat began (#15021)', async () => {
+    const untimed = (m: Message) => ({ id: m.id, type: m.type, content: m.content });
+    expect(await turns([early[0]!, untimed(early[1]!)])).toEqual([[at(1), 'user', 'Summarize the roadmap.'], ['', 'assistant', 'Milestone 1 ships next week.']]);
+  });
+
   test('through 0.63, which wrote the new history as one list, again on every resume', async () => {
     const log = [...live(early), { $set: { messages: compressed, lastUpdated: at(20) } }, ...live(next), { $set: { messages: [...compressed, ...next] } }];
     expect(await turns(log)).toEqual(said([...early, ...next]));
