@@ -102,15 +102,21 @@ fn is_holding(slug: &str) -> bool {
 /// A day long gone, for a claim that is struck out and says nowhere since when.
 const LONG_AGO: &str = "0001-01-01";
 
+/// Shipped GBrain lets a page name its readers. Here only its owner reads one that does, also if it says that it's for everybody.
+const READERS: &str = "readable_by";
+fn says_who_reads(fields: &Map<String, Value>) -> bool {
+    let is_it = |k: &String| k == READERS || k.eq_ignore_ascii_case("visibility");
+    fields.keys().any(is_it)
+}
 /// Whether its fields say that it's private or for everybody.
 fn visibility(fields: &Map<String, Value>) -> Result<Option<bool>, String> {
     let mut all = fields
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("visibility"));
     match all.next().map(|(k, v)| (&k[..], v.as_str(), v)) {
-        None => Ok(None),
+        None => Ok(fields.contains_key(READERS).then_some(true)),
         Some(("visibility", Some(v @ ("private" | "world")), _)) if all.next().is_none() => {
-            Ok(Some(v == "private"))
+            Ok(Some(v == "private" || fields.contains_key(READERS)))
         }
         // Taking it for "not private" would open the page.
         Some((_, _, v)) => Err(format!(
@@ -133,14 +139,12 @@ fn page(source: &str, path: &str, bytes: &[u8]) -> Result<Option<Text>, String> 
     };
     fields.remove("slug");
     let (title, kind) = (text(fields.remove("title")), text(fields.remove("type")));
-    if slug::is_note(path)
-        && title.is_empty()
-        && kind.is_empty()
-        && !fields.keys().any(|k| k.eq_ignore_ascii_case("visibility"))
-    {
+    if slug::is_note(path) && title.is_empty() && kind.is_empty() && !says_who_reads(&fields) {
         return Ok(None);
     }
-    visibility(&fields)?;
+    if visibility(&fields)? == Some(true) {
+        fields.insert("visibility".into(), "private".into());
+    }
     if let Some(tags) = fields
         .remove("tags")
         .map(|t| tags(&t))

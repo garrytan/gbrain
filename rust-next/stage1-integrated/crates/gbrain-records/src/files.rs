@@ -716,6 +716,9 @@ impl Writer<'_> {
                     }
                     let mut now = text.content;
                     now.page.path.clone_from(&r.path);
+                    if self.access.is_closed(source, &r.slug) {
+                        stay_private(&mut now.page);
+                    }
                     let from = r.from.filter(|f| moved.contains(f));
                     out.push(File {
                         from: from.map(|f| slug_of[&f].clone()).filter(|f| *f != r.slug),

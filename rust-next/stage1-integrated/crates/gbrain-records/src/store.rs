@@ -622,11 +622,11 @@ impl<T: Tables> Reader<T> {
             rows.into_iter().map(|r| r.1)
         }
         let members = all(self.children::<Member>(STORE)?);
-        Ok(Access {
-            members: members.map(|m: Member| (m.id.clone(), m)).collect(),
-            sources: all(self.children::<Source>(STORE)?).collect(),
-            settings: self.get::<Settings>(STORE, 0)?.unwrap_or_default(),
-        })
+        Ok(Access::new(
+            members.map(|m: Member| (m.id.clone(), m)).collect(),
+            all(self.children::<Source>(STORE)?).collect(),
+            self.get::<Settings>(STORE, 0)?.unwrap_or_default(),
+        ))
     }
 }
 
