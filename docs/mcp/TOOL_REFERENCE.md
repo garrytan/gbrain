@@ -300,7 +300,7 @@ Read a page by slug (supports optional fuzzy matching). Slug aliases left by ren
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
-| `slug` (required) | string | starter | Page slug |
+| `slug` (required) | string \| string[] | starter | Page slug |
 | `fuzzy` | boolean | full only | Enable fuzzy slug resolution (default: false) |
 | `include_content` | boolean | starter | Include the canonical serialized `content` field (frontmatter + body + timeline sentinel) for lossless get→edit→put_page round-trips. Default false. An agent gets the page text once: with this set, compiled_truth and timeline are left out, because `content` holds both. gbrain's own CLI and a host with `mcp.result_rows: full` get every field. |
 | `content_only` | boolean | full only | With include_content: true, return only the round-trip fields: `slug`, `source_id`, `type`, `title`, `revision`, `tags` and `content` (plus `deleted_at`, `resolved_slug`, `content_flag`, `file_held` and `timeline_entries` when they apply), without the page's other metadata. Ignored without include_content. To write back, send `content` to put_page with this `source_id` and `revision` as expected_revision: on a multi-source brain the same slug can live in several sources, and a write without source_id goes to your default source. |
@@ -314,7 +314,7 @@ Read a page by slug (supports optional fuzzy matching). Slug aliases left by ren
 | `view` | string (`read`, `markdown`) | starter (callable) | markdown: page the round-trip content. |
 | `outline_from` | number | starter (callable) | Outline next_from_index. |
 | `section` | string | starter | Only the section under this heading (case-insensitive, first match), with `heading_path`, `line_start`, `line_end`, `edit_target` (stored byte range + revision when safe for this caller), and `duplicate_headings_count` when more than one matching heading exists. Advertised on core, starter, and full. |
-| `grep` | string | starter (callable) | Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner `a\|b` also matches either side, listed in `grep.alternatives`), with line numbers and `total_matches`. Accepted on the starter surface; advertised on full. |
+| `grep` | string | starter | Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner `a\|b` also matches either side, listed in `grep.alternatives`), with line numbers and `total_matches`. Accepted on the starter surface; advertised on full. |
 | `context` | number | starter (callable) | Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5). |
 | `include_deleted` | boolean | full only | Surface soft-deleted pages with deleted_at populated (default: false). Used by restore workflows. Full surface only: a starter caller that passes it is refused (`param_not_on_surface`). |
 | `include_timeline_entries` | boolean | full only | Also return `timeline_entries`, the page's timeline rows (the same rows and filtering as get_timeline for this caller). Default false to keep the payload small. |

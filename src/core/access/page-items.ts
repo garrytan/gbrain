@@ -39,6 +39,25 @@ export function keepRoomBody<T extends object>(result: T, strips: () => Promise<
   Object.defineProperty(result, ROOM_BODY, { value: strips, enumerable: false });
   return result;
 }
+/** keepRoomBody for an answer over many pages: the check of each of its `pages`, in order. */
+export function keepRoomBodies<T extends object>(result: T, strips: Array<(() => Promise<boolean>) | undefined>): T {
+  Object.defineProperty(result, ROOM_BODY, { value: strips, enumerable: false });
+  return result;
+}
+export function roomBodyOf(result: object): (() => Promise<boolean>) | undefined {
+  const strips = (result as Record<symbol, unknown>)[ROOM_BODY];
+  return typeof strips === 'function' ? strips as () => Promise<boolean> : undefined;
+}
+/** The page slots of a get_page answer: one page, or each of `pages`. */
+export function bodyPageSlots(r: unknown, src: string, original: unknown): Array<Slot | null> {
+  if (!isObj(r) || !Array.isArray(r.pages)) return [bodyPageSlot(r, src, original)];
+  const strips = isObj(original) ? arr((original as Record<symbol, unknown>)[ROOM_BODY]) : [];
+  return r.pages.map((page, i) => {
+    const slot = pageSlot(page, str(r.source_id) ?? src);
+    if (slot && typeof strips[i] === 'function') slot.bodyStrips = strips[i] as () => Promise<boolean>;
+    return slot;
+  });
+}
 /** The page slot of a get_page result, with its body check (keepRoomBody) when it has one. */
 export function bodyPageSlot(r: unknown, src: string, original: unknown): Slot | null {
   const slot = pageSlot(r, src);

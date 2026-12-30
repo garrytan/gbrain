@@ -55,7 +55,7 @@ const V1_DEFERRED_OPS: readonly string[] = ['capture', 'extract_facts', 'list_wr
  * v5 leave them out and every later version lists them; an attested call is refused them either way.
  */
 const DEFERRED_AFTER_V5: ReadonlySet<string> = new Set(['promote_guest_note', 'learned_keep', 'learned_undo', 'household_add', 'household_mark', 'log_action', 'policy_reserve', 'correct', 'save_scoped_correction']);
-/** Tool text v3 to v5 published before it changed, frozen: GST-3256 added phone numbers to whois; GST-3338 said query's autocut is off by default; GST-3786 said get_page grep's a|b matches either side; GST-4959 tightened tool/param copy for schema budget; GST-4960 trimmed context_pack text and widened entities to array or CSV; context_pack's include_private now says what false does. */
+/** Tool text v3 to v5 published before it changed, frozen: GST-3256 added phone numbers to whois; GST-3338 said query's autocut is off by default; GST-3786 said get_page grep's a|b matches either side; GST-4959 tightened tool/param copy for schema budget; GST-4960 trimmed context_pack text and widened entities to array or CSV; context_pack's include_private now says what false does; GBRA-2403: get_page reads many pages in one call. */
 const V5_SOURCE_IDS_DESC = 'Narrow to these sources (omit or [] for all you can read).';
 export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record<string, string> }> = {
   whois: {
@@ -81,14 +81,18 @@ export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record
     },
   },
   volunteer_context: { params: { source_ids: V5_SOURCE_IDS_DESC } },
-  get_page: { params: { grep: 'Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches.', section: 'Only the section under this heading (case-insensitive, first match), with its heading_path.', context: 'Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).' } },
+  get_page: {
+    description: 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.',
+    params: { grep: 'Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches.', section: 'Only the section under this heading (case-insensitive, first match), with its heading_path.', context: 'Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).' },
+  },
   context_pack: {
     description: 'Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.',
     params: { budget_tokens: 'Token budget; cards pack first.', include_private: 'Local trusted callers only.' },
   },
 };
-/** Param JSON Schemas v3 to v5 published before their type widened (GST-4960: context_pack.entities gained string[]). */
+/** Param JSON Schemas v3 to v5 published before their type widened (GST-4960: context_pack.entities gained string[]; GBRA-2403: get_page.slug too). */
 export const V5_PARAM_SCHEMAS: Record<string, Record<string, Record<string, unknown>>> = {
+  get_page: { slug: { type: 'string', description: 'Page slug.' } },
   context_pack: { entities: { type: 'string', description: 'Comma-separated names or slugs (max 8).' } },
 };
 /** Catalogue summaries v1 published before they changed, frozen. */

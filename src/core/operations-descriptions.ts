@@ -251,7 +251,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
       ? ' Edit: include_content:true, `content` to put_page, or edit_page.'
       : c('put_page') ? ' Edit: include_content:true, `content` to put_page.'
       : c('edit_page') ? ' Edit: edit_page.' : '';
-    return 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep).' + edit + ' >256 KB: outline+window, then `next`.';
+    return 'Read a page, or many in one call; `section`/`grep` reads one part of each. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep).' + edit + ' >256 KB: outline+window, then `next`.';
   },
   put_page: c => {
     const head = c('get_page')
