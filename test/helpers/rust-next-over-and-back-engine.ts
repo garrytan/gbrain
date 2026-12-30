@@ -294,12 +294,15 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
   test('only the row of a replaced fact is struck out here, and one that can\'t be is told every time', async () => {
     const home = await brain();
     const ok = async (args: string[], stdin = '') => { const { code, out, err } = await gbrain(home, args, stdin); expect(code, `${args.join(' ')}\n${out}\n${err}`).toBe(0); return out; };
-    for (const [slug, fact, visibility] of [['notes/twice', 'The kiln is hot', 'world'], ['notes/leaves', 'The kiln is cold', 'private'], ['notes/torn', 'The kiln is new', 'private'], ['notes/shut', 'The flue is open', 'world'], ['notes/shut', 'The flue is old', 'private']] as const) {
+    for (const [slug, fact, visibility] of [['notes/twice', 'The kiln is hot', 'world'], ['notes/leaves', 'The kiln is cold', 'private'], ['notes/torn', 'The kiln is new', 'private'], ['notes/shut', 'The flue is open', 'world'], ['notes/shut', 'The flue is old', 'private'], ['notes/split', 'The flue is long', 'private']] as const) {
       if (fact !== 'The flue is old') await ok(['put', slug, '--source', 'default'], `# ${slug}\n\nAbout a kiln.\n`);
       await ok(['remember', fact, '--entity', slug, '--provenance', 'chat', '--visibility', visibility, '--source-id', 'default']);
     }
     // It was made private, and its row still says otherwise.
     await sql(home, "UPDATE facts SET visibility = 'private' WHERE fact = 'The flue is open'");
+    // So was this one, in a second table of its page.
+    await sql(home, `UPDATE pages SET timeline = $1 WHERE slug = 'notes/split'`, ['<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 2 | The flue is wide | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->']);
+    await sql(home, "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, confidence) VALUES ('default', 'notes/split', 'The flue is wide', 'fact', 'private', 'chat', 'notes/split', 2, 1.0)");
     // The same words again, in no row of the page.
     await sql(home, "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence) VALUES ('default', 'notes/twice', 'The kiln is hot', 'fact', 'world', 'mail', 'notes/twice', 0.9)");
     const torn = await sql(home, "UPDATE pages SET compiled_truth = replace(compiled_truth, '<!--- gbrain:facts:end', E'Who wrote this?\\n<!--- gbrain:facts:end') WHERE slug = 'notes/torn' RETURNING compiled_truth AS text");
@@ -314,7 +317,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(loose).toHaveLength(1);
     const instead = (fact: string, id: unknown, more: Row) => on('remember', { source_id: 'default', fact, provenance: 'chat', replaces: String(id), ...more });
     expect(await instead('The oven is hot', loose[0]!.id, { entity: 'notes/other', share: true })).toMatchObject({ status: 'superseded' });
-    for (const [was, now] of [['The kiln is cold', 'The oven is cold'], ['The kiln is new', 'The oven is new'], ['The flue is old', 'The oven is clean']] as const) expect(await instead(now, facts.find(f => f.fact === was)!.id, { visibility: 'private' })).toMatchObject({ status: 'superseded' });
+    for (const [was, now] of [['The kiln is cold', 'The oven is cold'], ['The kiln is new', 'The oven is new'], ['The flue is old', 'The oven is clean'], ['The flue is long', 'The oven is dark']] as const) expect(await instead(now, facts.find(f => f.fact === was)!.id, { visibility: 'private' })).toMatchObject({ status: 'superseded' });
     await remove('notes/leaves');
     stop(home);
     for (let i = 0; i < 2; i++) {
@@ -323,15 +326,16 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     }
     const done = await back(home);
     expect(done.code, done.err).toBe(0);
+    expect(readFileSync(join(home, '.gbrain', 'moved-back', 'held.md'), 'utf8')).toContain('default/notes/split: its facts table here still has what was replaced on the Rust engine: "The flue is long"');
     // A deleted page stays as it is, and he is told what restoring it does.
     expect(done.err).toContain('default/notes/leaves: its facts table here still has what was replaced on the Rust engine: "The kiln is cold". It is deleted.');
     expect((await sql(home, "SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE slug = 'notes/leaves'"))[0]!.deleted).toBe(true);
     const valid = async () => (await sql(home, "SELECT fact, source FROM facts WHERE expired_at IS NULL AND fact ~ '^The (kiln|oven) is' ORDER BY fact")).map(f => [f.fact, f.source]);
-    const all = [['The kiln is hot', 'chat'], ['The oven is clean', 'chat'], ['The oven is cold', 'chat'], ['The oven is hot', 'chat'], ['The oven is new', 'chat']];
+    const all = [['The kiln is hot', 'chat'], ['The oven is clean', 'chat'], ['The oven is cold', 'chat'], ['The oven is dark', 'chat'], ['The oven is hot', 'chat'], ['The oven is new', 'chat']];
     expect(await valid()).toEqual(all);
     for (const slug of ['notes/twice', 'notes/shut']) await ok(['append', slug, '--source', 'default'], 'It cools.\n');
     expect(await valid()).toEqual(all);
-    expect(await sql(home, "SELECT DISTINCT visibility FROM facts WHERE fact = 'The flue is open'")).toEqual([{ visibility: 'private' }]);
+    expect(await sql(home, "SELECT DISTINCT visibility FROM facts WHERE fact IN ('The flue is open', 'The flue is wide')")).toEqual([{ visibility: 'private' }]);
   }, 300_000);
 
   test('killed anywhere, the same command finishes it', async () => {

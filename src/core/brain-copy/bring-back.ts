@@ -243,12 +243,13 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     if (!p) continue;
     try {
       const mine = await engine.executeRaw<Raw>("SELECT row_num, fact FROM facts WHERE (source_id, source_markdown_slug) = ($1, $2) AND row_num IS NOT NULL AND visibility = 'private'", [at.source, at.slug]);
-      const content = withoutRows(await reading(tx => wholeFile(tx, p)), facts, mine, at.slug);
+      const whole = await reading(tx => wholeFile(tx, p)), isOne = whole.split(FACTS_FENCE_BEGIN).length <= 2;
+      const content = isOne ? withoutRows(whole, facts, mine, at.slug) : whole;
       if (content === undefined) continue;
       const said = `its facts table here still has what was replaced on the Rust engine: ${facts.map(f => `"${s(f.fact)}"`).join(', ')}`;
       if (at.deleted) brought.differences.push({ name, how: `${said}. It is deleted. If you restore it, that is valid again until you forget it`, what: 'note' });
-      // Its file is the owner's, and only he changes what is in Git.
-      else if (git.has(at)) brought.differences.push({ name, how: `${said}. The next save of the page makes that valid again, so strike its row out in the page's file, or forget it`, what: 'held' });
+      // Its file is the owner's, and only he changes what is in Git. Of two tables, nobody can say which row is meant.
+      else if (git.has(at) || !isOne) brought.differences.push({ name, how: `${said}. The next save of the page makes that valid again, so strike its row out in the page's file, or forget it`, what: 'held' });
       else await save('put_page', at, { content, force: true, allow_empty: true });
     } catch (e) {
       if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
