@@ -241,17 +241,11 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const at = await named({ source: s(facts[0]!.source_id), slug: s(facts[0]!.source_markdown_slug) });
     const p = at && await read(at.id);
     if (!p) continue;
-    // Its file is gone and stays so. The note strikes the row once somebody restores the page. Not while another fact about the same one says the same.
-    if (at.deleted) {
-      const over = await engine.executeRaw<FiledWithdrawal>(`SELECT DISTINCT f.visibility, COALESCE(f.entity_slug, f.source_markdown_slug) AS subject, gbrain_fact_fingerprint(f.fact) AS fact_hash, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS withdrawn_on
-        FROM facts f WHERE f.id = ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id = f.source_id AND o.expired_at IS NULL AND o.id <> ALL($2::bigint[]) AND o.visibility = f.visibility
-          AND COALESCE(o.entity_slug, o.source_markdown_slug) = COALESCE(f.entity_slug, f.source_markdown_slug) AND gbrain_fact_fingerprint(o.fact) = gbrain_fact_fingerprint(f.fact))`, [facts.map(f => n(f.id)), ended]);
-      await writeRows(engine, tx => insertWithdrawals(tx, at.source, over));
-      continue;
-    }
     try {
       const content = withoutRows(await reading(tx => wholeFile(tx, p)), facts, at.slug);
-      if (content !== undefined) await save('put_page', at, { content, force: true, allow_empty: true });
+      if (content === undefined) continue;
+      if (!at.deleted) await save('put_page', at, { content, force: true, allow_empty: true });
+      else brought.differences.push({ name, how: `it is deleted, and its facts table still has what was replaced on the Rust engine: ${facts.map(f => `"${s(f.fact)}"`).join(', ')}. If you restore the page, that is valid again until you forget it`, what: 'note' });
     } catch (e) {
       if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
       brought.differences.push({ name, how: `its facts table still has a fact that was replaced on the Rust engine, and this brain can't change it: ${e.message}`, what: 'held' });
@@ -447,14 +441,17 @@ function withPrivateCells(file: string, mine: ReadonlySet<string>, open: Readonl
   if (!said.facts.some(f => f.visibility === 'world' && isPrivate(f))) return file;
   return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isPrivate(f) ? { ...f, visibility: 'private' as const } : f))));
 }
-/** The file with the rows of these facts struck out. `undefined`: none of them is open. */
+/** The file with the rows of these facts struck out, and for the fact's own readers whatever the row says. `undefined`: none of them is open. */
 function withoutRows(file: string, facts: Raw[], slug: string): string | undefined {
   const said = factsIn(file, slug);
-  const isOver = (f: (typeof said.facts)[number]) => f.active && facts.some(o => n(o.row_num) === f.rowNum && plain(o.fact) === plain(f.claim));
-  if (!said.facts.some(isOver)) return undefined;
+  const over = (f: (typeof said.facts)[number]) => (f.active ? facts.find(o => n(o.row_num) === f.rowNum && plain(o.fact) === plain(f.claim)) : undefined);
+  if (!said.facts.some(over)) return undefined;
   assertFenceRewritable('facts', said);
   const today = new Date().toISOString().slice(0, 10);
-  return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => (isOver(f) ? { ...f, active: false, validUntil: f.validUntil && f.validUntil < today ? f.validUntil : today, context: ['superseded on the Rust engine', f.context].filter(Boolean).join(' | ') } : f))));
+  return replaceOrInsertFactsFence(file, renderFactsTable(said.facts.map(f => {
+    const was = over(f);
+    return was ? { ...f, active: false, visibility: was.visibility === 'world' ? f.visibility : 'private' as const, validUntil: f.validUntil && f.validUntil < today ? f.validUntil : today, context: ['superseded on the Rust engine', f.context].filter(Boolean).join(' | ') } : f;
+  })));
 }
 const factsIn = (text: string, slug: string) => parseFactsFenceFor(text, { slug });
 

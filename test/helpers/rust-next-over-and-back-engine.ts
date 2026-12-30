@@ -291,7 +291,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await expectLoose(home);
   }, 300_000);
 
-  test('only the row of a replaced fact is struck out here, also on a deleted page, and one that can\'t be is told every time', async () => {
+  test('only the row of a replaced fact is struck out here, and one that can\'t be is told every time', async () => {
     const home = await brain();
     const ok = async (args: string[], stdin = '') => { const { code, out, err } = await gbrain(home, args, stdin); expect(code, `${args.join(' ')}\n${out}\n${err}`).toBe(0); return out; };
     for (const [slug, fact, visibility] of [['notes/twice', 'The kiln is hot', 'world'], ['notes/leaves', 'The kiln is cold', 'private'], ['notes/torn', 'The kiln is new', 'private']] as const) {
@@ -321,12 +321,13 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     }
     const done = await back(home);
     expect(done.code, done.err).toBe(0);
+    // A deleted page stays as it is, and he is told what restoring it does.
+    expect(done.err).toContain('default/notes/leaves: it is deleted, and its facts table still has what was replaced on the Rust engine: "The kiln is cold"');
+    expect((await sql(home, "SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE slug = 'notes/leaves'"))[0]!.deleted).toBe(true);
     const valid = async () => (await sql(home, "SELECT fact, source FROM facts WHERE expired_at IS NULL AND fact ~ '^The (kiln|oven) is' ORDER BY fact")).map(f => [f.fact, f.source]);
     const all = [['The kiln is hot', 'chat'], ['The oven is cold', 'chat'], ['The oven is hot', 'chat'], ['The oven is new', 'chat']];
     expect(await valid()).toEqual(all);
-    await ok(['restore', 'notes/leaves', '--force', '--source', 'default']);
     await ok(['append', 'notes/twice', '--source', 'default'], 'It cools.\n');
-    await ok(['append', 'notes/leaves', '--source', 'default'], 'It cools.\n');
     expect(await valid()).toEqual(all);
   }, 300_000);
 
