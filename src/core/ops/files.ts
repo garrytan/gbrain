@@ -218,7 +218,7 @@ const file_upload: Operation = {
       await releaseUnboundOwnerClaim(ctx.engine, claimRollback);
       rethrowCapabilityRefusal(dbErr);
       // Rollback only a brand-new exclusive object that no concurrent adopter recorded in files.
-      if (uploadedNewObject) await takeBackUpload(ctx.engine, storage, storagePath);
+      if (uploadedNewObject) await takeBackUpload(ctx.engine, storage, storagePath, hash);
       throw dbErr;
     }
     if (!written.length) {

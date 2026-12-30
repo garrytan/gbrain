@@ -4,7 +4,7 @@
  * moment, stays (#13224). Cases by @DaCal90. PGLite and Postgres, with and without managed writes.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { runSources } from '../src/commands/sources.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
@@ -12,6 +12,7 @@ import { purgeExpiredSources } from '../src/core/destructive-guard.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
+import { onlyTheirs, recordDroppedFiles, settleOwedFiles, takeBackUpload, type DroppedFile } from '../src/core/persistence/stored-files.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
 import { createStorage } from '../src/core/storage.ts';
 import { LocalStorage } from '../src/core/storage/local.ts';
@@ -142,6 +143,73 @@ for (const backend of testBackends()) for (const managed of [true, false]) descr
     expect(text).toContain('--keep-storage left 2 files of source work in the file storage');
     expect(text).toContain(MEMO);
     expect(await owed(d)).toBe(0);
+  });
+
+  for (const named of managed ? [true] : [true, false]) it(`--keep-storage leaves them too when an archived source is purged ${named ? 'by name' : 'because it expired'}`, async d => {
+    await sourced(d);
+    await d.at.raw(() => d.at.engine.executeRaw("UPDATE sources SET archived = true, archived_at = now() - interval '9 days', archive_expires_at = now() - interval '6 days' WHERE id = 'work'"));
+    const args = ['purge', ...(named ? ['work'] : []), '--confirm-destructive', '--keep-storage'];
+    const text = await said(() => managed ? runPersistenceAdministration(d.at.engine, 'source_lifecycle', parseSourceLifecycleArgs(args).params)
+      : d.at.raw(() => runSources(d.at.engine, args)));
+    expect(await d.at.engine.executeRaw("SELECT 1 FROM sources WHERE id = 'work'")).toEqual([]);
+    expect(await there(d)).toEqual([true, true]);
+    expect(text).toContain('--keep-storage left 2 files of source work in the file storage');
+    expect(await owed(d)).toBe(0);
+  });
+
+  it('a login that cannot see the kept copies deletes no file and leaves it to one that can', async d => {
+    await filled(d);
+    const role = `files_role_${randomUUID().slice(0, 8)}`;
+    await d.at.raw(async () => {
+      await d.at.engine.executeRaw(`INSERT INTO kept_pages (source_id, slug, page_id, deleted_at) VALUES ('default', 'notes/old', 999999, now())`);
+      await d.at.engine.executeRaw(`INSERT INTO kept_page_rows (kept_id, tbl, data) SELECT (SELECT max(id) FROM kept_pages), 'files', to_jsonb(f) FROM files f WHERE filename = 'memo.txt'`);
+      await d.at.engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+      await d.at.engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
+      await d.at.engine.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`);
+      for (const { t } of await d.at.engine.executeRaw<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' AND rowsecurity AND tablename NOT IN ('kept_pages', 'kept_page_rows')"))
+        await d.at.engine.executeRaw(`CREATE POLICY ${role}_open ON ${t} FOR ALL TO ${role} USING (true) WITH CHECK (true)`);
+    });
+    try {
+      const text = await said(() => d.at.raw(() => d.at.engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+        const rows = await tx.executeRaw<DroppedFile>("DELETE FROM files WHERE filename = 'memo.txt' RETURNING storage_path AS path, metadata, content_hash");
+        await recordDroppedFiles(tx, 'default', await onlyTheirs(tx, rows));
+        await settleOwedFiles(tx);
+      })));
+      expect(text).toContain(`Not deleted from storage: ${MEMO}`);
+      expect([await d.stored(MEMO), await owed(d)]).toEqual([true, 1]);
+      await d.at.night();
+      expect([await d.stored(MEMO), await owed(d)]).toEqual([true, 0]);
+    } finally {
+      await d.at.raw(() => d.at.engine.executeRaw(`DROP OWNED BY ${role}`)); await d.at.raw(() => d.at.engine.executeRaw(`DROP ROLE ${role}`));
+    }
+  });
+
+  it('an upload that could not be recorded takes back only its own bytes that nothing names', async d => {
+    await filled(d);
+    const store = await createStorage(d.at.ctx.config.storage as never), sha = (text: string) => createHash('sha256').update(text).digest('hex');
+    const back = async (path: string, body: string) => { await takeBackUpload(d.at.engine, store, path, sha(body)); return store.exists(path); };
+    await store.upload('Notes/plan/memo.txt', Buffer.from('attached'));
+    expect(await back('Notes/plan/memo.txt', 'attached')).toBe(true);
+    await store.upload('notes/new.txt', Buffer.from('new'));
+    expect(await back('notes/new.txt', 'older')).toBe(true);
+    expect(await back('notes/new.txt', 'new')).toBe(false);
+    await d.at.remove(PLAN);
+    await d.at.night();
+    expect(await back(MEMO, 'attached')).toBe(true);
+  });
+
+  it('a file replaced while its bytes are being checked stays', async d => {
+    await filled(d);
+    await d.at.remove(PLAN);
+    const real = LocalStorage.prototype.hashObject;
+    const slow = spyOn(LocalStorage.prototype, 'hashObject').mockImplementation(async function (this: LocalStorage, path: string) {
+      const found = await real.call(this, path);
+      if (path === MEMO) await this.upload(MEMO, Buffer.from('written meanwhile'));
+      return found;
+    });
+    try { expect(await purge(d)).toContain(MEMO); } finally { slow.mockRestore(); }
+    expect(await d.stored(MEMO)).toBe(true);
   });
 
   if (!managed) it('an agent over MCP that removes its own source takes the attached files along, and removes no other', async d => {

@@ -244,7 +244,7 @@ async function uploadAndRecordGuarded(
   } catch (dbErr) {
     await releaseUnboundOwnerClaim(engine, p.claimRollback);
     rethrowCapabilityRefusal(dbErr);
-    if (uploadedNewObject && !p.keepObjectOnDbError) await takeBackUpload(engine, storage, p.storagePath);
+    if (uploadedNewObject && !p.keepObjectOnDbError) await takeBackUpload(engine, storage, p.storagePath, p.hash);
     throw dbErr;
   }
   if (!written) {

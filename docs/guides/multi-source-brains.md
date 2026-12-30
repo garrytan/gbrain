@@ -621,7 +621,7 @@ gbrain sources archive <id> [--dry-run|--preview] [--json]
                                (API tokens included); its data stays stored until
                                you purge it. Prefer this over `remove`.
 gbrain sources restore <id>    Un-archive, at any time. `gbrain sources archived` lists them;
-                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
+                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--keep-storage] [--json]`
                                permanently deletes a specific archived source or all expired archives
                                (and tears down local durability hooks/cron) —
                                except sources still referenced by a registered OAuth client

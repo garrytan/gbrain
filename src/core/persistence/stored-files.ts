@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
 import { listFilesInUse } from '../engine-sql/facts-purge.ts';
-import { isStoragePathUnrecorded, keptCopyRights, normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
+import { keptCopyRights, normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote } from '../shell-quote.ts';
@@ -88,7 +88,7 @@ const marksOf = (rows: readonly DroppedFile[]): Mark[] => rows.filter(row => kin
 export async function recordDroppedFiles(tx: Sql, sourceId: string, rows: readonly DroppedFile[], opts: { keep?: boolean } = {}): Promise<void> {
   const owed: OwedFile[] = [...Map.groupBy(rows, row => row.path)].filter(([path]) => path).map(([path, named]) => {
     const sorted = sortDroppedFiles(named);
-    return { path, source_id: sourceId, kinds: KINDS.filter(kind => sorted[kind].length), marks: marksOf(named), ...(opts.keep ? { keep: true } : {}) };
+    return { path, source_id: sourceId, kinds: KINDS.filter(kind => sorted[kind].length), marks: opts.keep ? [] : marksOf(named), ...(opts.keep ? { keep: true } : {}) };
   });
   if (owed.length) await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
     SELECT '${OWED_OP}', encode(sha256(convert_to(f->>'path', 'UTF8')), 'hex'), jsonb_build_array(f), clock_timestamp() FROM jsonb_array_elements($1::text::jsonb) f ORDER BY 2
@@ -148,6 +148,15 @@ async function stillNeeded(tx: Sql, paths: readonly string[], spelled = false): 
   return needed;
 }
 
+/** This login can't see the kept copies, so it can't tell which files they need. */
+const copiesUnseen = async (tx: Sql) => (await keptCopyRights(tx))?.readable === false;
+
+/** Changes whenever the object at the path is replaced; null where the storage can't say. */
+async function objectVersion(storage: StorageBackend, path: string): Promise<string | null> {
+  const head = await storage.headMeta?.(path);
+  return head ? JSON.stringify(head) : null;
+}
+
 /** Until the transaction ends, no upload records these paths and no purge deletes their files. */
 export async function lockStoredFiles(tx: Sql, paths: readonly string[]): Promise<void> {
   const keys = [...new Set(paths.map(path => path.replaceAll('\\', '/').normalize('NFC').toLowerCase()))].sort();
@@ -160,7 +169,7 @@ export async function lockStoredFiles(tx: Sql, paths: readonly string[]): Promis
  */
 export async function recordUpload<T>(engine: Pick<BrainEngine, 'transaction'>, storage: StorageBackend, upload: { path: string; hash: string; replaces: boolean }, record: (tx: BrainEngine) => Promise<T>): Promise<T> {
   const { path, hash, replaces } = upload;
-  const version = async () => { const head = await storage.headMeta?.(path); return head ? JSON.stringify(head) : null; };
+  const version = () => objectVersion(storage, path);
   const ours = async () => await storage.exists(path) && (await hashStoredObject(storage, path)).sha256 === hash;
   const before = replaces ? await version() : null, checked = before !== null && await ours();
   return engine.transaction(async tx => {
@@ -171,12 +180,13 @@ export async function recordUpload<T>(engine: Pick<BrainEngine, 'transaction'>, 
   });
 }
 
-/** Takes back an object an upload stored but could not record, unless another upload has recorded it since. */
-export async function takeBackUpload(engine: Pick<BrainEngine, 'transaction'>, storage: StorageBackend, path: string): Promise<void> {
+/** Takes back an object an upload stored but could not record, unless its bytes are others by now or a page or a kept copy names it. */
+export async function takeBackUpload(engine: Pick<BrainEngine, 'transaction'>, storage: StorageBackend, path: string, hash: string): Promise<void> {
   try {
     await engine.transaction(async tx => {
       await lockStoredFiles(tx, [path]);
-      if (await isStoragePathUnrecorded(tx, path)) await storage.delete(path);
+      if (await copiesUnseen(tx) || (await stillNeeded(tx, [path], true)).size) return;
+      if ((await hashStoredObject(storage, path)).sha256 === hash) await storage.delete(path);
     });
   } catch { // silent-read-ok: best-effort cleanup while the caller throws the error that stopped the upload
   }
@@ -211,24 +221,27 @@ async function deleteStoredFiles(ctx: StorageContext, paths: readonly string[], 
   try { storage = await openStorage(ctx); } catch { return { left: [...paths], unsure }; }
   const embedded = isEmbeddedEngine(ctx.engine);
   for (let at = 0; at < paths.length; at += ASKED_AT_ONCE) {
-    const sure: string[] = [];
+    const sure: string[] = [], versions = new Map<string, string | null>();
     await Promise.all(paths.slice(at, at + ASKED_AT_ONCE).map(async path => {
       try {
         if (!await storage.exists(path)) { if (embedded) left.push(path); return; }
         const marks = (owed.get(path)?.file.marks ?? []).filter(mark => storedHere(ctx, mark));
+        if (marks.length) versions.set(path, await objectVersion(storage, path));
         const hash = marks.length ? (await hashStoredObject(storage, path)).sha256 : null;
         (marks.some(mark => mark.hash === hash) ? sure : unsure).push(path);
       } catch { left.push(path); }
     }));
     if (!sure.length) continue;
-    const failed: string[] = [];
+    const failed: string[] = [], replaced: string[] = [];
     try {
       await ctx.engine.transaction(async tx => {
         await lockStoredFiles(tx, sure);
         const needed = await stillNeeded(tx, sure, true);
-        await Promise.all(sure.filter(path => !needed.has(path)).map(path => storage.delete(path).catch(() => { failed.push(path); })));
+        await Promise.all(sure.filter(path => !needed.has(path)).map(async path => {
+          try { if (await objectVersion(storage, path) === versions.get(path)) await storage.delete(path); else replaced.push(path); } catch { failed.push(path); }
+        }));
       });
-      left.push(...failed);
+      left.push(...failed); unsure.push(...replaced);
     } catch { left.push(...sure); }
   }
   return { left, unsure };
@@ -264,6 +277,7 @@ async function forgetOwed(engine: Sql, owed: Owed, left: readonly string[]): Pro
 export async function settleDroppedFiles(ctx: StorageContext, sourceId: string, files: SortedFiles): Promise<{ left: string[]; kept: KeptFiles }> {
   const paths = [...files.blobs, ...files.blobs_kept, ...files.folder_files];
   if (!paths.length) return { left: [], kept: { stored: [], folder: [] } };
+  if (await copiesUnseen(ctx.engine)) return { left: files.blobs, kept: { ...await stillStored(ctx, files.blobs_kept), folder: files.folder_files } };
   const needed = await stillNeeded(ctx.engine, paths), free = (some: readonly string[]) => some.filter(path => !needed.has(path));
   const root = files.folder_files.length ? await ctx.engine.readPurgeReceiptSourcePath(sourceId) : null;
   const owed = await readOwed(ctx.engine, paths);
