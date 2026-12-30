@@ -39,6 +39,30 @@ It doesn't move yet:
 
 - a brain whose address is only in `GBRAIN_DATABASE_URL` or `DATABASE_URL`, in your shell or in `~/.gbrain/.env`: write it into `config.json` first.
 
+## Pages that only certain readers may read
+
+The Rust engine knows open pages and private ones, nothing between. If your brain has pages with `readable_by`, folder rules, or members who read only pages that name them, the first try moves nothing. It says how many pages that is about, which readers can't read them any more, and how many each of them loses. If you want that, run the same command with `--limited-as-private`:
+
+```bash
+gbrain engine move --to ~/brain-rust --limited-as-private
+```
+
+On the Rust engine:
+
+- **Those pages are private.** Only you and your own agents read them, with their facts, links and older versions. A member who reads only pages that name him isn't let in at all.
+- **The folders stay closed.** What is saved, moved or committed into a folder with a rule is private too. A page there can't be opened by itself: move it to another folder first.
+- **A page that names readers is private,** also a new one. Its list stays in its file.
+
+`gbrain engine back` gives each page its readers back, and each folder its rule. Until the last step they are private in the old brain too, so nobody reads them early if it stops halfway. What comes back differently is named:
+
+- **A page that you changed there** is read by its former readers again, with the new text. Its older versions from there are for you alone. If they shouldn't read it any more, write `readable_by: []` into it before you go back: it's private already, so marking it private changes nothing.
+- **A page that you opened there** goes back to its former readers. The old rule counts.
+- **If you changed its list of readers,** those who are on the old one and the new one get it. If somebody new is on it, it stays private.
+- **It stays private** if you moved it to another source or out of its folder, or if gbrain made it from other pages and it was changed.
+- **A new page in a folder with a rule** is private as well. Take the line `visibility: private` out of it to let the folder's readers in.
+
+In a Git folder of your own, such a page keeps its file, and what the Rust engine saves of it isn't committed. After the way back the new text is in its file, for you to commit.
+
 ## Notes in a Git folder of your own
 
 A source that `gbrain sync` reads from your own Git repository stays there. The Rust engine goes on in the same folder and on the same branch, and makes no new repository. Nothing is written into it until the move is done.

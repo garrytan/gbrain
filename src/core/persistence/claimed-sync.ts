@@ -91,12 +91,13 @@ const NEEDS_USER = new Set(['unexpected_file_bytes', 'unexpected_staging_bytes']
 async function finishInterruptedSaves(engine: BrainEngine, folder: WorktreeBinding): Promise<void> {
   for (const { id, recovery } of await (await engine.topologyStore()).unsettledRequests([], [folder.worktree_id])) {
     if (!recovery) continue;
-    const row = await recoverPublication(engine, id, folder.owner_host_id!, true);
+    // A person runs this sync and can still put the file back, which finishes the save, so a commit doesn't end it at once.
+    const row = await recoverPublication(engine, id, folder.owner_host_id!, true, undefined, false, { waitForQuiet: true });
     if (!row.recovery) continue;
     const decide = NEEDS_USER.has(String(row.blocked_reason));
     throw opError('recovery_required', 'An interrupted save in this folder is not finished yet, so nothing was synced.',
       `A save of ${row.source_id}:${row.slug} stopped half-way and could not be finished now${row.blocked_reason ? ` (${row.blocked_reason})` : ''}. `
-        + (decide ? 'Its file changed since, so the user chooses which version to keep: the command in fix shows both and changes nothing. Sync works again once that is settled.'
+        + (decide ? 'Its file changed since. Put the file back to finish the save, or leave it: about two minutes after the file\'s last change, the next gbrain sync keeps the file, gives the save back and goes on. To choose sooner, the command in fix shows both versions and changes nothing.'
           : 'Run gbrain sync again in a moment; the command in fix shows the save.'),
       { fix: decide ? readFix('Shows the interrupted save, its file and the choices; changes no page or file.', { argv: ['gbrain', 'repair', 'stuck-recovery', '--source', row.source_id] })
         : readFix('Shows the source\'s unfinished saves, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', row.source_id, '--json'] }) });

@@ -127,6 +127,9 @@ impl Writer<'_> {
                 continue;
             }
             let row = page.map_or(Ok(None), |p| self.r.get::<Page>(p, 0))?;
+            if self.access.is_closed(source, name) {
+                continue;
+            }
             if let (Some(id), Some(old)) = (page, row.filter(Page::is_private)) {
                 let mut new = old.clone();
                 new.frontmatter["visibility"] = "world".into();

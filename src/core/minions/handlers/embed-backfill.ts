@@ -46,6 +46,7 @@ import {
 import { pricingSetCommand } from '../../budget/no-pricing.ts';
 import { getEmbeddingModel, withBudgetTracker } from '../../ai/gateway.ts';
 import { embedStaleForSource } from '../../embed-stale.ts';
+import { withEmbedRunBreaker } from '../../embed-run-breaker.ts';
 import type { ContentDriftSweepStatus } from '../../content-drift-sweep.ts';
 import { createEmbedStallWatchdog, resolveEmbedStallAbortSeconds } from '../../embed-stall.ts';
 import { currentEmbeddingSignature } from '../../embedding.ts';
@@ -319,7 +320,7 @@ export function makeEmbedBackfillHandler(
         });
 
         try {
-          const result = await withBudgetTracker(tracker, async () =>
+          const result = await withBudgetTracker(tracker, () => withEmbedRunBreaker(() =>
             runStale(engine, sourceId, {
               batchSize,
               signal: drainAbort.signal,
@@ -357,7 +358,7 @@ export function makeEmbedBackfillHandler(
                 }).catch(() => undefined).finally(() => progressWrites.delete(write));
                 progressWrites.add(write);
               },
-            }),
+            })),
           );
 
           if (stalled) {

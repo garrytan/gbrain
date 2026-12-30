@@ -43,7 +43,11 @@ export async function listenOrRefuse(app: HttpRequestHandler & { listen(port: nu
     server.once('listening', () => resolve(null));
     server.once('error', (e: Error) => resolve(e));
   });
-  if (!failure) return server;
+  if (!failure) {
+    // Node's 5 s default closes a connection just as a client reuses it (ECONNRESET). Outlast the usual 60 s idle of clients and proxies.
+    server.keepAliveTimeout = 65_000;
+    return server;
+  }
   try { server.close(); } catch { /* never listened */ }
   const nextPort = port < 65535;
   throw opError('serve_port_in_use', `gbrain serve --http could not listen on ${bind}:${port}: ${failure.message}`,
