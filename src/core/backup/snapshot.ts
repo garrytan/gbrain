@@ -14,6 +14,8 @@ import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt, sha256 } from '../agent-install/state.ts';
 import { rustEngineRetired, rustEngineRetiredHere } from '../retired-rust-engine.ts';
+import { opError } from '../ops/contract.ts';
+import { isRustNext } from '../rust-next/kind.ts';
 import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, readBackupManifest, writeBackupArchive, type ArchiveManifest } from './archive.ts';
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, savesCancelledByRestore, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
@@ -194,6 +196,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
   if (!existsSync(dirname(output))) throw new AgentInstallError('output_parent_missing', 'Create a private backup destination directory first.');
   const state = readFileConfigState(join(root, '.gbrain', 'config.json'));
   if (state.kind === 'present' && state.config.engine === 'rust') throw rustEngineRetired();
+  if (state.kind === 'present' && isRustNext(state.config)) throw opError('config_error', 'gbrain backup create is for PGLite brains, and this one is on the opt-in Rust engine. Nothing was written.', 'Run `gbrain engine backup`. It writes to a folder of backups; `--to <folder>` names one.', { reason: 'pglite_required' });
   if (state.kind !== 'present' || state.config.engine !== 'pglite' || state.config.remote_mcp || state.config.database_url) {
     if (state.kind === 'present' && !state.config.remote_mcp && (state.config.engine === 'postgres' || state.config.database_url)) throw postgresBackupRefusal();
     throw new AgentInstallError('pglite_required', 'Full local snapshots require an existing file-configured PGLite brain.');

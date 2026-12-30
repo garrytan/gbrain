@@ -307,6 +307,10 @@
       },
       {
         "category": "ops",
+        "name": "rust_backup"
+      },
+      {
+        "category": "ops",
         "name": "connection"
       },
       {

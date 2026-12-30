@@ -236,6 +236,12 @@ impl Inner {
         let _one = s.one.lock().unwrap();
         self.round_of(s)
     }
+    /// Follows what is committed, and commits nothing.
+    pub fn read_on(&self, source: &str) -> Result<()> {
+        let s = &*self.source(source)?;
+        let _one = s.one.lock().unwrap();
+        self.catch_up(s).map(drop)
+    }
     /// Whoever calls has its `one`.
     pub(crate) fn round_of(&self, s: &Source) -> Result<bool> {
         let done = self.try_round(s);

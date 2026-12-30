@@ -174,3 +174,65 @@ fn an_older_program_says_that_the_brain_is_a_newer_ones_and_changes_nothing() {
     }
 
 }
+
+/// A backup of an older program's brain comes back, and one of a newer program's isn't touched.
+#[test]
+fn a_backup_of_another_version_comes_back_only_if_that_is_older() {
+    use gbrain_records::backups::{Backups, Cut, Folder as Kept, Of, Room, rows};
+    let d = Folder(std::env::temp_dir().join(format!("gbrain-newer-backup-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&d.0);
+    let (dir, repo) = (&d.0, d.0.join("team"));
+    std::fs::create_dir_all(&repo).unwrap();
+    run("git", &repo, &["init", "-q", "-b", "main", "."]);
+    std::fs::write(dir.join("sources.json"), json!([{ "source": "team", "root": repo, "branch": "main" }]).to_string()).unwrap();
+    std::fs::write(dir.join("changes.jsonl"), json!({ "change": { "PutSource": { "id": "team" } } }).to_string()).unwrap();
+    std::fs::write(dir.join("vectors.jsonl"), "").unwrap();
+    run(PROGRAM, dir, &["create", "brain", "--columns", r#"{"m":2}"#, "--sources", "sources.json"]);
+    run(PROGRAM, dir, &["load", "brain", "--changes", "changes.jsonl", "--vectors", "vectors.jsonl"]);
+    let running = serve(dir).unwrap();
+    let text = "---\nvisibility: private\n---\nOnly here.\n";
+    ask(dir, "put_page", &json!({ "slug": "diary", "content": text, "request_id": "diary" }));
+    run(PROGRAM, dir, &["backup", "brain", "--to", "kept"]);
+    drop(running);
+    std::fs::rename(dir.join("brain"), dir.join("first")).unwrap();
+
+    let all = Backups::read(&dir.join("kept")).unwrap();
+    let was = &all.all[0];
+    for (more, is_newer) in [(-2_i64, false), (-1, false), (1, true)] {
+        // The same backup, but for the format of the store in it.
+        let of = Of { brain: u128::from_str_radix(was.brain(), 16).unwrap(), line: was.line().into() };
+        let to = dir.join(format!("other{more}"));
+        let folder = Kept::open(&to, &of, Room::Bytes(0), std::sync::Arc::default()).unwrap();
+        let mut run_ = folder.begin(was.at()).unwrap();
+        for part in was.parts() {
+            let n = run_.part(&part.name);
+            let mut cut = Cut::new(n, 1 << 16);
+            all.open(was).each(&part.name, |piece| {
+                if part.name != "counters" {
+                    return run_.piece(n, piece);
+                }
+                rows(piece, |k, v| {
+                    let v = u64::from_be_bytes(v.try_into().unwrap());
+                    let v = if k == b"format" { v.checked_add_signed(more).unwrap() } else { v };
+                    cut.row(&mut run_, k, &v.to_be_bytes())
+                })
+            }).unwrap();
+            cut.end(&mut run_).unwrap();
+        }
+        run_.done(was.about().clone()).unwrap();
+        drop(folder);
+        run("cp", dir, &["-r", "kept/git", &format!("other{more}/git")]);
+
+        let out = Command::new(PROGRAM).current_dir(dir).args(["restore", "brain", "--from", &format!("other{more}")]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!((out.status.success(), said.contains("backup_newer")), (!is_newer, is_newer), "{more}: {said}");
+        assert_eq!(dir.join("brain").exists(), !is_newer);
+        if !is_newer {
+            let running = serve(dir).unwrap();
+            let page = ask(dir, "get_page", &json!({ "slug": "diary", "include_content": true }));
+            assert!(page["answer"]["content"].as_str().unwrap().contains("Only here."), "{page}");
+            drop(running);
+            std::fs::remove_dir_all(dir.join("brain")).unwrap();
+        }
+    }
+}
