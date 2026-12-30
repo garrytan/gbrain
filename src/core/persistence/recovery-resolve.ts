@@ -2,7 +2,8 @@
  * `gbrain repair stuck-recovery` (#6650 §1.10, #6640 §B; GBRA-130 C-1, C-4): resolve a publication recovery that the
  * owner's recovery pass refuses with `unexpected_file_bytes` (a canonical file matches neither its recorded prior nor its
  * published bytes, usually a human edit made while the write was publishing). Until it is resolved its worktree
- * claims nothing, and the resident consumer re-parks it every 30 s. Three record kinds resolve: a page write's
+ * claims nothing, and the resident consumer looks again every 30 s; a one-page write it then gives back on its own
+ * (`giveBackCutOffWrite`, #6841). Three record kinds resolve: a page write's
  * recovery, a shared-skill bundle publication's (version 2, every file of the bundle) and a withdrawal-mirror effect's.
  *
  * The preview starts from the head blocker's `request_recovery` ids (the recovery records on the source's
@@ -55,7 +56,7 @@
  * receipt is never rewritten.
  */
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
@@ -67,7 +68,7 @@ import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { unifiedDiff } from '../skillpack/diff-text.ts';
-import { digest, sha256 } from './digest.ts';
+import { digest, gitBlobOid, sha256 } from './digest.ts';
 import { hostIdFor } from './identity.ts';
 import { acquireWorktree, containsPath, getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
@@ -80,7 +81,7 @@ import { rebaseStaleEffectRecovery } from './effect-recovery.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { bundleFileHash } from './bundle-files.ts';
 import { mayReprepare } from './semantic.ts';
-import { cleanupRecoveryStaging, restoreBeforeStage, upgradeRecoveryStaging } from './staging.ts';
+import { cleanupRecoveryStaging, CUT_OFF_QUIET_MS, restoreBeforeStage, upgradeRecoveryStaging } from './staging.ts';
 import { isStagingBodyRef, remainingUploadParts } from './page-upload.ts';
 import { FileBytes, hashDescriptor, hashFile, LARGE_FILE_MIN_BYTES, largeFileWork, validateBeforeStagePath } from './large-file.ts';
 import { SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
@@ -89,7 +90,9 @@ import { readHeadBlockers } from './head-blocker.ts';
 import { recoveryVersionKnown, recoveryVersionUnsupported, type RecoveryTable } from './recovery-version.ts';
 import { previewChangedError } from './preview-approval.ts';
 import { faultPoint } from './fault-points.ts';
-import { KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
+import { CUT_OFF_GIVEN_BACK_PREFIX, KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
+import { gitRootOf } from '../custody/destination.ts';
+import { readTreeBlobs } from './sync-blobs.ts';
 
 export const RESOLUTION_OP = 'stuck-recovery-resolution';
 export type KeepChoice = 'prior' | 'disk' | 'withdrawn';
@@ -699,10 +702,11 @@ function removeMismatchedStage(stage: PriorStageView, item: StuckRecovery, comma
  * (`source_changed`); a recorded failure ends it by the owner's rule (`finishUnpublishedFailure`), except the two
  * reprepare codes, which that helper would requeue and which are conflicts.
  */
-async function abandonWrite(engine: BrainEngine, row: WriteRequest, previewHash: string): Promise<void> {
+async function abandonWrite(engine: BrainEngine, row: WriteRequest, previewHash: string, givenBack: boolean): Promise<void> {
   if (!row.error_code) {
     await engine.transaction(tx => completeWrite(tx, row, 'conflict', {}, { code: 'source_changed',
-      message: `${KEEP_DISK_ABANDONED_PREFIX} (preview ${previewHash.slice(0, 12)}): the canonical file was kept as edited on disk.` }));
+      message: givenBack ? `${CUT_OFF_GIVEN_BACK_PREFIX}. The file was kept as it is and nothing of this save is on the page; what it was saving is kept on the brain host under backups/stuck-recovery/${row.request_id} in the gbrain folder.`
+        : `${KEEP_DISK_ABANDONED_PREFIX} (preview ${previewHash.slice(0, 12)}): the canonical file was kept as edited on disk.` }));
     return;
   }
   const recorded = new OperationError(row.error_code, row.error_message ?? 'Publication failed before database completion.',
@@ -781,7 +785,7 @@ const changedAgain = (item: StuckRecovery, backupDir: string, command: string) =
  * Resolves one approved record (see the module comment). Runs on the owner host under the worktree lock; a run
  * killed at any step resumes from its journal, and an identical apply after success returns the recorded result.
  */
-export async function resolveStuckRecovery(engine: BrainEngine, item: StuckRecovery, opts: { keep: KeepChoice; previewHash: string; hostId?: string; lockWaitMs?: number }):
+export async function resolveStuckRecovery(engine: BrainEngine, item: StuckRecovery, opts: { keep: KeepChoice; previewHash: string; hostId?: string; lockWaitMs?: number; cutOff?: CutOffLocks }):
 Promise<ResolutionResult & { replayed: boolean }> {
   if (item.target === 'withdrawal_mirror') return resolveEffectRecovery(engine, item, opts);
   const hostId = opts.hostId ?? hostIdFor(engine);
@@ -789,7 +793,8 @@ Promise<ResolutionResult & { replayed: boolean }> {
   const command = stuckRecoveryPreviewCommand([item.source_id], item.request_id);
   let journal = await startedJournal(engine, key, item, opts, command);
   if (journal?.phase === 'done' && journal.result) return { ...journal.result, replayed: true };
-  const { binding, lock } = await lockOwner(engine, item, hostId, opts.lockWaitMs);
+  const { binding, lock } = opts.cutOff?.alreadyLocked ? { binding: ownerBinding(await getWorktreeBinding(engine, item.source_id, hostId), item.source_id, hostId), lock: null }
+    : await lockOwner(engine, item, hostId, opts.lockWaitMs);
   try {
     let row = await getWriteRequestById(engine, item.id);
     journal = await withBackupDir(engine, journal);
@@ -860,7 +865,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
         if (mismatched.length) await withFilesystemPublication([...new Set(mismatched.map(({ record }) => record.root))], async () => {
           for (const { stage } of mismatched) removeMismatchedStage(stage!, item, command);
         });
-        if (!isTerminal(row!)) await abandonWrite(engine, row!, opts.previewHash);
+        if (!isTerminal(row!)) await abandonWrite(engine, row!, opts.previewHash, !!opts.cutOff);
         journal = { ...journal, phase: 'abandoned' };
         await writeJournal(engine, key, journal);
         await faultPoint('stuck_recovery:abandoned', { requestId: item.request_id, sourceId: item.source_id });
@@ -868,7 +873,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
       row = await getWriteRequestById(engine, item.id);
     }
     const ours = sameIdentity(row, item);
-    const recovered = ours ? await recoverPublication(engine, item.id, hostId, true) : row!;
+    const recovered = ours ? await recoverPublication(engine, item.id, hostId, true, undefined, opts.cutOff?.capacityAlreadyHeld) : row!;
     await faultPoint('stuck_recovery:recovered', { requestId: item.request_id, sourceId: item.source_id });
     const blocked = sameIdentity(recovered, item);
     const result: ResolutionResult = { outcome: blocked ? 'still_blocked' : 'resolved', keep: opts.keep, request_state: recovered.state,
@@ -886,7 +891,43 @@ Promise<ResolutionResult & { replayed: boolean }> {
     }
     if (!blocked) await writeJournal(engine, key, { ...journal, phase: 'done', result });
     return { ...result, replayed: false };
-  } finally { await lock.release(); }
+  } finally { await lock?.release(); }
+}
+
+/** What the recovery pass that gives a write back already holds, and whether it waits for a quiet file also after a commit. */
+interface CutOffLocks { alreadyLocked: boolean; capacityAlreadyHeld: boolean; waitForQuiet?: boolean }
+
+/** Whether Git's HEAD holds the file exactly as it is on disk, a committed deletion included; false when Git can't say. */
+function committedAsOnDisk(path: string, disk: Bytes, deleted: boolean): boolean {
+  const gitRoot = gitRootOf(path);
+  if (!gitRoot || (!deleted && !(disk && 'bytes' in disk))) return false;
+  const gitPath = relative(gitRoot, path).split(sep).join('/');
+  try {
+    const head = readTreeBlobs(gitRoot, 'HEAD', [gitPath]).get(gitPath);
+    if (deleted) return !head;
+    return !!head && disk !== null && 'bytes' in disk && gitBlobOid(disk.bytes, head.oid.length === 64 ? 'sha256' : 'sha1') === head.oid;
+  } catch { return false; } // silent-read-ok: when Git can't answer, the caller waits for a quiet file instead
+}
+
+/**
+ * #6841: a page write a kill cut off, whose file someone changed before recovery could finish it, is given back without a
+ * person: the `--keep disk` resolution above, so the file stays as it is, both versions and the write's own text go to the
+ * backup folder, and the request ends (`conflict`/`source_changed`). At once when Git's HEAD holds the file as it is, since
+ * the change is a finished commit the next sync imports; otherwise once the file is unchanged for `CUT_OFF_QUIET_MS`, so an
+ * edit in progress, or one about to be undone, is left alone. Null when it is not time yet or the file is not a regular one.
+ */
+export async function giveBackCutOffWrite(engine: BrainEngine, row: WriteRequest, hostId: string, held: CutOffLocks): Promise<WriteRequest | null> {
+  const binding = await getWorktreeBinding(engine, row.source_id, hostId);
+  if (!binding) return null;
+  const { item, sources } = await readItem(engine, row, binding);
+  const [file] = item.files;
+  if (item.target !== 'page' || file?.matches !== 'neither' || !item.choices.disk) return null;
+  if (held.waitForQuiet || !committedAsOnDisk(file.path, sources[0]!.disk, file.disk.deleted)) {
+    const changedAt = file.disk.deleted ? new Date(row.created_at).getTime() : lstatSync(file.path).ctimeMs;
+    if (!(Date.now() - changedAt >= CUT_OFF_QUIET_MS)) return null;
+  }
+  await resolveStuckRecovery(engine, item, { keep: 'disk', previewHash: digest({ v: 'cut-off-write-v1', item: item.digest }), hostId, cutOff: held });
+  return getWriteRequestById(engine, row.id);
 }
 
 /**
