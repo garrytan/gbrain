@@ -341,7 +341,7 @@ impl Ask<'_> {
             // Said before, and now it's told what it corrects. A second row would be no fact of its own, and what ended would name it.
             let same = |f: &Fact| has_it(f) && f.source == new.source && f.valid_until == until && (from.is_empty() || f.valid_from == from);
             let said_before = match &gone {
-                Some((_, (gone, _))) if page.is_some() && gone.text.trim() != claim => self.unsaid(&source, facts(&old))?.into_iter().find(same),
+                Some((_, (gone, _))) if page.is_some() && trim(&gone.text) != claim => self.unsaid(&source, facts(&old))?.into_iter().find(same),
                 _ => None,
             };
             let from = said_before.as_ref().map_or(&from, |f| &f.valid_from);
