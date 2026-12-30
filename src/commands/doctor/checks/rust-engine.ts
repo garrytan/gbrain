@@ -109,7 +109,7 @@ async function runRustEngine(ctx: DoctorContext): Promise<Check[]> {
     ? { name: 'rust_upkeep', status: 'warn', message: joined(behind), details: { problems: behind }, fix: agentFix(['gbrain', 'autopilot', '--status'], 'Says whether the timer runs, and shows its log.', 'rust_upkeep') }
     : rounds.length > 0
       ? { name: 'rust_upkeep', status: 'ok', message: `gbrain autopilot keeps this brain up to date, last at ${new Date(newest).toISOString()}` }
-      : { name: 'rust_upkeep', status: 'ok', severity: 'info', readiness_state: 'disabled_by_choice', message: 'gbrain autopilot has never run here. Folders are followed while gbrain serve or a command runs; `gbrain autopilot --install` also reads Google, saves chats and backs up the brain once a day' });
+      : { name: 'rust_upkeep', status: 'ok', severity: 'info', readiness_state: 'disabled_by_choice', message: 'gbrain autopilot has never run here. Folders are followed while gbrain serve or a command runs; `gbrain autopilot --install` also reads Google, backs up the brain once a day, and saves chats once `gbrain transcripts archive on` was run' });
   checks.push(aboutBackup(config, dir, backup));
   return checks;
 }
