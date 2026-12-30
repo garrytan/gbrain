@@ -55,6 +55,7 @@ import { readFix } from './ops/op-fix.ts';
 import filingRulesDoc from '../../skills/_brain-filing-rules.json';
 import { gitChildEnv } from './git-env.ts';
 import { DURABILITY_PROTOCOL, HELPER_BANNER, HELPER_REL, PROTOCOL_LINE, renderCommitPushHelper } from './commit-push-helper.ts';
+import { readUpstreamReplaced } from './git/upstream-history.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
 import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 import { describeBackup, exactly, formatBackup, inPushRoots, shq, unknownRoots, type BackupProbe, type BackupStillOn, type BackupUser } from './backup-still-on.ts';
@@ -582,7 +583,7 @@ export interface PushLogOutcome {
   /** UTC timestamp parsed from the log line, when found. */
   at?: string;
   /** Where the outcome came from; integrate_conflict is per-repo and never expires by push-log recency. */
-  source?: 'integrate_conflict' | 'credential_refused' | 'push_log';
+  source?: 'integrate_conflict' | 'upstream_rewritten' | 'credential_refused' | 'push_log';
 }
 
 const PUSH_LOG_OK = /^(\S+) \[push\] (?:ok|ok-after-rebase|ok-after-merge|ok-already-on-remote) (\S+)\b/;
@@ -638,6 +639,10 @@ export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcom
   if (conflict && conflict.branch === branch) {
     return { status: 'needs_attention', at: conflict.at, source: 'integrate_conflict',
       detail: `unresolved integrate_conflict on ${branch} (${conflict.paths.join(', ')}): run gbrain git commit-push --push-only --expect-remote ${String(conflict.remote).slice(0, 12)} --resolve <path>=ours|theirs` };
+  }
+  const replaced = repo ? readUpstreamReplaced(repo) : null;
+  if (replaced && replaced.branch === branch) {
+    return { status: 'needs_attention', at: replaced.since, source: 'upstream_rewritten', detail: `upstream_rewritten: ${replaced.refusal.message} ${replaced.refusal.suggestion}` };
   }
   const refused = repo ? readCredentialRefusal(repo) : null;
   if (refused) {

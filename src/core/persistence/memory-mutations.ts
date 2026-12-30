@@ -1,4 +1,5 @@
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
+import { emitReplacedNotice } from './git-push-holds.ts';
 import { screenWriteSecrets } from './write-secrets.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
@@ -428,6 +429,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitLeft?.() ?? ctx.writeWaitMs);
   const response = { ...throwIfHeld(withRememberTarget(row, () => writeResponse(written))), ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   emitFenceNotice(ctx, response, row.slug);
+  await emitReplacedNotice(ctx, row.source_id);
   if (keptElsewhere) ctx.emitNotice?.(keptElsewhere);
   return rememberLanded(ctx, written, response);
 }
