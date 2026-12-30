@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
 import { listFilesInUse } from '../engine-sql/facts-purge.ts';
-import { keptCopyRights, normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
+import { isStoragePathUnrecorded, keptCopyRights, normalizeFileHash } from '../engine-sql/file-upload-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { shellQuote } from '../shell-quote.ts';
@@ -185,7 +185,7 @@ export async function takeBackUpload(engine: Pick<BrainEngine, 'transaction'>, s
   try {
     await engine.transaction(async tx => {
       await lockStoredFiles(tx, [path]);
-      if (await copiesUnseen(tx) || (await stillNeeded(tx, [path], true)).size) return;
+      if (!await isStoragePathUnrecorded(tx, path) || await copiesUnseen(tx) || (await stillNeeded(tx, [path], true)).size) return;
       if ((await hashStoredObject(storage, path)).sha256 === hash) await storage.delete(path);
     });
   } catch { // silent-read-ok: best-effort cleanup while the caller throws the error that stopped the upload

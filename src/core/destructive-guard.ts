@@ -547,7 +547,7 @@ export async function purgeExpiredSources(
           const cfg = (typeof candidate.config === 'string'
             ? JSON.parse(candidate.config)
             : (candidate.config ?? {})) as Record<string, unknown>;
-          if (cfg.kind === 'github' && cfg.gh_managed === true && candidate.local_path) {
+          if (!opts?.keepStorage && cfg.kind === 'github' && cfg.gh_managed === true && candidate.local_path) {
             // STRICT containment: isPathContained accepts child === parent, so
             // a corrupt row whose local_path IS the clone root would rm -rf
             // every mirror. Require a real subtree AND pin the gh_managed
