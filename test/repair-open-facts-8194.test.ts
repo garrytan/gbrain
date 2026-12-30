@@ -861,13 +861,15 @@ describe('repair open-facts: a transcript lane\'s fact follows its page', () => 
       }
     }), 180_000);
 
-    test(`undo closes a fact whose page's table can no longer be read (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    test(`undo closes a fact whose page's table can no longer be edited, and says the table still states it (${managed ? 'managed' : 'unmanaged'})`, async () => withEnv({ GBRAIN_HOME: home }, async () => {
       for (const engine of engines) {
         const b = await brain(engine, managed);
-        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private']], lane) });
-        const { applied } = await previewAndApply(b, cls);
-        await coordinated(b, `UPDATE pages SET compiled_truth=replace(compiled_truth, '| 1 |', '| one |') WHERE source_id=$1 AND slug=$2`, [b.sourceId, slug]);
+        await run(b.local, 'put_page', { slug, content: lanePage([[1, claim, 'private'], [2, 'Orchardline fixture row', 'private']], lane) });
+        const { planned, applied } = await previewAndApply(b, cls);
+        expect(planned.warnings.join(' ')).not.toContain('cannot be edited');
+        await coordinated(b, `UPDATE pages SET compiled_truth=replace(compiled_truth, '| 2 |', '| two |') WHERE source_id=$1 AND slug=$2`, [b.sourceId, slug]);
         const undo = await openFacts(b, ['--undo', applied!.details.ledger as string]);
+        expect(undo.warnings.join(' ')).toContain(`The facts table of ${slug} cannot be edited here`);
         await openFacts(b, ['--undo', applied!.details.ledger as string, '--apply', '--expect', undo.preview_hash]);
         expect((await facts(b, claim)).map(f => f.visibility)).toEqual(['private']);
       }

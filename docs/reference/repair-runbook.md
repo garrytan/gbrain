@@ -2737,9 +2737,12 @@ repairs use, in the table where it sits, above or below the timeline
 sentinel. So has a transcript lane's fact that a page's table states: opened
 only in the database, the page's next save would close it again. If an older
 version opened facts of that kind and they are private again, preview and
-apply that class once more. At most 100 rows of one page change per write, so
-other saves get in between. A fact the apply could not open is reported `fact_left_private`
-with the reason, never as applied.
+apply that class once more. When such a table can't be edited (it doesn't
+parse, or the page is stored in segments), the fact changes in the database
+only, and the preview names the page. At most 100 rows of one page change per write, so
+other saves get in between; preview again if an older version's preview
+stopped on a big page. A fact the apply could not open is reported
+`fact_left_private` with the reason, never as applied.
 
 The command refuses remote callers and any CLI running under
 `GBRAIN_ENFORCED_MEMBER`, and it never runs from `gbrain repair --all`,
