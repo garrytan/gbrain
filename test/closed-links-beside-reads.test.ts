@@ -217,10 +217,15 @@ for (const engineCase of testBackends().map(beliefEngineCase)) test(`the recorde
     // What was open under the old name and is closed under the new one is closed in both.
     for (const links of [[], ['companies/widget-co']]) await b.put('people/dana-example', beliefPage({ facts: ['Likes tea'], links }));
     expect(await history('people/dana-example', true)).toBeGreaterThan(0);
+    expect(await dated('people/dana-example', type)).toBe(1);
+    const [{ key: dateKey }] = await b.engine.executeRaw<{ key: string }>(`SELECT subject_key AS key FROM belief_events WHERE slug = 'people/dana-example' AND subject_kind = 'link_transition'`) as [{ key: string }];
+    const dateAlone = async () => (await readBeliefHistory(b.engine, { sourceId: b.sourceId, subjectKey: dateKey, remote: true })).length;
+    expect(await dateAlone()).toBe(1);
     for (const table of ['pages', 'belief_page_lifetimes']) await b.engine.executeRaw(`UPDATE ${table} SET slug = 'people/dora-example' WHERE slug = 'people/dana-example'`);
     expect(await history('people/dana-example', true)).toBeGreaterThan(0);
     await b.engine.executeRaw(`INSERT INTO belief_events (event_key, source_id, source_incarnation, page_lifetime, slug, subject_kind, subject_key, event_type, origin, trust_tier, tier_basis, visibility, publication_id, ord, value, value_hash, state_hash, cause)
       SELECT decode(md5(id::text), 'hex'), source_id, source_incarnation, page_lifetime, 'people/dora-example', subject_kind, subject_key, 'link.revised', origin, trust_tier, tier_basis, visibility, publication_id, ord + 1000, jsonb_set(value, '{origin_field}', '"private_fact"'), value_hash, state_hash, cause FROM belief_events WHERE slug = 'people/dana-example' AND subject_kind = 'link'`);
     expect([await history('people/dana-example', true), await history('people/dana-example', false) > 0]).toEqual([0, true]);
+    expect(await dateAlone()).toBe(0);
   }, { databaseUrl: engineCase.databaseUrl });
 }, 180_000);

@@ -6356,15 +6356,15 @@ var CLOSED_MARKS_SQL = "'private_fact', 'closed_text'", wantedMarkSql = (alias) 
   page: `${w}.origin_page_id`,
   unread: (page) => `(${w}.producer = 'body' AND ${bodyUnread(page)})`,
   named: "false"
-}), SETTLE_LINKS_SQL;
+}), JOINING_PAGE_SQL = "(SELECT id FROM pages WHERE source_id = $1 AND slug = $2)", SETTLE_LINKS_SQL;
 var init_closed_mark = __esm(() => {
   LINKS_MARKED_SINCE_SQL = `(SELECT value::timestamptz FROM config WHERE key = '${LINKS_MARKED_SINCE_KEY}')`;
   MARKED_SINCE_SQL = `(SELECT CASE WHEN COALESCE(max(value) FILTER (WHERE key = 'version'), '0')::integer < 365 THEN 'infinity'::timestamptz
   ELSE max(value) FILTER (WHERE key = '${LINKS_MARKED_SINCE_KEY}')::timestamptz END FROM config WHERE key IN ('version', '${LINKS_MARKED_SINCE_KEY}'))`;
-  SETTLE_LINKS_SQL = `WITH joining AS (SELECT id FROM pages WHERE source_id = $1 AND slug = $2),
-    wanted AS (UPDATE wanted_links w SET context = left('[closed_text] ' || w.context, 240) FROM joining WHERE w.origin_page_id = joining.id AND ${markOpenSql(storedWanted("w"))} AND ${unreadClosedSql(storedWanted("w"), [])})
-  UPDATE links l SET origin_field = 'closed_text' FROM joining
-  WHERE (l.origin_page_id = joining.id OR l.origin_page_id IS NULL AND l.from_page_id = joining.id) AND ${markOpenSql(storedLink("l"))} AND ${unreadClosedSql(storedLink("l"), [])}`;
+  SETTLE_LINKS_SQL = `WITH wanted AS (UPDATE wanted_links w SET context = left('[closed_text] ' || w.context, 240)
+    WHERE w.origin_page_id = ${JOINING_PAGE_SQL} AND ${markOpenSql(storedWanted("w"))} AND ${unreadClosedSql(storedWanted("w"), [])})
+  UPDATE links l SET origin_field = 'closed_text'
+  WHERE (l.origin_page_id = ${JOINING_PAGE_SQL} OR l.origin_page_id IS NULL AND l.from_page_id = ${JOINING_PAGE_SQL}) AND ${markOpenSql(storedLink("l"))} AND ${unreadClosedSql(storedLink("l"), [])}`;
 });
 
 // src/core/search/private-visibility.ts

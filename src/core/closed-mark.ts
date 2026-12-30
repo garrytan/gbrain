@@ -128,7 +128,7 @@ export const storedWanted = (w: string): StoredReference => ({
 /** A link of the belief ledger: a link event or dated transition `e`. What was recorded without marks is closed when the page of its stream holds or held a closed row, or has another name now. */
 export const recordedLink = (e: string): StoredReference => {
   const page = `(SELECT ep.id FROM pages ep WHERE ep.source_id = ${e}.source_id AND ep.slug = ${e}.slug AND ep.deleted_at IS NULL)`;
-  const unmarked = `((${e}.subject_kind = 'link_transition' OR COALESCE(${e}.subject_key::jsonb->>4, 'markdown') IN ('markdown', 'wikilink-resolved', 'mentions', 'mcp-remote-mention')) AND ${e}.recorded_at < ${MARKED_SINCE_SQL})`;
+  const unmarked = `((${e}.subject_kind = 'link_transition' OR COALESCE(${e}.subject_key::jsonb->>4, 'markdown') IN ('markdown', 'wikilink-resolved', 'mentions', 'mcp-remote-mention')) AND COALESCE(${e}.recorded_at < ${MARKED_SINCE_SQL}, false))`;
   return {
     mark: `(${e}.value->>'origin_field')`, context: `COALESCE(${e}.value->>'context', '')`, page, unread: () => unmarked, named: 'true',
     before: privateSources => `(${unmarked} AND (${page} IS NULL OR EXISTS (SELECT 1 FROM belief_events was WHERE was.source_id = ${e}.source_id AND was.slug = ${e}.slug AND (was.subject_kind = 'take' AND was.value->>'holder' <> 'world'
@@ -138,14 +138,15 @@ export const recordedLink = (e: string): StoredReference => {
 /** Whether page `alias` still holds links or wanted references without marks from its own text. */
 export const holdsUnmarkedSql = (alias: string): string => `(${bodyUnread(alias)} AND (EXISTS (SELECT 1 FROM links ul WHERE (ul.origin_page_id = ${alias}.id OR ul.origin_page_id IS NULL AND ul.from_page_id = ${alias}.id)
     AND ${isBodyLink('ul')} AND ${markOpenSql(storedLink('ul'))}) OR EXISTS (SELECT 1 FROM wanted_links uw WHERE uw.origin_page_id = ${alias}.id AND uw.producer = 'body' AND ${wantedMarkSql('uw')} IS NULL)))`;
+const JOINING_PAGE_SQL = '(SELECT id FROM pages WHERE source_id = $1 AND slug = $2)';
 /**
  * Marks the links and wanted references of page `$2` in source `$1` that a read holds back for want of a mark. A page that joins
  * another one needs it before its facts and takes go over: what was open stays open there and what was closed stays closed.
  */
-export const SETTLE_LINKS_SQL = `WITH joining AS (SELECT id FROM pages WHERE source_id = $1 AND slug = $2),
-    wanted AS (UPDATE wanted_links w SET context = left('[closed_text] ' || w.context, 240) FROM joining WHERE w.origin_page_id = joining.id AND ${markOpenSql(storedWanted('w'))} AND ${unreadClosedSql(storedWanted('w'), [])})
-  UPDATE links l SET origin_field = 'closed_text' FROM joining
-  WHERE (l.origin_page_id = joining.id OR l.origin_page_id IS NULL AND l.from_page_id = joining.id) AND ${markOpenSql(storedLink('l'))} AND ${unreadClosedSql(storedLink('l'), [])}`;
+export const SETTLE_LINKS_SQL = `WITH wanted AS (UPDATE wanted_links w SET context = left('[closed_text] ' || w.context, 240)
+    WHERE w.origin_page_id = ${JOINING_PAGE_SQL} AND ${markOpenSql(storedWanted('w'))} AND ${unreadClosedSql(storedWanted('w'), [])})
+  UPDATE links l SET origin_field = 'closed_text'
+  WHERE (l.origin_page_id = ${JOINING_PAGE_SQL} OR l.origin_page_id IS NULL AND l.from_page_id = ${JOINING_PAGE_SQL}) AND ${markOpenSql(storedLink('l'))} AND ${unreadClosedSql(storedLink('l'), [])}`;
 /** Whether page `alias` holds a facts row or take that not everybody reads. */
 export const holdsClosedRowsSql = (alias: string): string => `(EXISTS (SELECT 1 FROM facts cf WHERE cf.source_id = ${alias}.source_id AND cf.source_markdown_slug = ${alias}.slug AND ${closedFactSql([])})
     OR EXISTS (SELECT 1 FROM takes ct WHERE ct.page_id = ${alias}.id AND ${CLOSED_TAKE_SQL}))`;
