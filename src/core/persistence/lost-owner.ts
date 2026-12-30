@@ -60,11 +60,11 @@ async function lostOwnerReport(engine: BrainEngine, host: string): Promise<{ rep
 /** The lost computer may have stopped with the row every save needs still locked: Postgres ends that after `COUNTER_IDLE_MS`. */
 const LOCK_WAIT_MS = 2 * COUNTER_IDLE_MS;
 
-async function releaseLostOwner(engine: BrainEngine, host: string, expectedState?: string): Promise<{ report: LostOwnerReport; moved: WriteRequest[] }> {
+async function releaseWhenFree(engine: BrainEngine, host: string, expectedState?: string): Promise<{ report: LostOwnerReport; moved: WriteRequest[] }> {
   const until = performance.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
-      return await releaseOnce(engine, host, expectedState);
+      return await releaseLostOwner(engine, host, expectedState);
     } catch (error) {
       if (!isLockTimeoutError(error)) throw error;
       if (performance.now() >= until) throw opError('owner_unavailable', 'A save that another gbrain has not finished holds a lock that this command needs.',
@@ -74,7 +74,7 @@ async function releaseLostOwner(engine: BrainEngine, host: string, expectedState
   }
 }
 
-async function releaseOnce(engine: BrainEngine, host: string, expectedState?: string): Promise<{ report: LostOwnerReport; moved: WriteRequest[] }> {
+async function releaseLostOwner(engine: BrainEngine, host: string, expectedState?: string): Promise<{ report: LostOwnerReport; moved: WriteRequest[] }> {
   // A computer that has only just opened the brain has no registration for its own CLI yet.
   if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
   const principal = await topologyPrincipal(engine);
@@ -134,7 +134,7 @@ export async function runLostOwnerRelease(engine: BrainEngine, params: Record<st
     const { report } = await lostOwnerReport(engine, host);
     return { ...report, action: 'writer_release', apply_command: `gbrain sources writer release --lost-owner ${host} --admin-intent writer_release --expected-state ${state}` };
   }
-  const { report, moved } = await releaseLostOwner(engine, host, await requireWriterAdminIntent(engine, 'writer_release', params));
+  const { report, moved } = await releaseWhenFree(engine, host, await requireWriterAdminIntent(engine, 'writer_release', params));
   const rows = await waitForWrites(engine, moved, config ?? persistenceConsumerConfig(engine) ?? { engine: engine.kind }, FINISH_MS), unfinished = rows.filter(row => row.state !== 'committed');
   const waiting = unfinished.filter(row => row.completed_at === null).length;
   return { ...report, finished: rows.length - unfinished.length,
