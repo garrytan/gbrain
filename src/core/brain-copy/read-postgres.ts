@@ -8,6 +8,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors/item-holds-store.ts';
 import { readBlobs } from '../persistence/git-gap.ts';
+import { exactNumbers } from './exact-numbers.ts';
 import type { OwnCheckouts } from './own-checkouts.ts';
 import type { BrainEngine } from '../engine.ts';
 import { gmailRedactionOn } from '../google/gmail-redact.ts';
@@ -384,10 +385,11 @@ async function fileOf(tx: Reader, p: Raw, tags: string[], openTakes: ReadonlySet
   const [truth, timeline] = [s(p.compiled_truth), s(p.timeline)];
   if (!p.private && [truth, timeline].some(remoteReadCuts)) return { no_file: 'a facts or takes table in its text is broken, so others get only a part of the page' };
   const [compiled_truth, dated] = (p.private ? null : await openText(tx, p, truth, timeline, openTakes)) ?? [truth, timeline];
-  const said: unknown = JSON.parse(s(p.frontmatter) || '{}');
+  const said: unknown = JSON.parse(fieldsOf(p));
   const fields = isPlainObject(said) ? said : {};
   return { file: serializePageToMarkdown({ slug: p.slug, type: p.type, title: p.title, compiled_truth, timeline: dated, frontmatter: isTrustTier(p.trust_tier) ? stampTrustMarker(fields, p.trust_tier) : fields } as Page, tags, p.private ? { frontmatterOverrides: { visibility: 'private' } } : {}) };
 }
+const fieldsOf = (row: Raw) => exactNumbers(s(row.frontmatter) || '{}');
 const isPlainObject = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** These pages as they would be sent now, but for `open`: who may read their source isn't asked. */
@@ -532,7 +534,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
       const open = await openText(tx, p, text.truth, text.timeline);
       // Why it was replaced says something about the next one, so it's as private as that. The whole row is in `kept`.
       const reason = everybody && !v.private && (v.successor_pruned === true || older[i + 1]?.private === true) ? null : v.change_reason;
-      its.push([n(v.id), v.private === true, { ...filled({ revision: v.revision, title: v.title, kind: v.type, content_hash: v.content_hash, at: v.at, reason, ...text, open }), frontmatter: s(v.frontmatter) || '{}', kept: kept(v.row) }]);
+      its.push([n(v.id), v.private === true, { ...filled({ revision: v.revision, title: v.title, kind: v.type, content_hash: v.content_hash, at: v.at, reason, ...text, open }), frontmatter: fieldsOf(v), kept: kept(v.row) }]);
     }
     // What Postgres would show only the owner on a page others may read says so, for the day they may read this one.
     const forOwner = (row: Raw, isOpen: boolean) => ({ ...kept(row.row), ...(isOpen ? {} : { private: true }) });
@@ -549,7 +551,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     all.push({
       id, open: everybody && !p.deleted_at, private: p.private === true,
       page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at, created_at: p.created_at, updated_at: p.updated_at }),
-        other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: s(p.frontmatter) || '{}', kept: kept(p.row, beside.get(id)) },
+        other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: fieldsOf(p), kept: kept(p.row, beside.get(id)) },
       ...(own ? { own } : {}),
       ...(p.deleted_at || own?.how === 'in_git' ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
       body: filled({ truth, timeline, open: await openText(tx, p, truth, timeline) }),

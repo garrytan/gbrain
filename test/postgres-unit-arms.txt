@@ -138,6 +138,7 @@ test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
+test/conversation-facts-short-writes-11880.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
 test/conversation-parser/llm-fallback-long-messages.test.ts
@@ -613,6 +614,7 @@ test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
 test/forecast-journal.test.ts
 test/foreign-database-refusal-12629.test.ts
+test/foreign-writers-idle-worktree-14819.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-large-source-13271.test.ts
 test/forget-one-id-9738.test.ts
