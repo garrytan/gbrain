@@ -11,7 +11,10 @@ export function readJson(text: string): unknown {
   });
 }
 
-/** The type for postgres.js. PGLite takes `readJson` for each of `from`. */
+/** For PGLite, by type: json and jsonb. */
+export const EXACT_JSON_PARSERS = { 114: readJson, 3802: readJson };
+
+/** The type for postgres.js. */
 export const EXACT_JSON = { to: 114, from: [114, 3802], serialize: (value: unknown) => JSON.stringify(value), parse: readJson };
 
 /** Whether JavaScript writes this JSON number again with the same value. */
