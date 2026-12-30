@@ -3,7 +3,7 @@
  * (`src/core/search/answer-size.ts`, `src/mcp/answer-fit.ts`). What has no room is named, with the call that gives it. A command on the brain's own
  * machine gets everything.
  */
-import { DEFAULT_ANSWER_BYTES, MAX_ANSWER_BYTES, namesSize, WHOLE_TEXT_RESULT_CHARS } from '../../core/search/answer-size.ts';
+import { bytesOf, DEFAULT_ANSWER_BYTES, howManyFit, MAX_ANSWER_BYTES, namesSize, WHOLE_TEXT_RESULT_CHARS } from '../../core/search/answer-size.ts';
 import { fitRows, NEXT_LINE_BYTES, RECALL_BLOCKS_BYTES, RECALL_ENOUGH, recallLine, takeRowsCursor, type RowsCursor } from '../../mcp/answer-fit.ts';
 import { budgetMcpRecallResult } from '../../mcp/recall-inline-budget.ts';
 import { invalid, noticesOf, partOf, type QueryAnswer } from './query.ts';
@@ -12,21 +12,10 @@ import type { RecallAnswer } from './recall.ts';
 type Params = Record<string, unknown>;
 interface Said { content: Array<{ type: 'text'; text: string }>; _meta?: Record<string, unknown> }
 
-export const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const textBytes = (texts: string[]) => texts.reduce((n, text) => n + Buffer.byteLength(text), 0);
 const mostFor = (params: Params) => (namesSize(params) ? MAX_ANSWER_BYTES : DEFAULT_ANSWER_BYTES);
 const said = (body: unknown, texts: string[], retrieval?: object): Said =>
   ({ content: [JSON.stringify(body), ...texts].map(text => ({ type: 'text' as const, text })), ...(retrieval ? { _meta: { retrieval } } : {}) });
-
-/** As many of the first ones as have room, and at least one. */
-export function howManyFit(items: readonly unknown[], room = MAX_ANSWER_BYTES, cost: (item: never) => number = bytesOf): number {
-  let [n, used] = [0, 2];
-  for (; n < items.length; n++) {
-    used += cost(items[n] as never) + 1;
-    if (used > room && n > 0) break;
-  }
-  return n;
-}
 
 /** The call without the place that a "Next part" line put into it, and that place. */
 export function takePlace(tool: string, given: Params): { params: Params; at: RowsCursor | null } {

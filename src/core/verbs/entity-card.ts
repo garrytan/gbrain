@@ -78,6 +78,11 @@ export interface EntityOpenThread {
   text: string;
   date: string | null;
   /**
+   * When the row behind the thread was saved (additive; absent on loop-backed threads). `date` is the day of the event, so a
+   * cursor taken later that day, or an event noted some days late, needs this to know the thread is new.
+   */
+  recorded_at?: string | null;
+  /**
    * v0.47 open-loop engine — ADDITIVE OPTIONAL fields (legal under the
    * MEMORY_VERBS v1 freeze; absent on threads not backed by an open_loops
    * row). direction is from the account owner's perspective.
@@ -884,6 +889,7 @@ async function assembleCard(
       kind: 'commitment',
       text: f.fact,
       date: (f.valid_from ?? f.created_at).toISOString(),
+      recorded_at: toIso(f.created_at),
       slug: pageSlug,
       source_id: sourceId,
       ...(pageTrust?.guest
@@ -905,6 +911,7 @@ async function assembleCard(
         kind: 'recent_event',
         text: t.summary,
         date,
+        recorded_at: toIso(t.created_at),
         slug: pageSlug,
         source_id: sourceId,
         ...(pageTrust?.guest

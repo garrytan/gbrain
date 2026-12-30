@@ -16,9 +16,8 @@ import { estimateTokens, packToBudget } from '../../core/search/token-budget.ts'
 import { isValidSourceId } from '../../core/source-id.ts';
 import { ambientMissNotice } from '../../core/verbs/entity-source.ts';
 import { RECENT_FACTS_CAP, type EntityCard } from '../../core/verbs/entity-card.ts';
-import { MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
+import { bytesOf, howManyFit, MAX_ANSWER_BYTES } from '../../core/search/answer-size.ts';
 import { ask, rustNextConfig } from './client.ts';
-import { bytesOf, howManyFit } from './fit.ts';
 import { cardOf, type Miss, type Whole } from './cards.ts';
 import { text, type Call } from './links.ts';
 import { iso, type Fact } from './recall.ts';

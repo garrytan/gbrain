@@ -14,7 +14,7 @@ import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 import { SILENT_TURN_LOADER_JS } from './openclaw-silent-turn-code.ts';
 import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 25; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=25 keeps the first prompt of a turn whose first lookup failed, so a later retry doesn't send its blocks twice
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 26; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=26 forgets what it suggested when a conversation starts over (/new, /reset, the daily and the idle reset)
 export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20, OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
@@ -900,11 +900,22 @@ function isOwnerSender(owners, sender, event, ctx) {
   return owners.some((o) => o === sender || (!!provider && o.toLowerCase() === provider + ':' + sender.toLowerCase()));
 }
 
-// A compaction or a timed-out reset asks the session's next resolve to reset its dedupe; the oldest request goes past SESSIONS_MAX.
-function resetSoon(key) {
-  resetNext.delete(key);
-  resetNext.add(key);
-  if (resetNext.size > SESSIONS_MAX) resetNext.delete(resetNext.values().next().value);
+// A compaction, a reset or a timed-out reset asks the session's next resolve to reset its dedupe; the oldest request goes past SESSIONS_MAX.
+function resetSoon(key, set = resetNext) {
+  set.delete(key);
+  set.add(key);
+  if (set.size > SESSIONS_MAX) set.delete(set.values().next().value);
+}
+
+// The model no longer sees what earlier turns of this session were sent: its next turn is briefed and suggested to afresh.
+function forgetSent(event, ctx) {
+  const agentId = agentIdOf(event, ctx);
+  const key = sessionOf(event, ctx, agentId);
+  resetSoon(key);
+  resetSoon(ownerSessionOf(key));
+  resetSoon(key, rebrief);
+  markBriefed(briefKeyOf(event, ctx, agentId, key), true);
+  return agentId;
 }
 
 function remember(map, key, value, max) {
@@ -1273,25 +1284,15 @@ function onToolCall(event, ctx) {
 
 function onCompaction(event, ctx) {
   try {
-    const s = state;
-    const agentId = String((ctx && ctx.agentId) || (event && event.agentId) || 'main');
-    const key = sessionOf(event, ctx, agentId);
-    resetSoon(key);
-    resetSoon(ownerSessionOf(key));
-    rebrief.add(key);
-    markBriefed(briefKeyOf(event, ctx, agentId, key), true);
-    if (s && s.agents[agentId]) log({ agent: agentId, outcome: 'compaction' });
+    const agentId = forgetSent(event, ctx);
+    if (state && state.agents[agentId]) log({ agent: agentId, outcome: 'compaction' });
   } catch { /* best effort */ }
 }
 
-// /new and /reset: OpenClaw can keep the sessionId across a reset, so the ledger entry is dropped and the next turn is briefed.
+// A conversation that starts over: before_reset on /new and /reset, session_start also on the daily and the idle reset, which
+// send no before_reset. OpenClaw keeps the session key, and can keep the sessionId, across all of them.
 function onReset(event, ctx) {
-  try {
-    const agentId = agentIdOf(event, ctx);
-    const key = sessionOf(event, ctx, agentId);
-    rebrief.add(key);
-    markBriefed(briefKeyOf(event, ctx, agentId, key), true);
-  } catch { /* best effort */ }
+  try { forgetSent(event, ctx); } catch { /* best effort */ }
 }
 
 function onSkillChanged() {
@@ -1423,12 +1424,13 @@ export default {
     const excluded = new Set([...(Array.isArray(api?.pluginConfig?.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []), ...(Array.isArray(api?.config?.plugins?.entries?.['gbrain-context-engine']?.config?.excludedAgentIds) ? api.config.plugins.entries['gbrain-context-engine'].config.excludedAgentIds : [])].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));
     const ceCfg = api?.config?.plugins?.entries?.['gbrain-context-engine']?.config; const rawOwnerCfg = Array.isArray(api?.pluginConfig?.ownerAgentIds) ? api.pluginConfig.ownerAgentIds : Array.isArray(ceCfg?.ownerAgentIds) ? ceCfg.ownerAgentIds : undefined; const rawPatCfg = Array.isArray(api?.pluginConfig?.ownerSessionPatterns) ? api.pluginConfig.ownerSessionPatterns : Array.isArray(ceCfg?.ownerSessionPatterns) ? ceCfg.ownerSessionPatterns : undefined; const rawStrictCfg = typeof api?.pluginConfig?.strictOwnerScope === 'boolean' ? api.pluginConfig.strictOwnerScope : typeof ceCfg?.strictOwnerScope === 'boolean' ? ceCfg.strictOwnerScope : undefined;
     const sentinel = (ev, cx) => { const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } }; if (!api?.registrationMode || api.registrationMode === 'full') { policyExcluded = excluded; policyOwnerAgents = Array.isArray(rawOwnerCfg) ? rawOwnerCfg.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()) : undefined; policyOwnerPatterns = Array.isArray(rawPatCfg) ? rawPatCfg.map((v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 256) : '__malformed__')).slice(0, 64) : undefined; policyStrictOwner = rawStrictCfg; policySentinel = sentinel; }
-    const on = (event, fn) => { try { api.on(event, event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset' ? (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || sentinel(ev, cx) ? (event === 'before_prompt_build' ? unseenTurn(ev, cx) : undefined) : fn(ev, cx)) : fn); } catch { /* an older host without this event */ } };
+    const on = (event, fn) => { try { api.on(event, event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset' || event === 'session_start' ? (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || sentinel(ev, cx) ? (event === 'before_prompt_build' ? unseenTurn(ev, cx) : undefined) : fn(ev, cx)) : fn); } catch { /* an older host without this event */ } };
     on('before_prompt_build', async (event, ctx) => { try { return await resolveTurn(event, ctx, {}); } catch { return undefined; } });
     on('before_tool_call', onBeforeToolCall);
     on('after_tool_call', (event, ctx) => { if (!excluded.has(agentIdOf(event, ctx).toLowerCase())) onToolCall(event, ctx); onPolicyAfter(event, ctx); });
     on('after_compaction', onCompaction);
     on('before_reset', onReset);
+    on('session_start', onReset);
     on('skill_changed', onSkillChanged);
     on('subagent_spawned', onSubagentSpawned);
     // Warm the worker only for the gateway's own load: OpenClaw also registers plugins for discovery from a temporary
