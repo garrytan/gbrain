@@ -1,6 +1,6 @@
 /** #14075: `gbrain migrate --to pglite --force` copies the brain at the target before it deletes it, and names the copy. */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { currentExitCode } from '../src/core/cli-force-exit.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -32,6 +32,27 @@ describe('gbrain migrate --to pglite --force keeps the old brain (#14075)', () =
       expect((await old.getPage('notes/old'))?.compiled_truth).toBe('Old text');
       expect(await old.executeRaw('SELECT fact FROM facts')).toEqual([{ fact: 'only copy of this fact' }]);
     } finally { await old.disconnect(); }
+  }, 120_000);
+
+  test('a copy made in a second that already has one is kept beside it', async () => {
+    await source.putPage('notes/new', page('New'));
+    await onTarget(t => t.putPage('notes/old', page('Old')));
+    // Another --force copy holds the name of every second this run can reach.
+    const taken = Array.from({ length: 120 }, (_, s) => `${basename(targetPath)}.kept-${new Date(Date.now() + s * 1000).toISOString().replace(/\D/g, '').slice(0, 14)}`);
+    for (const name of taken) {
+      mkdirSync(join(dirname(targetPath), name));
+      writeFileSync(join(dirname(targetPath), name, 'earlier-copy'), 'kept');
+    }
+    await migrate('--force');
+    expect(currentExitCode()).toBe(0);
+    const [kept, ...more] = keptFolders().filter(name => !taken.includes(name));
+    expect(more).toEqual([]);
+    expect(taken.map(name => `${name}-2`)).toContain(kept!);
+    expect(output.join('\n')).toContain(join(dirname(targetPath), kept!));
+    for (const name of taken) expect(readdirSync(join(dirname(targetPath), name))).toEqual(['earlier-copy']);
+    const old = new PGLiteEngine();
+    await old.connect({ database_path: join(dirname(targetPath), kept!) });
+    try { expect((await old.getPage('notes/old'))?.compiled_truth).toBe('Old text'); } finally { await old.disconnect(); }
   }, 120_000);
 
   test('an empty target leaves no copy behind', async () => {

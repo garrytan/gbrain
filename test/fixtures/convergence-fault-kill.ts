@@ -6,7 +6,7 @@
  * `operation` and `path` filter the hits counted (a hit without that detail
  * never matches). The actions (ACTIONS):
  *
- *   kill   (default) SIGKILL this process;
+ *   kill   (default) SIGKILL this process, at once or, given `release` or `ms`, after the wait `stall` makes;
  *   edit   write `edit.content` to `edit.file` (an uncommitted worktree edit), then continue;
  *   stall  wait until the harness creates the `release` file, or for `ms` (at most 600 s), then continue;
  *   throw  throw an error carrying SQLSTATE `sqlstate` (default P0001), as the driver reports a database error.
@@ -22,13 +22,18 @@ interface Fault { point: FaultPoint; nth: number; marker: string; operation?: st
   edit?: { file: string; content: string }; release?: string; ms?: number; sqlstate?: string;
   prime?: { point: FaultPoint; nth: number; path?: string; edit: { file: string; content: string } } }
 
+async function held(fault: Fault): Promise<void> {
+  const deadline = Date.now() + Math.min(fault.ms ?? 600_000, 600_000);
+  while (Date.now() < deadline && !(fault.release && existsSync(fault.release))) await Bun.sleep(50);
+}
+
 const ACTIONS = {
-  kill: () => { process.kill(process.pid, 'SIGKILL'); },
-  edit: (fault: Fault) => { writeFileSync(fault.edit!.file, fault.edit!.content); },
-  stall: async (fault: Fault) => {
-    const deadline = Date.now() + Math.min(fault.ms ?? 600_000, 600_000);
-    while (Date.now() < deadline && !(fault.release && existsSync(fault.release))) await Bun.sleep(50);
+  kill: async (fault: Fault) => {
+    if (fault.release || fault.ms !== undefined) await held(fault);
+    process.kill(process.pid, 'SIGKILL');
   },
+  edit: (fault: Fault) => { writeFileSync(fault.edit!.file, fault.edit!.content); },
+  stall: held,
   throw: (fault: Fault, point: FaultPoint, nth: number) => {
     const sqlstate = fault.sqlstate ?? 'P0001';
     throw Object.assign(new Error(`convergence harness: injected ${sqlstate} at ${point} #${nth}`), { name: 'PostgresError', code: sqlstate, severity: 'ERROR' });
