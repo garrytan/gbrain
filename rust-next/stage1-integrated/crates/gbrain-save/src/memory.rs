@@ -1,6 +1,6 @@
 //! `remember` and `forget`: one row of a facts table for each.
 
-use crate::commands::{Ask, Plan, Shown, hash, normal, notice};
+use crate::commands::{Ask, Plan, Shown, hash, normal, notice, without_a_file};
 use crate::facts::{
     FORGOTTEN, Fact, HOLDING, PRIVATE, REPLACED, as_read, facts, struck, with_fact,
 };
@@ -14,7 +14,7 @@ use gbrain_records::row_num;
 use gbrain_records::rows::{self, Loose, NewRow, Withdrawal};
 use gbrain_records::store::Store;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const KINDS: [&str; 5] = ["fact", "event", "preference", "commitment", "belief"];
 /// Who made a claim, and the note that says so at the end of its row. Without one it would be the user's own once the brain is made again from its
@@ -105,13 +105,20 @@ impl Ask<'_> {
         else {
             return Ok(About::nobody(String::new(), Vec::new()));
         };
+        // A new fact can't go to a page that has no file. One that is there already can still be put right.
+        let on = |page: rows::Page| {
+            if page.path.is_empty() && self.p.replaces.is_none() {
+                return without_a_file(source, &page);
+            }
+            Ok(About::page(page))
+        };
         if let Some(page) = self.without_file(source, given)? {
-            return Ok(About::page(page));
+            return on(page);
         }
         if let Ok(slug) = normal(given)
             && let Some(p) = self.page_called(source, &slug)?
         {
-            return Ok(About::page(p.page));
+            return on(p.page);
         }
         let now = self.host.store().snapshot()?;
         let mut pages = Vec::new();
@@ -122,7 +129,7 @@ impl Ask<'_> {
             );
         }
         if pages.len() == 1 {
-            return Ok(About::page(pages.remove(0)));
+            return on(pages.remove(0));
         }
         let could_be = pages.into_iter().map(|p| p.slug).collect();
         Ok(About::nobody(called(given).unwrap_or_default(), could_be))
@@ -311,7 +318,10 @@ impl Ask<'_> {
                 "visibility": self.visibility(&source, is_private || is_apart), "valid_until": if until.is_empty() { Value::Null } else { until.clone().into() }, "protocol_version": PROTOCOL,
             });
             let said = json!({ "page": on, "claim": claim, "entity": entity, "visibility": new.visibility });
-            if self.host.store().snapshot()?.unchecked().would_be_withdrawn(&source, if on == about.name { on } else { &entity }, readers(&new.visibility, is_apart), claim)? {
+            let now = self.host.store().snapshot()?;
+            let whom = if on == about.name { on } else { &entity };
+            let is_gone = |to: &str| now.unchecked().would_be_withdrawn(&source, whom, to, claim);
+            if is_gone(&new.visibility)? || is_gone(readers(&new.visibility, is_apart))? {
                 return refuse(
                     "invalid_params",
                     "fact_withdrawn: somebody asked to forget exactly this in this source. Nothing was saved.",
@@ -350,8 +360,7 @@ impl Ask<'_> {
                         if !gone.expired_at.is_empty() || gone.superseded_by != 0 {
                             return refuse("not_found", format!("Fact {id} has ended already. Nothing was changed."), "Recall it again to see what took its place, or save this one without replaces.");
                         }
-                        // The same row again is one fact with the earlier one.
-                        let same = self.unsaid(&source, facts(&old))?.iter().find(|f| has_it(f)).map_or(0, |f| f.row);
+                        let same = said_twice(&source, &path, &text).get(&row).copied().unwrap_or(0);
                         loose = Some(Loose { facts: self.loose_like(id, &gone)?, by: Some(NewRow { path: path.clone(), row, same }) });
                     }
                     Some(was) if was.path == path => {
@@ -577,12 +586,9 @@ impl Ask<'_> {
         }
         let has = |n: u64, all: &[rows::Fact]| all.iter().any(|f| f.in_file && row_num(&f.kept) == Some(n));
         let rows = self.unsaid(&page.source, facts(&page.file))?;
-        let read = Files.read(&page.source, &page.path, page.file.as_bytes());
-        let merged = read.ok().flatten().map(|t| t.content.merged).unwrap_or_default();
-        let first = |n: u64| merged.iter().find(|m| row_num(&m.0.kept) == Some(n)).map(|m| m.2);
+        let first = said_twice(&page.source, &page.path, &page.file);
         let is_it = |r: &Fact| {
-            // An open row that says the same as an earlier one is one fact with that here.
-            let n = first(r.row).unwrap_or(r.row);
+            let n = first.get(&r.row).copied().unwrap_or(r.row);
             if has(n, &taken) || has(n, &left) {
                 return has(n, &taken);
             }
@@ -671,6 +677,12 @@ impl Ask<'_> {
     }
 }
 
+/// The open rows that say the same as an earlier one, each with the number of that. The two are one fact here.
+fn said_twice(source: &str, path: &str, file: &str) -> BTreeMap<u64, u64> {
+    let read = Files.read(source, path, file.as_bytes()).ok().flatten();
+    let merged = read.map(|t| t.content.merged).unwrap_or_default();
+    merged.into_iter().filter_map(|(f, _, first)| Some((row_num(&f.kept)?, first))).collect()
+}
 /// Who could read a fact, for the withdrawal of it. On a private page that was only its owner, whatever the fact's row says, so nobody else can find out about it.
 fn readers(visibility: &str, is_page_private: bool) -> &str {
     if is_page_private {

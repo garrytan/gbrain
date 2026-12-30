@@ -291,6 +291,45 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await expectLoose(home);
   }, 300_000);
 
+  test('only the row of a replaced fact is struck out here, also on a deleted page, and one that can\'t be is told every time', async () => {
+    const home = await brain();
+    const ok = async (args: string[], stdin = '') => { const { code, out, err } = await gbrain(home, args, stdin); expect(code, `${args.join(' ')}\n${out}\n${err}`).toBe(0); return out; };
+    for (const [slug, fact, visibility] of [['notes/twice', 'The kiln is hot', 'world'], ['notes/leaves', 'The kiln is cold', 'private'], ['notes/torn', 'The kiln is new', 'private']] as const) {
+      await ok(['put', slug, '--source', 'default'], `# ${slug}\n\nAbout a kiln.\n`);
+      await ok(['remember', fact, '--entity', slug, '--provenance', 'chat', '--visibility', visibility, '--source-id', 'default']);
+    }
+    // The same words again, in no row of the page.
+    await sql(home, "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, confidence) VALUES ('default', 'notes/twice', 'The kiln is hot', 'fact', 'world', 'mail', 'notes/twice', 0.9)");
+    const torn = await sql(home, "UPDATE pages SET compiled_truth = replace(compiled_truth, '<!--- gbrain:facts:end', E'Who wrote this?\\n<!--- gbrain:facts:end') WHERE slug = 'notes/torn' RETURNING compiled_truth AS text");
+    expect(torn[0]!.text).toContain('Who wrote this?');
+    const over = await move(home);
+    expect(over.code, over.err).toBe(0);
+    const { on, remove } = rust(home);
+    const facts = JSON.parse(await ok(['recall', '--limit', '100', '--json'])).facts as Row[];
+    const [inRow, beside] = await sql(home, "SELECT id, row_num FROM facts WHERE fact = 'The kiln is hot' ORDER BY id");
+    expect([inRow!.row_num, beside!.row_num]).toEqual([1, null]);
+    const loose = facts.filter(f => f.fact === 'The kiln is hot' && f.confidence < 1);
+    expect(loose).toHaveLength(1);
+    const instead = (fact: string, id: unknown, more: Row) => on('remember', { source_id: 'default', fact, provenance: 'chat', replaces: String(id), ...more });
+    expect(await instead('The oven is hot', loose[0]!.id, { entity: 'notes/other', share: true })).toMatchObject({ status: 'superseded' });
+    for (const [was, now] of [['The kiln is cold', 'The oven is cold'], ['The kiln is new', 'The oven is new']] as const) expect(await instead(now, facts.find(f => f.fact === was)!.id, { visibility: 'private' })).toMatchObject({ status: 'superseded' });
+    await remove('notes/leaves');
+    stop(home);
+    for (let i = 0; i < 2; i++) {
+      const stays = await back(home, ['--only-if-same']);
+      expect([stays.code, stays.err]).toEqual([1, expect.stringContaining('default/notes/torn: its facts table still has a fact that was replaced')]);
+    }
+    const done = await back(home);
+    expect(done.code, done.err).toBe(0);
+    const valid = async () => (await sql(home, "SELECT fact, source FROM facts WHERE expired_at IS NULL AND fact ~ '^The (kiln|oven) is' ORDER BY fact")).map(f => [f.fact, f.source]);
+    const all = [['The kiln is hot', 'chat'], ['The oven is cold', 'chat'], ['The oven is hot', 'chat'], ['The oven is new', 'chat']];
+    expect(await valid()).toEqual(all);
+    await ok(['restore', 'notes/leaves', '--force', '--source', 'default']);
+    await ok(['append', 'notes/twice', '--source', 'default'], 'It cools.\n');
+    await ok(['append', 'notes/leaves', '--source', 'default'], 'It cools.\n');
+    expect(await valid()).toEqual(all);
+  }, 300_000);
+
   test('killed anywhere, the same command finishes it', async () => {
     const home = await brain();
     const before = await everything(home);

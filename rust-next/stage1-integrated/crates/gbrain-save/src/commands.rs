@@ -1117,7 +1117,7 @@ pub(crate) fn name_taken<T>() -> Result<T> {
 }
 
 /// Only a copy of another brain has such pages.
-fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
+pub(crate) fn without_a_file<T>(source: &str, page: &Page) -> Result<T> {
     refuse(
         "engine_capability_missing",
         format!(

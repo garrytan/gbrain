@@ -2186,6 +2186,53 @@ fn a_fact_that_is_replaced_leaves_the_same_words_about_others_alone() {
     assert!(is_live(&first) && is_live(&second) && is_live(&third) && row(22).expired_at.is_empty());
 }
 
+/// Somebody wrote the row by hand, and calls the fund another way. It's still the same one, so the new row says the same as his.
+#[test]
+fn a_fact_can_be_replaced_by_one_that_a_row_written_by_hand_says_already() {
+    let dir = folder("loose-by-hand");
+    let (_, why, ok) = run("copy", &dir.0, &brain_with_loose_facts());
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let p = |replaces: Option<String>, request: &str| {
+        let mut p = json!({ "fact": "The office moves in May", "entity": "fund-a", "provenance": "chat", "share": true, "request_id": request });
+        p.as_object_mut().unwrap().extend(replaces.map(|id| ("replaces".to_owned(), id.into())));
+        said_by(&b, "bob", "remember", p)
+    };
+    let first = p(None, "1")["answer"]["id"].clone();
+    let was = said_by(&b, "alice", "get_page", json!({ "slug": "memory/unattributed", "include_content": true }))["answer"].clone();
+    let text = was["content"].as_str().unwrap().replace("| fund-a |", "| Fund-A |");
+    assert!(text.contains("| Fund-A |"), "{text}");
+    let a = said_by(&b, "alice", "put_page", json!({ "slug": "memory/unattributed", "content": text, "expected_revision": was["revision"], "request_id": "2" }));
+    assert!(a["refused"].is_null(), "{a}");
+    let a = p(Some(id_now(&b, 16)), "3");
+    assert_eq!(a["answer"]["status"], "superseded", "{a}");
+    let old = b.records.store().snapshot().unwrap().unchecked().get::<Fact>(16, 0).unwrap().unwrap();
+    assert_eq!(id_now(&b, old.superseded_by), first);
+}
+
+/// These words are forgotten for everybody, and the row on the private page calls itself open. Nothing would take the old one's place.
+#[test]
+fn a_fact_on_a_private_page_is_not_replaced_by_words_that_were_forgotten() {
+    let dir = folder("loose-private-page");
+    let mut all = brain_with_loose_facts();
+    let at = all.iter().position(|l| l["page"]["id"] == 7).unwrap();
+    all.insert(at, page(4, "notes/secret", true, "Hidden."));
+    let end = all.pop().unwrap();
+    all.push(json!({ "fact": { "id": 23, "open": false, "fact": { "source": "s", "page": 4, "about": 4, "subject": "notes/secret", "on": "notes/secret", "text": "The office is cold", "kind": "fact",
+        "visibility": "private", "confidence": 1.0, "kept": { "postgres": "{\"id\": 23}" } } } }));
+    all.push(end);
+    let (_, why, ok) = run("copy", &dir.0, &all);
+    assert!(ok, "{why}");
+    let b = Brain::open(&dir.0).unwrap();
+    let a = said_by(&b, "alice", "forget", json!({ "id": id_now(&b, 16), "request_id": "f" }));
+    assert_eq!(a["answer"]["expired"], true, "{a}");
+    let p = json!({ "fact": "The office moves in May", "entity": "notes/secret", "provenance": "chat", "source_id": "s", "replaces": id_now(&b, 23), "request_id": "r" });
+    let a = said_by(&b, "alice", "remember", p);
+    assert!(a["refused"]["message"].as_str().unwrap().contains("fact_withdrawn"), "{a}");
+    let old = b.records.store().snapshot().unwrap().unchecked().get::<Fact>(23, 0).unwrap().unwrap();
+    assert!(old.expired_at.is_empty() && old.superseded_by == 0, "{old:?}");
+}
+
 /// What `changed` says, asked for in answers of `most` each.
 fn changed(b: &Brain, most: usize) -> std::collections::BTreeMap<u64, Value> {
     changed_since(b, most, 15)
