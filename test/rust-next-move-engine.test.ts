@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import './helpers/rust-next-copy-engine.ts';
 import './helpers/rust-next-over-and-back-engine.ts';
 import './helpers/rust-next-own-folder-engine.ts';
+import './helpers/rust-next-google-moved-engine.ts';
 import './helpers/rust-next-own-checkout-engine.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;

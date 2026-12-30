@@ -21,7 +21,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from '../persistence/context.ts';
-import { sha256 } from '../persistence/digest.ts';
+import { sha256, stableJson } from '../persistence/digest.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { rehomeRows } from '../persistence/page-move-rows.ts';
 import { purgeDeletedPagesCoordinated } from '../persistence/purge-deleted.ts';
@@ -44,8 +44,6 @@ export interface Change {
   private?: boolean;
   /** Whether its name means this page there. */
   current?: boolean;
-  /** Whether what it says is in Git's newest commit there. */
-  in_git?: boolean;
   file?: string | null;
   /** Text and timeline of one whose name another page has now. */
   said?: [string, string] | null;
@@ -232,9 +230,8 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   brought.moved = await moveAll(engine, reading, seen, copied, light, save, folders);
   for await (const c of pages()) if (!copied.has(c.number)) await bring(c, await named(c.page) ?? c.page);
   await folders.finish(page => pageOf.has(nameOf(page)));
-  // A page whose save still waited there says something newer than its file. If the file changes, the next sync asks which of the two counts.
   const filed: Array<{ source: string; slug: string }> = [];
-  for await (const c of pages()) if (c.in_git && !c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
+  for await (const c of pages()) if (!c.private && !c.page.deleted_at && git.has(c.page) && !refused.has(nameOf(c.page))) filed.push({ source: c.page.source, slug: c.page.slug });
   await git.note(engine, filed);
   for await (const c of changes()) if (c.page) brought.versions += await keepVersions(engine, reading, c as never, since, isCopied(c.number));
 
@@ -610,8 +607,8 @@ export function differs(there: string, here: string, hidden: Hidden = NONE, whol
   if (a.title !== null && a.title !== b.title) return 'its title differs';
   if (a.type !== null && a.type !== b.type) return 'its type differs';
   if (!same(a.tags, b.tags)) return 'its tags differ';
-  // This brain works out the subtype of a page that has none.
-  const field = [...new Set([...Object.keys(a.fields), ...Object.keys(b.fields)])].find(f => !same(a.fields[f], b.fields[f]) && !(f === 'subtype' && a.fields[f] === undefined));
+  // This brain works out the subtype of a page that has none. Postgres keeps no order of the names inside a field.
+  const field = [...new Set([...Object.keys(a.fields), ...Object.keys(b.fields)])].find(f => stableJson({ v: a.fields[f] }) !== stableJson({ v: b.fields[f] }) && !(f === 'subtype' && a.fields[f] === undefined));
   if (field !== undefined) return `its field ${field} differs`;
   if (!same(a.text, b.text)) return 'its text differs';
   if (!same(a.timeline, b.timeline)) return 'its timeline differs';

@@ -4,7 +4,7 @@
 //! the same rows, so a log can be replayed.
 
 use crate::access::is_id;
-use crate::facts::{Made, exactly, withdrawn};
+use crate::facts::{Made, exactly, sha256, withdrawn};
 use crate::load::{is_copied, with_copied};
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Origin, OtherName, Page, Row, Settings, Source, Take,
@@ -64,6 +64,21 @@ pub(crate) fn purged_text(names: &Names, page: &Page, truth: &str, timeline: &st
 pub(crate) fn purged_there(names: &Names, source: &str, content_hash: &str) -> Vec<u8> {
     let hash = names.hash(&["content hash", source, content_hash]);
     key(PURGED, &[&hash])
+}
+/// The mail thread, contact or event that a service made this page for, as the other engines note it when they purge one (`purgedItemMarks`). Its text is
+/// another one with its next message. A page of somebody's own that only names the item isn't its page.
+fn items_of(page: &Page) -> Vec<String> {
+    let end = page.slug.rsplit('-').next().unwrap_or_default();
+    let of = |key: &str| {
+        let id = page.frontmatter.get(key)?.as_str()?;
+        let is_its = (8..=10).contains(&end.len()) && sha256(id).starts_with(end)
+            || key == "google_contact_id" && page.kind == "person";
+        is_its.then(|| format!("item:{}", sha256(&json!({ key: id }).to_string())))
+    };
+    ["google_contact_id", "event_id", "thread_id"]
+        .into_iter()
+        .filter_map(of)
+        .collect()
 }
 pub(crate) fn names_of(page: &Page) -> impl Iterator<Item = &String> {
     std::iter::once(&page.slug).chain(page.other_names.iter().map(|n| &n.slug))
@@ -760,6 +775,9 @@ impl Writer<'_> {
         for slug in names_of(page) {
             let said = self.r.said_by_others(&page.source, slug, id, false)?;
             texts.retain(|k| !said.contains(k));
+        }
+        for item in items_of(page) {
+            texts.push(purged_there(&self.r.names, &page.source, &item));
         }
         texts.iter().try_for_each(|k| self.note(k, lsn))
     }

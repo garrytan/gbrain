@@ -12,6 +12,7 @@ import { engineProgram } from '../core/rust-next/program.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
+import { writeRows } from '../core/brain-copy/bring-close.ts';
 import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { Committed, lookAtCheckouts, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
@@ -21,8 +22,11 @@ import type { BrainEngine } from '../core/engine.ts';
 import { constructEngine } from '../core/engine-construct.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { LATEST_VERSION } from '../core/migrate.ts';
+import { markRendered } from '../core/google/own-text.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
+import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
+import { broughtByGoogle, linkedGoogle } from '../core/rust-next/google-settings.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { copyBrain, reason, report } from './engine-copy.ts';
@@ -110,6 +114,7 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
 
   const engine = await (deps.open ?? openBrain)(config);
   try {
+    const google = (await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id")).map(r => r.id);
     let closed = await readClosed(engine);
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
@@ -125,7 +130,7 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
       try {
         const own = folders.size ? await lookAtCheckouts(engine, await ownFolders(engine), different, say) : undefined;
         const all = await copyBrain(engine, bin, dir, leaveOut, say, 'copy', false, own);
-        same = report(all, json, out, 'Comparison done.', { moved_to: dir });
+        same = report(all, json, out, 'Comparison done.', { moved_to: dir, ...(google.length ? { google_sources: google } : {}) });
         if (same) await markClosed(engine, closed = { ...closed, state: 'moved', of: all.seen.from });
       } finally {
         if (closed.state !== 'moved') await openAgain(engine);
@@ -140,6 +145,7 @@ async function over(file: Moved, dir: string, { leaveOut, different, json }: Opt
     if (json) return 0;
     out(ABOUT);
     out('Restart every gbrain serve and every agent that has this brain open. Until then they read the old one, and it tells them why it saves nothing.');
+    for (const id of google) out(`${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
     return 0;
   } finally {
     await engine.disconnect().catch(() => undefined);
@@ -257,6 +263,27 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   }
 }
 
+/** What the old brain has to know before it reads from Google again: which pages came from there meanwhile and nobody has changed since, or else their text would count as somebody's notes, and which items were purged, as it reads all that has changed since the move. */
+async function tellGoogles(engine: BrainEngine, dir: string, session: Talk, there: There, held: ReadonlySet<string>): Promise<void> {
+  const google = new Map(linkedGoogle(dir).map(({ id }) => [id, broughtByGoogle(dir, id)]));
+  if (!google.size) return;
+  const pages: Array<{ source: string; slug: string }> = [];
+  for await (const { page, file, current } of there.changes()) {
+    if (!page || !current || page.deleted_at || typeof file !== 'string' || held.has(`${page.source}/${page.slug}`)) continue;
+    if (google.get(page.source)?.written.get(page.slug) === sha256(file)) pages.push(page);
+  }
+  const purges: Array<{ source: string; slug: string; mark: string }> = [];
+  for (const [source, { marks }] of google) for (let at = 0; at < marks.length; at += PAGES_AT_ONCE) {
+    const some = marks.slice(at, at + PAGES_AT_ONCE), are = (await session.ask({ purged: { source, hashes: some.map(m => m.mark) } })).purged as boolean[];
+    purges.push(...some.filter((_, i) => are[i]).map(m => ({ source, ...m })));
+  }
+  // A mark without a purge of its own would keep out every item of that name.
+  await writeRows(engine, async tx => {
+    for (const { source, slug } of pages) await markRendered(tx, 'google', source, slug);
+    for (const { source, slug, mark } of purges) await tx.executeRaw('INSERT INTO page_purges (source_id, content_hash, slug, request_id) SELECT $1, $2, $3, gen_random_uuid() WHERE EXISTS (SELECT 1 FROM sources WHERE id = $1) ON CONFLICT DO NOTHING', [source, mark, slug]);
+  });
+}
+
 /** How much is back, or the exit code if gbrain can't go back to that brain. */
 async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, session: Talk, onlyIfSame: boolean, json: boolean, say: (line: string) => void, out: (line: string) => void): Promise<number | Record<string, unknown>> {
   await letThrough(engine, { ...closed, state: 'returning' });
@@ -299,6 +326,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
     return 1;
   }
   const held = differences.filter(d => d.what === 'held');
+  await tellGoogles(engine, closed.to, session, there, new Set(held.map(d => d.name)));
   for (const d of held) if (d.file !== undefined) keep(d.name, Buffer.from(d.file));
   lines(differences.filter(d => d.what === 'note')).forEach(l => say(l));
   if (!held.length) return counts;

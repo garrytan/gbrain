@@ -6,9 +6,9 @@ use crate::records::Records;
 use gbrain_records::load::{Now, is_copied};
 use gbrain_records::rows::{Body, Fact, Page, Version};
 use gbrain_records::store::{Called, Error, Reader, Result, Tables};
-use gbrain_sources::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -66,16 +66,12 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
             Now::Gone => json!({ "number": number, "gone": true }),
             Now::Fact(fact) => json!({ "number": number, "fact": fact }),
             Now::Page(page) => {
-                let mut in_git = false;
                 let file = if page.path.is_empty() {
                     None
                 } else if page.deleted_at.is_some() {
                     text(files.last(&page.source, &page.path)?, &page)?
                 } else {
-                    let it = files.file(&page.source, &page.path)?;
-                    // Not a save that waits, or that stays out of Git, though a file of that name is there.
-                    in_git = matches!(it.state, State::InGit { .. });
-                    text(it.bytes, &page)?
+                    text(files.file(&page.source, &page.path)?.bytes, &page)?
                 };
                 let versions = now.unchecked().children::<Version>(number)?;
                 let is_open = |v: &Version| {
@@ -93,7 +89,7 @@ pub fn changed(brain: &Brain, after: u64, most: usize) -> Result<Value> {
                 for id in now.unchecked().facts_of(number)? {
                     facts.extend(now.unchecked().get::<Fact>(id, 0)?.filter(|f| f.page == number).map(|f| (id, f)));
                 }
-                json!({ "number": number, "page": page, "current": current, "private": page.is_private(), "in_git": in_git, "file": file.filter(|_| current), "said": said.map(|b| (b.truth, b.timeline)), "versions": new, "open_versions": open, "facts": facts })
+                json!({ "number": number, "page": page, "current": current, "private": page.is_private(), "file": file.filter(|_| current), "said": said.map(|b| (b.truth, b.timeline)), "versions": new, "open_versions": open, "facts": facts })
             }
         });
     }
@@ -166,13 +162,23 @@ fn in_git(brain: &Brain) -> Result<Value> {
         return Ok(json!({}));
     };
     let (read, mut all) = (brain.records.now()?, serde_json::Map::new());
+    // Before the commits, so that a save which goes to Git in between is in one of the two.
+    let mut waiting: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    files.engine().look(|all| {
+        for w in all.values() {
+            let open = (w.saving.save.files.iter()).filter(|f| !w.saving.private.contains(&f.path));
+            let its = waiting.entry(w.saving.source.clone()).or_default();
+            its.extend(open.map(|f| f.path.clone()));
+        }
+    });
     for source in files.sources() {
         let Some(commit) = files.followed(&source)? else {
             continue;
         };
+        let waiting = waiting.remove(&source).unwrap_or_default();
         let unread = read.unread(&source)?;
         let unread: Vec<_> = unread.into_iter().map(|u| json!([u.path, u.why])).collect();
-        all.insert(source, json!({ "commit": commit, "unread": unread }));
+        all.insert(source, json!({ "commit": commit, "unread": unread, "waiting": waiting }));
     }
     Ok(all.into())
 }
@@ -243,6 +249,11 @@ enum Wish {
         claims: Vec<Claim>,
     },
     Held {},
+    /// Whether each of these was purged here or before.
+    Purged {
+        source: String,
+        hashes: Vec<String>,
+    },
     /// The other brain has it all now, so nobody may save here any more.
     Done {},
 }
@@ -278,6 +289,7 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             Wish::PrivateFacts { after, most } => tell(out, &private_facts(&brain, after, most)?)?,
             Wish::Withdrawals { after, most } => tell(out, &withdrawals(&brain, after, most)?)?,
             Wish::AreForgotten { claims } => tell(out, &are_forgotten(&brain, &claims)?)?,
+            Wish::Purged { source, hashes } => tell(out, &json!({ "purged": brain.were_purged(&source, &hashes)? }))?,
             Wish::Held {} => tell(out, &held(&brain))?,
             Wish::Done {} => {
                 keep(dir, MOVED_BACK, b"{}")?;

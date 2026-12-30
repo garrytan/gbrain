@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addThread, fakeGmail, gmailFetch } from './helpers/connector-holds-fixture.ts';
+import { addThread } from './helpers/connector-holds-fixture.ts';
+import { contact, event, type Item, madeUpGoogle } from './helpers/made-up-google.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');
@@ -21,39 +22,7 @@ const ME = 'olga@example.com';
 const DAY = 86_400_000;
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_RUST_NEXT_BIN: _c, GBRAIN_SOURCE: _d, ...rest } = process.env as Record<string, string>;
 
-const mail = fakeGmail(ME);
-type Item = Record<string, unknown>;
-/** Contacts and events: all, what changed since the last list, and whether the last token still counts. */
-const people = { all: [] as Item[], changed: [] as Item[], expired: false, lists: 0 };
-const events = { all: [] as Item[], changed: [] as Item[], expired: false, lists: 0 };
-const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const gmail = gmailFetch(mail);
-const listed = (what: typeof people, name: string, url: URL) => {
-  if (!url.searchParams.get('syncToken')) { what.lists++; what.changed = []; return answer({ [name]: what.all, nextSyncToken: 'next' }); }
-  if (what.expired) { what.expired = false; return answer({ error: { code: 410, message: 'expired', status: 'FAILED_PRECONDITION' } }, 410); }
-  const changed = what.changed;
-  what.changed = [];
-  return answer({ [name]: changed, nextSyncToken: 'next' });
-};
-const google = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
-  const url = new URL(req.url);
-  if (req.headers.get('authorization') !== 'Bearer made-up') return answer({ error: { code: 401, message: 'no' } }, 401);
-  if (url.pathname.startsWith('/gmail/')) return gmail(req.url);
-  if (url.pathname.endsWith('/people/me/connections')) return listed(people, 'connections', url);
-  if (url.pathname.endsWith('/contactGroups')) return answer({ contactGroups: [] });
-  const one = /\/v1\/(people\/[^/?]+)$/.exec(url.pathname)?.[1];
-  if (one) { const is = people.all.find(p => p.resourceName === one); return is ? answer(is) : answer({ error: { code: 404, message: 'gone' } }, 404); }
-  if (url.pathname.endsWith('/events')) {
-    if (url.searchParams.get('syncToken')) return listed(events, 'items', url);
-    const [from, to] = ['timeMin', 'timeMax'].map(k => Date.parse(url.searchParams.get(k)!));
-    events.lists++;
-    events.changed = [];
-    return answer({ items: events.all.filter(e => { const at = Date.parse((e.start as { dateTime: string }).dateTime); return at >= from! && at < to!; }), nextSyncToken: 'next' });
-  }
-  const single = /\/events\/([^/?]+)$/.exec(url.pathname)?.[1];
-  if (single) { const is = events.all.find(e => e.id === single); return is ? answer(is) : answer({ error: { code: 404, message: 'gone' } }, 404); }
-  return answer({ error: { code: 400, message: `unhandled ${url.pathname}` } }, 400);
-} });
+const { mail, people, events, more, changed, server: google } = madeUpGoogle(ME);
 const env = { ...rest, GBRAIN_HOME: home, HOME: home, TZ: 'UTC', PATH: rest.PATH!, FAKE_TOKEN: 'made-up', GBRAIN_GOOGLE_API_BASE_URL: `http://127.0.0.1:${google.port}` };
 
 async function gbrain(args: string[], stdin = '', more: Record<string, string> = {}) {
@@ -78,21 +47,6 @@ const there = async (slug: string, source: string) => (await gbrain(['get', slug
 const drop = async (slug: string, source: string, ...how: string[]) => ok(['delete', slug, '--source', source, '--expected-revision', JSON.parse(await ok(['get', slug, '--source', source, '--json'])).revision, ...how]);
 const slugs = (source: string): Record<string, string> => Object.fromEntries(readFileSync(join(dir, 'google', `${source}.items`), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).map(i => [i.k, i.slug]));
 const add = (source: string, services: string, ...more: string[]) => ok(['sources', 'add', source, '--kind', 'google', '--account', ME, '--services', services, '--access', 'env', '--token-env', 'FAKE_TOKEN', ...more]);
-/** A thread gets one more message, and Gmail's history says so. */
-function more(id: string, body: string, labelIds = ['INBOX']) {
-  const { messages } = mail.threads.get(id)!;
-  messages.push({ id: `${id}000${messages.length}`, ms: messages.at(-1)!.ms + 1000, body, labelIds });
-  changed(id);
-}
-/** Gmail's history now ends after these. */
-function changed(...ids: string[]) {
-  mail.profileHistoryId = String(Number(mail.profileHistoryId) + 100);
-  mail.historyResponseId = String(Number(mail.profileHistoryId) + 50);
-  mail.history = ids;
-}
-const contact = (id: string, name: string, email: string): Item => ({ resourceName: `people/${id}`, names: [{ displayName: name }], emailAddresses: [{ value: email }] });
-const event = (id: string, title: string, at: number): Item => ({ id, summary: title, status: 'confirmed', start: { dateTime: new Date(at).toISOString() }, end: { dateTime: new Date(at + 3_600_000).toISOString() } });
-
 describe.skipIf(!PROGRAM)('Google on the rust-next engine', () => {
   beforeAll(async () => {
     mkdirSync(join(home, '.gbrain'));

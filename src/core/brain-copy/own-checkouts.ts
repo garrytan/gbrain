@@ -59,8 +59,10 @@ const within = (inner: string, outer: string) => inner === outer || inner.starts
 /** Every source that has its files in a folder of its own, by its name, with that folder. Refuses a folder that belongs to no source. */
 export async function ownFolders(engine: BrainEngine): Promise<Map<string, string>> {
   const own = new Map<string, string>(), made: string[] = [];
-  for (const { id, path } of await engine.executeRaw<{ id: string; path: string }>("SELECT id, local_path AS path FROM sources WHERE local_path IS NOT NULL AND local_path <> '' ORDER BY id")) {
-    if (await syncContentDirectory(engine, { sourceId: id, repoPath: path })) made.push(path); else own.set(id, path);
+  for (const { id, path, google } of await engine.executeRaw<{ id: string; path: string; google: boolean | null }>("SELECT id, local_path AS path, config->>'kind' = 'google' AS google FROM sources WHERE local_path IS NOT NULL AND local_path <> '' ORDER BY id")) {
+    // A Google source has only what gbrain itself wrote there, and the way back writes it again.
+    const isGoogles = google === true && !existsSync(join(path, '.git')) && (await getWorktreeBinding(engine, id))?.local_path != null;
+    if (isGoogles || await syncContentDirectory(engine, { sourceId: id, repoPath: path })) made.push(path); else own.set(id, path);
   }
   const shared = await engine.getConfig('sync.repo_path');
   const same = (a: string, b: string) => { try { return realpathSync(a) === realpathSync(b); } catch { return a === b; } };
@@ -83,6 +85,7 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
     if (!branch || !commit) { problem(commit ? `${root} isn't on a branch.` : `the branch of ${root} has no commit yet.`, !commit ? 'Commit its files first.' : `Go to the branch that has your notes: git -C ${shellQuote([root])} switch <branch>.`); continue; }
     if (await sourceMirrorReadOnly(engine, source)) { problem('its repository is only read here, never written.', 'The Rust engine can\'t do that yet. Move the brain where the notes are written.'); continue; }
     const [row] = await engine.executeRaw<{ config: unknown; last: string | null }>('SELECT config, last_commit AS last FROM sources WHERE id = $1', [source]);
+    if (parseSourceConfig(row?.config).kind === 'google') { problem('its mail, contacts and calendar are in a repository of yours.', 'The Rust engine can\'t go on with that yet.'); continue; }
     if (parseSourceConfig(row?.config).canonical === 'git') { problem('Git is what counts for it, not the brain (canonical: git).', 'Such a source can\'t be moved yet.'); continue; }
     if (row?.last !== commit) behind.set(source, row?.last ?? null);
     const repository = realpathSync(join(root, git(root, ['rev-parse', '--git-common-dir']) ?? '.git'));
@@ -95,14 +98,14 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
   return all;
 }
 
-/** The commit that the Rust engine read a source up to, and the files up to there that it couldn't read, with why. */
-export type ReadTo = Record<string, { commit: string; unread: Array<[string, string]> }>;
+/** The commit that the Rust engine read a source up to, the files up to there that it couldn't read, with why, and those of saves that wait for Git or stay out of it. */
+export type ReadTo = Record<string, { commit: string; unread: Array<[string, string]>; waiting: string[] }>;
 /** What the owner's repositories have now, for the way back. A page whose file is in one of them needs none, and nothing is written there. */
 export class Committed {
-  private constructor(private readonly paths: ReadonlyMap<string, { path: string; blob: TreeBlob }>, private readonly commits: ReadonlyMap<string, { root: string; commit: string }>, readonly unread: Array<{ name: string; how: string }>) {}
+  private constructor(private readonly paths: ReadonlyMap<string, { path: string; blob: TreeBlob }>, private readonly commits: ReadonlyMap<string, { root: string; commit: string }>, readonly unread: Array<{ name: string; how: string }>, private readonly waiting: ReadonlySet<string>) {}
 
   static async of(engine: BrainEngine, read: ReadTo): Promise<Committed> {
-    const paths = new Map<string, { path: string; blob: TreeBlob }>(), commits = new Map<string, { root: string; commit: string }>(), unread: Array<{ name: string; how: string }> = [];
+    const paths = new Map<string, { path: string; blob: TreeBlob }>(), commits = new Map<string, { root: string; commit: string }>(), unread: Array<{ name: string; how: string }> = [], waiting = new Set<string>();
     for (const [source, root] of await ownFolders(engine)) {
       const to = read[source];
       if (!to) continue;
@@ -114,9 +117,10 @@ export class Committed {
         if (!paths.has(name) || `${source}/${path}` === `${name}.md`) paths.set(name, { path, blob });
       }
       commits.set(source, { root, commit: to.commit });
+      for (const path of to.waiting) waiting.add(`${source}/${slugifyPath(path).toLowerCase()}`);
       for (const [path, why] of to.unread) unread.push({ name: `${source}/${path}`, how: `the Rust engine couldn't read this file, so the page is as it was before it: ${why}` });
     }
-    return new Committed(paths, commits, unread);
+    return new Committed(paths, commits, unread, waiting);
   }
 
   has(page: { source: string; slug: string }): boolean { return this.paths.has(`${page.source}/${page.slug}`); }
@@ -126,11 +130,12 @@ export class Committed {
   /**
    * Notes on these pages where their files are and that they were read from them, and on their sources how far their repositories are read. An older commit
    * there would be imported over a newer page, and a later one held for a decision, as if nobody knew whether the page or the file is the newer one.
+   * Of a page whose save still waited there nobody knows it, so it isn't noted, and the owner decides when its file changes.
    */
   async note(engine: BrainEngine, pages: ReadonlyArray<{ source: string; slug: string }>): Promise<void> {
     const unread = new Set(this.unread.map(u => u.name));
     for (const [source, { root, commit }] of this.commits) {
-      const filed = pages.flatMap(p => { const file = p.source === source ? this.paths.get(`${source}/${p.slug}`) : undefined; return file && !unread.has(`${source}/${file.path}`) ? [{ slug: p.slug, ...file }] : []; });
+      const filed = pages.flatMap(p => { const file = p.source === source && !this.waiting.has(`${source}/${p.slug}`) ? this.paths.get(`${source}/${p.slug}`) : undefined; return file && !unread.has(`${source}/${file.path}`) ? [{ slug: p.slug, ...file }] : []; });
       for (let at = 0; at < filed.length; at += 500) {
         const some = filed.slice(at, at + 500), texts = await readBlobs(root, some.map(f => f.blob));
         if (!texts) throw opError('storage_error', `Git couldn't read files of ${commit} in ${root}, the folder of ${source}.`, `Run git -C ${shellQuote([root])} fsck, then gbrain engine back again.`);
