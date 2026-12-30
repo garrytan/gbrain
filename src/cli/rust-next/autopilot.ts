@@ -14,7 +14,7 @@ import { isRustNext } from '../../core/rust-next/kind.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { spawn } from '../../core/spawn.ts';
 import { archiveState, savesByItself } from './archive.ts';
-import { rustNextConfig } from './client.ts';
+import { keeper, rustNextConfig } from './client.ts';
 import { onlyTheHost, read, usage } from './sources.ts';
 
 const HOUR = 3_600_000;
@@ -40,7 +40,8 @@ const HELP = `Usage: gbrain autopilot [--interval <seconds>]
 
 Keeps the brain up to date: every five minutes, or every --interval seconds, it runs \`gbrain sync\`, which takes in what is new in your
 folders and at Google and has it embedded. Once an hour it saves your chats, when \`gbrain transcripts archive on\` was run.
---install starts it with the machine.
+--install starts it with the machine. While it runs, the engine stays open, so questions don't wait for it. That takes about 0.2 GB of
+memory with 50,000 pages, and 2 to 3 GB with a million.
 
 This is the opt-in rust-next engine. It needs no worker and has no nightly upkeep yet.
 `;
@@ -85,6 +86,8 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
     return went;
   };
 
+  // Otherwise the engine would open the brain anew each round, and so would whoever asks between two.
+  const kept = keeper(rustNextConfig(config));
   say(`starting, a round every ${every / 1000} s`);
   for (let paused = false; !stop.signal.aborted;) {
     beat();
@@ -96,10 +99,12 @@ export async function runRustNextAutopilot(config: GBrainConfig, args: string[])
       if (stop.signal.aborted || last && Date.now() - Date.parse(last.at) < step.everyMs) continue;
       let went: Went | null;
       try { went = step.when && !step.when(dir) ? null : await run(step, last); } catch (e) { went = { at: new Date().toISOString(), ok: false, seconds: 0, said: (e as Error).message }; say(`${step.name}: ${went.said}`); }
+      await kept.again();
       if (went && !stop.signal.aborted) atomicWriteFileSync(file(dir), `${JSON.stringify({ ...lastRounds(dir), [step.name]: went }, null, 1)}\n`, { mode: 0o600 });
-    } else if (!paused) say(`paused: ${why}`);
+    } else if (!paused) { kept.letGo(); say(`paused: ${why}`); }
     paused = why !== null;
     if (!stop.signal.aborted) await new Promise<void>(done => { const timer = setTimeout(done, every); stop.signal.addEventListener('abort', () => { clearTimeout(timer); done(); }, { once: true }); });
   }
+  kept.letGo();
   if (readFileSync(lock, 'utf8').trim() === String(process.pid)) unlinkSync(lock);
 }

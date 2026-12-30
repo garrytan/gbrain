@@ -1192,8 +1192,10 @@ cargo build --release --locked --manifest-path rust-next/stage1-integrated/Cargo
 ```
 
 - **The program.** `gbrain-engine` (crate `gbrain-query`) has the brain open and answers on `<database_path>/engine.sock`, which only the owner of
-  the folder can open. GBrain starts it when a question needs it, and it stops after a minute without use. If it isn't ready after 50 seconds, the command
-  says `rust_engine_starting` and the engine goes on. `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. A brain of a million pages opens in 10 to 30 seconds, and takes about 20 minutes when its database has to be made again from Git. `gbrain-engine create`, `load`, `serve`
+  the folder can open. GBrain starts it when a question needs it, and it stops after 90 seconds without use. While `gbrain serve` or
+  `gbrain autopilot` runs, it stays open and holds the brain in memory: about 0.2 GB with 50,000 pages, and 2 to 3 GB with a million. If you stop it, it stays off until the next command or question. A brain of a million pages
+  opens in 3 to 6 seconds on a machine with 8 processors, and a question that comes meanwhile waits for it. If it isn't ready after 50 seconds, the command says `rust_engine_starting` and the engine goes on: making the database of such a brain again from Git takes about 20 minutes.
+  `gbrain serve` answers after 3 seconds at the latest, and its tools wait or say the same until the engine is ready. `gbrain-engine create`, `load`, `serve`
   and `stop` do the same by hand. `load` also works while the brain is being served.
 - **Where the program comes from.** It isn't in the gbrain download. Without `rust_next_bin` (or `GBRAIN_RUST_NEXT_BIN`) gbrain uses `~/.gbrain/engines/<release>/gbrain-engine`, and fetches it if it isn't there: about 3 MB, from its own
   release on GitHub. Before anything of it is unpacked or started, GBrain checks the file against GitHub's record of what our release workflow built, as `gbrain upgrade` does for gbrain itself. Offline, a program that is there is enough.

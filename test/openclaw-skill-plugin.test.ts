@@ -204,12 +204,14 @@ for (const [kind, a] of JSON.parse(stepsJson)) {
   else if (kind === 'compact') { h.after_compaction({}, ctx); out.push('compact'); }
   else if (kind === 'spawn') { if (h.subagent_spawned) h.subagent_spawned({ childSessionKey: a.child, runId: a.childRun }, { requesterSessionKey: sessionKey, childSessionKey: a.child, runId: a.childRun }); out.push('spawn'); }
   else if (kind === 'reset') { h.before_reset({ reason: 'new' }, ctx); out.push('reset'); }
+  else if (kind === 'begin') { if (h.session_start) h.session_start({ sessionId: ctx.sessionId, sessionKey }, { sessionId: ctx.sessionId, sessionKey, agentId: ctx.agentId }); history.delete(sessionKey); out.push('begin'); }
   else if (kind === 'changed') { h.skill_changed({}, ctx); out.push('changed'); }
   else if (kind === 'state') { const s = JSON.parse(readFileSync(statePath, 'utf8')); Object.assign(s.agents.main, a); writeFileSync(statePath, JSON.stringify(s)); await sleep(20); out.push('state'); }
   else if (kind === 'config') { hostCfg = a; out.push('config'); }
   else if (kind === 'sleep') { await sleep(a.ms); out.push('slept'); }
   else if (kind === 'rm') { const { rmSync } = await import('node:fs'); for (const f of a.files) rmSync(f, { force: true }); out.push('rm'); }
   else if (kind === 'exists') { const { existsSync } = await import('node:fs'); const end = Date.now() + 30_000; while (!existsSync(a.file) && Date.now() < end) await sleep(20); await sleep(100); out.push('exists'); }
+  else if (kind === 'sessions') { const saved = () => { try { return readdirSync(join(process.env.DRIVE_LOG_DIR, '..', 'sessions')).filter((f) => f.endsWith('.json')).length; } catch { return 0; } }; const end = Date.now() + 30_000; while (saved() < a.files && Date.now() < end) await sleep(20); out.push('sessions'); }
   else if (kind === 'logs') { await waitForLogLines(a.lines); out.push('logs'); }
 }
 await waitForLogLines(Number(process.env.DRIVE_LOG_LINES || 0));
@@ -2217,6 +2219,27 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     const lines = logLines(b);
     expect(lines.find((l) => l.outcome === 'skipped_sender')).toBeTruthy();
     expect(lines.at(-1)).toMatchObject({ arm: 'control', outcome: 'would_suggest' });
+  });
+
+  // OpenClaw keeps the session key and the session id when a conversation starts over: /new and /reset send before_reset and
+  // session_start, the daily and the idle reset send session_start alone (session-reset, OpenClaw 2026.12.24).
+  test('a conversation that starts over gets the same suggestion again: after /new, after a daily or idle reset, and for an owner in a group', async () => {
+    const OWNER_ID = 'owner-1';
+    const text = 'which bills are due this week?';
+    const group = 'agent:main:telegram:group:-7';
+    for (const over of [['reset'], ['begin'], ['reset', 'begin']]) {
+      const b = box();
+      skill(join(b.state, 'workspace', 'skills'), 'household-ledger', 'Use when you check which bills are due this week');
+      expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', OWNER_ID]), 0);
+      const dm = { ...OWNER, sessionId: 'dm-sess' };
+      const at = { ...CONVERSATION(group), senderId: OWNER_ID, sessionId: 'grp-sess' };
+      const both = (run: string) => [['turn', { text, run: 'dm-' + run, sender: OWNER_ID, ctx: dm }], ['turn', { text, run: 'grp-' + run, sender: OWNER_ID, session: group, ctx: at }]];
+      const again = over.flatMap((kind) => [[kind, { ctx: dm }], [kind, { session: group, ctx: at }]]);
+      const out = drive(b, [...both('1'), ['sessions', { files: 2 }], ...both('2'), ...again, ...both('3')], undefined, { DRIVE_LOG_LINES: '6' });
+      const offered = (r: any) => (r?.appendContext ?? '').includes('household-ledger');
+      expect([over, out.slice(0, 2).map(offered), out.slice(3, 5).map(offered), out.slice(-2).map(offered)]).toEqual([over, [true, true], [false, false], [true, true]]);
+      expect(logLines(b).slice(2, 4).map((l) => l.outcome)).toEqual(['deduped', 'deduped']);
+    }
   });
 
   test('fails closed: a turn with no sender under an owner allowlist, and a remembered block once the arm is no longer live', async () => {
