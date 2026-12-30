@@ -178,6 +178,7 @@ describe('#8896 pushGitRoot scans the commits it publishes', () => {
     const c = checkout();
     scriptCommit(c.root, 'notes/page.md', 'A clean page\n');
     git(c.remote, 'update-ref', '-d', 'refs/heads/main');
+    git(c.root, 'update-ref', '-d', 'refs/remotes/origin/main');
     expect(await withEnv(childEnv(c), () => pushGitRoot(c.root))).toEqual({ push: 'committed' });
     expect(remoteTip(c)).toBe(git(c.root, 'rev-parse', 'HEAD').trim());
   }, 60_000);
