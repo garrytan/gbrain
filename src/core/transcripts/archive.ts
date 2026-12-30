@@ -79,7 +79,7 @@ import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type Red
 import { deleteStaleTranscriptPart, keepPartSettings, releaseOwnerFacts, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
-  addDays, archiveDayHash, assertTimeZone, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, turnsOfLostDays, conversationHash8,
+  addDays, archiveDayHash, assertTimeZone, holdsEverySavedMessage, isOlderCopy, keepSavedDay, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, turnsOfLostDays, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 import { keepAddedText } from './saved-page.ts';
@@ -967,7 +967,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     if (await choice.leavesOut(session.meta.cwd, outcomes, day => prior(day)?.slug)) continue;
     let secrets: KnownRedaction;
     try {
-      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness: conv.harness, id: hash }, conv.session, redact, { write: !dryRun, pages: () => turnsOfLostDays(engine, daysOf(entry.harness, hash), entry.harness, entry.conversationKey, session) });
+      const { harness, conversationKey } = conv;
+      secrets = await redactAgain(engine, { lane: 'archive', sourceId, harness, id: hash }, session, redact, {
+        write: !dryRun, pages: () => turnsOfLostDays(engine, daysOf(entry.harness, hash), entry.harness, entry.conversationKey, session),
+        whole: () => holdsEverySavedMessage(engine, sourceId, daysOf(entry.harness, hash), session, { harness, conversationKey, timezone: tz.timezone }),
+      });
     } catch (err) {
       const message = 'Redaction failed for this session, so its days were held, not written: ' + (err instanceof Error ? err.message : String(err)).slice(0, 200);
       for (const o of outcomes) await hold(o, { code: 'archive_redaction_failed', message }, prior(o.day));
@@ -995,7 +999,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const { input: dayInput, ids, times, reread, names, onPage, row, state } = await keepSavedDay(engine, sourceId, prior(outcome.day), resolved, {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
-      }, conv.session, own, redact, secrets.explains, () => daysOf(entry.harness, hash).filter(row => row.day !== outcome.day), [...slices.keys()]);
+      }, conv.session, own, redact, secrets, () => daysOf(entry.harness, hash).filter(row => row.day !== outcome.day), [...slices.keys()]);
       let rendered = renderArchiveDay(dayInput);
       let contentHash = archiveDayHash(rendered);
       Object.assign(outcome, {
