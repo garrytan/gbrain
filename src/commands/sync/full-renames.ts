@@ -72,7 +72,7 @@ export async function followRenames(engine: BrainEngine, input: FullSyncPaths & 
   if (!renamed.length) return nothing;
   const run = createSyncRun(engine, { ckptPaths: null, onProgress: opts.onProgress, completedPaths: [], checkpointEvery: Infinity, swept: 0 });
   const done = await runRenamesPhase(run, { opts, filtered: { added: [], modified: [], deleted: [], renamed }, manifest, lastCommit: previousCommit, pin: headCommit,
-    gitContextRoot, modePath, syncImportRoot: pageRoot, syncActivePack: input.syncActivePack, holds, company: undefined, syncScopeRelPath: '' }, createProgress(cliOptsToProgressOptions(getCliOptions())), true);
+    gitContextRoot, modePath, syncImportRoot: pageRoot, syncActivePack: input.syncActivePack, holds, company: undefined, syncScopeRelPath: '', uncommitted: null }, createProgress(cliOptsToProgressOptions(getCliOptions())), true);
   return { ...(done ? { done } : {}), renamed: run.pagesAffected.length, failedFiles: run.failedFiles, unclear: [] };
 }
 
