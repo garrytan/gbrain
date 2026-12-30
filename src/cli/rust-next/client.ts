@@ -20,7 +20,7 @@ export const START_MS = 50_000;
 const BRAIN_IN_USE = 75;
 /** And when the disk is too full to open the brain. Its log is on that disk, so the reason may not be in there. */
 const DISK_FULL = 74;
-/** And when a later release raised the brain's format. */
+/** And when a later release may have written what it can't read. */
 const BRAIN_NEWER = 76;
 /** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
 const IN_USE_MS = 30_000;
@@ -108,8 +108,8 @@ async function connect(config: RustNextConfig, startMs = START_MS): Promise<Sock
   }
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
   if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
-  if (ended === BRAIN_NEWER) throw opError('config_error', 'A later gbrain used this brain, and the engine of this one can\'t open it. Nothing was changed.', config.bin ? `Use the program of that release or a later one, not ${config.bin}.` : 'Update gbrain to that release or a later one.');
   const said = lastError(log);
+  if (ended === BRAIN_NEWER) throw opError('config_error', `The rust-next engine can't read this brain: ${said?.message ?? 'a later gbrain wrote it, or a file in its folder is damaged. Nothing was changed'}.`, config.bin ? `If a later gbrain used it, use the program of that release or a later one, not ${config.bin}.` : 'If a later gbrain used it, update gbrain to that release or a later one.');
   throw opError('config_error', `The rust-next engine didn't start${said?.message ? `: ${said.message}` : '.'}`, `Read ${log}, and check that ${bin} is a gbrain-engine program of this release.`);
 }
 

@@ -186,9 +186,9 @@ describe('a brain whose engine still runs from before an upgrade', () => {
     const tooOld = '#!/bin/sh\nexit 76\n';
     put(VERSION, tooOld);
     put('0.1.0.0', answers('0.1.0.0'));
-    expect(await doctor()).toMatchObject({ status: 'fail', message: expect.stringContaining('Update gbrain to that release or a later one') });
+    expect(await doctor()).toMatchObject({ status: 'fail', message: expect.stringContaining('update gbrain to that release or a later one') });
     put('9999.0.0.0', answers('9999.0.0.0'));
-    expect(await doctor({ rust_next_bin: join(home, 'engines', VERSION, 'gbrain-engine') })).toMatchObject({ status: 'fail', message: expect.stringContaining('A later gbrain used this brain') });
+    expect(await doctor({ rust_next_bin: join(home, 'engines', VERSION, 'gbrain-engine') })).toMatchObject({ status: 'fail', message: expect.stringContaining('If a later gbrain used it, use the program of that release') });
     put(VERSION, '#!/bin/sh\nexit 1\n');
     expect(await doctor()).toMatchObject({ status: 'fail', message: expect.stringContaining('didn\'t start') });
     put(VERSION, tooOld);

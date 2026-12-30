@@ -12,7 +12,7 @@ It runs on Mac and Linux, on Intel and ARM. Linux needs glibc 2.28 or later (201
 
 ## What doesn't work yet
 
-- There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders and at Google, and saves your chats, but does nothing more.
+- There is no upkeep at night: `gbrain dream` doesn't work on it. `gbrain autopilot` takes in what is new in your folders and at Google, and saves your chats once you ran `gbrain transcripts archive on`, but does nothing more.
 - Other commands that the engine doesn't have say `engine_capability_missing` and change nothing. [What it has](../reference/engines-internals.md#the-rust-next-engine-a-preview) is listed in the reference.
 
 ## Switch it on
@@ -27,7 +27,7 @@ gbrain doctor                          # says "Engine: rust-next"
 `move` copies the brain into the new folder, compares both row by row, and switches only if nothing is missing. It names what it can't take before it changes
 anything, and `--leave-out` moves the rest. Your old brain stays where it is.
 Then restart every `gbrain serve` and every agent that uses the brain. If the brain reads Gmail, contacts or calendar, run `gbrain sources add <name> --kind google` once for each of those sources: nothing new
-arrives before that, and a few can't go on yet. [All of it, step by step](move-to-rust-engine.md).
+arrives before that, and a few can't go on yet. New chats are saved once you run `gbrain transcripts archive on`. [All of it, step by step](move-to-rust-engine.md).
 
 A new brain takes the same way: `gbrain init`, then the command above. To try the engine without switching, [make a copy](copy-to-rust-engine.md).
 
@@ -43,7 +43,7 @@ It brings what you saved in the meantime into the old brain, checks that it's al
 
 GBrain downloads the program when it first needs it, about 3 MB from the same GitHub release as your GBrain, and checks that our release workflow built it before
 starting it. You need no Rust and no compiler. `gbrain engine install rust-next` does only that, for example before you go offline. An upgrade of GBrain brings the program that goes with it.
-It never opens a brain whose format it doesn't know: it says so and leaves it alone. If you go back to an earlier GBrain after a later one raised the format, GBrain goes on with the later program, as long as that is still in `~/.gbrain/engines`.
+It never opens a brain whose format it doesn't know: it says so and leaves it alone. If you go back to an earlier GBrain after a later one changed the brain so, GBrain goes on with the later program, as long as that is still in `~/.gbrain/engines`.
 Only `gbrain engine back` needs the later GBrain then.
 
 `gbrain engine status` shows the program and the folder. To remove the engine after you went back, delete `~/.gbrain/engines` and the brain's folder.

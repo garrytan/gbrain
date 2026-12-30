@@ -41,7 +41,7 @@ fn serve(dir: &Path) -> Result<Running, String> {
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
     let said = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(out.status.code() == Some(76), said.contains("brain_newer"), "{said}");
+    assert_eq!(out.status.code(), Some(76), "{said}");
     Err(said)
 }
 fn ask(dir: &Path, name: &str, params: &Value) -> Value {

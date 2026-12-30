@@ -13,7 +13,7 @@ import { registerSignalOwner } from '../../core/process-cleanup.ts';
 import { isRustNext } from '../../core/rust-next/kind.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { spawn } from '../../core/spawn.ts';
-import { archiveState } from './archive.ts';
+import { archiveState, savesByItself } from './archive.ts';
 import { rustNextConfig } from './client.ts';
 import { onlyTheHost, read, usage } from './sources.ts';
 
@@ -24,7 +24,7 @@ interface Step { name: string; args: string[]; everyMs: number; when?: (dir: str
 const STEPS: Step[] = [
   { name: 'sync', args: ['sync'], everyMs: 0 },
   // Once it's turned on or was run by hand.
-  { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => { const { off, timezone } = archiveState(dir); return off === false || off === undefined && timezone !== undefined; } },
+  { name: 'chats', args: ['transcripts', 'archive', 'run'], everyMs: HOUR, when: dir => savesByItself(archiveState(dir)) },
 ];
 export interface Went { at: string; ok: boolean; seconds: number; /** What it said when it failed. */ said?: string }
 const file = (dir: string) => join(dir, 'autopilot.json');
