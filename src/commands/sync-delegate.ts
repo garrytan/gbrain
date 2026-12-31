@@ -53,9 +53,8 @@ import { hookServeOwner, hookServeStillHolds, localBrainDir } from '../core/pers
 import { SyncInterrupted } from '../core/persistence/sync-stop-class.ts';
 import {
   IPC_UNAVAILABLE,
-  hookResolveSocketForConfig,
+  hookIpcForConfig,
   readIpcSecret,
-  readIpcSecretForConfig,
   requestSyncAbort,
   requestSyncNudge,
   requestSyncStart,
@@ -616,7 +615,7 @@ export async function maybeDelegateManagedSyncToServe(engine: BrainEngine, args:
   }
   // 4. Socket + secret: the serve bound to this source, else the legacy URL-keyed socket.
   const { sock, secret } = deps.socket ? await deps.socket(sourceId)
-    : { sock: await hookResolveSocketForConfig(cfg, sourceId, { delegation: true }), secret: readIpcSecretForConfig(cfg) };
+    : await hookIpcForConfig(cfg, sourceId, { delegation: true }).then(ipc => ({ sock: ipc?.socket ?? null, secret: ipc?.secret ?? null }));
   if (!sock || !existsSync(sock) || !secret) {
     return own('no_socket', fallbackLine(pid, 'the running gbrain serve exposes no sync IPC socket (older gbrain, or GBRAIN_SERVE_SYNC_IPC=0 on the serve)', false,
       sameBuild ? `That serve already runs this gbrain version (v${VERSION}), so restarting it changes nothing here: unset GBRAIN_SERVE_SYNC_IPC=0 on the serve, or read its log for why its sync IPC did not start.` : undefined));

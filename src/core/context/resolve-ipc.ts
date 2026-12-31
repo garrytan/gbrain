@@ -52,6 +52,7 @@
  */
 
 import type { OwnSessionClaim } from './own-session.ts';
+import { databaseIdentity } from '../database-target.ts';
 import net from 'node:net';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -423,6 +424,19 @@ function hash12(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
 }
 
+/**
+ * What a Postgres brain's socket and secret file names are hashed from. `database`: the database itself
+ * (database-target.ts), so a serve started with GBRAIN_DATABASE_URL and a hook reading config.json meet whatever
+ * connection options either URL carries. `url-text`: the URL as written, the only name releases before it used; a
+ * serve binds it too and a client tries it second, so the two releases still find each other when the texts are equal.
+ */
+export type IpcNaming = 'database' | 'url-text';
+export const IPC_NAMINGS: readonly IpcNaming[] = ['database', 'url-text'];
+
+function postgresKey(databaseUrl: string, naming: IpcNaming): string {
+  return hash12((naming === 'database' ? databaseIdentity(databaseUrl, processEnv()) : null) ?? databaseUrl);
+}
+
 /** Minimal config slice the engine-uniform path resolvers key on (loadConfig's shape). */
 export interface IpcPathConfig {
   engine?: 'postgres' | 'pglite' | 'rust';
@@ -434,8 +448,8 @@ export interface IpcPathConfig {
  * Canonical socket path for a brain CONFIG (engine-uniform, #4245).
  * PGLite keeps the data-dir socket when it fits the Unix byte budget;
  * longer paths use the shared private fallback. Postgres gets
- * `~/.gbrain/run/resolve-<hash12(database_url)>.sock` so two brains on one
- * machine never share a socket. Returns null when the config carries no
+ * `~/.gbrain/run/resolve-<hash12(database identity)>.sock` (`IpcNaming`) so two
+ * brains on one machine never share a socket. Returns null when the config carries no
  * keying material (no config at all, thin-client remote, or a postgres
  * config with no URL) — callers degrade, never guess.
  *
@@ -444,7 +458,7 @@ export interface IpcPathConfig {
  * no serve) behind it (v0.45.7 gate, preserved).
  *
  * Multi-serve note (#5042): on Postgres every serve binds the resolve
- * socket of its own bound source (`sourceId` → `resolve-<hash12(url)>-
+ * socket of its own bound source (`sourceId` → `resolve-<database>-
  * <hash12(source)>.sock`), so serves for different sources of one database
  * coexist. Without `sourceId` this returns the legacy URL-only path, which a
  * serve also binds when it is free (first LIVE provider wins; a later serve
@@ -550,7 +564,7 @@ function validLocalIpcDataDir(cfg: IpcPathConfig): string | null {
   return trimmed;
 }
 
-export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined, kind: 'resolve' | 'persistence' | 'read' = 'resolve', sourceId?: string): string | null {
+export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined, kind: 'resolve' | 'persistence' | 'read' = 'resolve', sourceId?: string, naming: IpcNaming = 'database'): string | null {
   if (!cfg) return null;
   if (cfg.engine === 'pglite') {
     const dir = validLocalIpcDataDir(cfg);
@@ -558,44 +572,70 @@ export function resolveSocketPathForConfig(cfg: IpcPathConfig | null | undefined
   }
   if (cfg.engine === 'postgres' && typeof cfg.database_url === 'string' && cfg.database_url) {
     const sourceKey = kind !== 'persistence' && sourceId ? `-${hash12(sourceId)}` : '';
-    return localIpcSocketPath(join(ipcRunDir(), `${kind}-${hash12(cfg.database_url)}${sourceKey}.sock`));
+    return localIpcSocketPath(join(ipcRunDir(), `${kind}-${postgresKey(cfg.database_url, naming)}${sourceKey}.sock`));
   }
   // One serve answers for every source: the request names the one to look in first.
   if (isRustNext(cfg) && cfg.database_path && kind === 'resolve') return localIpcSocketPath(join(ipcRunDir(), `resolve-${hash12(cfg.database_path)}.sock`));
   return null;
 }
 
+/** Where a client reaches this brain's serve, and the secret that socket's serve asks for (null when no serve ever made one). */
+export interface HookIpc {
+  socket: string;
+  secret: string | null;
+}
+
 /**
  * The resolve socket a hook calls (#5042): its own source's socket
  * (`GBRAIN_SOURCE`, else `default`) when a serve listens there, then a lean
- * serve's read socket for that source (#7612), else the legacy URL-only
- * socket (an older serve, or a serve bound to a source the hook does not
- * name). A delegation client (`delegation: true`) skips the read socket: a
- * lean serve registers no delegated kind. PGLite has a single path (one
- * serve per data dir).
+ * serve's read socket for that source (#7612), else the legacy socket without
+ * a source (an older serve, or a serve bound to a source the hook does not
+ * name). Each is looked for under both names (`IpcNaming`), and the secret is
+ * the one kept under the name that was found. A delegation client
+ * (`delegation: true`) skips the read socket: a lean serve registers no
+ * delegated kind. PGLite has a single path (one serve per data dir).
  */
-export async function hookResolveSocketForConfig(cfg: IpcPathConfig | null | undefined, sourceId: string | undefined, opts: { delegation?: boolean } = {}): Promise<string | null> {
+export async function hookIpcForConfig(cfg: IpcPathConfig | null | undefined, sourceId: string | undefined, opts: { delegation?: boolean } = {}): Promise<HookIpc | null> {
   const legacy = resolveSocketPathForConfig(cfg);
-  const keyed = resolveSocketPathForConfig(cfg, 'resolve', sourceId || 'default');
-  if (!legacy || !keyed || keyed === legacy) return legacy;
-  if (await socketHasLiveListener(keyed)) return keyed;
-  const read = opts.delegation ? null : resolveSocketPathForConfig(cfg, 'read', sourceId || 'default');
-  return read && (await socketHasLiveListener(read)) ? read : legacy;
+  if (!legacy) return null;
+  const secret = (naming: IpcNaming) => readIpcSecretForConfig(cfg, naming);
+  if (cfg?.engine === 'postgres') {
+    const source = sourceId || 'default';
+    const tiers: Array<(naming: IpcNaming) => string | null> = [
+      naming => resolveSocketPathForConfig(cfg, 'resolve', source, naming),
+      ...(opts.delegation ? [] : [(naming: IpcNaming) => resolveSocketPathForConfig(cfg, 'read', source, naming)]),
+      naming => resolveSocketPathForConfig(cfg, 'resolve', undefined, naming),
+    ];
+    for (const tier of tiers) {
+      for (const naming of IPC_NAMINGS) {
+        const socket = tier(naming);
+        if (socket && await socketHasLiveListener(socket)) return { socket, secret: secret(naming) };
+      }
+    }
+  }
+  // None is live. A secret left by an earlier serve still says this brain has been served; it goes with the socket of its own name.
+  const own = secret('database');
+  const old = own ? null : secret('url-text');
+  return old ? { socket: resolveSocketPathForConfig(cfg, 'resolve', undefined, 'url-text') ?? legacy, secret: old } : { socket: legacy, secret: own };
+}
+
+export async function hookResolveSocketForConfig(cfg: IpcPathConfig | null | undefined, sourceId: string | undefined, opts: { delegation?: boolean } = {}): Promise<string | null> {
+  return (await hookIpcForConfig(cfg, sourceId, opts))?.socket ?? null;
 }
 
 /**
  * Canonical shared-secret path for a brain config — same engine-uniform
- * keying as resolveSocketPathForConfig (data dir on PGLite, hash12-keyed
- * run-dir file on Postgres). Null = no keying material.
+ * keying as resolveSocketPathForConfig (data dir on PGLite, a run-dir file named
+ * after the database on Postgres). Null = no keying material.
  */
-export function ipcSecretPathForConfig(cfg: IpcPathConfig | null | undefined): string | null {
+export function ipcSecretPathForConfig(cfg: IpcPathConfig | null | undefined, naming: IpcNaming = 'database'): string | null {
   if (!cfg) return null;
   if (cfg.engine === 'pglite') {
     const dir = validLocalIpcDataDir(cfg);
     return dir ? ipcSecretPath(dir) : null;
   }
   if (cfg.engine === 'postgres' && typeof cfg.database_url === 'string' && cfg.database_url) {
-    return join(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
+    return join(ipcRunDir(), `secret-${postgresKey(cfg.database_url, naming)}`);
   }
   if (isRustNext(cfg) && cfg.database_path) return join(ipcRunDir(), `secret-${hash12(cfg.database_path)}`);
   return null;
@@ -607,15 +647,15 @@ export function ipcSecretPathForConfig(cfg: IpcPathConfig | null | undefined): s
  * the file can neither be read nor created (turn_context disabled, never
  * "skip auth" — same contract as ensureIpcSecret).
  */
-export function ensureIpcSecretForConfig(cfg: IpcPathConfig | null | undefined): string | null {
-  const p = ipcSecretPathForConfig(cfg);
+export function ensureIpcSecretForConfig(cfg: IpcPathConfig | null | undefined, naming: IpcNaming = 'database'): string | null {
+  const p = ipcSecretPathForConfig(cfg, naming);
   if (!p) return null;
   return ensureIpcSecretAtPath(p);
 }
 
 /** Client-side (engine-uniform): read the config-keyed secret; null when absent. */
-export function readIpcSecretForConfig(cfg: IpcPathConfig | null | undefined): string | null {
-  const p = ipcSecretPathForConfig(cfg);
+export function readIpcSecretForConfig(cfg: IpcPathConfig | null | undefined, naming: IpcNaming = 'database'): string | null {
+  const p = ipcSecretPathForConfig(cfg, naming);
   if (!p) return null;
   try {
     const s = readFileSync(p, 'utf8').trim();
