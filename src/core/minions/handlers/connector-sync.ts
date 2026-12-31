@@ -8,7 +8,7 @@
  * submit this job.
  *
  * Copies the embed-backfill skeleton: strict param parse, per-provider
- * single-flight DB lock (already_in_progress on contention; an explicit job waits its turn instead),
+ * single-flight DB lock (already_in_progress on contention; a job from the command line waits its turn instead),
  * signal threading, progress → job.updateProgress, terminal auth/forbidden
  * returned (NOT thrown — a retry can't fix a dead cookie), lock released in
  * finally. Registered via registerBuiltinJob (in GATEWAY_REFRESH_JOB_NAMES):
@@ -45,6 +45,8 @@ interface ConnectorSyncJobParams {
   deadlineSec?: number;
   /** Queued by an explicit `connectors sync <provider> --background`: runs even with auto_sync off. */
   explicit: boolean;
+  /** Queued from the command line, `--all` included: waits for a sync that is running. Autopilot's comes round again. */
+  requested: boolean;
 }
 
 const positive = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
@@ -65,6 +67,7 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
     maxRequests: positive(data.maxRequests),
     deadlineSec: positive(data.deadlineSec),
     explicit: data.explicit === true,
+    requested: data.explicit === true || data.requested === true,
   };
 }
 
@@ -74,7 +77,7 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
     const lock = await tryAcquireDbLock(engine, connectorSyncLockId(params.provider), CONNECTOR_SYNC_LOCK_TTL_MIN);
     if (!lock) {
       // A sync someone asked for keeps its own options (all chats, embeddings), which the running one may not have.
-      if (params.explicit) throw new JobDeferredError('connector_sync_running', `Another ${params.provider} sync is running; this one starts after it.`, 60_000);
+      if (params.requested) throw new JobDeferredError('connector_sync_running', `Another ${params.provider} sync is running; this one starts after it.`, 60_000);
       return { status: 'already_in_progress', provider: params.provider };
     }
     try {

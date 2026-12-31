@@ -179,7 +179,7 @@ async function submitBackground(
   const queue = new MinionQueue(engine);
   const data = {
     provider, sourceId, full: flags.full, limit: flags.limit, windowDays: flags.windowDays, embed: flags.embed,
-    maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, explicit: !flags.all,
+    maxRequests: flags.maxRequests, deadlineSec: flags.deadlineSec, explicit: !flags.all, requested: true,
   };
   const job = await queue.add('connector-sync', data, {
     idempotency_key: await backgroundRequestKey(engine, `cli:connector-sync:${provider}`, data), max_attempts: 2,

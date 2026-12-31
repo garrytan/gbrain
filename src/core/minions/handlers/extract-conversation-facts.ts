@@ -3,7 +3,7 @@
  */
 import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
-import { listSources } from '../../sources-ops.ts';
+import { OperationError } from '../../ops/contract.ts';
 import { UnrecoverableError } from '../errors.ts';
 import type { MinionHandler } from '../types.ts';
 import { loadPricingOverrides } from '../../budget/budget-tracker.ts';
@@ -61,19 +61,28 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
       return result;
     }
-    // No source named: every source, like the command. The job's cap, the default one too, covers them all together.
+    // No source named: the sources the nightly phase reads. The job's cap, the default one too, covers them all together.
     cap ??= await conversationFactsCostCap(engine, DEFAULT_MAX_COST_USD, false, await loadPricingOverrides(engine));
     const sources: Array<{ source_id: string } & Awaited<ReturnType<typeof run>>> = [];
+    const { conversationFactsSources } = await import('../../cycle/conversation-facts-backfill.ts');
+    const { sources: readable, excluded } = await conversationFactsSources(engine);
+    const notOwned: string[] = [];
     let spent = 0;
-    for (const { id } of await listSources(engine)) {
+    for (const { id } of readable) {
       if (cap !== undefined && spent >= cap) break;
-      const result = await run(id, cap === undefined ? undefined : cap - spent);
+      const result = await run(id, cap === undefined ? undefined : cap - spent).catch((error: unknown) => {
+        if (error instanceof OperationError && error.code === 'owner_unavailable') return null;
+        throw error;
+      });
+      if (!result) { notOwned.push(id); continue; }
       rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
       spent += result.spent_usd ?? 0;
       sources.push({ source_id: id, ...result });
     }
     return {
       sources,
+      ...(excluded.length ? { sources_excluded: excluded } : {}),
+      ...(notOwned.length ? { sources_skipped_not_owner: notOwned } : {}),
       facts_inserted: sources.reduce((n, s) => n + s.facts_inserted, 0),
       pages_processed: sources.reduce((n, s) => n + s.pages_processed, 0),
       pages_failed: sources.reduce((n, s) => n + s.pages_failed, 0),

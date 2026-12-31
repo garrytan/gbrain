@@ -105,6 +105,29 @@ for (const backend of testBackends()) {
       expect(byDefault.spent_usd).toBeLessThan(6);
     }, 60_000);
 
+    test('the facts job pays for no source the owner left out, unless the job names it', async () => {
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('second', 'second') ON CONFLICT DO NOTHING");
+      await engine.setConfig('cycle.conversation_facts_backfill.enabled', 'true');
+      await engine.setConfig('cycle.conversation_facts_backfill.exclude_sources', '["second"]');
+      try {
+        await conversation('talks/a', 'default'); await conversation('talks/b', 'second');
+        let calls = 0;
+        __setChatTransportForTests((async () => {
+          calls++;
+          return { text: '{"facts":[]}', blocks: [{ type: 'text', text: '{"facts":[]}' }], stopReason: 'end',
+            usage: { input_tokens: 100, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' };
+        }) as never);
+        const facts = makeExtractConversationFactsHandler(engine);
+        expect(await facts(job({ workers: 1 }))).toMatchObject({ sources: [{ source_id: 'default', pages_processed: 1 }], sources_excluded: ['second'] });
+        const before = calls;
+        expect(await facts(job({ workers: 1 }))).toMatchObject({ sources_excluded: ['second'] });
+        expect(calls).toBe(before);
+        expect(await facts(job({ workers: 1, sourceId: 'second' }))).toMatchObject({ pages_processed: 1 });
+      } finally {
+        await engine.unsetConfig('cycle.conversation_facts_backfill.exclude_sources');
+      }
+    }, 60_000);
+
     test('an embed job for named pages fails when a page was not embedded', async () => {
       for (const slug of ['notes/one', 'notes/two']) {
         await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `${slug} body text` });
@@ -142,9 +165,11 @@ for (const backend of testBackends()) {
       expect(await jobs()).toHaveLength(1);
       await run('--embed', '--window-days', '7');
       expect((await jobs())[1]!.data).toMatchObject({ embed: true, windowDays: 7, explicit: true });
-      await finish('connector-sync'); await finish('connector-sync');
+      await run('--full');
+      expect((await jobs())[2]!.data).toMatchObject({ explicit: true, requested: true });
+      await finish('connector-sync'); await finish('connector-sync'); await finish('connector-sync');
       await run();
-      expect((await jobs()).map(j => j.status)).toEqual(['completed', 'completed', 'waiting']);
+      expect((await jobs()).map(j => j.status)).toEqual(['completed', 'completed', 'completed', 'waiting']);
     }, 60_000);
   });
 }

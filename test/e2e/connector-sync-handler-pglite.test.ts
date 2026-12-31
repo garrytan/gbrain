@@ -88,9 +88,11 @@ describe('connector-sync handler', () => {
   test('a sync someone asked for waits for the running one instead of completing without its work', async () => {
     const held = await tryAcquireDbLock(engine, connectorSyncLockId('chatgpt'), 5);
     try {
-      const waiting = await makeConnectorSyncHandler(engine)(fakeJob({ provider: 'chatgpt', sourceId: 'default', full: true, embed: true, explicit: true })).then(() => null, (e: unknown) => e as JobDeferredError);
-      expect(waiting).toBeInstanceOf(JobDeferredError);
-      expect(waiting!.retryInMs).toBe(60_000);
+      for (const asked of [{ explicit: true }, { explicit: false, requested: true }]) {
+        const waiting = await makeConnectorSyncHandler(engine)(fakeJob({ provider: 'chatgpt', sourceId: 'default', full: true, embed: true, ...asked })).then(() => null, (e: unknown) => e as JobDeferredError);
+        expect(waiting).toBeInstanceOf(JobDeferredError);
+        expect(waiting!.retryInMs).toBe(60_000);
+      }
     } finally {
       await held!.release();
     }
