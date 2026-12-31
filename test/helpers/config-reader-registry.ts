@@ -134,6 +134,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
+  { file: 'src/core/rust-next/chat-records.ts', expr: 'key', why: 'takeChatRecords walks the transcripts.archive.ledger.~redacted.archive.<chat> keys listConfigKeys returns (internal archive state)' },
   { file: 'src/core/config-switches.ts', expr: 'key', why: P },
   { file: 'src/core/ledger/store.ts', expr: 'k', why: P },
   { file: 'src/core/people/candidates.ts', expr: 'key', why: P },
