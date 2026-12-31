@@ -241,6 +241,53 @@ fn what_only_one_person_read_is_marked_private_when_it_goes_where_others_read() 
     }
 }
 
+/// What it was made from isn't there, so nothing else would close it.
+#[test]
+fn a_page_that_is_closed_with_another_is_marked_private_when_it_goes_without_it() {
+    for open in [false, true] {
+        let mut b = Test::new("moving-made-from");
+        b.write("team", "notes/talk", "---\nvisibility: private\n---\nA secret.\n");
+        b.write("team", "notes/plan", "---\nderived_from: notes/talk\n---\nMade from it.\n");
+        let carol = member("carol", "team");
+        let ask = json!({ "slug": "notes/plan", "source_id": "alice" });
+        let done = moved(&b, "team", "alice", open, "r1");
+        assert_eq!((&done["visibility"], &done["marks_private"]), (&json!("private"), &json!(true)));
+        assert!(b.text("alice", "notes/plan").unwrap().contains("visibility: private"));
+        moved(&b, "alice", "team", open, "r2");
+        // Only the page's own mark closes it now.
+        b.write("team", "notes/talk", "---\nvisibility: world\n---\nTold.\n");
+        let ask = with(&ask, json!({ "source_id": "team" }));
+        assert_eq!(b.code(&carol, "get_page", ask.clone()), "page_not_found");
+        b.commit("alice");
+        b.commit("team");
+        b.rebuilt();
+        assert_eq!(b.code(&carol, "get_page", ask), "page_not_found");
+    }
+}
+
+/// Git has its file without a mark, and nothing there says that it was closed.
+#[test]
+fn what_was_made_from_a_page_that_is_purged_or_moved_stays_closed_when_the_store_is_made_again() {
+    for purge in [true, false] {
+        let mut b = Test::new("moving-origin");
+        b.write("team", "notes/plan", "---\nvisibility: private\n---\nA secret.\n");
+        b.write("team", "notes/digest", "---\nderived_from: notes/plan\n---\nMade from it.\n");
+        b.commit("team");
+        assert!(b.in_git("team", "notes/digest").is_some());
+        if purge {
+            delete(&b, "team", "notes/plan", true, "r1");
+        } else {
+            moved(&b, "team", "alice", false, "r1");
+        }
+        let carol = member("carol", "team");
+        let ask = json!({ "slug": "notes/digest", "source_id": "team" });
+        assert_eq!(b.code(&carol, "get_page", ask.clone()), "page_not_found");
+        b.commit("team");
+        b.rebuilt();
+        assert_eq!(b.code(&carol, "get_page", ask), "page_not_found", "{purge}");
+    }
+}
+
 #[test]
 fn a_preview_changes_nothing_and_the_move_does_what_it_said() {
     let mut b = Test::new("moving");

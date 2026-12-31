@@ -5825,6 +5825,7 @@ maintain --send-guard
 recall --background
 status --reason
 auth --all-new
+engine --full
 upgrade --no-worker
 sync --retry-failed
 jobs --raw

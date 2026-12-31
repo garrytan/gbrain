@@ -20,6 +20,7 @@ pub mod follow;
 mod goes_along;
 pub mod load;
 mod log;
+mod made_from;
 mod names;
 mod private_texts;
 pub mod reads;
