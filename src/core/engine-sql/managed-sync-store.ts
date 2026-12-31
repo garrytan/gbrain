@@ -168,8 +168,8 @@ export const SYNC_STATEMENTS = {
   // `gbrain sync status` (sync-status.ts): the failure's clock against the newest commit and admission, the company-brain test, the live incarnation, the knock-on receipts and the live cursors.
   failure_supersession: { kind: 'read', sql: `SELECT now() AS now_at,
       (SELECT f.updated_at FROM op_checkpoints f WHERE f.op='managed-sync-failure' AND f.fingerprint=$2) AS failure_at,
-      (SELECT max(r.completed_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
-        WHERE b.source_id=$1 AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS committed_at,
+      (SELECT r.completed_at FROM persistence_source_bindings b CROSS JOIN LATERAL (SELECT q.completed_at FROM persistence_requests q WHERE q.worktree_id=b.worktree_id AND q.source_incarnation=b.source_incarnation
+        AND q.state='committed' AND COALESCE(q.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY q.completed_at DESC LIMIT 1) r WHERE b.source_id=$1) AS committed_at,
       (SELECT max(r.created_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
         WHERE b.source_id=$1 AND r.state<>'committed' AND r.intent->>'kind' IN ('managed_sync_import','managed_sync_delete')) AS admitted_at` },
   source_company_brain: { kind: 'read', sql: "SELECT id FROM sources WHERE id=$1 AND config->'company_brain' IS NOT NULL" },

@@ -35,6 +35,7 @@ import { canonicalOriginPage, pickCanonicalOrigin } from './persistence/origin-g
 import { resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason } from './sync.ts';
 export { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen, identityDowngradePurgeHold } from './engine-sql/identity-downgrade-purge-hold.ts';
 import { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen } from './engine-sql/identity-downgrade-purge-hold.ts';
+import { rowIdOfText } from './engine-sql/text-row-id.ts';
 
 
 export interface IdentityDowngrade extends DowngradedRename {
@@ -157,7 +158,7 @@ export async function recordIdentityDowngrades(engine: BrainEngine, sourceId: st
  */
 export async function listIdentityDowngrades(engine: RestoreProbeEngine, sourceIds?: readonly string[]): Promise<IdentityDowngrade[]> {
   const rows = await engine.executeRaw<{ record: IdentityDowngrade | string; new_slugs: string[] | null }>(
-    `SELECT dg.completed_keys->0 AS record, np.slugs AS new_slugs FROM op_checkpoints dg JOIN pages p ON p.id::text = dg.fingerprint
+    `SELECT dg.completed_keys->0 AS record, np.slugs AS new_slugs FROM op_checkpoints dg JOIN pages p ON p.id = ${rowIdOfText('dg.fingerprint')}
       LEFT JOIN LATERAL (SELECT array_agg(slug ORDER BY slug) AS slugs FROM pages WHERE source_id = p.source_id AND deleted_at IS NULL AND source_path = dg.completed_keys->0->>'to') np ON true
       WHERE dg.op = $1 AND p.deleted_at IS NOT NULL AND ${identityDowngradeOpen('p')}
         AND p.source_id = dg.completed_keys->0->>'source_id' AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[]))

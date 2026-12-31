@@ -11,6 +11,7 @@ import { PHANTOM_REDIRECT_TOMBSTONE_OP } from './engine-sql/phantom-residue.ts';
 import { PAGE_MOVED_ON_OP } from './persistence/moved-on.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
+import { rowIdOfText } from './engine-sql/text-row-id.ts';
 
 /** How far atom extraction read each saved session (cycle/extract-atoms-input.ts). Kept: a session can go on after any pause. */
 export const ATOMS_TRANSCRIPT_READ_OP = 'atoms-transcript-read';
@@ -526,6 +527,7 @@ export async function purgeStaleCheckpoints(
     // Delete stale parents; the op_checkpoint_paths FK (ON DELETE CASCADE)
     // drops their child rows automatically. The FK also guarantees no child
     // can exist without a parent, so there are no orphans to sweep separately.
+    // A record's page is read as a value: PostgreSQL may answer an EXISTS among these conditions by reading all pages first.
     const rows = await engine.executeRaw<{ count: string | number }>(
       `WITH deleted AS (
          DELETE FROM op_checkpoints
@@ -538,18 +540,18 @@ export async function purgeStaleCheckpoints(
            AND NOT (op='people-labels-unreadable' AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint))
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
-           AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
-           AND NOT (op='${PHANTOM_REDIRECT_TOMBSTONE_OP}' AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
-           AND NOT (op='${PAGE_MOVED_ON_OP}' AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
+           AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
+           AND NOT (op='${PHANTOM_REDIRECT_TOMBSTONE_OP}' AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
+           AND NOT (op='${PAGE_MOVED_ON_OP}' AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz,false))
            AND op<>'purge-deleted-park'
            AND op<>'derived-origin-park'
            AND op<>'owed-page-purge'
            AND op<>'stored-file-delete'
-           AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz))
+           AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND COALESCE((
+             SELECT p.deleted_at FROM pages p WHERE p.id=${rowIdOfText('op_checkpoints.fingerprint')})=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz,false))
            AND NOT (op='${OWNER_ENTITY_RECORD_OP}' AND EXISTS (
              SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'

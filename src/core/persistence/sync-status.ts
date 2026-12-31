@@ -391,15 +391,16 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   const failures = (await readManagedSyncFailures(engine, [sourceId])).filter(failure => failure.code !== 'sync_incomplete');
   const selected = await cursorHeader(engine, sourceId, source.incarnation, failures[0]?.cursor_key ?? null);
   const header = selected?.header ?? null;
+  // Counted by completion time through persistence_requests_compactable, which leaves out requests that still hold a recovery record: those few are counted apart. A compacted one has no intent left to match.
+  const recentSync = `WHERE source_id=$1 AND state='committed' AND NOT compacted AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND completed_at > now() - interval '10 minutes'`;
   // #7010: the push-hold probe rides this statement, so a source with no held Git effect costs no extra round trip (GBRA-161 PR 2: so does the fence-hold probe).
-  const [committed] = await engine.executeRaw<{ n: number | string; git_push_held: boolean; fence_held: boolean; last_committed_at: Date | string | null }>(`SELECT count(*) AS n, EXISTS (SELECT 1 FROM persistence_effects e
+  const [committed] = await engine.executeRaw<{ n: number | string; git_push_held: boolean; fence_held: boolean; last_committed_at: Date | string | null }>(`SELECT (SELECT COUNT(*) FROM persistence_requests ${recentSync} AND recovery IS NULL) + (SELECT COUNT(*) FROM persistence_requests ${recentSync} AND recovery IS NOT NULL) AS n,
+      EXISTS (SELECT 1 FROM persistence_effects e
       WHERE e.source_id=$1 AND e.kind='git' AND e.state IN ('queued','running','failed') AND e.error_code IN ('targets_parked', ${GIT_PUSH_CODES.map(code => `'${code}'`).join(',')})
         AND NOT (e.data ? 'settled')) AS git_push_held,
       EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id=$1 AND g.kind IN ('fact_fence','take_fence') AND g.state='held') AS fence_held,
-      (SELECT max(r.completed_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
-        WHERE b.source_id=$1 AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS last_committed_at
-    FROM persistence_requests WHERE source_id=$1 AND state='committed'
-    AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND completed_at > now() - interval '10 minutes'`, [sourceId]);
+      (SELECT r.completed_at FROM persistence_source_bindings b CROSS JOIN LATERAL (SELECT q.completed_at FROM persistence_requests q WHERE q.worktree_id=b.worktree_id AND q.source_incarnation=b.source_incarnation
+        AND q.state='committed' AND COALESCE(q.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY q.completed_at DESC LIMIT 1) r WHERE b.source_id=$1) AS last_committed_at`, [sourceId]);
   const records = await observeDirtyEditors(engine, sourceId, source.incarnation,
     ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).filter(hold => hold.incarnation === source.incarnation));
   const auto = await fenceAutoRepairFor(engine, records);
@@ -431,8 +432,8 @@ export async function readSyncStatus(engine: BrainEngine, sourceId: string, opts
   if (failure && lastError) {
     const [seen] = await engine.executeRaw<{ failure_at: Date | string | null; committed_at: Date | string | null; admitted_at: Date | string | null; now_at: Date | string }>(`SELECT now() AS now_at,
       (SELECT f.updated_at FROM op_checkpoints f WHERE f.op='managed-sync-failure' AND f.fingerprint=$2) AS failure_at,
-      (SELECT max(r.completed_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
-        WHERE b.source_id=$1 AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS committed_at,
+      (SELECT r.completed_at FROM persistence_source_bindings b CROSS JOIN LATERAL (SELECT q.completed_at FROM persistence_requests q WHERE q.worktree_id=b.worktree_id AND q.source_incarnation=b.source_incarnation
+        AND q.state='committed' AND COALESCE(q.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY q.completed_at DESC LIMIT 1) r WHERE b.source_id=$1) AS committed_at,
       (SELECT max(r.created_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
         WHERE b.source_id=$1 AND r.state<>'committed' AND r.intent->>'kind' IN ('managed_sync_import','managed_sync_delete')) AS admitted_at`, [sourceId, failure.cursor_key]);
     // #7243: the newest pass (its row rides the source read) is evidence too: it pinned, and it read the level unless it stopped before.
@@ -649,7 +650,7 @@ async function checkpointBlockers(engine: BrainEngine, header: CursorHeader | nu
   if (!header || header.done || intent?.kind !== 'managed_sync_checkpoint' || !header.binding?.worktree_id) return { checkpoint_blockers: [] };
   const rows = await listIncompleteSyncReceipts(engine, header.binding.worktree_id, header.runId, intent.supersededRequests ?? [], intent.settled ?? null);
   const knockOns = new Set(rows.length ? (await engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM persistence_requests r
-    WHERE r.id::text = ANY($1::text[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
+    WHERE r.id = ANY($1::text[]::uuid[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
   return { checkpoint_blockers: rows.map(({ internal_id, ...row }) => ({ ...row, recovery: row.recovery === true, knock_on: knockOns.has(internal_id) })) };
 }
 

@@ -32,7 +32,7 @@ export async function listOwedFactsSql(raw: Raw, sourceId: string, limit: number
   return raw.executeRaw<OwedFactsRow>(`SELECT c.fingerprint AS page_id, c.completed_keys->0->>'run' AS run, c.completed_keys->0->>'text' AS text,
       (c.completed_keys->0->>'remote')::boolean AS remote, p.slug, NULLIF(c.completed_keys->0->'retire', 'null'::jsonb) AS retire
     FROM op_checkpoints c JOIN sources s ON s.id=c.completed_keys->0->>'source_id' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
-    LEFT JOIN pages p ON p.id::text=c.fingerprint AND p.source_id=s.id AND p.deleted_at IS NULL
+    LEFT JOIN pages p ON p.id=(CASE WHEN c.fingerprint ~ '^[1-9][0-9]{0,17}$' THEN (c.fingerprint)::bigint END) AND p.source_id=s.id AND p.deleted_at IS NULL
     WHERE c.op=$1 AND s.id=$2 ORDER BY c.updated_at, c.fingerprint LIMIT $3::integer`, [FACTS_OWED_OP, sourceId, limit]);
 }
 
