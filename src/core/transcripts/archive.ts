@@ -100,7 +100,7 @@ export const DEFAULT_ARCHIVE_SOURCE = 'conversations';
 export const DEFAULT_BACKFILL_DAYS_PER_RUN = 30;
 export const DEFAULT_RUN_WINDOW_DAYS = 2;
 export const DEFAULT_QUIET_MINUTES = 180;
-const PIN_PREFIX = 'transcripts.archive.pinned_timezone.';
+export const PIN_PREFIX = 'transcripts.archive.pinned_timezone.';
 const LEGACY_PREFIX = 'transcripts.archive.legacy.';
 /** The audience (personal or shared) the archive last ran under, per configured source. */
 const AUDIENCE_PREFIX = 'transcripts.archive.audience.';
@@ -346,7 +346,7 @@ function machineTimeZone(): string {
 }
 
 /** The pinned timezone, or the one the first run will pin. */
-async function archiveTimeZone(engine: BrainEngine, sourceId: string): Promise<{ timezone: string; pinned: boolean; configured: string }> {
+export async function archiveTimeZone(engine: BrainEngine, sourceId: string): Promise<{ timezone: string; pinned: boolean; configured: string }> {
   const configured = (await engine.getConfig(ARCHIVE_TIMEZONE_KEY))?.trim() || machineTimeZone();
   const pinned = (await engine.getConfig(`${PIN_PREFIX}${sourceId}`))?.trim();
   return pinned ? { timezone: pinned, pinned: true, configured } : { timezone: assertTimeZone(configured), pinned: false, configured };

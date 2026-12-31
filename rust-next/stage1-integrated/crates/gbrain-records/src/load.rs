@@ -246,6 +246,15 @@ pub fn copied_save(page: u64) -> String {
 }
 pub const COPIED: &str = "copied-";
 
+const DELETION: &str = "copied-gone-";
+/// The same for a file that the other brain deleted.
+pub fn copied_deletion(source: &str, n: usize) -> String {
+    format!("{DELETION}{source}-{n}")
+}
+pub(crate) fn is_copied_deletion(id: &str) -> bool {
+    id.starts_with(DELETION)
+}
+
 type Numbered<T> = Vec<(u64, T)>;
 /// Those that a new text can take away, and what it says besides those that stay.
 pub(crate) fn with_copied<T: OnPage + Clone>(

@@ -4,7 +4,7 @@
 use crate::beside::{AllWaiting, Beside, NAME};
 use crate::change::names_of;
 use crate::facts::{Made, fact_of, names_of_subject, text_notes};
-use crate::load::copied_save;
+use crate::load::{copied_save, is_copied_deletion};
 use crate::rows::{
     Fact, FollowedTo, Link, Loading, Member, Page, Row, Settings, Source, TimelineEntry,
 };
@@ -128,6 +128,10 @@ impl Writer<'_> {
             path: page.path,
         }))
     }
+    /// These saves don't wait any more.
+    pub fn forget_saves(&mut self, ids: &[String]) -> Result<()> {
+        ids.iter().try_for_each(|id| self.lands(id))
+    }
     fn unload_fact(&mut self, id: u64, f: &Fact) -> Result<()> {
         for p in [f.page, f.about] {
             self.unnote(&fact_of(p, id))?;
@@ -224,15 +228,18 @@ impl Writer<'_> {
     }
 }
 
-/// What waits beside this copy, but for the files of these pages.
-pub fn waiting_without(dir: &Path, pages: &BTreeSet<u64>) -> Result<AllWaiting> {
+/// What waits beside this copy, but for the files of these pages. Also the saves that take deleted files out of Git, which aren't in it: they're made anew
+/// each time.
+pub fn waiting_without(dir: &Path, pages: &BTreeSet<u64>) -> Result<(AllWaiting, Vec<String>)> {
     let Some(there) = Beside::read(&dir.join(NAME))? else {
         return Err(Error::Storage(format!("{NAME} is missing from this copy")));
     };
     let mut waiting = there.waiting;
     let gone: BTreeSet<_> = pages.iter().map(|p| copied_save(*p)).collect();
     waiting.retain(|_, w| !gone.contains(&w.saving.save.id));
-    Ok(waiting)
+    let deletions = waiting.extract_if(.., |_, w| is_copied_deletion(&w.saving.save.id));
+    let deletions = deletions.map(|(_, w)| w.saving.save.id.clone()).collect();
+    Ok((waiting, deletions))
 }
 
 #[cfg(test)]

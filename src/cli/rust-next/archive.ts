@@ -71,7 +71,7 @@ export function archiveState(dir: string): State {
   try { text = readFileSync(join(dir, FILE), 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {}; throw e; }
   try { return JSON.parse(text) as State; } catch { throw opError('config_error', `${join(dir, FILE)} can't be read, so it isn't known whether chats may be saved. Nothing was saved.`, 'Correct it, or delete it to begin with the usual settings.'); }
 }
-const keep = (dir: string, change: Partial<State>) => atomicWriteFileSync(join(dir, FILE), `${JSON.stringify({ ...archiveState(dir), ...change }, null, 2)}\n`, { mode: 0o600 });
+export const keepArchiveState = (dir: string, change: Partial<State>) => atomicWriteFileSync(join(dir, FILE), `${JSON.stringify({ ...archiveState(dir), ...change }, null, 2)}\n`, { mode: 0o600 });
 
 /** Whether the timer saves chats: once somebody turned that on, or ran it by hand and didn't turn it off. */
 export const savesByItself = ({ off, timezone }: State) => off === false || (off === undefined && timezone !== undefined);
@@ -201,7 +201,7 @@ const LINE = /^- \[\[([^\]\n]+)\]\] \(([\w-]+), (\d+) messages?\)$/gm;
 const listOf = (page: Saved | null): DayIndexEntry[] => [...(page?.content ?? '').matchAll(LINE)].map(([, slug, harness, messages]) => ({ slug: slug!, harness: harness!, messages: Number(messages) }));
 
 /** The names of the pages that were ever made here, so one that's purged, or taken off its day's list, isn't made again. */
-function names(dir: string) {
+export function names(dir: string) {
   const file = join(dir, NAMES);
   const all = new Set(existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : []);
   return { all, add(source: string, slug: string) { const name = `${source} ${slug}`; if (!all.has(name)) { appendFileSync(file, `${name}\n`, { mode: 0o600 }); all.add(name); } } };
@@ -240,7 +240,7 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
   const place = all.find(s => s.id === source);
   if (!dry) {
     if (!place) await newSource(engine, source);
-    if (!state.timezone) keep(dir, { timezone });
+    if (!state.timezone) keepArchiveState(dir, { timezone });
   }
   const closed = place && !place.owner_only ? all.filter(s => !s.open || s.archived) : [];
   // As the disk resolves the paths, and as written when a link is gone since: closed by either is closed.
@@ -349,7 +349,7 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
   const count = (status: Status) => days.filter(d => d.status === status).length;
   const failed = count('failed') + Object.values(readers).filter(r => r.error).length;
   if (!dry) {
-    keep(dir, { last: { at: now.toISOString(), from, to, saved: count('saved'), failed, readers }, ...(failed || how.from ? {} : { reached: today }) });
+    keepArchiveState(dir, { last: { at: now.toISOString(), from, to, saved: count('saved'), failed, readers }, ...(failed || how.from ? {} : { reached: today }) });
     if (count('saved')) embedLater(config);
   }
   return { dry_run: dry, source_id: source, timezone, from, to, saved: count('saved'), unchanged: count('unchanged'), planned: count('planned'), deleted: count('deleted'), failed, days, readers, info };
@@ -373,7 +373,7 @@ export async function runRustNextTranscripts(config: GBrainConfig, args: string[
     const { flags, json } = read(`gbrain transcripts archive ${sub}`, rest, sub === 'on' ? ['--source'] : [], ['--json'], 0);
     const source = flags.get('--source');
     if (source) validId(source);
-    keep(dir, { off: sub === 'off', ...(source ? { source } : {}) });
+    keepArchiveState(dir, { off: sub === 'off', ...(source ? { source } : {}) });
     if (json) await writeJsonDocument(JSON.stringify(status(dir)));
     else say(sub === 'on' ? `Chats are saved in ${status(dir).source_id}. \`gbrain transcripts archive run\` saves those of the last days now, and \`backfill --from <day>\` older ones.` : 'No more chats are saved. The pages that are there stay.');
     return;

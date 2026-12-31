@@ -127,7 +127,8 @@ fn a_person_and_saves_at_the_same_files() {
         let d = Dir::new(&format!("race{seed}"));
         let repo = d.0.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        start(&repo);
+        let refs = seed % 2 == 0 && has_reftable();
+        start_as(&repo, if refs { "reftable" } else { "files" });
         for p in PAGES {
             put(
                 &repo.join(p),

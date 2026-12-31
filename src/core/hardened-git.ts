@@ -201,6 +201,7 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['for-each-ref', new Set(['--format'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
+  ['symbolic-ref', new Set(['--quiet'])],
 ]);
 
 /** Options a subcommand must carry, so its output stays raw and machine-readable. */
@@ -219,13 +220,14 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
  * `--no-filters`, `diff-index` only `--cached` (tree against index, so no worktree
  * file is read or converted; `-M` scores the raw blobs) and `diff-tree` only as
  * `-r -z --no-renames` (a raw listing: no patch, textconv or rename scoring).
+ * `symbolic-ref` only reads the checked-out branch: with a second name it would write.
  */
 export function assertHardenedGitArgs(args: readonly string[]): void {
   const sub = args[0] ?? '';
   const allowed = ALLOWED_OPTIONS.get(sub);
   const end = args.findIndex(arg => arg === '--' || arg === '--end-of-options');
   const options = args.slice(1, end < 0 ? undefined : end).filter(arg => arg.startsWith('-'));
-  const ok = allowed !== undefined && options.every(arg => allowed.has(arg))
+  const ok = allowed !== undefined && (sub !== 'symbolic-ref' || args.slice(1).join(' ') === '--quiet HEAD') && options.every(arg => allowed.has(arg))
     && (REQUIRED_OPTIONS.get(sub) ?? []).every(arg => options.includes(arg))
     && (sub !== 'log' || LOG_SHAPES.some(shape => shape.every(arg => options.includes(arg)) && options.every(arg => shape.includes(arg))));
   if (!ok) throw new Error(`hardened git refuses \`git ${args.slice(0, 2).join(' ')}\`: only filter-free plumbing may run in an untrusted checkout (see src/core/hardened-git.ts)`);

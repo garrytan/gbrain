@@ -31,6 +31,8 @@ src/core/brain-copy/read-postgres.ts	pages	field	STREAM	a segmented page's or ve
 src/core/brain-copy/read-postgres.ts	pages	sql	STREAM	the whole-brain copy; a segmented row's empty body columns are filled from its segments before anything is sent
 src/core/brain-copy/read-postgres.ts	pieces	field	STREAM	the segment reader of the copy: joins a body's segments and checks their length against body_bytes
 src/core/brain-copy/read-postgres.ts	withoutForgotten	field	STREAM	gets the row after pages has filled it from its segments
+src/core/brain-copy/waiting.ts	textBefore	call:serializeMarkdown	INLINE	an earlier version in pieces is only named, and its text is read in the old brain
+src/core/brain-copy/waiting.ts	textBefore	field	INLINE	an earlier version in pieces is only named, and its text is read in the old brain
 src/core/brain-copy/read-postgres.ts	versionsOf	sql	STREAM	a hash of each version's inline text; one in segments matches none, so its text is kept once more and stays the owner's
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan

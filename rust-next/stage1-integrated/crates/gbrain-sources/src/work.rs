@@ -302,6 +302,9 @@ impl Inner {
                         .read(&s.place.source, path, text)
                         .is_ok_and(|t| t.is_none_or(|t| t.skipped.is_empty()))
             };
+            let owner = self.engine.store.newest().access.settings.owner.clone();
+            s.repo
+                .owned_by(if owner.is_empty() { "owner" } else { &owner });
             let Some(pass) = s
                 .repo
                 .pass(&ready, at.as_deref(), |_| false, fits, self.keep)?
