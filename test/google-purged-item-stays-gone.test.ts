@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { purgeMirrorPath } from '../src/core/belief/purge-mirror.ts';
+import { purgedPageOfItem } from '../src/core/connectors/purged-item.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -138,6 +139,48 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     const files = () => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('.md') && !path.startsWith('.git')).map(path => readFileSync(join(dir, path), 'utf8')).join('\n');
     return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files, edit };
   }
+
+  /** The rows of page_purges a lookup reads, those its filters drop and those of a repeated scan included. */
+  async function purgeRowsRead(work: (counted: BrainEngine) => Promise<unknown>): Promise<{ read: number; asked: number }> {
+    type Plan = Record<string, unknown> & { Plans?: Plan[] };
+    const rows = (plan: Plan): number => (plan['Relation Name'] !== 'page_purges' ? 0
+      : ['Actual Rows', 'Rows Removed by Filter', 'Rows Removed by Index Recheck'].reduce((sum, key) => sum + Number(plan[key] ?? 0), 0) * Number(plan['Actual Loops'])) + (plan.Plans ?? []).reduce((sum, part) => sum + rows(part), 0);
+    let read = 0, asked = 0;
+    await work({ kind: engine.kind, executeRaw: async (sql: string, params: unknown[]) => {
+      asked++;
+      const [plan] = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+      const said = plan!['QUERY PLAN'];
+      read += rows(((typeof said === 'string' ? JSON.parse(said) : said) as Array<{ Plan: Plan }>)[0]!.Plan);
+      return engine.executeRaw(sql, params);
+    } } as never);
+    return { read, asked };
+  }
+
+  test('what a contact costs does not grow with the purged ones', async () => {
+    const PURGED = 300;
+    const s = await start(items.contacts!(), false);
+    const [living] = await s.sync(() => {});
+    await engine.executeRaw(`INSERT INTO page_purges(source_id, slug, content_hash, request_id)
+      SELECT $1, 'people/purged-' || i, CASE k WHEN 0 THEN 'item:' || encode(sha256(convert_to('{"purge":"' || md5(i::text)::uuid || '"}', 'UTF8')), 'hex')
+        WHEN 1 THEN 'item:' || encode(sha256(convert_to('{"google_contact_id":"people/p' || i || '"}', 'UTF8')), 'hex') ELSE encode(sha256(convert_to(i || '-' || k, 'UTF8')), 'hex') END, md5(i::text)::uuid
+      FROM generate_series(1, ${PURGED}) i, generate_series(0, 3) k`, [s.id]);
+    await engine.executeRaw('ANALYZE page_purges');
+    const [total] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_purges');
+    const lookup = async (id: string, slug: string) => {
+      let found: unknown;
+      const cost = await purgeRowsRead(async counted => { found = await purgedPageOfItem(counted, s.id, `---\ntype: person\ntitle: Example\ngoogle_contact_id: ${id}\n---\n\nText.\n`, slug); });
+      return { found, ...cost };
+    };
+    // One that no purge names reads each purge once at most, and no pages.
+    for (const [id, slug] of [[CONTACT, living!.slug], ['people/new', 'people/new-example']] as const) {
+      const other = await lookup(id, slug);
+      expect([other.found, other.asked]).toEqual([null, 1]);
+      expect(other.read).toBeLessThanOrEqual(total!.n);
+    }
+    const purged = await lookup('people/p7', 'people/another-name');
+    expect(purged.found).toEqual({ slug: 'people/purged-7', byName: false });
+    expect(purged.read).toBeLessThan(5);
+  }, 240_000);
 
   for (const [name, make] of Object.entries(items)) for (const managed of [true, false]) describe(`${name}, managed writes ${managed ? 'on' : 'off'}`, () => {
     test('its next text and its next name bring nothing back; unpurge does, and later changes arrive', async () => {
