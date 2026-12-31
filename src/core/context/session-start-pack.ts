@@ -50,7 +50,7 @@ export function sessionStartAwaitsServe(source: unknown, harness: string, cwd: s
     }
     if (harness === 'codex') return codexSpawnsServe();
     return harness === 'claude-code' && claudeCodeSpawnsServe(cwd);
-  } catch {
+  } catch { // silent-read-ok: an unreadable receipt or config means no wait; the pack is still asked for once
     return false;
   }
 }
