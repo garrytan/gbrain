@@ -46,7 +46,8 @@ describe('data-safety native CI coverage', () => {
     const names = job.steps.map(step => step.name ?? step.uses ?? '');
     const start = job.steps.findIndex(step => step.name === 'Start the diagnostic heartbeat');
     const stop = job.steps.findIndex(step => step.name === 'Stop the diagnostic heartbeat');
-    expect(names[start - 2]).toStartWith('actions/checkout@');
+    expect(names[start - 3]).toStartWith('actions/checkout@');
+    expect(names[start - 2]).toBe('Wait before the second checkout attempt');
     expect(names[start - 1]).toBe('Check out again after a stalled first attempt');
     expect(stop).toBe(job.steps.length - 1);
     const env = {
