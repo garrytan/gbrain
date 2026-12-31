@@ -89,7 +89,7 @@ const LEASE_SQL = `SELECT id FROM gbrain_cycle_locks
       WHERE id=$1 AND acquisition_token=$2::uuid AND extract(epoch from acquired_at)::text=$3
         AND ttl_expires_at>now() FOR SHARE`;
 const SOURCE_SQL = 'SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1';
-/** The same row for an import without a live page, which also has to know whether the source has purged pages. */
+/** The same row for an import that writes, which also has to know whether the source has purged pages. */
 const PUBLISHED_SOURCE_SQL = 'SELECT incarnation,archived,local_path,config,EXISTS(SELECT 1 FROM page_purges WHERE source_id=$1) AS purges FROM sources WHERE id=$1';
 /**
  * #9990: plain reads of rows that stay put for a whole run (the lease, the source row, the owner binding, the writer
@@ -1507,7 +1507,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     `The canonical file of ${row.slug} in ${row.source_id} changed on disk while this connector write was being prepared.`);
   return { observedRevision: ready.observedRevision, sourceExclusive: true,
     validate: async tx => {
-      await validateWith(tx, snapshot && !snapshot.page.deleted_at ? SOURCE_SQL : PUBLISHED_SOURCE_SQL); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows);
+      await validateWith(tx, ready.noop && !snapshot?.page.deleted_at ? SOURCE_SQL : PUBLISHED_SOURCE_SQL); await ready.validate(tx); await assertTimelineRowsShown(tx, carried.rows);
       if (await withStoredLabels(tx, row.source_id, p.content!, row.slug) !== rendered) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
         `Who may read ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
     },

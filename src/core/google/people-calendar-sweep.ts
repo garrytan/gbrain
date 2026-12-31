@@ -33,7 +33,7 @@ import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventDa
 import { carryContextFacts } from '../persistence/context-facts.ts';
 import { canHandOver, keptApart } from '../connectors/fence-carry.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
-import { connectorTextSql, isPageOfItem, keptPageSql } from '../connectors/owner-labels.ts';
+import { endsInHashOf, connectorTextSql, isPageOfItem, isSurelyPageOfItem, keptPageSql, onceConnectorTextSql } from '../connectors/owner-labels.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
 import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
@@ -290,8 +290,12 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   // (contact-page-apply.ts); the id lookup mirrors the calendar sweep's event_id keying.
   let existing: string | null = null;
   await applyContactPage(c.resourceName, !!c.deleted, {
-    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
-    owner: (relPath) => contactOwner(deps, relPath, c.resourceName),
+    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName, !!c.deleted)),
+    owner: async (relPath) => {
+      const owner = await contactOwner(deps, relPath, c.resourceName);
+      const isOpen = relPath !== existing && (c.deleted ? owner === c.resourceName : existing && (owner === null || owner === c.resourceName));
+      return isOpen && await isSomebodysPage(deps, slugifyPath(relPath), c.resourceName, !!c.deleted) ? `a page of somebody's own` : owner;
+    },
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
     render: (collides) => renderPersonPage(
@@ -418,16 +422,19 @@ async function resolveContactGroups(
   }
 }
 
-type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean; kept: boolean };
+type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean; kept: boolean; lone: boolean };
 
 /** A page from before gbrain noted who writes one, in the shape the calendar sweep gives an event. */
 const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS NULL AND ingested_via IS NULL AND type = 'meeting'
   AND frontmatter->>'event_id' IS NOT NULL AND frontmatter->>'start' IS NOT NULL AND frontmatter->>'end' IS NOT NULL)`;
 
-/** The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's. */
+/**
+ * The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's.
+ * `lone`: nothing says who wrote the page, and no other page names the item.
+ */
 async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event_id', id?: string): Promise<ItemPage[]> {
   const rows = await deps.engine.executeRaw<ItemPage>(
-    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${connectorTextSql('pages')} OR ${OLD_EVENT_PAGE} AS text, ${keptPageSql('pages')} AS kept FROM pages
+    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${(id ? onceConnectorTextSql : connectorTextSql)('pages')} OR ${OLD_EVENT_PAGE} AS text, ${keptPageSql('pages')} AS kept, write_origin IS NULL AND count(*) OVER () = 1 AS lone FROM pages
       WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $3::boolean)
         AND frontmatter->>'${key}' IS NOT NULL AND ($2::text IS NULL OR frontmatter->>'${key}' = $2) ORDER BY id`, [deps.sourceId, id ?? null, !!deps.managed]);
   return rows.filter(page => isPageOfItem(page, { [key]: page.frontmatter[key] }, deps.cfg.contactsDir));
@@ -437,13 +444,23 @@ async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event
 async function contactPageRelPathByContactId(
   deps: GoogleSyncDeps,
   resourceName: string,
+  toDelete = false,
 ): Promise<string | null> {
   try {
-    return (await itemPages(deps, 'google_contact_id', resourceName))[0]?.rel_path ?? null;
+    const pages = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => !toDelete || page.lone || isSurelyPageOfItem(page, { google_contact_id: resourceName }));
+    // A page of somebody's own that has the contact's id and name is the contact's only if there is no other, and doesn't go when the contact does.
+    return (pages.find(page => isSurelyPageOfItem(page, { google_contact_id: resourceName })) ?? pages[0])?.rel_path ?? null;
   } catch (error) {
     if (deps.managed) throw error;
     return null;
   }
+}
+
+/** Whether the page at `slug` isn't the contact's: the contact has another one, or is deleted at Google and no sync wrote this one. */
+async function isSomebodysPage(deps: GoogleSyncDeps, slug: string, resourceName: string, isDeleted: boolean): Promise<boolean> {
+  if (endsInHashOf(slug, resourceName)) return false;
+  const own = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => isDeleted && page.lone || isSurelyPageOfItem(page, { google_contact_id: resourceName }));
+  return (isDeleted || own.length > 0) && !own.some(page => page.slug === slug) && !!await deps.engine.getPage(slug, { sourceId: deps.sourceId });
 }
 
 /** Existing calendar page's path for an event id (a managed page kept out of Git has no source_path), or null. */

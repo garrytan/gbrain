@@ -3,6 +3,7 @@
  * Failure and execution manifest (green master wave, Lane 4 evidence).
  *
  *   bun scripts/ci-manifest.ts --receipts-dir <dir> --out <file> [--summary <file>] [--deltas <tsv>]
+ *                              [--fast-pass-dir <dir>] [--fast-pass-gate <result>]
  *
  * Reads every lane's executed-test receipts (the Bun JUnit reports written by
  * scripts/lib/test-env.sh, loaded through scripts/ci-executed-counts.ts) and
@@ -17,7 +18,9 @@
  * `complete` is false when any lane's receipts are incomplete (a killed
  * shard, a truncated report, a receipt from an older attempt, a lane that
  * executed nothing without a declared skip row, no receipts at all). An incomplete manifest still lists the failures it saw, but it never
- * counts as proof that a file passed. Exit 0 when written, 2 on usage error.
+ * counts as proof that a file passed. When the fast pass failed, the unit
+ * shards never ran: its shards' receipts (--fast-pass-dir) name the failing
+ * tests and the manifest is incomplete. Exit 0 when written, 2 on usage error.
  * Docs: docs/ci-red-runbook.md#ci-failure-manifest
  */
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -49,13 +52,14 @@ export interface CiManifest {
 }
 export interface ManifestBinding { workflow: string; event: string; sha: string; run_id: number; run_attempt: number }
 
-/** `deltas` are the declared skips of docs/test-audit/2026-10-04/expected-deltas.tsv (a keyless lane declared empty is not a problem). */
-export function buildManifest(receipts: Receipt[], bind: ManifestBinding, deltas: { rows: DeltaRow[]; errors: string[] } = { rows: [], errors: [] }, messages: Map<string, string> = new Map()): CiManifest {
+/** `deltas` are the declared skips of docs/test-audit/2026-10-04/expected-deltas.tsv (a keyless lane declared empty is not a problem). A `fastPassGate` result of failure or cancelled means the full suite was not started. */
+export function buildManifest(receipts: Receipt[], bind: ManifestBinding, deltas: { rows: DeltaRow[]; errors: string[] } = { rows: [], errors: [] }, messages: Map<string, string> = new Map(), fastPassGate = ''): CiManifest {
   // Each artifact at its job's newest attempt: a re-run of failed jobs replaces only their artifacts, and the jobs it
   // did not re-run keep the receipts of the attempt they ran in, so together they cover the whole suite.
   const side = buildSide('manifest', receipts, new Map(), 'job');
   const problems = compare(side, undefined, deltas).issues.map(i => i.detail);
   if (!receipts.length) problems.push('no receipts were downloaded (every receipts-* upload is missing)');
+  if (fastPassGate === 'failure' || fastPassGate === 'cancelled') problems.push(`the fast pass did not pass (fast-pass-gate: ${fastPassGate}), so the full suite was not started`);
   const attemptOf = new Map<string, number>();
   for (const r of receipts) {
     if (r.runAttempt === undefined || r.runId !== String(bind.run_id)) continue;
@@ -170,15 +174,18 @@ function main(argv: string[]): number {
   const runId = Number(env.GITHUB_RUN_ID);
   const attempt = Number(env.GITHUB_RUN_ATTEMPT);
   if (!dir || !out || !Number.isInteger(runId) || !Number.isInteger(attempt) || !env.GITHUB_SHA) {
-    console.error('usage: bun scripts/ci-manifest.ts --receipts-dir <dir> --out <file> [--summary <file>] [--deltas <tsv>]');
+    console.error('usage: bun scripts/ci-manifest.ts --receipts-dir <dir> --out <file> [--summary <file>] [--deltas <tsv>] [--fast-pass-dir <dir>] [--fast-pass-gate <result>]');
     console.error('Why: the manifest is bound to GITHUB_SHA, GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, which only an Actions job sets.');
     console.error(`Fix: run it inside the executed-receipts job, or export those variables for a local check. Docs: ${MANIFEST_DOCS}`);
     return 2;
   }
-  const receipts = existsSync(dir) ? loadReceiptDir(dir) : [];
+  const fastPassDir = flag('--fast-pass-dir');
+  const dirs = [dir, ...(fastPassDir ? [fastPassDir] : [])].filter(d => existsSync(d));
+  const receipts = dirs.flatMap(d => loadReceiptDir(d));
+  const messages = new Map(dirs.flatMap(d => [...junitMessages(d)]));
   const deltasPath = flag('--deltas') ?? DEFAULT_DELTAS;
   const deltas = existsSync(deltasPath) ? parseDeltas(readFileSync(deltasPath, 'utf8')) : { rows: [], errors: [] };
-  const manifest = buildManifest(receipts, { workflow: env.GITHUB_WORKFLOW ?? '', event: env.GITHUB_EVENT_NAME ?? '', sha: env.GITHUB_SHA, run_id: runId, run_attempt: attempt }, deltas, junitMessages(dir));
+  const manifest = buildManifest(receipts, { workflow: env.GITHUB_WORKFLOW ?? '', event: env.GITHUB_EVENT_NAME ?? '', sha: env.GITHUB_SHA, run_id: runId, run_attempt: attempt }, deltas, messages, flag('--fast-pass-gate'));
   writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);
   const rerun = manifest.files.filter(f => f.rerun).length;
   const line = `ci-manifest: ${manifest.files.length} file/lane/arm entries${rerun ? ` (${rerun} from a re-run of failed jobs, attempts ${(manifest.attempts ?? []).join(', ')})` : ''}, ${manifest.failures.length} failing tests, ${manifest.complete ? 'complete' : `INCOMPLETE (${manifest.problems.length} problems; nightly-watch will not clear failures from this run)`}.`;

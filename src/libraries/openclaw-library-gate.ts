@@ -9,7 +9,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync,
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
-import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
+import { hookIpcForConfig, IPC_UNAVAILABLE, requestContextPack } from '../core/context/resolve-ipc.ts';
 import { readLibraryAccessDigests } from '../core/engine-sql/libraries.ts';
 import { accessDigestsFor, accessStampHolds, isAccessStamp } from '../core/libraries/access-stamp.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
@@ -47,8 +47,7 @@ export async function readLibrarySlugsForHost({ access }: { access: boolean } = 
     const member = process.env.GBRAIN_ENFORCED_MEMBER;
     const enforced = member === undefined ? {} : { enforcedMember: member };
     // The running serve goes first on both engines: only it knows the member it was started for (--stdio-member).
-    const secret = readIpcSecretForConfig(cfg);
-    const socket = secret ? await hookResolveSocketForConfig(cfg, process.env.GBRAIN_SOURCE) : null;
+    const { socket, secret } = await hookIpcForConfig(cfg, process.env.GBRAIN_SOURCE) ?? {};
     if (secret && socket) {
       const res = await requestContextPack(socket, { secret, librarySlugsOnly: true, ...(access ? { libraryAccess: true } : {}), ...enforced });
       if (res !== IPC_UNAVAILABLE && 'ok' in res && res.ok && res.block?.librarySlugs) return Object.assign(new Set(res.block.librarySlugs), res.block.libraryAccess ? { access: res.block.libraryAccess } : {});

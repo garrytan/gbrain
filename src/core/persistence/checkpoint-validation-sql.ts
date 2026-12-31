@@ -50,4 +50,4 @@ export const OPEN_PASS_WORK_OWN_RECOVERY_SQL = OPEN_PASS_WORK_SQL.replace('r.rec
 
 /** The statement `listIncompleteSyncReceipts` runs: the blockers of `incompleteSyncReceiptSql(20)`, in sequence order, with what `sync status` shows. */
 export const INCOMPLETE_SYNC_RECEIPTS_SQL = `SELECT r.id::text AS internal_id, r.request_id::text AS request_id, r.slug, r.state, r.error_code AS code, (r.intent->>'index')::int AS index, r.recovery IS NOT NULL AS recovery
-      FROM persistence_requests r WHERE r.id::text IN (SELECT id FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`;
+      FROM persistence_requests r WHERE r.id IN (SELECT id::uuid FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`;

@@ -6,6 +6,7 @@
  * lost, and only the brain's owner gets it. Who may read what is asked with the SQL that Postgres itself answers a remote reader by.
  */
 import { isDeepStrictEqual } from 'node:util';
+import { endsInHashOf } from '../connectors/owner-labels.ts';
 import { readConnectorCursorState, type ConnectorSourceRow } from '../connectors/item-holds-store.ts';
 import { readBlobs } from '../persistence/git-gap.ts';
 import { exactNumbers } from './exact-numbers.ts';
@@ -37,7 +38,7 @@ import {
 } from '../search/private-visibility.ts';
 import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
 import { chunkGenerationFilter, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
-import { purgedNames, type GoogleSoFar } from '../rust-next/google-settings.ts';
+import { purgedBeside, purgedItem, purgedNames, type GoogleSoFar } from '../rust-next/google-settings.ts';
 import type { GoogleSourceState } from '../google/types.ts';
 import { FATES, KEPT_WITH_PAGE, LEFT_OUT, LEFT_OUT_COLUMNS, ONLY_OURS, REFUSED, STOP_A_MOVE } from './tables.ts';
 import { countWaiting } from './waiting.ts';
@@ -268,6 +269,14 @@ export async function* readBrain(tx: Reader, seen: Survey, after: number, sent: 
   for (const p of await tx.executeRaw<Raw>(`SELECT DISTINCT p.source_id AS source, p.slug FROM page_purges p JOIN sources x ON x.id = p.source_id WHERE x.config->>'kind' = 'google'
     AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE (m.source_id, m.slug, m.request_id) = (p.source_id, p.slug, p.request_id) AND starts_with(m.content_hash, 'item:')) ORDER BY 1, 2`)) {
     for (const content_hash of purgedNames(s(p.slug))) yield line({ purged: { source: p.source, content_hash } });
+  }
+  // One that noted no item because another page named the contact goes along with that contact.
+  for (const p of await tx.executeRaw<Raw>(`SELECT DISTINCT p.source_id AS source, p.slug, q.frontmatter->>'google_contact_id' AS id FROM page_purges p
+    JOIN pages q ON q.source_id = p.source_id AND q.deleted_at IS NULL AND q.created_at < p.purged_at AND q.frontmatter->>'google_contact_id' IS NOT NULL
+    WHERE p.content_hash = 'item:' || encode(sha256(convert_to('{"purge":"' || p.request_id || '"}', 'UTF8')), 'hex')
+    AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE (m.source_id, m.slug, m.request_id) = (p.source_id, p.slug, p.request_id) AND starts_with(m.content_hash, 'item:') AND m.content_hash <> p.content_hash) ORDER BY 1, 2, 3`)) {
+    const [slug, id] = [s(p.slug), s(p.id)];
+    yield line({ purged: { source: p.source, content_hash: endsInHashOf(slug, id) ? purgedItem('google_contact_id', id, slug)[0] : purgedBeside(slug, id) } });
   }
   for (const w of await tx.executeRaw<Raw>(`SELECT source_id AS source, subject, fact_hash AS fingerprint FROM fact_withdrawals
     UNION SELECT source_id, subject, fact_hash FROM fact_purges ORDER BY 1, 2, 3`)) yield line({ withdrawn: { source: s(w.source), subject: s(w.subject), fingerprint: s(w.fingerprint) } });

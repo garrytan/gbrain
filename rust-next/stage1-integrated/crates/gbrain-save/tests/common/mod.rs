@@ -70,7 +70,7 @@ impl Test {
             self.source(id, owners, false);
         }
     }
-    fn repo(&self, source: &str) -> PathBuf {
+    pub fn repo(&self, source: &str) -> PathBuf {
         self.dir.0.join(source)
     }
     fn open(&mut self) {

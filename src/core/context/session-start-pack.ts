@@ -15,8 +15,7 @@
 import {
   CONTEXT_PACK_CLIENT_TIMEOUT_MS,
   IPC_UNAVAILABLE,
-  hookResolveSocketForConfig,
-  readIpcSecretForConfig,
+  hookIpcForConfig,
   requestContextPack,
   type ContextPackResponse,
   type IpcPathConfig,
@@ -74,11 +73,11 @@ export async function requestSessionStartPack(
 ): Promise<SessionStartPackResult> {
   let retried = false;
   for (;;) {
-    const socket = await hookResolveSocketForConfig(cfg, opts.sourceId);
-    if (!socket) return { pack: null, serveNotReady: false, noServe: true };
+    const ipc = await hookIpcForConfig(cfg, opts.sourceId);
+    if (!ipc) return { pack: null, serveNotReady: false, noServe: true };
     const remaining = opts.deadlineAt - Date.now() - WRITE_MARGIN_MS;
     if (remaining <= WRITE_MARGIN_MS) return { pack: null, serveNotReady: opts.awaitServe };
-    const secret = readIpcSecretForConfig(cfg);
+    const { socket, secret } = ipc;
     const res = secret
       ? await requestContextPack(socket, {
         secret,
@@ -116,8 +115,7 @@ export async function acknowledgeSessionStartSection(
 ): Promise<{ result: 'recorded' | 'refused' | 'unavailable'; reason?: string; retried: boolean }> {
   let retried = false;
   for (;;) {
-    const socket = await hookResolveSocketForConfig(cfg, opts.sourceId);
-    const secret = socket ? readIpcSecretForConfig(cfg) : null;
+    const { socket = null, secret = null } = await hookIpcForConfig(cfg, opts.sourceId) ?? {};
     const res = socket && secret
       ? await requestContextPack(socket, {
         secret, sessionId: opts.sessionId, bankOnly: true, trigger: 'session-start-ack',
