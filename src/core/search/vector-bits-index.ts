@@ -2,9 +2,11 @@
  * The sign-bit index over chunk vectors, on Postgres brains whose full vector index doesn't fit in memory.
  *
  * A search has to read the index blocks near its question. The full index holds whole vectors (about 7 KB each), so on
- * a brain where it is larger than `shared_buffers` a new question reads thousands of them from disk. This index holds
- * one bit per number, about a twentieth of that, and stays in memory. The walk takes more of its nearest rows than the
- * search needs and scores those with the whole vectors, so scores and order are the canonical ones.
+ * a brain where it is larger than `shared_buffers` a new question reads thousands of them from disk, and one limited by
+ * date, type or a small source many more, because the walk passes every row the filter drops. This index holds one bit
+ * per number, about a twentieth of that, and stays in memory. Those searches take more of its nearest rows than they
+ * need and score them with the whole vectors, so scores and order are the canonical ones. A search over most of the
+ * brain keeps the full index: scoring the candidates reads about as many blocks as that walk.
  *
  * The catalog decides: only a valid, ready index with the column's dimensions is used. Without one, with the setting off
  * or when the check fails, searches use the index they used before. postgres-engine/vector-bits-build.ts builds it.

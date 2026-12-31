@@ -70,9 +70,10 @@ pg_prewarm extension is missing. --dry-run prints the fit only.
 bits (Postgres, pgvector >= 0.8, up to 2,000 dimensions): the small index
 \`idx_chunks_embedding_bits\`, one bit per number of each vector. A brain whose
 full vector index is larger than half of shared_buffers builds it by itself in
-the background and new questions get faster; scores stay the canonical ones.
-\`status\` says whether it is ready, how far a build is and how many searches
-used it. \`build\` makes it now and waits (\`--dry-run\`: size and time only).
+the background. Searches limited by date, type or a source with less than half
+of the brain then get faster; scores stay the canonical ones.
+\`status\` says whether it is ready, how far a build is and how many index
+walks used it. \`build\` makes it now and waits (\`--dry-run\`: size and time only).
 \`drop\` turns it off and removes it. To only stop using and building it:
 \`gbrain config set search.vector_bits_index false\`.
 

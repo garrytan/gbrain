@@ -1,14 +1,13 @@
 /**
  * Builds the sign-bit vector index (search/vector-bits-index.ts) on Postgres brains whose full vector index is larger
- * than half of `shared_buffers`, the rule the half-precision index uses. It takes that index's place up to 2,000
- * dimensions: about a sixth of its size, and searches keep their canonical scores.
+ * than half of `shared_buffers`, the rule the half-precision index uses too. It takes about a sixth of that one's disk, and
+ * searches keep their canonical scores.
  *
  * The build is `CREATE INDEX CONCURRENTLY` in one process, so searches and saves go on, no shared memory is needed and
  * the server keeps its other cores. A build that ended early leaves an invalid index; the next run drops it and starts
  * again, three times at most. When the process that started a build ends, Postgres still finishes it.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { GBrainConfig } from '../config.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
 import { BITS_PLAN_TTL_MS, VECTOR_BITS_INDEX_KEY, VECTOR_BITS_STATE_KEY, bitsIndexSettingOn, invalidateBitsPlan } from '../search/vector-bits-index.ts';
@@ -25,7 +24,7 @@ import {
   type HalfvecDiskCheckOpts,
   type HalfvecIndexStatus,
 } from '../vector-halfvec-lifecycle.ts';
-import { checkIncompatibleHalfvecMigrationInFlight, readHalfvecSettingForEngine } from './vector-halfvec-upgrade.ts';
+import { checkIncompatibleHalfvecMigrationInFlight } from './vector-halfvec-upgrade.ts';
 
 /** Index bytes per chunk beyond its bits, and the memory pgvector's graph takes per chunk while it builds. */
 const INDEX_BYTES_PER_CHUNK = 306;
@@ -54,8 +53,6 @@ export interface BitsIndexStatus {
 
 export interface BitsBuildResult {
   status: 'ready' | 'would_build' | 'skipped';
-  /** False where the half-precision index keeps its own rules (over 2,000 dimensions, or this index is off). */
-  applies: boolean;
   built?: boolean;
   reason?: string;
   estimated_bytes?: number;
@@ -69,7 +66,6 @@ export interface BitsBuildOpts extends Pick<HalfvecDiskCheckOpts, 'availableDisk
   dryRun?: boolean;
   /** Asked for by a person: any size of brain, attempts start again, and unread free space doesn't stop it. */
   manual?: boolean;
-  fileConfig?: Pick<GBrainConfig, 'search'> | null;
   /** Called once the CREATE INDEX statement is on its way. */
   onStart?: (estimate: { bytes: number; minutes: number }) => void;
 }
@@ -117,9 +113,9 @@ export async function readBitsIndexStatus(engine: BrainEngine): Promise<BitsInde
 
 export function bitsStatusLine(s: BitsIndexStatus): string {
   const off = s.enabled ? '' : ` It is off (${VECTOR_BITS_INDEX_KEY} false), so searches don't use it and nothing builds it.`;
-  if (s.index === 'ready') return `The fast search index ${BITS_CHUNK_INDEX_NAME} is ready: ${Math.ceil(s.bytes / 1048576)} MB, ${s.dims} dimensions, ${s.scans} index walks so far${s.last_scan ? `, the last at ${s.last_scan}` : ''}.${off}`;
-  if (s.index === 'building') return `The fast search index is being built (${s.progress!.phase}${s.progress!.percent === null ? '' : `, ${s.progress!.percent}%`}; about ${s.estimated_minutes} min in all). Searches use the old index until then.${off}`;
-  if (s.state === 'failed_exhausted') return `The fast search index failed to build three times and isn't tried again. Searches use the old index. Try once more: gbrain embeddings bits build.${off}`;
+  if (s.index === 'ready') return `The fast search index ${BITS_CHUNK_INDEX_NAME} is ready for searches limited by date, type or source: ${Math.ceil(s.bytes / 1048576)} MB, ${s.dims} dimensions, ${s.scans} index walks so far${s.last_scan ? `, the last at ${s.last_scan}` : ''}.${off}`;
+  if (s.index === 'building') return `The fast search index is being built (${s.progress!.phase}${s.progress!.percent === null ? '' : `, ${s.progress!.percent}%`}; about ${s.estimated_minutes} min in all). Until then, searches limited by date, type or source use the old index.${off}`;
+  if (s.state === 'failed_exhausted') return `The fast search index failed to build three times and isn't tried again. Searches limited by date, type or source use the old index. Try once more: gbrain embeddings bits build.${off}`;
   return `The fast search index is ${s.index === 'invalid' ? 'broken and will be built again' : 'not there'}; it would take about ${Math.ceil(s.estimated_bytes / 1048576)} MB and ${s.estimated_minutes} min.${off}`;
 }
 
@@ -133,23 +129,20 @@ async function diskProblem(engine: BrainEngine, status: HalfvecIndexStatus, byte
   return disk.required_bytes <= Number(row?.bytes ?? 0) * UNREAD_DISK_MAX_SHARE ? null : 'disk_unknown';
 }
 
-/** Why this brain doesn't get the index, or null. `applies` false leaves the half-precision index to its own rules. */
-async function buildProblem(engine: BrainEngine, status: HalfvecIndexStatus, opts: BitsBuildOpts): Promise<{ applies: boolean; reason: string } | null> {
-  if (!opts.manual && !bitsIndexSettingOn(await engine.getConfig(VECTOR_BITS_INDEX_KEY))) return { applies: false, reason: 'opted_out' };
-  if (status.column_type !== 'vector' || !status.column_dims || status.column_dims > PGVECTOR_HNSW_VECTOR_MAX_DIMS) return { applies: false, reason: 'dims_unsupported' };
-  if (!supportsHnswIterativeScan(status.pgvector_version ?? undefined)) return { applies: false, reason: 'extension_unsupported' };
+/** Why this brain doesn't get the index, or null. */
+async function buildProblem(engine: BrainEngine, status: HalfvecIndexStatus, opts: BitsBuildOpts): Promise<{ reason: string } | null> {
+  if (!opts.manual && !bitsIndexSettingOn(await engine.getConfig(VECTOR_BITS_INDEX_KEY))) return { reason: 'opted_out' };
+  if (status.column_type !== 'vector' || !status.column_dims || status.column_dims > PGVECTOR_HNSW_VECTOR_MAX_DIMS) return { reason: 'dims_unsupported' };
+  if (!supportsHnswIterativeScan(status.pgvector_version ?? undefined)) return { reason: 'extension_unsupported' };
   if (!opts.manual) {
-    const half = await readHalfvecSettingForEngine(engine, undefined, engine, opts.fileConfig);
-    if (half.enabled && half.via !== null) return { applies: false, reason: 'halfvec_chosen' };
-    if (status.halfvec_ready_for_search) return { applies: false, reason: 'halfvec_ready' };
     const size = evaluateHalfvecAutoEligibility(status, { enabled: true, via: null }, { autoThresholdBytes: opts.autoThresholdBytes });
-    if (!size.eligible) return { applies: true, reason: size.reason };
-    if (parseHalfvecRetryAttempts(await engine.getConfig(VECTOR_BITS_STATE_KEY)) >= HALFVEC_BUILD_MAX_ATTEMPTS) return { applies: true, reason: 'retry_exhausted' };
+    if (!size.eligible) return { reason: size.reason };
+    if (parseHalfvecRetryAttempts(await engine.getConfig(VECTOR_BITS_STATE_KEY)) >= HALFVEC_BUILD_MAX_ATTEMPTS) return { reason: 'retry_exhausted' };
   }
   const busy = await checkIncompatibleHalfvecMigrationInFlight(engine);
-  if (busy) return { applies: true, reason: busy };
+  if (busy) return { reason: busy };
   const disk = await diskProblem(engine, status, estimate(status).bytes, opts);
-  return disk ? { applies: true, reason: disk } : null;
+  return disk ? { reason: disk } : null;
 }
 
 /** One build on `conn`'s session. Turning the setting off cancels it; whatever stops it, the broken index goes at once. */
@@ -185,13 +178,13 @@ async function buildOn(engine: BrainEngine, exec: BrainEngine, conn: Parameters<
 
 /** Builds the index where this brain needs it and nothing stands in the way; otherwise says why not. */
 export async function advanceBitsIndexBuild(engine: BrainEngine, opts: BitsBuildOpts = {}): Promise<BitsBuildResult> {
-  if (!isPostgresEngineKind(engine.kind)) return { status: 'skipped', applies: false, reason: 'not_postgres' };
+  if (!isPostgresEngineKind(engine.kind)) return { status: 'skipped', reason: 'not_postgres' };
   const started = performance.now();
   const look = async (db: BrainEngine): Promise<{ status: HalfvecIndexStatus; broken: boolean; result?: BitsBuildResult }> => {
     const status = await inspectHalfvecChunkIndexState(db), rows = await readBitsIndexes(db);
     if (rows.some(row => usable(row, status.column_dims)) && (opts.manual || bitsIndexSettingOn(await db.getConfig(VECTOR_BITS_INDEX_KEY)))) {
       if (!opts.dryRun && await db.getConfig(VECTOR_BITS_STATE_KEY) !== 'ready') await db.setConfig(VECTOR_BITS_STATE_KEY, 'ready');
-      return { status, broken: false, result: { status: 'ready', applies: true, built: false } };
+      return { status, broken: false, result: { status: 'ready', built: false } };
     }
     const problem = await buildProblem(db, status, opts);
     return { status, broken: rows.some(row => row.name === BITS_CHUNK_INDEX_NAME), ...(problem ? { result: { status: 'skipped', ...problem } } : {}) };
@@ -199,19 +192,19 @@ export async function advanceBitsIndexBuild(engine: BrainEngine, opts: BitsBuild
   const first = await look(engine);
   if (first.result) return first.result;
   const size = estimate(first.status), estimates = { estimated_bytes: size.bytes, estimated_minutes: size.minutes };
-  if (opts.dryRun) return { status: 'would_build', applies: true, ...estimates };
+  if (opts.dryRun) return { status: 'would_build', ...estimates };
   const cancel = new AbortController();
   try {
     const locked = await withHalfvecBuildAdvisoryLock(engine, async (conn): Promise<BitsBuildResult> => {
       const exec = makeConnBackedEngine(engine, conn), now = await look(exec);
       if (now.result) return now.result;
       await buildOn(engine, exec, conn, now.status, now.broken, cancel, opts);
-      return { status: 'ready', applies: true, built: true, ...estimates, elapsed_ms: Math.round(performance.now() - started) };
+      return { status: 'ready', built: true, ...estimates, elapsed_ms: Math.round(performance.now() - started) };
     }, { signal: cancel.signal });
     if (locked.acquired) return locked.value;
-    return { status: 'skipped', applies: true, reason: locked.reason ?? 'build_lock_held' };
+    return { status: 'skipped', reason: locked.reason ?? 'build_lock_held' };
   } catch (error) {
-    if (cancel.signal.aborted) return { status: 'skipped', applies: false, reason: 'opted_out' };
+    if (cancel.signal.aborted) return { status: 'skipped', reason: 'opted_out' };
     throw error;
   }
 }
@@ -221,7 +214,7 @@ export async function advanceBitsIndexBuild(engine: BrainEngine, opts: BitsBuild
  */
 export async function startBitsIndexBuild(engine: BrainEngine, log: (line: string) => void = line => process.stderr.write(`${line}\n`), opts: Pick<BitsBuildOpts, 'autoThresholdBytes' | 'availableDiskBytes'> = {}): Promise<BitsBuildResult> {
   let sent: (() => void) | undefined;
-  const detached = new Promise<BitsBuildResult>(resolve => { sent = () => setTimeout(() => resolve({ status: 'skipped', applies: true, reason: 'build_started' }), DETACH_AFTER_MS); });
+  const detached = new Promise<BitsBuildResult>(resolve => { sent = () => setTimeout(() => resolve({ status: 'skipped', reason: 'build_started' }), DETACH_AFTER_MS); });
   const run = advanceBitsIndexBuild(engine, {
     ...opts,
     onStart: ({ bytes, minutes }) => { log(bitsBuildNotice(bytes, minutes, 'is building')); sent?.(); },
@@ -232,22 +225,20 @@ export async function startBitsIndexBuild(engine: BrainEngine, log: (line: strin
 }
 
 /** Reasons that mean this brain simply doesn't need the index, so nobody has to hear them. */
-export const BITS_QUIET_REASONS: ReadonlySet<string> = new Set(['not_postgres', 'opted_out', 'dims_unsupported', 'extension_unsupported', 'halfvec_chosen', 'halfvec_ready', 'below_size_threshold', 'cache_capacity_unknown']);
+export const BITS_QUIET_REASONS: ReadonlySet<string> = new Set(['not_postgres', 'opted_out', 'dims_unsupported', 'extension_unsupported', 'below_size_threshold', 'cache_capacity_unknown']);
 
 export function bitsBuildNotice(bytes: number, minutes: number, verb: 'is building' | 'will build'): string {
-  return `[gbrain] GBrain ${verb} a small index that makes new questions faster on this large brain: about ${Math.ceil(bytes / 1048576)} MB of disk, about ${minutes} min, in the background. `
+  return `[gbrain] GBrain ${verb} a small index for this large brain; it makes searches limited by date, type or source faster: about ${Math.ceil(bytes / 1048576)} MB of disk, about ${minutes} min, in the background. `
     + `Searches and saves go on meanwhile. Progress: gbrain embeddings bits status. Stop it: gbrain config set ${VECTOR_BITS_INDEX_KEY} false`;
 }
 
-/** After an upgrade: says once per upgrade that the index will be built, and doesn't build it. True where it takes the half-precision index's place. */
-export async function noticeBitsBuildOnUpgrade(engine: BrainEngine, json: boolean, fileConfig?: Pick<GBrainConfig, 'search'> | null): Promise<boolean> {
+/** After an upgrade: says once per upgrade that the index will be built, and doesn't build it. */
+export async function noticeBitsBuildOnUpgrade(engine: BrainEngine, json: boolean): Promise<void> {
   try {
-    const result = await advanceBitsIndexBuild(engine, { dryRun: true, fileConfig });
+    const result = await advanceBitsIndexBuild(engine, { dryRun: true });
     if (result.status === 'would_build' && !json) console.log(bitsBuildNotice(result.estimated_bytes!, result.estimated_minutes!, 'will build'));
-    return result.applies;
   } catch (error) { // silent-read-ok: a notice never fails an upgrade; the background build reports its own problems
     rethrowCapabilityRefusal(error);
-    return false;
   }
 }
 

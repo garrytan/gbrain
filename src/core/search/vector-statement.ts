@@ -585,7 +585,8 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   // Joined, every chunk inside the dates carried its text and page through the sort, in one process.
   const datedScan = filteredWalk && !!(opts?.afterDate || opts?.beforeDate) && input.filterShare! < FILTERED_WALK_MIN_SHARE
     && input.filterShare! * (input.brainChunks ?? 0) <= SCOPE_SCAN_MAX_CHUNKS;
-  const bitsDims = relaxed && dialect === 'postgres' && resolvedCol.name === 'embedding' && resolvedCol.type === 'vector'
+  // An unfiltered walk reads few enough blocks of the full index that scoring the bits' candidates one by one costs as much.
+  const bitsDims = relaxed && dialect === 'postgres' && (filteredWalk || indexWalkOverfetch(share) >= 2 * INDEX_WALK_OVERFETCH) && resolvedCol.name === 'embedding' && resolvedCol.type === 'vector'
     && opts?.hnswIterativeScan !== 'off' && input.bitsDims === input.embedding.length ? input.bitsDims : undefined;
   const overfetch = bitsDims ? BITS_WALK_OVERFETCH : filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
   const preMigration = modelParam ? `(${modelParam}::text IS NULL AND NOT EXISTS(SELECT 1 FROM config WHERE key='embedding_migration.state'))` : '';

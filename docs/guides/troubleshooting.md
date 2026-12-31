@@ -537,12 +537,12 @@ agent runs `gbrain doctor` and reads the `vector_plan` check.
   CONCURRENTLY` command doctor prints.
 - warn, stale text above 5%: run `gbrain embed --stale` so chunks edited after
   embedding get fresh vectors.
-- warn, `bits_not_built`: the small index that makes new questions fast on a
-  large brain isn't there, or searches don't use it, and the message says why.
+- warn, `bits_not_built`: the small index that makes searches limited by date,
+  type or source fast on a large brain can't be built, and the message says why.
   Build it with `gbrain embeddings bits build`, or turn it off with
   `gbrain config set search.vector_bits_index false`
-  ([fast search index](../ENGINES.md#vector-bits-index)). Until then searches
-  use the full index.
+  ([fast search index](../ENGINES.md#vector-bits-index)). Until then those
+  searches use the full index.
 - warn, legacy guard: see below.
 - warn, halfvec upgrade deferred or fallback (`halfvec_deferred_disk`,
   `halfvec_deferred_dsm`, `halfvec_retry_exhausted`, `halfvec_fallback`):

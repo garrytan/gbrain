@@ -21,6 +21,8 @@ const HAMMING = '<~>';
 function build(opts: Partial<VectorSearchStatementInput['opts']> = {}, input: Partial<VectorSearchStatementInput> = {}) {
   return buildVectorSearchStatement({ dialect: 'postgres', embedding: new Float32Array([1, 0, 0]), limit: 10, offset: 0, opts: { embeddingColumn: column, ...opts }, bitsDims: DIMS, ...input });
 }
+/** One small source: the walk of the full index would read far past its window. */
+const SMALL = { sourceId: 'small' }, small = { scope: { share: 0.1 } };
 const scan = (sql: string) => sql.slice(sql.indexOf('WITH ann AS'), sql.indexOf('walk_hits AS'));
 
 describe('the index definition', () => {
@@ -42,8 +44,18 @@ describe('the index definition', () => {
 });
 
 describe('the statement', () => {
+  test('a search over most of the brain keeps the index it walks today; one small source or a filter takes the bits', () => {
+    for (const stmt of [build(), build({ excludePrivate: true }), build({ sourceId: 'big' }, { scope: { share: 0.9 } })]) {
+      expect(stmt.bitsWalk).toBeUndefined();
+      expect(stmt.indexWalkSql).not.toContain('binary_quantize');
+    }
+    expect(build(SMALL, small).bitsWalk).toBe(true);
+    expect(build({ type: 'note' }, { filterShare: 0.5 }).bitsWalk).toBe(true);
+    expect(build({ afterDate: '2026-01-01' }, { filterShare: 0.05 }).bitsWalk).toBe(true);
+  });
+
   test('the walk orders the bits; every other statement stays what it was without the index', () => {
-    const bits = build(), plain = build({}, { bitsDims: undefined });
+    const bits = build(SMALL, small), plain = build(SMALL, { ...small, bitsDims: undefined });
     expect(bits.bitsWalk).toBe(true);
     expect(scan(bits.indexWalkSql!)).toContain(`(binary_quantize(cc."embedding")::bit(3)) ${HAMMING} binary_quantize($1::text::vector)::bit(3)`);
     expect(scan(bits.indexWalkSql!)).toContain(`* ${BITS_WALK_OVERFETCH}`);
@@ -62,14 +74,14 @@ describe('the statement', () => {
   });
 
   test('the bits win over a half-precision index', () => {
-    expect(build({}, { halfvecStage1: { dims: DIMS } }).indexWalkSql).not.toContain('halfvec');
-    expect(build({}, { halfvecStage1: { dims: DIMS } }).indexWalkSql).toContain(HAMMING);
+    expect(build(SMALL, { ...small, halfvecStage1: { dims: DIMS } }).indexWalkSql).not.toContain('halfvec');
+    expect(build(SMALL, { ...small, halfvecStage1: { dims: DIMS } }).indexWalkSql).toContain(HAMMING);
   });
 
   test('no bits for other dimensions, another column, the legacy guard, iterative scans off, or PGLite', () => {
     const cases = [
-      build({}, { bitsDims: 4 }), build({ embeddingColumn: { ...column, type: 'halfvec' } }), build({ embeddingColumn: { ...column, name: 'embedding_other' } }),
-      build({ vectorLegacyGuard: true }), build({ hnswIterativeScan: 'off' }), build({}, { dialect: 'pglite' }),
+      build(SMALL, { ...small, bitsDims: 4 }), build({ ...SMALL, embeddingColumn: { ...column, type: 'halfvec' } }, small), build({ ...SMALL, embeddingColumn: { ...column, name: 'embedding_other' } }, small),
+      build({ ...SMALL, vectorLegacyGuard: true }, small), build({ ...SMALL, hnswIterativeScan: 'off' }, small), build(SMALL, { ...small, dialect: 'pglite' }),
     ];
     for (const stmt of cases) {
       expect(stmt.bitsWalk).toBeUndefined();
@@ -87,7 +99,7 @@ describe('the statement', () => {
     expect((await windows(false)).length).toBeGreaterThan(2);
   });
 
-  test('a plain walk over the bits has its own budget, and the walk cooldown neither stops it nor starts from it', async () => {
+  test('a walk of one small source over the bits has its own budget, and the walk cooldown neither stops it nor starts from it', async () => {
     const timeout = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     const walk = async (stmt: ReturnType<typeof build>, admission: VectorFallbackAdmission, answer: 'rows' | 'timeout') => {
       const budgets: number[] = [];
@@ -99,13 +111,13 @@ describe('the statement', () => {
       }, cascade);
       return { budgets, rows, timedOut: cascade.walkTimedOut };
     };
-    const admission = new VectorFallbackAdmission(), plain = build({}, { bitsDims: undefined });
-    for (let i = 0; i < 5; i++) expect(await walk(build(), admission, 'timeout')).toMatchObject({ rows: null, timedOut: true });
+    const admission = new VectorFallbackAdmission(), plain = build(SMALL, { ...small, bitsDims: undefined }), bitsWalk = build(SMALL, small);
+    for (let i = 0; i < 5; i++) expect(await walk(bitsWalk, admission, 'timeout')).toMatchObject({ rows: null, timedOut: true });
     expect(admission.isWalkBypassActive()).toBe(false);
     for (let i = 0; i < 5; i++) await walk(plain, admission, 'timeout');
     expect(admission.isWalkBypassActive()).toBe(true);
     expect((await walk(plain, admission, 'rows')).budgets).toEqual([]);
-    const bits = await walk(build(), admission, 'rows');
+    const bits = await walk(bitsWalk, admission, 'rows');
     expect(bits.rows).toHaveLength(1);
     expect(bits.budgets).toEqual([BITS_WALK_ATTEMPT_BUDGET_MS]);
   });
@@ -153,7 +165,7 @@ describe('which searches use it', () => {
     expect(await resolveBitsDims(lite, 1024, embedding, false)).toBeUndefined();
     expect(await resolveBitsDims(wide, 3072, { embeddingColumn: { ...column, dimensions: 3072 } }, false)).toBeUndefined();
     expect([lite.reads, wide.reads]).toEqual([0, 0]);
-    expect(await advanceBitsIndexBuild(lite)).toMatchObject({ status: 'skipped', applies: false, reason: 'not_postgres' });
+    expect(await advanceBitsIndexBuild(lite)).toMatchObject({ status: 'skipped', reason: 'not_postgres' });
   });
 
   test('the setting takes true or false only', () => {

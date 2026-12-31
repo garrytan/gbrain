@@ -521,7 +521,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
     if (engine.kind === 'postgres' && !job.signal?.aborted) {
       // Needs no complete pass: a brain whose passes never finish would otherwise never get the index.
       const { bitsIndexStep } = await import('../../maintenance/run.ts');
-      const { step } = await bitsIndexStep(engine, true);
+      const step = await bitsIndexStep(engine, true);
       if (step) searchUpkeep.push(step);
     }
     const streaks = Object.entries(progress.failures).map(([phase, s]) => ({ phase, ...s, fix: phaseStreakFix(phase, s) }));

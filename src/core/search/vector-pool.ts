@@ -85,7 +85,7 @@ export interface VectorPoolAttempt {
  */
 export const INDEX_WALK_ESCALATIONS = 2;
 export const INDEX_WALK_ATTEMPT_BUDGET_MS = 2_000;
-/** For a walk over the sign-bit index: after a restart it also loads that index, which the next searches then find in memory. */
+/** For a walk over the sign-bit index: after a restart it also loads that index, which the next ones then find in memory. */
 export const BITS_WALK_ATTEMPT_BUDGET_MS = 4_000;
 export const INDEX_WALK_WIDEN_FACTOR = 4;
 

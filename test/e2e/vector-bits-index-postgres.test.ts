@@ -27,7 +27,11 @@ function vector(seed: number, topic = seed % 40): Float32Array {
   return Float32Array.from({ length: DIMS }, (_, d) => wave(topic + 1, d) + 0.6 * wave(seed + 1000, d));
 }
 const text = (v: Float32Array) => `[${Array.from(v).join(',')}]`;
+/** The share a filter keeps, as on a brain large enough for a filtered walk; this one is small. */
+const keepsSixPercent = (on: PostgresEngine) => { (on as unknown as { filterShare: () => Promise<number> }).filterShare = async () => 0.06; };
 const QUESTION = vector(77_777, 11);
+/** A date bound every page meets: a filtered search over the whole brain. */
+const DATED: SearchOpts = { afterDate: '2000-01-01' };
 
 (hasDatabase() ? describe : describe.skip)('the sign-bit vector index on Postgres', () => {
   const reader = `bits_reader_${randomUUID().replaceAll('-', '')}`, password = randomUUID();
@@ -44,7 +48,7 @@ const QUESTION = vector(77_777, 11);
     await engine.executeRaw('CREATE INDEX idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops) WITH (m = 32, ef_construction = 256)');
     await engine.executeRaw('VACUUM ANALYZE content_chunks');
     await engine.executeRaw('ANALYZE pages');
-    (engine as unknown as { filterShare: () => Promise<number> }).filterShare = async () => 0.06;
+    keepsSixPercent(engine);
     side = postgres(databaseUrl, { max: 2, prepare: false });
   }, 120_000);
   afterAll(async () => {
@@ -58,7 +62,7 @@ const QUESTION = vector(77_777, 11);
 
   type Attempts = { runVectorAttempt: (forms: unknown, attempt: VectorPoolAttempt, iterative: boolean, opts: SearchOpts, run: (tx: { unsafe: (sql: string, bound: unknown) => Promise<Record<string, unknown>[]> }, sql: string, bound: unknown) => Promise<Record<string, unknown>[]>) => Promise<Record<string, unknown>[]> };
   /** The search's rows, and the vector indexes its statements were planned with. */
-  const search = async (opts: SearchOpts = {}, on = engine): Promise<{ rows: SearchResult[]; indexes: string[] }> => {
+  const search = async (opts: SearchOpts = DATED, on = engine): Promise<{ rows: SearchResult[]; indexes: string[] }> => {
     const indexes = new Set<string>(), inner = on as unknown as Attempts, original = inner.runVectorAttempt;
     inner.runVectorAttempt = function (forms, attempt, iterative, o, run) {
       return original.call(this, forms, attempt, iterative, o, async (tx, sql, bound) => {
@@ -69,7 +73,7 @@ const QUESTION = vector(77_777, 11);
     };
     try { return { rows: await on.searchVector(QUESTION, { limit: LIMIT, embeddingColumn: column, ...opts }), indexes: [...indexes] }; } finally { inner.runVectorAttempt = original; }
   };
-  const exact = async (opts: SearchOpts = {}) => {
+  const exact = async (opts: SearchOpts = DATED) => {
     const limit = opts.limit ?? LIMIT;
     const stmt = buildVectorSearchStatement({ dialect: 'postgres', embedding: QUESTION, limit, offset: 0, opts: { limit, embeddingColumn: column, ...opts } });
     const bound = [...stmt.params]; bound[stmt.innerLimitIdx] = null;
@@ -92,7 +96,7 @@ const QUESTION = vector(77_777, 11);
   const removed = async () => { await engine.executeRaw(`DROP INDEX IF EXISTS ${BITS_CHUNK_INDEX_NAME}`); await engine.unsetConfig(VECTOR_BITS_STATE_KEY); invalidateBitsPlan(engine); };
 
   test('a small brain builds nothing by itself and searches the index it has', async () => {
-    expect(await advanceBitsIndexBuild(engine)).toMatchObject({ status: 'skipped', applies: true, reason: 'below_size_threshold' });
+    expect(await advanceBitsIndexBuild(engine)).toMatchObject({ status: 'skipped', reason: 'below_size_threshold' });
     expect(await advanceBitsIndexBuild(engine, { ...AUTO, dryRun: true })).toMatchObject({ status: 'would_build' });
     expect(await validity()).toBeNull();
     expect((await search()).indexes).toEqual(['idx_chunks_embedding']);
@@ -121,7 +125,7 @@ const QUESTION = vector(77_777, 11);
   }, 60_000);
 
   test('it finds what the exact scan finds, with the same scores, for every kind of question', async () => {
-    const kinds: SearchOpts[] = [{}, { excludePrivate: true }, { limit: 40 }, { sourceId: 'default' }, { sourceIds: ['default', 'side'], excludePrivate: true }, { types: ['note'] },
+    const kinds: SearchOpts[] = [DATED, { ...DATED, excludePrivate: true }, { ...DATED, limit: 40 }, { ...DATED, sourceIds: ['default', 'side'], excludePrivate: true }, { types: ['note'] },
       { afterDate: '2020-01-01' }, { afterDate: '2020-01-01', beforeDate: '2024-01-01', excludePrivate: true }, { type: 'note', afterDate: '2020-01-01', sourceId: 'default' }];
     for (const kind of kinds) {
       const { rows, indexes } = await search(kind), truth = await exact(kind);
@@ -131,11 +135,17 @@ const QUESTION = vector(77_777, 11);
     }
   }, 60_000);
 
+  test('a search over most of the brain keeps the index it walked before', async () => {
+    for (const kind of [{}, { excludePrivate: true }, { sourceId: 'default' }, { sourceIds: ['default', 'side'] }] as SearchOpts[]) {
+      expect([kind, (await search(kind)).indexes]).toEqual([kind, ['idx_chunks_embedding']]);
+    }
+  }, 60_000);
+
   test('a remote reader never gets a page outside its sight, source or filter', async () => {
     const pages = new Map((await engine.executeRaw<{ slug: string; type: string; source_id: string; year: number; hidden: boolean }>(`
       SELECT slug, type, source_id, extract(year FROM effective_date)::int AS year,
         deleted_at IS NOT NULL OR source_id = 'gone' OR frontmatter ? 'quarantine' OR COALESCE(frontmatter->>'visibility' = 'private', false) AS hidden FROM pages`)).map(page => [page.slug, page]));
-    for (const limit of [5, 100]) for (const opts of [{}, { sourceId: 'side' }, { sourceIds: ['side', 'tiny'] }, { types: ['note'] }, { type: 'note', afterDate: '2021-01-01', beforeDate: '2024-01-01' }] as SearchOpts[]) {
+    for (const limit of [5, 100]) for (const opts of [DATED, { sourceId: 'side' }, { sourceIds: ['side', 'tiny'] }, { types: ['note'] }, { type: 'note', afterDate: '2021-01-01', beforeDate: '2024-01-01' }] as SearchOpts[]) {
       const { rows } = await search({ ...opts, limit, excludePrivate: true });
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) {
@@ -143,7 +153,7 @@ const QUESTION = vector(77_777, 11);
         expect([row.slug, page.hidden]).toEqual([row.slug, false]);
         if (opts.sourceId || opts.sourceIds) expect([opts.sourceId, ...(opts.sourceIds ?? [])]).toContain(page.source_id);
         if (opts.type || opts.types) expect(page.type).toBe('note');
-        if (opts.afterDate) expect(page.year >= 2021 && page.year < 2024).toBe(true);
+        if (opts.afterDate) expect(opts === DATED || page.year >= 2021 && page.year < 2024).toBe(true);
       }
     }
   }, 60_000);
@@ -159,7 +169,8 @@ const QUESTION = vector(77_777, 11);
     url.username = reader; url.password = password;
     readerEngine = new PostgresEngine();
     await readerEngine.connect({ database_url: url.toString(), poolSize: 1 });
-    const { rows, indexes } = await search({}, readerEngine);
+    keepsSixPercent(readerEngine);
+    const { rows, indexes } = await search(DATED, readerEngine);
     expect(indexes).toEqual([BITS_CHUNK_INDEX_NAME]);
     expect(rows.map(row => row.slug)).toEqual((await exact({ sourceIds: ['side', 'tiny'] })).map(row => row.slug));
   }, 60_000);
@@ -167,7 +178,7 @@ const QUESTION = vector(77_777, 11);
   test('the setting stops its use, and an incomplete index is never used', async () => {
     await engine.setConfig(VECTOR_BITS_INDEX_KEY, 'false');
     expect((await search()).indexes).toEqual(['idx_chunks_embedding']);
-    expect(await advanceBitsIndexBuild(engine, AUTO)).toMatchObject({ status: 'skipped', applies: false, reason: 'opted_out' });
+    expect(await advanceBitsIndexBuild(engine, AUTO)).toMatchObject({ status: 'skipped', reason: 'opted_out' });
     await engine.unsetConfig(VECTOR_BITS_INDEX_KEY);
     expect((await search()).indexes).toEqual([BITS_CHUNK_INDEX_NAME]);
     await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = '${BITS_CHUNK_INDEX_NAME}'::regclass`);
@@ -235,7 +246,7 @@ const QUESTION = vector(77_777, 11);
       await engine.setConfig(VECTOR_BITS_INDEX_KEY, 'false');
       await until(async () => !(await building()), 40_000);
     });
-    expect(await run).toMatchObject({ status: 'skipped', applies: false, reason: 'opted_out' });
+    expect(await run).toMatchObject({ status: 'skipped', reason: 'opted_out' });
     expect(await validity()).toBeNull();
     await engine.unsetConfig(VECTOR_BITS_INDEX_KEY);
   }, 90_000);
@@ -261,7 +272,7 @@ const QUESTION = vector(77_777, 11);
     await removed();
     const unread = { autoThresholdBytes: 0, dryRun: true };
     if ((await advanceBitsIndexBuild(seen(1 << 20), unread)).status === 'would_build') return; // Postgres runs on this machine, so its disk was read
-    expect(await advanceBitsIndexBuild(seen(1 << 20), unread)).toMatchObject({ status: 'skipped', applies: true, reason: 'disk_unknown' });
+    expect(await advanceBitsIndexBuild(seen(1 << 20), unread)).toMatchObject({ status: 'skipped', reason: 'disk_unknown' });
     expect(await advanceBitsIndexBuild(seen(1 << 30), unread)).toMatchObject({ status: 'would_build' });
     expect(await advanceBitsIndexBuild(engine, { ...AUTO, availableDiskBytes: 1 << 20 })).toMatchObject({ status: 'skipped', reason: 'insufficient_disk' });
   });
@@ -274,7 +285,7 @@ const QUESTION = vector(77_777, 11);
     expect(status.bytes).toBeGreaterThan(0);
     const good = await vectorPlanCheck(engine, { column });
     expect(good).toMatchObject({ status: 'ok', details: { outcome: 'ok', bits_index: { index: 'ready' } } });
-    expect(good.message).toContain(BITS_CHUNK_INDEX_NAME);
+    expect(good.message).toContain(`${BITS_CHUNK_INDEX_NAME} is ready for searches limited by date`);
     expect(await dropBitsIndex(engine, { waitMs: 0 })).toEqual({ dropped: true });
     expect(await validity()).toBeNull();
     expect(await engine.getConfig(VECTOR_BITS_INDEX_KEY)).toBe('false');

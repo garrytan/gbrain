@@ -315,7 +315,7 @@ Not auto-applied:
       }
       const { VECTOR_HALFVEC_STATE_KEY } = await import('../core/search/vector-halfvec-index.ts');
       const hvState = await engine.getConfig(VECTOR_HALFVEC_STATE_KEY);
-      if (!bits.applies && hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
+      if (hvState !== 'ready' && hvState !== 'opted_out' && hvState !== 'failed_exhausted') {
         const { advancePendingHalfvecIndexBuild } = await import('../core/postgres-engine/vector-halfvec-upgrade.ts');
         const res = await advancePendingHalfvecIndexBuild(engine, { dryRun: opts.dryRun });
         if (res.status === 'would_apply') {
