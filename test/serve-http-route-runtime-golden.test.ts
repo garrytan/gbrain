@@ -160,6 +160,7 @@ const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^express\.urlencoded\(/, 'urlencodedParser'],
   [/^express\.raw\(/, 'rawParser'],
   [/^express\.static\(/, 'serveStatic'],
+  [/^withAdminAssetCompression\(/, 'adminStaticWithCompression'],
   [/^cors\(/, 'corsMiddleware'],
   [/^requireAdmin$/, 'requireAdmin'],
   [/^requireRelayAdmin$/, 'requireRelayAdmin'],

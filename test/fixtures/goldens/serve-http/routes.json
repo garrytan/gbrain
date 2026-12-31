@@ -1350,7 +1350,7 @@
     },
     {
       "handlers": [
-        "express.static(adminDistPath)"
+        "withAdminAssetCompression(adminDistPath, express.static(adminDistPath, #cd57a17c4d19))"
       ],
       "method": "use",
       "path": "/admin",
