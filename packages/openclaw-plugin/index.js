@@ -6,15 +6,13 @@
  * On first start the plugin installs the GBrain release binary with the bundled install.sh (which checks the download's
  * build attestation before running it) and creates a keyless local brain, unless they are already there.
  */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
-const run = promisify(execFile);
 const TOOLS = JSON.parse(readFileSync(new URL('./tools.json', import.meta.url), 'utf8'));
 const INSTALLER = fileURLToPath(new URL('./install.sh', import.meta.url));
 
@@ -77,6 +75,18 @@ function parseJson(text) {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
+let runProgram;
+
+/**
+ * Runs a program to its end through OpenClaw, which starts it from a small helper process. Started from the gateway
+ * itself, it would stop every agent while the gateway's memory is mapped for it: about 160 ms with 5 GB in use.
+ */
+async function run(bin, args, { timeout, ...options }) {
+  const result = await runProgram([bin, ...args], { baseEnv: {}, input: '', maxOutputBytes: MAX_OUTPUT_BYTES, timeoutMs: timeout, ...options });
+  if (result.code === 0) return result;
+  throw Object.assign(new Error(`${basename(bin)} ${args[0]} ended with ${result.code === null ? result.signal ?? result.termination : `exit code ${result.code}`}`), result);
+}
+
 /** The version a gbrain program reports, or null when the file is no working gbrain. */
 async function gbrainVersion(bin) {
   try {
@@ -122,7 +132,7 @@ async function findGbrain(configured) {
 async function installGbrain(signal, log) {
   log.info('[gbrain] GBrain is not installed. Downloading the stable release (about 90 MB) and checking where it was built.');
   try {
-    await run('bash', [INSTALLER, '--prefix', INSTALL_DIR, '--no-init', '--unattended', '--json'], { env: environment([...BASE_ENV, ...INSTALLER_ENV], [hostPath()]), cwd: homedir(), signal, maxBuffer: MAX_OUTPUT_BYTES });
+    await run('bash', [INSTALLER, '--prefix', INSTALL_DIR, '--no-init', '--unattended', '--json'], { env: environment([...BASE_ENV, ...INSTALLER_ENV], [hostPath()]), cwd: homedir(), signal });
   } catch (error) {
     const report = parseJson(error.stdout);
     throw new Error(`GBrain could not be installed: ${report?.message ?? error.message}.${report?.fix ? ` Fix: ${report.fix}` : ''}`);
@@ -135,7 +145,7 @@ async function createBrainIfMissing(bin, signal, log) {
   if (GBRAIN_DATABASE_URL || existsSync(join(GBRAIN_HOME || homedir(), '.gbrain/config.json'))) return;
   log.info('[gbrain] Creating a local brain. It needs no API key and stays on this computer.');
   try {
-    await run(bin, ['init', '--pglite', '--no-embedding', '--non-interactive'], { env: { ...childEnv(bin), GBRAIN_TELEMETRY: 'off' }, cwd: homedir(), signal, maxBuffer: MAX_OUTPUT_BYTES });
+    await run(bin, ['init', '--pglite', '--no-embedding', '--non-interactive'], { env: { ...childEnv(bin), GBRAIN_TELEMETRY: 'off' }, cwd: homedir(), signal });
   } catch (error) {
     throw new Error(`GBrain could not create a local brain: ${String(error.stderr || error.message).trim().slice(-400)}`);
   }
@@ -299,11 +309,11 @@ async function callThroughHolder(bin, name, args, signal) {
   try {
     // The other program answers with its own provider keys, which this one neither has nor needs.
     const env = { ...childEnv(bin), GBRAIN_CALL_SERVE_PROVIDERS: '1' };
-    const { stdout, stderr } = await run(bin, ['call', name, json], { env, cwd: homedir(), signal, timeout: CALL_MS, maxBuffer: MAX_OUTPUT_BYTES });
+    const { stdout, stderr } = await run(bin, ['call', name, json], { env, cwd: homedir(), signal, timeout: CALL_MS });
     const notices = stderr.trim();
     return notices ? [stdout, notices] : [stdout];
   } catch (error) {
-    if (error.killed || error.name === 'AbortError') throw new Error(`GBrain did not answer in time, or the call was cancelled. ${MAYBE_SAVED}`);
+    if (error.termination && error.termination !== 'exit') throw new Error(`GBrain did not answer in time, or the call was cancelled. ${MAYBE_SAVED}`);
     const answer = error.stdout?.trim();
     if (parseJson(answer)?.code === 'pglite_busy' || answer?.includes('local database is already open through')) {
       throw new Error(`GBrain's local brain is open in another program on this computer, and gbrain_${name} cannot run through that program. Nothing was changed. Use another gbrain tool, or close that program and try again.`);
@@ -354,6 +364,7 @@ export default {
   register(api) {
     if (FOLDER_ENV.size > 0) api.logger.warn(`[gbrain] Ignored ${[...FOLDER_ENV].join(', ')} from ${join(process.cwd(), '.env')}. GBrain takes no settings from the folder OpenClaw was started in; put them in ~/.openclaw/.env.`);
     binaryPath = api.pluginConfig?.binaryPath?.trim() || undefined;
+    runProgram = api.runtime.system.runCommandWithTimeout;
     logger = api.logger;
 
     const existing = api.config?.mcp?.servers?.gbrain;
