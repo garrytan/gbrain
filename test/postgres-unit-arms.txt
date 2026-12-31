@@ -1548,6 +1548,7 @@ test/sync-full-sparse-symlink-preserve-13029.test.ts
 test/sync-full-unchanged-code-13279.test.ts
 test/sync-full-untracked-import-5459.test.ts
 test/sync-full-writes-only-uncommitted.test.ts
+test/sync-gives-way-gbra108.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts
 test/sync-history-read-budget.test.ts
