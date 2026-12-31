@@ -14,7 +14,7 @@ import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 import { SILENT_TURN_LOADER_JS } from './openclaw-silent-turn-code.ts';
 import { SKILL_LIST_LOADER_JS } from './openclaw-skill-list-code.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 26; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=26 forgets what it suggested when a conversation starts over (/new, /reset, the daily and the idle reset)
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 27; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=27 starts gbrain through OpenClaw's own runner, so the gateway does not stop while a program starts
 export const OPENCLAW_LINEAGE_SCOPE_PLUGIN_VERSION = 20, OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
@@ -1048,6 +1048,27 @@ function deadlineOf(a, routerCfg) {
   return routerCfg && routerCfg.on ? base + routerCfg.timeoutMs + ROUTER_MARGIN_MS : base;
 }
 
+// Starting a program from the gateway stops every agent while its memory is mapped for the new process (160 ms with 5 GB).
+// OpenClaw's runner starts it from a small helper process. Without the runner, or when it fails, gbrain starts from here.
+let hostRun = null;
+async function runGbrain(args, timeoutMs, input = '', env = { GBRAIN_SKILL_LOADING: undefined }) {
+  const over = { ...env, ...(GBRAIN_HOME_ENV ? { GBRAIN_HOME: GBRAIN_HOME_ENV } : {}) };
+  const deadline = Date.now() + timeoutMs;
+  if (hostRun) {
+    try {
+      const r = await hostRun([GBRAIN_BIN, ...args], { timeoutMs, input, env: over });
+      return { failed: r.code !== 0, stdout: String(r.stdout || '') };
+    } catch { /* started from here below */ }
+  }
+  return new Promise((resolve) => {
+    try {
+      const child = execFile(GBRAIN_BIN, args, { timeout: Math.max(1, deadline - Date.now()), env: { ...process.env, ...over } }, (err, stdout) => resolve({ failed: Boolean(err), stdout: String(stdout || '') }));
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    } catch { resolve({ failed: true, stdout: '' }); }
+  });
+}
+
 // After the worker rebuilds a catalog (a skill changed), have gbrain re-read what OpenClaw hides from each agent and
 // rewrite the state (setup --skills-index-only), so a new hidden or shadowed skill is not suggested from the new index.
 // A rebuild during the cooldown or a running refresh is not dropped: one trailing refresh runs when the cooldown ends.
@@ -1066,11 +1087,9 @@ function refreshSoon(cause) {
   pendingRefreshCause = null;
   refreshedAt = now;
   refreshing = true;
-  const env = { ...process.env, ...(GBRAIN_HOME_ENV ? { GBRAIN_HOME: GBRAIN_HOME_ENV } : {}) };
-  delete env.GBRAIN_SKILL_LOADING;
-  execFile(GBRAIN_BIN, ['setup', 'openclaw', '--skills-index-only'], { timeout: 300_000, env }, (err) => {
+  void runGbrain(['setup', 'openclaw', '--skills-index-only'], 300_000).then(({ failed }) => {
     refreshing = false;
-    log({ outcome: 'refreshed', rebuild_cause: why, code: err ? 'skill_resolver_refresh_failed' : null });
+    log({ outcome: 'refreshed', rebuild_cause: why, code: failed ? 'skill_resolver_refresh_failed' : null });
     const after = readState();
     if (after) reconcileWorker(after);
   });
@@ -1080,13 +1099,11 @@ function checkSkew(s) {
   const now = Date.now();
   if (refreshing || now < skewOpenUntil || now - skewCheckedAt < 3_600_000) return;
   skewCheckedAt = now;
-  const env = { ...process.env, ...(GBRAIN_HOME_ENV ? { GBRAIN_HOME: GBRAIN_HOME_ENV } : {}) };
-  delete env.GBRAIN_SKILL_LOADING;
-  execFile(GBRAIN_BIN, ['--version'], { timeout: 10_000, env }, (err, stdout) => {
-    const v = !err && /\d+\.\d+\.\d+(?:\.\d+)?/.exec(String(stdout));
+  void runGbrain(['--version'], 10_000).then(({ failed, stdout }) => {
+    const v = !failed && /\d+\.\d+\.\d+(?:\.\d+)?/.exec(stdout);
     if (!v || v[0] === s.gbrain_version) return;
     refreshing = true;
-    execFile(GBRAIN_BIN, ['setup', 'openclaw', '--skills-index-only'], { timeout: 300_000, env }, () => {
+    void runGbrain(['setup', 'openclaw', '--skills-index-only'], 300_000).then(() => {
       refreshing = false;
       const after = readState();
       if (after) reconcileWorker(after);
@@ -1318,13 +1335,19 @@ const POLICY_DEFAULT_MAP = __POLICY_DEFAULT_MAP__;
 const POLICY_TIMEOUT_MS = 4500;
 const policyCalls = new Map(); let policyExcluded = new Set(); let policyOwnerAgents; let policyOwnerPatterns; let policyStrictOwner; let policySentinel = () => false;
 
+const policyRows = (text) => text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]);
+const policyFile = { key: '', rows: [] };
 // A first line #silent-until<tab><epoch second> (nothing enforced) keeps the gate silent until then; past it the copy is
-// stale and the map below it gates, as in the shell prefilter.
+// stale and the map below it gates, as in the shell prefilter. The file is read again only when its inode, size or mtime changed.
 function policyMap() {
-  let text = POLICY_DEFAULT_MAP;
-  let read = false;
-  try { text = readFileSync(POLICY_MAP_PATH, 'utf8'); read = true; } catch { if (!existsSync(POLICY_SERVED_PATH)) text = ''; }
-  const rows = text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]);
+  let rows; let read = false;
+  try {
+    const st = statSync(POLICY_MAP_PATH);
+    const key = st.ino + ':' + st.size + ':' + st.mtimeMs;
+    if (key !== policyFile.key) { policyFile.rows = policyRows(readFileSync(POLICY_MAP_PATH, 'utf8')); policyFile.key = key; }
+    rows = policyFile.rows;
+    read = true;
+  } catch { rows = existsSync(POLICY_SERVED_PATH) ? policyRows(POLICY_DEFAULT_MAP) : []; }
   if (rows[0] && rows[0][0] === '#silent-until' && Date.now() / 1000 < Number(rows[0][1])) return { enforced: false, lines: [] };
   const lines = rows.filter((p) => p[0][0] !== '#');
   return { enforced: read && lines.length > 0, lines };
@@ -1353,24 +1376,16 @@ function toolCallOf(event, ctx) {
   return { tool_name: name, ...(names.length > 1 ? { tool_names: names } : {}), tool_input: params, ...(id ? { tool_use_id: id } : {}), ...(session ? { session_id: session } : {}), ...(sk ? { session_key: sk } : {}) };
 }
 
-function askGbrain(sub, payload) {
-  return new Promise((resolve) => {
-    const env = { ...process.env, ...(GBRAIN_HOME_ENV ? { GBRAIN_HOME: GBRAIN_HOME_ENV } : {}) };
-    let child;
-    try {
-      child = execFile(GBRAIN_BIN, ['hook', sub, '--harness', 'openclaw'], { timeout: POLICY_TIMEOUT_MS, env }, (err, stdout) => {
-        let answer = null;
-        try { answer = JSON.parse(String(stdout || '').trim() || 'null'); } catch { answer = null; }
-        resolve(answer && answer.gbrain_policy === 1 ? answer : err ? { failed: true } : null);
-      });
-      child.stdin.end(JSON.stringify(payload));
-    } catch { resolve({ failed: true }); }
-  });
+async function askGbrain(sub, payload) {
+  const { failed, stdout } = await runGbrain(['hook', sub, '--harness', 'openclaw'], POLICY_TIMEOUT_MS, JSON.stringify(payload), {});
+  let answer = null; try { answer = JSON.parse(stdout.trim() || 'null'); } catch { /* no answer */ }
+  return answer && answer.gbrain_policy === 1 ? answer : failed ? { failed: true } : null;
 }
 
 // One guard per concern, each given the parsed call: it answers { block, blockReason }, { requireApproval } or nothing.
 async function policyGuard(call, event, ctx) {
   const map = policyMap();
+  if (!map.lines.length) return undefined;
   const raw = JSON.stringify(call);
   const name = (call.tool_names || [call.tool_name]).find((n) => n && map.lines.some((p) => globMatch(p[0], n) && (!p[1] || raw.includes(p[1]))));
   if (!name) return undefined;
@@ -1419,6 +1434,8 @@ export default {
   register(api) {
     hostConfig = () => api?.runtime?.config?.current?.() ?? api?.config;
     pruneLogs();
+    const run = api?.runtime?.system?.runCommandWithTimeout;
+    if ((!api?.registrationMode || api.registrationMode === 'full') && typeof run === 'function') hostRun = run;
     const daily = setInterval(pruneLogs, 86_400_000);
     if (daily.unref) daily.unref();
     const excluded = new Set([...(Array.isArray(api?.pluginConfig?.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []), ...(Array.isArray(api?.config?.plugins?.entries?.['gbrain-context-engine']?.config?.excludedAgentIds) ? api.config.plugins.entries['gbrain-context-engine'].config.excludedAgentIds : [])].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));

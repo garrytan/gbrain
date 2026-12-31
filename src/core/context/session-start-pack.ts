@@ -20,6 +20,9 @@ import {
   type ContextPackResponse,
   type IpcPathConfig,
 } from './resolve-ipc.ts';
+import { readCodexTomlTable } from '../bootstrap/codex-toml.ts';
+import { codexConfigPath } from '../bootstrap/host-specs.ts';
+import { CODEX_LAZY_START_KEY } from '../setup/codex.ts';
 import { claudeCodeSpawnsServe, codexSpawnsServe } from '../setup/local-receipts.ts';
 import type { FirstSessionOutcome, SessionStartSection } from './session-start-sections.ts';
 
@@ -32,17 +35,22 @@ const WRITE_MARGIN_MS = 100;
  * (source startup or resume; clear and compact run inside a process whose
  * serve is already up) and an installed `gbrain setup` receipt for that
  * harness says the process spawns a stdio serve (Claude Code: for this
- * directory). Codex starts its MCP servers alongside the hook too, and a
- * serve binds its socket only after its MCP handshake (src/mcp/server.ts), so
+ * directory), or this is the hook of a gbrain plugin (GBRAIN_HOOK_LANE=plugin),
+ * whose manifest starts the serve itself. Codex 0.180 and newer starts a server only at its first tool call unless
+ * CODEX_LAZY_START_KEY is false, so its plugin hook waits only then (setup writes that line itself). Codex then starts
+ * its MCP servers alongside the hook too, and a serve binds its socket only after its MCP handshake (src/mcp/server.ts), so
  * without the wait the hook's attempt and its one retry both land before the
  * bind. Fail-open: false.
  */
 export function sessionStartAwaitsServe(source: unknown, harness: string, cwd: string): boolean {
   if (source !== undefined && source !== 'startup' && source !== 'resume') return false;
   try {
+    if (process.env.GBRAIN_HOOK_LANE === 'plugin') {
+      return harness !== 'codex' || readCodexTomlTable(codexConfigPath(), ['features', CODEX_LAZY_START_KEY]) === false;
+    }
     if (harness === 'codex') return codexSpawnsServe();
     return harness === 'claude-code' && claudeCodeSpawnsServe(cwd);
-  } catch {
+  } catch { // silent-read-ok: an unreadable receipt or config means no wait; the pack is still asked for once
     return false;
   }
 }

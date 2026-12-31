@@ -1,6 +1,7 @@
 /**
  * GBRA-188 follow-up: the Claude Code and Codex plugins declare setup's own
- * UserPromptSubmit hook (same subcommand and timeout, launched through the
+ * SessionStart and UserPromptSubmit hooks (same subcommand and timeout, except that Claude Code's start hook has 10 s,
+ * so the launcher's first version check does not eat the wait for the serve; launched through the
  * plugin's launcher with GBRAIN_HOOK_LANE=plugin). The plugin hook yields to
  * any other gbrain lane wiring the event, so a machine with both fires once.
  * The rule itself stays gated on an installed brain-first block, and doctor
@@ -17,6 +18,7 @@ import { codexSetupHookGroup, codexSetupTrustEntry } from '../src/core/bootstrap
 import { CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS } from '../src/core/bootstrap/host-specs.ts';
 import { claudePluginProvidesName, codexPluginProvidesName, enabledPluginLanes, pluginHookYields } from '../src/core/bootstrap/plugin-lanes.ts';
 import { runHook } from '../src/commands/hook.ts';
+import { sessionStartAwaitsServe } from '../src/core/context/session-start-pack.ts';
 import { harnessWiringCheck, instructionBlockUpgradeHints } from '../src/commands/doctor/checks/harness-wiring.ts';
 import { renderBrainFirstSnippet, renderBrainFirstTurnRule } from '../src/core/setup/brain-first.ts';
 import { printBrainFirstUpgradeNotice } from '../src/core/setup/brain-first-upgrade-notice.ts';
@@ -31,19 +33,21 @@ afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true
 const json = (p: string) => JSON.parse(readFileSync(join(ROOT, p), 'utf8'));
 const tail = (command: string, bin: string) => command.slice(command.indexOf(bin) + bin.length + 1);
 
-describe('plugin manifests declare the hook setup installs', () => {
-  const claudeSetup = buildClaudeHookCommand('/x/gbrain', 'UserPromptSubmit', {});
-  const codexSetup = codexSetupHookGroup('/x/gbrain', 'UserPromptSubmit', {}).hooks[0]!;
+describe('plugin manifests declare the hooks setup installs', () => {
+  const EVENTS = ['SessionStart', 'UserPromptSubmit'] as const;
   for (const [dir, identity] of [['.', ''], ['plugin-variants/gbrain-coding', 'GBRAIN_PLUGIN=gbrain-coding '], ['plugin-variants/gbrain-daily', 'GBRAIN_PLUGIN=gbrain-daily ']]) {
-    test(`${dir}: Claude Code and Codex UserPromptSubmit, setup's subcommand and timeout, through the launcher, naming its variant`, () => {
+    test(`${dir}: Claude Code and Codex SessionStart and UserPromptSubmit, setup's subcommand and timeout, through the launcher, naming its variant`, () => {
       expect(existsSync(join(ROOT, dir, '.agents', 'gbrain-launcher'))).toBe(true);
-      expect(json(join(dir, '.claude-plugin', 'plugin.json')).hooks).toEqual({ UserPromptSubmit: [{ hooks: [{ type: 'command',
-        command: `env GBRAIN_HOOK_LANE=plugin ${identity}"\${CLAUDE_PLUGIN_ROOT}/.agents/gbrain-launcher" ${tail(claudeSetup, '/x/gbrain')}`,
-        timeout: CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS.UserPromptSubmit }] }] });
+      const command = (root: string, setup: string) => `env GBRAIN_HOOK_LANE=plugin ${identity}"\${${root}}/.agents/gbrain-launcher" ${tail(setup, '/x/gbrain')}`;
+      const groups = (group: (event: typeof EVENTS[number]) => object) => Object.fromEntries(EVENTS.map((event) => [event, [{ hooks: [group(event)] }]]));
+      expect(json(join(dir, '.claude-plugin', 'plugin.json')).hooks).toEqual(groups((event) => ({ type: 'command',
+        command: command('CLAUDE_PLUGIN_ROOT', buildClaudeHookCommand('/x/gbrain', event, {})),
+        timeout: event === 'SessionStart' ? 10 : CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS[event] })));
       // Codex's inline form is a whole hooks.json document (the `hooks` wrapper); Claude Code's is the bare event map.
-      expect(json(join(dir, '.codex-plugin', 'plugin.json')).hooks).toEqual({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command',
-        command: `env GBRAIN_HOOK_LANE=plugin ${identity}"\${PLUGIN_ROOT}/.agents/gbrain-launcher" ${tail(codexSetup.command, '/x/gbrain')}`,
-        timeout: codexSetup.timeout }] }] } });
+      expect(json(join(dir, '.codex-plugin', 'plugin.json')).hooks).toEqual({ hooks: groups((event) => {
+        const setup = codexSetupHookGroup('/x/gbrain', event, {}).hooks[0]!;
+        return { type: 'command', command: command('PLUGIN_ROOT', setup.command), timeout: setup.timeout };
+      }) });
     });
   }
 });
@@ -166,6 +170,60 @@ describe('plugin lane: one hook per event, rule only with a block', () => {
     mkdirSync(join(ws.root, '.claude'), { recursive: true });
     writeFileSync(join(ws.root, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'gbrain hook user-prompt', _gbrain: 'bootstrap-v1' }] }] } }));
     await withEnv(ws.env, async () => { expect(pluginHookYields('claude-code', 'user-prompt', ws.root)).toBe(true); });
+  });
+
+  test('the plugin starts its own serve, so its start hook waits for it in a new process; setup\'s start hook still wins', async () => {
+    const b = box();
+    claudeSettings(b);
+    await withEnv(b.env, async () => {
+      mkdirSync(b.env.CODEX_HOME!, { recursive: true });
+      const config = join(b.env.CODEX_HOME!, 'config.toml');
+      for (const other of ['', '[features]\nmcp_lazy_stdio_startup = true\n', '[features\n']) {
+        writeFileSync(config, other);
+        expect(sessionStartAwaitsServe('startup', 'codex', b.root)).toBe(false);
+      }
+      writeFileSync(config, '[features]\nmcp_lazy_stdio_startup = false\n');
+      for (const harness of ['claude-code', 'codex']) {
+        expect(sessionStartAwaitsServe('startup', harness, b.root)).toBe(true);
+        expect(sessionStartAwaitsServe('compact', harness, b.root)).toBe(false);
+        await withEnv({ GBRAIN_HOOK_LANE: undefined }, async () => { expect(sessionStartAwaitsServe('startup', harness, b.root)).toBe(false); });
+      }
+      expect(pluginHookYields('claude-code', 'session-start', b.root)).toBe(false);
+      claudeSettings(b, { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'env /opt/g hook session-start', timeout: 5, _gbrain: 'setup-v1' }] }] } });
+      expect(pluginHookYields('claude-code', 'session-start', b.root)).toBe(true);
+      expect(pluginHookYields('claude-code', 'user-prompt', b.root)).toBe(false);
+    });
+  });
+
+  test('setup\'s hooks still win after Claude Code rewrote the settings file without gbrain\'s marker (#9505)', async () => {
+    for (const [event, subcommand] of [['SessionStart', 'session-start'], ['UserPromptSubmit', 'user-prompt']] as const) {
+      const b = box();
+      const wired = (command: string) => claudeSettings(b, { hooks: { [event]: [{ hooks: [{ type: 'command', command, timeout: 5 }] }] } });
+      await withEnv(b.env, async () => {
+        wired(buildClaudeHookCommand('/opt/gbrain', event, {}, '/home/x/.gbrain/hook-launcher/gbrain-hook'));
+        expect(pluginHookYields('claude-code', subcommand, b.root)).toBe(true);
+        wired(buildClaudeHookCommand('/opt/gbrain', event === 'SessionStart' ? 'UserPromptSubmit' : 'SessionStart', {}));
+        expect(pluginHookYields('claude-code', subcommand, b.root)).toBe(false);
+        wired(`other-tool hook ${subcommand}`);
+        expect(pluginHookYields('claude-code', subcommand, b.root)).toBe(false);
+      });
+    }
+  });
+
+  test('gbrain\'s hooks in Claude Code\'s managed settings win too, in the main file or a drop-in (#8057)', async () => {
+    for (const [event, subcommand] of [['SessionStart', 'session-start'], ['UserPromptSubmit', 'user-prompt']] as const) {
+      for (const file of ['managed-settings.json', join('managed-settings.d', '10-gbrain.json')]) {
+        const b = box(), managed = join(b.root, 'managed');
+        mkdirSync(join(managed, 'managed-settings.d'), { recursive: true });
+        const wired = (command: string) => writeFileSync(join(managed, file), JSON.stringify({ hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] } }));
+        await withEnv(b.env, async () => {
+          wired('echo unrelated');
+          expect(pluginHookYields('claude-code', subcommand, b.root, managed)).toBe(false);
+          wired(buildClaudeHookCommand('/opt/gbrain', event, {}));
+          expect(pluginHookYields('claude-code', subcommand, b.root, managed)).toBe(true);
+        });
+      }
+    }
   });
 
   test('a recorded `gbrain setup claude-code --no-hooks` turns the plugin hook off too, block or not', async () => {

@@ -22,6 +22,8 @@ const BUSY_BUDGET_MS = 5, REST_PER_WORK = 4, REST_MAX_MS = 250;
 const REST_STEP_MS = 20;
 
 let restUntil = 0;
+/** Test seam. */
+export function _resetRestForTests(): void { restUntil = 0; }
 const resting = () => foregroundBusy() && performance.now() < restUntil;
 /** Whether a stretch that began at `since` has run its budget; none begins during a rest. */
 const spent = (since: number) => performance.now() - since >= (foregroundBusy() ? BUSY_BUDGET_MS : LOOP_BUDGET_MS) || resting();

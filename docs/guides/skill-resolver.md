@@ -1551,7 +1551,9 @@ busy machine, and before version 24 the first turn after a gateway start is
 slower and may get no suggestions, and before version 25 a turn OpenClaw retries
 after its first skill lookup failed can carry the session-start brief or the
 suggestions twice, and before version 26 a new conversation (`/new`, a reset)
-gets no suggestion the old one already had. This happens when only the state was refreshed
+gets no suggestion the old one already had, and before version 27 each tool call
+the agent policy covers stops every agent of the gateway twice while gbrain
+starts (about 160 ms each time in a gateway that uses 5 GB). This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

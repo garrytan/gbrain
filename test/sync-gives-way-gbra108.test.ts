@@ -8,39 +8,38 @@
  * model, or for this very sync) slows nothing; (3) the level read beside a request is the level read alone, page by page, on both
  * engines, although Postgres then hands the pages over in smaller results.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { _resetForegroundActivityForTests, beginForegroundRequest, foregroundBusy } from '../src/core/foreground-activity.ts';
 import { readShadowLevel, type ShadowLevel } from '../src/core/persistence/sync-pass.ts';
 import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
-import { loopYield } from '../src/core/persistence/sync-yield.ts';
+import { _resetRestForTests, loopYield } from '../src/core/persistence/sync-yield.ts';
 import { trackStdioToolCall } from '../src/mcp/server.ts';
-import { spinCpuMs, threadCpuNow, watchLoopLag } from './helpers/cpu-time.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 afterEach(() => _resetForegroundActivityForTests());
 
-/**
- * A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask. `longest` is the
- * CPU of its longest stretch between two pauses, so what else the test process runs during a pause does not count; `rested`
- * is the time in the pauses and `ticks` how often a 5 ms timer ran.
- */
-async function loop(): Promise<{ longest: number; rested: number; ticks: number }> {
-  const step = loopYield(), lag = watchLoopLag();
-  let since = threadCpuNow(), longest = 0, rested = 0;
-  for (let i = 0; i < 100; i++) {
-    if (step.over()) {
-      longest = Math.max(longest, threadCpuNow() - since);
-      const paused = performance.now();
-      await step.pause();
-      rested += performance.now() - paused;
-      since = threadCpuNow();
-    }
-    spinCpuMs(4);
-  }
-  return { longest: Math.max(longest, threadCpuNow() - since), rested, ticks: lag.stop().ticks };
+/** Runs `fn` on a clock only its own work and its sleeps move, so the pace is counted and how busy the machine is does not matter. */
+async function onOwnClock<T>(fn: (clock: { now: number; sleeps: number[] }) => Promise<T>): Promise<T> {
+  const clock = { now: 1_000_000, sleeps: [] as number[] };
+  const time = spyOn(performance, 'now').mockImplementation(() => clock.now);
+  const sleep = spyOn(globalThis, 'setTimeout').mockImplementation(((wake: () => void, ms = 0) => { clock.sleeps.push(ms); clock.now += ms; queueMicrotask(wake); }) as unknown as typeof setTimeout);
+  _resetRestForTests();
+  try { return await fn(clock); } finally { sleep.mockRestore(); time.mockRestore(); _resetRestForTests(); }
 }
+
+/** A loop of 1,000 entries of 1 ms each, as a sync's loops ask: how long it took, and its longest stretch between two pauses. */
+const loop = () => onOwnClock(async clock => {
+  const step = loopYield(), started = clock.now;
+  let since = started, longest = 0;
+  for (let i = 0; i < 1_000; i++) {
+    if (step.over()) { await step.pause(); since = clock.now; }
+    clock.now += 1;
+    longest = Math.max(longest, clock.now - since);
+  }
+  return { took: clock.now - started, longest };
+});
 
 describe('the pace of a sync', () => {
   test('a tool call over stdio counts as a request being answered, except the one that asks for a sync', async () => {
@@ -53,23 +52,26 @@ describe('the pace of a sync', () => {
   test('beside a request a loop works in short stretches and leaves most of the thread free', async () => {
     const done = beginForegroundRequest();
     const beside = await loop();
-    expect(beside.longest).toBeLessThan(25);
-    expect(beside.rested).toBeGreaterThan(1_200);
-    expect(beside.ticks).toBeGreaterThan(50);
     done();
     const alone = await loop();
-    expect(alone.longest).toBeGreaterThan(beside.longest);
-    expect(alone.rested).toBeLessThan(beside.rested / 2);
-  }, 60_000);
+    expect(beside.longest).toBeLessThan(alone.longest / 4);
+    expect(beside.took).toBeGreaterThan(1_000 * 4);
+    expect(alone.took).toBe(1_000);
+  });
 
-  test('a rest ends when the last request is answered', async () => {
+  test('a rest ends when the last request is answered', () => onOwnClock(async clock => {
     const done = beginForegroundRequest(), step = loopYield();
-    spinCpuMs(400);
-    const started = performance.now(), paused = step.pause();
-    setTimeout(done, 20);
+    clock.now += 400;
+    const paused = step.pause();
+    done();
     await paused;
-    expect(performance.now() - started).toBeLessThan(200);
-  }, 60_000);
+    expect(clock.sleeps.length).toBe(1);
+    const again = beginForegroundRequest();
+    clock.now += 400;
+    await step.pause();
+    expect(clock.sleeps.length).toBeGreaterThan(5);
+    again();
+  }));
 
   test('a request nobody joined for half a minute counts no longer; a new one does', () => {
     const done = beginForegroundRequest(() => Date.now() - 31_000);

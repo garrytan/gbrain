@@ -1440,7 +1440,6 @@ src/core/persistence/sync-freshness.ts#readFreshnessTarget	promise_catch_empty	1
 src/core/persistence/sync-ghosts.ts#countSyncGhosts	capability_refusal_swallowed	1
 src/core/persistence/sync-ghosts.ts#countSyncGhosts	promise_catch_empty	1
 src/core/persistence/sync-ghosts.ts#startScan<anon@2>	capability_refusal_swallowed	1
-src/core/persistence/sync-git-stream.ts#loadCleanProbes	catch_empty	1
 src/core/persistence/sync-git-stream.ts#probeDirtiness	catch_empty	1
 src/core/persistence/sync-git-stream.ts#racyFloor	catch_empty	1
 src/core/persistence/sync-group.ts#whole	promise_catch_empty	1

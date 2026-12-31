@@ -56,7 +56,7 @@ import {
   requestTurnContext, requestContextPack,
   type TurnContextResponse, type ContextPackResponse,
 } from '../core/context/resolve-ipc.ts';
-import { PACK_UNANSWERED_LINE, SEEN_REVISIONS } from '../core/context/pack-headings.ts';
+import { PACK_UNANSWERED_LINE, packOtherSourceLine, SEEN_REVISIONS } from '../core/context/pack-headings.ts';
 import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, sessionStartPackUnanswered, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
@@ -643,7 +643,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         if (pack?.ok && pack.block?.ownSessionNote) blocks.push({ key: 'health:own_session', priority: 10, text: pack.block.ownSessionNote, kind: 'atomic' });
         privateNotes = pack?.ok === true && pack.block?.privateNotes === true;
         if (pack?.ok && pack.block?.text) blocks.push({ key: 'pack', priority: 45, text: pack.block.text, kind: 'pack' });
-        else if (sessionStartPackUnanswered(res)) blocks.push(PACK_UNANSWERED_BLOCK);
+        else if (sessionStartPackUnanswered(res)) blocks.push(sourceId && res.pack?.ok === false && res.pack.error === 'source_mismatch' ? { ...PACK_UNANSWERED_BLOCK, text: packOtherSourceLine(sourceId) } : PACK_UNANSWERED_BLOCK);
         packSettled = true;
         if (pack?.ok && pack.block?.core && process.env.GBRAIN_CORE !== '0') coreBox.core = pack.block.core;
         else if (pack?.ok && !pack.block?.core) coreBox.reason = 'stale_serve_no_core';

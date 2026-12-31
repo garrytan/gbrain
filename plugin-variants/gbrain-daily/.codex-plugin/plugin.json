@@ -22,6 +22,17 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "hooks": {
     "hooks": {
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "env GBRAIN_HOOK_LANE=plugin GBRAIN_PLUGIN=gbrain-daily \"${PLUGIN_ROOT}/.agents/gbrain-launcher\" hook session-start --harness codex",
+              "timeout": 15
+            }
+          ]
+        }
+      ],
       "UserPromptSubmit": [
         {
           "hooks": [
