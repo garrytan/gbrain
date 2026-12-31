@@ -237,21 +237,30 @@ impl Files {
         for half in names.iter().filter(|n| is(n, "new")) {
             fs::remove_file(half)?;
         }
-        let mut moved = None;
+        let mut notes = Vec::new();
+        // One pass after the other can have replaced a file while somebody writes into the first of them. So what any of them knows is ours.
+        let mut ours = BTreeMap::<String, BTreeSet<String>>::new();
         for note in names.iter().filter(|n| is(n, "known")) {
+            let read = serde_json::from_slice::<(String, Vec<String>)>(&fs::read(note)?).ok();
+            if let Some((path, marks)) = &read {
+                let all = ours.entry(path.clone()).or_default();
+                all.extend(marks.iter().cloned());
+            }
+            notes.push((note, read.map(|r| r.0)));
+        }
+        let mut moved = None;
+        for (note, path) in notes {
             let aside = note.with_extension("");
             let Some(bytes) = read(&aside)? else {
                 fs::remove_file(note)?;
                 continue;
             };
-            let Ok((path, marks)) =
-                serde_json::from_slice::<(String, Vec<String>)>(&fs::read(note)?)
-            else {
+            let Some(path) = path else {
                 // Cut short by a crash, before anything was swapped.
                 fs::remove_file(&aside)?;
                 continue;
             };
-            let known = |b: Option<&[u8]>| marks.contains(&mark(b));
+            let known = |b: Option<&[u8]>| ours[&path].contains(&mark(b));
             if known(Some(&bytes)) {
                 let written = fs::metadata(&aside)?.modified()?.elapsed();
                 let name = aside.file_name().unwrap_or_default().to_string_lossy();
@@ -271,17 +280,24 @@ impl Files {
             // A name can't be longer than 255 bytes.
             let short: String = name.chars().rev().take(50).collect();
             let short: String = short.chars().rev().collect();
-            let copy = kept.join(format!("{when}-{short}"));
+            let copy = kept.join(format!("{when}-{}-{short}", &hash(&bytes)[..8]));
             write_new(&copy, &bytes)?;
             sync_dir(&kept)?;
             let at = self.top.join(&path);
             let there = read(&at)?;
             if known(there.as_deref()) {
+                (self.step)("a person's edit about to go back");
                 swap(&aside, &at, there.is_some())?;
                 (self.step)("a person's edit put back");
+                // Somebody was quicker once more, and his is the newer one.
+                if read(&aside)?.is_some_and(|b| !known(Some(&b))) {
+                    swap(&aside, &at, true)?;
+                }
             } else {
-                // Saved again since. The newer edit is in the file.
-                fs::remove_file(&aside)?;
+                // Saved again since. The newer edit is in the file. This one is kept itself and not only its copy: he may still be writing into it.
+                File::open(&aside)?.sync_all()?;
+                fs::rename(&aside, &copy)?;
+                sync_dir(&kept)?;
             }
             moved = Some(path);
         }

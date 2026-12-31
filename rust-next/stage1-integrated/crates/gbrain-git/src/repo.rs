@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 /// Names the saves in a commit: number and hash of each.
 pub(crate) const SAVE: &str = "Gbrain-Save";
 const OURS: &str = "gbrain <gbrain@localhost>";
-/// Holds a pass's commits until the branch has them. What is in `refs/worktree` belongs to one checkout only.
+/// Holds a pass's commits until the branch has them, where branches are files. In a reftable they have no name until then, as those of `git commit`. What is in `refs/worktree` belongs to one checkout only.
 const NEXT: &str = "refs/worktree/gbrain/next";
 /// So long an editor with a commit's message is waited for, and so long a commit that needs none.
 const MESSAGE: Duration = Duration::from_secs(600);
@@ -756,7 +756,12 @@ impl Repo {
             }
             to.push(b'\n');
         }
-        to.extend(b"get-mark :1000000000\ndone\n");
+        to.extend(b"get-mark :1000000000\n");
+        // There the name would lock all branches, and after a crash nobody could tell whose lock that is. So Git forgets it before it writes it.
+        if self.has_reftable()? {
+            to.extend(format!("reset {NEXT}\n\n").bytes());
+        }
+        to.extend(b"done\n");
         let mut c = self.git();
         c.args(["fast-import", "--quiet", "--force", "--date-format=raw"]);
         // An id for each new file, in order, and one for the last commit.

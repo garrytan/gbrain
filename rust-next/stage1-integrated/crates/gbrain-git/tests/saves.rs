@@ -982,6 +982,137 @@ fn a_replaced_file_is_kept_from_when_it_was_replaced() {
     assert_eq!(text(&repo.join(ALICE)), format!("{A}by hand\n"));
 }
 
+/// As long as the engine keeps a replaced file for whoever has it open.
+const OPEN: Duration = Duration::from_secs(600);
+/// Everything that anybody can still find: the file, Git, and what was kept beside them.
+fn anywhere(repo: &Path, r: &Repo, path: &str) -> String {
+    let kept = r.kept().unwrap();
+    let kept: String = kept.iter().map(|f| text(f)).collect();
+    git(repo, &["log", "-p", "--format="]) + &text(&repo.join(path)) + &kept
+}
+
+/// An editor writes into the file itself, and two passes replace it before he's done.
+#[test]
+fn an_edit_that_is_written_while_two_passes_replace_the_file_is_there() {
+    use std::io::Write;
+    let (d, repo) = brain("twice-replaced");
+    let mut q = Queue::open(&d.0, no_step());
+    let mut open = fs::File::options()
+        .write(true)
+        .open(repo.join(ALICE))
+        .unwrap();
+    q.save(&change("s1", ALICE, A, "one\n"));
+    assert_eq!(q.pass_keeping(OPEN), []);
+    q.save(&change("s2", ALICE, "one\n", "two\n"));
+    assert_eq!(q.pass_keeping(OPEN), []);
+    open.write_all(b"first half\n").unwrap();
+    q.pass_keeping(OPEN);
+    open.write_all(b"second half\n").unwrap();
+    q.pass_keeping(OPEN);
+    let all = anywhere(&repo, &q.repo, ALICE);
+    assert!(all.contains("first half\nsecond half\n"), "{all}");
+}
+
+/// The same, and it's saved again before the first edit is back in its place.
+#[test]
+fn an_edit_that_is_written_while_the_file_is_saved_again_is_there() {
+    use std::io::Write;
+    let (d, repo) = brain("saved-again");
+    let mut open = fs::File::options()
+        .write(true)
+        .open(repo.join(ALICE))
+        .unwrap();
+    let (at, mut half) = (repo.join(ALICE), Some(open.try_clone().unwrap()));
+    let half = std::sync::Mutex::new(half.take());
+    let step = std::sync::Arc::new(move |step: &'static str| {
+        if step == "a file swapped"
+            && let Some(mut open) = half.lock().unwrap().take()
+        {
+            open.write_all(b"first half\n").unwrap();
+            put(&at, "saved again\n");
+        }
+    });
+    let mut q = Queue::open(&d.0, step);
+    q.save(&change("s1", ALICE, A, "one\n"));
+    q.pass_keeping(OPEN);
+    open.write_all(b"second half\n").unwrap();
+    q.pass_keeping(OPEN);
+    let all = anywhere(&repo, &q.repo, ALICE);
+    assert!(all.contains("first half\nsecond half\n"), "{all}");
+    assert_eq!(text(&repo.join(ALICE)), "saved again\n");
+}
+
+/// It goes back into its place, and just then he saves once more.
+#[test]
+fn an_edit_that_goes_back_does_not_replace_a_newer_one() {
+    let (_d, repo) = brain("newer");
+    let at = repo.join(ALICE);
+    let step = std::sync::Arc::new(move |step: &'static str| match step {
+        "new files beside the old" => put(&at, "by hand\n"),
+        "a person's edit about to go back" => put(&at, "once more\n"),
+        _ => {}
+    });
+    let r = Repo::open(&repo, "main", step).unwrap();
+    let head = r.head().unwrap();
+    let all = [change("s1", ALICE, A, "one\n")];
+    // Its file is known to be Git's when the pass looks, and his edit comes while it's being swapped.
+    let _ = r.pass(&all, head.as_deref(), |_| false, |_, _| true, KEEP);
+    assert_eq!(text(&repo.join(ALICE)), "once more\n");
+    let all = anywhere(&repo, &r, ALICE);
+    assert!(all.contains("by hand\n"), "{all}");
+}
+
+const DIES: &str = "GBRAIN_GIT_DIES_IN_A_REFTABLE";
+/// A reftable has one lock for all branches. A pass takes it only to move the branch, and says so before (`left_in_reftable`). A Git that took it for
+/// anything else is killed here with the pass, as in a crash.
+#[test]
+fn a_pass_that_dies_locks_nobody_out_of_a_reftable() {
+    let me = "a_pass_that_dies_locks_nobody_out_of_a_reftable";
+    if let Ok(dir) = std::env::var(DIES) {
+        let mut q = Queue::open(Path::new(&dir), no_step());
+        q.save(&new("s1", "x.md", "x\n"));
+        q.pass();
+        return;
+    }
+    if !has_reftable() {
+        return;
+    }
+    let d = Dir::new("reftable-dies");
+    let repo = d.0.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    start_as(&repo, "reftable");
+    let bin = d.0.join("bin");
+    let script = r#"#!/bin/sh
+PATH=${PATH#*:}
+at=$GBRAIN_GIT_DIES_IN_A_REFTABLE/repo/.git/reftable/tables.list
+was=$(cat "$at")
+git "$@"
+code=$?
+case " $* " in
+*" --stdin "*) ;;
+*) if [ "$was" != "$(cat "$at")" ]; then cp "$at" "$at.lock" && kill -9 $PPID; fi ;;
+esac
+exit $code
+"#;
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("git"), script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(bin.join("git"), mode).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let pass = Command::new(std::env::current_exe().unwrap())
+        .args([me, "--exact"])
+        .env(DIES, &d.0)
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .output()
+        .unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "by hand"]);
+    assert_eq!(q.pass(), []);
+    assert!(pass.status.success(), "{pass:?}");
+    assert_eq!(q.in_git().len(), 1);
+    clean(&repo);
+}
+
 /// A person stages a file and changes it again in the same second, to a text as long as the one before. Git has to see that after a save, too.
 #[test]
 fn an_edit_right_after_it_was_staged_is_seen() {
@@ -1199,7 +1330,12 @@ fn a_file_is_as_old_as_its_first_commit_and_as_new_as_its_last() {
         c.current_dir(&repo)
             .env("GIT_COMMITTER_DATE", format!("{at} -0500"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        c.args(["-c", "user.name=person", "-c", "user.email=person@example.com"]);
+        c.args([
+            "-c",
+            "user.name=person",
+            "-c",
+            "user.email=person@example.com",
+        ]);
         assert!(c.args(what).status().unwrap().success());
     };
     let now = ["commit", "-qm", "x"];
