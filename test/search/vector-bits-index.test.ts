@@ -9,7 +9,7 @@ import { searchFilteredWalk } from '../../src/core/search/filtered-walk.ts';
 import { searchConfigValueRefusal } from '../../src/core/search/config-values.ts';
 import { invalidateBitsPlan, resolveBitsDims } from '../../src/core/search/vector-bits-index.ts';
 import { createVectorCascadeState, INDEX_WALK_ATTEMPT_BUDGET_MS, searchIndexWalk, VECTOR_TOTAL_DEADLINE_MS, VectorFallbackAdmission, type VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
-import { BITS_WALK_OVERFETCH, buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
+import { bitsWalkRows, buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
 import { runVectorPrewarm } from '../../src/core/vector-prewarm.ts';
 import { bitsChunkIndexSql, halfvecChunkIndexSql, parseBitsChunkIndexDims } from '../../src/core/vector-index.ts';
 
@@ -46,7 +46,8 @@ describe('the statement', () => {
     const bits = build(), plain = build({}, { bitsDims: undefined });
     expect(bits.bitsWalk).toBe(true);
     expect(scan(bits.indexWalkSql!)).toContain(`(binary_quantize(cc."embedding")::bit(3)) ${HAMMING} binary_quantize($1::text::vector)::bit(3)`);
-    expect(scan(bits.indexWalkSql!)).toContain(`* ${BITS_WALK_OVERFETCH}`);
+    expect(scan(bits.indexWalkSql!)).toMatch(/LIMIT LEAST\((\$\d+)::int \* 8, GREATEST\(800, \1::int \* 5\)\)/);
+    expect([20, 100, 130, 250, 500].map(bitsWalkRows)).toEqual([160, 800, 800, 1250, 2500]);
     expect(plain.bitsWalk).toBeUndefined();
     expect(plain.indexWalkSql).not.toContain('binary_quantize');
     expect([bits.sql, bits.exactSql, bits.hasMoreSql, bits.params]).toEqual([plain.sql, plain.exactSql, plain.hasMoreSql, plain.params]);
