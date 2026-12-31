@@ -31,7 +31,7 @@ const OWNER = 'owner@example.invalid';
 const CONTACT = 'people/c1';
 
 /** One item of the provider: `say` changes its text, `move` gives its page another name, `add` lists another one that has the same name, `gone` deletes it there. */
-interface Item { services: string; id: Record<string, string>; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; add?(): void; gone?(): void }
+interface Item { services: string; id: Record<string, string>; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; add?(): void; gone?(name?: string): void }
 
 const items: Record<string, () => Item> = {
   gmail: () => {
@@ -60,7 +60,7 @@ const items: Record<string, () => Item> = {
     return { services: 'contacts', id: { google_contact_id: CONTACT },
       fetch: async url => json(new URL(url).pathname.endsWith('/people/me/connections') ? { connections, nextSyncToken: 'next' } : { contactGroups: [] }),
       say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; },
-      gone: () => { connections[0] = { resourceName: CONTACT, metadata: { deleted: true } }; },
+      gone: name => { connections[0] = { resourceName: CONTACT, metadata: { deleted: true }, ...(name ? { names: [{ displayName: name }] } : {}) }; },
       add: () => { connections.push({ resourceName: 'people/c2', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'other@example.invalid' }], organizations: [{ name: 'Widget Co' }] }); } };
   },
 };
@@ -352,6 +352,15 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       const mine = await s.live();
       expect(mine.map(page => page.slug)).toEqual(['people/bob-sample']);
       expect(await s.sync(item.gone!)).toEqual(mine);
+    }, 240_000);
+
+    test("somebody's own page with the name of the contact stays when that goes at Google", async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      await s.mutate('put_page', { slug: 'people/bob-example', content: `---\ntitle: About Bob\ntype: note\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+      const mine = await s.live();
+      expect(await s.sync(() => item.gone!('Bob Example'))).toEqual(mine);
+      expect(mine).toHaveLength(1);
     }, 240_000);
 
     test('a page its owner has written on goes on getting changes after an earlier one of the contact is purged', async () => {
