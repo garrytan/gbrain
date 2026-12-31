@@ -21,11 +21,13 @@ import {
   inspectHalfvecChunkIndexState,
   makeConnBackedEngine,
   parseHalfvecRetryAttempts,
+  resolveHalfvecRootEngine,
   runReservedConcurrentDdl,
   withHalfvecBuildAdvisoryLock,
   type HalfvecDiskCheckOpts,
   type HalfvecIndexStatus,
 } from '../vector-halfvec-lifecycle.ts';
+import { isTransactionModePostgresPool } from './session-ddl-connection.ts';
 import { checkIncompatibleHalfvecMigrationInFlight } from './vector-halfvec-upgrade.ts';
 
 /** Index bytes per chunk beyond its bits, and the memory pgvector's graph takes per chunk while it builds. */
@@ -70,7 +72,7 @@ export interface BitsBuildOpts extends Pick<HalfvecDiskCheckOpts, 'availableDisk
   /** Chunks from which date and type searches walk an index first; a smaller brain gets this one only when asked. */
   minChunks?: number;
   dryRun?: boolean;
-  /** Asked for by a person: any size of brain, attempts start again, and unread free space doesn't stop it. */
+  /** Asked for by a person: any size of brain, attempts start again, unread free space doesn't stop it, and searches use it again if the setting was off. */
   manual?: boolean;
   /** Called once the CREATE INDEX statement is on its way. */
   onStart?: (estimate: { bytes: number; minutes: number }) => void;
@@ -146,15 +148,24 @@ async function buildProblem(engine: BrainEngine, status: HalfvecIndexStatus, opt
     if (!size.eligible) return { reason: size.reason };
     if (parseHalfvecRetryAttempts(await engine.getConfig(VECTOR_BITS_STATE_KEY)) >= HALFVEC_BUILD_MAX_ATTEMPTS) return { reason: 'retry_exhausted' };
   }
+  if (isTransactionModePostgresPool(resolveHalfvecRootEngine(engine))) return { reason: 'transaction_pooler_unsupported' };
   const busy = await checkIncompatibleHalfvecMigrationInFlight(engine);
   if (busy) return { reason: busy };
   const disk = await diskProblem(engine, status, estimate(status).bytes, opts);
   return disk ? { reason: disk } : null;
 }
 
+/** A person who asks for the index wants searches to use it, also after `drop` turned it off. */
+async function turnOn(engine: BrainEngine): Promise<void> {
+  if (await readSwitch(engine, VECTOR_BITS_INDEX_KEY, true)) return;
+  await engine.setConfig(VECTOR_BITS_INDEX_KEY, 'true');
+  invalidateBitsPlan(engine);
+}
+
 /** One build on `conn`'s session. Turning the setting off cancels it; whatever stops it, the broken index goes at once. */
 async function buildOn(engine: BrainEngine, exec: BrainEngine, conn: Parameters<Parameters<typeof withHalfvecBuildAdvisoryLock>[1]>[0], status: HalfvecIndexStatus, broken: boolean, cancel: AbortController, opts: BitsBuildOpts): Promise<void> {
   const size = estimate(status), before = await exec.getConfig(VECTOR_BITS_STATE_KEY);
+  if (opts.manual) await turnOn(engine);
   const attempt = opts.manual ? 1 : parseHalfvecRetryAttempts(before) + 1;
   const drop = () => runReservedConcurrentDdl(engine, `DROP INDEX CONCURRENTLY IF EXISTS ${BITS_CHUNK_INDEX_NAME}`, conn);
   await exec.setConfig(VECTOR_BITS_STATE_KEY, attempt >= HALFVEC_BUILD_MAX_ATTEMPTS ? 'failed_exhausted' : `retry:${attempt}`);
@@ -191,6 +202,7 @@ export async function advanceBitsIndexBuild(engine: BrainEngine, opts: BitsBuild
     const status = await inspectHalfvecChunkIndexState(db), rows = await readBitsIndexes(db);
     if (rows.some(row => usable(row, status.column_dims)) && (opts.manual || await readSwitch(db, VECTOR_BITS_INDEX_KEY, true))) {
       if (!opts.dryRun && await db.getConfig(VECTOR_BITS_STATE_KEY) !== 'ready') await db.setConfig(VECTOR_BITS_STATE_KEY, 'ready');
+      if (opts.manual && !opts.dryRun) await turnOn(db);
       return { status, broken: false, result: { status: 'ready', built: false } };
     }
     const problem = await buildProblem(db, status, opts);

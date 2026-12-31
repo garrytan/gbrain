@@ -16,6 +16,7 @@ import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
 import { BITS_CHUNK_INDEX_NAME, dropZombieIndexes } from '../../src/core/vector-index.ts';
 import { MODEL, planNodes, seedVectorWalkFixture, type PlanNode } from '../helpers/vector-index-walk-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import { hasDatabase } from './helpers.ts';
 
 const DIMS = 64, LIMIT = 5;
@@ -322,6 +323,54 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
     expect(await advanceBitsIndexBuild(seen(1 << 30), unread)).toMatchObject({ status: 'would_build' });
     expect(await advanceBitsIndexBuild(engine, { ...AUTO, availableDiskBytes: 1 << 20 })).toMatchObject({ status: 'skipped', reason: 'insufficient_disk' });
   });
+
+  test('a build by hand turns the index back on after a drop, also when it is already there', async () => {
+    await advanceBitsIndexBuild(engine, AUTO);
+    await dropBitsIndex(engine, { waitMs: 0 });
+    expect(await advanceBitsIndexBuild(engine, { manual: true, dryRun: true })).toMatchObject({ status: 'would_build' });
+    expect(await engine.getConfig(VECTOR_BITS_INDEX_KEY)).toBe('false');
+    for (const built of [true, false]) {
+      expect(await advanceBitsIndexBuild(engine, { manual: true })).toMatchObject({ status: 'ready', built });
+      expect((await search()).indexes).toEqual([BITS_CHUNK_INDEX_NAME]);
+      await engine.setConfig(VECTOR_BITS_INDEX_KEY, 'false');
+      invalidateBitsPlan(engine);
+    }
+    await engine.unsetConfig(VECTOR_BITS_INDEX_KEY);
+    await removed();
+  }, 60_000);
+
+  /** The engine as on a server whose memory is too small for the full index. */
+  const asLarge = (on: PostgresEngine) => new Proxy(on, { get(target, key) {
+    if (key === 'executeRaw') return async (sql: string, ...rest: unknown[]) => (await (target.executeRaw as (...args: unknown[]) => Promise<Record<string, unknown>[]>)(sql, ...rest)).map(row => 'shared_buffers_bytes' in row ? { ...row, shared_buffers_bytes: 2 } : row);
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' && key !== 'sql' ? value.bind(target) : value;
+  } });
+
+  test('behind a transaction pooler without a direct address nothing is promised, and doctor names the setting', async () => {
+    const pooled = new PostgresEngine(), url = new URL(databaseUrl);
+    url.searchParams.set('prepare', 'false');
+    await engine.executeRaw(`UPDATE pg_class SET reltuples = 500000 WHERE oid = 'content_chunks'::regclass`);
+    await withEnv({ GBRAIN_DIRECT_DATABASE_URL: undefined }, async () => {
+      await pooled.connect({ database_url: url.toString(), poolSize: 2 });
+      try {
+        for (const dryRun of [true, false]) expect(await advanceBitsIndexBuild(pooled, { ...AUTO, dryRun })).toMatchObject({ status: 'skipped', reason: 'transaction_pooler_unsupported' });
+        const check = await vectorPlanCheck(asLarge(pooled), { column });
+        expect(check).toMatchObject({ status: 'warn', details: { outcome: 'bits_not_built' } });
+        expect(check.message).toContain('GBRAIN_DIRECT_DATABASE_URL');
+      } finally { await pooled.disconnect(); }
+    });
+  }, 60_000);
+
+  test('doctor still warns about a half-precision index that was put off', async () => {
+    await advanceBitsIndexBuild(engine, AUTO);
+    await engine.executeRaw(`UPDATE pg_class SET reltuples = 500000 WHERE oid = 'content_chunks'::regclass`);
+    await engine.setConfig('search.vector_halfvec_state', 'deferred_disk');
+    const check = await vectorPlanCheck(engine, { column, env: {} });
+    expect(check).toMatchObject({ status: 'warn', details: { outcome: 'halfvec_deferred_disk' } });
+    expect(check.message).toContain(`${BITS_CHUNK_INDEX_NAME} is ready`);
+    await engine.unsetConfig('search.vector_halfvec_state');
+    await removed();
+  }, 60_000);
 
   test('status and doctor say what it does, and drop turns it off for good', async () => {
     await advanceBitsIndexBuild(engine, AUTO);

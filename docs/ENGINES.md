@@ -180,7 +180,7 @@ A vector search reads the index blocks near its question. The full index holds w
 | Command | Does |
 |---|---|
 | `gbrain embeddings bits status [--json]` | Says whether it is ready, how far a build is, its size, and how many index walks used it and when (read-only) |
-| `gbrain embeddings bits build [--dry-run]` | Builds it now, on a brain of any size, and waits; `--dry-run` gives size and time only |
+| `gbrain embeddings bits build [--dry-run]` | Builds it now, on a brain of any size, waits, and turns its use back on if it was off; `--dry-run` gives size and time only |
 | `gbrain config set search.vector_bits_index false` | Stops its use within a minute and its build at once; `true` or unset turns it back on |
 | `gbrain embeddings bits drop` | Turns it off, waits until no search uses it, and removes it |
 
