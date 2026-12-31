@@ -271,17 +271,24 @@ impl Files {
             // A name can't be longer than 255 bytes.
             let short: String = name.chars().rev().take(50).collect();
             let short: String = short.chars().rev().collect();
-            let copy = kept.join(format!("{when}-{short}"));
+            let copy = kept.join(format!("{when}-{}-{short}", &hash(&bytes)[..8]));
             write_new(&copy, &bytes)?;
             sync_dir(&kept)?;
             let at = self.top.join(&path);
             let there = read(&at)?;
             if known(there.as_deref()) {
+                (self.step)("a person's edit about to go back");
                 swap(&aside, &at, there.is_some())?;
                 (self.step)("a person's edit put back");
+                // Somebody was quicker once more, and his is the newer one.
+                if read(&aside)?.is_some_and(|b| !known(Some(&b))) {
+                    swap(&aside, &at, true)?;
+                }
             } else {
-                // Saved again since. The newer edit is in the file.
-                fs::remove_file(&aside)?;
+                // Saved again since, by him or by a later pass. This one is kept itself and not only its copy: he may still be writing into it.
+                File::open(&aside)?.sync_all()?;
+                fs::rename(&aside, &copy)?;
+                sync_dir(&kept)?;
             }
             moved = Some(path);
         }
