@@ -572,6 +572,8 @@ fn serve(dir: &Path, idle: u64) -> Result<()> {
         file: std::fs::symlink_metadata(&socket)?.ino(),
         path: socket,
     };
+    // Whoever gives this brain up says so first and then stops the engine that listens. One that wasn't listening yet sees it here.
+    gbrain_query::copy::is_ready(dir)?;
     let activity = Activity {
         started: Instant::now(),
         last: AtomicU64::new(0),

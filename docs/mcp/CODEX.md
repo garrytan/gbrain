@@ -71,7 +71,8 @@ setup doesn't write the line there, and `gbrain setup codex` or
 `gbrain post-upgrade` takes out one that setup wrote. After you update such a
 Codex to 0.180 or newer, run `gbrain setup codex` once to get the line.
 With the plugin or `codex mcp add` alone, add the line yourself. Without it, the
-plugin's start hook doesn't wait for a server that Codex isn't starting.
+plugin's start hook doesn't wait for the server, so on a Codex older than 0.180
+a new session gets GBrain's part only when a `gbrain serve` already runs.
 
 ## Install as a Codex plugin (recommended)
 

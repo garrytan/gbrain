@@ -84,6 +84,8 @@ export class BringOver {
   async end(): Promise<Copied> {
     return (await this.round('closed')).all;
   }
+  /** A move to this folder began, and the next one goes on with what is there. */
+  static isUnderway(dir: string): boolean { return existsSync(join(dir, NAME)); }
   static forget(dir: string): void {
     for (const name of [NAME, COMPARED]) rmSync(join(dir, name), { force: true });
   }

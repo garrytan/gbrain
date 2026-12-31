@@ -1987,3 +1987,56 @@ fn a_fact_without_its_own_page_is_forgotten_by_its_row() {
         }
     }
 }
+
+/// Somebody who got a part of a long page and sends it back as the whole one would delete the rest. The other engines refuse it too.
+#[test]
+fn a_long_page_is_not_replaced_by_a_part_of_it() {
+    let b = Test::new("long");
+    let line = "A line of a long page that nobody reads at once.\n";
+    let long = format!("---\ntitle: Long\n---\n\n{}", line.repeat(8000));
+    let bob = member("bob", "team");
+    let put = |text: &str, more: Value, r: &str| with(&new_page("long", text, r), more);
+    b.ok(&bob, "put_page", new_page("long", &long, "r1"));
+    let read = b.revision("team", "long");
+    let part = line.repeat(100);
+    let half = line.repeat(4100);
+    for (name, r) in [("put_page", "a"), ("capture", "b")] {
+        let code = |text: &str, more: Value, n: u8| b.code(&bob, name, put(text, more, &format!("{r}{n}")));
+        assert_eq!(code(&part, json!({ "expected_revision": read }), 1), "page_shrink_refused");
+        assert_eq!(code("", json!({ "expected_revision": read }), 2), "page_shrink_refused");
+        assert_eq!(code(&part, json!({ "force": true }), 3), "revision_required");
+        assert_eq!(code(&long, json!({ "force": true }), 4), "revision_required");
+        // An old revision doesn't get past it with force either.
+        assert_eq!(code(&half, json!({ "force": true, "expected_revision": "0".repeat(64) }), 5), "invalid_params");
+        assert_eq!(code(&half, json!({ "expected_revision": "0".repeat(64) }), 6), "revision_conflict");
+    }
+    assert_eq!(b.revision("team", "long"), read);
+    // What is most of it is a change, and so is less if he says so.
+    b.ok(&bob, "put_page", put(&half, json!({ "expected_revision": read }), "r2"));
+    b.ok(&bob, "put_page", put(&long, json!({ "expected_revision": b.revision("team", "long") }), "r3"));
+    b.ok(&bob, "put_page", put(&part, json!({ "expected_revision": b.revision("team", "long"), "allow_shrink": true }), "r4"));
+    assert_eq!(b.text("team", "long").unwrap(), by_agent(&part));
+
+    // At the terminal a page is read whole.
+    b.ok(&local(), "put_page", put(&long, json!({ "force": true }), "r5"));
+    b.ok(&local(), "put_page", put(&part, json!({ "force": true }), "r6"));
+}
+
+#[test]
+fn a_page_is_emptied_only_by_whoever_says_so() {
+    let b = Test::new("empty");
+    let put = |text: &str, more: Value, r: &str| with(&new_page("a", text, r), more);
+    for (who, r) in [(member("bob", "team"), "b"), (local(), "l")] {
+        b.ok(&who, "put_page", put("She likes tea.\n", json!({ "force": true }), &format!("{r}0")));
+        let read = b.revision("team", "a");
+        for (n, text) in ["", "\n \n", "---\ntitle: A\n---\n"].iter().enumerate() {
+            for (name, how) in [("put_page", json!({ "force": true })), ("capture", json!({ "expected_revision": read }))] {
+                assert_eq!(b.code(&who, name, put(text, how, &format!("{r}{name}{n}"))), "invalid_params", "{name} {text:?}");
+            }
+        }
+        assert_eq!(b.revision("team", "a"), read);
+        b.ok(&who, "put_page", put("", json!({ "expected_revision": read, "allow_empty": true }), &format!("{r}1")));
+        // One without a text may stay so.
+        b.ok(&who, "put_page", put("---\ntitle: A\n---\n", json!({ "force": true }), &format!("{r}2")));
+    }
+}

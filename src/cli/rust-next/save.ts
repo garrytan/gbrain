@@ -20,7 +20,8 @@ const source_id = text('Its source. Leave it out for your usual one. To change a
 const request_id = text('Any id of your own for this save. Send the same one again only to repeat the same call: it is saved once.');
 const reason = text('Why, in one line. It goes into Git with your name.');
 const expected_revision = text('The revision that get_page gave. Leave it out only for a new page.');
-const force = flag('Write over whatever is there, without a revision.');
+const force = flag('Write over whatever is there, without a revision. A page of more than 256 KB needs the revision all the same.');
+const allow_empty = flag('Empty a page that has a text.'), allow_shrink = flag('Replace a page of more than 256 KB by less than half of it. Only if that is all it should say.');
 
 /** Every command with what it takes. `saver`: only for a key that can save, although it saves nothing itself. `whole`: gives the texts of the page that was asked for, whole. */
 const COMMANDS: Array<{ name: string; reads?: true; saver?: true; whole?: true; description: string; properties: Record<string, object>; required?: string[] }> = [
@@ -29,7 +30,7 @@ const COMMANDS: Array<{ name: string; reads?: true; saver?: true; whole?: true; 
     lines: { type: 'object', description: 'Only these lines, counted from 1.', properties: { from: { type: 'integer' }, count: { type: 'integer' } }, required: ['from', 'count'], additionalProperties: false },
     around_chunk_id: { type: 'integer', description: 'Only the lines around this passage: chunk in the citation of a search result.' },
   } },
-  { name: 'put_page', required: ['slug', 'content'], description: 'Save a whole page as Markdown, new or in place of the one there. For a small change use edit_page. `visibility: private` between its --- lines keeps it to the owner of the source, and is only lifted by `visibility: world`. Without its facts or takes table the page keeps the one it had.', properties: { slug, content: text('The whole file.'), expected_revision, force, source_id, reason, request_id } },
+  { name: 'put_page', required: ['slug', 'content'], description: 'Save a whole page as Markdown, new or in place of the one there. For a small change use edit_page. `visibility: private` between its --- lines keeps it to the owner of the source, and is only lifted by `visibility: world`. Without its facts or takes table the page keeps the one it had.', properties: { slug, content: text('The whole file.'), expected_revision, force, allow_empty, allow_shrink, source_id, reason, request_id } },
   { name: 'capture', required: ['content'], description: 'Keep a text as a page of its own, in the user\'s words: a note, a thought, a report. Without slug its name is made from the day and the text, so the same text is kept once a day.', properties: {
     content: text('The whole text, as Markdown.'), slug: text('A name of your own for the page. Leave it out for a note.'), type: text('What it is, such as note, meeting or event. Default note.'),
     who: text('For an event: who was there, as pages or names with commas between them.'), what: text('For an event: what happened.'), where: text('For an event: where.'), kind: text('For an event: which kind.'), depth: text('For an event: the page that has more about it.'),
@@ -45,7 +46,7 @@ const COMMANDS: Array<{ name: string; reads?: true; saver?: true; whole?: true; 
     section: { type: 'object', description: 'What is below one heading.', additionalProperties: false, required: ['heading', 'mode', 'content'], properties: { heading: text('Its words, without #.'), mode: { type: 'string', enum: ['replace', 'append', 'prepend'] }, content: text('Markdown.'), occurrence: { type: 'integer', description: 'Which one, if the page has several. Counted from 1.' }, create_if_missing: flag('Add the heading at the end if it is missing.') } },
     source_id, reason, request_id,
   } },
-  { name: 'delete_page', required: ['slug'], description: 'Delete a page. restore_page brings it back.', properties: { slug, expected_revision: text('The revision that get_page gave.'), force, source_id, reason, request_id } },
+  { name: 'delete_page', required: ['slug'], description: 'Delete a page. restore_page brings it back.', properties: { slug, expected_revision: text('The revision that get_page gave.'), force: flag('Whatever is there, without a revision.'), source_id, reason, request_id } },
   { name: 'restore_page', required: ['slug'], description: 'Bring back a deleted page as it last was.', properties: { slug, source_id, reason, request_id } },
   { name: 'remember', required: ['fact', 'provenance'], description: 'Save one fact that the user stated. Without share or source_id it goes to your own source. The answer says where it is.', properties: {
     fact: text('One claim, in one sentence.'), provenance: text('Where it is from, such as "chat with Alice, 2026-03-01".'), entity: text('Whom or what it is about: a page, or a name. It is never guessed from the words.'),

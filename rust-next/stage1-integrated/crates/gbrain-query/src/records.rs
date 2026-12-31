@@ -44,6 +44,10 @@ impl Records {
     pub fn open(dir: &Path, places: Option<&[Place]>, follows: bool, is_copy: bool) -> Result<Self> {
         let engine = options(places.is_some());
         let whole = Engine::if_whole(dir, &engine).map_err(in_use)?;
+        if is_copy {
+            // `back` may have held the brain until now. Asked before the repositories are touched: they are the other brain's again.
+            crate::copy::is_ready(dir)?;
+        }
         if is_copy && whole.is_none() {
             return Err(Error::Refused(
                 "copy_not_finished: this copy was stopped before its end. Run the copy again to go on".into(),

@@ -79,6 +79,8 @@ pub(crate) struct Params {
     pub content: Option<String>,
     pub expected_revision: Option<String>,
     pub force: bool,
+    pub allow_empty: bool,
+    pub allow_shrink: bool,
     pub edits: Option<Vec<Edit>>,
     pub section: Option<Section>,
     pub purge: bool,
@@ -141,6 +143,8 @@ const COMMANDS: [(&str, &[&str], Run); 15] = [
             "content",
             "expected_revision",
             "force",
+            "allow_empty",
+            "allow_shrink",
             "source_id",
             "request_id",
             "reason",
@@ -306,7 +310,7 @@ pub fn run(host: Host, who: &Who, name: &str, params: &Value) -> Result<Value> {
 pub(crate) struct Ask<'a> {
     pub host: Host<'a>,
     pub who: &'a Who,
-    name: &'static str,
+    pub name: &'static str,
     pub p: Params,
     asked: Value,
 }
