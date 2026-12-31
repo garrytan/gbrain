@@ -354,7 +354,7 @@ function staged(root: string): (path: string) => boolean {
 /** What this brain itself saved and deleted since then, by its own record, for a repository in which it writes files and commits none. `pages` has those that are being saved too. */
 async function savedSince(engine: BrainEngine, source: string, since: string, isStaged: (path: string) => boolean): Promise<{ pages: Set<string>; deleted: Set<string>; isStaged: (path: string) => boolean }> {
   const rows = await engine.executeRaw<{ slug: string; deletes: boolean; done: boolean }>(`SELECT slug, operation = ANY($3::text[]) AS deletes, state = 'committed' AS done FROM persistence_requests WHERE source_id = $1 AND operation <> 'sync'
-    AND (state IN ('queued', 'running', 'recovering') OR state = 'committed' AND COALESCE(completed_at, updated_at) >= $2::timestamptz AND outcome->>'noop' IS DISTINCT FROM 'true')`, [source, since, PAGE_REMOVAL_OPERATIONS]);
+    AND (state IN ('queued', 'deferred', 'running', 'recovering') OR state = 'committed' AND COALESCE(completed_at, updated_at) >= $2::timestamptz AND outcome->>'noop' IS DISTINCT FROM 'true')`, [source, since, PAGE_REMOVAL_OPERATIONS]);
   return { pages: new Set(rows.map(r => r.slug)), deleted: new Set(rows.filter(r => r.deletes && r.done).map(r => r.slug)), isStaged };
 }
 
