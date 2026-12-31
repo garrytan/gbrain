@@ -8,7 +8,7 @@ parityTest('request index diagnostics report every declared online index as read
   methods: ['readRequestIndexStates'],
 }, async (engine) => {
   const names = PERSISTENCE_REQUEST_ONLINE_INDEXES.map(index => index.name);
-  expect(names).toHaveLength(11);
+  expect(names).toHaveLength(13);
   const rows = await engine.readRequestIndexStates(names);
   expect(rows).toEqual(names.map(name => ({ name, valid: true, phase: null, blocks_done: null, blocks_total: null })));
   return rows;

@@ -59,8 +59,8 @@ function readJson(path: string): Record<string, unknown> | null {
   try { return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>; } catch { return null; }
 }
 
-function claudeEntries(path: string): Array<Record<string, unknown>> {
-  const groups = (readJson(path)?.hooks as Record<string, unknown> | undefined)?.UserPromptSubmit;
+function claudeEntries(path: string, event = 'UserPromptSubmit'): Array<Record<string, unknown>> {
+  const groups = (readJson(path)?.hooks as Record<string, unknown> | undefined)?.[event];
   if (!Array.isArray(groups)) return [];
   return groups.flatMap((g) => (Array.isArray((g as { hooks?: unknown })?.hooks) ? (g as { hooks: unknown[] }).hooks : []))
     .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object');
@@ -68,6 +68,18 @@ function claudeEntries(path: string): Array<Record<string, unknown>> {
 
 const isGbrainPromptEntry = (e: Record<string, unknown>) =>
   !isSkillResolverEntry(e) && (isTurnRuleEntry(e) || typeof e[GBRAIN_HOOK_MARKER_KEY] === 'string' || !!classifyHarnessHook(e, 'UserPromptSubmit', 'any'));
+
+/**
+ * Claude Code's gbrain prompt hook when no gbrain start hook stands beside it, else null: its sessions get the rule or the
+ * context of each prompt, but never the help GBrain gives at the start. A plugin counts: its manifest declares only the
+ * prompt hook. `projectDir`: a directory whose own settings also count.
+ */
+export function promptHookWithoutStart(projectDir?: string): TurnHookState | null {
+  const hook = inspectTurnHook('claude-code', projectDir ? { projectDir } : {});
+  if (hook.state !== 'wired') return null;
+  const files = [claudeUserSettingsPath(), ...(projectDir ? [join(projectDir, '.claude', 'settings.local.json'), join(projectDir, '.claude', 'settings.json')] : []), ...claudeManagedSettingsPaths()];
+  return files.some((path) => claudeEntries(path, 'SessionStart').some((e) => typeof e.command === 'string' && /\shook session-start(?:\s|$)/.test(e.command))) ? null : hook;
+}
 
 /** The MCP access a per-turn rule was rendered for, read back from its text (renderBrainFirstTurnRule); undefined when it names no server. */
 function accessInRule(text: string): BrainFirstAccess | undefined {
