@@ -272,10 +272,13 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             "not_a_copy: the brain in this folder isn't a copy of another one".into(),
         ));
     };
-    if dir.join(MOVED_BACK).exists() {
-        return tell(out, &json!({ "of": was.from, "moved_back": true }));
-    }
-    let brain = Brain::open(dir)?;
+    let brain = match Brain::open(dir) {
+        // Also when another one of these had it until now.
+        Err(_) if dir.join(MOVED_BACK).exists() => {
+            return tell(out, &json!({ "of": was.from, "moved_back": true }));
+        }
+        brain => brain?,
+    };
     if let Records::Followed(files) = &brain.records {
         // What a save waits for shows now, and not between two answers.
         for source in files.sources() {
