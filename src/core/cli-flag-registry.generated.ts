@@ -210,6 +210,7 @@ upgrade --migration
 jobs --drain
 imessage-attachment --page
 init --oversized
+skillopt --as
 auth --origin
 guests --to
 @beliefs --source
@@ -356,6 +357,7 @@ capture --session
 trust --expand-transcripts
 takes --kind
 doctor --save
+skillopt --progress-json
 works --quiet
 sources --config
 upgrade --resume
@@ -861,6 +863,7 @@ bootstrap --auto
 jobs --non-interactive
 anomalies --help
 projections --json
+skillopt --quiet
 integrity --self-transfer
 smoke-test --json
 hook --path
@@ -1729,6 +1732,7 @@ init --no-extract
 hook --get-all
 migrate --held
 self-upgrade --tags
+skillopt --wait
 maintain --prefer
 google --yes
 autopilot --dir
@@ -2142,6 +2146,7 @@ connectors --try-oauth
 status --strategy
 skills-loop --show
 diag --limit
+skillopt --no-accept-pending
 jobs --max-rss
 lint --probe
 jobs --segmented
@@ -4712,6 +4717,7 @@ init --local
 doctor --top-k
 eval --top-k
 init --expect-upstream
+jobs --push
 auth --adopt-permissions
 library --rebuild
 edge-proposals --access
@@ -4840,6 +4846,7 @@ config --gbrain-bin
 telemetry --force
 post-upgrade --no-gskills
 quarantine --limit
+skillopt --accept-pending
 profile --source
 protocol --only
 git --porcelain
@@ -6099,6 +6106,7 @@ orphans --limit
 lint --others
 correct --tools-json
 recall --until
+skillopt --timings
 jobs --household-members
 custody --version
 onboard --patch
@@ -7246,6 +7254,7 @@ upgrade --force-orchestrator
 extract --confirm-relocated-root
 jobs --out
 init --verbose
+skillopt --timeout
 skill-resolver --shadow-log
 maintain --background
 mcp --bound-tools
@@ -8379,6 +8388,7 @@ doctor --remotes
 jobs --brief
 profile --term
 status --no-pull
+skillopt --progress-interval
 skill-resolver --harness
 embeddings --embedding-model
 mcp --url
@@ -8564,6 +8574,7 @@ agent --allow-old-serve
 sources --after
 onboard --domain
 maintain --output
+skillopt --explain
 config --header
 dedupe --slugs
 trust --explain
@@ -9058,6 +9069,7 @@ connect --http
 trust --relower
 extract --force
 skill-resolver --after
+skillopt --room
 people --brain
 decide --provenance
 edge-proposals --surface

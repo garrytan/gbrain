@@ -38,6 +38,8 @@ interface ConnectorSyncJobParams {
   sourceId: string;
   full?: boolean;
   limit?: number;
+  windowDays?: number;
+  embed: boolean;
   maxRequests?: number;
   deadlineSec?: number;
   /** Queued by an explicit `connectors sync <provider> --background`: runs even with auto_sync off. */
@@ -57,6 +59,8 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
     sourceId,
     full: data.full === true,
     limit: typeof data.limit === 'number' ? data.limit : undefined,
+    windowDays: typeof data.windowDays === 'number' ? data.windowDays : undefined,
+    embed: data.embed === true,
     maxRequests: positive(data.maxRequests),
     deadlineSec: positive(data.deadlineSec),
     explicit: data.explicit === true,
@@ -79,6 +83,8 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
         sourceId: params.sourceId,
         full: params.full,
         limit: params.limit,
+        windowDays: params.windowDays,
+        embed: params.embed,
         maxRequests: params.maxRequests,
         deadlineAt: params.deadlineSec !== undefined ? (deps.now ?? Date.now)() + params.deadlineSec * 1000 : undefined,
         signal: job.signal,

@@ -3,6 +3,7 @@
  */
 import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
+import { listSources } from '../../sources-ops.ts';
 import { UnrecoverableError } from '../errors.ts';
 import type { MinionHandler } from '../types.ts';
 import { dateRefusal, readDateFilter } from '../../date-filter.ts';
@@ -22,13 +23,6 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
   return async (job) => {
     rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
     const { runExtractConversationFactsCore } = await import('../../../commands/extract-conversation-facts.ts');
-    const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
-    if (!sourceId) {
-      // Multi-source iteration not supported in the Minion-handler path;
-      // the CLI wrapper does multi-source loops. A background submission
-      // SHOULD pin to one source per call (job_id is per-call).
-      throw new Error('extract-conversation-facts Minion job requires data.sourceId');
-    }
     // ALLOWED_TYPES is the single source of truth for the conversation-facts
     // type allowlist (see src/core/facts/conversation-types.ts).
     const types = Array.isArray(job.data.types)
@@ -39,7 +33,7 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
     // A row queued by an older release, or written past MinionQueue.add, can still hold a date nobody can read.
     const sinceIso = job.data.sinceIso == null ? undefined : readDateFilter(job.data.sinceIso);
     if (sinceIso === null) throw new UnrecoverableError(dateRefusal('sinceIso', job.data.sinceIso).message);
-    const result = await runExtractConversationFactsCore(engine, {
+    const run = (sourceId: string, maxCostUsd: number | undefined) => runExtractConversationFactsCore(engine, {
       sourceId,
       types,
       slug: typeof job.data.slug === 'string' ? job.data.slug : undefined,
@@ -51,7 +45,7 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       retryPaused: !!job.data.retryPaused,
       sleepMs: typeof job.data.sleepMs === 'number' ? job.data.sleepMs : undefined,
       segmentLimit: typeof job.data.segmentLimit === 'number' ? job.data.segmentLimit : undefined,
-      maxCostUsd: typeof job.data.maxCostUsd === 'number' ? job.data.maxCostUsd : undefined,
+      maxCostUsd,
       overrideDisabled: !!job.data.overrideDisabled,
       includeCron: typeof job.data.includeCron === 'boolean' || typeof job.data.includeCron === 'string' ? job.data.includeCron : undefined,
       // v0.41.15.0 (D9): round-trip --workers via job.data.workers so
@@ -59,7 +53,29 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       // works end-to-end.
       workers: typeof job.data.workers === 'number' ? job.data.workers : undefined,
     }, job.signal);
-    rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
-    return result;
+    const cap = typeof job.data.maxCostUsd === 'number' ? job.data.maxCostUsd : undefined;
+    if (typeof job.data.sourceId === 'string' && job.data.sourceId) {
+      const result = await run(job.data.sourceId, cap);
+      rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
+      return result;
+    }
+    // No source named: every source, like the command. The job's cap covers them all together.
+    const sources: Array<{ source_id: string } & Awaited<ReturnType<typeof run>>> = [];
+    let spent = 0;
+    for (const { id } of await listSources(engine)) {
+      if (cap !== undefined && spent >= cap) break;
+      const result = await run(id, cap === undefined ? undefined : cap - spent);
+      rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
+      spent += result.spent_usd ?? 0;
+      sources.push({ source_id: id, ...result });
+    }
+    return {
+      sources,
+      facts_inserted: sources.reduce((n, s) => n + s.facts_inserted, 0),
+      pages_processed: sources.reduce((n, s) => n + s.pages_processed, 0),
+      pages_failed: sources.reduce((n, s) => n + s.pages_failed, 0),
+      spent_usd: spent,
+      budget_exhausted: (cap !== undefined && spent >= cap) || sources.some(s => s.budget_exhausted),
+    };
   };
 }
