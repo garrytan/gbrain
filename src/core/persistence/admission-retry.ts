@@ -30,22 +30,38 @@ export function writeOutcomeUnknown(requestId: string, error: unknown): Operatio
 export interface AdmissionHooks { onReplay?: () => void; beforeAdmit?: (tx: BrainEngine) => Promise<void> }
 
 /**
+ * How long a run of many saves (a facts reading, a `gbrain repair --apply`) waits out database contention before one of its
+ * saves is refused. A refusal there ends or thins hours of work, some of it already paid for, while the save itself only
+ * has to wait; a single save keeps its own short budget, because its caller can retry it.
+ */
+const LONG_RUN_CONTENTION_WAIT_MS = 10 * 60_000;
+const LONG_RUN_PAUSE_MS = 1000;
+const longRun = new AsyncLocalStorage<{ signal?: AbortSignal; deadlineAtMs?: number }>();
+/** Runs `fn`, whose saves wait out database contention as a long run does: until `signal` aborts or the run's own deadline. */
+export function asLongRun<T>(fn: () => Promise<T>, opts: { signal?: AbortSignal; deadlineAtMs?: number } = {}): Promise<T> {
+  return longRun.run(opts, fn);
+}
+
+/**
  * Retry only database-confirmed transaction aborts, retaining the accepted intent and UUID. #6355: a session that drops
  * under the attempt (a pooler or failover closing the socket with the admission in flight) is re-run too, because every
  * attempt begins by reading the retained request id and replays an admitted row instead of admitting again; so re-running
  * is a read, never an inference of rollback. When the session keeps dropping, the caller gets `write_outcome_unknown`
- * with the id to read, never the raw socket error that a receipt oracle would take for a refusal.
+ * with the id to read, never the raw socket error that a receipt oracle would take for a refusal. The same holds when the
+ * budget ends on contention after a session dropped: the dropped attempt may have been admitted.
  */
 export async function retryWriteAdmission<T>(requestId: string, attempt: (remainingMs: number) => Promise<T>, budgetMs = 5000,
   recover?: (error: unknown) => Promise<void>): Promise<T> {
-  const deadline = performance.now() + budgetMs;
-  let lost = 0;
+  const run = longRun.getStore(), started = performance.now();
+  const deadline = started + (run ? Math.max(budgetMs, Math.min(LONG_RUN_CONTENTION_WAIT_MS, (run.deadlineAtMs ?? Infinity) - Date.now())) : budgetMs);
+  let lost = 0, drop: unknown;
   for (;;) {
     try {
-      return await attempt(Math.max(1, Math.floor(deadline - performance.now())));
+      return await attempt(Math.max(1, Math.floor(Math.min(budgetMs, deadline - performance.now()))));
     } catch (error) {
       const code = getCode(error);
       if (isConnectionLoss(error)) {
+        drop = error;
         const remaining = deadline - performance.now();
         if (lost >= CONNECTION_LOSS_RETRY_MS.length || remaining <= 25) throw writeOutcomeUnknown(requestId, error);
         await delay(Math.min(remaining - 1, CONNECTION_LOSS_RETRY_MS[lost++]!));
@@ -56,7 +72,8 @@ export async function retryWriteAdmission<T>(requestId: string, attempt: (remain
       }
       if (!['40001', '40P01', '55P03', '57014'].includes(code ?? '') && !isStalePlanError(error)) throw error;
       const remaining = deadline - performance.now();
-      if (remaining <= 25) {
+      if (remaining <= 25 || run?.signal?.aborted) {
+        if (lost > 0) throw writeOutcomeUnknown(requestId, drop);
         const unavailable = new OperationError('storage_error', 'Write admission is temporarily blocked by database contention.',
           `Retry the same operation, arguments, and request_id ${requestId}. No queued receipt has been confirmed.`);
         unavailable.writeError = 'storage_error';
@@ -66,7 +83,9 @@ export async function retryWriteAdmission<T>(requestId: string, attempt: (remain
       }
       // The transaction has rolled back and released its connection before any
       // backoff. Jitter keeps independent ingress processes from retrying in step.
-      await delay(Math.min(remaining - 1, code === '55P03' ? 5 + Math.random() * 20 : 25 + Math.random() * 75));
+      const long = performance.now() - started > budgetMs;
+      await delay(Math.min(remaining - 1, long ? LONG_RUN_PAUSE_MS * (0.5 + Math.random()) : code === '55P03' ? 5 + Math.random() * 20 : 25 + Math.random() * 75),
+        undefined, { signal: run?.signal }).catch(() => undefined);
     }
   }
 }
