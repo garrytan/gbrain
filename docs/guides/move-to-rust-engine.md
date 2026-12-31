@@ -109,6 +109,8 @@ The files in the old brain's own folder follow its pages. If you changed one of 
 Mail, contacts and events that came meanwhile go along too, and the old brain's next `gbrain sync` goes on with them. A contact whose name changed in Google keeps its one page, with what you wrote on it.
 If the Rust engine had set a save aside, because the page's file in Git said something else by then, its text is kept in `~/.gbrain/moved-back` too, and named.
 
+You don't have to stop your agents for it. What they save until the old brain is in use again comes along. After that, a `gbrain serve` that was started before still has the Rust engine's brain open: it saves and reads nothing any more, and its answer says to restart it. Restart it, or the agent that has it open, and send that save again.
+
 What doesn't fit isn't forced in, and nothing you saved is lost:
 
 - **A page says something else, or the old brain doesn't take it.** Postgres refuses a few names, such as `notes/nul`, and drops fields that only its own checks may set, such as `embed_skip`. The same goes for a fact that the old brain has ended or doesn't take. Each is held: it goes back all the same,
@@ -117,7 +119,7 @@ What doesn't fit isn't forced in, and nothing you saved is lost:
 - **A page you deleted is still a file in Git,** in a folder that the old brain only reads. A private page's file stays there, because the Rust engine doesn't commit private pages. The page is deleted in the old brain, but `gbrain sync --full` would make it live again from its file. So it's named with that file: remove it and commit that.
 - **A whole page is missing, a purged one is still there, or something private would be open.** That always stops it. It names what it is, and the Rust engine stays in use.
 
-`gbrain engine back --discard` opens the old brain without what was saved since. What you turned on or off there for chats, Google and search holds all the same. The folder of the Rust engine stays. Use it if that folder is lost.
+`gbrain engine back --discard` opens the old brain without what was saved since. What you turned on or off there for chats, Google and search holds all the same. The folder of the Rust engine stays, but nothing is saved in it from then on: agents that weren't restarted are told so. To open it again all the same, delete `given-up.json` in it. Use `--discard` if that folder is lost.
 Once `gbrain engine back` has begun, the old brain has part of what was saved, and purged pages are gone from it. So `--discard` is refused as long as that folder is there: finish the way back instead.
 
 Some things are different afterwards:

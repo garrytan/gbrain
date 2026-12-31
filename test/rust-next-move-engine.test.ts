@@ -28,6 +28,7 @@ import './helpers/rust-next-hidden-chats-engine.ts';
 import './helpers/rust-next-made-from-engine.ts';
 import './helpers/rust-next-only-read-folder-engine.ts';
 import './helpers/rust-next-renamed-origin-engine.ts';
+import './helpers/rust-next-while-moving-engine.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 if (!PROGRAM && process.env.GBRAIN_TEST_REQUIRE_RUST_NEXT === '1') throw new Error('GBRAIN_TEST_REQUIRE_RUST_NEXT=1 needs GBRAIN_TEST_RUST_NEXT_BIN');

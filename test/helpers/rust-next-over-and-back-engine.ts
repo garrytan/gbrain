@@ -459,7 +459,14 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const other = await brain();
     expect((await move(other)).code).toBe(0);
     await rust(other).put('notes/new', '# New\n\nOnly there.\n');
-    expect((await back(other, ['--discard'])).code).toBe(0);
+    mkdirSync(join(other, 'agent', '.gbrain'), { recursive: true });
+    cpSync(join(other, '.gbrain', 'config.json'), join(other, 'agent', '.gbrain', 'config.json'));
+    const byAgent = () => gbrain(join(other, 'agent'), ['put', 'notes/late'], '# Late\n\nNobody looks there.\n');
+    expect((await byAgent()).code).toBe(0);
+    expect((await back(other, ['--discard'])).out).toContain('Restart every gbrain serve');
+    // An agent that wasn't restarted still means that brain.
+    const late = await byAgent();
+    expect([late.code === 0, late.err]).toEqual([false, expect.stringContaining('nothing is read or saved in it')]);
     expect(existsSync(folder(other))).toBe(true);
     expect(await sql(other, "SELECT slug FROM pages WHERE slug = 'notes/new'")).toEqual([]);
     expect((await gbrain(other, ['put', 'notes/after'], '# After\n\nIt takes saves again.\n')).code).toBe(0);

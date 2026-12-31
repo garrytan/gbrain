@@ -17,6 +17,8 @@ use gbrain_sources::{Move, State};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
+/// The size of a page from which on somebody may have got only a part of it.
+const LONG: usize = 256 * 1024;
 const NOT_THERE: &str = "There is no such page, or you can't read it.";
 
 fn not_there<T>(slug: &str) -> Result<T> {
@@ -417,6 +419,50 @@ impl Ask<'_> {
         })
     }
 
+    /// Whether this text can be all of the page that he read, and not the part of it that he got. The rules of the other engines, in large-page-guard.ts.
+    /// Every size is of what he may read, so that none tells him of the rest.
+    fn is_whole(&self, old: &str, new: &str) -> Result<()> {
+        let (had, has) = (text_below(old).len(), text_below(new).len());
+        let is_capture = self.name == "capture";
+        // On the brain's own machine a page is always read whole.
+        if had > LONG && !self.who.caller.local {
+            if self.p.expected_revision.is_none() {
+                return refuse(
+                    "revision_required",
+                    format!("The page has {had} bytes. One with more than {LONG} is only replaced by whoever names the revision that he read, also with force. Nothing was saved."),
+                    "Change a part of it with edit_page, or send all of it with expected_revision. get_page gives the revision.",
+                );
+            }
+            if has < had.div_ceil(2) && !self.p.allow_shrink {
+                return refuse(
+                    "page_shrink_refused",
+                    format!("The page has {had} bytes and this text {has}, which is less than half. Who sends a part of a long page as the whole one deletes the rest. Nothing was saved."),
+                    if is_capture {
+                        "Change a part of it with edit_page. If this is all that the page should say, use put_page with expected_revision and allow_shrink: true."
+                    } else {
+                        "Change a part of it with edit_page. If this is all that the page should say, pass allow_shrink: true."
+                    },
+                );
+            }
+        }
+        let says = |file: &str| {
+            let (above, below) = parts(file);
+            !above.trim().is_empty() || !below.trim().is_empty()
+        };
+        if self.p.allow_empty || says(new) || !says(old) {
+            return Ok(());
+        }
+        refuse(
+            "invalid_params",
+            "The page has a text, and this one is empty. Nothing was saved.",
+            if is_capture {
+                "Send the text. To empty the page, use put_page with allow_empty: true."
+            } else {
+                "Send the text. To empty the page all the same, pass allow_empty: true."
+            },
+        )
+    }
+
     pub fn put_page(&self) -> Result<Value> {
         let slug = self.slug()?;
         let Some(new) = &self.p.content else {
@@ -429,6 +475,9 @@ impl Ask<'_> {
         self.save(|| {
             let source = self.target()?;
             let old = self.to_change(&source, &slug)?;
+            if let Some(old) = &old {
+                self.is_whole(&old.seen, new)?;
+            }
             let before = if old.is_none() { self.page_called(&source, &slug)? } else { None };
             let mut plan = self.changed(source, &slug, old.as_ref(), new, false)?;
             if let Some(p) = before {

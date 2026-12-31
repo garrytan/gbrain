@@ -272,6 +272,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   const engine = await (deps.open ?? openBrain)(old);
   let session: Talk | undefined;
   let counts: Record<string, unknown> = {};
+  const RESTART = 'Restart every gbrain serve and every agent that has the Rust engine\'s brain open. Until then they save nothing, and say so.';
   const done = (what: Record<string, unknown>, lines: string[]) => {
     if (isRustNext(file)) saveConfig(old);
     if (json) out(JSON.stringify({ ok: true, ...what })); else lines.forEach(l => out(l));
@@ -295,11 +296,13 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       let unknown = false;
       for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
       if (isRustNext(file)) await returnSettings(engine, file);
-      return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}) }, [isMixed
+      const said = done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}) }, [isMixed
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
       ...(inUse ? ['What it committed to your own repositories stays there, and the next gbrain sync reads it. To go on without it, take those commits back with git revert first.'] : []),
-      ...(unknown ? ['What you turned on or off there can\'t all be read. gbrain transcripts archive status and gbrain google status say how it is here.'] : [])]);
+      ...(unknown ? ['What you turned on or off there can\'t all be read. gbrain transcripts archive status and gbrain google status say how it is here.'] : []), RESTART]);
+      await giveUp(file, dir, say);
+      return said;
     }
     // Before anything is written: later it says whether chats may be saved.
     archiveState(dir);
@@ -318,10 +321,21 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
     await returnChats(engine, dir);
     await returnGoogleChoices(engine, dir);
     if (isRustNext(file)) await returnSettings(engine, file);
-    return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', 'Restart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.']);
+    return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', RESTART, 'gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
     await session?.end();
     await engine.disconnect().catch(() => undefined);
+  }
+}
+
+/** An agent that wasn't restarted still has that brain open, and would go on saving where nobody looks any more. Now it's told so. */
+async function giveUp(file: Moved, dir: string, say: (line: string) => void): Promise<void> {
+  if (!existsSync(dir)) return;
+  try {
+    writeFileSync(join(dir, 'given-up.json'), '{}');
+    spawnSync(await engineProgram(file), ['stop', dir], { stdio: 'ignore' });
+  } catch (e) {
+    say(`${dir} can't be closed for saves: ${(e as Error).message}. What an agent saves there before you restart it isn't in the brain that is in use.`);
   }
 }
 

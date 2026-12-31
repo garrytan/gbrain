@@ -22,6 +22,8 @@ const BRAIN_IN_USE = 75;
 const DISK_FULL = 74;
 /** And when a later release may have written what it can't read. */
 const BRAIN_NEWER = 76;
+/** Either is in the folder of a brain that was left with `gbrain engine back`. */
+const LEFT = ['moved-back.json', 'given-up.json'];
 /** An engine that is stopping, or was just started, has this long to let go of the brain or to answer. */
 const IN_USE_MS = 30_000;
 /** An engine started by one command stays this long for the next, and long enough to push what that one saved: it does so once a minute. */
@@ -113,6 +115,8 @@ async function connected(config: RustNextConfig, startMs: number): Promise<Socke
     await new Promise(r => setTimeout(r, 10));
   }
   if (ended === DISK_FULL) throw opError('config_error', 'The disk with the rust-next brain is full, so it can\'t be opened. What was saved is safe.', 'Make room on that disk, then try again.');
+  // What the log says can be from the engine of another agent.
+  if (LEFT.some(name => existsSync(join(config.dir, name)))) throw opError('config_error', 'This brain isn\'t in use any more, so nothing is read or saved in it: somebody went back to the one it was copied from.', 'Restart this gbrain serve, or the agent that has it open. Then it uses the brain that config.json names, and you can save this again.');
   if (ended === null || ended === BRAIN_IN_USE) throw stillStarting();
   const said = lastError(log);
   if (ended === BRAIN_NEWER) throw opError('config_error', `The rust-next engine can't read this brain: ${said?.message ?? 'a later gbrain wrote it, or a file in its folder is damaged. Nothing was changed'}.`, config.bin ? `If a later gbrain used it, use the program of that release or a later one, not ${config.bin}.` : 'If a later gbrain used it, update gbrain to that release or a later one.');
