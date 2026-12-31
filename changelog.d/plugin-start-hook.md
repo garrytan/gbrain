@@ -3,7 +3,7 @@
 ### Added
 - The gbrain plugin and its `gbrain-coding` and `gbrain-daily` variants now bring the start hook that `gbrain setup` writes, not only the per-turn hook. A new session starts with what GBrain has ready: core memory, what you worked on last and what needs you. Claude Code runs it right away. Codex runs it once you trust it in `/hooks`.
 - The start hook waits up to 4 seconds for the `gbrain serve` the plugin starts beside it, so the very first session gets it too. Without a brain it is done at once.
-- Where `gbrain setup`, `gbrain bootstrap` or a workspace already wires a start hook, the plugin's stays silent, so each session gets the help once. `--no-hooks` and `GBRAIN_HOOKS=0` turn it off as before.
+- Where `gbrain setup`, `gbrain bootstrap` or a workspace already wires a start hook, the plugin's stays silent, so each session gets the help once. That now also holds, for both hooks, after Claude Code rewrote its settings file without gbrain's marker. `--no-hooks` and `GBRAIN_HOOKS=0` turn it off as before.
 - `gbrain doctor` warns with `start_hook_missing` only for a plugin installed before this change, and names the update commands.
 
 ### Tests

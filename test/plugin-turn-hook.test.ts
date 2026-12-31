@@ -188,6 +188,21 @@ describe('plugin lane: one hook per event, rule only with a block', () => {
     });
   });
 
+  test('setup\'s hooks still win after Claude Code rewrote the settings file without gbrain\'s marker (#9505)', async () => {
+    for (const [event, subcommand] of [['SessionStart', 'session-start'], ['UserPromptSubmit', 'user-prompt']] as const) {
+      const b = box();
+      const wired = (command: string) => claudeSettings(b, { hooks: { [event]: [{ hooks: [{ type: 'command', command, timeout: 5 }] }] } });
+      await withEnv(b.env, async () => {
+        wired(buildClaudeHookCommand('/opt/gbrain', event, {}, '/home/x/.gbrain/hook-launcher/gbrain-hook'));
+        expect(pluginHookYields('claude-code', subcommand, b.root)).toBe(true);
+        wired(buildClaudeHookCommand('/opt/gbrain', event === 'SessionStart' ? 'UserPromptSubmit' : 'SessionStart', {}));
+        expect(pluginHookYields('claude-code', subcommand, b.root)).toBe(false);
+        wired(`other-tool hook ${subcommand}`);
+        expect(pluginHookYields('claude-code', subcommand, b.root)).toBe(false);
+      });
+    }
+  });
+
   test('a recorded `gbrain setup claude-code --no-hooks` turns the plugin hook off too, block or not', async () => {
     const b = box();
     claudeSettings(b);

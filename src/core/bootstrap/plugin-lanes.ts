@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexHookCensus, codexHookGroupRuns } from './codex-hooks.ts';
-import { classifyHarnessHook } from './hooks.ts';
+import { classifyHarnessHook, parseClaudeHookCommand } from './hooks.ts';
 import { isTurnRuleEntry } from '../setup/turn-hook.ts';
 import { isSkillResolverEntry } from '../setup/skill-resolver-lane.ts';
 import { claudeSetupPaths } from '../setup/claude-code.ts';
@@ -151,7 +151,8 @@ export function claudeAnyRegistrationExists(
  * (one consent for both lanes), or when another gbrain install lane
  * (`gbrain setup`, `gbrain bootstrap harness`, a workspace bootstrap) already
  * wires this hook subcommand for the harness, so the event fires once. Claude Code: any gbrain-marked or
- * harness-lane entry in the user settings or the cwd's .claude settings;
+ * harness-lane entry in the user settings or the cwd's .claude settings, or one
+ * with the command gbrain writes: Claude Code can drop the marker (#9505);
  * Codex: a setup or bootstrap group in CODEX_HOME/hooks.json that Codex runs
  * (trusted in config.toml and not disabled). A persona variant
  * (GBRAIN_PLUGIN, set by its manifest) also yields to an enabled plugin
@@ -182,7 +183,8 @@ export function pluginHookYields(harness: string, subcommand: string, cwd: strin
       if (!Array.isArray(groups)) continue;
       for (const g of groups) {
         const entries = (g as { hooks?: unknown })?.hooks;
-        if (Array.isArray(entries) && entries.some((e) => !isSkillResolverEntry(e) && (typeof (e as Record<string, unknown> | null)?.[GBRAIN_HOOK_MARKER_KEY] === 'string' || classifyHarnessHook(e, event, 'any') || isTurnRuleEntry(e)))) return true;
+        if (Array.isArray(entries) && entries.some((e) => !isSkillResolverEntry(e) && (typeof (e as Record<string, unknown> | null)?.[GBRAIN_HOOK_MARKER_KEY] === 'string' || classifyHarnessHook(e, event, 'any') || isTurnRuleEntry(e)
+          || parseClaudeHookCommand(String((e as { command?: unknown } | null)?.command ?? ''))?.subcommand === subcommand))) return true;
       }
     } catch { /* fail-open */ }
   }
