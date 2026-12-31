@@ -54,6 +54,8 @@ export interface HookHeartbeatEntry {
   shed_items?: number;
   brief_shed?: boolean;
   core_omitted?: boolean;
+  /** Session start found no serve of this machine's brain, and none ever ran (outcome stays ok); doctor counts these. */
+  no_serve?: boolean;
   /** Context-pressure notice: the fill percent when the notice fired (number only). */
   pressure_pct?: number;
   /** GST-5464: shadow-mode noise scrubber observation (boolean/count only, never content). */
@@ -101,7 +103,7 @@ export const HEARTBEAT_ALLOWED_KEYS = [
   'segment', 'inserted', 'duplicate', 'superseded', 'near_duplicate', 'dedup_vetoed', 'links', 'flush',
   'pattern', 'fingerprint', 'hint', 'core_chars', 'core_revision', 'pressure_pct',
   'shadow_would_skip', 'shadow_turn_id', 'shadow_active_rules', 'shadow_would_inject', 'shadow_degraded',
-  'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted',
+  'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted', 'no_serve',
 ] as const;
 
 /**
@@ -212,6 +214,7 @@ export async function writeHeartbeat(
       ...(entry.shed_items !== undefined ? { shed_items: entry.shed_items } : {}),
       ...(entry.brief_shed !== undefined ? { brief_shed: entry.brief_shed } : {}),
       ...(entry.core_omitted !== undefined ? { core_omitted: entry.core_omitted } : {}),
+      ...(entry.no_serve !== undefined ? { no_serve: entry.no_serve } : {}),
       // A seat reason carries its fixed recovery hint even when the writer did not attach one.
       ...((entry.hint ?? seatReasonHint(entry.reason)) !== undefined ? { hint: entry.hint ?? seatReasonHint(entry.reason) } : {}),
     });
