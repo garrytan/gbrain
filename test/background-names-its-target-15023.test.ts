@@ -74,6 +74,13 @@ for (const backend of testBackends()) describe(`--background keeps the target of
     expect(await jobs()).toEqual([]);
   });
 
+  test('a source or page whose name got lost is refused, not taken for all of them', async () => {
+    for (const args of [['--source-id', '--background'], ['--background', '--source-id'], ['--slug', '--background'], ['--background', '--slugs']]) {
+      await expect(quiet(() => runExtractConversationFacts(engine, ['--dry-run', ...args]))).rejects.toThrow('needs a value');
+    }
+    expect(await jobs()).toEqual([]);
+  });
+
   test.skipIf(backend !== 'pglite')('extract-conversation-facts --background runs inline', async () => {
     await quiet(() => runExtractConversationFacts(engine, ['--background', '--dry-run']));
     expect(await jobs()).toEqual([]);

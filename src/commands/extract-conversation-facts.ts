@@ -1484,6 +1484,11 @@ export function parseArgs(args: string[]): ParsedArgs {
     if (a === '--yes' || a === '-y') { out.yes = true; continue; }
     if (a === '--override-disabled') { out.overrideDisabled = true; continue; }
     if (a === '--include-cron') { const c = parseIncludeCronFlag(args, i); if (c.error) { out.error = c.error; return out; } out.includeCron = c.value; i += c.consume; continue; }
+    if ((a === '--slug' || a === '--slugs' || a === '--source-id') && (args[i + 1] === undefined || args[i + 1]!.startsWith('--'))) {
+      // A name that got lost must not turn one page or source into all of them.
+      out.error = `${a} needs a value.`;
+      return out;
+    }
     if (a === '--slug') { out.slug = args[++i]; continue; }
     if (a === '--slugs') { out.slugs = (args[++i] ?? '').split(',').map(s => s.trim()).filter(Boolean); continue; }
     if (a === '--grammar') {
