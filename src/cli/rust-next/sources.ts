@@ -8,14 +8,15 @@ import type { GBrainConfig } from '../../core/config.ts';
 import { gitChildEnv } from '../../core/git-env.ts';
 import { cloneRepo, parseRemoteUrl } from '../../core/git-remote.ts';
 import { opError } from '../../core/ops/contract.ts';
-import { googleSettings } from '../../core/rust-next/google-settings.ts';
+import { parseGoogleSourceConfig } from '../../core/google/source-config.ts';
+import { configThere, googleSettings, lacksHere, notAddedYet, refusedHere } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { isValidSourceId } from '../../core/source-id.ts';
 import { resolveSourceIdEngineFree } from '../../core/source-resolver.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { ask, rustNextConfig, type RustNextConfig } from './client.ts';
 import { embedLater } from './embed.ts';
-import { googleLines, googleSources, notAddedHere, syncGoogle } from './google.ts';
+import { googleLines, googleSources, syncGoogle } from './google.ts';
 
 interface Health {
   pushes?: boolean; not_pushed_because?: string | null; trouble?: string | null; waits_for_a_person?: Record<string, string>; held_saves?: number;
@@ -258,6 +259,17 @@ const SAME_ANYWAY = {
   takes: ['--timeout', '--hard-deadline', '--lanes', '--workers', '--concurrency', '--parallel', '--max-sources', '--max-age'],
   has: ['--no-hard-deadline', '--yes', '--foreground', '--no-delegate', '--no-lanes', '--serial', '--no-bulk', '--no-schema-pack', '--no-extract', '--retry-failed', '--reset-checkpoint', '--acknowledge-managed', '--break-lock', '--force-break-lock'],
 };
+
+/** `notAddedYet`, and for a source that `gbrain sources add` refuses, why it does and what else its owner can do. */
+export async function notAddedHere(gbrain: GBrainConfig, config: RustNextConfig, sources: Array<{ id: string; archived: boolean }>): Promise<Array<{ id: string; says: string }>> {
+  const all = notAddedYet(gbrain, config.dir, sources);
+  for (const one of all) {
+    // silent-read-ok: this only words a reminder, which never makes a sync or the doctor fail. An engine that doesn't answer is reported by those.
+    const lacks = await ask(config, { op: 'filled', source: one.id, of: [] }).then(({ filled }) => lacksHere(parseGoogleSourceConfig(configThere((filled as { was: { config?: unknown } | null }).was?.config), '')), () => '');
+    if (lacks) one.says = refusedHere(one.id, lacks);
+  }
+  return all;
+}
 
 export async function runRustNextSync(gbrain: GBrainConfig, args: string[]): Promise<void> {
   if (needsHelp(args)) { process.stdout.write(SYNC_HELP); return; }

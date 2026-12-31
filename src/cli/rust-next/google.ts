@@ -30,7 +30,7 @@ import { parseMarkdown, serializeMarkdown } from '../../core/markdown.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { acquirePageLock } from '../../core/page-lock.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../../core/persistence/content-author-schema.ts';
-import { configThere, googleSettings, googleSettingsFile, ID_KEY, lacksHere, notAddedYet, purgedItem, refusedHere, savedItems, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
+import { configThere, googleSettings, googleSettingsFile, ID_KEY, lacksHere, purgedItem, savedItems, type GoogleRun, type GoogleSettings, type GoogleSoFar, type Waiting } from '../../core/rust-next/google-settings.ts';
 import { rustNextRefusal } from '../../core/rust-next/refusal.ts';
 import { execFileSync } from '../../core/spawn.ts';
 import { massReconcileAllowed } from '../../core/sync-reconcile.ts';
@@ -449,17 +449,6 @@ export function googleLines(ran: GoogleRun | undefined): string[] {
 }
 
 const TUNING = ['--history-days', '--future-days', '--calendar-id', '--contacts-dir'];
-
-/** `notAddedYet`, and for a source that `gbrain sources add` refuses, why it does and what else its owner can do. */
-export async function notAddedHere(gbrain: GBrainConfig, config: RustNextConfig, sources: Array<{ id: string; archived: boolean }>): Promise<Array<{ id: string; says: string }>> {
-  const all = notAddedYet(gbrain, config.dir, sources);
-  for (const one of all) {
-    // silent-read-ok: this only words a reminder, which never makes a sync or the doctor fail. An engine that doesn't answer is reported by those.
-    const lacks = await ask(config, { op: 'filled', source: one.id, of: [] }).then(({ filled }) => lacksHere(parseGoogleSourceConfig(configThere((filled as { was: { config?: unknown } | null }).was?.config), '')), () => '');
-    if (lacks) one.says = refusedHere(one.id, lacks);
-  }
-  return all;
-}
 
 /** A Google source that came with a moved brain: its settings, how far that brain had read, and a line for each page. Null if it isn't one. */
 async function movedHere(config: RustNextConfig, source: string): Promise<{ settings: GoogleSettings; items: Item[] } | null> {
