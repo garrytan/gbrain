@@ -30911,7 +30911,8 @@ var PRESSURE_CONFIG_KEYS = {
   contextWindow: "memory.pressure.context_window"
 };
 var PRESSURE_DEFAULT_WARN_RATIO = 0.8;
-var TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+var TRANSCRIPT_PIECE_BYTES = 256 * 1024;
+var TRANSCRIPT_PIECE_MAX_BYTES = 16 * 1024 * 1024;
 function parseBool(raw) {
   const v = raw?.trim().toLowerCase();
   if (v === "true" || v === "1" || v === "on" || v === "yes")
