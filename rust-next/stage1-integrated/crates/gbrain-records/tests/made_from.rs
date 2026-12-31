@@ -125,6 +125,27 @@ fn a_page_saved_without_a_mark_is_closed_by_its_origin() {
 
 /// Its text isn't the new page's, whatever that one says and whoever saved it.
 #[test]
+fn everything_it_was_made_from_is_named_whether_it_closes_it_or_not() {
+    let b = brain("made-from-lineage");
+    let [one, two] = ["one", "two"].map(|slug| b.save_page(&put(slug, json!({ "visibility": "private" }))));
+    let digest = b.save_page(&put("digest", from(&json!(["one", "two"]))));
+    let note = b.save_page(&put("note", from(&"one".into())));
+    let event = b.save_page(&of_kind("event", "event", event_of("note")));
+    let atom = b.save_page(&of_kind("atom", "atom", json!({ "source_slug": "two", "derived_from": "note", "visibility": "private" })));
+    let concept = b.save_page(&concept_from("atom"));
+    let nowhere = b.save_page(&of_kind("event", "nowhere", event_of("never-there")));
+    let all = || {
+        let now = b.now();
+        [digest, event, concept, nowhere].map(|p| now.unchecked().lineage(p).unwrap())
+    };
+    let is = [vec![one, two, digest], vec![one, note, event], vec![one, two, note, atom, concept], vec![nowhere]].map(BTreeSet::from_iter);
+    assert_eq!(all(), is);
+    b.open(one);
+    assert_eq!(all(), is);
+    b.save(&Change::DeletePage { source: "s".into(), slug: "one".into(), at: "2026-03-01T00:00:00Z".into() });
+    assert_eq!(all(), is);
+}
+#[test]
 fn a_new_page_with_the_name_of_a_deleted_private_one_opens_nothing() {
     let b = brain("name-again");
     b.put("call", json!({ "visibility": "private" }));
