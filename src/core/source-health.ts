@@ -406,14 +406,23 @@ async function chunkCountsBySource(engine: BrainEngine): Promise<Map<string, Chu
   const { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
   const active = await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true });
   const col = quoteIdentifier(active.name);
+  // Chunks minus the ones without a vector: both counts come from an index alone. Looking at each chunk for its vector
+  // reads the whole table, the largest of a brain. Only the default column has an index of its missing vectors.
+  const perPage = active.name === 'embedding'
+    ? `SELECT n.page_id, sum(n.chunks) AS chunks, sum(n.embedded) AS embedded
+         -- chunk-visibility-ok: counts stored rows and returns no text, like the statement below
+         FROM (SELECT page_id, count(*) AS chunks, count(*) AS embedded FROM content_chunks GROUP BY page_id
+               UNION ALL SELECT page_id, 0, -count(*) FROM content_chunks WHERE embedding IS NULL GROUP BY page_id) n
+        GROUP BY n.page_id`
+    : `SELECT cc.page_id, count(*) AS chunks, count(*) FILTER (WHERE cc.${col} IS NOT NULL) AS embedded
+         FROM content_chunks cc GROUP BY cc.page_id`;
   const rows = await engine.executeRaw<{ source_id: string } & Record<'total' | 'embedded' | 'eligible' | 'eligible_embedded', number>>(
     `SELECT f.source_id,
             sum(c.chunks)::int AS total,
             sum(c.embedded)::int AS embedded,
             COALESCE(sum(c.chunks) FILTER (WHERE f.embeddable), 0)::int AS eligible,
             COALESCE(sum(c.embedded) FILTER (WHERE f.embeddable), 0)::int AS eligible_embedded
-       FROM (SELECT cc.page_id, count(*) AS chunks, count(*) FILTER (WHERE cc.${col} IS NOT NULL) AS embedded
-               FROM content_chunks cc GROUP BY cc.page_id) c
+       FROM (${perPage}) c
       CROSS JOIN LATERAL (SELECT p.source_id, ${embeddablePageFilter('p')} AS embeddable
                             FROM pages p WHERE p.id = c.page_id AND p.deleted_at IS NULL OFFSET 0) f
       GROUP BY f.source_id`,

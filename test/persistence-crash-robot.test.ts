@@ -275,6 +275,38 @@ describe('injected session drops', () => {
     });
   }, 120_000);
 
+  // #7651, runs 51806452335 and 52981737742 (seed 5105, pooler_disconnect): a `remember` whose session dropped committed
+  // between the check's page read and its row reads, so the old page was compared with the new row.
+  test('a fact committed between the page read and the row reads is no drift; a page and row of one revision that differ still are', async () => {
+    await robotBrain(async ({ world }) => {
+      const source = world.remotes[0].sourceId;
+      const model = new ReferenceModel(world);
+      const put = descriptor('put', 'put_page', 'local', source, { slug: 'notes/alpha', content: pageBody('notes/alpha', 'mk-put0') });
+      const fact = descriptor('fact', 'remember', 'local', source, { fact: 'Alpha fact mk-fact0', entity: 'notes/alpha' });
+      world.descriptors = new Map([put, fact].map(d => [d.id, d]));
+      model.beginStep(false);
+      await model.observe(put, await executeOp(world, put));
+      const readPage = model.readPage.bind(model);
+      let late: Awaited<ReturnType<typeof executeOp>> | undefined;
+      model.readPage = async (actor, from, slug) => {
+        const page = await readPage(actor, from, slug);
+        if (!late && slug === 'notes/alpha' && from === source) late = await executeOp(world, fact);
+        return page;
+      };
+      await model.checkGlobal('during the late remember');
+      expect(late?.status).toBe('committed');
+      expect(model.violations).toEqual([]);
+      model.beginStep(false);
+      await model.observe(fact, late!);
+      model.readPage = async (actor, from, slug) => {
+        const page = await readPage(actor, from, slug);
+        return page && { ...page, content: String(page.content).replaceAll('Alpha fact mk-fact0', 'Alpha fact nobody wrote') };
+      };
+      await model.checkGlobal('a page that never held the row');
+      expect(model.violations.map(v => v.class)).toContain('projection_drift');
+    });
+  }, 120_000);
+
   // #7651: a projection check whose page read failed compared an empty fence with the fact rows and reported
   // projection_drift (seed 5105, pooler_disconnect). A failed read of a live page is a read failure, never an empty page.
   test('a failed page read in the projection check is a read failure with its error, not projection drift', async () => {
