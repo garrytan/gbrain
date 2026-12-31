@@ -110,6 +110,8 @@ attempt. It lists every failing test identity (lane, file, test, arm) and, per
 file, how many tests executed, failed and were skipped. It is `complete` only
 when every lane's receipts are valid (no killed shard, truncated report, receipt
 from a later attempt than the manifest's own, or lane that executed nothing without a declared skip row).
+A run whose [fast pass](ci-event-parity.md#fast-pass-first) failed never started the unit shards: its manifest lists
+the fast files that failed and is not `complete`.
 
 nightly-watch also reads the failing jobs' annotations. A manifest or annotation
 that cannot be read, or a manifest from another SHA or attempt, is incomplete

@@ -144,13 +144,19 @@ export const keptMarkSql = (alias: string) => `encode(sha256(convert_to(${alias}
 export const keptPageSql = (alias: string) => `COALESCE((SELECT kept_in.config->'${KEPT_CONTACT_PAGES}' @> to_jsonb(${keptMarkSql(alias)}) FROM sources kept_in WHERE kept_in.id = ${alias}.source_id), false)`;
 
 const isContact = (item: Frontmatter) => item.google_contact_id != null || item.apple_contact_id != null;
+/** SQL: a connector wrote the page, also when somebody has changed it since. */
+export const onceConnectorTextSql = (alias: string) => `(${connectorTextSql(alias)} OR EXISTS (SELECT 1 FROM page_versions once_of WHERE once_of.page_id = ${alias}.id AND ${connectorOriginSql('once_of')}))`;
+type ItemPage = { slug: string; type: string; title: string; frontmatter: unknown; text: boolean; kept?: boolean };
+
+/** Whether that is certain: a contact's name on a page doesn't say who made it. */
+export const isSurelyPageOfItem = (page: ItemPage, item: Frontmatter): boolean => page.text || !!page.kept && item.google_contact_id != null || ITEM_IDS.some(key => endsInHashOf(page.slug, item[key])) || !isContact(item) && isPageOfItem(page, item);
 
 /**
  * Whether a page that names the item in `item` (`{ event_id: … }`) is the page a connector made for it. Anybody may put an item's id on
  * a page of their own, so its text is a connector's, its name is one a connector gives this item, whoever edited it since, or it is `kept` (`keptPageSql`).
  * `contactsDir` limits what only a contact's name says to the pages in that folder.
  */
-export function isPageOfItem(page: { slug: string; type: string; title: string; frontmatter: unknown; text: boolean; kept?: boolean }, item: Frontmatter, contactsDir?: string): boolean {
+export function isPageOfItem(page: ItemPage, item: Frontmatter, contactsDir?: string): boolean {
   if (page.text || page.kept && item.google_contact_id != null || ITEM_IDS.some(key => endsInHashOf(page.slug, item[key]))) return true;
   if (isContact(item)) {
     const { aliases, emails } = headerOf(page.frontmatter);

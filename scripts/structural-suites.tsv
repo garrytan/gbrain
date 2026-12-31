@@ -386,7 +386,7 @@ test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
 test/scripts/ci-doc-deletion-guard.test.ts	workflow contract (.github/workflows/fix-wave-gate.yml)	3	readFileSync
 test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
 test/scripts/ci-fast-pass.test.ts	fast file selection	3	readFileSync
-test/scripts/ci-fast-pass.test.ts	fast pass in test.yml	7	readFileSync
+test/scripts/ci-fast-pass.test.ts	fast pass in test.yml	8	readFileSync
 test/scripts/ci-fast-pass.test.ts	the unit shards still run every file	1	readFileSync
 test/scripts/ci-gates.test.ts	CI execution evidence	11	readFileSync
 test/scripts/ci-gates.test.ts	test:full exit status	0	readFileSync

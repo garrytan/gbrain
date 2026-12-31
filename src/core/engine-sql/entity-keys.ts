@@ -38,27 +38,30 @@ export interface EntityKeyRowsOpts {
   collapsed?: boolean;
 }
 
+/**
+ * The identity groups are read once, for the pages of this answer. Joined into the page scan, PostgreSQL compared each
+ * page of the type with every group in the brain, because it expects a handful of pages to pass these conditions.
+ */
 export async function listEntityKeyRows(exec: LegacyUnscopedRead, opts: EntityKeyRowsOpts): Promise<EntityKeyRow[]> {
   const members = opts.members ?? null;
   const tokens = opts.tokens ?? null;
   const { rows } = await exec.run<{ source_id: string; slug: string; title: string | null; type: string; keys: unknown; page_id: number; generation: number | string;
     created_at: string; entity_id: string | null; established_by: string | null }>(sqlFragment`
+    WITH page AS MATERIALIZED (
     SELECT p.source_id, p.slug, p.title, p.type, p.id AS page_id, p.generation, to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-           ei.entity_id, ei.established_by,
            COALESCE((SELECT jsonb_object_agg(k.key, p.frontmatter -> k.key)
                        FROM unnest(${opts.keys}::text[]) AS k(key)
                       WHERE p.frontmatter -> k.key IS NOT NULL), '{}'::jsonb) AS keys
       FROM pages p
       JOIN sources s ON s.id = p.source_id
-      LEFT JOIN entity_identities ei ON ei.source_id = p.source_id AND ei.page_id = p.id
      WHERE p.deleted_at IS NULL
        AND s.archived IS NOT TRUE
        AND p.type = ANY(${opts.types}::text[])
        AND (CASE WHEN ${opts.collapsed === true}::boolean
               THEN p.frontmatter -> 'dedupe_collapse' IS NOT NULL AND btrim(COALESCE(p.frontmatter ->> 'merged_into', '')) <> ''
               ELSE NOT ${trustedSql(retiredPageSql('p'))} END)
-       AND (${members === null}::boolean OR (p.source_id, p.slug) IN (
-             SELECT * FROM unnest(${(members ?? []).map(m => m.source_id)}::text[], ${(members ?? []).map(m => m.slug)}::text[])))
+       ${members ? sqlFragment`AND p.id = ANY(ARRAY(SELECT q.id FROM unnest(${members.map(m => m.source_id)}::text[], ${members.map(m => m.slug)}::text[]) AS m(source_id, slug)
+             JOIN pages q ON q.source_id = m.source_id AND q.slug = m.slug))` : sqlFragment``}
        AND (${tokens === null}::boolean OR EXISTS (
              SELECT 1 FROM unnest(${tokens?.fields ?? []}::text[]) AS f(key)
              CROSS JOIN LATERAL jsonb_array_elements_text(CASE jsonb_typeof(p.frontmatter -> f.key)
@@ -75,7 +78,12 @@ export async function listEntityKeyRows(exec: LegacyUnscopedRead, opts: EntityKe
             WHERE t.form = ANY(${tokens?.values ?? []}::text[])))
        AND (p.source_id, p.slug) > (${opts.after?.source_id ?? ''}::text, ${opts.after?.slug ?? ''}::text)
      ORDER BY p.source_id, p.slug
-     LIMIT ${opts.limit}::int`);
+     LIMIT ${opts.limit}::int),
+    grp AS MATERIALIZED (SELECT jsonb_object_agg(ei.source_id || ' ' || ei.page_id, jsonb_build_array(ei.entity_id, ei.established_by)) AS of_page
+      FROM entity_identities ei WHERE ei.page_id = ANY(ARRAY(SELECT page_id FROM page)))
+    SELECT page.*, (SELECT of_page FROM grp) -> (page.source_id || ' ' || page.page_id) ->> 0 AS entity_id,
+           (SELECT of_page FROM grp) -> (page.source_id || ' ' || page.page_id) ->> 1 AS established_by
+      FROM page ORDER BY page.source_id, page.slug`);
   return rows.map(r => ({ source_id: r.source_id, slug: r.slug, title: r.title, type: r.type,
     keys: (typeof r.keys === 'string' ? JSON.parse(r.keys) : r.keys ?? {}) as Record<string, unknown>,
     page_id: Number(r.page_id), generation: Number(r.generation), created_at: String(r.created_at),
