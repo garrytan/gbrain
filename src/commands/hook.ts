@@ -549,6 +549,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
   let composedCore: typeof coreBox.core = null;
   let startup = false;
   let sessionId = 'unknown';
+  let neverServed = false;
 
   try {
     const j = await readStdinJson(io, 250);
@@ -629,6 +630,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           clientTimeoutMs: io.serveAnswerTimeoutMs ?? budgets.contextPackClientMs,
         });
         serveNotReady = res.serveNotReady;
+        neverServed = res.neverServed === true;
         if (res.ipcUnavailable && outcome === 'ok') { outcome = 'degraded'; reason = 'ipc_unavailable'; }
         const pack = res.pack;
         Object.assign(pack6, firstSessionPackOutcome(res), res.retried ? { retried: true } : {});
@@ -705,6 +707,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
         }
       : {}),
     ...(coreOmitted ? { core_omitted: true } : {}),
+    ...(neverServed ? { no_serve: true } : {}),
   });
   return 0;
 }
@@ -1806,6 +1809,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
   };
 
   let sessionId = 'unknown';
+  let neverServed = false;
   let ws: string | undefined;
   let segmentMode: string | undefined;
   // Apply-LAST reasons: entries here describe something other than THIS

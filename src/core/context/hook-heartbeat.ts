@@ -54,6 +54,8 @@ export interface HookHeartbeatEntry {
   shed_items?: number;
   brief_shed?: boolean;
   core_omitted?: boolean;
+  /** Session start found no serve of this machine's brain, and none ever ran (outcome stays ok); doctor counts these. */
+  no_serve?: boolean;
   /** Context-pressure notice: the fill percent when the notice fired (number only). */
   pressure_pct?: number;
   /** GST-5464: shadow-mode noise scrubber observation (boolean/count only, never content). */

@@ -4264,6 +4264,7 @@ facts --retry-model
 repair --skip
 init --parked-code
 autopilot --repo
+setup --port
 book-mirror --timeout-ms
 embed --stale
 maintain --max-jobs
@@ -6741,6 +6742,7 @@ book-mirror --slug
 status --no-embed
 doctor --no-gpg-sign
 google --migrate-only
+sync --port
 reinit-pglite --key
 features --non-interactive
 init --restart-only
