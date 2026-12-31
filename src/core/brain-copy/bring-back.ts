@@ -71,8 +71,11 @@ const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 /** What the brain there says of itself. Each reads its list from the beginning, as often as it's asked. */
 export interface There {
   changes: () => AsyncIterable<Change>;
-  /** What every name means there, changed or not: number, source, name, whether it's deleted, whether only its owner reads it, and its `visibility`. It can be the owner's alone without saying so: for what it was made from. */
-  pages: () => AsyncIterable<[number, string, string, boolean, boolean, unknown]>;
+  /**
+   * What every name means there, changed or not: number, source, name, whether it's deleted, whether only its owner reads it, and its `visibility`. It can be the owner's alone
+   * without saying so, for what it was made from. Then the last are the numbers of all pages for which it is, and 0 is one that isn't found there any more.
+   */
+  pages: () => AsyncIterable<[number, string, string, boolean, boolean, unknown, (number[] | null)?]>;
   /** The numbers of its private facts. */
   privateFacts: () => AsyncIterable<number>;
   /** Everything that was forgotten there. Of the words it has only a print. */

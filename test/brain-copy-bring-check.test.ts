@@ -26,7 +26,7 @@ beforeAll(async () => {
 afterAll(() => engine.disconnect());
 
 const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); await readHonorAliases(tx); return what(tx); }), { readOnly: true });
-type Named = [number, string, string, boolean, boolean, unknown];
+type Named = [number, string, string, boolean, boolean, unknown, (number[] | null)?];
 const PAGES = 100_000;
 
 /** The brain there is as this one, but for what a test changes. */
@@ -64,6 +64,15 @@ test('what is private there is closed here, and named if that fails', async () =
   expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'notes/long' }]))).toMatchObject([{ open: false }]);
   expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'companies/acme-example' }]))).toMatchObject([{ open: false }]);
   expect(await reading(tx => openFacts(tx, [Number(open!.id)]))).toEqual([]);
+});
+
+test('a page that is closed there only with another gets no mark here while neither was changed there', async () => {
+  const slugs = ['made/one', 'made/two', 'made/three'];
+  const [one, two, three] = (await engine.executeRaw<{ id: number }>(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) SELECT 'default', s, 'note', s, 'Something.', '', '{}' FROM unnest($1::text[]) WITH ORDINALITY AS n(s, i) ORDER BY i RETURNING id`, [slugs])).map(p => Number(p.id));
+  const by = new Map([[one!, [7001]], [two!, [7001, 7002]], [three!, [0]]]);
+  const notes = await hold(pages => pages.map((p): Named => (by.has(p[0]) ? [p[0], p[1], p[2], p[3], true, null, by.get(p[0])!] : p)), [{ number: 7002, gone: true }]);
+  expect(notes.map(({ name, what }) => [name, what])).toEqual([['default/made/two', 'note'], ['default/made/three', 'note']]);
+  expect((await reading(tx => pagesNamed(tx, slugs.map(slug => ({ source: 'default', slug }))))).filter(p => p.open).map(p => p.slug)).toEqual(['made/one']);
 });
 
 test('an older text that isn\'t here is named, and one that was private there is closed', async () => {

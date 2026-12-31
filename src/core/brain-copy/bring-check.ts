@@ -41,9 +41,15 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
   const lost = (name: string, how: string) => out.push({ name, how, what: 'lost' });
   const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 
+  let changed: Set<number> | undefined;
+  /** Neither this page nor any for which it is closed there was changed since the move. So this brain opens it to nobody who didn't have it here before: it goes by other labels than the engine. */
+  const isAsBefore = async (number: number, by: number[]) => {
+    if (!changed) { changed = new Set([0]); for await (const c of there.changes()) changed.add(c.number); }
+    return ![number, ...by].some(p => changed!.has(p));
+  };
   const matched = new Set<number>();
   for await (const some of batches(there.pages())) {
-    const names = some.map(([, source, slug, deleted, isPrivate]) => ({ source, slug, deleted, isPrivate }));
+    const names = some.map(([number, source, slug, deleted, isPrivate, , by]) => ({ number, source, slug, deleted, isPrivate, by }));
     const here = new Map((await reading(tx => pagesNamed(tx, names))).map(p => [nameOf(p), p]));
     const closed: Awaited<ReturnType<typeof pagesNamed>> = [];
     for (const page of names) {
@@ -53,8 +59,9 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
       if (!p) { lost(nameOf(page), 'it is missing'); continue; }
       if (p.deleted && !page.deleted) lost(nameOf(page), 'it is deleted here');
       if (!p.deleted && page.deleted && !p.hidden) lost(nameOf(page), 'it is deleted there');
-      if (!page.isPrivate || !p.open) continue;
+      if (!page.isPrivate || !p.open || page.by?.length && await isAsBefore(page.number, page.by)) continue;
       closed.push(p);
+      if (page.by) out.push({ name: nameOf(page), how: 'on the Rust engine only the owner of the brain read it, because of a page that it was made from. Here it would be open, so it is marked private now', what: 'note' });
     }
     await closePages(engine, closed.map(p => p.id));
     if (closed.length) for (const p of await reading(tx => pagesNamed(tx, closed))) if (p.open) lost(nameOf(p), 'it is private there and open here');

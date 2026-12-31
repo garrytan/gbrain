@@ -125,6 +125,30 @@ fn a_page_saved_without_a_mark_is_closed_by_its_origin() {
 
 /// Its text isn't the new page's, whatever that one says and whoever saved it.
 #[test]
+fn every_page_that_closes_it_is_named() {
+    let b = brain("made-from-by");
+    let [one, two] = ["one", "two"].map(|slug| b.save_page(&put(slug, json!({ "visibility": "private" }))));
+    let digest = b.save_page(&put("digest", from(&json!(["one", "open", "two"]))));
+    let note = b.save_page(&put("note", from(&"one".into())));
+    let event = b.save_page(&of_kind("event", "event", event_of("note")));
+    let atom = b.save_page(&of_kind("atom", "atom", json!({ "source_slug": "two", "visibility": "world" })));
+    let concept = b.save_page(&concept_from("atom"));
+    let nowhere = b.save_page(&of_kind("event", "nowhere", event_of("never-there")));
+    let unsaid = b.save_page(&of_kind("atom", "unsaid", json!({})));
+    let by = |page: u64| {
+        let now = b.now();
+        let r = now.unchecked();
+        r.closed_by(page, &r.get::<Page>(page, 0).unwrap().unwrap()).unwrap().into_iter().collect::<BTreeSet<_>>()
+    };
+    assert_eq!(by(digest), BTreeSet::from([one, two]));
+    assert_eq!(by(event), BTreeSet::from([one, note]));
+    assert_eq!(by(concept), BTreeSet::from([two, atom]));
+    assert_eq!((by(nowhere), by(unsaid)), (BTreeSet::from([0]), BTreeSet::from([unsaid])));
+    b.open(one);
+    b.open(two);
+    assert_eq!([digest, event, concept].map(by), [(); 3].map(|()| BTreeSet::new()));
+}
+#[test]
 fn a_new_page_with_the_name_of_a_deleted_private_one_opens_nothing() {
     let b = brain("name-again");
     b.put("call", json!({ "visibility": "private" }));
