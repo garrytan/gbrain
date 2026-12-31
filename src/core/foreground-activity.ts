@@ -28,6 +28,9 @@ export function beginForegroundRequest(now: () => number = Date.now): () => void
   };
 }
 
+/** Whether a foreground request is being answered right now (the sync's loops give way to it, sync-yield.ts). */
+export const foregroundBusy = (): boolean => inFlight > 0;
+
 /** A window check: each call says whether a foreground request is running now or ran since the previous call (or since the window opened). */
 export function foregroundWindow(now: () => number = Date.now): () => boolean {
   let since = now();
