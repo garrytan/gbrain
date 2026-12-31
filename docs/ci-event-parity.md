@@ -34,6 +34,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `test.yml` | `enumeration-census-tests` on pull requests that aren't doc-only | Named exception ([below](#enumeration-and-census-tests)): pull requests only, an early copy of files the unit shards already run | The full-ci dispatch, every push to master, the merge queue and the nightly Test schedule run every one of these files in the unit shards |
 | `e2e.yml` | No `pull_request` trigger | Named exception ([below](#full-ci-on-pull-requests)) | The full-ci dispatch on the head before merge (merge-train requires `e2e-full-suite`), every push to master, the merge queue and the nightly E2E schedule |
 | `test.yml` | `unit-suite-gate`: every event; named `unit-suite-not-run` on a pull request that changes more than changelog entries or release stamps and on a scoped dispatch | Named exception ([below](#unit-suite-gate)) | The full-ci dispatch on the head, every push to master, the merge queue and the nightly Test schedule |
+| `test.yml` | `fast-pass` and `fast-pass-gate`: a full-profile manual dispatch only; every expensive lane waits for the gate, and `full_after_fast_failure` skips the pass | Named exception ([below](#fast-pass-first)): an early copy of files the unit shards already run, never a reduced suite; pull requests, pushes, the merge queue, the nightly and the diagnostic dispatches start every lane as before | Every push to master, the merge queue and the nightly Test schedule run every file in the unit shards |
 | `test.yml`, `e2e.yml` | A push to master skips its full lanes when it reuses a passed full-suite run of its exact tree | Named exception ([below](#master-push-reuse)) | The reused run (same tree, full profile); schedules never reuse |
 | `persistence-validation.yml` | `convergence` selected on pull requests by `scripts/ci-convergence-scope.sh` (test.yml `changes`; never by `package.json` alone) | Named exception | Every merge-queue run and every push to master; the nightly cell runs in `convergence-nightly.yml` |
 | `openclaw-skill-resolver-bench.yml` | The skill-resolver plugin's labelled-set bench in a real OpenClaw gateway (`scripts/bench/openclaw-skill-resolver-real.ts`), idle and loaded: dispatch only (run by hand after a resolver change), reports numbers and gates nothing | Named exception | Itself (a manual dispatch) |
@@ -207,6 +208,70 @@ input starts them. On the nightly the two darwin cells count, so a failure opens
 an issue. A red advisory cell still shows on the run: read it before landing a
 change to native, lock or OpenClaw code. Every other native cell always gates.
 `test/scripts/macos-runner-events.test.ts` checks which cells are advisory.
+
+## Fast pass first
+
+A full-profile manual run of `test.yml` (a `workflow_dispatch`, which is what
+`full-ci.yml` dispatches and what a developer sends to offload the suite) starts
+with a fast pass. The fast pass is the set of unit files whose mined shard
+weight is under 2,000 ms: the same frozen weights the unit shards partition
+with, from the run's `shard-weights` artifact
+(`scripts/ci-fast-pass.ts`, `FAST_PASS_CUTOFF_MS`). It runs `fast-pass`, 16 jobs
+of one shard each on 4 vCPUs, and `fast-pass-gate`, which fails the run when the
+fast pass failed or was cancelled. Every expensive lane — the `test` unit
+shards, `serial-tests`, `slow-brainbench-e2e`, `brainbench`,
+`slow-entity-resolve-perf`, `admin-browser`, `shared-skills-compatibility` and
+`persistence-validation` (the PostgreSQL arms) — has `fast-pass-gate` in its
+`needs`, so a red fast pass starts none of them and the run ends red: the gate
+fails, those lanes are skipped, and `test-status`, `full-suite` and
+`unit-suite-gate` each already treat a skipped or failed need as a failure.
+
+Nothing is skipped. The unit shards still run every file, fast ones included, so
+coverage, the executed-test receipts and the required-test checks are unchanged;
+the fast pass is an early copy of the same files, and its own receipts are not
+counted. Cheap safety lanes — `gitleaks`, `dependency-audit`, `verify`,
+`typecheck` — start immediately as they do today, so a type error or a leaked
+secret still reports at once.
+
+**Why these files.** In the replay of 58 failed full runs that produced this
+design, the unit files under 2 s would have turned 54 of them red using about 2%
+of all test time. In the timing run, 4,309 of 7,126 unit files were under 2 s
+and made up about 4% of unit time (about 40 minutes of file time).
+
+**Why 16 shards.** About 2,280 s of file time over 16 shards is about 143 s a
+shard, plus about 90 s of setup tool — under four minutes of wall clock on the
+run's critical path. 8 shards put about 6.3 minutes there; 24 would take it to
+about 3.1 minutes for more runner time than the lane is worth.
+
+**What the fast pass does when it cannot tell.** A file the weights do not name
+is never fast (a file with no weight is an unknown cost, not a small one). When
+the weights are missing or empty, or no file is under the cutoff, the pass runs
+nothing, says so in the job summary and lets the full suite proceed.
+
+**When the fast pass fails.** `fast-pass-gate` names the failure in the job
+summary: the tests that failed are in the job summary of each `fast pass (N/16)`
+job, its log is the `fast-pass-log-N` artifact, and the full suite was not
+started. To see every failure in one run instead,
+dispatch with the `full_after_fast_failure` input (`gh workflow run test.yml
+--ref <branch> -f full_after_fast_failure=true`). It is off by default and skips
+`fast-pass` altogether, so the lanes start as they always have; the gate still
+runs and reports success because the pass was deliberately skipped.
+
+**When a shard never reached its tests.** A checkout that stalls twice fails its
+shard, and because the lanes wait for all 16 shards, that one shard stops the
+whole run: it ends red with none of the eight lanes started. Re-run the failed
+jobs (`gh run rerun <run> --failed`): GitHub runs that shard again and then
+every job that depends on it, so the gate and the lanes start in the next
+attempt and the other 15 shards are not repeated.
+
+**Events.** The fast pass and its gate are a full-profile manual dispatch only.
+`pull_request` (the cheap tier), `push`, `merge_group`, `schedule` and the
+diagnostic dispatches (`native_only`, `race_hunt`, `stress_*`) schedule their
+lanes exactly as they do today, and the gate is skipped there, which their
+conditions accept. `scripts/ci-fast-pass.ts` and
+`test/scripts/ci-fast-pass.test.ts` cover the selection, the no-weights
+fallback, and that a failed or cancelled fast pass can never yield a green full
+run.
 
 ## Unit suite gate
 
