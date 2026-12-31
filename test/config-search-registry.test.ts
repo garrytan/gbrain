@@ -40,6 +40,7 @@ const DIRECTLY_READ_SINGLETONS = [
   'search.adaptive_return_min_keep',
   'search.vector_legacy_guard',              // search/vector-legacy-guard.ts via loadConfigWithEngine
   VECTOR_HALFVEC_INDEX_KEY,                  // search/vector-halfvec-index.ts via loadConfigWithEngine
+  'search.vector_bits_index',                // search/vector-bits-index.ts (postgres-engine/vector-bits-build.ts)
   'search.hnsw_iterative_scan',              // search/hnsw-iterative-scan.ts via loadConfigWithEngine
   'search.cjk_keyword_deadline_ms',          // search/cjk-keyword-deadline.ts via loadConfigWithEngine
   'search.keyword_statement_timeout_ms',     // postgres-engine/keyword-statement-timeout.ts (engine.getConfig once per connection) + loadConfigWithEngine
