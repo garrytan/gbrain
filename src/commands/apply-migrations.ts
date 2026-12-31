@@ -47,6 +47,7 @@ import {
 import { owedConflicts } from '../core/shared-skills/migration-host-work.ts';
 import type { SharedMigrationReport } from '../core/shared-skills/migration.ts';
 import { clearRepoPathWedge } from './migrations/v0_11_0-install.ts';
+import { clearOwnLeaseWedge } from './migrations/shared-content.ts';
 import { shellQuote, type Action, type Effect } from '../core/agent-output.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { consentGate } from '../core/consent-cli.ts';
@@ -864,7 +865,10 @@ async function runLockedMigrations(
   // Pre-flight: schema drift (#1530) and the DB probe (#4364); see preflightSchema.
   const { schemaBehind, dbProbe, schemaTimeout } = await preflightSchema(cli, migrateSchema);
 
-  if (!cli.list && !cli.dryRun) await clearRepoPathWedge(loadCompletedMigrations());
+  if (!cli.list && !cli.dryRun) {
+    await clearRepoPathWedge(loadCompletedMigrations());
+    clearOwnLeaseWedge(loadCompletedMigrations());
+  }
   const completed = loadCompletedMigrations();
   const idx = indexCompleted(completed);
   await setRunEngineSharing(true);

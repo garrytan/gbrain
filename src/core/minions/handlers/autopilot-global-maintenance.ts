@@ -518,6 +518,12 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         console.warn(`[autopilot-global-maintenance] search upkeep failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    if (engine.kind === 'postgres' && !job.signal?.aborted) {
+      // Needs no complete pass: a brain whose passes never finish would otherwise never get the index.
+      const { bitsIndexStep } = await import('../../maintenance/run.ts');
+      const step = await bitsIndexStep(engine, true);
+      if (step) searchUpkeep.push(step);
+    }
     const streaks = Object.entries(progress.failures).map(([phase, s]) => ({ phase, ...s, fix: phaseStreakFix(phase, s) }));
     const stampedPast = stamped ? streaks.filter(s => progress.pass_bypassed!.includes(s.phase)) : [];
 

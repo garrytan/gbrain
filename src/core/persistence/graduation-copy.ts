@@ -28,6 +28,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { ANN_BUILD_MESSAGE, buildDeferredAnnIndexes, deferredAnnHnswTarget, type DeferredAnnIndex } from '../embedding-ann-build.ts';
+import { parseBitsChunkIndexDims } from '../vector-index.ts';
 import type { ColumnMeta, GraduationEngines, Inventory, InventoryEntry, TriggerBypass } from './engine-graduation.types.ts';
 import { digestPlan, quoteIdent, tableColumns, withDigestSession, type DigestPlan } from './graduation-digest.ts';
 import { fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
@@ -320,7 +321,7 @@ export async function deferIndexes(target: BrainEngine, opts: { runId?: string }
       WHERE n.nspname = 'public' AND am.amname IN ('hnsw', 'gin') AND NOT x.indisunique
         AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.oid) ORDER BY t.relname, i.relname`);
     const byName = new Map((await readDeferred(tx)).map(d => [d.name, d]));
-    for (const index of found) byName.set(index.name, { name: index.name, relation: index.relation, method: index.method, def: index.def });
+    for (const index of found) if (parseBitsChunkIndexDims(index.def) === null) byName.set(index.name, { name: index.name, relation: index.relation, method: index.method, def: index.def });
     const pending = [...byName.values()];
     if (pending.length) {
       await tx.executeRaw(`INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,

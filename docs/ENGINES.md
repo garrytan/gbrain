@@ -156,7 +156,7 @@ At 1,024 dimensions, the chunk HNSW index uses ~7.6 GiB per million chunks (`m=1
 
 <a id="vector-index-prewarm"></a>
 
-After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s per unseen query. `gbrain embeddings prewarm` loads every HNSW index into `shared_buffers` via `pg_prewarm` (opt-in, brain host only; requires total index size <= half of `shared_buffers`):
+After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s per unseen query. `gbrain embeddings prewarm` loads every HNSW index into `shared_buffers` via `pg_prewarm` (opt-in, brain host only; requires total index size <= half of `shared_buffers`; when they are larger and the [fast search index](#vector-bits-index) exists, it loads only that one):
 
 | Command | Does |
 |---|---|
@@ -165,6 +165,26 @@ After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s 
 | `gbrain config set serve.vector_prewarm true` | Prewarms in the background at each `gbrain serve` start |
 
 Refusals: `vector_prewarm_wont_fit` (raise `shared_buffers` to >= 2x index size), `vector_prewarm_extension_missing` (`CREATE EXTENSION IF NOT EXISTS pg_prewarm;`), and `vector_prewarm_unsupported_engine` (PGLite).
+
+### Fast search index for large brains
+
+<a id="vector-bits-index"></a>
+
+A vector search reads the index blocks near its question. The full index holds whole vectors, about 7 KB per passage at 1,024 dimensions. Once it is larger than Postgres' memory, a new question reads thousands of blocks from disk, and one limited by `--since`, `--type` or a small source many more, because it passes every passage the limit drops. On such a brain GBrain builds a second, small index, `idx_chunks_embedding_bits`: one bit per number of each vector, about a twentieth of the full index, so it stays in memory. A search limited by date or type, or to sources with less than half of the brain, takes the nearest passages from it, six for each one it needs, and scores those with the whole vectors, so scores and order stay the canonical ones. Every access rule is tested in the same statement as before. A search over the whole brain stays on the full index: scoring the candidates would read about as many blocks.
+
+- **When:** by itself, on Postgres with pgvector 0.8 or newer, up to 2,000 dimensions, from 375,000 passages, when the full index is larger than half of `shared_buffers`. Below that size a search with a date or type limit needs no index first, so only a build you start yourself makes one, and it serves searches of a small source. Smaller brains and PGLite change nothing.
+- **How:** `CREATE INDEX CONCURRENTLY` in one process, started by autopilot, `gbrain maintain --unattended` or `gbrain maintain --safe`. Searches and saves go on. About 400 MB and 5 to 10 minutes per million passages at 1,024 dimensions. It needs 2.5 times its size in free disk; where free disk can't be read (managed databases) it goes ahead if that is at most a tenth of the database's size.
+- **Until it is complete,** and whenever it is missing, broken or turned off, searches use the full index. A build that ended early is dropped and built again, three times at most. Postgres finishes a build whose GBrain process ended.
+- **`gbrain doctor`** says under `vector_plan` whether it is ready and how often searches walked it, whether it is being built, or why not.
+
+| Command | Does |
+|---|---|
+| `gbrain embeddings bits status [--json]` | Says whether it is ready, how far a build is, its size, and how many index walks used it and when (read-only) |
+| `gbrain embeddings bits build [--dry-run]` | Builds it now, on a brain of any size, waits, and turns its use back on if it was off; `--dry-run` gives size and time only |
+| `gbrain config set search.vector_bits_index false` | Stops its use within a minute and its build at once; `true` or unset turns it back on |
+| `gbrain embeddings bits drop` | Turns it off, waits until no search uses it, and removes it |
+
+A build needs a direct Postgres connection; behind a transaction pooler set `GBRAIN_DIRECT_DATABASE_URL`.
 
 ### Halfvec expression index (resource-gated default on for Postgres)
 

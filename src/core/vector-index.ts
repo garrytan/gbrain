@@ -265,6 +265,22 @@ export function halfvecChunkIndexSql(
   return `CREATE INDEX ${conc}${ine}${name} ON content_chunks USING ${using}${withPart}${wherePart}`;
 }
 
+export const BITS_CHUNK_INDEX_NAME = 'idx_chunks_embedding_bits';
+
+/** One sign bit per number of each chunk's vector: about a twentieth of the full index, so it stays in memory where that one can't. */
+export function bitsChunkIndexSql(dims: number): string {
+  if (!Number.isInteger(dims) || dims < 1 || dims > PGVECTOR_HNSW_VECTOR_MAX_DIMS) {
+    throw new Error(`bitsChunkIndexSql: dims must be an integer in 1..${PGVECTOR_HNSW_VECTOR_MAX_DIMS}, got ${String(dims)}`);
+  }
+  return `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${BITS_CHUNK_INDEX_NAME} ON content_chunks USING hnsw ((binary_quantize(embedding)::bit(${dims})) bit_hamming_ops)`;
+}
+
+/** The dimensions of a sign-bit index over every chunk vector, from its `pg_get_indexdef`; null for any other index. */
+export function parseBitsChunkIndexDims(def: string): number | null {
+  const match = /^CREATE INDEX \S+ ON (?:\w+\.)?content_chunks USING hnsw \(\(\((?:\w+\.)?binary_quantize\(embedding\)\)::bit\((\d+)\)\) (?:\w+\.)?bit_hamming_ops\)$/.exec(def.trim());
+  return match ? Number(match[1]) : null;
+}
+
 // ---------------------------------------------------------------------------
 // v0.30.1 Lifecycle Manager (Fix 5)
 // ---------------------------------------------------------------------------
