@@ -152,21 +152,41 @@ function recentFailureNextAction(row: { error_code: string | null; error_detail:
   return origin === 'owner_exception' ? ownerExceptionHint(requestId) : unknownOriginHint(requestId);
 }
 
+/** The highest sequence among a worktree's committed requests that are not sync's (persistence_requests_foreground_committed). */
+const newestForegroundSequenceSql = (worktree: string) => `(SELECT r.sequence FROM persistence_requests r WHERE r.worktree_id>=${worktree} AND r.worktree_id<=${worktree}
+      AND r.state='committed' AND NOT COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY r.worktree_id DESC, r.sequence DESC LIMIT 1)`;
+/**
+ * The highest sequence among a worktree's committed sync requests, without reading them all: the index
+ * (persistence_requests_sync_watermark) gives the one that finished last, per source incarnation. A request with a
+ * higher sequence was admitted after that one and finished before it, so it was created in between; the extra minute
+ * covers a transaction that started earlier and drew its sequence later. OFFSET 0 keeps that window on the created_at index:
+ * Postgres takes the partial index for nearly empty and would read all of it.
+ */
+const newestSyncSequenceSql = (worktree: string) => {
+  const own = `r.worktree_id=${worktree} AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%'`, rows = `persistence_requests r WHERE ${own}`;
+  return `(WITH RECURSIVE incarnations AS (SELECT (SELECT r.source_incarnation FROM ${rows} ORDER BY r.source_incarnation LIMIT 1) AS id
+        UNION ALL SELECT (SELECT r.source_incarnation FROM ${rows} AND r.source_incarnation>i.id ORDER BY r.source_incarnation LIMIT 1) FROM incarnations i WHERE i.id IS NOT NULL),
+      last AS (SELECT f.created_at,f.completed_at FROM incarnations i CROSS JOIN LATERAL (SELECT r.created_at,r.completed_at FROM ${rows} AND r.source_incarnation=i.id
+        ORDER BY r.completed_at DESC LIMIT 1) f ORDER BY f.completed_at DESC LIMIT 1)
+      SELECT MAX(r.sequence) FROM (SELECT * FROM persistence_requests c WHERE c.created_at>=(SELECT created_at FROM last)-interval '1 minute'
+        AND c.created_at<=(SELECT completed_at FROM last) OFFSET 0) r WHERE ${own})`;
+};
+
 /** Trusted-admin counts only: neither normalized intent nor private paths leave here. */
 export async function readWriterDiagnostics(engine: BrainEngine) {
   // #6482: writer status is the probe the mode refusal names, so a malformed singleton is reported here, never refused.
   const inspected = await inspectPersistenceBrain(engine);
   const brain = inspected.row ? { enabled: inspected.row.enabled, brain_id: inspected.row.brain_id } : { enabled: false, brain_id: null, persistence_mode_problem: inspected.problem };
+  // Finished requests are never read here: the open ones and the newest finished one each come from their partial index, whose predicates these repeat verbatim.
   const worktrees = await engine.executeRaw(`SELECT w.id,w.owner_host_id,w.owner_epoch::text AS owner_epoch,w.topology_generation::text AS topology_generation,w.state,w.heartbeat_at AS owner_stamped_at,
-    COUNT(r.id) FILTER (WHERE r.state='queued')::integer AS queued,
-    COUNT(r.id) FILTER (WHERE r.state='running')::integer AS running,
-    COUNT(r.id) FILTER (WHERE r.state='recovering')::integer AS recovering,
-    MIN(r.created_at) FILTER (WHERE r.state IN ('queued','deferred','running','recovering')) AS oldest_request_at,
-    (MAX(r.sequence) FILTER (WHERE r.state='committed'))::text AS last_completed_sequence,
+    o.queued,o.running,o.recovering,o.oldest_request_at,
+    GREATEST(${newestForegroundSequenceSql('w.id')},${newestSyncSequenceSql('w.id')})::text AS last_completed_sequence,
     COALESCE((SELECT c.recovery_bytes FROM persistence_counters c WHERE c.key='worktree:'||w.id::text),0)::text AS recovery_bytes,
     (SELECT COUNT(*)::integer FROM persistence_effects e WHERE e.worktree_id=w.id AND e.recovery IS NOT NULL) AS recovering_effects
-    FROM persistence_worktrees w LEFT JOIN persistence_requests r ON r.worktree_id=w.id
-    GROUP BY w.id ORDER BY w.id`);
+    FROM persistence_worktrees w CROSS JOIN LATERAL (SELECT COUNT(*) FILTER (WHERE r.state='queued')::integer AS queued,
+      COUNT(*) FILTER (WHERE r.state='running')::integer AS running,COUNT(*) FILTER (WHERE r.state='recovering')::integer AS recovering,MIN(r.created_at) AS oldest_request_at
+      FROM persistence_requests r WHERE r.worktree_id=w.id AND r.state IN ('queued','deferred','running','recovering')) o
+    ORDER BY w.id`);
   // GST-3519: owner_stamped_at changes only on a claim and a consumer's clean stop, so it reads as a frozen heartbeat while the owner works;
   // owner_live and owner_last_active come from the owner's consumer heartbeats and committed receipts (null when unread or no owner).
   const owners = await ownerActivity(engine, (worktrees as Array<{ id: string }>).map(w => w.id)).catch(() => null);
@@ -181,7 +201,7 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
     `SELECT request_id,worktree_id,source_id,state,blocked_reason,error_code,created_at,claim_phase,execution_token,claim_expires_at<now() AS claim_lapsed,publication_started,
       operation,intent->>'kind' AS intent_kind,preparation_attempts,id::text AS id,
       ($1::timestamptz IS NOT NULL AND state='running' AND recovery IS NULL AND updated_at<$1::timestamptz) AS abandoned
-    FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') OR blocked_reason IS NOT NULL OR recovery IS NOT NULL ORDER BY sequence LIMIT 100`, [abandonedClaimCutoff(engine)?.toISOString() ?? null]);
+    FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL ORDER BY sequence LIMIT 100`, [abandonedClaimCutoff(engine)?.toISOString() ?? null]);
   const queue = await engine.executeRaw(`SELECT state,COUNT(*)::integer AS count,COALESCE(SUM(intent_bytes),0)::text AS intent_bytes,
     MIN(created_at) AS oldest_request_at,
     MAX(EXTRACT(EPOCH FROM (now()-created_at))*1000)::bigint::text AS oldest_age_ms

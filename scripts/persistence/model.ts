@@ -394,24 +394,35 @@ export class ReferenceModel {
       + ` requests=${requests.map(q => `${q.sequence}:${q.operation}:${q.state}${q.error_code ? `:${q.error_code}` : ''}`).join(',') || 'none'}]`;
   }
 
+  /** The page's active takes and facts, and whether the stored page has moved on from the revision that was read. */
+  private async projectedRows(row: { id: number; source_id: string; slug: string }, revision: unknown) {
+    const dbTakes = await this.q<{ row_num: number; claim: string; active: boolean }>(
+      'SELECT row_num,claim,active FROM takes WHERE page_id=$1 ORDER BY row_num', [row.id]);
+    const dbFacts = (await this.q<{ fact: string }>(`SELECT fact FROM facts WHERE source_id=$1 AND source_markdown_slug=$2
+      AND expired_at IS NULL AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > now())`, [row.source_id, row.slug])).map(f => f.fact).sort();
+    const [stored] = await this.q<{ revision: string | null }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1', [row.id]);
+    return { dbTakes, dbFacts, moved: (stored?.revision ?? null) !== (revision ?? null) };
+  }
+
   private async checkProjection(stage: string, live: { id: number; source_id: string; slug: string }[]): Promise<void> {
-    for (const row of live) {
+    for (const row of live) for (let reread = 0, checked = false; !checked;) {
       const page = await this.readPage('local', row.source_id, row.slug);
       if (!page) {
         this.violate({ class: 'read_failure', detail: `${stage}: get_page of live page ${row.source_id}/${row.slug} failed (${this.lastReadError ?? 'no page returned'}); its fences were not compared with the rows` });
-        continue;
+        break;
       }
+      const { dbTakes, dbFacts, moved } = await this.projectedRows(row, page.revision);
+      // A write that was still open when its session dropped can commit between the page read and the row reads. The page
+      // is read again then: only a page and rows of one revision can disagree (#7651).
+      if (moved && reread < 10) { reread++; await new Promise(resolve => setTimeout(resolve, 50)); continue; }
       const content = String(page.content ?? '');
       const takes = parseTakesFence(content).takes;
-      const dbTakes = await this.q<{ row_num: number; claim: string; active: boolean }>(
-        'SELECT row_num,claim,active FROM takes WHERE page_id=$1 ORDER BY row_num', [row.id]);
       const fence = takes.map(t => `${t.rowNum}:${t.claim}:${t.active}`).sort();
       const db = dbTakes.map(t => `${t.row_num}:${t.claim}:${t.active}`).sort();
       await this.checkFence(stage, row, content, 'takes', fence, db, page.revision);
       const liveFacts = parseFactsFence(content).facts.filter(f => !f.forgotten && f.validUntil === undefined).map(f => f.claim).sort();
-      const dbFacts = (await this.q<{ fact: string }>(`SELECT fact FROM facts WHERE source_id=$1 AND source_markdown_slug=$2
-        AND expired_at IS NULL AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > now())`, [row.source_id, row.slug])).map(f => f.fact).sort();
       await this.checkFence(stage, row, content, 'facts', liveFacts, dbFacts, page.revision);
+      checked = true;
     }
     const [orphans] = await this.q<{ takes: number; timeline: number }>(`SELECT
       (SELECT count(*)::int FROM takes t WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.id=t.page_id)) AS takes,

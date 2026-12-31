@@ -1023,6 +1023,7 @@ test/page-embedding-install-batch.test.ts
 test/page-embedding-lease.serial.test.ts
 test/page-facts-embedded-on-save.serial.test.ts
 test/page-history-guards-gbra286.test.ts
+test/page-id-lookups.test.ts
 test/page-move-keeps-records.test.ts
 test/page-prepare-shared-origin-6517.test.ts
 test/page-purge-batch-sweep-6884.test.ts
@@ -1292,6 +1293,7 @@ test/qm-scope-writes.test.ts
 test/quarantine-scan-page-kind.test.ts
 test/queued-rebuild-kept-13556.test.ts
 test/queued-rebuild-segmented-13556.test.ts
+test/quiet-bookkeeping-reads.test.ts
 test/quiet-link-sweeps.test.ts
 test/rank-entities-plan-parity.test.ts
 test/read-meta-diag.test.ts
@@ -1473,6 +1475,7 @@ test/slash-command-args-scrubber.test.ts
 test/sleeping-computer-save.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
+test/source-chunk-counts-from-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
 test/source-purge-stranded-pages-7072.test.ts
 test/source-resolver-auxiliary-sources-13025.test.ts
