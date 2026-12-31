@@ -1585,6 +1585,7 @@ Options:
   --override-disabled    Bypass facts.extraction_enabled=false brain-wide kill-switch.
   --include-cron [jobs]  Include archived OpenClaw cron pages for this run (all, or comma-separated job slugs).
   --background           Submit as a Minion job; print job_id; exit (use 'gbrain jobs follow').
+                         Without --source-id: one job and one job_id line per source.
   --json                 Emit the run counters as one JSON object on stdout (diagnostics stay on stderr).
   --yes                  Auto-confirm cost preview in non-TTY contexts.
   --help, -h             Show this help.
@@ -1661,16 +1662,21 @@ export async function runExtractConversationFacts(
     return;
   }
 
-  // --background path.
-  const backgrounded = await maybeBackground({
+  // --background path. A job works on one source, so without --source-id each source gets its own job, as the loop below runs them.
+  const inlineArgs = args.filter(a => a !== '--background' && a !== '--follow');
+  const background = (sourceId?: string) => maybeBackground({
     engine,
     args,
     jobName: 'extract-conversation-facts',
-    paramBuilder: buildJobParams,
+    paramBuilder: jobArgs => ({ ...buildJobParams(jobArgs), ...(sourceId !== undefined && { sourceId }) }),
   });
-  if (backgrounded) return;
+  if (args.includes('--background') && engine.kind !== 'pglite' && buildJobParams(inlineArgs).sourceId === undefined) {
+    for (const source of await listSources(engine)) await background(source.id);
+    return;
+  }
+  if (await background()) return;
 
-  const parsed = parseArgs(args);
+  const parsed = parseArgs(inlineArgs);
   if (parsed.error) throw usageError(parsed.error, ECF_HELP_HINT);
 
   // Chat gateway is required for non-dry-run. Recover a cold singleton before
