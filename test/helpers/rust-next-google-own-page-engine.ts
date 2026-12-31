@@ -3,13 +3,14 @@
  * on this machine.
  *
  * 1. Protects: what Google says about a contact goes to the contact's own page, with its private mark, or nowhere if that was purged, before or after the
- *    move. The other page stays as somebody wrote it. A contact that has only that page gets its news there.
+ *    move. The other page stays as somebody wrote it. A contact that has only that page gets its news there. Of two pages of its own a private one gets it.
+ *    An earlier version could choose another page, and that is put right once.
  * 2. Fails when: a contact's news lands anywhere else, or a page of somebody's own goes with the contact.
  * 3. Needs the built program: GBRAIN_TEST_RUST_NEXT_BIN is its absolute path. The old brain is PGLite, or Postgres with GBRAIN_TEST_COPY_DATABASE_URL.
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEngine } from '../../src/core/engine-factory.ts';
@@ -24,13 +25,14 @@ const ME = 'olga@example.com';
 const { people, server } = madeUpGoogle(ME);
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, HOME: home, GBRAIN_HOME: home, TZ: 'UTC', GBRAIN_SEARCH_ARMS: 'keyword', FAKE_TOKEN: 'made-up', GBRAIN_GOOGLE_API_BASE_URL: `http://127.0.0.1:${server.port}`, GBRAIN_RUST_NEXT_BIN: PROGRAM };
-/** What happened to the contact's own page, which was private: nothing with a newer or an older page beside it, or a purge at some time. `Lone` and `Gone` never had one, and Google has `Gone` no longer. */
-const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Unmarked', 'Unlinked', 'Gone'], NEW = ['Lone', 'Gone'];
+/** What happened to the contact's own page, which was private: nothing with a newer or an older page beside it, or a purge at some time. `Lone` and `Gone` never had one, and Google has `Gone` no longer. `Restored` has an older one too, which is open. */
+const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Unmarked', 'Unlinked', 'Restored', 'Gone'], NEW = ['Lone', 'Gone'];
 /** Purged by an earlier version, which noted no contact, or that it was another page's. Only the name tells whose it was. */
 const OLD = ['Unmarked', 'Unlinked'];
 const PURGED = ['Before', 'Between', 'After', ...OLD];
 const contacts = (last: string, at: string) => NAMES.slice(0, -1).map((name, i) => contact(`c${i + 1}`, `${name} ${OLD.includes(name) ? 'Example' : last}`, `${name.toLowerCase()}@${at}.example`));
 const theirs = (name: string) => `people/${name.toLowerCase()}-example`, mine = (name: string) => `people/${name.toLowerCase()}-sample`;
+const RESTORED = 'people/restored-old';
 const note = (name: string) => `---\ntype: person\ntitle: ${name} Sample\ngoogle_contact_id: people/c${NAMES.indexOf(name) + 1}\n---\n\nMy own words about ${name}.\n`;
 
 async function gbrain(args: string[], stdin = '') {
@@ -75,8 +77,12 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await ok(['init', ...(POSTGRES ? ['--url', POSTGRES] : ['--pglite']), '--no-embedding', '--non-interactive']);
     await ok(['sources', 'add', 'people', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--services', 'contacts']);
     await over(mine('Older'), '---\ntype: person\ntitle: Older Sample\n---\n\nMy own words.\n');
-    people.all = contacts('Example', 'first').filter(c => c.resourceName !== `people/c${NAMES.indexOf('Lone') + 1}`);
+    people.all = [contact(`c${NAMES.indexOf('Restored') + 1}`, 'Restored Old', 'restored@first.example')];
     await ok(['sync', '--source', 'people', '--no-embed']);
+    people.all = contacts('Example', 'first').filter(c => c.resourceName !== `people/c${NAMES.indexOf('Lone') + 1}`);
+    people.changed = people.all;
+    await ok(['sync', '--source', 'people', '--no-embed']);
+    await ok(['restore', RESTORED, '--source', 'people', '--expected-revision', JSON.parse(await ok(['get', RESTORED, '--source', 'people', '--json', '--include-deleted'])).revision]);
     for (const name of NAMES) {
       if (!NEW.includes(name)) await over(theirs(name), (await page(theirs(name))).replace(/^---\n/, '---\nvisibility: private\n'));
       await over(mine(name), note(name));
@@ -90,7 +96,7 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
   }, 180_000);
   afterAll(async () => { server.stop(true); await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore', stderr: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
 
-  const left = [theirs('Newer'), theirs('Older'), ...NAMES.map(mine)].sort();
+  const own = [theirs('Newer'), theirs('Older'), theirs('Restored')], left = [...own, RESTORED, ...NAMES.map(mine)].sort();
   test('one that goes at Google takes no page of somebody\'s own along', async () => {
     people.changed = [{ resourceName: `people/c${NAMES.length}`, metadata: { deleted: true } }];
     await ok(['sync', '--source', 'people', '--no-embed']);
@@ -99,17 +105,36 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
 
   test('its news goes to its own page or nowhere, whatever it is called at Google then', async () => {
     await sync('Example', 'second');
-    expect(await news('second')).toEqual([mine('Lone'), theirs('Newer'), theirs('Older')]);
+    expect(await news('second')).toEqual([mine('Lone'), ...own]);
     await sync('Sample', 'third');
-    expect(await news('third')).toEqual([mine('Lone'), theirs('Newer'), theirs('Older')]);
+    expect(await news('third')).toEqual([mine('Lone'), ...own]);
     expect(await slugs()).toEqual(left);
-    for (const name of ['Newer', 'Older']) expect(await page(theirs(name))).toContain('visibility: private');
+    for (const slug of own) expect(await page(slug)).toContain('visibility: private');
+  }, 120_000);
+
+  test('a page that an earlier version chose is given up once', async () => {
+    const items = join(dir, 'google', 'people.items'), settings = join(dir, 'google', 'people.json');
+    const wrong = { Newer: mine('Newer'), Before: mine('Before'), Unlinked: mine('Unlinked'), Restored: RESTORED };
+    for (const [name, slug] of Object.entries(wrong)) {
+      const { revision } = JSON.parse(await ok(['get', slug, '--source', 'people', '--json']));
+      writeFileSync(items, `${JSON.stringify({ k: `c:people/c${NAMES.indexOf(name) + 1}`, slug, revision, own: true })}\n`, { flag: 'a' });
+    }
+    const { own_pages, ...earlier } = JSON.parse(readFileSync(settings, 'utf8'));
+    expect(own_pages).toBe(true);
+    writeFileSync(settings, JSON.stringify(earlier));
+    people.all = contacts('Sample', 'late');
+    people.changed = [];
+    expect(await ok(['sync', '--source', 'people', '--no-embed'])).toContain(`went to ${RESTORED}`);
+    expect(await news('late')).toEqual([theirs('Newer'), theirs('Restored')]);
+    await sync('Sample', 'later');
+    expect(await news('later')).toEqual([mine('Lone'), ...own]);
+    expect(await slugs()).toEqual(left);
   }, 120_000);
 
   test('the same without the list of what came from Google', async () => {
     rmSync(join(dir, 'google', 'people.items'));
     await sync('Sample', 'fourth');
-    expect(await news('fourth')).toEqual([mine('Lone'), theirs('Newer'), theirs('Older')]);
+    expect(await news('fourth')).toEqual([mine('Lone'), ...own]);
     expect(await slugs()).toEqual(left);
   }, 120_000);
 
@@ -117,7 +142,7 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await ok(['engine', 'back']);
     await sync('Third', 'fifth');
     const got = await news('fifth');
-    expect(got.map(slug => slug.split('/')[1]!.split('-')[0])).toEqual(['lone', 'newer', 'older']);
+    expect(got.map(slug => slug.split('/')[1]!.split('-')[0])).toEqual(['lone', 'newer', 'older', 'restored']);
     for (const slug of got.filter(slug => !slug.includes('lone'))) expect([slug.endsWith('-sample'), (await page(slug)).includes('visibility: private')]).toEqual([false, true]);
     expect(await slugs()).toHaveLength(left.length);
     expect((await slugs()).filter(slug => PURGED.some(name => slug.includes(name.toLowerCase())))).toEqual(PURGED.map(mine).sort());

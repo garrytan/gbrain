@@ -20,6 +20,8 @@ export interface GoogleSettings {
   /** Those whose pages have to be compared with a complete list again, because too many would have gone. */
   again?: GoogleService[];
   waiting?: Waiting[];
+  /** Each contact of a moved brain has its own page, and not one that somebody wrote about it. Earlier versions could take that. */
+  own_pages?: true;
   last?: GoogleRun;
 }
 export interface GoogleRun { at: string; saved: number; deleted: number; waiting: number; failing: Array<{ item: string; why: string }>; errors: Record<string, string>; notes: string[] }
