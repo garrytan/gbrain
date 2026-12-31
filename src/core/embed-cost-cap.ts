@@ -21,6 +21,14 @@ export function isCostCapAbort(signal?: AbortSignal | null): boolean {
   return Boolean(signal?.aborted && signal.reason === COST_CAP_ABORT_REASON);
 }
 
+/** Abort reason of a run that used up its own time: what it already paid for is kept, as with a cost-cap stop. */
+export const RUN_TIME_ABORT_REASON = Symbol.for('gbrain.embedRunTimeAbort');
+
+/** The run stopped itself, at its cost cap or its time limit, so the vectors in hand are saved; a cancelled caller saves nothing. */
+export function stoppedByOwnLimit(signal?: AbortSignal | null): boolean {
+  return isCostCapAbort(signal) || Boolean(signal?.aborted && signal.reason === RUN_TIME_ABORT_REASON);
+}
+
 export interface EmbedCostCap {
   readonly signal: AbortSignal;
   /** The cap's refusal once the run reached it; null while under it. */

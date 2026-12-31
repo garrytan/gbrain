@@ -44,6 +44,7 @@ import { resolveCliWriteWaitMs } from './persistence/write-wait.ts';
 import { effectiveBytesBlock } from './import-screen.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { estimatePageEmbedUsd } from './page-embedding-budget.ts';
+import { PAGE_HOLD_MARKER_SQL } from './engine-sql/page-embedding-budget.ts';
 import { currentEmbeddingSignature } from './embedding.ts';
 import { clearOutdatedSizeMarks, queueUnmarkedPages, releaseForStaleRun, takeReleaseAskNotice } from './embedding-release.ts';
 import { budgetLimitedReport } from './held-embedding.ts';
@@ -93,7 +94,7 @@ async function listCandidates(engine: BrainEngine, block: number, opts: { source
   const source = opts.sourceId ? ` AND p.source_id = $${params.push(opts.sourceId)}` : '';
   const rows = await engine.executeRaw<Candidate>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
     SELECT p.id, p.slug, p.source_id, ${PAGE_BYTES_SQL}::bigint AS bytes,
-      EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id) AS chunked, EXISTS (SELECT 1 FROM page_embedding_budget b WHERE b.page_id = p.id AND b.state = 'held') AS held FROM pages p
+      EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id) AS chunked, COALESCE((SELECT b.state = 'held' FROM page_embedding_budget b WHERE b.page_id = p.id), ${PAGE_HOLD_MARKER_SQL} IS NOT NULL) AS held FROM pages p
     WHERE ${OVERSIZED_MARKER_SQL} AND ${CANDIDATE_SQL} AND p.id > $2${source} ORDER BY p.id LIMIT $3`, params);
   return rows.map(row => ({ ...row, id: Number(row.id), bytes: Number(row.bytes) }));
 }

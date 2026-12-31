@@ -46,7 +46,10 @@ export type PageEmbeddingReservation =
   | { kind: 'needs_junk' }
   | { kind: 'grant'; chunkIndexes: number[]; reservedUsd: number; deferred: number; capUsd: number; window: string | null };
 
-const READ_SQL = `SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'transcript_archive_index'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason,
+/** SQL over a `pages` row aliased `p`: the hold its importer wrote into the frontmatter. It counts only while the page has no ledger row. */
+export const PAGE_HOLD_MARKER_SQL = "COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'transcript_archive_index'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold')";
+
+const READ_SQL = `SELECT ${PAGE_HOLD_MARKER_SQL} AS marker, b.state, b.reason,
        b.embedding_signature, b.spent_usd, b.reserved_usd, b.cap_usd, b.unpriced_calls, (extract(epoch FROM b.reserved_at) * 1000000)::bigint::text AS reservation_window
      FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.id = $1`;
 

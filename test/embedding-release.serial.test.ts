@@ -17,6 +17,8 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { reconcileDueFactsPages } from '../src/core/facts/durable-coverage.ts';
+import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
 import { runJobsSubmit } from '../src/commands/jobs/submit.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
@@ -33,11 +35,14 @@ import { readContentChunksEmbeddingDim } from '../src/core/embedding-dim-check.t
 import { setOwner } from '../src/core/access/owner.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { runOversizedBackfill } from '../src/core/oversized-backfill.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { conversationPage } from './helpers/conversation-page.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
@@ -204,7 +209,73 @@ describe('an ordinary stale run embeds what an older gbrain left waiting', () =>
   });
 });
 
+describe('a page longer than one run', () => {
+  onEach('keeps the vectors of a run that used up its time, so it is finished and paid for once', async engine => {
+    const passages = 900;
+    await seed(engine, 'chats/long', passages, { frontmatter: MARK });
+    await seed(engine, 'notes/behind', 1);
+    const dims = (await readContentChunksEmbeddingDim(engine)).dims!;
+    let answered = 0, tonight = 0;
+    // The provider answers three requests a night; the next one is still open when the run's time is up.
+    __setEmbedTransportForTests((async ({ values, abortSignal }: { values: string[]; abortSignal?: AbortSignal }) => {
+      if (++tonight > 3) await new Promise<void>((_, reject) => {
+        if (abortSignal!.aborted) reject(abortSignal!.reason);
+        abortSignal!.addEventListener('abort', () => reject(abortSignal!.reason), { once: true });
+      });
+      answered += values.length;
+      return { embeddings: values.map(() => new Array(dims).fill(0.001)), usage: { tokens: values.length * 4 } };
+    }) as never);
+    await releaseWaitingEmbeddings(engine);
+    await withEnv({ GBRAIN_EMBED_TIME_BUDGET_MS: '2000', GBRAIN_EMBED_CONCURRENCY: '1' }, async () => {
+      for (let night = 0; night < 10 && (await waiting(engine)).length; night++) {
+        tonight = 0;
+        expect((await stale(engine)).failures).toBe(0);
+      }
+    });
+    expect(await waiting(engine)).toEqual([]);
+    expect(answered).toBe(passages + 1);
+  });
+});
+
 describe('what the owner set stays', () => {
+  for (const how of ['the stale run', 'reindex --oversized'] as const) {
+    onEach(`an imported call that was held keeps waiting for his yes after ${how} took its old size mark off`, async engine => {
+      const call = { ...MARK, call_import: { embedding_hold: 'call_import' } };
+      await seed(engine, 'meetings/call', 3, { frontmatter: call });
+      await seed(engine, 'meetings/long-call', 3, { large: true, frontmatter: call });
+      for (const amount of [null, '10']) {
+        if (amount) await engine.setConfig('sync.cost_gate_min_usd', amount);
+        await engine.executeRaw('UPDATE pages SET frontmatter = frontmatter || $1::text::jsonb', [JSON.stringify(MARK)]);
+        await engine.executeRaw('DELETE FROM page_embedding_budget');
+        if (how === 'reindex --oversized') expect(await runOversizedBackfill(engine)).toMatchObject({ reindexed: 2, held_for_approval: 2 });
+        await stale(engine);
+        await stale(engine);
+        expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([]);
+        expect(await engine.executeRaw("SELECT page_id FROM page_embedding_budget WHERE state <> 'held' OR reason <> 'call_import'")).toEqual([]);
+        expect(await waiting(engine)).toEqual(['meetings/call', 'meetings/long-call']);
+        expect(sent.filter(text => text.includes('passage'))).toEqual([]);
+      }
+    });
+  }
+
+  onEach('a yes for one source does not open the others because the rest is cheap', async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/work-${i}`, 10, { hold: 'archive_backfill', sourceId: 'work' });
+    await seed(engine, 'chats/private', 3, { hold: 'archive_backfill', sourceId: 'home' });
+    await stale(engine);
+    expect(await engine.getConfig(RELEASE_ASK_KEY)).not.toBeNull();
+    await engine.executeRaw("UPDATE page_embedding_budget b SET state = 'open', reason = NULL FROM pages p WHERE p.id = b.page_id AND p.source_id = 'work'");
+    await stale(engine);
+    await stale(engine);
+    expect(await waiting(engine)).toEqual(['chats/private']);
+    const notice = await takeReleaseAskNotice(engine, 'agent-rest', Date.now() + 5 * 86_400_000);
+    expect(notice!.why).toContain('1 saved page(s) with 3 passages');
+    await engine.setConfig('sync.cost_gate_min_usd', '100000');
+    await stale(engine);
+    expect(await waiting(engine)).toEqual([]);
+    expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
+  });
+
   onEach('his own mark, a page over his limit, other holds and a page at its spend cap', async engine => {
     await seed(engine, 'notes/owner-mark', 1, { frontmatter: { embed_skip: { reason: 'owner' } } });
     await seed(engine, 'notes/owner-true', 1, { frontmatter: { embed_skip: true } });
@@ -478,6 +549,59 @@ describe('a brain that writes files', () => {
       git(root, 'add', '-A');
       git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
     } }), 240_000);
+
+    test(`facts still come from a page whose mark went before they were read (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, ctx }) => {
+      await configure(engine);
+      const dims = (await readContentChunksEmbeddingDim(engine)).dims!;
+      configureGateway({ chat_model: 'anthropic:claude-sonnet-4-6', embedding_model: MODEL, embedding_dimensions: dims, env: { ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-test-fake' } });
+      const read: string[] = [], slugs = ['notes/job', 'notes/queued', 'notes/swept'];
+      __setChatTransportForTests((async (input: unknown) => {
+        read.push(slugs.find(slug => JSON.stringify(input).includes(`Seen in ${slug}.`)) ?? 'other');
+        return { text: JSON.stringify({ facts: [{ fact: 'Alice Example leads platform reliability.', kind: 'fact', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end',
+          usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' };
+      }) as never);
+      const jobs = () => engine.executeRaw<{ id: number; slug: string; data: Record<string, unknown> }>("SELECT id, data->>'slug' AS slug, data FROM minion_jobs WHERE name = 'facts-absorb' AND status = 'waiting' ORDER BY id");
+      const dispatch = async () => {
+        for (let tries = 0; tries < 200; tries++) {
+          await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+          if (!(await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind = 'facts-backstop' AND state IN ('queued', 'running')")).length) return;
+          await Bun.sleep(50);
+        }
+        throw new Error('the facts effects are still open');
+      };
+      try {
+        await engine.setConfig('facts.extraction_enabled', 'true');
+        await engine.setConfig('content_sanity.bytes_block', '500');
+        for (const slug of slugs) await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(),
+          content: `---\ntype: note\ntitle: Saved\n---\n\n${'Alice Example leads platform reliability at Acme Example. '.repeat(20)}\n\nSeen in ${slug}.\n` } });
+        await settleManagedGitEffects(engine);
+        await dispatch();
+        await disposePersistenceConsumer(engine);
+        await engine.unsetConfig('content_sanity.bytes_block');
+        expect((await jobs()).map(job => job.slug).sort()).toEqual(slugs);
+        // One page is still in the outbox (its mention links too), one has its job, and the queue lost the third.
+        await engine.executeRaw("DELETE FROM minion_jobs WHERE data->>'slug' <> 'notes/job'");
+        await engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
+          await tx.executeRaw("UPDATE persistence_effects SET state = 'queued', outcome = NULL, execution_token = NULL, next_attempt_at = now() WHERE kind = 'facts-backstop' AND data->>'slug' = 'notes/queued'");
+          await tx.executeRaw(`INSERT INTO persistence_effects (request_id, kind, data, source_id, source_incarnation, worktree_id, revision, next_attempt_at)
+            SELECT request_id, 'links', data, source_id, source_incarnation, worktree_id, revision, now() + interval '1 hour' FROM persistence_effects WHERE kind = 'facts-backstop' AND data->>'slug' = 'notes/queued'`);
+        });
+
+        await stale(engine);
+        expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([]);
+        expect(await engine.executeRaw("SELECT e.revision = p.knowledge_revision AS moved FROM persistence_effects e JOIN pages p ON p.slug = e.data->>'slug' WHERE e.kind = 'links'")).toEqual([{ moved: true }]);
+        await dispatch();
+        expect((await reconcileDueFactsPages(engine, { limit: 20 })).enqueued).toBe(1);
+        const queued = await jobs();
+        expect(queued.map(job => job.slug).sort()).toEqual(slugs);
+        const signal = new AbortController().signal;
+        for (const job of queued) await makeFactsAbsorbHandler(engine)({ id: Number(job.id), name: 'facts-absorb', data: job.data, attempts_made: 0, idempotency_key: null, signal, deadlineAtMs: null, shutdownSignal: signal,
+          updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as never);
+        expect(read.sort()).toEqual(slugs);
+        expect(await engine.executeRaw("SELECT p.slug FROM pages p JOIN page_extraction_state s ON s.page_id = p.id AND s.pipeline = 'facts_backstop' WHERE s.outcome = 'covered_populated' ORDER BY 1")).toEqual(slugs.map(slug => ({ slug })));
+      } finally { __setChatTransportForTests(null); }
+    }, databaseUrl ? { databaseUrl } : {}), 240_000);
 
     for (const how of ['the stale run', 'reindex --oversized'] as const) {
       test(`a saved page whose file Git doesn't hold yet loses its mark through ${how} (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, ctx, root }) => {

@@ -63,7 +63,7 @@ export async function readWaitingPassages(engine: BrainEngine, days = EMBEDDING_
   const reasons = rows.map(row => ({ reason: row.reason, passages: Number(row.passages), pages: Number(row.pages), oldest: new Date(row.oldest).toISOString(),
     needs_repair: NEEDS_REPAIR.includes(row.reason),
     why: RELEASABLE.includes(row.reason)
-      ? ask ? 'held for your approval: embedding them costs more than gbrain spends without asking' : 'held by an earlier gbrain or by the conversation archive; the next gbrain embed --stale opens them, or asks'
+      ? ask ? 'held for your approval: embedding what waited costs more than gbrain spends without asking' : 'held by an earlier gbrain or by the conversation archive; the next gbrain embed --stale opens them, or asks'
       : WHY[row.reason] ?? `held for your approval (${row.reason.replace(/^held:/, '')})` }));
   const sum = (key: 'passages' | 'pages') => reasons.reduce((total, reason) => total + reason[key], 0);
   return { passages: sum('passages'), pages: sum('pages'), oldest: reasons.map(reason => reason.oldest).sort()[0]!, reasons,

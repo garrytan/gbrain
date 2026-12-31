@@ -38,7 +38,7 @@ import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStat
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, embedCatchUpCommand, embedTimeBudgetMs, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
-import { embedCostCap, embedCostStopVerdict, embedSpendShown, noteEmbedCostStop, showEmbedSpend } from '../core/embed-cost-cap.ts';
+import { RUN_TIME_ABORT_REASON, embedCostCap, embedCostStopVerdict, embedSpendShown, noteEmbedCostStop, showEmbedSpend } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
 import { releaseForStaleRun } from '../core/embedding-release.ts';
 import { loadPricingOverrides } from '../core/budget/budget-tracker.ts';
@@ -1991,7 +1991,7 @@ async function embedAllStale(
   // instead of each getting a fresh 30 minutes.
   const budgetStart = overallStartedAt;
   let budgetTimer = BUDGET_MS != null
-    ? setTimeout(() => budgetController.abort(), Math.max(0, budgetStart + BUDGET_MS - Date.now()))
+    ? setTimeout(() => budgetController.abort(RUN_TIME_ABORT_REASON), Math.max(0, budgetStart + BUDGET_MS - Date.now()))
     : undefined;
   // E-4 (paced-backfill): the budget measures WORK, not waiting. After each
   // batch, re-arm the timer to fire at start + BUDGET + total-paced-sleep, so a
@@ -2003,7 +2003,7 @@ async function embedAllStale(
     const slept = pacer.snapshot().totalSleptMs;
     if (budgetTimer) clearTimeout(budgetTimer);
     const fireInMs = budgetStart + BUDGET_MS + slept - Date.now();
-    budgetTimer = setTimeout(() => budgetController.abort(), Math.max(0, fireInMs));
+    budgetTimer = setTimeout(() => budgetController.abort(RUN_TIME_ABORT_REASON), Math.max(0, fireInMs));
   };
   const budgetSignal = budgetController.signal;
   // #1737: the effective signal fires when EITHER the internal wall-clock

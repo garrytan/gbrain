@@ -91,7 +91,7 @@ onEach("a hold that waits for the user's yes is told, and partial_embedding keep
   await engine.setConfig(RELEASE_ASK_KEY, JSON.stringify({ pages: 1, passages: 3, est_usd: 9, told: [] }));
   const check = await embeddings(engine);
   expect(check).toMatchObject({ status: 'ok', details: { waiting: { passages: 3, needs_repair: false, needs_approval: true } } });
-  expect(check.message).toContain('held for your approval: embedding them costs more than gbrain spends without asking');
+  expect(check.message).toContain('held for your approval: embedding what waited costs more than gbrain spends without asking');
 });
 
 onEach('passages in the ordinary queue, on a page not rebuilt yet and in an archived source have their own reasons', async engine => {
