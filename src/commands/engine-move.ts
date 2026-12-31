@@ -8,6 +8,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { engineProgram } from '../core/rust-next/program.ts';
+import { archiveState } from '../cli/rust-next/archive.ts';
+import { returnChats, takeChats } from '../cli/rust-next/chosen-chats.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
@@ -27,12 +29,13 @@ import { LATEST_VERSION } from '../core/migrate.ts';
 import { noteSchemaVersion } from '../core/migrate-pending.ts';
 import { readHonorAliases } from '../core/search/private-visibility.ts';
 import { isPageOfItem, KEPT_CONTACT_PAGES, keptContactPage } from '../core/connectors/owner-labels.ts';
+import { GMAIL_REDACT_CREDENTIALS_KEY, gmailRedactionOn } from '../core/google/gmail-redact.ts';
 import { markRendered } from '../core/google/own-text.ts';
 import { parseGoogleSourceConfig } from '../core/google/source-config.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
-import { broughtByGoogle, configThere, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
+import { broughtByGoogle, configThere, googleSettings, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
@@ -127,7 +130,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
   try {
     const google = (await engine.executeRaw<{ id: string; config: unknown }>("SELECT id, config FROM sources WHERE config->>'kind' = 'google' AND archived IS NOT TRUE ORDER BY id"));
     if (google.length) next.moved_from!.google = google.map(g => g.id);
-    let closed = await readClosed(engine), waiting: Awaited<ReturnType<typeof writeWaiting>> = null;
+    let closed = await readClosed(engine), waiting: Awaited<ReturnType<typeof writeWaiting>> = null, chats: string;
     if (closed && closed.to !== dir) throw opError('config_error', `A move of this brain to ${closed.to} was begun before.`, `Go on with gbrain engine move --to ${closed.to}, or open the brain again with gbrain engine back.`);
     if (closed?.state === 'returning') throw opError('config_error', 'This brain is on its way back from the Rust engine.', 'Run gbrain engine back again first.');
     if (closed?.state !== 'moved') {
@@ -163,10 +166,12 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
         say('The brain wasn\'t moved. It takes saves again, as before.');
         return 1;
       }
+      chats = await takeChats(engine, dir);
       saveConfig(await takeSettings(engine, next, say));
       say(`The brain was closed for saves for ${((Date.now() - began) / 1000).toFixed(1)} seconds.`);
     } else {
       waiting = await writeWaiting(engine);
+      chats = await takeChats(engine, dir);
       saveConfig(await takeSettings(engine, next, say));
     }
     BringOver.forget(dir);
@@ -178,7 +183,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       const lacks = lacksHere(parseGoogleSourceConfig(configThere(there), ''));
       out(lacks ? `${id}: ${refusedHere(id, lacks)}.` : `${id} gets no new mail, contacts or events until you run gbrain sources add ${id} --kind google. It goes on where the old brain stopped.`);
     }
-    out('New chats are saved once you run gbrain transcripts archive on.');
+    out(chats);
     return 0;
   } finally {
     await engine.disconnect().catch(() => undefined);
@@ -283,11 +288,18 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       const inUse = (await ownFolders(engine)).size > 0;
       await openAgain(engine);
       await keepRemoteHad(engine);
+      // That folder may be damaged, and he goes back without it all the same.
+      let unknown = false;
+      for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
+      if (isRustNext(file)) await returnSettings(engine, file);
       return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}) }, [isMixed
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
-      ...(inUse ? ['What it committed to your own repositories stays there, and the next gbrain sync reads it. To go on without it, take those commits back with git revert first.'] : [])]);
+      ...(inUse ? ['What it committed to your own repositories stays there, and the next gbrain sync reads it. To go on without it, take those commits back with git revert first.'] : []),
+      ...(unknown ? ['What you turned on or off there can\'t all be read. gbrain transcripts archive status and gbrain google status say how it is here.'] : [])]);
     }
+    // Before anything is written: later it says whether chats may be saved.
+    archiveState(dir);
     session = await talk(await engineProgram(file), dir);
     if (session.first.moved_back !== true) {
       if (!closed) throw opError('config_error', 'The old brain takes saves, so somebody opened it since the move. It and the brain on the Rust engine are two different ones now.', 'gbrain engine back --discard returns to the old one without what was saved on the Rust engine.');
@@ -297,13 +309,25 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       counts = undone;
       await session.ask({ done: {} });
     }
-    if (isRustNext(file)) await returnSettings(engine, file);
     await keepRemoteHad(engine);
     await openAgain(engine);
+    await returnChats(engine, dir);
+    await returnGoogleChoices(engine, dir);
+    if (isRustNext(file)) await returnSettings(engine, file);
     return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', 'Restart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.']);
   } finally {
     await session?.end();
     await engine.disconnect().catch(() => undefined);
+  }
+}
+
+/** What the owner turned on or off there for Google: which of the three are read, and whether codes and passwords stay out of mail, which is for all of his mail here. */
+async function returnGoogleChoices(engine: BrainEngine, dir: string): Promise<void> {
+  for (const { id } of linkedGoogle(dir)) {
+    const was = await readSourceConfig(engine, id), { config: { g_services }, redact_credentials } = googleSettings(dir, id)!;
+    if (was.kind !== 'google') continue;
+    if (g_services !== was.g_services) await writeRows(engine, tx => tx.updateSourceConfig(id, { g_services }));
+    if (redact_credentials && !await gmailRedactionOn(engine)) await engine.setConfig(GMAIL_REDACT_CREDENTIALS_KEY, 'true');
   }
 }
 

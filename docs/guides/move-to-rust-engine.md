@@ -19,7 +19,7 @@ The engine's program is fetched if it isn't here yet ([more](copy-to-rust-engine
 4. It brings over what was saved since it began, and compares that too.
 5. If all is the same, `config.json` names the new brain. The settings for searching, such as a reranker you turned off, go along. If they aren't, or if anything fails, the old one takes saves again.
 
-Then restart every `gbrain serve` and every agent, and run `gbrain transcripts archive on` if new chats should be saved. The end says how long the brain was closed.
+Then restart every `gbrain serve` and every agent, and run `gbrain transcripts archive on` if new chats should be saved and the end doesn't say that they are. It also says how long the brain was closed.
 
 With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
 
@@ -110,7 +110,7 @@ What doesn't fit isn't forced in, and nothing you saved is lost:
   `gbrain engine back --only-if-same` stays on the Rust engine instead.
 - **A whole page is missing, a purged one is still there, or something private would be open.** That always stops it. It names what it is, and the Rust engine stays in use.
 
-`gbrain engine back --discard` opens the old brain without what was saved since. The folder of the Rust engine stays. Use it if that folder is lost.
+`gbrain engine back --discard` opens the old brain without what was saved since. What you turned on or off there for chats, Google and search holds all the same. The folder of the Rust engine stays. Use it if that folder is lost.
 Once `gbrain engine back` has begun, the old brain has part of what was saved, and purged pages are gone from it. So `--discard` is refused as long as that folder is there: finish the way back instead.
 
 Some things are different afterwards:

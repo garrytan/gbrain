@@ -2988,6 +2988,7 @@ loops --as-of
 init --lanes
 status --diff-filter
 projections --now
+engine --max-bytes
 lint --no-accept-pending
 git --no-recurse-submodules
 repair --dry-run
@@ -8392,6 +8393,7 @@ orphans --help
 doctor --confirm-quiesced
 identity --may-act-for
 decide --recommended
+engine --include-guardian
 wakeshift --max-cost
 maintain --replaces
 maintain --path

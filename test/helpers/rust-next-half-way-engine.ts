@@ -12,10 +12,12 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { writeRows } from '../../src/core/brain-copy/bring-close.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { writeArchiveLedger } from '../../src/core/transcripts/archive-pending.ts';
 import { addThread } from './connector-holds-fixture.ts';
 import { contact, madeUpGoogle } from './made-up-google.ts';
 
@@ -136,7 +138,7 @@ const MEANWHILE: Save[] = [
 
 describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
   afterAll(() => {
-    for (const home of homes) Bun.spawnSync([PROGRAM, 'stop', join(home, 'rust')]);
+    for (const home of homes) for (const folder of ['rust', 'r2', 'r3', 'r4']) Bun.spawnSync([PROGRAM, 'stop', join(home, folder)]);
     server.stop(true);
     rmSync(root, { recursive: true, force: true });
   });
@@ -351,5 +353,81 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     expect([returned.code, returned.err]).toEqual([0, expect.any(String)]);
     await isThere();
     expect([folder(), (await proposals(home)).length]).toEqual([mailBefore, waited]);
+  }, 900_000);
+
+  test('what its owner turned on or off last stays so after each move, both ways', async () => {
+    const home = await brain({ google: true });
+    const isOn = async () => (JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json'])) as { enabled: boolean }).enabled;
+    const to = (folder: string) => done(home, ['engine', 'move', '--to', join(home, folder), '--leave-out', 'tasks']);
+    const turn = (...args: string[]) => done(home, ['transcripts', 'archive', ...args]);
+    // Sources without a folder. The time in which an archived one can be restored has passed for two, so the next upkeep would delete them.
+    await inOld(home, e => writeRows(e, tx => tx.executeRaw(`INSERT INTO sources (id, name, config) SELECT id, id, jsonb_build_object('federated', id IN ('desk', 'shelf')) FROM unnest(ARRAY['desk', 'shelf', 'diary', 'attic', 'cellar']) id`)));
+    for (const id of ['desk', 'shelf', 'diary', 'attic', 'cellar']) await done(home, ['put', 'notes/there', '--source', id], '# There\n\nIt is there.\n');
+    await inOld(home, e => writeRows(e, tx => tx.executeRaw("UPDATE sources SET archived = true, archived_at = now() - interval '4 days', archive_expires_at = now() - interval '1 day' WHERE id IN ('attic', 'cellar')")));
+    const sources = () => inOld(home, e => e.executeRaw<Row>("SELECT id, archived, archive_expires_at <= now() AS due, config->>'federated' AS open FROM sources WHERE id IN ('desk', 'shelf', 'diary', 'attic', 'cellar', 'loft') ORDER BY id"));
+
+    // Nobody chose anything about chats: they are as each engine has them by itself.
+    expect(await isOn()).toBe(true);
+    await to('rust');
+    expect(await isOn()).toBe(false);
+    await turn('off');
+    await done(home, ['config', 'set', 'backup.daily', 'false']);
+    await done(home, ['config', 'set', 'search.reranker.enabled', 'false']);
+    for (const args of [['archive', 'desk'], ['unfederate', 'shelf'], ['federate', 'diary'], ['restore', 'attic'], ['add', 'loft'], ['archive', 'loft']]) await done(home, ['sources', ...args]);
+    await done(home, ['sources', 'add', 'mail', '--kind', 'google', '--services', 'gmail', '--redact-credentials']);
+    const there = await back(home);
+    expect(there.code, there.err).toBe(0);
+    expect(await isOn()).toBe(false);
+    expect(await done(home, ['config', 'get', 'search.reranker.enabled'])).toContain('false');
+    expect(await sources()).toEqual([
+      { id: 'attic', archived: false, due: null, open: 'false' }, { id: 'cellar', archived: true, due: true, open: 'false' },
+      // It's hidden, and nothing deletes it: there he was told that its pages stay.
+      { id: 'desk', archived: true, due: null, open: 'false' }, { id: 'diary', archived: false, due: null, open: 'true' },
+      { id: 'loft', archived: true, due: null, open: 'false' }, { id: 'shelf', archived: false, due: null, open: 'false' },
+    ]);
+    const google = () => inOld(home, e => e.executeRaw("SELECT config->>'g_services' AS services, (SELECT value FROM config WHERE key = 'google.gmail.redact_credentials') AS hides FROM sources WHERE id = 'mail'"));
+    expect(await google()).toEqual([{ services: 'gmail', hides: 'true' }]);
+
+    // Over again: what he chose in either is still chosen.
+    await to('r2');
+    expect(await isOn()).toBe(false);
+    expect(await done(home, ['config', 'get', 'backup.daily'])).toContain('false');
+    expect(JSON.parse(await done(home, ['sources', 'list', '--json'])).sources.find((s: Row) => s.id === 'desk')).toMatchObject({ archived: true });
+    await turn('on', '--source', 'talks');
+    expect((await back(home)).code).toBe(0);
+    expect(await isOn()).toBe(true);
+    expect(await inOld(home, e => e.getConfig('transcripts.archive.source'))).toBe('talks');
+
+    // Turned on in the old brain it goes on over there, and a day that he deleted for good isn't saved again.
+    await inOld(home, async e => {
+      await e.setConfig('transcripts.archive.pinned_timezone.talks', 'Asia/Tokyo');
+      await writeArchiveLedger(e, { source_id: 'talks', harness: 'codex', conversation_key_hash: 'a'.repeat(16), day: '2026-01-02', slug: 'conversations/codex/2026-01-02/chat-aaaaaaaa', deleted: 'purged' });
+    });
+    await to('r3');
+    expect(JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json']))).toMatchObject({ enabled: true, source_id: 'talks', timezone: 'Asia/Tokyo' });
+    expect(readFileSync(join(home, 'r3', 'chats.names'), 'utf8')).toBe('talks conversations/codex/2026-01-02/chat-aaaaaaaa\n');
+    await turn('off');
+    await done(home, ['sources', 'add', 'mail', '--kind', 'google', '--services', 'contacts']);
+    await done(home, ['engine', 'back', '--discard']);
+    expect(await isOn()).toBe(false);
+    expect(await google()).toEqual([{ services: 'contacts', hides: 'true' }]);
+
+    // A zone that isn't any doesn't stop a move, and the one of the first run over there is the one here afterwards.
+    await inOld(home, async e => { await e.setConfig('transcripts.archive.source', 'chats'); await e.setConfig('transcripts.archive.timezone', 'Mars/Olympus'); });
+    await turn('on');
+    await to('r4');
+    expect(JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json']))).toMatchObject({ enabled: true, source_id: 'chats', timezone: null });
+    await turn('run');
+    const { timezone } = JSON.parse(await done(home, ['transcripts', 'archive', 'status', '--json'])) as { timezone: string };
+    await turn('off');
+    await done(home, ['sources', 'add', 'mail', '--kind', 'google', '--services', 'gmail']);
+    const file = join(home, '.gbrain', 'config.json'), onRust = readFileSync(file, 'utf8');
+    expect((await back(home)).code).toBe(0);
+    // As if it had been stopped when everything was back but for this.
+    writeFileSync(file, onRust);
+    await inOld(home, async e => { await e.setConfig('transcripts.archive.enabled', 'true'); await e.updateSourceConfig('mail', { g_services: 'contacts' }); });
+    expect((await back(home)).code).toBe(0);
+    expect([await isOn(), (await google())[0]]).toEqual([false, { services: 'gmail', hides: 'true' }]);
+    expect([typeof timezone, await inOld(home, e => e.getConfig('transcripts.archive.pinned_timezone.chats'))]).toEqual(['string', timezone]);
   }, 900_000);
 });
