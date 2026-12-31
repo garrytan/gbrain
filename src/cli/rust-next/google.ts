@@ -104,8 +104,11 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
   const isLost = !existsSync(join(dir, 'google', `${source}.items`));
   const items = openItems(dir, source);
   // Everything else is found by its page. One that was deleted before the brain was moved has none, and its note and private mark come back with it.
-  const found = new Map<string, Item>();
-  if (isLost) for (const item of (await movedHere(config, source))?.items ?? []) if (item.gone || item.left) items.set(item); else if (item.k.startsWith('c:')) found.set(item.k, item);
+  const found = new Map<string, Item & { cameAlong: boolean }>();
+  if (isLost) {
+    const moved = await movedHere(config, source);
+    for (const item of moved?.items ?? []) if (item.gone || item.left) items.set(item); else if (item.k.startsWith('c:')) found.set(item.k, { ...item, cameAlong: moved!.naming.get(item.k)!.cameAlong });
+  }
   // An earlier version chose the pages of a moved brain's contacts otherwise. Each gets its own, once, with what Google says now.
   if (!isLost && !settings.own_pages) {
     const moved = await movedHere(config, source), owns = new Map(moved?.items.filter(i => !i.named).map(item => [item.k, item]));
@@ -185,7 +188,7 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
       let ours = items.all.get(k);
       if (ours?.left) return;
       const known = ours ?? found.get(k), slug = known?.slug ?? wanted;
-      const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(known?.named && (ours || known.old) ? { named: true } : {}), ...(date ? { date } : {}), ...(cal ? { cal } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
+      const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(known?.named && (ours || found.get(k)?.cameAlong) ? { named: true } : {}), ...(date ? { date } : {}), ...(cal ? { cal } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
       // One that this file doesn't know is looked for first: it may have been deleted before the file was made.
       let page = ours ? null : await get(slug);
       if ((!ours || known?.named) && await werePurged(k, wanted, !page || known?.named)) {
@@ -503,7 +506,7 @@ async function movedHere(config: RustNextConfig, source: string): Promise<{ sett
     // By the item alone: the page chosen for it.
     naming.set(k, is);
     items.set(k, {
-      k, slug: p.slug, revision: '', ...(p.was ? { old: true as const } : {}), ...(named ? { named } : {}), ...(typeof date === 'string' ? { date } : {}), ...(kind === 'e' ? { cal: calendar } : {}),
+      k, slug: p.slug, revision: '', old: true, ...(named ? { named } : {}), ...(typeof date === 'string' ? { date } : {}), ...(kind === 'e' ? { cal: calendar } : {}),
       ...(!p.deleted ? {} : p.was?.deleted_at ? { gone: true as const } : { left: true as const }),
     });
   }

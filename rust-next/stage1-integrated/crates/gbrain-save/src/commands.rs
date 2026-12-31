@@ -1047,10 +1047,13 @@ impl Ask<'_> {
         }
         .into();
         // The page that the answer names can have stayed here while Git gets the others.
+        let stays = |page| {
+            let path = self.host.path(&known.source, page);
+            path.and_then(|p| self.host.stays_here(&known.source, &p))
+                .unwrap_or(false)
+        };
         let here = match (&known.state, out["page"].as_str()) {
-            (State::Waiting(_) | State::InGit { .. } | State::Over, Some(page))
-                if self.host.stays_here(&known.source, &self.host.path(&known.source, page)?)? =>
-            {
+            (State::Waiting(_) | State::InGit { .. } | State::Over, Some(page)) if stays(page) => {
                 self.host.known(&format!("{}:private", known.id))?
             }
             _ => None,
