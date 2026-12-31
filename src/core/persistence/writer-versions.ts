@@ -52,7 +52,7 @@ const iso = (value: unknown) => value === null || value === undefined ? null : n
 type WriterVersionRow = Pick<ObservedWriterVersion, 'role' | 'host_id' | 'principal' | 'version'> & { last_seen: string };
 /** The answer the consumer's upkeep saved: the newest row of every group, complete for requests admitted or published before `through`. */
 interface SavedWriterVersions { through: string; rows: WriterVersionRow[] }
-const WRITER_VERSIONS_OP = 'writer-versions', WRITER_VERSIONS_KEY = 'all', SAVE_EVERY_MS = 60 * 60_000;
+const WRITER_VERSIONS_OP = 'writer-versions', WRITER_VERSIONS_KEY = 'all', SAVE_EVERY_MS = 60 * 60_000, SAVE_FROM_REQUESTS = 5_000;
 const savedAt = new WeakMap<object, number>();
 
 /**
@@ -62,13 +62,16 @@ const savedAt = new WeakMap<object, number>();
  */
 export async function listWriterVersions(engine: SqlEngine, limit = 50): Promise<ObservedWriterVersion[]> {
   requireLegacyPart5Sql(engine, 'listWriterVersions');
-  return (await newestWriterVersions(engine)).slice(0, limit).map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
+  return (await newestWriterVersions(engine, await savedWriterVersions(engine))).slice(0, limit).map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
     version_label: writerVersionLabel(row.version), last_seen: iso(row.last_seen) }));
 }
 
-async function newestWriterVersions(engine: SqlEngine): Promise<WriterVersionRow[]> {
+async function savedWriterVersions(engine: SqlEngine): Promise<SavedWriterVersions | null> {
   const [saved] = await engine.executeRaw<{ value: SavedWriterVersions | string | null }>('SELECT completed_keys->0 AS value FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY]);
-  const before = typeof saved?.value === 'string' ? JSON.parse(saved.value) as SavedWriterVersions : saved?.value ?? null;
+  return typeof saved?.value === 'string' ? JSON.parse(saved.value) as SavedWriterVersions : saved?.value ?? null;
+}
+
+async function newestWriterVersions(engine: SqlEngine, before: SavedWriterVersions | null): Promise<WriterVersionRow[]> {
   const since = (column: string) => before ? ` AND ${column}>=$1::text::timestamptz` : '';
   const read = await engine.executeRaw<WriterVersionRow>(
     `SELECT role,host_id,principal,version,to_char(last_seen AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_seen FROM (SELECT * FROM (
@@ -89,14 +92,19 @@ async function newestWriterVersions(engine: SqlEngine): Promise<WriterVersionRow
 }
 
 /**
- * The consumer's upkeep, at most once an hour per process, tried or done: saves the answer (op_checkpoints) that the
- * next reads start from. `through` stays an hour behind, past any transaction still open. Losing the row costs one full read.
+ * The consumer's upkeep, tried at most once an hour per process: saves the answer (op_checkpoints) that the next reads
+ * start from, unless any process did within the hour or the brain keeps so few requests that reading them all is quick.
+ * `through` stays an hour behind, past any transaction still open. Losing the row costs one full read.
  */
 export async function saveWriterVersions(engine: SqlEngine, now = Date.now()): Promise<void> {
   if (now - (savedAt.get(engine) ?? -Infinity) < SAVE_EVERY_MS) return;
   savedAt.set(engine, now);
-  const rows = await newestWriterVersions(engine);
-  if (rows.length) await engine.executeRaw(`INSERT INTO op_checkpoints (op,fingerprint,completed_keys,updated_at)
+  const [kept] = await engine.executeRaw<{ requests: number }>('SELECT COALESCE(max(sequence)-min(sequence),0)::float8 AS requests FROM persistence_requests');
+  if (Number(kept?.requests ?? 0) < SAVE_FROM_REQUESTS) return;
+  const saved = await savedWriterVersions(engine);
+  if (saved && now - Date.parse(saved.through) < 2 * SAVE_EVERY_MS) return;
+  const rows = await newestWriterVersions(engine, saved);
+  await engine.executeRaw(`INSERT INTO op_checkpoints (op,fingerprint,completed_keys,updated_at)
       SELECT $1,$2,jsonb_build_array(jsonb_build_object('through',to_char((now()-interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'rows',$3::text::jsonb)),now()
       ON CONFLICT (op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
   [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY, JSON.stringify(rows)]);

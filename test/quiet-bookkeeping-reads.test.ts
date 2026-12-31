@@ -142,10 +142,16 @@ for (const backend of testBackends()) describe(`bookkeeping reads (${backend})`,
     expect(shown(await listWriterVersions(engine))).toEqual(await expected());
     const saved = () => engine.executeRaw<{ at: string }>("SELECT updated_at::text AS at FROM op_checkpoints WHERE op='writer-versions'");
     expect(await saved()).toEqual([]);
+    // A brain that keeps few requests reads them all each time and saves nothing.
+    await saveWriterVersions(new Proxy(engine, { get: (target, key) => key === 'executeRaw' ? async (sql: string, params?: unknown[]) => /max\(sequence\)/.test(sql) ? [{ requests: 4_999 }] : target.executeRaw(sql, params) : Reflect.get(target, key, target) }));
+    expect(await saved()).toEqual([]);
     await saveWriterVersions(engine);
     const first = await saved();
     expect(first).toHaveLength(1);
     await saveWriterVersions(engine);
+    expect(await saved()).toEqual(first);
+    // Another process within the hour, for example a restarted server, leaves the saved answer alone.
+    await saveWriterVersions(new Proxy(engine, {}));
     expect(await saved()).toEqual(first);
     await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,authority,state,intent_bytes,terminal_reservation,completed_at,admitter_host_id,admitter_version,consumer_host_id,consumer_version)
       SELECT 'local_cli',p,gen_random_uuid(),'put_page','default',$1::uuid,'n','d','{}'::jsonb,'committed',0,0,now(),$2::uuid,'9.0.0.0',$2::uuid,'9.0.0.0' FROM unnest(ARRAY['p1','new']) p`, [incarnation, HOSTS[0]]);
