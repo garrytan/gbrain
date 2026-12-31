@@ -1048,11 +1048,9 @@ function deadlineOf(a, routerCfg) {
   return routerCfg && routerCfg.on ? base + routerCfg.timeoutMs + ROUTER_MARGIN_MS : base;
 }
 
-// Starting a program from the gateway stops every agent while the gateway's memory is mapped for the new process: about
-// 160 ms with 5 GB in use. OpenClaw's own runner starts it from a small helper process instead. A host without the runner,
-// or a runner that could not start gbrain, gets it started from here, so the answer never depends on which way it ran.
+// Starting a program from the gateway stops every agent while its memory is mapped for the new process (160 ms with 5 GB).
+// OpenClaw's runner starts it from a small helper process. Without the runner, or when it fails, gbrain starts from here.
 let hostRun = null;
-
 async function runGbrain(args, timeoutMs, input = '', env = { GBRAIN_SKILL_LOADING: undefined }) {
   const over = { ...env, ...(GBRAIN_HOME_ENV ? { GBRAIN_HOME: GBRAIN_HOME_ENV } : {}) };
   const deadline = Date.now() + timeoutMs;
@@ -1339,12 +1337,10 @@ const policyCalls = new Map(); let policyExcluded = new Set(); let policyOwnerAg
 
 const policyRows = (text) => text.split(String.fromCharCode(10)).map((l) => l.split(String.fromCharCode(9))).filter((p) => p[0]);
 const policyFile = { key: '', rows: [] };
-
 // A first line #silent-until<tab><epoch second> (nothing enforced) keeps the gate silent until then; past it the copy is
 // stale and the map below it gates, as in the shell prefilter. The file is read again only when its inode, size or mtime changed.
 function policyMap() {
-  let rows;
-  let read = false;
+  let rows; let read = false;
   try {
     const st = statSync(POLICY_MAP_PATH);
     const key = st.ino + ':' + st.size + ':' + st.mtimeMs;
@@ -1382,8 +1378,7 @@ function toolCallOf(event, ctx) {
 
 async function askGbrain(sub, payload) {
   const { failed, stdout } = await runGbrain(['hook', sub, '--harness', 'openclaw'], POLICY_TIMEOUT_MS, JSON.stringify(payload), {});
-  let answer = null;
-  try { answer = JSON.parse(stdout.trim() || 'null'); } catch { answer = null; }
+  let answer = null; try { answer = JSON.parse(stdout.trim() || 'null'); } catch { /* no answer */ }
   return answer && answer.gbrain_policy === 1 ? answer : failed ? { failed: true } : null;
 }
 
