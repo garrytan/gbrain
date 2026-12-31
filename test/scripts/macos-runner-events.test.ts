@@ -35,6 +35,7 @@ const context = (e: Event, matrix: Record<string, string> = {}) => ({
     changes: { result: 'success', outputs: { reuse: e.reuse ?? '', 'native-scope': e.scope ?? 'full', macos: runInNewContext(strip(test_.jobs.changes!.outputs!.macos!), { github: { event_name: e.event_name } }) } },
     'macos-scope': { result: dispatch(e) ? (e.scopeFailed ? 'failure' : 'success') : 'skipped', outputs: dispatch(e) && !e.scopeFailed ? { macos: e.macos ?? 'skip', windows: e.windows ?? 'run' } : { macos: '', windows: '' } },
     'dynamic-ci': { result: e.event_name === 'pull_request' ? 'success' : 'skipped', outputs: { 'security-regressions': '', 'native-locks': '' } },
+    'fast-pass-gate': { result: dispatch(e) ? 'success' : 'skipped' },
   },
 });
 const evaluate = (expression: string, e: Event, matrix: Record<string, string> = {}) => runInNewContext(strip(expression), context(e, matrix), { timeout: 100 });
