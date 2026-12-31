@@ -83,7 +83,11 @@ After that:
 - **It works with branches in a reftable** (`git init --ref-format=reftable`) as with those in files. That needs Git 2.45 or newer.
 - **It's pushed only if the old brain pushed.** Otherwise nothing leaves this machine. When somebody replaced the remote's history, pushing stops until you say which one counts, as before. `gbrain doctor` names the commands.
 - **Private pages aren't committed.** The old engine commits them too when Git durability is on. A file of theirs that is in Git already stays there as it is, and the move names it.
-- **Marking a page private closes that page,** with its facts and links. The old engine then also closes the atoms, events and pages that were made from it. The Rust engine keeps closed what was closed at the move, but a page you mark there closes no other: ask your agent to mark those pages too.
+- **Marking a page private closes that page,** with its facts and links, and also what was made from it: atoms, events, summaries and every page that names it in `derived_from`, as in the old engine. That holds however and whenever they were saved. They get no mark of their own, so they open again when you take the mark off the page: save it with `visibility: world`.
+  Only if you purge that page, or if one of the two goes to another source without the other, what was made from it gets the mark itself, because nothing else would keep it closed. You can take it off.
+  A page with an older label such as `access: confidential` is marked private there too, so what was made from it is closed on the engine, although the old engine shows it. After `gbrain engine back` everybody who read it before reads it again, unless you changed one of the two on the engine. Then `engine back` names the page that is marked private now.
+- **Atoms, questions and concepts that gbrain made are for you alone** until they say `visibility: world`, as in the old engine.
+- **Only the mark keeps a page out of Git.** A page that is closed with another and has no mark is committed when it changes, like an open one. If others can read the repository, mark it too.
 - **Pages that were never in Git stay out of it,** such as those in folders that `gbrain.yml` lists under `db_only`. The move names the others.
 - **A folder you add to `db_only` later stays out too,** from its next save on, also while the engine runs. Pages of it that Git has already keep what they said there, and their next changes stay in the brain. Take them out with `git rm --cached` if you like: the pages stay. While `gbrain.yml` can't be read clearly, no page of that source is committed, and `gbrain doctor` says why.
 - **What you change in a file by hand isn't written over.** A page saved meanwhile waits until you commit the file or undo the change.
@@ -111,6 +115,7 @@ What doesn't fit isn't forced in, and nothing you saved is lost:
 - **A page says something else, or the old brain doesn't take it.** Postgres refuses a few names, such as `notes/nul`, and drops fields that only its own checks may set, such as `embed_skip`. The same goes for a fact that the old brain has ended or doesn't take. Each is held: it goes back all the same,
   names every one in a line, and writes those lines to `~/.gbrain/moved-back/held.md` and the text those pages have on the Rust engine to `~/.gbrain/moved-back/<source>/<page>.md`, with what they said before beside it. You decide what becomes of them. Private pages are among them, and only you can read these files.
   `gbrain engine back --only-if-same` stays on the Rust engine instead.
+- **A page you deleted is still a file in Git,** in a folder that the old brain only reads. A private page's file stays there, because the Rust engine doesn't commit private pages. The page is deleted in the old brain, but `gbrain sync --full` would make it live again from its file. So it's named with that file: remove it and commit that.
 - **A whole page is missing, a purged one is still there, or something private would be open.** That always stops it. It names what it is, and the Rust engine stays in use.
 
 `gbrain engine back --discard` opens the old brain without what was saved since. What you turned on or off there for chats, Google and search holds all the same. The folder of the Rust engine stays. Use it if that folder is lost.
@@ -118,6 +123,8 @@ Once `gbrain engine back` has begun, the old brain has part of what was saved, a
 
 Some things are different afterwards:
 
+- **Private pages you opened there** can be private again in the old brain, because a save opens no page in it. Each is named. `gbrain sync --full` opens those whose file in Git says `visibility: world`.
+- **A page you restored there,** whose file somebody had taken out of Git, is in the old brain's database only, if gbrain just reads that folder.
 - **Who reads a source.** If others read a source on the Rust engine than in the old brain, only you read it in the old brain afterwards, and a member whose reading was changed is disabled there. Both are named, and gbrain doesn't guess which of the two you meant.
   Members who were added are only named: add them yourself. A source that was added is there, without a folder.
 - **Embeddings.** Changed pages have new passages. `gbrain embed --stale` makes and pays for their embeddings. Until then words find them.

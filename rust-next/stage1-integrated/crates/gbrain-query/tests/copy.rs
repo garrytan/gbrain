@@ -2893,13 +2893,13 @@ fn a_page_of_a_copy_that_was_deleted_and_restored_has_all_that_came_with_it() {
     assert!(ok, "{why}");
     assert_eq!(
         said[1],
-        json!({ "pages": [[8, "s", COMPANY, false, false]], "next": 8 })
+        json!({ "pages": [[8, "s", COMPANY, false, false, null]], "next": 8 })
     );
     let others = json!([
-        [9, "s", "notes/other", false, false],
-        [10, "t", "notes/other", false, false],
-        [11, "ours", "notes/other", false, false],
-        [16, "s", MOVED, false, false]
+        [9, "s", "notes/other", false, false, null],
+        [10, "t", "notes/other", false, false, null],
+        [11, "ours", "notes/other", false, false, null],
+        [16, "s", MOVED, false, false, null]
     ]);
     assert_eq!(said[2], json!({ "pages": others, "next": null }));
     assert_eq!(said[3], json!({ "private_facts": [13], "next": null }));

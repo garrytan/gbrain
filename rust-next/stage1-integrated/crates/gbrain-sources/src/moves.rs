@@ -106,9 +106,9 @@ impl Inner {
         Ok(file.and_then(|f| f.bytes).map_or_else(Vec::new, |b| b.0))
     }
 
-    /// `save` has no files. Of a page that is private because of where it is, the text says so from now on, unless `opens`. `known` with `id:out` tells
-    /// whether the old file has gone. If somebody has made another file of that name in Git, both are held, and the page is back: whoever settles both
-    /// moves it again.
+    /// `save` has no files. Of a page that is private because of where it is, the text says so from now on, unless `opens`. One that is closed because of
+    /// what it was made from always says so. `known` with `id:out` tells whether the old file has gone. If somebody has made another file of that name in
+    /// Git, both are held, and the page is back: whoever settles both moves it again.
     pub fn move_page(
         &self,
         m: &Move,
@@ -247,7 +247,8 @@ impl Inner {
         if m.opens && has_lost_it {
             return refuse("changed_meanwhile");
         }
-        let closes = access.is_closed(&m.to, &new_slug);
+        // What it was made from stays behind, and closes nothing there.
+        let closes = access.is_closed(&m.to, &new_slug) || v.unchecked().is_closed_with_another(id)?;
         if !is_marked && (closes || !m.opens && (has_lost_it || leaves)) {
             let marked = self.pages.marked_private(&bytes);
             bytes = marked.or_else(|why| refuse(format!("mark_missing: {}: {why}", m.path)))?;

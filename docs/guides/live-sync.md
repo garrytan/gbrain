@@ -173,11 +173,20 @@ process, another source, a failed pass, a read older than 10
 minutes, a change over a quarter of the tree or source (and over 2,000), counts
 that do not add up, a wide transaction-id span, pathspec characters in scope,
 or any error. Holds, markers, open work and the Git level are read every round.
-Clean probes persist on disk, so a new process rehashes only files
-whose stat or tree entry moved. `gbrain config set sync.level_reuse false`
+Clean probes persist on disk (up to 600,000 per checkout), so a new process
+rehashes only files whose stat or tree entry moved. `gbrain config set sync.level_reuse false`
 turns all three off.
 `GBRAIN_SYNC_LEVEL_REUSE_VERIFY=1` also reads whole and fails the pass on any
 difference (tests and the nightly freshness cell).
+
+### Sync beside searches
+
+A `serve` answers requests and runs the sync in one process. While it answers
+one, the sync works in stretches of about 5 ms and rests four times as long
+after each, so a search is held up little and the sync takes longer. With no
+request running, or one that has waited 30 seconds for something else, the
+sync runs at full speed. Reading the links of changed and stale pages after a
+sync gives way in the same manner; a page save's own links do not wait.
 
 ### Sync config keys
 

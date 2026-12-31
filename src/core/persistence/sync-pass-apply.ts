@@ -255,19 +255,21 @@ async function probeCommittedPathDirtiness(level: ShadowLevel, entry: ShadowPath
   return dp;
 }
 
-function collectTombstoneRenameInputs(
+async function collectTombstoneRenameInputs(
   level: ShadowLevel,
   input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'settled'>,
   deferredOrigins: ReadonlySet<string>,
   unmatchedPromoted: ReadonlySet<string>,
-): { directCandidates: TombstoneCandidate[]; claimlessCandidates: TombstoneCandidate[]; leavingByPath: Map<string, ShadowPath>; inFlightLeaving: Set<string> } {
+): Promise<{ directCandidates: TombstoneCandidate[]; claimlessCandidates: TombstoneCandidate[]; leavingByPath: Map<string, ShadowPath>; inFlightLeaving: Set<string> }> {
   const directCandidates: TombstoneCandidate[] = [];
   const claimlessCandidates: TombstoneCandidate[] = [];
   const leavingByPath = new Map<string, ShadowPath>();
   const inFlightLeaving = new Set<string>();
   const heldRenameOrigins = new Set([...level.heldRenames, ...level.heldUndoneRenames].map(held => syncOriginPath(held.rename.sourcePath)));
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
+  const step = loopYield();
   for (const entry of level.paths) {
+    if (step.due()) await step.pause();
     const key = settledKey(entry.path, entry.state.level);
     const priorTag = input.settled?.get(key);
     const settledInPass = priorTag !== undefined
@@ -289,14 +291,14 @@ function collectTombstoneRenameInputs(
       }
       continue;
     }
-    if (entry.state.level === null || entry.ambiguousOrigin) continue;
+    if (entry.state.level === null || entry.ambiguousOrigin || entry.state.page?.live) continue;
     if (input.remote && input.grantPrefixes && !grantSees(level, entry, input.grantPrefixes)) continue;
     const { sourcePath } = passEntryPaths(level, entry.path);
     if (!isMarkdownTombstoneRenamePath(sourcePath)) continue;
     const slug = resolveSlugForPath(sourcePath);
     if (!slug) continue;
     if (entry.state.page) {
-      if (entry.state.page.live || entry.pageId == null || entry.slug !== slug) continue;
+      if (entry.pageId == null || entry.slug !== slug) continue;
       const cls = entry.result.cls;
       if (cls === 'deleted_edited' || cls === 'deleted_same' || cls === 'import' || cls === 'dirty' || (cls === 'held' && isEligibleTombstoneHold(entry))) {
         directCandidates.push({ entry, slug, direct: true, tombstoneId: entry.pageId });
@@ -318,25 +320,27 @@ function collectTombstoneRenameInputs(
  * committed-mode dirtiness before deciding local vs remote hold, and registers all
  * confirmed origins so the delete valve never strips a rename's origin.
  */
-function buildTombstoneArbitration(
+async function buildTombstoneArbitration(
   level: ShadowLevel,
   input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'settled'>,
   candidatePaths: ReadonlySet<string>,
   resolvedSlugs: ReadonlyMap<string, string>,
-): {
+): Promise<{
   twinsAt: Map<string | null | undefined, number>;
   directImportSlugs: Set<string>;
   slugClaimants: Map<string, ShadowPath[]>;
   slugWinners: Map<string, ShadowPath>;
   losingClaimPaths: Set<string>;
   pathByPath: Map<string, ShadowPath>;
-} {
+}> {
   const twinsAt = new Map<string | null | undefined, number>();
   const directImportSlugs = new Set<string>();
   const slugClaimants = new Map<string, ShadowPath[]>();
   const losingClaimPaths = new Set<string>();
   const pathByPath = new Map<string, ShadowPath>();
+  const step = loopYield();
   for (const entry of level.paths) {
+    if (step.due()) await step.pause();
     pathByPath.set(entry.path, entry);
     const key = `${entry.path}\0${entry.state.level ?? ''}`;
     const priorTag = input.settled?.get(key);
@@ -453,7 +457,7 @@ async function resolveTombstoneRenameTargets(
   const undoneOrigins = new Map<string, SyncRename>();
   const emptySet = new Set<string>();
   let pausedRenames = 0;
-  const { directCandidates, claimlessCandidates, leavingByPath, inFlightLeaving } = collectTombstoneRenameInputs(level, input, deferredOrigins, unmatchedPromoted);
+  const { directCandidates, claimlessCandidates, leavingByPath, inFlightLeaving } = await collectTombstoneRenameInputs(level, input, deferredOrigins, unmatchedPromoted);
   if (!leavingByPath.size && !level.heldRenames.length) return { confirmedOrigins, confirmedDests, promotedPaths, losingClaimPaths: emptySet, claimlessTombstonePaths: emptySet, liveHolderOrigin: new Map(), pausedRenames, undoneOrigins };
   const discovery = { root: level.root, gitRoot: level.gitRoot, target: level.head, sourceId: level.sourceId } as SyncDiscovery;
   const named = (entry: ShadowPath): SyncEntry => ({ ...passEntryPaths(level, entry.path), action: 'import', working: level.mode === 'working' && entry.state.level !== entry.state.tree });
@@ -461,7 +465,7 @@ async function resolveTombstoneRenameTargets(
   const claimlessTombstonePaths = new Set(verifiedClaimless.map(c => c.entry.path));
   const candidates = [...directCandidates, ...verifiedClaimless];
   const candidatePaths = new Set(candidates.map(c => c.entry.path));
-  const { twinsAt, directImportSlugs, slugClaimants, slugWinners, losingClaimPaths, pathByPath } = buildTombstoneArbitration(level, input, candidatePaths, resolvedSlugs);
+  const { twinsAt, directImportSlugs, slugClaimants, slugWinners, losingClaimPaths, pathByPath } = await buildTombstoneArbitration(level, input, candidatePaths, resolvedSlugs);
   const leavingAt = new Map<string, ShadowPath[]>();
   for (const gone of leavingByPath.values()) for (const oid of new Set(leavingBlobs(gone.state))) {
     const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
@@ -700,8 +704,8 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
       if (!grantSees(level, entry, input.grantPrefixes) && !entry.result.settled) settleAs(entry, { settled: true, action: 'none', classAction: 'none' });
     }
   }
-  const inFlightPending = level.paths.filter(entry => entry.result.inFlight && entry.state.level !== null);
-  const leavingDeletes = level.paths.filter(entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && entry.pageId != null);
+  const inFlightPending = await filterYielding(level.paths, entry => entry.result.inFlight && entry.state.level !== null);
+  const leavingDeletes = await filterYielding(level.paths, entry => entry.result.action === 'delete' && !entry.result.settled && !entry.result.inFlight && entry.pageId != null);
   const deferredOrigins = inFlightPending.length && leavingDeletes.length
     ? await deferInFlightRenameDeletes(engine, level, leavingDeletes, inFlightPending)
     : new Set<string>();
@@ -719,7 +723,7 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
     // #6948: a remote pass writes no hold, so a path several live pages claim is left as it is for the owner's pass to hold.
     // GBRA-130: so is a path several tombstones record, and a spelling twin (A-17, B-3).
     for (const entry of level.paths) if ((entry.ambiguousOrigin || entry.result.cls === 'spelling') && !entry.result.settled && !entry.result.inFlight) settleAs(entry, { settled: true, action: 'none', classAction: 'repair' });
-    summarizeRound(level, state);
+    await summarizeRound(level, state);
     return;
   }
   await skipDanglingLinks(engine, level, input, state);
@@ -736,15 +740,17 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
     if (step.due()) await step.pause();
     if (entry.result.cls === 'matched' && entry.slug && skipped.has(entry.slug)) state.matchedSlugs.add(entry.slug);
   }
-  summarizeRound(level, state);
+  await summarizeRound(level, state);
 }
 
 /** The round's classes (`in_flight`, `keep_db_pending`, `deletes_withheld` and `paused_*` apart) and level summary (design §9). */
-export function summarizeRound(level: ShadowLevel, state: PassApplyState): void {
+export async function summarizeRound(level: ShadowLevel, state: PassApplyState): Promise<void> {
   const RANK: Record<SyncClassAction, number> = { none: 0, owner: 1, repair: 2 };
   const classes: PassApplyState['classes'] = {};
   const summary: PassRoundSummary = { db_ahead: { pending: 0, db_only: 0, unproven: 0, by_prefix: {} }, full_skipped_db_ahead: 0, legacy_unverified: 0, legacy_pageless: 0 };
+  const step = loopYield();
   for (const entry of level.paths) {
+    if (step.due()) await step.pause();
     const r = entry.result;
     const key = r.inFlight ? 'in_flight' : r.withheld ? 'deletes_withheld' : r.pending ? 'keep_db_pending' : r.paused ? 'paused_keep_db' : r.cls;
     const action: SyncClassAction = key === 'deletes_withheld' ? 'repair' : key === 'keep_db_pending' || key === 'paused_keep_db' || key === 'in_flight' ? 'owner' : r.classAction ?? syncClassAction(r.cls);
@@ -947,7 +953,7 @@ export async function judgeBatchDeletes<B extends { entries: Array<{ action: str
     const arrivals = await batchArrivals(level, state);
     state.unpaired = { head: level.head, paths: new Set([...knownUnpaired(level, state, arrivals), ...[...carried].map(entry => entry.path)]), arrivals };
     const tripped = await applyDeleteValve(engine, level, input, state, { carried });
-    summarizeRound(level, state);
+    await summarizeRound(level, state);
     if (!input.remote) input.obligations.deletes_withheld = state.withheld?.set_hash ?? null;
     if (tripped) { batch.entries = batch.entries.filter(entry => entry.action !== 'delete'); return batch; }
     const kept = new Set([...carried].filter(entry => entry.result.withheld).map(entry => passEntryPaths(level, entry.path).path));

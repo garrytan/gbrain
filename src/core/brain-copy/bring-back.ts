@@ -31,9 +31,9 @@ import { purgeDeletedPagesCoordinated } from '../persistence/purge-deleted.ts';
 import { readHonorAliases } from '../search/private-visibility.ts';
 import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
-import { holdAgainst } from './bring-check.ts';
+import { holdAgainst, openAgain, openBefore } from './bring-check.ts';
 import { Folders, type Keep } from './bring-files.ts';
-import { closedInFile, giveBack } from './limited.ts';
+import { closedInFile, giveBack, wasClosedItself } from './limited.ts';
 import type { Committed } from './own-checkouts.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
 import { atOneMoment, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
@@ -71,8 +71,11 @@ const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 /** What the brain there says of itself. Each reads its list from the beginning, as often as it's asked. */
 export interface There {
   changes: () => AsyncIterable<Change>;
-  /** What every name means there, changed or not: number, source, name, whether it's deleted and whether it's private. */
-  pages: () => AsyncIterable<[number, string, string, boolean, boolean]>;
+  /**
+   * What every name means there, changed or not: number, source, name, whether it's deleted, whether only its owner reads it, and its `visibility`. It can be the owner's alone
+   * without saying so, for what it was made from. Then the last are its number and those of everything it was made from, whether that closes it or not.
+   */
+  pages: () => AsyncIterable<[number, string, string, boolean, boolean, unknown, number[]?]>;
   /** The numbers of its private facts. */
   privateFacts: () => AsyncIterable<number>;
   /** Everything that was forgotten there. Of the words it has only a print. */
@@ -95,8 +98,11 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   let writes = 0;
   const ctx = (sourceId: string) => ({ engine, config, logger: { info: () => undefined, warn: () => undefined, error: () => undefined }, dryRun: false, remote: false, sourceId }) as unknown as OperationContext;
   const save = async (operation: string, page: { id?: number; source: string; slug: string }, params: Raw) => {
-    const submit = (over: string | true) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, brought_back: over }, waitMs: 120_000 } as never);
-    try { await submit(isFiled(page) || operation === 'delete_page' && await isOnlyRead(page.source) ? 'in_git' : true); } catch (e) {
+    const submit = (over: string | true, more: Raw = {}) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, ...more, brought_back: over }, waitMs: 120_000 } as never);
+    const writesNoFile = isFiled(page) || operation !== 'put_page' && await isOnlyRead(page.source);
+    try { await submit(writesNoFile ? 'in_git' : true); } catch (e) {
+      // Its file was taken out of Git before it was restored there, and this brain never puts one into that folder. So the page is in the database alone.
+      if (operation === 'restore_page' && writesNoFile && e instanceof OperationError && e.detail === 'canonical_file_absent') { await submit('in_git', { detach: true }); return; }
       const changed = e instanceof OperationError && e.code === 'source_changed' ? await folders.keepChanged(page) : undefined;
       if (changed === undefined) throw e;
       await submit(changed);
@@ -109,7 +115,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const known = page.id !== undefined && isCopied(page.id) ? light.get(page.id) : undefined, at = known?.current ? known : page;
     return git.has(at) && !light.get(pageOf.get(nameOf(at))!)?.private;
   };
-  // This brain never wrote into that folder, so there is no file of a deleted page that it could take away.
+  // This brain never writes into that folder. So a page that is deleted there keeps its file here, and the owner is told of it.
   const onlyRead = new Map<string, boolean>();
   const isOnlyRead = async (source: string) => {
     if (!onlyRead.has(source)) onlyRead.set(source, !savesClaimFolders(engine) && await getWorktreeBinding(engine, source) === null);
@@ -132,23 +138,44 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // One that was deleted and written again is another page there. Here a name is one page, and the one that is there now is it.
   const pageOf = new Map<string, number>();
   const openVersions: number[] = [];
+  /** Closed here before the brain moved. This brain opens none of them because the other one did. */
+  const staysClosed = new Set<string>();
+  const markedThere: number[] = [];
   for await (const c of changes()) {
     if (c.gone) light.set(c.number, { gone: true, deleted: false, private: false, current: false, source: '', slug: '' });
     if (!c.page) continue;
     light.set(c.number, { gone: false, deleted: Boolean(c.page.deleted_at), private: c.private === true, current: c.current === true, source: c.page.source, slug: c.page.slug });
     if (c.current) pageOf.set(nameOf(c.page), c.number);
+    if (wasClosedItself(c)) staysClosed.add(nameOf(c.page));
+    if (c.private && !c.limited && isCopied(c.number)) markedThere.push(c.number);
     if (c.current && !c.private) openVersions.push(...c.open_versions ?? []);
   }
+  /** Pages that are deleted or purged there, and whose file nobody took out of Git. */
+  const stillFiled = async () => {
+    const found = new Map<string, string>();
+    for (const p of [...[...light.values()].filter(p => p.deleted && p.current), ...purged.filter(p => !pageOf.has(nameOf(p)))]) {
+      const path = git.fileOf(p);
+      if (path !== undefined && await isOnlyRead(p.source)) found.set(nameOf(p), path);
+    }
+    return found;
+  };
   const pages = async function* () { for await (const c of changes()) if (c.page && c.current) yield c as Change & { page: NonNullable<Change['page']> }; };
   const here = async (): Promise<Here[]> => (await engine.executeRaw<Raw>('SELECT id, source_id AS source, slug, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::int[]) OR id > $2 ORDER BY id', [[...light.keys()].filter(isCopied), seen.highestPage]))
     .map(p => ({ id: n(p.id), source: s(p.source), slug: s(p.slug), deleted: p.deleted === true }));
 
   // A page of an earlier try is one that the other brain has given no number of here.
   const all = await here();
+  const purged = all.filter(p => light.get(p.id)?.gone).map(({ source, slug }) => ({ source, slug }));
   const isAnother = (p: Here) => (isCopied(p.id) ? !light.get(p.id)!.gone && !light.get(p.id)!.current : pageOf.has(nameOf(p)));
   // Some were deleted before the brain moved, and another page has their name now.
   const under = [...light.values()].filter(p => p.current), names: Here[] = [];
   for (let at = 0; at < under.length; at += 500) names.push(...(await reading(tx => pagesNamed(tx, under.slice(at, at + 500)))).filter(p => isCopied(p.id) && pageOf.get(nameOf(p)) !== p.id));
+  const untouched = new Set<number>(), wasOpen = await openBefore(reading, there);
+  // Its owner may not know of the mark: the move gives it to every page with an older label.
+  for (const p of await reading(async tx => pagesNamed(tx, (await tx.executeRaw<Raw>("SELECT source_id, slug FROM pages WHERE id = ANY($1::int[]) AND frontmatter->>'visibility' IS DISTINCT FROM 'private'", [markedThere])).map(r => ({ source: s(r.source_id), slug: s(r.slug) }))))) {
+    if (!p.open && !p.deleted) brought.differences.push({ name: nameOf(p), how: 'it was changed on the Rust engine, where it is marked private itself. Here only an older label or another page closed it. It has the mark here too now, so what was made from it is private with it', what: 'note' });
+  }
+  const wasCalled = new Map(all.map(p => [p.id, nameOf(p)]));
   await closeFirst(engine, reading, {
     there: all.filter(p => light.get(p.id)?.private === true), openVersions,
     leaving: [...all.filter(p => { const to = light.get(p.id); return isCopied(p.id) ? isAnother(p) || to!.gone || to!.deleted || !to!.private || nameOf(to!) !== nameOf(p) : !pageOf.has(nameOf(p)); }), ...names],
@@ -211,6 +238,15 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     return p && { ...p, facts: await factsOn(tx, p.page as { source: string; slug: string }) } as Raw & { body: Body; facts: Awaited<ReturnType<typeof factsOn>> };
   });
   const refused = new Map<string, string>();
+  // One page that this brain can't take, such as one that is too long for it, keeps nobody from going back.
+  const isTaken = async (page: { source: string; slug: string }, how: () => Promise<void>) => {
+    try { await how(); return true; } catch (e) {
+      if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
+      refused.set(nameOf(page), e.message);
+      return false;
+    }
+  };
+  const restore = (page: { source: string; slug: string }, at: { source: string; slug: string; id?: number }) => isTaken(page, () => save('restore_page', at, { force: true }));
   let done = 0;
   /** The page as it is there, in the place that it has here. */
   const bring = async ({ page, ...c }: Change & { page: NonNullable<Change['page']> }, at: { source: string; slug: string; id?: number; deleted?: boolean }) => {
@@ -218,24 +254,24 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     const before = at.id === undefined ? undefined : await read(at.id);
     const { file, hidden, torn } = saidOf(page, c, before, forgotten.get(c.number));
     const isSame = before !== undefined && before.private === c.private && (file === undefined || differs(file, s(before.file), hidden, before.body, page.slug) === null);
-    if (isSame && at.deleted === Boolean(page.deleted_at)) return;
+    if (isSame && at.deleted === Boolean(page.deleted_at)) {
+      // Something around it changed, as a page that it links to was purged. What a concept was made from isn't in its text.
+      if (page.kind !== 'concept' && !c.versions?.length && wasCalled.get(c.number) === nameOf(page)) untouched.add(c.number);
+      return;
+    }
     let isLive = at.id !== undefined && !at.deleted;
     if (!isSame && torn) refused.set(nameOf(page), 'its facts table can\'t be read whole, and has a private fact or a forgotten one');
     else if (!isSame && file !== undefined) {
-      if (at.deleted) { await save('restore_page', at, { force: true }); isLive = true; }
+      if (at.deleted) isLive = await restore(page, at);
       const body = before?.body ?? {};
       const stored = textOf(body);
-      try {
+      if (!at.deleted || isLive) await isTaken(page, async () => {
         const whole = withHiddenFacts(file, stored, body.open ? body.open.join('\n') : stored, before?.facts ?? [], c.facts ?? [], page.slug);
         await save('put_page', at, { content: withHeldTakes(whole, stored, hidden.takes), force: true, allow_empty: true, ...(page.trust ? { brought_trust: page.trust } : {}) });
         isLive = true;
         if (isHoldingSlug(page.slug)) await nameSubjects(engine, await reading(tx => factsOn(tx, at)), (c.facts ?? []).map(([, f]) => f).filter(f => !f.expired_at));
-      } catch (e) {
-        // One page that this brain can't take, such as one that is too long for it, keeps nobody from going back.
-        if (!(e instanceof OperationError || e instanceof FenceRewriteRefusal)) throw e;
-        refused.set(nameOf(page), e.message);
-      }
-    } else if (at.deleted && !page.deleted_at) await save('restore_page', at, { force: true });
+      });
+    } else if (at.deleted && !page.deleted_at) await restore(page, at);
     if (page.deleted_at && isLive) await save('delete_page', at, { force: true });
     if (!refused.has(nameOf(page))) brought[page.deleted_at ? 'deleted' : 'saved']++;
   };
@@ -297,7 +333,9 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     brought.differences.push({ name, what: 'note', how: bytes ? `a save of it was set aside on the Rust engine, because its file had another text, and what it says is in ${keep(`${name}.${sha256(bytes).slice(0, 8)}`, bytes)} now` : 'on the Rust engine a save that deletes it was set aside, because its file had another text' });
   }
   brought.differences.push(...[...git.unread, ...folders.notes].map(note => ({ ...note, what: 'note' as const })));
-  await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
+  for (const [name, path] of await stillFiled()) brought.differences.push({ name, how: `it is deleted, but its file ${path} is still in the Git repository of ${name.split('/')[0]}, which gbrain only reads. gbrain sync --full makes the page live again from it. To keep it deleted, remove the file and commit that`, what: 'held' });
+  await openAgain(engine, there, new Set([...refused.keys(), ...staysClosed]));
+  const marked = await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences, wasOpen, untouched);
 
   for await (const { number, fact } of changes()) {
     if (fact && !fact.page && number > seen.factsAfter + n(of.facts)) brought.differences.push({ name: `${s(fact.source)}/${s(fact.subject)}`, how: `the fact "${s(fact.text)}" belongs to no page`, what: 'held' });
@@ -316,7 +354,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
       continue;
     }
     await keepDays(engine, isCopied(now!.id) ? undefined : { id: now!.id, day: page.created_at }, page.slug, (c.facts ?? []).map(([, f]) => f), p.facts.filter(f => f.id > n(of.facts)));
-    if (!c.private && p.private === true) differ('it is open there and private here', 'note');
+    if (!c.private && p.private === true && !marked.has(nameOf(page))) differ('it is open there and private here', 'note');
     if (file !== undefined) {
       const how = differs(file, s(p.file), hidden, p.body, page.slug);
       if (how && why === undefined) differ(how, 'held', c.file ?? undefined);

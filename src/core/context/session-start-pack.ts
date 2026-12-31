@@ -55,6 +55,8 @@ export interface SessionStartPackResult {
   ipcUnavailable?: boolean;
   /** No serve was found: no socket, or no secret (no serve ever started). */
   noServe?: boolean;
+  /** With `noServe`: this machine's own brain, which no serve has served yet (not a thin client, which has nothing to ask). */
+  neverServed?: boolean;
   /** A serve answered without the protocol echo (an older serve). */
   stale?: boolean;
   /** The one retry of a transient failure ran (onboarding PR 2 d8). */
@@ -96,7 +98,7 @@ export async function requestSessionStartPack(
     }
     // d8: one retry of a transient failure (the serve's socket and secret exist); a retried request reuses its session's reservation.
     if (!opts.awaitServe && secret && opts.retryOnce && !retried) { retried = true; continue; }
-    if (!opts.awaitServe) return { pack: null, serveNotReady: false, ...(secret ? { ipcUnavailable: true } : { noServe: true }), ...(retried ? { retried } : {}) };
+    if (!opts.awaitServe) return { pack: null, serveNotReady: false, ...(secret ? { ipcUnavailable: true } : { noServe: true, neverServed: true }), ...(retried ? { retried } : {}) };
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }

@@ -26,19 +26,19 @@ beforeAll(async () => {
 afterAll(() => engine.disconnect());
 
 const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => { await atOneMoment(tx); await readHonorAliases(tx); return what(tx); }), { readOnly: true });
-type Named = [number, string, string, boolean, boolean];
+type Named = [number, string, string, boolean, boolean, unknown, number[]?];
 const PAGES = 100_000;
 
 /** The brain there is as this one, but for what a test changes. */
-async function hold(change: (pages: Named[], facts: number[]) => Named[], changes: Change[] = [], refused: string[] = []): Promise<Difference[]> {
+async function hold(change: (pages: Named[], facts: number[]) => Named[], changes: Change[] = [], refused: string[] = [], wasOpen: number[] = [], untouched: number[] = []): Promise<Difference[]> {
   const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted: boolean }>('SELECT id, source_id, slug, deleted_at IS NOT NULL AS deleted FROM pages ORDER BY id');
   const here = await reading(tx => pagesNamed(tx, rows.map(p => ({ source: p.source_id, slug: p.slug }))));
   const facts: number[] = [];
-  const pages = change(here.map(p => [p.id, p.source, p.slug, p.deleted || p.hidden, !p.open]), facts);
+  const pages = change(here.map(p => [p.id, p.source, p.slug, p.deleted || p.hidden, !p.open, null]), facts);
   const each = <T>(all: T[]) => async function* () { yield* all; };
   const there: There = { changes: each(changes), pages: each(pages), privateFacts: each(facts), withdrawals: each([]), areForgotten: async claims => claims.map(() => false), held: async () => [] };
   const out: Difference[] = [];
-  await holdAgainst(engine, reading, { factsAfter: PAGES } as Survey, { facts: 1000 }, there, new Set(refused), out);
+  await holdAgainst(engine, reading, { factsAfter: PAGES } as Survey, { facts: 1000 }, there, new Set(refused), out, new Set(wasOpen), new Set(untouched));
   return out;
 }
 const lost = (name: string, how: string) => ({ name, how, what: 'lost' as const });
@@ -48,8 +48,8 @@ test('two brains that are the same differ in nothing', async () => {
 });
 
 test('a page that is in only one of them is named', async () => {
-  const found = await hold(pages => [...pages.filter(p => p[2] !== 'notes/exact').map((p): Named => (p[2] === 'notes/remade' ? p : p[2] === 'notes/linked' ? [p[0], p[1], p[2], true, p[4]] : p[2] === 'notes/deleted' ? [p[0], p[1], p[2], false, p[4]] : p)),
-    [999, 'default', 'notes/forgotten', false, false], [998, 'default', 'notes/nul', false, false]], [], ['default/notes/nul']);
+  const found = await hold(pages => [...pages.filter(p => p[2] !== 'notes/exact').map((p): Named => (p[2] === 'notes/remade' ? p : p[2] === 'notes/linked' ? [p[0], p[1], p[2], true, p[4], p[5]] : p[2] === 'notes/deleted' ? [p[0], p[1], p[2], false, p[4], p[5]] : p)),
+    [999, 'default', 'notes/forgotten', false, false, null], [998, 'default', 'notes/nul', false, false, null]], [], ['default/notes/nul']);
   expect(found).toEqual([lost('default/notes/deleted', 'it is deleted here'), lost('default/notes/linked', 'it is deleted there'), lost('default/notes/forgotten', 'it is missing'), lost('default/notes/exact', 'it isn\'t there any more')]);
 });
 
@@ -57,13 +57,29 @@ test('what is private there is closed here, and named if that fails', async () =
   const [open] = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM facts WHERE fact = 'Alice works at Widget'");
   const found = await hold((pages, facts) => {
     facts.push(PAGES + Number(open!.id));
-    return pages.map((p): Named => (['companies/acme-example', 'notes/long'].includes(p[2]) ? [p[0], p[1], p[2], p[3], true] : p));
+    return pages.map((p): Named => (['companies/acme-example', 'notes/long'].includes(p[2]) ? [p[0], p[1], p[2], p[3], true, p[5]] : p));
   });
   expect(found).toEqual([]);
   // One that is stored in pieces too.
   expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'notes/long' }]))).toMatchObject([{ open: false }]);
   expect(await reading(tx => pagesNamed(tx, [{ source: 'default', slug: 'companies/acme-example' }]))).toMatchObject([{ open: false }]);
   expect(await reading(tx => openFacts(tx, [Number(open!.id)]))).toEqual([]);
+});
+
+test('a page that is closed there only with another gets no mark here while nothing it was made from was changed there', async () => {
+  const slugs = ['made/one', 'made/two', 'made/three'];
+  const [one, two, three] = (await engine.executeRaw<{ id: number }>(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) SELECT 'default', s, 'note', s, 'Something.', '', '{}' FROM unnest($1::text[]) WITH ORDINALITY AS n(s, i) ORDER BY i RETURNING id`, [slugs])).map(p => Number(p.id));
+  const from = new Map([[one!, [one!, 7001]], [two!, [two!, 7001, 7002]], [three!, [three!]]]);
+  const closed = (pages: Named[]) => pages.map((p): Named => (from.has(p[0]) ? [p[0], p[1], p[2], p[3], true, null, from.get(p[0])!] : p));
+  const names = async () => (await reading(tx => pagesNamed(tx, slugs.map(slug => ({ source: 'default', slug }))))).filter(p => p.open).map(p => p.slug);
+  // Nothing of the first origin itself is another. The third page has a fact that nobody but the owner ever got.
+  const changes: Change[] = [{ number: 7001, gone: true }, { number: 7002, gone: true }, { number: PAGES + 5000, fact: { page: three! } }];
+  const notes = await hold(closed, changes, [], [one!, two!, three!], [7001]);
+  expect(notes.map(({ name, what }) => [name, what])).toEqual([['default/made/two', 'note'], ['default/made/three', 'note']]);
+  expect(await names()).toEqual(['made/one']);
+  // Nobody but the owner read it here before, so it was closed by something that is gone or open there.
+  expect((await hold(closed)).map(({ name, what }) => [name, what])).toEqual([['default/made/one', 'note']]);
+  expect(await names()).toEqual([]);
 });
 
 test('an older text that isn\'t here is named, and one that was private there is closed', async () => {

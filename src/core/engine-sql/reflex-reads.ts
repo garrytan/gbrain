@@ -25,13 +25,13 @@ export interface ReflexScope { sourceIds: readonly string[]; privacy: ReflexPriv
  * - `names`: `lower(title)` in `titlesLc`, a slug in `exactSlugs`, or a slug LIKE one of `slugSuffixes` (`%/` and a
  *   last segment without wildcards); with a
  *   non-empty `surnamePatterns`, also a person page whose `lower(title)` is LIKE one of them. By page id.
- * - `slugs`: a slug in `slugs`. No set order.
+ * - `slugs`: a slug in `slugs`; with `bodies: false` no page's text is read and `compiled_truth` is null. No set order.
  * - `cjkExact`: `lower(title)` or the slug in `norms`. No set order.
  * - `titles`: `lower(title)` in `titlesLc`. No set order.
  */
 export type ReflexPageMatch =
   | { kind: 'names'; titlesLc: readonly string[]; exactSlugs: readonly string[]; slugSuffixes: readonly string[]; surnamePatterns?: readonly string[] }
-  | { kind: 'slugs'; slugs: readonly string[] }
+  | { kind: 'slugs'; slugs: readonly string[]; bodies?: false }
   | { kind: 'cjkExact'; norms: readonly string[] }
   | { kind: 'titles'; titlesLc: readonly string[] };
 
@@ -116,7 +116,7 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
              OR ${suffix} ) ORDER BY p.id`;
     }
     case 'slugs':
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${match.bodies === false ? sqlFragment`NULL::text` : prefix} AS compiled_truth${version}
            FROM pages p
           WHERE ${live} AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...match.slugs]}::text[])`;
     case 'cjkExact':
