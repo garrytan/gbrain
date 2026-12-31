@@ -15,17 +15,31 @@ import { readShadowLevel, type ShadowLevel } from '../src/core/persistence/sync-
 import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
 import { loopYield } from '../src/core/persistence/sync-yield.ts';
 import { trackStdioToolCall } from '../src/mcp/server.ts';
-import { spinCpuMs, watchLoopLag } from './helpers/cpu-time.ts';
+import { spinCpuMs, threadCpuNow, watchLoopLag } from './helpers/cpu-time.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 afterEach(() => _resetForegroundActivityForTests());
 
-/** A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask. */
-async function loop(): Promise<{ wall: number; longest: number }> {
-  const step = loopYield(), started = performance.now(), lag = watchLoopLag();
-  for (let i = 0; i < 100; i++) { if (step.over()) await step.pause(); spinCpuMs(4); }
-  return { wall: performance.now() - started, longest: lag.stop().maxLag };
+/**
+ * A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask. `longest` is the
+ * CPU of its longest stretch between two pauses, so what else the test process runs during a pause does not count; `rested`
+ * is the time in the pauses and `ticks` how often a 5 ms timer ran.
+ */
+async function loop(): Promise<{ longest: number; rested: number; ticks: number }> {
+  const step = loopYield(), lag = watchLoopLag();
+  let since = threadCpuNow(), longest = 0, rested = 0;
+  for (let i = 0; i < 100; i++) {
+    if (step.over()) {
+      longest = Math.max(longest, threadCpuNow() - since);
+      const paused = performance.now();
+      await step.pause();
+      rested += performance.now() - paused;
+      since = threadCpuNow();
+    }
+    spinCpuMs(4);
+  }
+  return { longest: Math.max(longest, threadCpuNow() - since), rested, ticks: lag.stop().ticks };
 }
 
 describe('the pace of a sync', () => {
@@ -40,11 +54,12 @@ describe('the pace of a sync', () => {
     const done = beginForegroundRequest();
     const beside = await loop();
     expect(beside.longest).toBeLessThan(25);
-    expect(beside.wall).toBeGreaterThan(1_200);
+    expect(beside.rested).toBeGreaterThan(1_200);
+    expect(beside.ticks).toBeGreaterThan(50);
     done();
     const alone = await loop();
-    expect(alone.longest).toBeGreaterThan(25);
-    expect(alone.wall).toBeLessThan(beside.wall / 2);
+    expect(alone.longest).toBeGreaterThan(beside.longest);
+    expect(alone.rested).toBeLessThan(beside.rested / 2);
   }, 60_000);
 
   test('a rest ends when the last request is answered', async () => {
