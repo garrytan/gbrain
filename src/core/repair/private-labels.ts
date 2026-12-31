@@ -290,9 +290,14 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
           AND renamed.alias_slug = p.frontmatter->'event'->>'depth' AND renamed.notes = 'rename'
         UNION ALL SELECT 'depth', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
           AND moved.old_slug = p.frontmatter->'event'->>'depth'
-        UNION ALL SELECT 'declared', regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
+        UNION ALL SELECT 'declared', named_as.slug FROM (SELECT regexp_replace(entry.slug, '\\.md$', '') AS slug FROM jsonb_array_elements_text(
           CASE jsonb_typeof(p.frontmatter->'derived_from') WHEN 'array' THEN p.frontmatter->'derived_from'
-            WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS declared(slug)${remove ? `
+            WHEN 'string' THEN jsonb_build_array(p.frontmatter->'derived_from') ELSE '[]'::jsonb END) AS entry(slug)) declared
+          CROSS JOIN LATERAL (SELECT declared.slug
+            UNION ALL SELECT renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
+              AND renamed.alias_slug = declared.slug AND renamed.notes = 'rename'
+            UNION ALL SELECT moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id
+              AND moved.old_slug = declared.slug) named_as${remove ? `
         UNION ALL SELECT 'source_slug', renamed.canonical_slug FROM slug_aliases renamed WHERE renamed.source_id = p.source_id
           AND renamed.alias_slug = p.frontmatter->>'source_slug' AND renamed.notes = 'rename'
         UNION ALL SELECT 'source_slug', moved.new_slug FROM slug_rename_history moved WHERE moved.source_id = p.source_id

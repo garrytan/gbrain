@@ -23,6 +23,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from '../persistence/context.ts';
 import { sha256, stableJson } from '../persistence/digest.ts';
+import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { rehomeRows } from '../persistence/page-move-rows.ts';
 import { purgeDeletedPagesCoordinated } from '../persistence/purge-deleted.ts';
@@ -94,7 +95,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   const ctx = (sourceId: string) => ({ engine, config, logger: { info: () => undefined, warn: () => undefined, error: () => undefined }, dryRun: false, remote: false, sourceId }) as unknown as OperationContext;
   const save = async (operation: string, page: { id?: number; source: string; slug: string }, params: Raw) => {
     const submit = (over: string | true) => submitPageMutation(ctx(page.source), { operation, params: { slug: page.slug, source_id: page.source, request_id: `move-back-${run}-${++writes}`, ...params, brought_back: over }, waitMs: 120_000 } as never);
-    try { await submit(isFiled(page) ? 'in_git' : true); } catch (e) {
+    try { await submit(isFiled(page) || operation === 'delete_page' && await isOnlyRead(page.source) ? 'in_git' : true); } catch (e) {
       const changed = e instanceof OperationError && e.code === 'source_changed' ? await folders.keepChanged(page) : undefined;
       if (changed === undefined) throw e;
       await submit(changed);
@@ -106,6 +107,12 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
     if (page.id !== undefined && isCopied(page.id) && pageOf.get(nameOf(page)) !== page.id && git.has(page)) return true;
     const known = page.id !== undefined && isCopied(page.id) ? light.get(page.id) : undefined, at = known?.current ? known : page;
     return git.has(at) && !light.get(pageOf.get(nameOf(at))!)?.private;
+  };
+  // This brain never wrote into that folder, so there is no file of a deleted page that it could take away.
+  const onlyRead = new Map<string, boolean>();
+  const isOnlyRead = async (source: string) => {
+    if (!onlyRead.has(source)) onlyRead.set(source, engine.kind === 'postgres' && await getWorktreeBinding(engine, source) === null);
+    return onlyRead.get(source)!;
   };
   const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => {
     await atOneMoment(tx);
