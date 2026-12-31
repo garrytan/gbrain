@@ -36,8 +36,8 @@ export async function emitKeptFilesNotice(ctx: { engine: BrainEngine; remote?: b
   let kept = keptFiles();
   if (!kept.length) return;
   if (ctx.remote !== false) {
-    const [source] = await ctx.engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
-    kept = source?.local_path ? kept.filter(file => isInside(source.local_path!, file.path)) : [];
+    const root = await ctx.engine.readSourceLocalPath(sourceId);
+    kept = root ? kept.filter(file => isInside(root, file.path)) : [];
   }
   const notice = keptFilesNotice(kept, ctx.remote === false);
   if (notice) ctx.emitNotice(notice);

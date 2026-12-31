@@ -147,7 +147,7 @@ inHome('text that can not go back by itself is kept, told, and gone from the lis
   expect(kept).toMatchObject({ path: page, why: 'page_changed' });
   expect(readFileSync(kept!.file, 'utf8')).toBe('Rewritten in the editor.\n');
   expect(keptFilesNotice(keptFiles())).toMatchObject({ code: 'late_text_kept', fix: { argv: ['diff', '-u', page, kept!.file] } });
-  const told: Notice[] = [], engine = { executeRaw: async () => [{ local_path: sourceRoot }] } as never;
+  const told: Notice[] = [], engine = { readSourceLocalPath: async () => sourceRoot } as never;
   let sourceRoot = join(home, 'brain');
   await emitKeptFilesNotice({ engine, remote: true, emitNotice: notice => told.push(notice) }, 'default');
   sourceRoot = join(home, 'other');
