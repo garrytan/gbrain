@@ -110,6 +110,16 @@ async function readWaiting(tx: BrainEngine, block: number, column: string): Prom
   return rows.map(row => ({ ...row, chunks: Number(row.chunks), chars: Number(row.chars) }));
 }
 
+/** Pages that wait only behind an outdated size mark: no hold lists them, and an ordinary run opens them by itself. Null when there are none. */
+export async function readOutdatedMarks(engine: BrainEngine, sourceId?: string): Promise<ReleaseAsk | null> {
+  if (await embeddingsDisabled(engine)) return null;
+  const column = quoteIdentifier((await embeddingWriteTarget(engine)).column.name);
+  const pages = (await readWaiting(engine, await effectiveBytesBlock(engine), column)).filter(page => page.marked && page.hold === null && !page.limited && (!sourceId || page.source_id === sourceId));
+  if (!pages.length) return null;
+  const { price } = await unaskedLimit(engine);
+  return { pages: pages.length, passages: pages.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(pages.reduce((sum, page) => sum + page.chars, 0)) };
+}
+
 /** Passages of an earlier portion that no run has embedded yet. After a day a portion stops counting, so a page the provider keeps refusing never blocks the rest. */
 async function readOpened(tx: BrainEngine, column: string): Promise<number> {
   const [row] = await tx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM page_embedding_budget b JOIN pages p ON p.id = b.page_id
@@ -138,14 +148,17 @@ export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArr
   const write = () => withTrustKeep(tx, ['pages'], async () => {
     await tx.lockPageKeys(pages.map(page => ({ sourceId: page.source_id, slug: page.slug })));
     const ids = pages.map(page => page.id);
+    const own = `e.request_id = p.revision_write_request_id AND e.revision = p.knowledge_revision AND e.kind IN ('facts-backstop', 'links') AND e.state <> 'committed'`;
+    // Page keys first, then the effect rows, as the effect worker locks them. A row it is claiming right now is skipped, and its page is busy.
+    const locked = await tx.executeRaw<{ id: string }>(`SELECT e.id::text AS id FROM persistence_effects e JOIN pages p ON ${own} WHERE p.id = ANY($1::int[]) ORDER BY e.id FOR UPDATE OF e SKIP LOCKED`, [ids]);
     const listed = await tx.executeRaw<{ id: number; revision: string; sealed: boolean; source_id: string; incarnation: string; request: string | null; source_path: string | null; recorded: boolean; writer_kind: string | null; writer_id: string | null; publishing: boolean; busy: boolean; body_generation: number | null }>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
       SELECT p.id::int AS id, p.knowledge_revision::text AS revision, p.source_id, s.incarnation::text AS incarnation, p.revision_write_request_id::text AS request, p.source_path,
         p.revision_principal_kind AS writer_kind, p.revision_principal_id AS writer_id,
         EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id = p.revision_write_request_id AND e.kind = 'git' AND e.state IN ('queued', 'running')) AS publishing,
-        EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id = p.revision_write_request_id AND e.revision = p.knowledge_revision AND e.kind IN ('facts-backstop', 'links') AND e.state = 'running') AS busy, p.body_generation,
+        EXISTS (SELECT 1 FROM persistence_effects e WHERE ${own} AND (e.state = 'running' OR e.id::text <> ALL($4::text[]))) AS busy, p.body_generation,
         EXISTS (SELECT 1 FROM op_checkpoints o WHERE o.op = $3 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = p.knowledge_revision::text) AS recorded,
         ((p.text_projection_revision = p.knowledge_revision) IS TRUE AND EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)) AS sealed
-      FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [ids, block, SYNC_IMPORT_PROVENANCE_OP]);
+      FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [ids, block, SYNC_IMPORT_PROVENANCE_OP, locked.map(row => row.id)]);
     const idle = listed.filter(row => !row.busy);
     const attested = new Set<number>();
     for (const { source_id, incarnation } of new Map(idle.map(row => [row.source_id, row])).values()) {
@@ -212,13 +225,14 @@ async function ownerAskAbove(engine: BrainEngine): Promise<number | null> {
 
 /**
  * A page that lost its outdated mark joins the queue: opened, or, when the owner set an amount to be asked above, under a
- * hold that opens by itself while everything held stays within it. A page that already has a row keeps it, and one its
- * importer holds gets none: the next embed run records that hold.
+ * hold that opens by itself while everything held stays within it. One its importer holds gets that hold as a row, so the
+ * question, `--held` and doctor see it. A page that already has a row keeps it.
  */
 export async function queueUnmarkedPages(engine: BrainEngine, ids: readonly number[]): Promise<void> {
   if (!ids.length) return;
   const [state, reason] = await ownerAskAbove(engine) === null ? ['open', RELEASED_REASON] : ['held', OLD_SIZE_MARK_HOLD];
-  await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason, embedding_signature) SELECT p.id, $2, $3, $4 FROM pages p WHERE p.id = ANY($1::int[]) AND ${PAGE_HOLD_MARKER_SQL} IS NULL ON CONFLICT (page_id) DO NOTHING`, [ids, state, reason, currentEmbeddingSignature()]);
+  await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason, embedding_signature) SELECT p.id, CASE WHEN m.hold IS NULL THEN $2 ELSE 'held' END, COALESCE(m.hold, $3), $4
+    FROM pages p CROSS JOIN LATERAL (SELECT ${PAGE_HOLD_MARKER_SQL} AS hold) m WHERE p.id = ANY($1::int[]) ON CONFLICT (page_id) DO NOTHING`, [ids, state, reason, currentEmbeddingSignature()]);
 }
 
 /** What the holds may cost without a question. `owned`: the owner set that amount. */
@@ -273,7 +287,7 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     const marked = [...portion.filter(page => page.marked), ...inScope.filter(page => page.marked && !opens(page)).slice(0, PAGES_PER_CALL)];
     await opts.assertOwned?.(tx);
     const cleared = new Set(await clearOutdatedSizeMarks(tx, marked, block));
-    await queueUnmarkedPages(tx, marked.filter(page => page.hold === null && !page.limited && !opens(page) && cleared.has(page.id)).map(page => page.id));
+    await queueUnmarkedPages(tx, marked.filter(page => !opens(page) && cleared.has(page.id)).map(page => page.id));
     const openable = portion.filter(page => !page.marked || cleared.has(page.id));
     const rows = openable.length ? await tx.executeRaw<{ page_id: number }>(`INSERT INTO page_embedding_budget (page_id, state, reason, embedding_signature) SELECT unnest($1::int[]), 'open', '${RELEASED_REASON}', $3
       ON CONFLICT (page_id) DO UPDATE SET state = 'open', reason = '${RELEASED_REASON}', updated_at = now(),

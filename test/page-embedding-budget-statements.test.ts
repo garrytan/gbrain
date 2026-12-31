@@ -8,6 +8,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { holdPageEmbedding, planPageEmbedding } from '../src/core/page-embedding-budget.ts';
+import { PAGE_HOLD_MARKER_SQL } from '../src/core/engine-sql/page-embedding-budget.ts';
 import { RESERVATION_WINDOW_SQL, RESERVED_AT_SQL } from '../src/core/page-spend.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -67,6 +68,11 @@ describe('statements per embedded page in planPageEmbedding', () => {
 });
 
 describe('the ledger grant statement writes out page-spend.ts\'s reservation text', () => {
+  test('the budget read and the queue of waiting pages read the same hold marker', () => {
+    const source = readFileSync(join(import.meta.dir, '../src/core/engine-sql/page-embedding-budget.ts'), 'utf8');
+    expect(source.split('const READ_SQL')[1]).toContain(`SELECT ${PAGE_HOLD_MARKER_SQL} AS marker,`);
+  });
+
   test('reserved_at and the reservation window are RESERVED_AT_SQL and RESERVATION_WINDOW_SQL, byte for byte', () => {
     // test-reads-source-ok[structural]: the statement is constant text, so its source is the contract the guard reads.
     const source = readFileSync(join(import.meta.dir, '..', 'src', 'core', 'engine-sql', 'page-embedding-budget.ts'), 'utf8');

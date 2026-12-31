@@ -28,6 +28,12 @@ import { holdPageEmbedding, holdPaidCallsOffPage } from '../src/core/page-embedd
 import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { embedStaleForSource } from '../src/core/embed-stale.ts';
 import { runEmbedCore } from '../src/commands/embed.ts';
+import { keptEmbedVectors, runAdmittedEmbedBatches, withAdmittedEmbedBatch } from '../src/core/ai/embed-batch-plan.ts';
+import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
+import { planEmbedBackfill } from '../src/core/embed-consent.ts';
+import { RUN_TIME_ABORT_REASON } from '../src/core/embed-cost-cap.ts';
+import { currentEmbeddingSignature } from '../src/core/embedding.ts';
+import { heldEmbedArgv } from '../src/core/held-embedding.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from '../src/core/persistence/sync-holds.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { RELEASED_USD_KEY, RELEASE_ASK_KEY, RELEASE_PORTION_CHUNKS, releaseWaitingEmbeddings, takeReleaseAskNotice } from '../src/core/embedding-release.ts';
@@ -235,9 +241,56 @@ describe('a page longer than one run', () => {
     expect(await waiting(engine)).toEqual([]);
     expect(answered).toBe(passages + 1);
   });
+
+  test('keeps them too when the time ends while the next request waits for its turn under a cost cap', async () => {
+    const tracker = new BudgetTracker({ maxCostUsd: 0.001, label: 'embed' });
+    const hold = { modelId: MODEL, estimatedInputTokens: 5_000, maxOutputTokens: 0, kind: 'embed' as const, label: 'gateway.embed' };
+    const controller = new AbortController(), vector = new Float32Array([1, 0]);
+    let admitted = 0;
+    const run = runAdmittedEmbedBatches([['first'], ['second']], 2, [0, 1], MODEL, batch => withAdmittedEmbedBatch(tracker, batch, hold, controller.signal, async () => [], async () => {
+      admitted++;
+      setTimeout(() => controller.abort(RUN_TIME_ABORT_REASON), 20);
+      return [vector];
+    }));
+    const stopped = await run.then(() => null, (error: unknown) => error);
+    expect(admitted).toBe(1);
+    expect(keptEmbedVectors(stopped, 2)).toEqual([vector, null]);
+  });
 });
 
 describe('what the owner set stays', () => {
+  onEach('a question about older conversations stands after their old size mark went', async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/day-${i}`, 10, { frontmatter: { ...MARK, transcript_archive: { embedding_hold: 'archive_backfill' } } });
+    await seed(engine, 'meetings/call', 10, { frontmatter: { ...MARK, call_import: { embedding_hold: 'call_import' } } });
+    expect(await releaseWaitingEmbeddings(engine)).toMatchObject({ pages: 0, marks: 5, ask: { pages: 4, passages: 40 } });
+    expect((await takeReleaseAskNotice(engine, 'agent-day', Date.now() + 9 * 86_400_000))!.why).toContain('4 saved page(s) with 40 passages');
+    expect((await planEmbedBackfill(engine, {})).est_usd).toBe(0);
+    const listed = await heldEmbedArgv(engine, ['--held', '--dry-run'], null, () => {});
+    expect(listed).toMatchObject({ held: 5 });
+  });
+
+  onEach('another model than the page opened for is asked about, also after a first request', async engine => {
+    await costly(engine);
+    const id = await seed(engine, 'chats/long', 20, { large: true, frontmatter: MARK });
+    await releaseWaitingEmbeddings(engine);
+    const ask = async () => (await planEmbedBackfill(engine, {})).ask_usd;
+    expect(await ask()).toBe(0);
+    await engine.executeRaw("UPDATE page_embedding_budget SET embedding_signature = 'openai:cheaper-model:1024' WHERE page_id = $1", [id]);
+    const usd = await ask();
+    expect(usd).toBeGreaterThan(0);
+    expect((await engine.reservePageEmbedding(id, { approved: false, approvedCapUsd: null, configuredCapUsd: Infinity, signature: currentEmbeddingSignature(), chunks: [{ chunkIndex: 0, costUsd: 0 }], junk: { reason: null } })).kind).toBe('grant');
+    expect(await ask()).toBe(usd);
+  });
+
+  onEach('the preview names pages that wait only behind an old size mark', async engine => {
+    await costly(engine);
+    await seed(engine, 'chats/long', 20, { frontmatter: MARK });
+    const said: string[] = [];
+    expect(await heldEmbedArgv(engine, ['--held', '--dry-run'], null, line => said.push(line))).toMatchObject({ held: 0, old_size_marks: { pages: 1, passages: 20 } });
+    expect(said.join('\n')).toContain('1 page(s) with 20 passage(s) wait only behind an old size mark');
+  });
+
   for (const how of ['the stale run', 'reindex --oversized'] as const) {
     onEach(`an imported call that was held keeps waiting for his yes after ${how} took its old size mark off`, async engine => {
       const call = { ...MARK, call_import: { embedding_hold: 'call_import' } };
@@ -588,6 +641,13 @@ describe('a brain that writes files', () => {
             SELECT request_id, 'links', data, source_id, source_incarnation, worktree_id, revision, now() + interval '1 hour' FROM persistence_effects WHERE kind = 'facts-backstop' AND data->>'slug' = 'notes/queued'`);
         });
 
+        // The effect worker is claiming the mention links right now: the page waits for the next run.
+        if (databaseUrl) await engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
+          await tx.executeRaw("UPDATE persistence_effects SET attempts = attempts WHERE kind = 'links'");
+          await stale(engine);
+          expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([{ slug: 'notes/queued' }]);
+        });
         await stale(engine);
         expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([]);
         expect(await engine.executeRaw("SELECT e.revision = p.knowledge_revision AS moved FROM persistence_effects e JOIN pages p ON p.slug = e.data->>'slug' WHERE e.kind = 'links'")).toEqual([{ moved: true }]);
