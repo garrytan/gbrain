@@ -290,9 +290,10 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   // (contact-page-apply.ts); the id lookup mirrors the calendar sweep's event_id keying.
   let existing: string | null = null;
   await applyContactPage(c.resourceName, !!c.deleted, {
-    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
+    existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName, !!c.deleted)),
     owner: async (relPath) => {
       const owner = await contactOwner(deps, relPath, c.resourceName);
+      if (c.deleted && relPath !== existing) return owner === c.resourceName && await isWrittenPage(deps, slugifyPath(relPath), c.resourceName) ? `a page of somebody's own` : owner;
       return existing && relPath !== existing && (owner === null || owner === c.resourceName) && await isBesideContactPage(deps, slugifyPath(relPath), c.resourceName) ? `a page of somebody's own` : owner;
     },
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
@@ -421,7 +422,7 @@ async function resolveContactGroups(
   }
 }
 
-type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean; kept: boolean };
+type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean; kept: boolean; unnoted: boolean };
 
 /** A page from before gbrain noted who writes one, in the shape the calendar sweep gives an event. */
 const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS NULL AND ingested_via IS NULL AND type = 'meeting'
@@ -430,7 +431,7 @@ const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS N
 /** The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's. */
 async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event_id', id?: string): Promise<ItemPage[]> {
   const rows = await deps.engine.executeRaw<ItemPage>(
-    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${(id ? onceConnectorTextSql : connectorTextSql)('pages')} OR ${OLD_EVENT_PAGE} AS text, ${keptPageSql('pages')} AS kept FROM pages
+    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${(id ? onceConnectorTextSql : connectorTextSql)('pages')} OR ${OLD_EVENT_PAGE} AS text, ${keptPageSql('pages')} AS kept, write_origin IS NULL AS unnoted FROM pages
       WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $3::boolean)
         AND frontmatter->>'${key}' IS NOT NULL AND ($2::text IS NULL OR frontmatter->>'${key}' = $2) ORDER BY id`, [deps.sourceId, id ?? null, !!deps.managed]);
   return rows.filter(page => isPageOfItem(page, { [key]: page.frontmatter[key] }, deps.cfg.contactsDir));
@@ -440,15 +441,21 @@ async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event
 async function contactPageRelPathByContactId(
   deps: GoogleSyncDeps,
   resourceName: string,
+  toDelete = false,
 ): Promise<string | null> {
   try {
-    const pages = await itemPages(deps, 'google_contact_id', resourceName);
-    // A page of somebody's own that has the contact's id and name is the contact's only if there is no other.
+    const pages = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => !toDelete || page.unnoted || isSurelyPageOfItem(page, { google_contact_id: resourceName }));
+    // A page of somebody's own that has the contact's id and name is the contact's only if there is no other, and doesn't go when the contact does.
     return (pages.find(page => isSurelyPageOfItem(page, { google_contact_id: resourceName })) ?? pages[0])?.rel_path ?? null;
   } catch (error) {
     if (deps.managed) throw error;
     return null;
   }
+}
+
+/** Whether somebody wrote the page at `slug` that names the contact, and no sync did. */
+async function isWrittenPage(deps: GoogleSyncDeps, slug: string, resourceName: string): Promise<boolean> {
+  return (await itemPages(deps, 'google_contact_id', resourceName)).some(page => page.slug === slug && !page.unnoted && !isSurelyPageOfItem(page, { google_contact_id: resourceName }));
 }
 
 /** Whether there is a page at `slug` that isn't the contact's, whose own page is another one. */

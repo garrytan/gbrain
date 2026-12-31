@@ -30,8 +30,8 @@ const NOW = Math.floor(Date.now() / 1000) * 1000;
 const OWNER = 'owner@example.invalid';
 const CONTACT = 'people/c1';
 
-/** One item of the provider: `say` changes its text, `move` gives its page another name, `add` lists another one that has the same name. */
-interface Item { services: string; id: Record<string, string>; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; add?(): void }
+/** One item of the provider: `say` changes its text, `move` gives its page another name, `add` lists another one that has the same name, `gone` deletes it there. */
+interface Item { services: string; id: Record<string, string>; fetch: (url: string) => Promise<Response>; say(text: string): void; move(): void; add?(): void; gone?(): void }
 
 const items: Record<string, () => Item> = {
   gmail: () => {
@@ -60,6 +60,7 @@ const items: Record<string, () => Item> = {
     return { services: 'contacts', id: { google_contact_id: CONTACT },
       fetch: async url => json(new URL(url).pathname.endsWith('/people/me/connections') ? { connections, nextSyncToken: 'next' } : { contactGroups: [] }),
       say: text => { contact.organizations = [{ name: text }]; }, move: () => { contact.names = [{ displayName: 'Bob Sample' }]; },
+      gone: () => { connections[0] = { resourceName: CONTACT, metadata: { deleted: true } }; },
       add: () => { connections.push({ resourceName: 'people/c2', names: [{ displayName: 'Bob Example' }], emailAddresses: [{ value: 'other@example.invalid' }], organizations: [{ name: 'Widget Co' }] }); } };
   },
 };
@@ -339,6 +340,18 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
         const others = after.filter(page => page.slug !== mine.slug);
         expect(others.map(page => [page.text.includes(text), page.text.includes('"visibility": "private"')])).toEqual(purged ? [] : [[true, true]]);
       }
+    }, 240_000);
+
+    for (const [had, isNoted] of [['no page', false], ['a purged page', true]] as const) test(`somebody's own page stays when a contact that has ${had} goes at Google`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.mutate('put_page', { slug: 'people/bob-sample', content: `---\ntitle: Bob Sample\ntype: person\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+      await s.purge(first!.slug);
+      if (!isNoted) await engine.executeRaw('DELETE FROM page_purges WHERE source_id=$1', [s.id]);
+      const mine = await s.live();
+      expect(mine.map(page => page.slug)).toEqual(['people/bob-sample']);
+      expect(await s.sync(item.gone!)).toEqual(mine);
     }, 240_000);
 
     test('a page its owner has written on goes on getting changes after an earlier one of the contact is purged', async () => {
