@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 361,
+    "count": 362,
     "gaps": [
       17,
       18,
@@ -25,6 +25,7 @@
       "FACT_RELINK_TABLE_SQL": "1fdde4b99d0077365274096f294be64a992961c7b4544af794224de238b03630",
       "FACT_UNLINKED_INDEX_SQL": "87dcf23c3fa570d93bfb214b6bbb024faa9ff9bff227aa78869a29580be03298",
       "FACT_WITHDRAWALS_HASH_INDEX": "4ea13bcd4321e479775803dd33b9ff7759d025d394b444d76efc05e1292349d7",
+      "FENCED_VERSION_INDEX": "683659e5c94db44f460c45d8537d6fd407d60dd90194b417cd8515099656459c",
       "FTS_CJK_BOUNDARY_REGEX": "e8605bc0f2c6f3ecd2b451cbc8a4fe27ae0974d048f0bea655533cf37e0ff88d",
       "FTS_INPUT_FUNCTION_SQL": "66e1b0698e456974839b80fa07d18a530048633a4f0e31ec9633ef0449d3eb58",
       "HAS_COLUMN": "45a6b366c5ae1be0529c41d2afc40931e41cfd7a01d5bbe102e91637757f485d",
@@ -60,6 +61,8 @@
       "PERSISTENCE_EFFECT_UNFINISHED_INDEX": "ed8e81607481d7d0ca8fe891e9b845bf1e09432cc530d1870e83c9ec6867b063",
       "PERSISTENCE_FOREGROUND_COMMITTED_INDEX": "cb6bb9f8e9bcfd2524a04d05e5da865e92c69442bbcd438d8191d311f76d0663",
       "PERSISTENCE_OPEN_INDEX": "7760f2e16960b587e041b19e2eb0b2688831f4a7ca509968a1acc0ca710fcc9c",
+      "PERSISTENCE_REFUSED_INDEX": "9eb53b8afc1e4491358ddb44cdf727473b0223e7f68e63c723a90e286d40cb25",
+      "PERSISTENCE_REMEMBERED_FACT_INDEX": "403105e7720d8b3729e551e60102c5d6e9c895ce322d52974f88be3fe3821dae",
       "PERSISTENCE_REQUEST_ATOM_RUN_INDEX": "0095f43f94e0a8ae7047ced3708caad2a31a647d92481df3527723bf400e11f5",
       "PERSISTENCE_REQUEST_CREATED_INDEX": "248a56f257819c710d999f84eb9d0a53d1886de3f326ce43e1238303023b118e",
       "PERSISTENCE_REQUEST_ID_INDEX": "2c5325e86cf395f617d93a39a45593931639cd8b14fd513b6d9e7d125f16c78f",
@@ -74,6 +77,7 @@
       "PERSON_KEYS_INDEX_SQL": "e8462f7fb8d9e163842b840df091cc222e019ce25fd6cd7f2879207111a50865",
       "PLANNER_REPAIR_TABLES": "008725595e099adba279d4292661eb4a59930b777c35db43c340220f7f12e093",
       "POSTGRES_15_GATE": "09c990d8c0bd6e4ebeb3b897477748609035b0e695b5b2c6a9bf7539f7352193",
+      "QUIET_READ_INDEXES": "f3750e2298e313aeb3c2e9fecda876557541caeb4778666974027fee97c02c8f",
       "SEED_GRANDFATHER_CUTOFF_SQL": "3de4849ac0132ce87566156cccb34a3ad962d4540dbe89a64a3cee2c5ba2620d",
       "SEED_IDLE_WATERMARKED_SQL": "c9c1eed225c5886581051afed05538459b8e8f5f2ca074616d238e3870ba9d41",
       "SPELLING_KEY_INDEX": "b628f88d0108db25686d3d4f2c9ac694d4e65c015b771831162e60889e876ab1",
@@ -144,7 +148,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 366,
+    "latest": 367,
     "records": [
       {
         "handler": {
@@ -6249,6 +6253,42 @@
         "transaction": false,
         "verify": "absent",
         "version": 366
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "FENCED_VERSION_INDEX",
+            "IndexBuildTimeoutError",
+            "PERSISTENCE_REFUSED_INDEX",
+            "PERSISTENCE_REMEMBERED_FACT_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "QUIET_READ_INDEXES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "runOnIndexBuildConnection",
+            "tableRows"
+          ],
+          "sha256": "deb24f1645b1a8c4e2289d06acdb9d0dba7d43c981ada59defc5eb0ed09f52e6"
+        },
+        "idempotent": true,
+        "name": "quiet_read_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 367
       }
     ],
     "versions": [
@@ -6612,7 +6652,8 @@
       363,
       364,
       365,
-      366
+      366,
+      367
     ]
   },
   "normalizer": "migrations-record-v1"
