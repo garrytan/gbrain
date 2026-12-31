@@ -1254,7 +1254,7 @@ jobs:
     needs: [prepare-e2e]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
     runs-on: ubicloud-standard-8-ubuntu-2404
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
