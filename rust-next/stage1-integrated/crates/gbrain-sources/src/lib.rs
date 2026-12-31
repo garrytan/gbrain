@@ -864,6 +864,12 @@ impl Inner {
                 files.any(|f| paths.contains(&f.path) || f.from.as_ref().is_some_and(|p| paths.contains(p)))
             })
     }
+    /// Whether Git gets nothing of this file with the next save, also if it isn't there yet.
+    pub fn stays_here(&self, source: &str, path: &str) -> Result<bool> {
+        let (s, go) = (self.source(source)?, self.for_private());
+        let waits = self.engine.look(|all| newest_save(all, source, path).is_some_and(|n| beside::kept_out(all, source, &go).contains(&n.0)));
+        Ok(waits || s.kept_out().has(path))
+    }
     /// Says for each file whether it's private with this save, or open from now on. Gives withdrawals that have to stay out of Git although the rest goes
     /// there, as a save of their own, with a forget's pages in a folder that is
     /// kept out. `old` has the newest texts of the files, and of a deleted one that comes back what it last said.
@@ -1039,9 +1045,10 @@ impl Inner {
         it.save.files.retain(|f| {
             f.bytes.is_some() || f.base != Base::Nothing || !it.opens.contains(&f.path)
         });
-        // A forget can change open pages in Git and some in a folder that is kept out of it. Those stay here, and Git hears of the rest.
+        // A forget, or a fact that takes another one's place, can change open pages in Git and some in a folder that is kept out of it. Those stay here,
+        // and Git hears of the rest.
         let goes = |f: &File| !f.path.starts_with(FOLDER) && !it.beside.contains(&f.path);
-        let is_split = !it.beside.is_empty() && it.private.is_empty() && it.opens.is_empty() && !all_go && !withdrawn.is_empty() && it.save.files.iter().any(goes);
+        let is_split = !it.beside.is_empty() && it.private.is_empty() && it.opens.is_empty() && !all_go && it.save.files.iter().any(goes);
         let kept = if is_split { std::mem::take(&mut it.beside) } else { Vec::new() };
         let on_private = !it.private.is_empty() || !it.beside.is_empty();
         let mut secret = Vec::new();

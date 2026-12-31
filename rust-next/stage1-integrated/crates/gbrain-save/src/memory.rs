@@ -383,6 +383,8 @@ impl Ask<'_> {
                     }
                     Some(was) if was.is_private() != is_apart && !self.is_whole_private(&source) => return one_is_private(),
                     Some(was) => {
+                        let is_named = !self.host.stays_here(&source, &path)? || self.host.stays_here(&source, &was.path)?;
+                        let on = if is_named { on } else { "another page" };
                         let text = self.without(&source, &was.file, id, &gone, (None, from), &format!("superseded by a fact on {on}"))?;
                         files.push(File { path: was.path, bytes: Some(Bytes(text.into_bytes())), base: was.newest.base, from: None });
                     }
