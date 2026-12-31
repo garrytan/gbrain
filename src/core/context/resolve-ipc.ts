@@ -613,7 +613,10 @@ export async function hookIpcForConfig(cfg: IpcPathConfig | null | undefined, so
       }
     }
   }
-  return { socket: legacy, secret: secret('database') ?? secret('url-text') };
+  // None is live. A secret left by an earlier serve still says this brain has been served; it goes with the socket of its own name.
+  const own = secret('database');
+  const old = own ? null : secret('url-text');
+  return old ? { socket: resolveSocketPathForConfig(cfg, 'resolve', undefined, 'url-text') ?? legacy, secret: old } : { socket: legacy, secret: own };
 }
 
 export async function hookResolveSocketForConfig(cfg: IpcPathConfig | null | undefined, sourceId: string | undefined, opts: { delegation?: boolean } = {}): Promise<string | null> {

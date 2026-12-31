@@ -161,6 +161,16 @@ describe('beside an earlier release', () => {
     } finally { await close(running); }
   });
 
+  it('with only the secret an old serve left, a hook pairs it with the socket of the same name', async () => {
+    await inBrain(HOOK_URL, async () => {
+      const old = oldNames(HOOK_URL);
+      expect(await hookIpcForConfig(pg(HOOK_URL), undefined)).toEqual({ socket: resolveSocketPathForConfig(pg(HOOK_URL))!, secret: null });
+      mkdirSync(ipcRunDir(), { recursive: true });
+      writeFileSync(old.secret, 'old-secret\n', { mode: 0o600 });
+      expect(await hookIpcForConfig(pg(HOOK_URL), undefined)).toEqual({ socket: old.socket, secret: 'old-secret' });
+    });
+  });
+
   it('a new serve takes no socket from an old one that still answers', async () => {
     await inBrain(SERVE_URL, async () => {
       const running = await startResolveIpcServer(oldNames(SERVE_URL, 'default').socket, { resolve: async () => null }, { secret: 'old-secret', boundSourceId: 'default' });

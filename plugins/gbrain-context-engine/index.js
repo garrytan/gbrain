@@ -16996,7 +16996,9 @@ async function hookIpcForConfig(cfg, sourceId, opts = {}) {
       }
     }
   }
-  return { socket: legacy, secret: secret("database") ?? secret("url-text") };
+  const own = secret("database");
+  const old = own ? null : secret("url-text");
+  return old ? { socket: resolveSocketPathForConfig(cfg, "resolve", undefined, "url-text") ?? legacy, secret: old } : { socket: legacy, secret: own };
 }
 async function hookResolveSocketForConfig(cfg, sourceId, opts = {}) {
   return (await hookIpcForConfig(cfg, sourceId, opts))?.socket ?? null;
