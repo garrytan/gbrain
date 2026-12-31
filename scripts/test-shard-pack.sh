@@ -87,7 +87,7 @@ while [ "${#pending[@]}" -gt 0 ]; do
     echo "=== end of $SHARD_NAME $s/$total ==="
     if [ "$rc" -ne 0 ]; then
       if [ "$FAST_PASS" = "1" ]; then
-        echo "::error title=fast pass shard $s/$total failed::exit $rc; this job's summary names each failing test with its bun test command (full log: artifact fast-pass-log-$s)"
+        echo "::error title=fast pass shard $s/$total failed::exit $rc; this job's summary names each failing test and the command that runs it alone (full log: artifact fast-pass-log-$s)"
       else
         echo "::error title=unit shard $s/$total failed::exit $rc; reproduce with: bash scripts/test-shard.sh $s $total (full log: artifact timings-unit-$s)"
       fi
