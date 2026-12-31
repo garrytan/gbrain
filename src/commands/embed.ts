@@ -277,7 +277,7 @@ export interface EmbedOpts {
   startOnlyIf?: () => Promise<boolean>;
   /** `stale`: when the run's time budget began, if an earlier part of the run already used some of it. */
   startedAt?: number;
-  /** `stale`: what waits (embedding-release.ts) is opened and embedded in this run, unless the user agreed to a price for what is queued now: then it opens for the next run (`next_run`), or not at all (`leave`: a migration that must finish, and a queued job, whose retry would be that next run). */
+  /** `stale`: what waits (embedding-release.ts) is opened and embedded in this run, unless the user agreed to a price for what is queued now: then it opens for the next run (`next_run`, once its last text part is done), or not at all (`leave`: a migration that must finish, and a queued job, whose retry would be that next run). */
   waiting?: 'next_run' | 'leave';
   /** `stale`: the caller rebuilds the incomplete image pages next, so they count neither as blocked nor as failed here. */
   imagesFollow?: boolean;
@@ -1372,7 +1372,7 @@ async function embedAll(
         before = { done: base.done + done, total: base.total + total };
         onProgress(before.done, before.total, embedded);
       }), { ...staleOpts, startedAt, archived }, signature, signal);
-      if (dryRun || isAborted(signal) || result.reason || staleOpts?.waiting === 'leave') return;
+      if (dryRun || isAborted(signal) || result.reason || staleOpts?.waiting === 'leave' || (staleOpts?.waiting && staleOpts.imagesFollow)) return;
       const release = await releaseForStaleRun(engine, { sourceId, assertOwned: staleOpts?.assertOwned });
       const failed = result.failures - archived.reported > failures;
       if (!release.pages || staleOpts?.waiting || failed || isAborted(signal) || (budgetMs !== null && Date.now() >= startedAt + budgetMs)) return;

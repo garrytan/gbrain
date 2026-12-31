@@ -263,8 +263,17 @@ describe('what the owner set stays', () => {
       expect([await local(), await local()]).toEqual([true, false]);
       expect(await told()).toBe(2);
       await engine.setConfig('access.owner_member', 'owner-example');
-      expect(await takeReleaseAskNotice(engine, 'late-example', Date.now(), true)).toBeNull();
+      expect(await takeReleaseAskNotice(engine, 'owned-example', Date.now(), true)).toBeNull();
+      await engine.unsetConfig('access.owner_member');
+      await engine.setConfig('mcp.stdio_member', 'gone-example');
+      expect(await takeReleaseAskNotice(engine, 'bound-example', Date.now(), true)).toBeNull();
+      await engine.unsetConfig('mcp.stdio_member');
+      await engine.setConfig('access.serves', 'several');
+      expect(await takeReleaseAskNotice(engine, 'team-example', Date.now(), true)).toBeNull();
+      await engine.unsetConfig('access.serves');
+      expect(await takeReleaseAskNotice(engine, 'alone-example', Date.now(), true)).not.toBeNull();
     } finally {
+      for (const key of ['mcp.stdio_member', 'access.serves']) await engine.unsetConfig(key);
       await engine.unsetConfig('access.owner_member');
       await engine.executeRaw('DELETE FROM access_tokens');
       await engine.executeRaw('DELETE FROM access_members');
@@ -322,6 +331,8 @@ describe('what the owner set stays', () => {
     const state = () => engine.executeRaw('SELECT p.slug, p.frontmatter, b.state FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id ORDER BY 1');
     const before = await state();
     await stale(engine, { dryRun: true });
+    expect(await state()).toEqual(before);
+    await stale(engine, { waiting: 'next_run', imagesFollow: true });
     expect(await state()).toEqual(before);
     await stale(engine, { waiting: 'next_run' });
     expect(sent).toEqual([]);

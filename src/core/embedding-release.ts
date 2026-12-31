@@ -31,6 +31,7 @@ import type { Notice } from './agent-output.ts';
 import { formatUsdAmount } from './budget/format-usd.ts';
 import { effectiveEmbeddingRatePerMTok } from './budget/reservation-cost.ts';
 import { loadPricingOverrides } from './budget/budget-tracker.ts';
+import { STDIO_MEMBER_KEY } from './access/caller.ts';
 import { ASK_ABOVE_KEY, askAboveUsd } from './ask-above.ts';
 import { embeddingsDisabled } from './embedding-disabled.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
@@ -46,6 +47,7 @@ import { SYNC_IMPORT_PROVENANCE_OP } from './persistence/sync-holds.ts';
 import { readRevisionAttestations } from './persistence/sync-pass.ts';
 import { CONTENT_FLAG_KEY } from './quarantine.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
+import { readServesPolicy } from './search/private-visibility.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { resolveSpendPosture } from './spend-posture.ts';
 
@@ -256,13 +258,17 @@ export async function readReleaseAsk(engine: BrainEngine): Promise<ReleaseAsk | 
 const NOTICE_EVERY_MS = 10 * 60_000;
 const looked = new WeakMap<BrainEngine, Map<string, number>>();
 
-/** The question in the ask row, once for each connected agent; looks at most every ten minutes for each. With `noOwner`, only while the brain names no owner. */
+async function servesOnePerson(engine: BrainEngine): Promise<boolean> {
+  return !await engine.getConfig('access.owner_member') && !await engine.getConfig(STDIO_MEMBER_KEY) && !(await readServesPolicy(engine)).several;
+}
+
+/** The question in the ask row, once for each connected agent; looks at most every ten minutes for each. With `noOwner`, only while the brain names no owner, serves one person and binds its local connection to nobody. */
 export async function takeReleaseAskNotice(engine: BrainEngine, agent: string, now = Date.now(), noOwner = false): Promise<Notice | null> {
   const seen = looked.get(engine) ?? new Map<string, number>();
   if (now - (seen.get(agent) ?? -Infinity) < NOTICE_EVERY_MS) return null;
   looked.set(engine, seen.set(agent, now));
   const ask = readAsk(await engine.getConfig(RELEASE_ASK_KEY));
-  if (!ask || ask.told.includes(agent) || (noOwner && await engine.getConfig('access.owner_member'))) return null;
+  if (!ask || ask.told.includes(agent) || (noOwner && !await servesOnePerson(engine))) return null;
   await engine.setConfig(RELEASE_ASK_KEY, JSON.stringify({ ...ask, told: [...ask.told, agent].slice(-TOLD_CAP) }));
   const cost = ask.est_usd === null ? 'an unknown amount (the embedding model has no price)' : `about ${formatUsdAmount(ask.est_usd)}`;
   const what = `${ask.pages} saved page(s) with ${ask.passages} passages`;
