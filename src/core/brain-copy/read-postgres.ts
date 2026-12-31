@@ -389,13 +389,13 @@ async function openText(tx: Reader, page: Raw, truth: string, timeline: string, 
 }
 
 /** The page as a file in its source's repository, which others may get. So an open page has only what everybody reads there, and a private one stays out of Git and has all. */
-async function fileOf(tx: Reader, p: Raw, tags: string[], openTakes: ReadonlySet<number>): Promise<{ file: string } | { no_file: string }> {
+async function fileOf(tx: Reader, p: Raw, tags: string[], openTakes: ReadonlySet<number>): Promise<{ made: { file: string } | { no_file: string }; isAll: boolean }> {
   const [truth, timeline] = [s(p.compiled_truth), s(p.timeline)];
-  if (!p.private && [truth, timeline].some(remoteReadCuts)) return { no_file: 'a facts or takes table in its text is broken, so others get only a part of the page' };
-  const [compiled_truth, dated] = (p.private ? null : await openText(tx, p, truth, timeline, openTakes)) ?? [truth, timeline];
+  if (!p.private && [truth, timeline].some(remoteReadCuts)) return { made: { no_file: 'a facts or takes table in its text is broken, so others get only a part of the page' }, isAll: false };
+  const cut = p.private ? null : await openText(tx, p, truth, timeline, openTakes), [compiled_truth, dated] = cut ?? [truth, timeline];
   const said: unknown = JSON.parse(fieldsOf(p));
   const fields = isPlainObject(said) ? said : {};
-  return { file: serializePageToMarkdown({ slug: p.slug, type: p.type, title: p.title, compiled_truth, timeline: dated, frontmatter: isTrustTier(p.trust_tier) ? stampTrustMarker(fields, p.trust_tier) : fields } as Page, tags, p.private ? { frontmatterOverrides: { visibility: 'private' } } : {}) };
+  return { isAll: cut === null, made: { file: serializePageToMarkdown({ slug: p.slug, type: p.type, title: p.title, compiled_truth, timeline: dated, frontmatter: isTrustTier(p.trust_tier) ? stampTrustMarker(fields, p.trust_tier) : fields } as Page, tags, p.private ? { frontmatterOverrides: { visibility: 'private' } } : {}) } };
 }
 const fieldsOf = (row: Raw) => exactNumbers(s(row.frontmatter) || '{}');
 const isPlainObject = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -563,12 +563,14 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     };
     const dated = (entries.get(id) ?? []).filter(t => mayGo('timeline_entries', t));
     const claims = (takes.get(id) ?? []).filter(t => mayGo('takes', t));
+    const filed = p.deleted_at || own?.how === 'in_git' ? undefined : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))));
     all.push({
       id, open: everybody && !p.deleted_at, private: p.private === true,
       page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at, created_at: p.created_at, updated_at: p.updated_at }),
         other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: fieldsOf(p), kept: kept(p.row, beside.get(id)) },
-      ...(own ? { own } : {}),
-      ...(p.deleted_at || own?.how === 'in_git' ? {} : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))))),
+      // Git would get it without its private rows, and after the way back a sync of that file would end those facts. So the file waits in its folder as it is.
+      ...(own ? { own: own.how === 'page' && filed && !filed.isAll && seen.own!.pages.get(id)?.waits ? { ...own, how: 'beside' } : own } : {}),
+      ...filed?.made,
       body: filled({ truth, timeline, open: await openText(tx, p, truth, timeline) }),
       chunks: passages.map(c => ({ ...filled({ text: c.shown, source: c.chunk_source }), kept: kept(c.row, c.shown === s(c.chunk_text) ? undefined : { chunk_text: [s(c.chunk_text)] }) })),
       vectors: vectors.length ? Object.fromEntries(Object.keys(seen.columns).map(name => [name, vectors])) : {},

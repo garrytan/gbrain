@@ -97,7 +97,7 @@ export function withFiles(rows: Hashes, own: OwnCheckouts): Hashes {
   const all: Hashes = { ids: rows.ids, hashes: rows.hashes.slice() };
   for (let at = 0; at < all.ids.length; at++) {
     const page = own.pages.get(all.ids[at]!);
-    if (page) all.hashes[at] = all.hashes[at]! ^ BigInt(Bun.hash(`${page.path}\0${page.how}\0${page.blob?.oid ?? ''}`));
+    if (page) all.hashes[at] = all.hashes[at]! ^ BigInt(Bun.hash(`${page.path}\0${page.how}\0${page.blob?.oid ?? ''}${page.waits ? '\0waits' : ''}`));
   }
   return all;
 }

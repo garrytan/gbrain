@@ -210,6 +210,39 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     expect(git(home, 'log', '-p', '--all', '--format=%B')).not.toContain('in confidence');
   }, 300_000);
 
+  test('and leaves a page that has a private fact in its file, so that the fact is still valid after the way back and a sync', async () => {
+    const home = await brain(), page = (name: string, says = `About ${name}.`) => `---\ntitle: ${name}\ntype: person\n---\n\n${says}\n\n## Facts\n\n<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
+| 1 | ${name} rows a boat | fact | 1.0 | world | medium | 2026-01-01 |  | test |  |
+| 2 | ${name} fears the zeppelin | fact | 0.9 | private | medium | 2026-01-01 |  | test |  |
+<!--- gbrain:facts:end -->\n`;
+    const facts = () => inOld(home, async e => (await e.executeRaw<Row>("SELECT source_markdown_slug AS slug, expired_at IS NOT NULL AS ended FROM facts WHERE fact LIKE '%zeppelin' ORDER BY 1")).map(f => `${f.slug} ${f.ended ? 'ended' : 'is valid'}`));
+    write(home, 'people/differs.md', page('differs'));
+    commit(home, 'people/differs.md');
+    await done(home, ['sync', '--source', 'vault']);
+    await save(home, { slug: 'people/differs', text: page('differs', 'Only the page says this.') });
+    git(home, 'checkout', '-q', '--', 'people/differs.md');
+    const before = git(home, 'rev-parse', 'HEAD').trim();
+    const it = await overWhile(home, [
+      { slug: 'people/new', text: page('new') }, { slug: 'people/goes-on', text: page('goes-on') }, { slug: 'people/open', text: about('open', 'Everybody reads this.') },
+    ], '--where-different', 'page', '--leave-out', 'proposals');
+    expect([it.code, it.err]).toEqual([0, expect.any(String)]);
+    await save(home, { slug: 'people/goes-on', text: (await get(home, 'people/goes-on')).replace('About goes-on.', 'It goes on there.') });
+    await save(home, { slug: 'notes/after', text: '# After\n\nOn the Rust engine.\n' });
+    await soon(home, () => !!inHead(home, 'notes/after.md') && !!inHead(home, 'people/open.md'));
+    // For that one its owner said that the page goes to Git.
+    expect(git(home, 'diff', '--name-only', `${before}..HEAD`)).toBe('notes/after.md\npeople/differs.md\npeople/open.md\n');
+    expect(readFileSync(join(notes(home), 'people/new.md'), 'utf8')).toContain('new fears the zeppelin');
+    const returned = await back(home);
+    expect([returned.code, returned.err]).toEqual([0, expect.any(String)]);
+    const all = ['people/differs is valid', 'people/goes-on is valid', 'people/new is valid'];
+    expect(await facts()).toEqual(all);
+    await gbrain(home, ['sync', '--source', 'vault']);
+    expect(await facts()).toEqual(all);
+    expect([await get(home, 'people/differs'), await get(home, 'people/goes-on')]).toEqual([expect.stringContaining('Only the page says this.'), expect.stringContaining('It goes on there.')]);
+  }, 300_000);
+
   test('in a repository whose branches are in a reftable', async () => {
     const home = await brain({ reftable: true });
     expect(git(home, 'rev-parse', '--show-ref-format').trim()).toBe('reftable');

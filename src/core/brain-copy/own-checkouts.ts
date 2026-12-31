@@ -47,7 +47,8 @@ export interface Checkout { source: string; root: string; branch: string; commit
   remote_had: string[];
   /** Files that Git has and this brain deleted with their pages while it was copied. The Rust engine commits that. */
   gone?: string[] }
-export interface OwnPage { path: string; how: How; blob?: TreeBlob }
+/** `waits`: this brain wrote its file while it was copied, and nobody has committed that. */
+export interface OwnPage { path: string; how: How; blob?: TreeBlob; waits?: true }
 export interface OwnCheckouts {
   checkouts: Checkout[];
   /** By the page's number. One that is private or never had a file is here too. */
@@ -297,7 +298,7 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
       await areEqual(engine, source, root, unsettled.filter(isOurs).map(page => ({ path: page.path!, page })), filesOf, ({ path, page }, isEqual) => {
         if (!isEqual) return true;
         checkout.left[path] = sha256(texts.get(path)!);
-        found.pages.set(Number(page.id), { path, how: limited.has(Number(page.id)) ? 'beside' : 'page', blob: tree.blobs.get(path) });
+        found.pages.set(Number(page.id), { path, how: limited.has(Number(page.id)) ? 'beside' : 'page', blob: tree.blobs.get(path), waits: true });
         settled.add(page.slug);
         return true;
       });
