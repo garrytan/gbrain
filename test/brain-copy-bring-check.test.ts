@@ -70,9 +70,14 @@ test('a page that is closed there only with another gets no mark here while noth
   const slugs = ['made/one', 'made/two', 'made/three'];
   const [one, two, three] = (await engine.executeRaw<{ id: number }>(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, timeline, frontmatter) SELECT 'default', s, 'note', s, 'Something.', '', '{}' FROM unnest($1::text[]) WITH ORDINALITY AS n(s, i) ORDER BY i RETURNING id`, [slugs])).map(p => Number(p.id));
   const from = new Map([[one!, [one!, 7001]], [two!, [two!, 7001, 7002]], [three!, [three!, 0]]]);
-  const notes = await hold(pages => pages.map((p): Named => (from.has(p[0]) ? [p[0], p[1], p[2], p[3], true, null, from.get(p[0])!] : p)), [{ number: 7002, gone: true }]);
+  const closed = (pages: Named[]) => pages.map((p): Named => (from.has(p[0]) ? [p[0], p[1], p[2], p[3], true, null, from.get(p[0])!] : p));
+  const names = async () => (await reading(tx => pagesNamed(tx, slugs.map(slug => ({ source: 'default', slug }))))).filter(p => p.open).map(p => p.slug);
+  const notes = await hold(closed, [{ number: 7002, fact: {} }, { number: PAGES + 7001, gone: true }]);
   expect(notes.map(({ name, what }) => [name, what])).toEqual([['default/made/two', 'note'], ['default/made/three', 'note']]);
-  expect((await reading(tx => pagesNamed(tx, slugs.map(slug => ({ source: 'default', slug }))))).filter(p => p.open).map(p => p.slug)).toEqual(['made/one']);
+  expect(await names()).toEqual(['made/one']);
+  // One that was purged there has no name any more, so it could be what this one was made from.
+  expect((await hold(closed, [{ number: 7003, gone: true }])).map(({ name, what }) => [name, what])).toEqual([['default/made/one', 'note']]);
+  expect(await names()).toEqual([]);
 });
 
 test('an older text that isn\'t here is named, and one that was private there is closed', async () => {

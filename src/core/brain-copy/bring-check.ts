@@ -41,11 +41,14 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
   const lost = (name: string, how: string) => out.push({ name, how, what: 'lost' });
   const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 
-  let changed: Set<number> | undefined;
-  /** Neither a page nor anything it was made from was changed there since the move. So it has the readers here that it had before: the engine goes by other labels than this brain. */
+  let changed: Set<number> | undefined, isPurged = false;
+  /**
+   * Neither a page nor anything it was made from was changed there since the move. So it has the readers here that it had before: the engine goes by other labels than this brain.
+   * Once a page from here was purged there, nobody can tell: it has no name any more, and another page can answer to it.
+   */
   const isAsBefore = async (lineage: number[]) => {
-    if (!changed) { changed = new Set([0]); for await (const c of there.changes()) changed.add(c.number); }
-    return !lineage.some(p => changed!.has(p));
+    if (!changed) { changed = new Set([0]); for await (const c of there.changes()) { changed.add(c.number); isPurged ||= c.gone === true && c.number <= seen.factsAfter; } }
+    return !isPurged && !lineage.some(p => changed!.has(p));
   };
   const matched = new Set<number>();
   for await (const some of batches(there.pages())) {
