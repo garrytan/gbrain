@@ -90,6 +90,142 @@ describe('probeHealth', () => {
   });
 });
 
+describe('probeHealth single-flight + cancellation', () => {
+  test('timeout aborts getStats and forwards timeoutMs; repeated timed-out probes do not stack scans', async () => {
+    let calls = 0;
+    let active = 0;
+    let maxActive = 0;
+    let aborts = 0;
+    let lastOpts: { signal?: AbortSignal; timeoutMs?: number } | undefined;
+    let recover = false;
+    const engine = makeMockEngine((opts?: { signal?: AbortSignal; timeoutMs?: number }) => {
+      calls += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      lastOpts = opts;
+      return new Promise((resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => {
+          aborts += 1;
+          active -= 1;
+          reject(new DOMException('aborted', 'AbortError'));
+        }, { once: true });
+        // During the timeout loop the scan is cancelled by its probe timeout;
+        // after `recover` is set, the fresh scan resolves so recovery is covered too.
+        if (recover) { active -= 1; resolve({ page_count: 7 }); }
+      });
+    }) as unknown as BrainEngine;
+
+    // Three probes in a row (1 per timeout window, like every 3 s at the default).
+    for (let i = 0; i < 3; i++) {
+      const start = Date.now();
+      const result = await probeHealth(engine, 'postgres', '0.28.10', 40);
+      expect(Date.now() - start).toBeLessThan(500);
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe(503);
+      if (!result.ok) expect(result.body.error_description).toBe('Health check timed out (database pool may be saturated)');
+      // Let the aborted scan settle and leave the pending map before the next probe.
+      await new Promise(r => setTimeout(r, 5));
+    }
+    expect(aborts).toBe(3);
+    expect(maxActive).toBe(1);
+    expect(lastOpts?.timeoutMs).toBe(40);
+
+    recover = true;
+    const recovered = await probeHealth(engine, 'postgres', '0.28.10', 40);
+    expect(recovered.ok).toBe(true);
+    if (recovered.ok) expect(recovered.body.page_count).toBe(7);
+    expect(maxActive).toBe(1);
+    expect(active).toBe(0);
+  });
+
+  test('concurrent probes share one getStats call', async () => {
+    let calls = 0;
+    let release!: () => void;
+    const engine = makeMockEngine(() => {
+      calls += 1;
+      return new Promise(resolve => { release = () => resolve({ page_count: 3 }); });
+    });
+    const probes = Promise.all([
+      probeHealth(engine, 'postgres', '0.28.10', 100),
+      probeHealth(engine, 'postgres', '0.28.10', 100),
+      probeHealth(engine, 'postgres', '0.28.10', 100),
+    ]);
+    await new Promise(r => setTimeout(r, 10));
+    expect(calls).toBe(1);
+    release();
+    const results = await probes;
+    expect(results.every(r => r.ok)).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  test('hung engine that ignores abort: repeated probes stay 503 within timeout and never start a second scan', async () => {
+    let calls = 0;
+    let active = 0;
+    let maxActive = 0;
+    const engine = makeMockEngine(() => {
+      calls += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise(() => { /* never resolves, ignores signal */ });
+    });
+    for (let i = 0; i < 3; i++) {
+      const start = Date.now();
+      const result = await probeHealth(engine, 'postgres', '0.28.10', 40);
+      expect(Date.now() - start).toBeLessThan(500);
+      expect(result.status).toBe(503);
+    }
+    expect(calls).toBe(1);
+    expect(maxActive).toBe(1);
+    expect(active).toBe(1);
+  });
+
+  test('delayed resolution clears single-flight so a later probe recovers with fresh stats', async () => {
+    let calls = 0;
+    let resolveFirst!: (stats: unknown) => void;
+    const engine = makeMockEngine(() => {
+      calls += 1;
+      if (calls === 1) return new Promise(resolve => { resolveFirst = resolve; });
+      return Promise.resolve({ page_count: 9 });
+    });
+    const first = await probeHealth(engine, 'postgres', '0.28.10', 40);
+    expect(first.status).toBe(503);
+    // Still pending: a second probe joins the same slow scan rather than starting another.
+    const joined = await probeHealth(engine, 'postgres', '0.28.10', 40);
+    expect(joined.status).toBe(503);
+    expect(calls).toBe(1);
+    resolveFirst({ page_count: 1 });
+    await new Promise(r => setTimeout(r, 10));
+    const fresh = await probeHealth(engine, 'postgres', '0.28.10', 40);
+    expect(fresh.ok).toBe(true);
+    expect(fresh.status).toBe(200);
+    if (fresh.ok) expect(fresh.body.page_count).toBe(9);
+    expect(calls).toBe(2);
+  });
+
+  test('fast response returns 200 immediately and starts no extra scan', async () => {
+    let calls = 0;
+    let active = 0;
+    let maxActive = 0;
+    const engine = makeMockEngine(async () => {
+      calls += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(r => setTimeout(r, 5));
+      active -= 1;
+      return { page_count: 12 };
+    });
+    for (let i = 0; i < 3; i++) {
+      const start = Date.now();
+      const result = await probeHealth(engine, 'postgres', '0.28.10', 200);
+      expect(Date.now() - start).toBeLessThan(100);
+      expect(result.ok).toBe(true);
+      expect(result.status).toBe(200);
+    }
+    expect(calls).toBe(3);
+    expect(maxActive).toBe(1);
+  });
+});
+
 describe('probeLiveness (v0.28.10)', () => {
   test('happy path: returns 200 + status:ok with NO engine-stats fields', async () => {
     const engine = makeMockLivenessEngine(async () => [{ '?column?': 1 }]);

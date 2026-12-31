@@ -3199,8 +3199,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   // Stats + health
-  async getStats(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainStats> {
-    const sql = this.sql;
+  async getStats(opts?: { sourceId?: string; sourceIds?: string[]; signal?: AbortSignal; timeoutMs?: number }): Promise<BrainStats> {
     // #4592: optional source scope. NULL = brain-wide (trusted local); a
     // scope array confines EVERY counter — including chunk/link/tag/timeline
     // counts and pages_by_type — so a scoped remote grant can't recover an
@@ -3215,7 +3214,14 @@ export class PostgresEngine implements BrainEngine {
     throwIfRequestAborted();
     const colId = await this.activeEmbeddingColId({ fallbackToLegacy: true });
     throwIfRequestAborted();
-    const [stats] = await sql`
+    // Both statements go through executeRaw so a caller-supplied signal cancels
+    // the in-flight statement (Postgres CancelRequest) and timeoutMs is a
+    // transaction-local statement_timeout (see BrainEngine.executeRaw). Other
+    // callers pass neither and keep the previous unbounded tagged-template path.
+    const runOpts = opts?.signal || opts?.timeoutMs !== undefined
+      ? { ...(opts.signal ? { signal: opts.signal } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) }
+      : undefined;
+    const [stats] = await this.executeRaw<Record<string, unknown>>(`
       SELECT
         -- v0.26.5: exclude soft-deleted from page_count. Same posture as the
         -- search filter and getPage default — soft-deleted is hidden everywhere
@@ -3224,47 +3230,47 @@ export class PostgresEngine implements BrainEngine {
         -- #14127: the unscoped total counts readable pages only — unarchived
         -- sources. An explicit source scope keeps its own archived pages.
         (SELECT count(*) FROM pages p WHERE p.deleted_at IS NULL
-           AND (${scope}::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
-           AND (${scope}::text[] IS NULL OR p.source_id = ANY(${scope}))) as page_count,
+           AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+           AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as page_count,
         (SELECT count(*) FROM pages p WHERE p.deleted_at IS NULL
            AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived)
-           AND (${scope}::text[] IS NULL OR p.source_id = ANY(${scope}))) as archived_page_count,
+           AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as archived_page_count,
         (SELECT count(*) FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-          WHERE (${scope}::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
-            AND (${scope}::text[] IS NULL OR p.source_id = ANY(${scope}))) as chunk_count,
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as chunk_count,
         -- Keyed on the stored VECTOR, not embedded_at: a schema rebuild NULLs
         -- every vector without touching embedded_at, and this count must not
         -- report a dark column as embedded.
         (SELECT count(*) FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-          WHERE (${scope}::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
-            AND cc.${sql.unsafe(colId)} IS NOT NULL
-            AND (${scope}::text[] IS NULL OR p.source_id = ANY(${scope}))) as embedded_count,
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND cc.${colId} IS NOT NULL
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as embedded_count,
         -- EXISTS (not JOIN) so a legacy dead link (missing endpoint row)
         -- still counts in the unscoped view exactly as before.
         (SELECT count(*) FROM links l
-          WHERE (${scope}::text[] IS NOT NULL
+          WHERE ($1::text[] IS NOT NULL
              OR (NOT EXISTS (SELECT 1 FROM pages pf JOIN sources sf ON sf.id = pf.source_id
                               WHERE pf.id = l.from_page_id AND sf.archived)
                  AND NOT EXISTS (SELECT 1 FROM pages pt JOIN sources st ON st.id = pt.source_id
                                   WHERE pt.id = l.to_page_id AND st.archived)))
-            AND (${scope}::text[] IS NULL
-             OR (EXISTS (SELECT 1 FROM pages pf WHERE pf.id = l.from_page_id AND pf.source_id = ANY(${scope}))
-                 AND EXISTS (SELECT 1 FROM pages pt WHERE pt.id = l.to_page_id AND pt.source_id = ANY(${scope}))))) as link_count,
+            AND ($1::text[] IS NULL
+             OR (EXISTS (SELECT 1 FROM pages pf WHERE pf.id = l.from_page_id AND pf.source_id = ANY($1))
+                 AND EXISTS (SELECT 1 FROM pages pt WHERE pt.id = l.to_page_id AND pt.source_id = ANY($1))))) as link_count,
         (SELECT count(DISTINCT t.tag) FROM tags t JOIN pages p ON p.id = t.page_id
-          WHERE (${scope}::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
-            AND (${scope}::text[] IS NULL OR p.source_id = ANY(${scope}))) as tag_count,
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as tag_count,
         (SELECT count(*) FROM timeline_entries te JOIN pages p ON p.id = te.page_id
-          WHERE (${scope}::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
-            AND (${scope}::text[] IS NULL OR p.source_id = ANY(${scope}))) as timeline_entry_count
-    `;
+          WHERE ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+            AND ($1::text[] IS NULL OR p.source_id = ANY($1))) as timeline_entry_count
+    `, [scope], runOpts);
 
     throwIfRequestAborted();
-    const types = await sql`
+    const types = await this.executeRaw<{ type: string; count: number }>(`
       SELECT type, count(*)::int as count FROM pages p WHERE p.deleted_at IS NULL
-        AND (${scope}::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
-        AND (${scope}::text[] IS NULL OR p.source_id = ANY(${scope}))
+        AND ($1::text[] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived))
+        AND ($1::text[] IS NULL OR p.source_id = ANY($1))
       GROUP BY type ORDER BY count DESC
-    `;
+    `, [scope], runOpts);
     const pages_by_type: Record<string, number> = {};
     for (const t of types) {
       pages_by_type[t.type as string] = t.count as number;

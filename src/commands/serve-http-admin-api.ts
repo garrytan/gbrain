@@ -395,9 +395,10 @@ function mountAdminOverviewApi(app: Express, ctx: ServeHttpContext): void {
 
   // Full engine stats. v0.28.10 moved this off /health (which is now liveness
   // only — see probeLiveness) so dashboards needing page_count / chunk_count
-  // / etc. authenticate as admin and call this endpoint. probeHealth races
-  // engine.getStats() against HEALTH_TIMEOUT_MS so a saturated pool returns
-  // 503 rather than hanging.
+  // / etc. authenticate as admin and call this endpoint. probeHealth single-
+  // flights engine.getStats() per engine, aborts/statement-bounds the scan at
+  // HEALTH_TIMEOUT_MS, and returns 503 within it so a saturated pool cannot
+  // stack whole-brain scans or hang the request.
   app.get('/admin/api/full-stats', requireAdmin, async (_req: Request, res: Response) => {
     const result = await probeHealth(engine, config.engine || 'pglite', VERSION);
     res.status(result.status).json(result.body);
