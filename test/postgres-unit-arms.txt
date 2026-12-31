@@ -970,6 +970,7 @@ test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
+test/migration-quiet-read-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/mount-init-safety-wave-part3.serial.test.ts
