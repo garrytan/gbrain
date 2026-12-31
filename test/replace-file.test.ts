@@ -203,6 +203,28 @@ inHome('added text of a try that was cut short is told, as nobody knows whether 
   expect([read(), ...keptFiles().map(kept => [kept.why, readFileSync(kept.file, 'utf8')])]).toEqual([`${NEW}one\n`, ['maybe_added', `${OLD}one\ntwo\n`]]);
 });
 
+inHome('a save that is still going on is left alone by a sweep of another process', async () => {
+  const staged = atomicStagingPath(page), held = join(notes(), 'going-on');
+  await sweepReplacedFiles();
+  mkdirSync(notes(), { recursive: true });
+  writeFileSync(staged, NEW); renameSync(staged, held);
+  for (const text of ['', JSON.stringify({ path: page, file: held, at: Date.now(), before: sha256(OLD), size: OLD.length, wrote: sha256(NEW) })]) {
+    writeFileSync(join(notes(), 'going-on.json'), text);
+    await sweepReplacedFiles();
+    expect(readFileSync(held, 'utf8')).toBe(NEW);
+  }
+});
+
+inHome('a pull that Git refuses leaves no second name of an edited page', async () => {
+  const steps = holdFiles([page]);
+  steps.next();
+  writeFileSync(`${page}~`, `${OLD}draft\n`); renameSync(`${page}~`, page);
+  atOnce(atOnce(steps)(() => sha256(NEW)));
+  writeFileSync(`${page}~`, `${OLD}final\n`); renameSync(`${page}~`, page);
+  await sweepReplacedFiles();
+  expect([read(), heldNames()]).toEqual([`${OLD}final\n`, []]);
+});
+
 inHome('text written into an empty file is a whole text, never taken for a part of the save', async () => {
   writeFileSync(page, '');
   const fd = openSync(page, 'a');
@@ -374,7 +396,7 @@ inHome('text written into a page while a pull replaces or removes it is not lost
   expect([heldNames(), statSync(join(copy, 'd.md')).nlink]).toEqual([[], 1]);
 });
 
-inHome('text written during a move of a process that died is brought back or told by the next one', async () => {
+inHome('text written during a move of a process that died is told by the next one', async () => {
   const gone = join(dirname(page), 'gone.md'), same = join(dirname(page), 'same.md');
   writeFileSync(gone, OLD); writeFileSync(same, OLD);
   const append = openSync(page, 'a'), rewrite = openSync(gone, 'r+');
@@ -390,8 +412,8 @@ inHome('text written during a move of a process that died is brought back or tol
     writeFileSync(list, readFileSync(list, 'utf8').replace(/"at":\d+/g, `"at":${long.getTime()}`)); utimesSync(list, long, long);
   }
   await sweepReplacedFiles();
-  expect([read(), readFileSync(same, 'utf8'), statSync(same).nlink]).toEqual([`${NEW}late\n`, OLD, 1]);
-  expect(keptFiles().map(kept => [kept.path, kept.why, readFileSync(kept.file, 'utf8')])).toEqual([[gone, 'page_deleted', 'Rewritten.\n']]);
+  expect([read(), readFileSync(same, 'utf8'), statSync(same).nlink]).toEqual([NEW, OLD, 1]);
+  expect(keptFiles().map(kept => [kept.path, kept.why, readFileSync(kept.file, 'utf8')]).sort()).toEqual([[gone, 'page_deleted', 'Rewritten.\n'], [page, 'page_changed', `${OLD}late\n`]]);
 });
 
 inHome('a folder that can not be read never stops a sync', async () => {

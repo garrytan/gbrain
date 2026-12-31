@@ -33,6 +33,7 @@ interface Note {
   path: string;
   /** Where the replaced file is held. */
   file: string;
+  /** Since when it is held. */
   at: number;
   /** What the replaced file held when gbrain looked last (null: gbrain saw no file), and how long it was. Anything else in it came later. */
   before: string | null;
@@ -136,7 +137,7 @@ export function replaceFile(path: string, staged: string | null, expected: strin
     const step = placeFile(path, staged, note.file, () => remove(noteFile(id)));
     if (step === 'gone') continue;
     if (step === 'refused') return plain();
-    try { if ((staged === null || process.platform !== 'darwin') && isUntouched(note, filesOpenToWrite())) finish(id, note); else { saveNote(id, { ...note, placed: true }); sweepSoon(); } } catch { /* silent-read-ok: the page's file is in place; the sweep settles what is held */ }
+    try { if ((staged === null || process.platform !== 'darwin') && isUntouched(note, { at: Infinity, files: filesOpenToWrite() })) finish(id, note); else { saveNote(id, { ...note, at: Date.now(), placed: true }); sweepSoon(); } } catch { /* silent-read-ok: the page's file is in place; the sweep settles what is held */ }
     return;
   }
 }
@@ -175,22 +176,22 @@ export function writePageFile(path: string, content: string | Uint8Array, expect
  */
 export function* holdFiles(paths: string[]): Generator<void, (wroteAt: (path: string) => string | null) => Generator<void, void>> {
   if (process.platform === 'win32' || !paths.length) return function* () {};
-  const list = `${noteFile(randomUUID())}${LIST}`, notes: [string, Note, number][] = [];
+  const list = `${noteFile(randomUUID())}${LIST}`, notes: [string, Note][] = [];
   for (const path of paths) {
     try {
       const there = lstatSync(path, { throwIfNoEntry: false });
-      if (there?.isFile()) { const id = randomUUID(); notes.push([id, { path: resolve(path), file: join(holdingFolder(path), id), at: Date.now(), before: hashFile(path), size: there.size }, there.ino]); }
+      if (there?.isFile()) { const id = randomUUID(); notes.push([id, { path: resolve(path), file: join(holdingFolder(path), id), at: Date.now(), before: hashFile(path), size: there.size }]); }
     } catch { /* silent-read-ok: this disk can't hold the file, so Git replaces it as it always did */ }
     yield;
   }
   try { writeFileSync(list, JSON.stringify(notes), { mode: 0o600, flag: 'wx' }); } catch { return function* () {}; }
   for (const [, note] of notes) { try { linkSync(note.path, note.file); } catch { /* silent-read-ok: as above */ } yield; }
   return function* (wroteAt) {
-    const writers = filesOpenToWrite();
-    for (const [id, note, ino] of notes) {
+    const writers = { at: Infinity, files: filesOpenToWrite() };
+    for (const [id, note] of notes) {
       try {
-        if (lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino || isUntouched(note, writers)) finish(id, note);
-        else { saveNote(id, { ...note, wrote: wroteAt(note.path), placed: true }); sweepSoon(); }
+        if (isPagesOwn(note) || isUntouched(note, writers)) finish(id, note);
+        else { saveNote(id, { ...note, at: Date.now(), wrote: wroteAt(note.path), placed: true }); sweepSoon(); }
       } catch (error) { if (codeOf(error) !== 'ENOENT') saveNote(id, note); }
       yield;
     }
@@ -201,25 +202,27 @@ export function atOnce<T>(steps: Generator<void, T>): T { for (;;) { const { don
 export async function inTurns<T>(steps: Generator<void, T>): Promise<T> {
   for (let n = 1; ; n++) { const { done, value } = steps.next(); if (done) return value as T; if (n % 16 === 0) await new Promise(next => setImmediate(next)); }
 }
+/** Whether what is held is only a second name of the file that is still the page's: Git did not replace it. */
+const isPagesOwn = (note: Note): boolean => { const file = lstatSync(note.file, { throwIfNoEntry: false }); return !!file && lstatSync(note.path, { throwIfNoEntry: false })?.ino === file.ino; };
 /** The list of a process that died during a move: each file still held gets its own note. */
 function takeOver(list: string): void {
   if (Date.now() - statSync(list).mtimeMs < 10 * GOING_ON_MS) return;
-  let notes: [string, Note, number][] = [];
+  let notes: [string, Note][] = [];
   try { notes = JSON.parse(readFileSync(list, 'utf8')); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-  for (const [id, note, ino] of notes) {
-    if (lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino) finish(id, note);
+  for (const [id, note] of notes) {
+    if (isPagesOwn(note)) finish(id, note);
     else if (lstatSync(note.file, { throwIfNoEntry: false }) && !lstatSync(noteFile(id), { throwIfNoEntry: false })) saveNote(id, note);
   }
   remove(list);
 }
 
 const openHeld = (path: string) => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-/** What macOS said about all files at one moment after they were held; Linux is asked about each. */
-type Writers = ReturnType<typeof filesOpenToWrite>;
+/** What macOS said about all files, and when: it holds only for files held before, as nobody can open those any more. Linux is asked about each. */
+interface Writers { at: number; files: ReturnType<typeof filesOpenToWrite> }
 /** Whether a program can still write into a held file. After a day without an answer: no. */
 function isWritten(fd: number, note: Note, writers: Writers): boolean {
   const { dev, ino } = fstatSync(fd, { bigint: true });
-  const open = onNetworkDisk(dirname(note.file)) ? null : process.platform === 'darwin' ? writers?.has(`${dev}:${ino}`) ?? null : isOpenElsewhere(fd, note.file);
+  const open = onNetworkDisk(dirname(note.file)) ? null : process.platform === 'darwin' ? writers.at > note.at ? writers.files?.has(`${dev}:${ino}`) ?? null : true : isOpenElsewhere(fd, note.file);
   return open ?? Date.now() - note.at < UNKNOWN_HOLD_MS;
 }
 /** The usual case right after a replacement: nobody has the old file open, and it holds what gbrain expected. */
@@ -270,6 +273,7 @@ function addText(id: string, note: Note, old: Buffer, added: Buffer): { was: str
 function settle(id: string, writers: Writers): void {
   const note = readNote(id);
   if (!note) { const stat = lstatSync(noteFile(id), { throwIfNoEntry: false }); if (stat && Date.now() - stat.mtimeMs > GOING_ON_MS) remove(noteFile(id)); return; }
+  if (!note.placed && Date.now() - note.at < GOING_ON_MS) return;
   let fd: number;
   try { fd = openHeld(note.file); } catch (error) { if (codeOf(error) === 'ENOENT') return remove(noteFile(id)); throw error; }
   try {
@@ -286,6 +290,8 @@ function settle(id: string, writers: Writers): void {
     }
     if (page === null) return keep('page_changed');
     const length = lengthBefore(fd, bytes, note);
+    // When a process died during Git's move, nobody knows what Git wrote and what a person did since.
+    if (length !== null && !note.placed && note.wrote === undefined) return keep('page_changed');
     if (length !== null) {
       const old = readRange(fd, 0, length), added = readRange(fd, length, bytes);
       if (sha256(old, added) !== hash) return;
@@ -305,8 +311,6 @@ const namesOf = (ending: string): string[] => {
   try { return readdirSync(notesDirectory()).filter(name => name.endsWith(ending)).map(name => name.slice(0, -ending.length)); } catch (error) { if (codeOf(error) === 'ENOENT') return []; throw error; }
 };
 const held = () => namesOf('.json');
-/** Whether a replacement is over, or was cut short long ago. Asked before `filesOpenToWrite`, whose answer holds only for files that nobody could open any more. */
-function isPlaced(id: string): boolean { try { const note = readNote(id); return !note || note.placed === true || Date.now() - note.at >= GOING_ON_MS; } catch { return true; } }
 let sweeping: Promise<void> | null = null;
 /** Brings late text back and deletes replaced files nobody can write into any more. Cheap when nothing is held; one file's trouble never stops the caller. */
 export function sweepReplacedFiles(): Promise<void> {
@@ -314,8 +318,10 @@ export function sweepReplacedFiles(): Promise<void> {
     const tell = (error: unknown) => console.error(`[gbrain] replaced files in ${notesDirectory()} are still held: ${(error as Error).message}`);
     try {
       for (const id of namesOf(LIST)) try { alone(() => takeOver(join(notesDirectory(), id + LIST))); } catch (error) { tell(error); }
-      const ready = held().filter(id => isPlaced(id)), writers = ready.length ? filesOpenToWrite() : null;
-      for (const id of ready) {
+      const ids = held();
+      if (process.platform === 'darwin' && ids.length) await new Promise(done => setTimeout(done, 2));
+      const writers = { at: Date.now(), files: ids.length ? filesOpenToWrite() : null };
+      for (const id of ids) {
         try { const path = readNote(id)?.path; await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id, writers))); } catch (error) { tell(error); }
         await new Promise(done => setImmediate(done));
       }
