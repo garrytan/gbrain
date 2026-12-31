@@ -89,9 +89,10 @@ impl Ask<'_> {
             .as_ref()
             .map_or_else(|| parts(&page.seen), |b| (&*b.truth, &*b.timeline));
         let fields = &page.page.frontmatter;
+        let is_closed = self.host.store().snapshot()?.unchecked().is_closed_with_another(page.number)?;
         let mut out = json!({
             "slug": page.page.slug, "source_id": page.source, "type": page.page.kind, "title": page.page.title, "revision": revision(&page.seen),
-            "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
+            "visibility": self.visibility(&page.source, page.is_private() || is_closed), "frontmatter": fields,
             "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
         });
         let mut notices = Vec::new();
@@ -236,17 +237,20 @@ impl Ask<'_> {
             .map_or(Ok(None), |p| now.unchecked().get::<Page>(p, 0))?
             .is_some_and(|p| p.is_private())
             || access.is_closed(source, slug);
+        // What it was made from can be closed, and then so is this, without a mark.
+        let mut is_closed = page.map_or(Ok(false), |p| now.unchecked().is_closed_with_another(p))?;
         // A brain that was made again has no deleted page, and knows it from what it said.
         if let Some(text) = &last {
             was_private |= match Files.read(source, &path, text.as_bytes()) {
                 Ok(Some(t)) => {
-                    let (page, body) = (&t.content.page, &t.content.body);
-                    now.unchecked().was_private_text(source, slug, page, body)?
+                    let (said, body) = (&t.content.page, &t.content.body);
+                    is_closed |= now.unchecked().is_closed(page.unwrap_or_default(), said)?;
+                    now.unchecked().was_private_text(source, slug, said, body)?
                 }
                 _ => now.unchecked().has_private_texts(source, slug)?,
             };
         }
-        let may = |text: &String| self.owns(&access, source) || !was_private && is_open(text);
+        let may = |text: &String| self.owns(&access, source) || !was_private && !is_closed && is_open(text);
         Ok(last.filter(may).map(|text| (path, text, was_private)))
     }
     fn get_deleted(&self, slug: &str) -> Result<Value> {

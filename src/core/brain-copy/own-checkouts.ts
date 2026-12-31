@@ -143,10 +143,10 @@ async function repositories(engine: BrainEngine, folders: ReadonlyMap<string, st
 export type ReadTo = Record<string, { commit: string; unread: Array<[string, string]>; waiting: string[] }>;
 /** What the owner's repositories have now, for the way back. A page whose file is in one of them needs none, and nothing is written there. */
 export class Committed {
-  private constructor(private readonly names: ReadonlySet<string>, private readonly files: ReadonlyMap<string, TreeBlob>, private readonly commits: ReadonlyMap<string, { root: string; commit: string }>, readonly unread: Array<{ name: string; how: string }>, private readonly waiting: ReadonlySet<string>) {}
+  private constructor(private readonly names: ReadonlyMap<string, string>, private readonly files: ReadonlyMap<string, TreeBlob>, private readonly commits: ReadonlyMap<string, { root: string; commit: string }>, readonly unread: Array<{ name: string; how: string }>, private readonly waiting: ReadonlySet<string>) {}
 
   static async of(engine: BrainEngine, read: ReadTo): Promise<Committed> {
-    const names = new Set<string>(), files = new Map<string, TreeBlob>(), commits = new Map<string, { root: string; commit: string }>(), unread: Array<{ name: string; how: string }> = [], waiting = new Set<string>();
+    const names = new Map<string, string>(), files = new Map<string, TreeBlob>(), commits = new Map<string, { root: string; commit: string }>(), unread: Array<{ name: string; how: string }> = [], waiting = new Set<string>();
     for (const [source, root] of await ownFolders(engine)) {
       const to = read[source];
       if (!to) continue;
@@ -154,7 +154,7 @@ export class Committed {
       if (!tree) throw opError('storage_error', `Git couldn't list the files of ${to.commit} in ${root}, the folder of ${source}.`, `Run git -C ${shellQuote([root])} fsck, then gbrain engine back again. The brain on the Rust engine is still in use.`);
       for (const [path, blob] of tree.blobs) {
         if (!isMarkdownFilePath(path)) continue;
-        names.add(`${source}/${slugifyPath(path).toLowerCase()}`);
+        names.set(`${source}/${slugifyPath(path).toLowerCase()}`, path);
         files.set(`${source}/${path}`, blob);
       }
       commits.set(source, { root, commit: to.commit });
@@ -165,6 +165,7 @@ export class Committed {
   }
 
   has(page: { source: string; slug: string }): boolean { return this.names.has(`${page.source}/${page.slug}`); }
+  fileOf(page: { source: string; slug: string }): string | undefined { return this.names.get(`${page.source}/${page.slug}`); }
   /** Whether this file is one of them, whoever's page it is by now. */
   hasFile(source: string, path: string): boolean { return this.files.has(`${source}/${path}`); }
 

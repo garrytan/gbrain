@@ -5,6 +5,7 @@ use crate::disk::{Backend, Io, Shared, open_private};
 use crate::files::Pages;
 use crate::follow::{Commit, File as InGit, Followed};
 use crate::log;
+use crate::made_from::Unsettled;
 use crate::rows::{
     Body, Change, Chunk, Fact, Link, Loading, Member, OtherNames, Page, Row, Settings, Source,
     TimelineEntry,
@@ -65,14 +66,18 @@ pub(crate) const HAS_NAMES: u8 = 16;
 /// In a copy: a page or fact that isn't as it was copied any more, or isn't there, and how new that is.
 pub(crate) const TOUCHED: u8 = 17;
 
+/// The name of a page that another one says it was made from, and that other one.
+pub(crate) const NAMED_ORIGIN: u8 = 18;
+
 /// Counter: the highest number that a page or fact of a copy came with.
 pub(crate) const COPIED_TO: &str = "copied_to";
 
 /// The store itself, as the owner of rows. Pages and facts are numbered from 1.
 pub(crate) const STORE: u64 = 0;
 /// Goes up with every change that an older program mustn't meet: here, in the log, in `not-in-git` or in the indexes. It's looked at first.
-pub(crate) const FORMAT: u64 = 12;
-/// Since this one a brain only got more: 11 is `created_at` and `updated_at` of pages, 12 what changed in a copy. It's opened, and what it hasn't is empty.
+pub(crate) const FORMAT: u64 = 13;
+/// Since this one a brain only got more: 11 is `created_at` and `updated_at` of pages, 12 what changed in a copy, 13 the names of origins. It's opened, and what it hasn't is
+/// empty, but for those names, which are gathered then.
 const OLDEST: u64 = 10;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -650,6 +655,7 @@ pub struct Newest {
     pub access: Arc<Access>,
     pub by_kind: HashMap<String, RoaringBitmap>,
     by_source: HashMap<String, RoaringBitmap>,
+    /// Those that are closed because of another page too.
     private: RoaringBitmap,
     quarantined: RoaringBitmap,
 }
@@ -686,7 +692,7 @@ impl Newest {
                 })
         })
     }
-    /// How many pages of a private source others can read once it's opened: those that aren't marked private themselves.
+    /// How many pages of a private source others can read once it's opened: those that aren't private themselves.
     pub fn unmarked_in(&self, source: &str) -> u64 {
         let pages = self.by_source.get(source);
         pages.map_or(0, |pages| (pages - &self.private).len())
@@ -698,7 +704,7 @@ impl Newest {
         for (pages, marked) in [
             (self.by_kind.entry(s.kind.clone()).or_default(), true),
             (self.by_source.entry(s.source.clone()).or_default(), true),
-            (&mut self.private, s.private),
+            (&mut self.private, s.is_for_its_owner()),
             (&mut self.quarantined, s.quarantined),
         ] {
             if marked && is_there {
@@ -844,6 +850,7 @@ pub struct Writer<'t> {
     /// Pages and facts of which a row was written or dropped, whichever it was.
     touched: RoaringBitmap,
     pub(crate) moved: Vec<Moved>,
+    pub(crate) unsettled: Unsettled,
     /// Something has been written since this was last set to false.
     pub(crate) wrote: bool,
     /// It applies a save, which Git doesn't have yet.
@@ -1136,13 +1143,13 @@ impl Store {
         drop((identity, counters, reader, tx));
         // An older version would leave out what it doesn't know when it saves. And what a walk has found isn't in the file until a commit puts it there, so
         // without one every start would walk again until something is saved.
-        if format < FORMAT || walked.load(Relaxed) {
+        if walked.load(Relaxed) && format == FORMAT {
             let mut tx = db.begin_write()?;
             tx.set_quick_repair(true);
             tx.open_table(COUNTERS)?.insert("format", FORMAT)?;
             tx.commit()?;
         }
-        Ok(Self {
+        let store = Self {
             db,
             file: file.0,
             names,
@@ -1157,7 +1164,16 @@ impl Store {
             changed_facts: Mutex::default(),
             writer: Mutex::default(),
             _only: only,
-        })
+        };
+        if format < FORMAT {
+            store.write(Durability::Immediate, |w| {
+                if format < 13 {
+                    w.note_origins()?;
+                }
+                w.count("format", FORMAT)
+            })?;
+        }
+        Ok(store)
     }
 
     /// This brain and no other.
@@ -1244,6 +1260,7 @@ impl Store {
             changed_facts: RoaringBitmap::new(),
             touched: RoaringBitmap::new(),
             moved: Vec::new(),
+            unsettled: Unsettled::default(),
             wrote: false,
             saving: false,
             again: false,
@@ -1251,6 +1268,7 @@ impl Store {
             made: self.made,
         };
         let out = change(&mut w)?;
+        w.settle_made_from()?;
         w.note_touched()?;
         let access = if w.access_changed {
             Some((w.next("access")?, w.access.clone()))

@@ -116,7 +116,8 @@ fn is_current<T: Tables>(r: &Reader<T>, number: u64, page: &Page) -> Result<bool
     }
     Ok(true)
 }
-/// What each name means, after this number, whether it changed or not: the page's number, source, name, and whether it's deleted and private.
+/// What each name means, after this number, whether it changed or not: the page's number, source, name, and whether it's deleted, whether only its
+/// owner reads it, and what it says itself about that. A page that is closed only for what it was made from has no mark, and none may be made of it.
 fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     let now = brain.records.store().snapshot()?;
     let r = now.unchecked();
@@ -130,7 +131,8 @@ fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
                 p.source,
                 p.slug,
                 is_deleted,
-                p.is_private()
+                p.is_private() || r.is_closed_with_another(number)?,
+                p.frontmatter["visibility"]
             ]));
         }
         Ok(seen < most)
