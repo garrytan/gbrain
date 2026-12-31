@@ -2955,6 +2955,41 @@ fn a_copy_that_went_back_holds_still_and_opens_for_nobody_afterwards() {
     assert_eq!(said[0]["moved_back"], true);
 }
 
+/// A program that starts while `back` has the brain waits a moment for it. If it got the brain after that, it would confirm saves that the other brain never gets.
+#[test]
+fn whoever_waited_for_a_copy_that_went_back_is_told_so_too() {
+    let dir = copied("back-waited");
+    let mut back = Command::new(PROGRAM)
+        .arg("back")
+        .arg(&dir.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(back.stdout.take().unwrap()).lines();
+    assert!(said.next().unwrap().unwrap().contains("\"moved_back\":false"));
+    // They come one after the other, so some of them wait when it ends.
+    let waiting: Vec<_> = (0..10)
+        .map(|n| {
+            let dir = dir.0.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20 * n));
+                Brain::open(&dir).err().map(|e| e.to_string())
+            })
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    writeln!(back.stdin.take().unwrap(), "{}", json!({ "done": {} })).unwrap();
+    assert!(said.next().unwrap().unwrap().contains("\"moved_back\":true"));
+    assert!(back.wait().unwrap().success());
+    let told: Vec<_> = waiting
+        .into_iter()
+        .map(|w| w.join().unwrap().expect("a brain that went back was opened"))
+        .collect();
+    assert!(told.iter().all(|w| w.contains("moved_back") || w.contains("brain_in_use")), "{told:?}");
+    assert!(told.iter().any(|w| w.contains("moved_back")), "{told:?}");
+}
+
 /// The lines that bring a copy of `was` up to date with `is`, with the pages and facts of `again` once more.
 fn what_changed(was: &[Value], is: &[Value], again: &[u64]) -> Vec<Value> {
     let id = |l: &Value| l["page"]["id"].as_u64().or(l["fact"]["id"].as_u64());

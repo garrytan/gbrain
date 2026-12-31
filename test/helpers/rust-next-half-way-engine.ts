@@ -339,7 +339,8 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
       const put = async (slug: string, text: string | null) => { const { code, out, err } = await gbrain(home, argsOf({ slug, text }), text ?? ''); if (code === 0) { has.set(slug, text === null ? null : text.trim().split('\n').at(-1)!); saved++; } else failed.push(`${slug}: ${out}${err}`); };
       await put(`agent/note-${n}`, `# Note ${n}\n\nThe agent's note number ${n}.\n`);
       await put('people/three-example', about('three', `The agent knows ${n} things about three.`));
-      if (n % 3 === 2) await put(`agent/note-${n - 1}`, null);
+      // One that was refused isn't there to be deleted.
+      if (n % 3 === 2 && has.has(`agent/note-${n - 1}`)) await put(`agent/note-${n - 1}`, null);
       if (n === 1) await put('notes/goes', null);
       if (n % 2) return;
       const fact = `Two likes tea number ${n}`, { code, out, err } = await gbrain(home, ['remember', fact, '--entity', 'people/two-example', '--provenance', 'A made-up talk', '--source-id', 'vault']);
