@@ -169,10 +169,10 @@ describe('autopilot-cycle handler — phase passthrough', () => {
 
     try {
       await expect(handler({
-        data: {},
+        data: { sinceIso: 'not a date' },
         signal: { aborted: false } as any,
         job: { id: 10, name: 'extract-conversation-facts' } as any,
-      })).rejects.toThrow('extract-conversation-facts Minion job requires data.sourceId');
+      })).rejects.toThrow('sinceIso');
 
       expect(getChatModel()).toBe('openai:gpt-5');
     } finally {
