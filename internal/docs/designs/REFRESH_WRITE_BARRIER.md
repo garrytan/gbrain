@@ -42,9 +42,6 @@ decision with stated preconditions, below), and the soak cell (lane L5).
   `managed_sync_*` jobs are admitted.
 - Claims skip a worktree whose refresh is `fenced`, `merged` or `recovery_required`
   (`refreshFenceClear`); `draining` and `syncing` keep claiming so queued work drains.
-- Publication checks the same fence again once it holds the worktree lock (`REFRESH_FENCED_SQL`): a
-  refresh whose checkout someone reset during its import goes `recovery_required` under that lock, and
-  a write claimed before then releases its claim instead of publishing onto the unverified HEAD.
 - `fenceAndMerge` refuses `refresh_source_changed` when any request, checkout effect or recovery
   record reached the worktree after the drain check.
 - #8828: HEAD that moved past `old_head` under the fence only by gbrain's own commits (every sha in
@@ -68,7 +65,9 @@ When the flag is on and an admission sees an active refresh that holds writes (`
 3. A deferred row is **unclaimable until its refresh is released.** A refresh is released when its
    row reaches `syncing`, `completed` or `aborted` (`released_at` is set in the same statement), so a
    write waits for the drain and the merge, never for the import. A row that goes `recovery_required`
-   loses its `released_at` and holds writes again.
+   loses its `released_at` and holds writes again. A `syncing` refresh whose checkout someone reset goes
+   there only while nothing on the worktree is claimed, checked with the brain row locked as the fence
+   does, so no save or Git effect lands on the unverified HEAD; `--resume` waits for that up to 30 s.
 4. After release, the new claim moves deferred rows **straight from `deferred` to `running`** in
    sequence order (they never pass through `queued`), and each one gets the refresh-change check
    (below) before it publishes. A row whose file the refresh changed ends `revision_conflict` then,

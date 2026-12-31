@@ -131,7 +131,7 @@ VARIABLES
   \* ghosts for safety properties that talk about a moment
   hidden,      \* a write replaced a committed version of F the page never had
   badExpiry,   \* a write ended *_expired although it no longer waited
-  badRelease,  \* a deferred write committed before its refresh was released, or any write committed under the fence
+  badRelease,  \* a deferred write committed before its refresh was released
   badDefer,    \* a write was deferred to a refresh that was already released
   badRevoke,   \* a write committed after its credential was revoked
   badReplan,   \* a refresh took as its start a HEAD that holds a commit another agent made after its old_head
@@ -173,10 +173,10 @@ Released(w) == /\ st[w] = "deferred"
                /\ (dref[w] # None \/ dimp[w] # None)
                /\ IF dref[w] = None THEN TRUE ELSE rel[dref[w]]
                /\ IF dimp[w] = None THEN TRUE ELSE lastCommit # dimp[w]
+\* markRecoveryRequired leaves syncing only while no write is claimed.
+RecoveryQuiet == \A w \in Writes : st[w] # "running"
 \* refreshFenceClear: nothing on a worktree is claimed while its refresh holds the fence or awaits recovery.
 FenceClear == ~RefIs({"fenced", "merged", "recovery"})
-\* REFRESH_FENCED_SQL: publication checks the fence again under the worktree lock, which every refresh transition here takes.
-PublishFenceClear == ~RefIs({"fenced", "merged", "recovery"})
 \* claimableWriteSql: queued, or deferred with every hold released.
 ClaimState(w) == st[w] = "queued" \/ Released(w)
 \* EARLIER_HEAD (queued, running, recovering) and EARLIER_DEFERRED (released deferred): a write never passes an earlier one.
@@ -435,17 +435,16 @@ ConsPrep ==
 ConsPub ==
   /\ Ready(CONS, "c_pub")
   /\ LET mine == st[cw] = "running"
-         fenced == ~PublishFenceClear
-         denied == revoked /\ PublishAuth /\ ~fenced
+         denied == revoked /\ PublishAuth
          moved == dbV # cprep.db \/ Worktree # cprep.wt
          v == nver + 1
-     IN IF mine /\ ~fenced /\ ~denied /\ ~moved
+     IN IF mine /\ ~denied /\ ~moved
         THEN /\ hidden' = (hidden \/ fileV \notin hist)
              /\ NewCommit(v) /\ nver' = v /\ dbV' = v /\ hist' = hist \cup {v} /\ local' = None
              /\ applied' = [applied EXCEPT ![cw] = @ + 1]
              /\ st' = [st EXCEPT ![cw] = "committed"] /\ code' = [code EXCEPT ![cw] = "committed"]
              /\ ncommit' = ncommit + 1 /\ cpos' = [cpos EXCEPT ![cw] = ncommit + 1]
-             /\ badRelease' = (badRelease \/ (dref[cw] # None /\ ~rel[dref[cw]]) \/ RefIs({"fenced", "merged", "recovery"}))
+             /\ badRelease' = (badRelease \/ (dref[cw] # None /\ ~rel[dref[cw]]))
              /\ badRevoke' = (badRevoke \/ revoked)
         ELSE /\ st' = [st EXCEPT ![cw] = IF ~mine THEN @ ELSE IF denied THEN "failed" ELSE "queued"]
              /\ code' = [code EXCEPT ![cw] = IF mine /\ denied THEN "permission_denied" ELSE @]
@@ -644,10 +643,11 @@ Crash ==
   /\ Go(RFR, IF cur # None THEN "r_crashed" ELSE "idle")
   /\ UNCHANGED <<reqv, refv, gitv, restored, revoked, preRestore, ghostv, cw, cprep, cfin, ew, aref, aread, passHead, sseq>>
 
-\* recoverOne (the owner's topology scan, or the next refresh's --resume path): read HEAD, then one transition.
+\* recoverOne (the owner's topology scan, or the next refresh's --resume path): read HEAD, then one transition. Leaving
+\* syncing for recovery_required takes the brain row, so no claim starts, and waits (retries) while a write is claimed.
 RecoverBegin ==
   /\ pc[RFR] = "r_crashed"
-  /\ Need(RFR, <<L(REF(nref), "NKU")>>) /\ Go(RFR, "r_resume")
+  /\ Need(RFR, <<L(BRAIN, "U"), L(REF(nref), "NKU")>>) /\ Go(RFR, "r_resume")
   /\ UNCHANGED <<reqv, refv, gitv, envv, ghostv, held, cw, cprep, cfin, ew, aref, aread, passHead, sseq>>
 
 RecoverCommit ==
@@ -666,6 +666,8 @@ RecoverCommit ==
                /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "r_recovery") /\ Need(RFR, <<>>)
           [] s = "syncing" /\ HoldsTarget(nref) ->   \* the target or a descendant: the member syncs finish it
                /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "r_syncing") /\ Need(RFR, <<>>)
+          [] s = "syncing" /\ ~RecoveryQuiet ->   \* ClaimedWork: roll back and try again
+               /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "r_crashed") /\ Need(RFR, <<>>)
           [] OTHER ->   \* markRecoveryRequired
                /\ rstate' = [rstate EXCEPT ![nref] = "recovery"] /\ rel' = [rel EXCEPT ![nref] = ReleaseOn("recovery")]
                /\ UNCHANGED cur
@@ -681,14 +683,13 @@ ExpRefBegin(w) ==
   /\ ew' = w /\ Need(EXP, ExpiryLocks(dref[w], w)) /\ Go(EXP, "e_ref")
   /\ UNCHANGED <<reqv, refv, gitv, envv, ghostv, held, cw, cprep, cfin, aref, aread, passHead, sseq>>
 
-\* completeWrite: a terminal row stays as it is; a row someone claimed (a live execution token) is write_claim_lost. A write
-\* whose claim publication gave back because its refresh went recovery_required (queued) waits for that refresh again.
+\* completeWrite: a terminal row stays as it is; a row someone claimed (a live execution token) is write_claim_lost.
 ExpRefCommit ==
   /\ Ready(EXP, "e_ref")
   /\ LET fire == ExpiryRecheck(dref[ew]) /\ st[ew] \notin Terminal /\ st[ew] # "running"
      IN /\ st' = [st EXCEPT ![ew] = IF fire THEN "failed" ELSE @]
         /\ code' = [code EXCEPT ![ew] = IF fire THEN "refresh_barrier_expired" ELSE @]
-        /\ badExpiry' = (badExpiry \/ (fire /\ ~(st[ew] \in {"deferred", "queued"} /\ ~rel[dref[ew]])))
+        /\ badExpiry' = (badExpiry \/ (fire /\ ~(st[ew] = "deferred" /\ ~rel[dref[ew]])))
   /\ Commit(EXP) /\ Go(EXP, "idle") /\ ew' = 0
   /\ UNCHANGED <<seq, nseq, dref, dimp, applied, cpos, ncommit, expRev, overdue, adopted, refv, gitv, envv,
                  hidden, badRelease, badDefer, badRevoke, badReplan, want, cw, cprep, cfin, aref, aread, passHead, sseq>>
@@ -858,12 +859,9 @@ ReceiptMatchesApply == \A w \in Writes : (st[w] = "committed") = (applied[w] = 1
 EveryEndNamed == \A w \in Writes : st[w] \in Terminal => code[w] # "none"
 \* A write never replaces a committed version of F the page never had (it would vanish from page history).
 ImportedRevisionNeverHidden == ~hidden
-\* The fence never comes up, and the refresh never moves the checkout, while a write is claimed (mid-prepare or publishing).
-\* A refresh whose checkout someone reset during its import can go recovery_required beside a claimed write; that write
-\* does not publish (PublishFenceClear, DeferredWaitsForRelease).
-FenceNeverMidPrepare == \A i \in Refs : rstate[i] \in {"fenced", "merged"} => \A w \in Writes : st[w] # "running"
-\* A deferred write commits only after its refresh is released, and never over a file that refresh changed; no write commits
-\* under the fence or onto an unverified checkout.
+\* The fence never comes up, and the checkout never moves, while a write is claimed (mid-prepare or publishing).
+FenceNeverMidPrepare == \A i \in Refs : rstate[i] \in {"fenced", "merged", "recovery"} => \A w \in Writes : st[w] # "running"
+\* A deferred write commits only after its refresh is released, and never over a file that refresh changed.
 DeferredWaitsForRelease == ~badRelease
 RefreshChangeNeverOverwritten == \A w \in Writes : st[w] = "committed" /\ dref[w] # None => ~rmoved[dref[w]]
 NoDeferToReleased == ~badDefer

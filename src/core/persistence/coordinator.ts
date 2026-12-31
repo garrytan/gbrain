@@ -32,7 +32,6 @@ import { mayReprepare } from './semantic.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects } from './effect-journal.ts';
 import { deferredReplayRefusal } from './refresh-barrier.ts';
-import { REFRESH_FENCED_SQL } from './worktree-refresh-schema.ts';
 import { holdForImport, refusedByRefresh } from './import-deferral.ts';
 import { adoptionRecoveryEvidence, adoptLocalEdit } from './local-edit-adoption.ts';
 import { FAST_IMPORT_OPERATION, tryFastImportHead } from './fast-import-head.ts';
@@ -659,8 +658,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       // A terminal receipt may still own unresolved physical cleanup.
       const blocked = await engine.executeRaw(`SELECT 1 FROM persistence_requests
         WHERE worktree_id=$1::uuid AND id<>$2::uuid AND recovery IS NOT NULL
-        UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
-        UNION ALL ${REFRESH_FENCED_SQL} LIMIT 1`,
+        UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
       [row.worktree_id, row.id]);
       if (blocked.length || preparedElsewhere(files, binding)) {
         await releaseUnpublishedClaim(engine, row, blocked.length ? 'recovery_required' : 'writer_busy');

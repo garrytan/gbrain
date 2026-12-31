@@ -253,27 +253,27 @@
       }
     },
     {
-      "id": "publication-ignores-fence",
+      "id": "recovery-beside-claim",
       "kind": "guard",
-      "title": "publication does not check the refresh fence again, so a write claimed during the import publishes onto a checkout whose refresh went recovery_required",
-      "expect": "DeferredWaitsForRelease",
+      "title": "an importing refresh whose checkout was reset goes recovery_required while a write is claimed, so that write publishes onto the unverified HEAD",
+      "expect": "FenceNeverMidPrepare",
       "spec": {
         "file": "RefreshBarrier.tla",
-        "before": "PublishFenceClear == ~RefIs({\"fenced\", \"merged\", \"recovery\"})",
-        "after": "PublishFenceClear == TRUE"
+        "before": "RecoveryQuiet == \\A w \\in Writes : st[w] # \"running\"",
+        "after": "RecoveryQuiet == TRUE"
       },
       "code": {
         "edits": [
           {
-            "file": "src/core/persistence/worktree-refresh-schema.ts",
-            "before": "WHERE worktree_id=$1::uuid AND state IN ${FENCED_STATES_SQL}`",
-            "after": "WHERE worktree_id=$1::uuid AND false`"
+            "file": "src/core/persistence/worktree-refresh.ts",
+            "before": "      if (await workClaimed(tx, row.worktree_id)) throw new ClaimedWork();\n",
+            "after": ""
           }
         ],
         "tests": [
           {
             "test": "test/saves-beside-refresh-import.test.ts",
-            "filter": "a save claimed during the import"
+            "filter": "needs recovery waits for"
           }
         ]
       }
@@ -327,7 +327,7 @@
       "kind": "survivor",
       "title": "a claim ignores the refresh fence",
       "expect": "survives",
-      "reason": "defense in depth at these bounds: under the fence every queued row has drained and every new admission is deferred to the unreleased refresh, and a write claimed once an importing refresh went recovery_required does not publish (publication-ignores-fence)",
+      "reason": "defense in depth at these bounds: under the fence every queued row has drained and every new admission is deferred to the unreleased refresh, so nothing is claimable",
       "spec": {
         "file": "RefreshBarrier.tla",
         "before": "FenceClear == ~RefIs({\"fenced\", \"merged\", \"recovery\"})",

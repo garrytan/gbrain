@@ -63,16 +63,6 @@ export const RELEASED_DEFERRED = (r: string) => `(${r}.state='deferred' AND (${r
         AND (${r}.deferred_import_from IS NULL OR EXISTS (SELECT 1 FROM sources imported
           WHERE imported.id=${r}.source_id AND COALESCE(imported.last_commit,'')<>${r}.deferred_import_from)))`;
 
-/** The fence itself: HEAD is about to move or unverified, so nothing on the worktree is claimed and nothing claimed publishes. */
-const FENCED_STATES_SQL = "('fenced','merged','recovery_required')";
-
-/**
- * Publication's fence check, for the statement it runs once it holds the worktree lock ($1 = worktree id). A refresh whose
- * checkout someone reset while it was importing goes back to `recovery_required` under that lock, and a write claimed before
- * then must not publish onto the unverified HEAD: its claim is released, and it runs once the refresh is resumed or abandoned.
- */
-export const REFRESH_FENCED_SQL = `SELECT 1 FROM persistence_worktree_refreshes WHERE worktree_id=$1::uuid AND state IN ${FENCED_STATES_SQL}`;
-
 /**
  * Claim predicate for a row aliased `alias` whose `column` (default `worktree_id`) names the worktree: while
  * a refresh holds the checkout fence (`fenced`, `merged`) or its HEAD is
@@ -82,5 +72,5 @@ export const REFRESH_FENCED_SQL = `SELECT 1 FROM persistence_worktree_refreshes 
  */
 export function refreshFenceClear(alias: string, column = 'worktree_id'): string {
   return `NOT EXISTS (SELECT 1 FROM persistence_worktree_refreshes fence WHERE fence.worktree_id=${alias}.${column}
-        AND fence.state IN ${FENCED_STATES_SQL})`;
+        AND fence.state IN ('fenced','merged','recovery_required'))`;
 }
