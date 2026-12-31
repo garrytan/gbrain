@@ -24,7 +24,7 @@
  *     path's hold is cleared.
  * Every write carries the location-only receipt (actor fence-repair).
  */
-import { copyFileSync, existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { writePageFile } from '../replace-file.ts';
 import { execFileSync } from '../spawn.ts';
@@ -277,7 +277,7 @@ export async function writeFenceRepair(ctx: OperationContext, src: FenceSource, 
     writePageFile(abs, fileContent!, target.before);
     const imported = await importFromFile(engine, abs, target.sourcePath ?? target.path!, { sourceId: src.id, noEmbed: !opts.embed });
     if (imported.status === 'error' || imported.refusal) {
-      copyFileSync(backup, abs);
+      writePageFile(abs, readFileSync(backup), receipt.after_sha256);
       return { ok: false, reason: 'still_invalid', message: `The repaired ${target.path} did not import (${imported.refusal?.code ?? 'error'}), so the file was restored from its backup.` };
     }
     if (target.hold) await clearGitHold(engine, { sourceId: src.id, incarnation: src.incarnation, path: target.path!, observedAt: new Date().toISOString() });

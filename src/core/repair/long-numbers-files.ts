@@ -2,8 +2,7 @@
  * The files of `gbrain repair long-numbers`: where a source's files are, whether this host may write them, and the change of
  * a number's digits inside a page's frontmatter, committed in one commit per batch. Every other byte of a file stays.
  */
-import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -13,9 +12,12 @@ import { opError } from '../ops/contract.ts';
 import { commitThroughDoor } from '../persistence/git-door.ts';
 import { gitDurabilityPolicy } from '../persistence/git-durability-policy.ts';
 import { gitTopLevel, readBlobs, type TreeBlob } from '../persistence/git-gap.ts';
+import { sha256 } from '../persistence/digest.ts';
+import { publishFiles } from '../persistence/filesystem-guard.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { acquireWorktree, getWorktreeBinding, managedPersistenceEnabled, type WorktreeBinding } from '../persistence/ownership.ts';
+import { writePageFile } from '../replace-file.ts';
 import { RestoreTargetError, restoreFilePath } from '../restore-target.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isWriteThroughDisabled, scannerSlugRootMode } from '../write-through.ts';
@@ -125,11 +127,6 @@ async function stagedPaths(gitRoot: string): Promise<Set<string>> {
   return new Set(Buffer.concat(pieces).toString('utf8').split('\0').filter(record => record && !record.startsWith(':')));
 }
 
-function replaceFile(path: string, bytes: Buffer): void {
-  const temp = join(dirname(path), `.gbrain-numbers-${process.pid}.tmp`);
-  try { writeFileSync(temp, bytes, { mode: lstatSync(path).mode & 0o777, flag: 'wx' }); renameSync(temp, path); } finally { rmSync(temp, { force: true }); }
-}
-
 /**
  * Writes the numbers of the pages' files and commits them in one commit, where GBrain commits the source's files. Answers why a
  * page's file was left as it is; a page without an answer has the right digits in its file. A person's uncommitted edit is
@@ -141,7 +138,8 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
   if (files.closed || !files.root) return { left: new Map(pages.map(page => [page.id, files.closed ?? 'no_file'])), committed: 0 };
   const lock = files.binding ? await acquireWorktree(files.binding, LOCK_WAIT_MS, undefined, engine, { yieldLanes: true }) : null;
   if (files.binding && !lock) throw opError('writer_busy', `Another write held the folder of source ${files.source_id} for ${LOCK_WAIT_MS / 1000} s.`, 'Run the same command again: it goes on where it stopped.', { retryable: true });
-  const written: Array<{ path: string; before: Buffer }> = [];
+  const written: Array<{ path: string; before: Buffer; wrote: string }> = [];
+  const root = files.root;
   try {
     const found = pages.flatMap(page => {
       const file = pageFile(files, page);
@@ -162,8 +160,8 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
       const head = heads.has(rel) ? blobs.get(heads.get(rel)!.oid)! : null, next = editNumbers(head ?? bytes, page.changes);
       if (staged.has(rel) && !(head && next?.equals(head)) || head && !head.equals(bytes) && !next?.equals(bytes)) { left.set(page.id, 'uncommitted_edits'); continue; }
       if (!next) { left.set(page.id, 'file_says_otherwise'); continue; }
-      if (!next.equals(bytes)) { written.push({ path, before: bytes }); replaceFile(path, next); }
-      if (head && !next.equals(head)) commit.push({ path, planned: createHash('sha256').update(next).digest('hex') });
+      if (!next.equals(bytes)) { written.push({ path, before: bytes, wrote: sha256(next) }); publishFiles(root, () => writePageFile(path, next, sha256(bytes))); }
+      if (head && !next.equals(head)) commit.push({ path, planned: sha256(next) });
     }
     if (commit.length) {
       if (lock) await commitThroughDoor(files.root, commit, lock);
@@ -175,9 +173,9 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
     const rel = (path: string) => relative(files.gitRoot!, path).split(sep).join('/');
     const heads = files.commits && written.length ? await headBlobs(files.gitRoot!, written.map(file => rel(file.path))).catch(() => null) : new Map<string, TreeBlob>();
     const blobs = heads && files.gitRoot ? await readBlobs(files.gitRoot, [...heads.values()]) : heads;
-    if (heads && blobs) for (const { path, before } of written) {
+    if (heads && blobs) for (const { path, before, wrote } of written) {
       const head = files.gitRoot ? heads.get(rel(path)) : undefined;
-      if (!head || !(blobs as Map<string, Buffer>).get(head.oid)?.equals(readFileSync(path))) replaceFile(path, before);
+      if (!head || !(blobs as Map<string, Buffer>).get(head.oid)?.equals(readFileSync(path))) publishFiles(root, () => writePageFile(path, before, wrote));
     }
     throw error;
   } finally { await lock?.release(); }

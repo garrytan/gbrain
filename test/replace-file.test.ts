@@ -203,6 +203,33 @@ inHome('added text of a try that was cut short is told, as nobody knows whether 
   expect([read(), ...keptFiles().map(kept => [kept.why, readFileSync(kept.file, 'utf8')])]).toEqual([`${NEW}one\n`, ['maybe_added', `${OLD}one\ntwo\n`]]);
 });
 
+for (const inGit of [true, false]) inHome(`late text follows when gbrain's folder and the brain${inGit ? ' in Git' : ''} are two mounts of one disk`, () => {
+  if (inGit) mkdirSync(join(home, 'brain', '.git'));
+  const script = `
+    const fs = require('node:fs'), { dirname, join } = require('node:path'), brain = join(process.env.HOME, 'brain');
+    const isIn = path => String(path).startsWith(brain + '/'), refuse = (from, to) => { if (isIn(from) !== isIn(to)) throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' }); };
+    for (const name of ['renameSync', 'linkSync']) { const real = fs[name]; fs[name] = (from, to) => { refuse(from, to); return real(from, to); }; }
+    require('node:module').syncBuiltinESMExports?.();
+    const { atOnce, holdFiles, writePageFile, sweepReplacedFiles } = await import(process.argv[1]);
+    const page = process.argv[2], next = process.argv[3], sha = text => require('node:crypto').createHash('sha256').update(text).digest('hex'), read = () => fs.readFileSync(page, 'utf8'), old = read();
+    const seen = [];
+    let fd = fs.openSync(page, 'a');
+    writePageFile(page, next, sha(old));
+    fs.writeSync(fd, 'late\\n'); fs.closeSync(fd);
+    await sweepReplacedFiles();
+    seen.push(read() === next + 'late\\n');
+    fd = fs.openSync(page, 'a');
+    const done = atOnce(holdFiles([page]));
+    fs.unlinkSync(page); fs.writeFileSync(page, old);
+    fs.writeSync(fd, 'later\\n'); fs.closeSync(fd);
+    atOnce(done(() => sha(old)));
+    await sweepReplacedFiles();
+    seen.push(read() === old + 'later\\n', fs.readdirSync(dirname(page)).join());
+    process.stdout.write(JSON.stringify(seen));`;
+  const run = spawnSync(process.execPath, ['-e', script, join(import.meta.dir, '../src/core/replace-file.ts'), page, NEW], { env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home }, encoding: 'utf8' });
+  expect([run.stdout, run.stderr]).toEqual(['[true,true,"plan.md"]', '']);
+});
+
 inHome('a save that is still going on is left alone by a sweep of another process', async () => {
   const staged = atomicStagingPath(page), held = join(notes(), 'going-on');
   await sweepReplacedFiles();

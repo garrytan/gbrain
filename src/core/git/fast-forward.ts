@@ -123,10 +123,11 @@ export function* holdMovedPages(root: string, target: string): Generator<void, (
   });
 }
 
-/** Run a move to `target`; when only files with the incoming content block it, run it once more over them. */
-export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun): GitRun {
+/** Run a move to `target`; when only files with the incoming content block it, run it once more over them. `holdsPages` false: a checkout of gbrain itself, not of a brain. */
+export function moveKeepingLocalFiles(root: string, target: string, move: () => GitRun, holdsPages = true): GitRun {
   const kept = sparseRefusal(root, target);
   if (kept) return { code: 1, stdout: '', stderr: kept };
+  if (!holdsPages) return moveOver(root, target, move);
   const done = atOnce(holdMovedPages(root, target));
   try { return moveOver(root, target, move); } finally { atOnce(done()); }
 }

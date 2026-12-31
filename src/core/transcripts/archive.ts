@@ -37,8 +37,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
+import { hashFile } from '../persistence/large-file.ts';
+import { replaceFile, writePageFile } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isThinClient } from '../config.ts';
 
@@ -675,6 +677,8 @@ interface DayWrite {
   persistedLedger?: ArchiveLedgerEntry;
   hold: 'backfill' | 'open' | 'release' | null;
   staleSlugs: string[];
+  /** What the day's files in the checkout held when their notes were taken over, by page. */
+  seen?: ReadonlyMap<string, string>;
   /** The day's row from before this write noted the pages it removes, put back when nothing of the write went through. */
   unwritten?: ArchiveLedgerEntry;
   /** Request ids of the coordinator writes accepted and not yet published. */
@@ -1046,7 +1050,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (pendingState === 'committed' && effectiveBefore) await settle(dayKey, effectiveBefore, resolved);
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
-      await keepAddedText(engine, sourceId, names.length ? names : rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(conv.session), onDisk });
+      const seen = new Map<string, string>();
+      await keepAddedText(engine, sourceId, names.length ? names : rendered.baseSlug, rendered.parts, { undated: !fileHasTimes(conv.session),
+        onDisk: onDisk && (slug => { const text = onDisk(slug); if (text !== null) seen.set(slug, sha256(text)); return text; }) });
       batch.push({
         outcome, parts: rendered.parts, harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
@@ -1054,7 +1060,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(times ? { times } : {}), reread, source: daySignature(own), redaction: redactionVersion },
         ...(effectiveBefore?.hash ? { priorLedger: effectiveBefore } : {}),
         ...(pendingState === 'partial_commit' ? { partialCommit: true } : {}),
-        hold, staleSlugs,
+        hold, staleSlugs, seen,
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
       queued++;
@@ -1307,17 +1313,25 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     const paths: string[] = [];
     for (const w of writes) {
       await keepSettings(w);
+      const fileOf = (slug: string) => join(root, slug + '.md'), before = (slug: string) => w.seen?.get(slug) ?? hashFile(fileOf(slug));
+      const edited = [...w.parts.map(part => part.slug), ...w.staleSlugs].find(slug => hashFile(fileOf(slug)) !== before(slug));
+      if (edited) {
+        Object.assign(w.outcome, { status: 'error', code: 'revision_conflict', message: `${edited}.md was edited while the archive was writing this day, so the day was left as it is; the next run takes the edit over.` });
+        continue;
+      }
       for (const part of w.parts) {
-        const file = join(root, part.slug + '.md');
+        const file = fileOf(part.slug);
         mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, part.content);
+        writePageFile(file, part.content, before(part.slug));
         paths.push(relative(root, file).split(sep).join('/'));
       }
       for (const stale of w.staleSlugs) {
-        const file = join(root, stale + '.md');
-        if (existsSync(file)) { rmSync(file); paths.push(relative(root, file).split(sep).join('/')); }
+        const file = fileOf(stale);
+        if (existsSync(file)) { replaceFile(file, null, before(stale)); paths.push(relative(root, file).split(sep).join('/')); }
       }
     }
+    writes = writes.filter(w => w.outcome.status !== 'error');
+    if (!writes.length) return;
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
       for (const w of writes) await releaseOwnerFacts(engine, sourceId, w.parts);

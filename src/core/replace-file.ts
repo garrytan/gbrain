@@ -74,13 +74,23 @@ function gitDirectory(path: string): string | null {
     if (dirname(folder) === folder) return null;
   }
 }
-/** The first private folder on the file's own disk: only there can the file itself be moved to. */
+/**
+ * Whether a file can be moved between two folders. The same disk is not enough: it can be there twice, as with two volumes of a
+ * container, and then the system refuses. It says so before it looks for the file, so the question is about one that is not there.
+ */
+function isWithinReach(folder: string, from: string): boolean {
+  if (statSync(folder).dev !== statSync(from).dev) return false;
+  const none = `.gbrain-${randomUUID()}`;
+  try { renameSync(join(from, none), join(folder, none)); } catch (error) { return codeOf(error) !== 'EXDEV'; }
+  return true;
+}
+/** The first private folder that the file itself can be moved to. */
 function holdingFolder(path: string): string {
-  const disk = statSync(dirname(path)).dev, notes = notesDirectory();
+  const notes = notesDirectory();
   mkdirPrivate(notes);
-  if (statSync(notes).dev === disk) return notes;
+  if (isWithinReach(notes, dirname(path))) return notes;
   const git = gitDirectory(path);
-  if (git && statSync(git).dev === disk) {
+  if (git && isWithinReach(git, dirname(path))) {
     const folder = join(git, 'gbrain', 'replaced');
     mkdirPrivate(folder, join(git, 'gbrain'));
     return folder;
@@ -172,15 +182,16 @@ export function writePageFile(path: string, content: string | Uint8Array, expect
 /**
  * For files that Git is about to replace or remove itself: each gets a second name in the private folder, all listed in one
  * file for the case that this process dies. Call what comes back when Git is done, with a way to tell what Git wrote at a
- * path (null: it removed the file). Both give way after each file: run them with `atOnce` or `inTurns`.
+ * path (null: it removed the file). Both give way after each file: run them with `atOnce` or `inTurns`. `expected` is the hash
+ * of what the caller knows to be there, where Git doesn't check for a change itself.
  */
-export function* holdFiles(paths: string[]): Generator<void, (wroteAt: (path: string) => string | null) => Generator<void, void>> {
+export function* holdFiles(paths: string[], expected: (path: string) => string | null = hashFile): Generator<void, (wroteAt: (path: string) => string | null) => Generator<void, void>> {
   if (process.platform === 'win32' || !paths.length) return function* () {};
   const list = `${noteFile(randomUUID())}${LIST}`, notes: [string, Note][] = [];
   for (const path of paths) {
     try {
       const there = lstatSync(path, { throwIfNoEntry: false });
-      if (there?.isFile()) { const id = randomUUID(); notes.push([id, { path: resolve(path), file: join(holdingFolder(path), id), at: Date.now(), before: hashFile(path), size: there.size }]); }
+      if (there?.isFile()) { const id = randomUUID(); notes.push([id, { path: resolve(path), file: join(holdingFolder(path), id), at: Date.now(), before: expected(path), size: there.size }]); }
     } catch { /* silent-read-ok: this disk can't hold the file, so Git replaces it as it always did */ }
     yield;
   }

@@ -20,7 +20,7 @@
  */
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { replaceFile, writePageFile } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -663,7 +663,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     if (disk && await onlyCopyOfText(root, checkoutPath(root, ctx.dir, relPath), relPath, disk.text, null)) {
       process.stderr.write(`[${ctx.tag}] ${sourceId}: ${slug} is gone at its source and leaves the brain, but its file ${relPath} has text that is neither in the brain nor in Git. The file was left as it is: move that text to a page of your own, then delete the file and commit the deletion.\n`);
     } else if (disk) {
-      rmSync(filePath);
+      replaceFile(filePath, null, disk.sha);
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
     }
