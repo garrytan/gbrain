@@ -31,7 +31,7 @@ export function makeEmbedCatchUpHandler(engine: BrainEngine): MinionHandler {
       // D7/D12: submitters that detected a NULL-signature cohort thread the
       // widening through; absent = grandfather clause stays (unchanged).
       includeNullSignature: !!data.includeNullSignature,
-      waiting: 'next_run',
+      waiting: 'leave',
       signal: job.signal,
     });
     rethrowIfAborted(job.signal, 'embed-catch-up aborted');

@@ -21,8 +21,8 @@
  *
  * It opens in portions (RELEASE_PORTION_CHUNKS), the shortest page first, and nothing while an earlier portion still
  * waits (for a day at most), so ordinary new work and short pages never queue behind one very long page. A run with an
- * agreed price and a queued embed job leave what they open to the next run. An opened page keeps a budget row (`open`,
- * reason `released`): the archive's frontmatter marker holds a page only while it has no row.
+ * agreed price leaves what it opens to the next run, and a job the user queued opens nothing. An opened page keeps a
+ * budget row (`open`, reason `released`): the archive's frontmatter marker holds a page only while it has no row.
  *
  * Where it must ask, RELEASE_ASK_KEY keeps the amount, and the user's agent is told once (`takeReleaseAskNotice`).
  */
@@ -43,6 +43,7 @@ import { maintenanceAttribution } from './persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep, withWriteAttribution } from './persistence/context.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './persistence/sync-holds.ts';
+import { readRevisionAttestations } from './persistence/sync-pass.ts';
 import { CONTENT_FLAG_KEY } from './quarantine.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
@@ -57,7 +58,6 @@ export const RELEASED_REASON = 'released';
 export const RELEASED_USD_KEY = 'embedding.released_unasked_usd';
 /** Bookkeeping: what still needs the user's yes, and who was told. */
 export const RELEASE_ASK_KEY = 'embedding.release_ask';
-/** Holds that open under the amount; `archive_open_day` opens by age. */
 /** A page with no chunk rows yet is counted by its size. */
 const CHARS_PER_CHUNK = 2_000;
 const PAGES_PER_CALL = 2_000;
@@ -116,7 +116,8 @@ async function readOpened(tx: BrainEngine, column: string): Promise<number> {
 /**
  * Takes the outdated size mark off these pages and keeps them searchable: a sealed page with chunks is sealed again,
  * because its text is the same. One with no chunks stays unsealed, so the chunkless-page safety net chunks it. Returns
- * the ids it changed; a page that changed since it was listed keeps its mark.
+ * the ids it changed; a page that changed since it was listed keeps its mark. So does one whose last save sync has not
+ * recorded yet: the change would drop the only proof that the page and its file agree. The next sync records it.
  */
 export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArray<{ id: number; source_id: string; slug: string }>, block: number): Promise<number[]> {
   if (!pages.length) return [];
@@ -125,10 +126,17 @@ export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArr
   const write = () => withTrustKeep(tx, ['pages'], async () => {
     await tx.lockPageKeys(pages.map(page => ({ sourceId: page.source_id, slug: page.slug })));
     const ids = pages.map(page => page.id);
-    const before = await tx.executeRaw<{ id: number; revision: string; sealed: boolean }>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
-      SELECT p.id::int AS id, p.knowledge_revision::text AS revision,
+    const listed = await tx.executeRaw<{ id: number; revision: string; sealed: boolean; source_id: string; incarnation: string; request: string | null; source_path: string | null; recorded: boolean }>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
+      SELECT p.id::int AS id, p.knowledge_revision::text AS revision, p.source_id, s.incarnation::text AS incarnation, p.revision_write_request_id::text AS request, p.source_path,
+        EXISTS (SELECT 1 FROM op_checkpoints o WHERE o.op = $3 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = p.knowledge_revision::text) AS recorded,
         ((p.text_projection_revision = p.knowledge_revision) IS TRUE AND EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)) AS sealed
-      FROM pages p WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [ids, block]);
+      FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [ids, block, SYNC_IMPORT_PROVENANCE_OP]);
+    const unrecorded = new Set<number>();
+    for (const { source_id, incarnation } of new Map(listed.map(row => [row.source_id, row])).values()) {
+      const rows = listed.filter(row => row.source_id === source_id && row.request && !row.recorded).map(row => ({ pageId: row.id, requestId: row.request, revision: row.revision, sourcePath: row.source_path }));
+      if (rows.length) for (const page of await readRevisionAttestations(tx, source_id, incarnation, rows)) if (page.arm1 || page.attested_hash) unrecorded.add(Number(page.page_id));
+    }
+    const before = listed.filter(row => !unrecorded.has(row.id));
     const found = before.map(row => row.id), changed = JSON.stringify(before.map(({ id, revision }) => ({ id, revision })));
     if (!found.length) return found;
     await tx.executeRaw(`UPDATE pages p SET frontmatter = CASE WHEN p.frontmatter->'${CONTENT_FLAG_KEY}'->>'reason' = 'oversized'
@@ -248,13 +256,13 @@ export async function readReleaseAsk(engine: BrainEngine): Promise<ReleaseAsk | 
 const NOTICE_EVERY_MS = 10 * 60_000;
 const looked = new WeakMap<BrainEngine, Map<string, number>>();
 
-/** The question in the ask row, once for each connected agent; looks at most every ten minutes for each. */
-export async function takeReleaseAskNotice(engine: BrainEngine, agent: string, now = Date.now()): Promise<Notice | null> {
+/** The question in the ask row, once for each connected agent; looks at most every ten minutes for each. With `noOwner`, only while the brain names no owner. */
+export async function takeReleaseAskNotice(engine: BrainEngine, agent: string, now = Date.now(), noOwner = false): Promise<Notice | null> {
   const seen = looked.get(engine) ?? new Map<string, number>();
   if (now - (seen.get(agent) ?? -Infinity) < NOTICE_EVERY_MS) return null;
   looked.set(engine, seen.set(agent, now));
   const ask = readAsk(await engine.getConfig(RELEASE_ASK_KEY));
-  if (!ask || ask.told.includes(agent)) return null;
+  if (!ask || ask.told.includes(agent) || (noOwner && await engine.getConfig('access.owner_member'))) return null;
   await engine.setConfig(RELEASE_ASK_KEY, JSON.stringify({ ...ask, told: [...ask.told, agent].slice(-TOLD_CAP) }));
   const cost = ask.est_usd === null ? 'an unknown amount (the embedding model has no price)' : `about ${formatUsdAmount(ask.est_usd)}`;
   const what = `${ask.pages} saved page(s) with ${ask.passages} passages`;

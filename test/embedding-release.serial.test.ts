@@ -18,6 +18,9 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
+import { runJobsSubmit } from '../src/commands/jobs/submit.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { makeEmbedBackfillHandler } from '../src/core/minions/handlers/embed-backfill.ts';
 import { makeEmbedCatchUpHandler } from '../src/core/minions/handlers/embed-catch-up.ts';
 import { holdPageEmbedding, holdPaidCallsOffPage } from '../src/core/page-embedding-budget.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../src/core/page-size-policy.ts';
@@ -152,7 +155,7 @@ describe('an ordinary stale run embeds what an older gbrain left waiting', () =>
   onEach('the embed-backfill job does the same for its source, and only for it', async engine => {
     await seed(engine, 'chats/here', 2, { hold: 'archive_backfill' });
     await seed(engine, 'chats/there', 2, { hold: 'archive_backfill', sourceId: 'other' });
-    const result = await embedStaleForSource(engine, 'default', { releaseWaiting: 'now' });
+    const result = await embedStaleForSource(engine, 'default', { releaseWaiting: true });
     expect(result).toMatchObject({ embedded: 2, done: true });
     expect(await waiting(engine)).toEqual(['chats/there']);
   });
@@ -249,16 +252,18 @@ describe('what the owner set stays', () => {
       await engine.unsetConfig('access.owner_member');
       await engine.executeRaw('DELETE FROM access_tokens');
       await engine.executeRaw('DELETE FROM access_members');
-      const stranger = await agent('stranger-example', ['read'], null);
-      const other = await agent('other-example', ['read', 'write'], null);
-      expect(await stranger()).toBe(false);
+      const other = await agent('other-example', ['read', 'write', 'admin'], null);
+      const local = async (opts: Record<string, unknown> = {}) => JSON.stringify(await dispatchToolCall(engine, 'get_stats', {}, { remote: true, transport: 'stdio', sourceId: 'default', ...opts } as never)).includes('embedding_waits_for_approval');
+      expect(await other()).toBe(false);
       await engine.executeRaw("INSERT INTO access_members (id) VALUES ('carol-example')");
       await engine.executeRaw("UPDATE access_tokens SET may_act_for = ARRAY['*'] WHERE name = 'other-example'");
-      expect(await other('carol-example')).toBe(false);
+      expect([await other('carol-example'), await local({ stdioMember: 'carol-example' })]).toEqual([false, false]);
       expect(await told()).toBe(1);
       await engine.executeRaw('DELETE FROM access_members');
-      expect([await other(), await other()]).toEqual([true, false]);
+      expect([await local(), await local()]).toEqual([true, false]);
       expect(await told()).toBe(2);
+      await engine.setConfig('access.owner_member', 'owner-example');
+      expect(await takeReleaseAskNotice(engine, 'late-example', Date.now(), true)).toBeNull();
     } finally {
       await engine.unsetConfig('access.owner_member');
       await engine.executeRaw('DELETE FROM access_tokens');
@@ -325,14 +330,21 @@ describe('what the owner set stays', () => {
     expect(await waiting(engine)).toEqual([]);
   });
 
-  onEach('a queued job opens what waited for the next run and embeds none of it itself', async engine => {
-    const job = { id: 1, name: 'embed', data: { stale: true, all: true }, signal: new AbortController().signal, updateProgress: async () => {}, updateTokens: async () => {} } as never;
-    const runs = [() => makeEmbedHandler(engine)(job), () => makeEmbedCatchUpHandler(engine)(job), () => embedStaleForSource(engine, 'default', { releaseWaiting: 'next_run' })];
+  onEach('a job the user queued opens nothing, and an ordinary run does', async engine => {
+    const job = { id: 1, name: 'embed', data: { stale: true, all: true }, signal: new AbortController().signal, updateProgress: async () => {}, updateTokens: async () => {}, isActive: async () => true, log: async () => {} } as never;
+    if (engine.kind === 'postgres') { // a queued job needs a worker, which PGLite has none of
+      await engine.executeRaw('DELETE FROM minion_jobs');
+      await runJobsSubmit({ args: ['submit', 'embed-backfill', '--params', '{"sourceId":"default"}', '--yes'], engine, queue: new MinionQueue(engine) } as never);
+      expect(await engine.executeRaw('SELECT data FROM minion_jobs')).toMatchObject([{ data: { sourceId: 'default', waiting: 'leave' } }]);
+      await engine.executeRaw('DELETE FROM minion_jobs');
+    }
+    const runs = [() => makeEmbedHandler(engine)(job), () => makeEmbedCatchUpHandler(engine)(job), () => makeEmbedBackfillHandler(engine)({ ...(job as object), name: 'embed-backfill', data: { sourceId: 'default', waiting: 'leave' } } as never)];
     for (const [i, run] of runs.entries()) {
       await seed(engine, `chats/held-${i}`, 2, { hold: 'archive_backfill' });
       await run();
       expect(sent).toEqual([]);
       expect(await waiting(engine)).toEqual([`chats/held-${i}`]);
+      expect(await engine.executeRaw("SELECT reason FROM page_embedding_budget WHERE state = 'held'")).toEqual([{ reason: 'archive_backfill' }]);
       await stale(engine);
       expect(await waiting(engine)).toEqual([]);
       sent = [];
@@ -406,6 +418,35 @@ describe('a brain that writes files', () => {
       writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  keep_db:\n    - kept/\n');
       writeFileSync(join(root, 'kept', 'quiet.md'), '---\ntype: note\ntitle: Kept chat\n---\n\nalice-example met acme-example.\n');
       for (const name of ['edited', 'marked-in-file', 'quiet']) writeFileSync(join(root, 'chats', `${name}.md`), `---\ntype: note\ntitle: Long chat\n${name === 'marked-in-file' ? 'embed_skip:\n  reason: oversized\n  bytes: 1500000\n' : ''}---\n\nalice-example met acme-example about ${name}.\n`);
+      git(root, 'add', '-A');
+      git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
+    } }), 240_000);
+
+    test(`a page whose last save sync has not recorded yet keeps its mark until it is (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, root }) => {
+      await configure(engine);
+      const sync = () => performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true } as never);
+      await sync();
+      const [saved] = await engine.executeRaw<{ request: string }>("SELECT revision_write_request_id::text AS request FROM pages WHERE slug = 'kept/quiet'");
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw('UPDATE pages SET frontmatter = frontmatter || $1::text::jsonb', [JSON.stringify(MARK)]);
+      await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision, revision_write_request_id = $1::uuid', [saved!.request]);
+      await engine.executeRaw('DELETE FROM op_checkpoints WHERE op = $1', [SYNC_IMPORT_PROVENANCE_OP]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await stale(engine);
+      expect(await waiting(engine)).toEqual(['kept/quiet']);
+
+      appendFileSync(join(root, 'kept', 'quiet.md'), '\nA later edit.\n');
+      git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qam', 'edit');
+      await sync();
+      expect((await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug = 'kept/quiet'"))[0]!.body).toContain('A later edit.');
+      expect(readFileSync(join(root, 'kept', 'quiet.md'), 'utf8')).toContain('A later edit.');
+      await stale(engine);
+      expect(await waiting(engine)).toEqual([]);
+    }, { ...(databaseUrl && { databaseUrl }), setup: ({ root }) => {
+      git(root, 'init', '-q');
+      mkdirSync(join(root, 'kept'));
+      writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  keep_db:\n    - kept/\n');
+      writeFileSync(join(root, 'kept', 'quiet.md'), '---\ntype: note\ntitle: Kept chat\n---\n\nalice-example met acme-example.\n');
       git(root, 'add', '-A');
       git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
     } }), 240_000);

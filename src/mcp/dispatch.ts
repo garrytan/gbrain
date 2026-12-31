@@ -867,17 +867,17 @@ function recordRerankDegradation(responseMeta: Record<string, unknown>, opts: Di
  * `chat_fallback_hop` of this process (stdio only: it names models). Rides
  * success and failure results alike. Never throws. The question whether to embed
  * what waits for approval (embedding-release.ts) goes once to each agent that
- * writes for the owner: the owner's own, or on a brain that names no owner one that speaks for nobody else.
+ * writes for the owner: the owner's own, or on a brain that names no owner the local one (stdio) bound to nobody.
  */
 async function sessionSafetyNotices(engine: BrainEngine, opts: DispatchOpts, config: OperationContext['config']): Promise<Notice[]> {
   const out: Notice[] = []; if (isReadOnlyEngine(engine)) return out;
   try {
     out.push(...(await takeMcpSessionBehaviorAndRetiredNotices(engine, opts.transport, opts.remote, opts.auth?.clientId, config ?? null)));
     if (opts.transport === 'stdio' && opts.remote !== false) out.push(...takeChatFallbackHopNotices());
-    const access = currentCallerAccess(), scopes = opts.auth?.scopes ?? [];
-    const noOwner = access.remotePolicy?.ownerMember === null && !access.remotePolicy.servesUnknown && !access.actor && !access.audience;
-    if (access.owner || (noOwner && (opts.transport === 'stdio' || scopes.includes('write') || scopes.includes('admin')))) {
-      const ask = await takeReleaseAskNotice(engine, opts.auth?.clientId ?? opts.transport ?? 'local'); if (ask) out.push(ask);
+    const access = currentCallerAccess();
+    const local = opts.transport === 'stdio' && !opts.auth && !opts.stdioMember && !opts.enforcedMember && !currentScopedGrant() && !access.identity?.length && !access.actor && !access.audience;
+    if (access.owner || local) {
+      const ask = await takeReleaseAskNotice(engine, opts.auth?.clientId ?? opts.transport ?? 'local', Date.now(), !access.owner); if (ask) out.push(ask);
     }
   } catch { /* a notice never breaks a tool call */ }
   return out;

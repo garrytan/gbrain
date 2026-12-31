@@ -437,8 +437,8 @@ opened that way before. If you set `sync.cost_gate_min_usd`, that amount
 applies instead of the $5. A conversation day held only until it closes
 (`archive_open_day`) opens once it hasn't changed for two days. It opens about
 5,000 passages at a time, short pages first, and the caps of the run, the day,
-the source and the page stay in force. A run you approved for a price, and a
-queued `embed` job, leave what they open to the next run.
+the source and the page stay in force. A run you approved for a price leaves
+what it opens to the next run, and a job you queued yourself opens nothing.
 
 If they cost more, or the model has no price, they keep waiting. Your agent is
 told once, with the amount and the number of pages

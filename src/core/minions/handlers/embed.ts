@@ -61,7 +61,7 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
             paceFromBackground: true,
           }
         : {}),
-      waiting: 'next_run',
+      waiting: 'leave',
       signal: job.signal,
       onProgress: (done, total, embedded) => {
         // Fire-and-forget: progress updates are best-effort and must not

@@ -123,6 +123,12 @@ async function segmentedSampleWindows(engine: BrainEngine, pageId: number): Prom
   return [await forward(0), await forward(Math.max(0, middle)), tail.slice(-JUNK_SAMPLE_CHARS)];
 }
 
+export const OPEN_DAY_HOLD_REASON = 'archive_open_day';
+/** Holds an ordinary run opens while everything held this way costs little (embedding-release.ts). */
+export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill'];
+/** Every hold a run may open without the owner; no other hold ever opens unasked. */
+export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON];
+
 /**
  * GST-2768: holds that apply to a page of any size. A small page is otherwise unmetered, so the conversation archive's
  * backfill (archive_backfill: waits for the owner's approval of the previewed cost) and its open day (archive_open_day:
@@ -131,11 +137,6 @@ async function segmentedSampleWindows(engine: BrainEngine, pageId: number): Prom
  * written by a client whose paid model calls are off (paid_calls_off) waits for the owner, or for a later write by someone
  * who may use them (`liftPaidCallsOff`).
  */
-export const OPEN_DAY_HOLD_REASON = 'archive_open_day';
-/** Holds an ordinary run opens while everything held this way costs little (embedding-release.ts). */
-export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill'];
-/** Every hold a run may open without the owner; no other hold ever opens unasked. */
-export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON];
 export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', 'call_import', PAID_CALLS_OFF_HOLD];
 
 /**

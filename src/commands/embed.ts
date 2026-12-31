@@ -277,7 +277,7 @@ export interface EmbedOpts {
   startOnlyIf?: () => Promise<boolean>;
   /** `stale`: when the run's time budget began, if an earlier part of the run already used some of it. */
   startedAt?: number;
-  /** `stale`: what waits (embedding-release.ts) is opened and embedded in this run, unless the user agreed to a price for what is queued now: then it opens for the next run (`next_run`), or not at all (`leave`, a migration that must finish). */
+  /** `stale`: what waits (embedding-release.ts) is opened and embedded in this run, unless the user agreed to a price for what is queued now: then it opens for the next run (`next_run`), or not at all (`leave`: a migration that must finish, and a queued job, whose retry would be that next run). */
   waiting?: 'next_run' | 'leave';
   /** `stale`: the caller rebuilds the incomplete image pages next, so they count neither as blocked nor as failed here. */
   imagesFollow?: boolean;
