@@ -6,7 +6,7 @@
 use crate::change::{names_of, stay_private};
 use crate::rows::{Link, Loading, Page};
 use crate::saved::Saved;
-use crate::store::{Called, Name, Names, NAMED_ORIGIN, Reader, Result, STORE, Tables, Writer, key};
+use crate::store::{Name, Names, NAMED_ORIGIN, Reader, Result, STORE, Tables, Writer, key};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
