@@ -2597,7 +2597,7 @@ At 1,024 dimensions, the chunk HNSW index uses ~7.6 GiB per million chunks (`m=1
 
 <a id="vector-index-prewarm"></a>
 
-After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s per unseen query. `gbrain embeddings prewarm` loads every HNSW index into `shared_buffers` via `pg_prewarm` (opt-in, brain host only; requires total index size <= half of `shared_buffers`):
+After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s per unseen query. `gbrain embeddings prewarm` loads every HNSW index into `shared_buffers` via `pg_prewarm` (opt-in, brain host only; requires total index size <= half of `shared_buffers`; when they are larger and the [fast search index](#vector-bits-index) exists, it loads only that one):
 
 | Command | Does |
 |---|---|
