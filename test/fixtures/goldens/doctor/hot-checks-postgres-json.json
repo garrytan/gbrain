@@ -2025,6 +2025,14 @@
                 {
                   "name": "persistence_requests_atom_run",
                   "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_remembered_fact",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_refused",
+                  "state": "valid"
                 }
               ],
               "repair": "request-indexes"
@@ -8071,6 +8079,14 @@
                 },
                 {
                   "name": "persistence_requests_atom_run",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_remembered_fact",
+                  "state": "valid"
+                },
+                {
+                  "name": "persistence_requests_refused",
                   "state": "valid"
                 }
               ],
