@@ -32,6 +32,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { broughtByGoogle, configThere, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
+import { returnChatRecords, takeChatRecords } from '../core/rust-next/chat-records.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
@@ -160,9 +161,13 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
         say('The brain wasn\'t moved. It takes saves again, as before.');
         return 1;
       }
+      await takeChatRecords(engine, dir);
       saveConfig(await takeSettings(engine, next, say));
       say(`The brain was closed for saves for ${((Date.now() - began) / 1000).toFixed(1)} seconds.`);
-    } else saveConfig(await takeSettings(engine, next, say));
+    } else {
+      await takeChatRecords(engine, dir);
+      saveConfig(await takeSettings(engine, next, say));
+    }
     BringOver.forget(dir);
     if (json) return 0;
     out(ABOUT);
@@ -291,6 +296,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       await session.ask({ done: {} });
     }
     if (isRustNext(file)) await returnSettings(engine, file);
+    await returnChatRecords(engine, dir);
     await keepRemoteHad(engine);
     await openAgain(engine);
     return done({ brought_back: counts }, [Array.isArray(counts.held) ? `What was saved on the Rust engine is in this brain, except for the ${counts.held.length} things named above, and it is in use again.` : 'Everything that was saved on the Rust engine is in this brain, and it is in use again.', 'Restart every gbrain serve and every agent. gbrain embed --stale makes the changed pages findable by meaning.']);
