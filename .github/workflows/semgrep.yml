@@ -29,6 +29,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '40'
   SEMGREP_VERSION: "1.170.0"
   SEMGREP_WHEEL_URL: "https://files.pythonhosted.org/packages/1e/6e/fb85a111af1415f1d96f572d2bf4e769292213405e87be26544a47ba7f09/semgrep-1.170.0-cp310.cp311.cp312.cp313.cp314.py310.py311.py312.py313.py314-none-manylinux_2_34_x86_64.whl"
   SEMGREP_WHEEL_SHA256: "09a7e8eeff5e2549161124957184f3566f484370aa6127e425897cef725eb99b"
@@ -72,6 +74,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -84,7 +89,9 @@ jobs:
         timeout-minutes: 5
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git fetch --no-tags --depth=2147483647 --filter=blob:none origin "$GITHUB_SHA" "$BASE_SHA"
+        run: |
+          fetch() { git fetch --no-tags --depth=2147483647 --filter=blob:none origin "$GITHUB_SHA" "$BASE_SHA"; }
+          fetch || { sleep 30; fetch; }
       # Graduated from advisory: on a PR, fail only on findings NEW since the PR
       # base (semgrep --baseline-commit), so legacy findings never block an
       # unrelated PR and no full-tree triage is required.
@@ -139,6 +146,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
