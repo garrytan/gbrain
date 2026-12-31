@@ -166,9 +166,31 @@ After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s 
 
 Refusals: `vector_prewarm_wont_fit` (raise `shared_buffers` to >= 2x index size), `vector_prewarm_extension_missing` (`CREATE EXTENSION IF NOT EXISTS pg_prewarm;`), and `vector_prewarm_unsupported_engine` (PGLite).
 
+### Fast search index for large brains
+
+<a id="vector-bits-index"></a>
+
+A vector search reads the index blocks near its question. The full index holds whole vectors, about 7 KB per passage at 1,024 dimensions. Once it is larger than Postgres' memory, a new question reads thousands of blocks from disk, and one with `--since` many more. On such a brain GBrain builds a second, small index, `idx_chunks_embedding_bits`: one bit per number of each vector, about a twentieth of the full index, so it stays in memory. A search takes the nearest passages from it, eight for each one it needs, and scores those with the whole vectors, so scores and order stay the canonical ones. Every access rule is tested in the same statement as before.
+
+- **When:** by itself, on Postgres with pgvector 0.8 or newer, up to 2,000 dimensions, when the full index is larger than half of `shared_buffers`. Smaller brains and PGLite change nothing. It takes the place of the half-precision index below, unless that one was built already or chosen with `search.vector_halfvec_index true`.
+- **How:** `CREATE INDEX CONCURRENTLY` in one process, started by autopilot, `gbrain maintain --unattended` or `gbrain maintain --safe`. Searches and saves go on. About 400 MB and 5 to 10 minutes per million passages at 1,024 dimensions. It needs 2.5 times its size in free disk; where free disk can't be read (managed databases) it goes ahead if that is at most a tenth of the database's size.
+- **Until it is complete,** and whenever it is missing, broken or turned off, searches use the full index. A build that ended early is dropped and built again, three times at most. Postgres finishes a build whose GBrain process ended.
+- **`gbrain doctor`** says under `vector_plan` whether searches use it, whether it is being built, or why not.
+
+| Command | Does |
+|---|---|
+| `gbrain embeddings bits status [--json]` | Says whether it is ready, how far a build is, its size, and how many index walks used it and when (read-only) |
+| `gbrain embeddings bits build [--dry-run]` | Builds it now, on a brain of any size, and waits; `--dry-run` gives size and time only |
+| `gbrain config set search.vector_bits_index false` | Stops its use within a minute and its build within 15 seconds; `true` or unset turns it back on |
+| `gbrain embeddings bits drop` | Turns it off, waits until no search uses it, and removes it |
+
+A build needs a direct Postgres connection; behind a transaction pooler set `GBRAIN_DIRECT_DATABASE_URL`.
+
 ### Halfvec expression index (resource-gated default on for Postgres)
 
 <a id="vector-halfvec-index"></a>
+
+With up to 2,000 dimensions and pgvector 0.8 or newer, the [fast search index](#vector-bits-index) takes this index's place: this one is built only where it was chosen (`search.vector_halfvec_index true`) or the other is turned off, and one that is already there stays.
 
 On resource-eligible Postgres brains running pgvector `0.7.0+` (1..4,000 dimensions), GBrain enables the compact expression HNSW index `idx_chunks_embedding_halfvec` over `((embedding)::halfvec(D)) halfvec_cosine_ops` **by default** while keeping `content_chunks.embedding` stored in canonical `fp32` (`vector(D)`). Eligibility derives directly from measured valid `fp32` HNSW index size vs Postgres `shared_buffers` (zero arbitrary row-count cutoffs): the `50%` of `shared_buffers` threshold is a **build-eligibility heuristic** based on Postgres `shared_buffers`, **not** total OS page cache or a continuously adapting controller. Small warm brains whose `fp32` HNSW fits within `50%` of `shared_buffers` stay `fp32`-only; brains whose `fp32` HNSW exceeds that heuristic—and all `2,001..4,000`-dim brains where `halfvec` is the only ANN index—auto-enable `idx_chunks_embedding_halfvec`, reducing HNSW index footprint by ~3x at 1,024 dimensions without re-embedding or altering the column type. Selection stays sticky once built to avoid build/drop oscillation, while explicit opt-out (`search.vector_halfvec_index = false` or `GBRAIN_VECTOR_HALFVEC_INDEX=0`) switches back immediately (restart long-running `gbrain serve` / autopilot processes after changing config). Search serves Stage-1 `halfvec` cosine scores (approximate to `~1e-3` vs exact `fp32`); `exactSql` and `scopeScanSql` stay on canonical `fp32`. Populated upgrades never run blocking `CREATE INDEX` during `initSchema` and never auto-drop an existing `idx_chunks_embedding`—migration `v359` marks `search.vector_halfvec_state = 'pending'`, and `gbrain upgrade`, `gbrain maintain --safe`, or `gbrain maintain --unattended` serializes `CREATE INDEX CONCURRENTLY` on a session/direct connection under `pg_try_advisory_lock(289839)` (short-budgeted `gbrain serve` idle ticks and transaction-mode poolers without a session-capable DDL route skip cleanly; `gbrain maintain --safe` records disk/DSM deferrals as `skipped` rather than failing) with fail-closed disk and `/dev/shm` DSM headroom guards, bounded 3-attempt retry of interrupted `INVALID` builds (swept with `DROP INDEX CONCURRENTLY`), and automatic query cutover once valid. PGLite, Rust, pgvector `< 0.7.0`, unsupported widths, or explicit opt-out stay on canonical `fp32` search automatically:
 
