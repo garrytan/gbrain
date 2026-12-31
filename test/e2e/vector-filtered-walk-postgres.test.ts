@@ -70,7 +70,8 @@ import { hasDatabase } from './helpers.ts';
     const pages = new Map((await engine.executeRaw<{ slug: string; type: string; source_id: string; year: number; hidden: boolean }>(`
       SELECT slug, type, source_id, extract(year FROM effective_date)::int AS year,
         deleted_at IS NOT NULL OR source_id = 'gone' OR frontmatter ? 'quarantine' OR COALESCE(frontmatter->>'visibility' = 'private', false) AS hidden FROM pages`)).map(page => [page.slug, page]));
-    for (const cancel of [() => false, (attempt: VectorPoolAttempt) => !attempt.filteredWalk || attempt.innerLimit >= 100]) {
+    try { for (const kept of [SHARE, 0.02]) for (const cancel of [() => false, (attempt: VectorPoolAttempt) => !attempt.filteredWalk || attempt.innerLimit >= 100]) {
+      share = kept;
       for (const limit of [5, 15]) for (const filter of filters) {
         const { rows } = await search({ ...filter, limit, excludePrivate: true }, cancel);
         expect(rows.length).toBeGreaterThan(0);
@@ -83,7 +84,7 @@ import { hasDatabase } from './helpers.ts';
           if (filter.sourceId) expect(page.source_id).toBe('default');
         }
       }
-    }
+    } } finally { share = SHARE; }
   }, 60_000);
 
   test('a walk out of time answers with the nearest pages and says the answer is incomplete', async () => {
@@ -107,6 +108,24 @@ import { hasDatabase } from './helpers.ts';
       expect(late.meta).toMatchObject({ incomplete: true, reason: 'deadline' });
     } finally { share = SHARE; }
   });
+
+  test('narrow dates score every chunk inside them, with the exact scan\'s pages, and a walk follows only when that ran out of time', async () => {
+    share = 0.02;
+    try {
+      for (const filter of filters.filter(opts => opts.afterDate)) for (const excludePrivate of [true, false]) {
+        const opts = { ...filter, excludePrivate };
+        const { rows, kinds, meta } = await search(opts);
+        expect(kinds).toEqual(['pool 100']);
+        expect(meta?.incomplete).toBeFalsy();
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.map(row => row.slug)).toEqual(await exact(opts));
+      }
+      const late = await search({ ...filters[2]!, excludePrivate: true }, attempt => !attempt.filteredWalk);
+      expect(late.kinds.slice(0, 2)).toEqual(['pool 100', 'walk 10']);
+      expect(late.rows.length).toBeGreaterThan(0);
+      expect(late.meta).toMatchObject({ incomplete: true, reason: 'deadline' });
+    } finally { share = SHARE; }
+  }, 60_000);
 
   test('a walk that does not fill its window is not trusted: the joined statement answers', async () => {
     const opts: SearchOpts = { types: ['atom'], excludePrivate: false };

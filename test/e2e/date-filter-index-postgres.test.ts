@@ -11,6 +11,12 @@ import { column, seedVectorWalkFixture, vec } from '../helpers/vector-index-walk
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { hasDatabase } from './helpers.ts';
 
+/** Rows each scan of `relation` returned over the whole statement, the largest scan's. */
+function mostRowsRead(plan: string, relation: string): number {
+  const read = [...plan.matchAll(new RegExp(` on ${relation}\\b[^\\n]*actual [^\\n]*rows=([\\d.]+) loops=(\\d+)`, 'g'))];
+  return Math.max(0, ...read.map(([, rows, loops]) => Number(rows) * Number(loops)));
+}
+
 (hasDatabase() ? describe : describe.skip)('date filters on Postgres', () => {
   let engine: PostgresEngine;
   let close: () => Promise<void>;
@@ -108,6 +114,70 @@ import { hasDatabase } from './helpers.ts';
       const loops = (node: Record<string, unknown>): number => Math.max(node['Relation Name'] === 'pages' ? Number(node['Actual Loops']) : 0,
         ...((node.Plans as Array<Record<string, unknown>> | undefined) ?? []).map(loops));
       expect(loops((plan!['QUERY PLAN'] as Array<{ Plan: Record<string, unknown> }>)[0]!.Plan)).toBeLessThan(inDates.length * 10);
+    }
+  }, 60_000);
+});
+
+(hasDatabase() ? describe : describe.skip)('date filters that keep a small part of a large brain, more than 10,000 pages', () => {
+  const OLD = 4_000, RECENT = 10_500, dates = { afterDate: '2026-01-01' };
+  let engine: PostgresEngine;
+  let close: () => Promise<void>;
+  beforeAll(async () => {
+    ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    // One recent page in 100 names the word that every old page names four times; every other one of those is private.
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, effective_date, knowledge_revision, text_projection_revision, chunker_version)
+      SELECT kind || '/n-' || i, 'default', 'note', 'Page ' || i, 'body', CASE WHEN kind = 'recent' AND i % 200 = 0 THEN '{"visibility": "private"}'::jsonb ELSE '{}'::jsonb END,
+        CASE kind WHEN 'old' THEN '2020-01-01'::timestamptz ELSE '2026-06-01'::timestamptz END,
+        '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4
+      FROM (SELECT 'old' AS kind, generate_series(1, ${OLD}) AS i UNION ALL SELECT 'recent', generate_series(1, ${RECENT})) made`);
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+      SELECT p.id, c, CASE WHEN p.slug LIKE 'old/%' OR split_part(p.slug, '-', 2)::int % 100 = 0 THEN 'harbor ' ELSE 'meadow ' END || p.id, 'compiled_truth'
+      FROM pages p CROSS JOIN LATERAL generate_series(0, CASE WHEN p.slug LIKE 'old/%' THEN 3 ELSE 0 END) c`);
+    await engine.executeRaw('VACUUM ANALYZE pages');
+    await engine.executeRaw('VACUUM ANALYZE content_chunks');
+  }, 180_000);
+  afterAll(async () => { await close?.(); });
+
+  test('a word on most of the brain is read from the pages inside the dates alone', async () => {
+    const target = engine as unknown as { withScopedReadTransaction: (...args: unknown[]) => Promise<unknown> };
+    const original = target.withScopedReadTransaction, plans: string[] = [];
+    target.withScopedReadTransaction = function (ids, id, callback, opts) {
+      return original.call(this, ids, id, (tx: { unsafe: (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]> }) => (callback as (tx: unknown) => unknown)(new Proxy(tx, {
+        get(t, prop, receiver) {
+          if (prop !== 'unsafe') return Reflect.get(t, prop, receiver);
+          return async (sql: string, params?: unknown[]) => {
+            if (/ts_rank/.test(sql)) {
+              // So few chunks are quickest read through their words; without that way in, a scan shows which chunks it was asked for.
+              for (const way of ['bitmapscan', 'seqscan', 'hashjoin', 'mergejoin']) await t.unsafe(`SET LOCAL enable_${way} = off`);
+              plans.push((await t.unsafe(`EXPLAIN (ANALYZE) ${sql}`, params)).map(row => row['QUERY PLAN']).join('\n'));
+            }
+            return t.unsafe(sql, params);
+          };
+        },
+      })), opts);
+    };
+    let rows: Array<{ slug: string }>;
+    try { rows = await engine.searchKeyword('harbor', { limit: 100, excludePrivate: true, ...dates }); } finally { target.withScopedReadTransaction = original; }
+    const visible = Array.from({ length: RECENT / 100 }, (_, i) => (i + 1) * 100).filter(i => i % 200 !== 0).map(i => `recent/n-${i}`);
+    expect(rows.map(row => row.slug).sort()).toEqual(visible.sort());
+    expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      expect(mostRowsRead(plan, 'content_chunks')).toBeGreaterThan(0);
+      expect(mostRowsRead(plan, 'content_chunks')).toBeLessThanOrEqual(RECENT);
+    }
+  }, 60_000);
+
+  test('the words of a question are counted in the pages inside the dates, not by walking every chunk that holds them', async () => {
+    for (const useChunkFts of [false, true]) {
+      const { sql, params } = buildRareTermPagesQuery('english', ['harbor', 'meadow', 'the', 'nosuchword'], RARE_TERM_CHUNK_CAP, { ...dates, excludePrivate: true }, useChunkFts);
+      const [harbor, meadow, stopword, missing] = await engine.executeRaw<{ chunks: number; page_ids: number[]; is_word: boolean }>(sql, params);
+      expect(harbor).toMatchObject({ chunks: Math.ceil(RECENT / 200), is_word: true });
+      expect(meadow).toMatchObject({ chunks: RARE_TERM_CHUNK_CAP + 1, is_word: true });
+      expect(stopword).toMatchObject({ chunks: 0, is_word: false });
+      expect(missing).toMatchObject({ chunks: 0, is_word: true });
+      const plan = (await engine.executeRaw<{ 'QUERY PLAN': string }>(`EXPLAIN (ANALYZE) ${sql}`, params)).map(row => row['QUERY PLAN']).join('\n');
+      expect(mostRowsRead(plan, useChunkFts ? 'chunk_fts' : 'content_chunks')).toBeLessThanOrEqual(RECENT);
+      expect(mostRowsRead(plan, 'pages p[_\\d]*')).toBeLessThanOrEqual(RECENT);
     }
   }, 60_000);
 });
