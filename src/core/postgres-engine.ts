@@ -226,7 +226,7 @@ import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, b
 import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
-import { buildKeywordChunkMatch, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_BACKGROUND_SETTINGS, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS, wordsHeldSql } from './search/keyword-chunk-match.ts';
+import { keywordPageJoinSql, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_BACKGROUND_SETTINGS, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS, wordsHeldSql } from './search/keyword-chunk-match.ts';
 import { adoptChunkFtsPoolSeed, computeChunkFtsAttemptDeadline, invalidateChunkFtsReadiness, makeBoundedChunkFtsExecutor, maybeInvalidateChunkFtsForRawSql, peekChunkFtsDialect, peekChunkFtsRouting, peekChunkFtsRoutingKey, remainingChunkFtsTimeout, resolveChunkFtsDialect, resolveChunkFtsRouting } from './postgres-engine/chunk-fts-readiness.ts';
 import { answerWithinLimit, LEADING_MIN_CHUNKS, PARTIAL_CANDIDATES, PARTIAL_TIMEOUT_MS, partialTimeout, ranOutOfTime, warnSearchStepCutShort } from './postgres-engine/answer-within-limit.ts';
 import { buildChunkFtsKeywordChunksQuery, buildChunkFtsKeywordQuery, buildLeadingKeywordQuery, leadingMatchesReachCap } from './search/chunk-fts-statement.ts';
@@ -1647,24 +1647,10 @@ export class PostgresEngine implements BrainEngine {
     const ftsLang = getFtsLanguage();
     const rankIdx = opts?.rankQuery ? params.push(opts.rankQuery) - 1 : (opts?.orFallback || opts?.recallProbes) ? params.push(params[0]) - 1 : 0;
 
-    const chunk = buildKeywordChunkMatch(ftsLang, opts?.excludePrivate, `${afterDateClause} ${beforeDateClause}`);
     const chunkFilters = `${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''} ${languageClause} ${symbolKindClause}`;
     const score = `ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $${rankIdx + 1})) * ${keywordPhraseFactorSql(ftsLang, `$${rankIdx + 1}`, opts?.keywordPhrase === true)} * ${sourceFactorCase}`;
-    const pageJoin = `SELECT p.id as page_id, cc.id as chunk_id, ${score} AS score
-        FROM ${chunk.from}
-        JOIN pages p ON p.id = cc.page_id
-        JOIN sources s ON s.id = p.source_id
-        WHERE ${chunk.match}
-          ${typeClause}
-          ${typesClause}
-          ${excludeSlugsClause}
-          ${chunkFilters}
-          ${afterDateClause}
-          ${beforeDateClause}
-          ${sourceClause}
-          ${hardExcludeClause}
-          ${visibilityClause}
-          ${chunk.modality}`;
+    const dates = `${afterDateClause} ${beforeDateClause}`, narrowing = `${typeClause} ${typesClause} ${sourceClause}`;
+    const pageJoin = keywordPageJoinSql(ftsLang, { excludePrivate: opts?.excludePrivate, score, dates, narrowing, chunkFilters, pageFilters: `${narrowing} ${excludeSlugsClause} ${dates} ${hardExcludeClause} ${visibilityClause}` });
     const candidates = keywordCandidatesSql(ftsLang, { excludePrivate: opts?.excludePrivate, pageFiltered: !!(typeClause || typesClause || afterDateClause || beforeDateClause), score, pageJoin, chunkFilters, pageFilters: `${excludeSlugsClause} ${sourceClause} ${hardExcludeClause} ${visibilityClause}`, scope });
     const wordsHeld = opts?.orFallback === true && !opts.rankQuery, held = wordsHeldSql(ftsLang, wordsHeld ? `$${rankIdx + 1}` : null, 'best_per_page');
     const legacyQuery = (candidateCap: number) => `
@@ -2060,7 +2046,7 @@ export class PostgresEngine implements BrainEngine {
       const bound = [...stmt.params];
       bound[stmt.innerLimitIdx] = exact ? null : innerLimit;
       return run(tx, (scopeScan && stmt.scopeScanSql) || (walk && (stmt.indexWalkSql ?? stmt.filteredWalkSql)) || (exact ? stmt.exactSql : stmt.sql), bound as Parameters<typeof tx.unsafe>[1]);
-    }, { alwaysTransaction: true, jitOff: true, settings: () => vectorScanSettings(iterative, innerLimit, maxScanTuples, deadline, opts?.hnswIterativeScan, walk ? (filteredWalk ? 1 : shape.indexWalkOverfetch) : undefined, materialOff, joined) });
+    }, { alwaysTransaction: true, jitOff: true, settings: () => vectorScanSettings(iterative, innerLimit, maxScanTuples, deadline, opts?.hnswIterativeScan, walk ? (filteredWalk ? 1 : shape.indexWalkOverfetch) : undefined, materialOff, joined, shape.datedScan && !walk && !exact) });
   }
 
   async getEmbeddingsByChunkIds(ids: number[], column: string = 'embedding'): Promise<Map<number, Float32Array>> {

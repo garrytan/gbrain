@@ -41,6 +41,12 @@
  * INDEX_WALK_MIN_SCOPE_SHARE: the nearest chunks overall rarely fill its
  * window.
  *
+ * With dates that keep a small part of a large brain (`datedScan`), `sql` is
+ * the scope scan's form below: page ids first, then ids and distances of all
+ * their chunks, on several processes (DATED_SCAN_SETTINGS). Joined, one
+ * process carried the text of 28,000 chunks through the sort and read their
+ * pages one by one, and ran out of time with nothing in memory.
+ *
  * `scopeScanSql` serves a source scope under SCOPE_SCAN_MAX_SHARE of pages
  * whose estimated chunk count (`scope.chunks`, SCOPE_CHUNKS_SQL's sampled
  * count) is at most SCOPE_SCAN_MAX_CHUNKS: an exact
@@ -118,6 +124,8 @@ export interface VectorSearchStatement {
   scopeScanSql?: string;
   /** The joined statement's ANN attempts run with JOINED_STATEMENT_SETTINGS although it backs no walk (DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS). */
   dateFilterMaterialOff: boolean;
+  /** `sql` finds the pages inside the dates first, then scores their chunks, with DATED_SCAN_SETTINGS. */
+  datedScan?: boolean;
   /** True when ANN search walks the Postgres halfvec expression HNSW index directly (Stage-1 halfvec cosine scores ~1e-3). */
   halfvecActive?: boolean;
 }
@@ -256,6 +264,15 @@ export function indexWalkOverfetch(share: number | undefined): number {
  * few chunks the filter keeps reads no more.
  */
 export const FILTERED_WALK_MIN_SHARE = 0.03;
+/**
+ * What the scan of the dated chunks (`datedScan`) runs with. Nearly all its time goes into fetching vectors that lie
+ * outside the row, one at a time, and the planner expects a handful of chunks from the pages' ids, so on its own it uses
+ * one process. A bitmap scan lets several share the chunks: 28,000 with nothing in memory take 2 s instead of 8 s.
+ */
+export const DATED_SCAN_SETTINGS: Readonly<Record<string, string>> = {
+  enable_indexscan: 'off', max_parallel_workers_per_gather: '4', parallel_setup_cost: '0', parallel_tuple_cost: '0',
+  min_parallel_table_scan_size: '0', min_parallel_index_scan_size: '0',
+};
 /** Raw rows a filtered walk orders at most for the default window: pgvector's own scan cap (POOL_MAX_SCAN_TUPLES). */
 export const FILTERED_WALK_MAX_ROWS = 20_000;
 
@@ -547,6 +564,9 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     && (opts?.sourceIds?.length || opts?.sourceId ? share !== undefined && share >= INDEX_WALK_MIN_SCOPE_SHARE : true)
     && (input.brainChunks ?? -1) >= DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS;
   const filteredWalk = dialect === 'postgres' && relaxed && !scopeScan && input.filterShare !== undefined && hasFilteredWalkShape(opts);
+  // Joined, every chunk inside the dates carried its text and page through the sort, in one process.
+  const datedScan = filteredWalk && !!(opts?.afterDate || opts?.beforeDate) && input.filterShare! < FILTERED_WALK_MIN_SHARE
+    && input.filterShare! * (input.brainChunks ?? 0) <= SCOPE_SCAN_MAX_CHUNKS;
   const overfetch = filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
   const preMigration = modelParam ? `(${modelParam}::text IS NULL AND NOT EXISTS(SELECT 1 FROM config WHERE key='embedding_migration.state'))` : '';
   const hashCurrent = `(cc.embedded_text_hash=md5(cc.chunk_text) OR cc.embedded_text_hash IS NULL)`;
@@ -712,7 +732,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     `;
 
   return {
-    sql: statement(joinedCandidates(false), relaxed),
+    sql: statement(datedScan ? scopeScanCandidates : joinedCandidates(false), relaxed),
     exactSql: statement(joinedCandidates(true), false),
     hasMoreSql: `SELECT count(*)::int AS eligible FROM (
             SELECT 1 ${candidateFrom(guardedGeneration)} AND $1::text IS NOT NULL LIMIT $${innerLimitIdx + 1}
@@ -723,7 +743,8 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     indexed,
     relaxed,
     indexWalkOverfetch: overfetch,
-    dateFilterMaterialOff,
+    dateFilterMaterialOff: dateFilterMaterialOff && !datedScan,
+    ...(datedScan ? { datedScan } : {}),
     ...(hv ? { halfvecActive: true } : {}),
     ...(walk ? { indexWalkSql: statement(indexWalkCandidates, true) } : {}),
     ...(filteredWalk ? { filteredWalkSql: statement(indexWalkCandidates, true), filterShare: input.filterShare } : {}),
