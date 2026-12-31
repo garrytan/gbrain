@@ -27,7 +27,7 @@ export async function returnChats(engine: BrainEngine, dir: string): Promise<voi
   const { off, source, timezone } = archiveState(dir);
   if (source && source !== await configuredSource(engine)) await engine.setConfig(ARCHIVE_SOURCE_KEY, source);
   // Its days are as in this zone. In another one a turn could belong to the day before, and be saved twice.
-  const pin = PIN_PREFIX + (source ?? await configuredSource(engine));
-  if (timezone && !(await engine.getConfig(pin))?.trim()) await engine.setConfig(pin, timezone);
+  const its = source ?? await configuredSource(engine);
+  if (timezone && !(await engine.getConfig(`${PIN_PREFIX}${its}`))?.trim()) await engine.setConfig(PIN_PREFIX + its, timezone);
   if (off !== undefined && await chosen(engine) !== !off) await setArchiveEnabled(engine, !off);
 }
