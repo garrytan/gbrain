@@ -28,8 +28,11 @@ export function beginForegroundRequest(now: () => number = Date.now): () => void
   };
 }
 
-/** Whether a foreground request is being answered right now (the sync's loops give way to it, sync-yield.ts). */
-export const foregroundBusy = (): boolean => inFlight > 0;
+/** A request running longer than this with none started or answered since waits for something else (a model, the sync it asked for). */
+const BUSY_WINDOW_MS = 30_000;
+
+/** Whether foreground requests are being answered right now (the sync's loops give way to them, sync-yield.ts). */
+export const foregroundBusy = (): boolean => inFlight > 0 && Date.now() - lastAt < BUSY_WINDOW_MS;
 
 /** A window check: each call says whether a foreground request is running now or ran since the previous call (or since the window opened). */
 export function foregroundWindow(now: () => number = Date.now): () => boolean {
