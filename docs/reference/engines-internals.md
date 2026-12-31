@@ -1370,7 +1370,7 @@ What it does differently from the PostgreSQL engine today:
 | A correction that is sent again without its `request_id` is refused, because the old fact is gone | It gets the same answer |
 | `search` takes `mode`, `salience`, `recency`, `where` and others | It refuses them by name, and takes only the `cursor` of its own "Next part" line |
 | `find_conflicts` lists what notes and facts say differently about somebody or something | There is no such tool: it rests on values that GBrain works out of the text. `recall` with an `entity` gives the saved facts to compare |
-| A page that is made private takes along what was made from it: atoms, events, pages with `derived_from`, facts | What was private at the move stays so, whatever its origin is called later. A page that is made private on the engine takes along its own text, facts, links and the timeline entry of its event. A page that was made from it is marked by itself |
+| A page that is made private takes along what was made from it: atoms, events, pages with `derived_from`, facts | The same, whenever it was saved and whatever the page is called by then, and it all opens again with that page. A fact that was private at the move, or that was saved as private, stays so. If the page is purged, or one of the two goes to another source, what was made from it gets the mark itself |
 
 ### Saving on the rust-next engine
 
@@ -1421,6 +1421,8 @@ behind them, have today's names and answers. They take fewer options, and refuse
 - **Private pages.** `visibility: private` between the `---` lines keeps a page to the owner of its source. A person or his agent sets it. A later save without the line keeps it, and only `visibility: world` lifts it.
   Whoever doesn't own the source can't save anything private there, because he couldn't read it himself. A private page stays on this machine and in no commit, unless its source is for private pages (`"private_to": "alice"`,
   or `"owner"` for the brain's owner). Everything in such a source is private and is committed in its own repository. If the page was open before, its older text stays in Git's history, and the notice `still_in_git` says so.
+  What was made from a private page is closed with it: an atom by its `source_slug`, an event of the chronicle by `event.depth`, any page by `derived_from`, and a concept by the atoms it was made from. The engine works that out with every change and writes no mark, so it opens again with that page.
+  An atom, a question or a concept that gbrain made is for the owner alone until it says `visibility: world`. A page that is closed only so goes into commits like an open one.
   A deleted private page keeps its name until it's restored or purged, because nothing else has its text.
 - **Folder rules and lists of readers.** The engine has neither, and closes what has one. In a source that was copied with folder rules, a page in such a folder is private, however it got there: by a save, a move or a commit.
   `visibility: world` is refused there with `visibility_not_applied`. A page with `readable_by` between the `---` lines is private too. The rules can't be changed here: go back with `gbrain engine back`, or move the page to another folder.

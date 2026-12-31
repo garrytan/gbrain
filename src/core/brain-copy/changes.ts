@@ -55,7 +55,7 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
         SELECT p.id, p.source_id, h.old_slug AS slug FROM slug_rename_history h JOIN pages p ON (h.source_id, h.new_slug) = (p.source_id, p.slug)
         UNION SELECT w.id, w.source_id, h.old_slug FROM was w JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (w.source_id, w.slug)
           WHERE NOT EXISTS (SELECT 1 FROM pages o WHERE (o.source_id, o.slug) = (w.source_id, w.slug)))
-      SELECT id, slug FROM was WHERE NOT EXISTS (SELECT 1 FROM pages o WHERE (o.source_id, o.slug) = (was.source_id, was.slug))) names`] : []),
+      SELECT id, slug FROM was) names`] : []),
     ...(has('facts') ? [`SELECT u.unit, f.h FROM (SELECT f.id, pg.id AS page, hashtextextended(concat_ws('|', f.h, ${flag('pg.id')}, ${flag('ab.id')}, ${flag('r.shown')}), ${seed}::bigint) AS h
         FROM those f LEFT JOIN pages pg ON (pg.source_id, pg.slug) = (f.source_id, f.source_markdown_slug) LEFT JOIN pages ab ON (ab.source_id, ab.slug) = (f.source_id, f.entity_slug) LEFT JOIN those r ON r.id = f.superseded_by) f
       CROSS JOIN LATERAL (VALUES (${seen.factsAfter} + f.id), (f.page::bigint)) u(unit) WHERE u.unit IS NOT NULL`] : []),

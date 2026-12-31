@@ -657,7 +657,7 @@ impl Writer<'_> {
             let old = self.believed(*id)?;
             // Its page or its source can be what kept it closed.
             let left = page.is_none_or(|p| p.1 != old.page);
-            let was = left && self.r.saved(old.page)?.is_some_and(|s| s.private);
+            let was = left && self.r.saved(old.page)?.is_some_and(|s| s.is_for_its_owner());
             let left = old.source != f.source;
             let was = was || left && self.access.read_by_one(&old.source).is_some();
             if was || old.is_private() {

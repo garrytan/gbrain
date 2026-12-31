@@ -4,7 +4,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { hashOf, textsOf, type Change, type Difference, type Reading, type There } from './bring-back.ts';
-import { closeFacts, closePages, writeRows } from './bring-close.ts';
+import { closeFacts, closePages, sealAgain, sealedOf, writeRows } from './bring-close.ts';
+import { isMadeFromOthers, LIMITED } from './limited.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page } from '../types.ts';
 import { openFacts, pagesNamed, versionsOf, type Survey } from './read-postgres.ts';
@@ -15,6 +16,25 @@ async function* batches<T>(all: AsyncIterable<T>): AsyncGenerator<T[]> {
   let some: T[] = [];
   for await (const one of all) if (some.push(one) === AT_ONCE) { yield some; some = []; }
   if (some.length) yield some;
+}
+
+/**
+ * While pages were brought back, those made from them were marked private too, so that nothing was open in between. Now what they were made from is in place and
+ * closes them itself, for as long as it is private. So the mark is taken off every one that doesn't have it there.
+ */
+export async function openAgain(engine: BrainEngine, there: There, refused: ReadonlySet<string>): Promise<void> {
+  for await (const some of batches(there.pages())) {
+    const names = some.filter(([, source, slug, , , says]) => says !== 'private' && !refused.has(`${source}/${slug}`)).map(([, source, slug, , , says]) => ({ source, slug, label: says == null ? {} : { visibility: says } }));
+    const rows = await engine.executeRaw<{ id: number; type: string; frontmatter: Record<string, unknown>; label: Record<string, unknown> }>(`SELECT p.id, p.type, p.frontmatter, n.label FROM jsonb_to_recordset($1::text::jsonb) AS n(source text, slug text, label jsonb)
+      JOIN pages p ON (p.source_id, p.slug) = (n.source, n.slug) WHERE p.frontmatter->>'visibility' = 'private' AND NOT ${LIMITED}`, [JSON.stringify(names)]);
+    const made = rows.filter(isMadeFromOthers).map(({ id, label }) => ({ id: Number(id), label }));
+    if (!made.length) continue;
+    await writeRows(engine, async tx => {
+      const sealed = await sealedOf(tx, made.map(p => p.id));
+      await tx.executeRaw(`UPDATE pages p SET frontmatter = p.frontmatter - 'visibility' || n.label FROM jsonb_to_recordset($1::text::jsonb) AS n(id int, label jsonb) WHERE p.id = n.id`, [JSON.stringify(made)]);
+      for (const page of sealed) await sealAgain(tx, page);
+    });
+  }
 }
 
 export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: Survey, of: { facts?: unknown }, there: There, refused: ReadonlySet<string>, out: Difference[]): Promise<void> {

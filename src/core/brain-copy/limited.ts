@@ -24,7 +24,7 @@ const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 const NAMED = 20;
 const some = (names: string[]) => names.slice(0, NAMED).join(', ') + (names.length > NAMED ? ` and ${names.length - NAMED} more` : '');
 const pages = (n: number) => (n === 1 ? '1 page' : `${n} pages`);
-const LIMITED = `(${namesReadersSql('p')} OR p.page_readers IS NOT NULL OR p.folder_rule_ids IS NOT NULL)`;
+export const LIMITED = `(${namesReadersSql('p')} OR p.page_readers IS NOT NULL OR p.folder_rule_ids IS NOT NULL)`;
 
 /** What is limited in this brain, and who can't read it any more once it is on the Rust engine. */
 export interface Limited { pages: number; folder_rules: number; readers: Array<{ member: string; name?: string; pages: number; disabled?: true }> }
@@ -75,7 +75,7 @@ type Kind = Pick<Limit, 'type' | 'frontmatter'>;
 /** Atoms, questions and concepts that gbrain wrote: private unless they say `world`. */
 const isDerived = ({ type, frontmatter: f }: Kind) => ['atom', 'question'].includes(type) || (type === 'concept' && f.synthesized_by != null);
 /** It can be hidden with the pages it was made from, whatever it says itself. */
-const isMadeFromOthers = (p: Kind) => isDerived(p) || 'derived_from' in p.frontmatter || (p.type === 'event' && s(p.frontmatter.captured_via).startsWith('life-chronicle:'));
+export const isMadeFromOthers = (p: Kind) => isDerived(p) || 'derived_from' in p.frontmatter || (p.type === 'event' && s(p.frontmatter.captured_via).startsWith('life-chronicle:'));
 const saidPrivate = (p: Kind) => isPrivacyDerivationPrivate(p) || (isDerived(p) && p.frontmatter.visibility !== 'world');
 
 /**

@@ -89,9 +89,10 @@ impl Ask<'_> {
             .as_ref()
             .map_or_else(|| parts(&page.seen), |b| (&*b.truth, &*b.timeline));
         let fields = &page.page.frontmatter;
+        let is_closed = self.host.store().snapshot()?.unchecked().is_closed_with_another(page.number)?;
         let mut out = json!({
             "slug": page.page.slug, "source_id": page.source, "type": page.page.kind, "title": page.page.title, "revision": revision(&page.seen),
-            "visibility": self.visibility(&page.source, page.is_private()), "frontmatter": fields,
+            "visibility": self.visibility(&page.source, page.is_private() || is_closed), "frontmatter": fields,
             "tags": fields.get("tags").cloned().unwrap_or_else(|| json!([])), "persistence": self.in_git(&page.source, &page.newest.state),
         });
         let mut notices = Vec::new();
