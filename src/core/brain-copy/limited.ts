@@ -11,7 +11,7 @@ import { identityFor } from '../access/principals.ts';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { spliceLabelLines, withStoredLabels } from '../persistence/label-edit.ts';
-import { isPrivacyDerivationPrivate, labelledOnlyForSql, namesReadersSql, readPolicyFragment } from '../search/private-visibility.ts';
+import { isPrivacyDerivationPrivate, isPrivacyPrivatePage, labelledOnlyForSql, namesReadersSql, readPolicyFragment } from '../search/private-visibility.ts';
 import type { Change, Difference, Reading } from './bring-back.ts';
 import { sealAgain, sealedOf, writeRows } from './bring-close.ts';
 
@@ -70,6 +70,11 @@ function before(c: Change): Limit | null {
 function limitOf(c: Change): Limit | null {
   const was = before(c);
   return was && (was.rules.length || 'readable_by' in was.frontmatter) ? was : null;
+}
+/** It was closed here by itself, and not only with a page that it was made from. */
+export function wasClosedItself(c: Change): boolean {
+  const was = before(c);
+  return was !== null && (isPrivacyPrivatePage({ frontmatter: was.frontmatter }) || limitOf(c) !== null);
 }
 type Kind = Pick<Limit, 'type' | 'frontmatter'>;
 /** Atoms, questions and concepts that gbrain wrote: private unless they say `world`. */

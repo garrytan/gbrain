@@ -20,11 +20,11 @@ async function* batches<T>(all: AsyncIterable<T>): AsyncGenerator<T[]> {
 
 /**
  * While pages were brought back, those made from them were marked private too, so that nothing was open in between. Now what they were made from is in place and
- * closes them itself, for as long as it is private. So the mark is taken off every one that doesn't have it there.
+ * closes them itself, for as long as it is private. So the mark is taken off every one that doesn't have it there, `but` those that can't be brought back or were closed here before for another reason.
  */
-export async function openAgain(engine: BrainEngine, there: There, refused: ReadonlySet<string>): Promise<void> {
+export async function openAgain(engine: BrainEngine, there: There, but: ReadonlySet<string>): Promise<void> {
   for await (const some of batches(there.pages())) {
-    const names = some.filter(([, source, slug, , , says]) => says !== 'private' && !refused.has(`${source}/${slug}`)).map(([, source, slug, , , says]) => ({ source, slug, label: says == null ? {} : { visibility: says } }));
+    const names = some.filter(([, source, slug, , , says]) => says !== 'private' && !but.has(`${source}/${slug}`)).map(([, source, slug, , , says]) => ({ source, slug, label: says == null ? {} : { visibility: says } }));
     const rows = await engine.executeRaw<{ id: number; type: string; frontmatter: Record<string, unknown>; label: Record<string, unknown> }>(`SELECT p.id, p.type, p.frontmatter, n.label FROM jsonb_to_recordset($1::text::jsonb) AS n(source text, slug text, label jsonb)
       JOIN pages p ON (p.source_id, p.slug) = (n.source, n.slug) WHERE p.frontmatter->>'visibility' = 'private' AND NOT ${LIMITED}`, [JSON.stringify(names)]);
     const made = rows.filter(isMadeFromOthers).map(({ id, label }) => ({ id: Number(id), label }));

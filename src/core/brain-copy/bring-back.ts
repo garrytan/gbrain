@@ -33,7 +33,7 @@ import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
 import { holdAgainst, openAgain } from './bring-check.ts';
 import { Folders, type Keep } from './bring-files.ts';
-import { closedInFile, giveBack } from './limited.ts';
+import { closedInFile, giveBack, wasClosedItself } from './limited.ts';
 import type { Committed } from './own-checkouts.ts';
 import { closeFacts, closeFirst, sealAgain, sealedOf, writeRows } from './bring-close.ts';
 import { atOneMoment, factsOn, openFacts, pagesNamed, readPages, versionsOf, type Survey } from './read-postgres.ts';
@@ -135,11 +135,14 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // One that was deleted and written again is another page there. Here a name is one page, and the one that is there now is it.
   const pageOf = new Map<string, number>();
   const openVersions: number[] = [];
+  /** Closed here before the brain moved. This brain opens none of them because the other one did. */
+  const staysClosed = new Set<string>();
   for await (const c of changes()) {
     if (c.gone) light.set(c.number, { gone: true, deleted: false, private: false, current: false, source: '', slug: '' });
     if (!c.page) continue;
     light.set(c.number, { gone: false, deleted: Boolean(c.page.deleted_at), private: c.private === true, current: c.current === true, source: c.page.source, slug: c.page.slug });
     if (c.current) pageOf.set(nameOf(c.page), c.number);
+    if (wasClosedItself(c)) staysClosed.add(nameOf(c.page));
     if (c.current && !c.private) openVersions.push(...c.open_versions ?? []);
   }
   /** Pages that are deleted or purged there, and whose file nobody took out of Git. */
@@ -316,7 +319,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   }
   brought.differences.push(...[...git.unread, ...folders.notes].map(note => ({ ...note, what: 'note' as const })));
   for (const [name, path] of await stillFiled()) brought.differences.push({ name, how: `it is deleted, but its file ${path} is still in the Git repository of ${name.split('/')[0]}, which gbrain only reads. gbrain sync --full makes the page live again from it. To keep it deleted, remove the file and commit that`, what: 'held' });
-  await openAgain(engine, there, new Set(refused.keys()));
+  await openAgain(engine, there, new Set([...refused.keys(), ...staysClosed]));
   await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
 
   for await (const { number, fact } of changes()) {

@@ -120,6 +120,42 @@ fn a_page_saved_without_a_mark_is_closed_by_its_origin() {
     assert_eq!(b.bob_reads(&[digest, atom, event]), [true; 3]);
 }
 
+/// Its text isn't the new page's, so that opens nothing until its owner says that everybody may read what has this name.
+#[test]
+fn a_new_page_with_the_name_of_a_deleted_private_one_opens_nothing() {
+    let b = brain("name-again");
+    b.put("call", json!({ "visibility": "private" }));
+    let digest = b.put("digest", from(&json!("call")));
+    b.save(&delete("call"));
+    let new = b.save_page(&put_text("call", json!({}), "something else"));
+    assert_eq!(b.bob_reads(&[new, digest]), [true, false]);
+    b.save(&set("call", "visibility", "world".into()));
+    assert_eq!(b.bob_reads(&[new, digest]), [true; 2]);
+}
+
+#[test]
+fn an_event_that_does_not_say_where_it_was_read_is_for_its_owner() {
+    let b = brain("lost-event");
+    for (i, event) in [json!({ "what": "a call" }), json!({ "depth": null }), json!({ "depth": 7 }), Value::Null].into_iter().enumerate() {
+        let event = b.save_page(&of_kind("event", &format!("event-{i}"), json!({ "captured_via": "life-chronicle:gbrain", "event": event, "visibility": "world" })));
+        assert_eq!(b.bob_reads(&[event]), [false]);
+    }
+}
+
+/// What it said while it was for its owner stays that.
+#[test]
+fn an_atom_that_is_opened_does_not_show_what_it_said_before() {
+    let b = brain("older-atom");
+    b.save(&of_kind("atom", "atom", json!({})));
+    let mut open = put_text("atom", json!({ "visibility": "world" }), "for everybody");
+    if let Change::PutPage { page, .. } = &mut open {
+        page.kind = "atom".into();
+    }
+    let atom = b.save_page(&open);
+    let versions = |who: &str| b.now().read_versions(&gbrain_records::access::Caller::member(who), atom).unwrap().len();
+    assert_eq!((b.bob_reads(&[atom]), versions("alice"), versions("bob")), (vec![true], 1, 0));
+}
+
 /// Nobody said who may read these, and GBrain wrote them from other pages.
 #[test]
 fn atoms_questions_and_made_concepts_are_for_their_owner_until_they_say_otherwise() {

@@ -27,8 +27,10 @@ struct Was {
 
 struct Origins<'a> {
     names: Vec<&'a str>,
-    /// Then a page that isn't there closes this one too, and one that is only closed.
+    /// The last one is where an event of the chronicle was read. If that isn't there or is only closed, it closes the event too.
     is_event: bool,
+    /// An event that doesn't say where it was read.
+    is_lost: bool,
 }
 fn origins_of(page: &Page) -> Origins<'_> {
     let f = &page.frontmatter;
@@ -42,9 +44,9 @@ fn origins_of(page: &Page) -> Origins<'_> {
     names = names.into_iter().map(|n| n.strip_suffix(".md").unwrap_or(n)).collect();
     let depth = f["event"]["depth"].as_str();
     let by_chronicle = || f["captured_via"].as_str().is_some_and(|v| v.starts_with("life-chronicle:"));
-    let is_event = page.kind == "event" && depth.is_some() && by_chronicle();
-    names.extend(depth.filter(|_| is_event));
-    Origins { names, is_event }
+    let is_chronicle = page.kind == "event" && by_chronicle();
+    names.extend(depth.filter(|_| is_chronicle));
+    Origins { names, is_event: is_chronicle && depth.is_some(), is_lost: is_chronicle && depth.is_none() }
 }
 fn notes_of(names: &Names, page: &Page) -> BTreeSet<Name> {
     origins_of(page).names.iter().map(|n| names.name(&page.source, n)).collect()
@@ -54,23 +56,37 @@ fn is_concept(page: &Page) -> bool {
 }
 /// GBrain makes these from other pages. One that doesn't say who may read it is read by its owner alone, because nobody knows what is in it.
 fn says_nothing(page: &Page) -> bool {
-    page.frontmatter["visibility"].is_null() && (["atom", "question"].contains(&&*page.kind) || is_concept(page))
+    is_for_owner_unsaid(&page.kind, &page.frontmatter)
+}
+/// The same of what a page said before.
+pub(crate) fn is_for_owner_unsaid(kind: &str, fields: &Value) -> bool {
+    let is_made = ["atom", "question"].contains(&kind) || kind == "concept" && !fields["synthesized_by"].is_null();
+    is_made && fields["visibility"].is_null()
+}
+fn says_world(page: &Page) -> bool {
+    page.frontmatter["visibility"] == "world"
 }
 fn is_input(l: &Link) -> bool {
     l.source == "concept-provenance" && l.kind == "synthesized_from"
 }
 
 impl<T: Tables> Reader<T> {
-    /// The pages that may be meant by this name of an origin, deleted ones too. One that was renamed since counts beside the one that has the name now.
+    /// The pages that may be meant by this name of an origin, deleted ones too. One that was renamed since counts beside the one that has the name now, and so
+    /// does a deleted one until the new page of its name says that everybody may read it.
     fn meant_as_origin(&self, source: &str, slug: &str) -> Result<Vec<u64>> {
         let mut all = self.called(source, slug)?;
-        if all.iter().any(|c| c.1 == Called::Now) {
+        if let Some((now, _)) = all.iter().find(|c| c.1 == Called::Now)
+            && self.get::<Page>(*now, 0)?.is_some_and(|p| says_world(&p))
+        {
             all.retain(|c| c.1 != Called::Deleted);
         }
         Ok(all.into_iter().map(|c| c.0).collect())
     }
     fn is_closed_by_names(&self, id: u64, page: &Page, deep: bool) -> Result<bool> {
-        let Origins { names, is_event } = origins_of(page);
+        let Origins { names, is_event, is_lost } = origins_of(page);
+        if is_lost {
+            return Ok(true);
+        }
         for (n, slug) in names.iter().enumerate() {
             let is_depth = is_event && n + 1 == names.len();
             let all = self.meant_as_origin(&page.source, slug)?;
@@ -90,11 +106,12 @@ impl<T: Tables> Reader<T> {
     pub fn is_closed_with_another(&self, id: u64) -> Result<bool> {
         Ok(self.saved(id)?.is_some_and(|s| s.closed && !s.private))
     }
-    fn is_closed(&self, id: u64, page: &Page) -> Result<bool> {
+    /// The same of a text that this page has or had. The number is 0 if the page is known no more.
+    pub fn is_closed(&self, id: u64, page: &Page) -> Result<bool> {
         if says_nothing(page) || self.is_closed_by_names(id, page, true)? {
             return Ok(true);
         }
-        if is_concept(page) {
+        if id != 0 && is_concept(page) {
             for (_, l) in self.children::<Link>(id)?.into_iter().filter(|l| is_input(&l.1)) {
                 if let Some(input) = self.get::<Page>(l.to, 0)?
                     && (input.is_private() || input.kind == "atom" && says_nothing(&input) || self.is_closed_by_names(l.to, &input, false)?)
@@ -128,11 +145,11 @@ impl Writer<'_> {
             self.note(&key(NAMED_ORIGIN, &[n, &id.to_be_bytes()]), 0)?;
         }
         let was_closed = self.r.saved(id)?.is_some_and(|s| s.closed);
-        if new.is_some_and(|p| is_concept(p) || says_nothing(p)) || !has.is_empty() || was_closed {
+        if new.is_some_and(|p| is_concept(p) || says_nothing(p) || origins_of(p).is_lost) || !has.is_empty() || was_closed {
             self.unsettled.made.insert(id);
         }
         let names = |p: &Page| names_of(p).map(|n| self.r.names.name(&p.source, n)).collect::<BTreeSet<_>>();
-        let says = |p: &Page| (p.is_private(), p.deleted_at.is_some(), names(p));
+        let says = |p: &Page| (p.is_private(), p.deleted_at.is_some(), names(p), says_world(p));
         let (old_says, new_says) = (old.map(says), new.map(says));
         if old_says == new_says {
             return Ok(());
@@ -188,7 +205,7 @@ impl Writer<'_> {
         }
         let is_found = |o: &Page| {
             let named = notes_of(&self.r.names, &page);
-            names_of(o).any(|n| named.contains(&self.r.names.name(&o.source, n))) || was.concepts.contains(&id)
+            names_of(o).any(|n| named.contains(&self.r.names.name(&o.source, n))) || o.source == page.source && was.concepts.contains(&id)
         };
         if origin.is_some_and(is_found) || !was.is_private && self.r.is_closed(id, &page)? || self.r.get::<Loading>(STORE, 0)?.is_some() {
             return Ok(false);
@@ -205,7 +222,8 @@ impl Writer<'_> {
     pub(crate) fn note_origins(&mut self) -> Result<()> {
         let mut all = Vec::new();
         self.r.scan::<Page>((0, 0), None, |id, _, page| {
-            if !origins_of(&page).names.is_empty() || is_concept(&page) || says_nothing(&page) {
+            let Origins { names, is_lost, .. } = origins_of(&page);
+            if !names.is_empty() || is_lost || is_concept(&page) || says_nothing(&page) {
                 all.push((id, page));
             }
             Ok(true)

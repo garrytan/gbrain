@@ -18,7 +18,13 @@ const PERSON = 'people/alice-example';
 /** Whether its owner has marked each before the move. On the engine he marks the first two and opens `again` and `opens`. */
 const ORIGINS = { again: false, closes: false, opens: true, stays: true } as const;
 const NAMES = Object.keys(ORIGINS) as Array<keyof typeof ORIGINS>;
-const [MADE, NEW] = [['origin', 'event', 'digest', 'atom'], ['newdigest', 'newatom', 'newevent']] as const;
+const [MADE, NEW] = [['origin', 'event', 'digest', 'atom', 'concept'], ['newdigest', 'newatom', 'newevent']] as const;
+
+const CONCEPT = ['type: concept', 'synthesized_by: gbrain', 'visibility: world'];
+/** Shown to nobody but the owner in the old brain, also on a page that everybody reads. */
+const HIDDEN = ['quillhiddenentry', 'quillhiddentake'];
+/** The owner's own, whatever happens to the others. */
+const OWN = ['quillgoesatom', 'quillgoesconcept', 'quillmine'];
 
 const slugOf = (name: string, what: string) => what.endsWith('event') ? `life/events/2026-05-01-${what}-${name}` : `${what}s/${name}`;
 const word = (name: string, what: string) => `quill${name}${what}`;
@@ -30,6 +36,7 @@ describe.skipIf(!PROGRAM)('what was made from a page that is marked private or o
   const fieldsOf = (name: string, what: string): string[] => {
     const origin = slugOf(name, 'origin');
     if (what.endsWith('event')) return ['type: event', 'captured_via: life-chronicle:gbrain', 'event:', '  when: 2026-05-01', `  what: ${name}`, '  kind: meeting', `  depth: ${origin}`];
+    if (what === 'concept') return CONCEPT;
     return what.endsWith('digest') ? ['type: note', `derived_from: [${origin}]`] : ['type: atom', 'visibility: world', `source_slug: ${origin}`];
   };
   const originFields = (isPrivate: boolean) => ['type: note', `visibility: ${isPrivate ? 'private' : 'world'}`];
@@ -37,6 +44,7 @@ describe.skipIf(!PROGRAM)('what was made from a page that is marked private or o
   const hears = (member: string) => b.hears(member, wordsOf(NAMES, [...MADE, ...NEW]), [PERSON, ...NAMES.flatMap(name => [...MADE, ...NEW].map(what => slugOf(name, what)))], NAMES.map(name => `harbour ${name}`));
   const isRead = async (open: string[], whats: readonly string[]) => {
     const [member, owner] = [await hears('bob'), await hears('alice')];
+    expect(await b.hears('bob', [...HIDDEN, ...OWN], ['atoms/goes', 'concepts/goes', ...['mine', ...NAMES].map(n => `digests/${n}`)], ['harbour'])).toEqual([]);
     expect({ member, owner }).toEqual({ member: wordsOf(NAMES.filter(n => open.includes(n)), whats), owner: wordsOf(NAMES, whats) });
   };
   const put = (slug: string, fields: string[], text: string) => b.ok(['put', slug, '--source', 'desk', '--force'], b.textOf(slug, fields, text));
@@ -53,6 +61,15 @@ describe.skipIf(!PROGRAM)('what was made from a page that is marked private or o
         b.page(slugOf(name, 'origin'), ['type: note', ...(ORIGINS[name] ? ['visibility: private'] : [])], says(name, 'origin'));
         for (const what of MADE.slice(1)) b.page(slugOf(name, what), fieldsOf(name, what), says(name, what));
       }
+      b.page('atoms/goes', ['type: atom', 'visibility: private'], 'The harbour says quillgoesatom.');
+      b.page('concepts/goes', CONCEPT, 'The harbour says quillgoesconcept.');
+      b.page('digests/mine', ['type: note', `derived_from: ${PERSON}`, 'visibility: private'], 'The harbour says quillmine.');
+    });
+    await b.inOld(async engine => {
+      await engine.executeRaw("INSERT INTO links (from_page_id, to_page_id, link_type, link_source) SELECT c.id, a.id, 'synthesized_from', 'concept-provenance' FROM pages c JOIN pages a ON a.slug = replace(c.slug, 'concepts/', 'atoms/') WHERE c.type = 'concept'");
+      await engine.executeRaw("INSERT INTO timeline_entries (page_id, date, source, summary, event_page_id) SELECT p.id, date '2026-06-01' + p.id, 'test', 'quillhiddenentry', a.id FROM pages p, pages a WHERE p.slug LIKE 'digests/%' AND a.slug = 'atoms/goes'");
+      await engine.executeRaw("INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) SELECT id, 1, 'quillhiddentake', 'take', 'alice', 0.5 FROM pages WHERE slug LIKE 'digests/%'");
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('side', 'side')");
     });
   }, 240_000);
   afterAll(() => b.end());
@@ -60,6 +77,11 @@ describe.skipIf(!PROGRAM)('what was made from a page that is marked private or o
   test('it is private for as long as that page is, and no longer', async () => {
     await isRead(['again', 'closes'], MADE);
     await b.ok(['engine', 'move', '--to', b.dir]);
+    await isRead(['again', 'closes'], MADE);
+
+    // What the concept was made from goes where nobody finds it from there. And its owner opens a page that he marked himself.
+    const seen = JSON.parse(await b.ok(['pages', 'move', 'atoms/goes', '--from', 'desk', '--to', 'side', '--json'])) as { hash?: string; expect?: string };
+    await b.ok(['pages', 'move', 'atoms/goes', '--from', 'desk', '--to', 'side', '--apply', '--expect', (seen.hash ?? seen.expect)!]);
     await isRead(['again', 'closes'], MADE);
 
     await mark('again', true);
@@ -77,14 +99,17 @@ describe.skipIf(!PROGRAM)('what was made from a page that is marked private or o
     await open('opens');
     await isRead(['again', 'opens'], all);
 
-    // A mere save opens no page in the old brain, so that one is private there again, and named.
-    expect(await b.ok(['engine', 'back'])).toContain('desk/origins/opens: it is open there and private here');
+    // A mere save opens no page in the old brain, so those that were marked there are private there again, and named.
+    await put('digests/mine', ['type: note', `derived_from: ${PERSON}`, 'visibility: world'], 'The harbour says it.');
+    const told = await b.ok(['engine', 'back']);
+    for (const slug of ['origins/opens', 'digests/mine']) expect(told).toContain(`desk/${slug}: it is open there and private here`);
+    expect(await b.inOld(async engine => (await engine.executeRaw<{ n: string }>("SELECT ((SELECT count(*) FROM timeline_entries WHERE summary = 'quillhiddenentry') || ' ' || (SELECT count(*) FROM takes WHERE claim = 'quillhiddentake')) AS n"))[0]!.n)).toBe('5 5');
     await isRead(['again'], all);
     // Its file in Git says what its owner said on the engine, and a full sync goes by the files.
     await b.sync('--full');
     await isRead(['again', 'opens'], all);
     // Nothing but the owner's own marks came back, so he opens and closes all of it with that one page here too.
-    expect(await b.inOld(async engine => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE frontmatter->>'visibility' = 'private' ORDER BY slug")).map(p => p.slug))).toEqual(['origins/closes', 'origins/stays']);
+    expect(await b.inOld(async engine => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE frontmatter->>'visibility' = 'private' ORDER BY slug")).map(p => p.slug))).toEqual(['atoms/goes', 'concepts/goes', 'origins/closes', 'origins/stays']);
     await mark('again', true);
     await mark('closes', false);
     await mark('stays', false);

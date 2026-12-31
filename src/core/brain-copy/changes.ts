@@ -13,7 +13,7 @@ import { safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chu
 import { VERSION } from '../../version.ts';
 import { sha256 } from '../persistence/digest.ts';
 import type { OwnCheckouts } from './own-checkouts.ts';
-import { type Only, factShown, openFact, openPage, openVersion, pageShown, ROWS_OF_PAGE, WITH_ROW, type Survey } from './read-postgres.ts';
+import { type Only, factShown, madeFromOthers, mayOpen, openFact, openPage, openVersion, pageShown, ROWS_OF_PAGE, WITH_ROW, type Survey } from './read-postgres.ts';
 import { KEPT_WITH_PAGE } from './tables.ts';
 
 /** One hash for each page and each fact, by its number in the copy, in ascending order. */
@@ -30,7 +30,7 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
   const hash = (tag: string, row: string, ...more: string[]) => `hashtextextended(concat_ws('|', '${tag}', ${row}.ctid::text, ${row}.xmin::text${more.map(m => `, ${m}`).join('')}), ${seed}::bigint)`;
   const has = (table: string) => seen.rows.has(table);
   const parts = [
-    `SELECT p.id::bigint AS unit, ${hash('page', 'p', flag(pageShown(policy)), flag(openPage('p')), flag(safeChunksFilter('p')), flag(servedTextProjectionFilter('p')), flag('p.source_id = ANY($1::text[])'))} AS h FROM pages p`,
+    `SELECT p.id::bigint AS unit, ${hash('page', 'p', flag(pageShown(policy)), flag(openPage('p')), flag(mayOpen()), flag(safeChunksFilter('p')), flag(servedTextProjectionFilter('p')), flag('p.source_id = ANY($1::text[])'))} AS h FROM pages p`,
     // chunk-visibility-ok: no text is read, only which version of the row is there
     `SELECT cc.page_id, ${hash('chunk', 'cc')} FROM content_chunks cc`,
     `SELECT m.page_id, ${hash('piece', 'm', flag('x.ctid'), flag('x.xmin'))} FROM page_body_manifest m LEFT JOIN page_segment_texts x ON (x.source_id, x.sha256) = (m.source_id, m.sha256)`,
@@ -68,13 +68,15 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
     FROM (SELECT unit, bit_xor(h) AS h FROM (${parts.join('\n UNION ALL ')}) every GROUP BY unit) units GROUP BY unit / ${AT_ONCE} ORDER BY unit / ${AT_ONCE}`;
 }
 
-/** How many entries, takes and links the copy keeps beside an open page, because Postgres shows them only to the owner or to nobody. */
+/** How many entries, takes and links the copy keeps beside a page that is open or closed only with another, because Postgres shows them only to the owner or to nobody. */
 export async function countBeside(tx: BrainEngine, closed: readonly string[]): Promise<{ entries: number; takes: number; links: number }> {
   const policy = await resolveReadEligibility({ engine: tx });
+  const madeFrom = await madeFromOthers(tx, `(EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id) OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id) OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id))`);
+  const isOpen = `(${openPage('p')} OR p.id = ANY($2::int[]))`;
   const beside = (table: 'timeline_entries' | 'takes', open: string) => `(SELECT count(*) FROM ${table} t JOIN pages p ON p.id = t.page_id
-    WHERE (${projectionEligibleSql(table, 't', policy)} AND (${open} OR NOT ${openPage('p')} OR p.source_id = ANY($1::text[]))) IS NOT TRUE)::text`;
+    WHERE (${projectionEligibleSql(table, 't', policy)} AND (${open} OR NOT ${isOpen} OR p.source_id = ANY($1::text[]))) IS NOT TRUE)::text`;
   const [row] = await tx.executeRaw<{ entries: string; takes: string; links: string }>(`SELECT ${beside('timeline_entries', openEntry())} AS entries, ${beside('takes', openTake())} AS takes,
-    (SELECT count(*) FROM links l JOIN pages p ON p.id = l.from_page_id WHERE NOT ${openLinkSql('l')} AND ${openPage('p')} IS TRUE AND p.source_id <> ALL($1::text[]))::text AS links`, [closed]);
+    (SELECT count(*) FROM links l JOIN pages p ON p.id = l.from_page_id WHERE NOT ${openLinkSql('l')} AND ${isOpen} IS TRUE AND p.source_id <> ALL($1::text[]))::text AS links`, [closed, madeFrom]);
   return { entries: Number(row!.entries), takes: Number(row!.takes), links: Number(row!.links) };
 }
 
