@@ -1,0 +1,5 @@
+**Stats on a brain with no archived sources no longer scan the chunk table twice or trigger JIT compilation.**
+
+### Fixed
+- `getStats()` on an unscoped brain with zero archived sources now uses a fast path: one `SELECT EXISTS` guard over the small `sources` table decides whether every archived-source predicate in the general query is vacuously true. When it is, `content_chunks` is read once for both the chunk and embedded counts, `links` / `tags` / `timeline_entries` are counted directly, and `page_count` is derived from the per-type counts (so `archived_page_count` is still exactly 0). The fast statements run in one JIT-off read transaction, keeping larger brains below compile overhead. On a synthetic brain the size of a large live one (66 sources, 103,541 pages, 564,984 chunks, 353,195 embedded, 35,022 links, 8,683 timeline entries) the median wall time fell from 344 ms to 68 ms, and total plan cost from 1,520,508 to 20,698 with no JIT nodes.
+- Scoped calls and brains with an archived source keep the original two statements; the returned counters and `pages_by_type` shape are unchanged.
