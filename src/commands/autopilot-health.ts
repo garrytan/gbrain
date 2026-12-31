@@ -18,12 +18,23 @@
  * sleeps as healthy nor doubles its interval, and the timeout is not counted
  * as a failed cycle. Any other error still throws. PGLite has one in-process
  * connection and no other session to wait on, so its read is unbounded.
+ *
+ * `pacedTickHealth` keeps that read from taking the disk from searches: after
+ * a read, the next one waits HEALTH_READ_REST times as long as it took, at
+ * most an hour. A small brain is read on every tick; one whose read takes 25
+ * seconds about every 40 minutes. The ticks between route on the last read.
+ * After a start the first tick that is not due for a full cycle reads: the second one.
  */
 import type { BrainEngine } from '../core/engine.ts';
 import type { BrainHealth } from '../core/types.ts';
 import { isStatementTimeout } from '../core/persistence/bounded-reads.ts';
 
 export const AUTOPILOT_HEALTH_TIMEOUT_MS = 120_000;
+export const HEALTH_READ_REST = 100;
+export const HEALTH_READ_MAX_WAIT_MS = 60 * 60_000;
+
+/** The last health read, and the plan made from it, until `nextAt`. */
+export interface TickHealthRead { health: BrainHealth | null; nextAt: number; planLength: number; estTotal: number }
 
 /** The tick's health snapshot, or null when the bounded read timed out (degraded; logged here). */
 export async function readTickHealth(engine: BrainEngine, jsonMode: boolean, timeoutMs = AUTOPILOT_HEALTH_TIMEOUT_MS): Promise<BrainHealth | null> {
@@ -41,4 +52,19 @@ export async function readTickHealth(engine: BrainEngine, jsonMode: boolean, tim
       : `[health] degraded: ${reason}; brain score unknown this tick`) + '\n');
     return null;
   }
+}
+
+/** The last read while it still counts, otherwise a new one (kept on `state`); `fresh` says which. */
+export async function pacedTickHealth(
+  engine: BrainEngine, state: { healthRead?: TickHealthRead }, jsonMode: boolean, now: () => number = Date.now,
+): Promise<{ read: TickHealthRead; fresh: boolean }> {
+  if (state.healthRead && now() < state.healthRead.nextAt) return { read: state.healthRead, fresh: false };
+  const startedAt = performance.now();
+  const health = await readTickHealth(engine, jsonMode);
+  const tookMs = Math.round(performance.now() - startedAt);
+  const waitMs = Math.min(tookMs * HEALTH_READ_REST, HEALTH_READ_MAX_WAIT_MS);
+  state.healthRead = { health, nextAt: now() + waitMs, planLength: 0, estTotal: 0 };
+  if (jsonMode) process.stderr.write(JSON.stringify({ event: 'health_read', took_ms: tookMs, next_read_s: Math.round(waitMs / 1000) }) + '\n');
+  else if (waitMs >= 60_000) console.log(`[health] read in ${Math.round(tookMs / 1000)}s; next read in ${Math.round(waitMs / 60_000)} min`);
+  return { read: state.healthRead, fresh: true };
 }
