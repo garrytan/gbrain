@@ -66,6 +66,10 @@ interface ShownTurn { label: string; text: string; timestamp: string }
 
 export interface KnownSecretsKey { lane: 'import' | 'archive'; sourceId: string; harness: string; id: string }
 const rowKey = (key: KnownSecretsKey) => `${BULK_CONFIG_EXCLUDED_PREFIX}~redacted.${key.lane}.${key.sourceId}.${key.harness}.${key.id}`;
+/** What the archive's rows begin with. */
+export const ARCHIVE_RECORDS = `${BULK_CONFIG_EXCLUDED_PREFIX}~redacted.archive.`;
+/** Where the rows are: the brain, or files beside one of the rust-next engine (rust-next/chat-records.ts). */
+export type KnownSecretsStore = Pick<BrainEngine, 'getConfig' | 'setConfig'>;
 const hashOf = (label: string, text: string) => createHash('sha256').update(`${label}\u0000${text}`).digest('hex').slice(0, 32);
 const outside = (text: string, spans: readonly RedactedSpan[]) => {
   let [out, at] = ['', 0];
@@ -92,7 +96,7 @@ export interface KnownRedaction {
 }
 
 /** `redact(session)`, with every message redacted that gbrain redacted before, and the row brought up to date. */
-export async function redactAgain(engine: BrainEngine, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean; /** The turns of the chat's pages that can have a message it lost, day by day. */ pages?: () => Promise<ReadonlyArray<ReadonlyArray<ShownTurn>>>; /** Whether the chat still has every message its pages were saved from. */ whole?: (redacted: RedactedSession) => Promise<boolean> }): Promise<KnownRedaction> {
+export async function redactAgain(engine: KnownSecretsStore, key: KnownSecretsKey, session: ParsedSession, redact: (session: ParsedSession) => RedactedSession, opts: { write: boolean; /** The turns of the chat's pages that can have a message it lost, day by day. */ pages?: () => Promise<ReadonlyArray<ReadonlyArray<ShownTurn>>>; /** Whether the chat still has every message its pages were saved from. */ whole?: (redacted: RedactedSession) => Promise<boolean> }): Promise<KnownRedaction> {
   const stored = await engine.getConfig(rowKey(key));
   const row: KnownSecrets = stored ? JSON.parse(stored) as KnownSecrets : { salt: randomBytes(16).toString('hex'), messages: [] };
   let saved: ReadonlyArray<ReadonlyArray<ShownTurn>> | undefined;

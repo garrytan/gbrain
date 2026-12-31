@@ -58,6 +58,9 @@ export function joinParts(pages: ReadonlyArray<readonly SavedTurn[]>): SavedTurn
 
 export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedTurn[] => joinParts(pages.map(lines => pageTurns(lines).turns));
 
+/** A message as a page has it. */
+export const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
+
 /**
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
  * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has,
@@ -72,7 +75,6 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
   const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
   const [first] = parts;
   if (!first) return null;
-  const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
   const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
   const own = await readOwnText(engine, sourceId, baseSlug);
   // A left-out reply that the page shows redacted, in the page's words.
@@ -667,7 +669,8 @@ export function shownUntil(turns: readonly SavedTurn[], at: number, text: string
  */
 export type Unread = 'place' | 'all';
 
-const openMarks = (saved: readonly SavedTurn[], explains: Explains) => {
+/** The turns with a login's mark that no record knows, if there are any. */
+export const openMarks = (saved: readonly SavedTurn[], explains: Explains) => {
   const open = unexplainedTurns(saved, (label, text) => explains(label, text, true));
   return [...open].some(i => saved[i]!.text.includes(USER_MARK)) ? open : undefined;
 };
