@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { FILTER_SAMPLE_SQL, sampledFilterShare, type FilterSampleRow } from '../../src/core/search/filtered-walk.ts';
 import type { VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
-import { buildVectorSearchStatement, DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS } from '../../src/core/search/vector-statement.ts';
+import { buildVectorSearchStatement, DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS, INDEX_WALK_SETTINGS } from '../../src/core/search/vector-statement.ts';
 import type { SearchOpts, VectorPoolMeta } from '../../src/core/types.ts';
 import { column, seedVectorWalkFixture, vec } from '../helpers/vector-index-walk-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -63,6 +63,25 @@ import { hasDatabase } from './helpers.ts';
       expect(kinds).toEqual([`walk ${NEAR}`, 'walk 100']);
       expect(meta).toBeUndefined();
       expect(rows.map(row => row.slug)).toEqual(await exact(opts));
+    }
+  }, 60_000);
+
+  test('the index scan drops the chunks of pages outside the filter, so no distance is computed and no vector read for them', async () => {
+    type Node = { 'Index Name'?: string; 'Actual Rows'?: number; 'Rows Removed by Filter'?: number; Plans?: Node[] };
+    const nodes = (node: Node): Node[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+    for (const filter of filters) {
+      const stmt = buildVectorSearchStatement({ dialect: 'postgres', embedding: vec(11), limit: 2000, offset: 0, opts: { limit: 2000, embeddingColumn: column, excludePrivate: true, ...filter }, scope: { share: 1 }, filterShare: SHARE });
+      const plan = await engine.transaction(async tx => {
+        for (const [key, value] of Object.entries({ ...INDEX_WALK_SETTINGS, 'hnsw.ef_search': '1000', 'hnsw.iterative_scan': 'strict_order' })) await tx.executeRaw('SELECT set_config($1, $2, true)', [key, value]);
+        const [row] = await tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.filteredWalkSql!}`, [...stmt.params]);
+        return nodes(row!['QUERY PLAN'][0]!.Plan);
+      });
+      const scan = plan.find(node => node['Index Name'] === 'idx_chunks_embedding')!;
+      const [inside] = await engine.executeRaw<{ chunks: number }>(`SELECT count(*)::int AS chunks FROM content_chunks c JOIN pages p ON p.id = c.page_id
+        WHERE ($1::text IS NULL OR p.type = $1) AND ($2::timestamptz IS NULL OR p.effective_date >= $2) AND ($3::timestamptz IS NULL OR p.effective_date < $3)`,
+        [filter.type ?? filter.types?.[0] ?? null, filter.afterDate ?? null, filter.beforeDate ?? null]);
+      expect(scan['Rows Removed by Filter']).toBeGreaterThan(0);
+      expect(scan['Actual Rows']!).toBeLessThanOrEqual(inside!.chunks);
     }
   }, 60_000);
 

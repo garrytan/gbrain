@@ -77,6 +77,8 @@ export interface AutopilotDaemonState {
   freshnessHeads: Map<string, string>;
   /** The last brain-health read, reused until its `nextAt` (autopilot-health.ts). */
   healthRead?: TickHealthRead;
+  /** The last tick's full cycle was due, so it left the health read to the next tick, which must not leave it again. */
+  healthReadLeft?: boolean;
 }
 
 async function resolveHeartbeatTarget(
