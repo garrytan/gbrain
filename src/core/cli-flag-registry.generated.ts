@@ -4718,7 +4718,6 @@ init --local
 doctor --top-k
 eval --top-k
 init --expect-upstream
-jobs --push
 auth --adopt-permissions
 library --rebuild
 edge-proposals --access
