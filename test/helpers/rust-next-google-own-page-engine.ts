@@ -173,20 +173,22 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await ok(['sync', '--source', 'people', '--no-embed']);
     expect(await slugs()).toEqual(left);
     // And it gets the news again when the contact comes back.
-    people.changed = [contact(idOf('Lone'), 'Lone Sample', 'lone@again.example')];
+    people.changed = [contact(idOf('Lone'), 'Lone Other', 'lone@again.example')];
     await ok(['sync', '--source', 'people', '--no-embed']);
     expect(await news('again')).toEqual([mine('Lone')]);
     expect(await slugs()).toEqual(left);
   }, 120_000);
 
   test('and after the way back', async () => {
-    // Also on a page that somebody wrote and has changed since.
+    // Also on a page that somebody wrote and has changed since, and whose name isn't the contact's.
     await over(mine('Lone'), `${await page(mine('Lone'))}\nOne more line of mine.\n`);
     await ok(['engine', 'back']);
     await sync('Third', 'fifth');
     const got = await news('fifth');
     // There the page of `Twice` that is left gets it.
     expect(got.map(slug => slug.split('/')[1]!.split('-')[0])).toEqual(['lone', 'newer', 'older', 'restored', 'reused', 'twice']);
+    // It's that one page, under the contact's name now.
+    expect(await page(got[0]!)).toContain('One more line of mine.');
     for (const slug of got.filter(slug => !/lone|twice/.test(slug))) expect([slug, slug.endsWith('-sample'), (await page(slug)).includes('visibility: private')]).toEqual([slug, false, true]);
     expect(await slugs()).toHaveLength(left.length);
     expect((await slugs()).filter(slug => PURGED.some(name => slug.includes(name.toLowerCase())))).toEqual(PURGED.map(mine).sort());
