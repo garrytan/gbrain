@@ -1401,6 +1401,17 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
           overwrite: true
+      # executed-receipts reads these only when the gate fails, to name the failing tests in ci-manifest.json. A re-run
+      # uploads them again even when green, replacing what the failed attempt left.
+      - name: Upload the failed fast pass receipts
+        if: ${{ failure() || cancelled() || github.run_attempt != 1 }}
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: fast-pass-receipts-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shards/${{ matrix.shard }}/receipts
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
 
   # Fails the run when the fast pass failed or was cancelled, and names it in
   # the step summary; costs one 2-vCPU minute. Every expensive lane needs it, so
@@ -1432,7 +1443,7 @@ jobs:
               {
                 echo "### Fast pass $FAST_PASS: the full suite was not started"
                 echo
-                echo "The fast unit files (under 2 s by their mined weight) run before the expensive lanes, and they did not pass, so no unit shard, serial lane, slow lane, BrainBench, admin browser or PostgreSQL arm started."
+                echo "The fast unit files (under 2 s by their mined weight) run before the expensive lanes, and they did not pass, so no unit shard, serial lane, slow lane, BrainBench, admin browser, PostgreSQL arm or native lock cell started."
                 echo
                 printf 'The failing tests are named in the job summary of each fast pass shard (a job named fast pass (N/16)). A shard without one stopped before its tests, for example on a stalled checkout: re-run the failed jobs, which runs that shard again and then the full suite. Dispatch again with full_after_fast_failure=true to run everything despite the fast pass and see every failure in one run.\n'
               } >> "$GITHUB_STEP_SUMMARY"
@@ -1703,8 +1714,8 @@ jobs:
   # than smoke); the full-ci dispatch, every push and the nightly run them all.
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
   native-locks:
-    needs: [changes, dynamic-ci, macos-scope]
-    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && (github.event_name != 'workflow_dispatch' || needs.macos-scope.result == 'success') && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, dynamic-ci, macos-scope, fast-pass-gate]
+    if: ${{ !cancelled() && needs.dynamic-ci.outputs.native-locks != 'false' && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && (github.event_name != 'workflow_dispatch' || needs.macos-scope.result == 'success') && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.native-scope != 'smoke') && (github.event_name != 'workflow_dispatch' || (inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     uses: ./.github/workflows/native-locks.yml
     # statuses: the darwin-x64 cells' diag/native-heartbeat/<cell> commit statuses (native-locks.yml); actions: read for its
     # heartbeat-finalize job, which reads the run's job conclusions.
@@ -1889,7 +1900,7 @@ jobs:
   # comparison against a baseline run is the parent's local call:
   #   bun scripts/ci-executed-counts.ts --base-run <id> --head-run <id>
   executed-receipts:
-    needs: [changes, verify, serial-tests, slow-entity-resolve-perf, slow-brainbench-e2e, test, shared-skills-compatibility, persistence-validation]
+    needs: [changes, fast-pass-gate, verify, serial-tests, slow-entity-resolve-perf, slow-brainbench-e2e, test, shared-skills-compatibility, persistence-validation]
     if: ${{ needs.changes.outputs.reuse != 'true' && always() && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base)) }}
     runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 10
@@ -1925,6 +1936,13 @@ jobs:
         with:
           pattern: receipts-*
           path: ${{ runner.temp }}/receipts
+      - name: Download the failed fast pass receipts
+        if: ${{ needs.fast-pass-gate.result == 'failure' || needs.fast-pass-gate.result == 'cancelled' }}
+        continue-on-error: true
+        uses: ./.github/actions/download-artifact
+        with:
+          pattern: fast-pass-receipts-*
+          path: ${{ runner.temp }}/fast-pass
       - name: Executed-test identities → step summary (report-only)
         run: |
           mkdir -p "$RUNNER_TEMP/receipts"
@@ -1945,7 +1963,9 @@ jobs:
       # prove a file ran and passed before it clears a master-red failure.
       - name: Failure and execution manifest (nightly-watch evidence)
         if: always()
-        run: bun scripts/ci-manifest.ts --receipts-dir "$RUNNER_TEMP/receipts" --out "$RUNNER_TEMP/ci-manifest.json" --summary "$GITHUB_STEP_SUMMARY"
+        env:
+          FAST_PASS_GATE: ${{ needs.fast-pass-gate.result }}
+        run: bun scripts/ci-manifest.ts --receipts-dir "$RUNNER_TEMP/receipts" --fast-pass-dir "$RUNNER_TEMP/fast-pass" --fast-pass-gate "$FAST_PASS_GATE" --out "$RUNNER_TEMP/ci-manifest.json" --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload failure manifest
         if: always()
         uses: ./.github/actions/upload-artifact

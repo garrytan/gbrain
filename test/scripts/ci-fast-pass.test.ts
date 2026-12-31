@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -79,7 +79,10 @@ describe('fast pass in test.yml', () => {
       always: () => true, cancelled: () => false,
       github: { event_name: context.event },
       inputs: context.inputs ?? {},
-      needs: { changes: { result: 'success', outputs: {} }, 'fast-pass-gate': { result: context.gate ?? 'success' } },
+      needs: {
+        changes: { result: 'success', outputs: {} }, 'fast-pass-gate': { result: context.gate ?? 'success' },
+        'dynamic-ci': { result: 'skipped', outputs: {} }, 'macos-scope': { result: 'success', outputs: {} },
+      },
     }, { timeout: 100 });
 
   test('the dispatch input exists, is off by default, and the fast pass runs only on a full-profile dispatch', () => {
@@ -101,7 +104,7 @@ describe('fast pass in test.yml', () => {
 
   test('every expensive lane waits for the fast pass and runs nothing when it failed or was cancelled', () => {
     const gated = ['test', 'serial-tests', 'slow-brainbench-e2e', 'brainbench', 'slow-entity-resolve-perf', 'admin-browser',
-      'shared-skills-compatibility', 'persistence-validation'];
+      'shared-skills-compatibility', 'persistence-validation', 'native-locks'];
     for (const name of gated) expect(unit.jobs[name].needs, name).toContain('fast-pass-gate');
     for (const name of gated) {
       const job = unit.jobs[name];
@@ -144,7 +147,7 @@ describe('fast pass in test.yml', () => {
 
   const FULL = { native_only: false, race_hunt: false, stress_files: '', stress_base: '', full_after_fast_failure: false };
   const GATED = ['test', 'serial-tests', 'slow-brainbench-e2e', 'brainbench', 'slow-entity-resolve-perf', 'admin-browser',
-    'shared-skills-compatibility', 'persistence-validation'];
+    'shared-skills-compatibility', 'persistence-validation', 'native-locks'];
   const shell = (script: string, env: Record<string, string> = {}) =>
     spawnSync('bash', ['-e', '-c', script], { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH!, GITHUB_STEP_SUMMARY: '/dev/null', ...env } }).status;
   const step = (job: string, name: string) => unit.jobs[job].steps!.find(s => s.name === name)!.run!;
@@ -188,12 +191,49 @@ describe('fast pass in test.yml', () => {
 
   test('the fast pass leaves nothing the receipt, coverage or timing collectors read, so no test counts twice', () => {
     const uploads = unit.jobs['fast-pass'].steps!.filter(s => s.uses?.includes('upload-artifact')).map(s => String(s.with!.name));
-    expect(uploads).toEqual(['fast-pass-log-${{ matrix.shard }}']);
+    expect(uploads).toEqual(['fast-pass-log-${{ matrix.shard }}', 'fast-pass-receipts-${{ matrix.shard }}']);
     expect(JSON.stringify(unit.jobs.test)).not.toContain('GBRAIN_SHARD_PACK_FAST_PASS');
     for (const job of ['executed-receipts', 'coverage-report', 'save-shard-weights']) {
       const patterns = unit.jobs[job].steps!.map(s => s.with?.pattern).filter(Boolean).map(String);
       expect(patterns.length, job).toBeGreaterThan(0);
       for (const pattern of patterns) expect(new Bun.Glob(pattern).match('fast-pass-log-1'), `${job}: ${pattern}`).toBe(false);
+      // Its receipts are read only by executed-receipts, and only when the gate failed, so the unit shards never ran.
+      for (const s of unit.jobs[job].steps!.filter(s => s.with?.pattern && new Bun.Glob(String(s.with.pattern)).match('fast-pass-receipts-1'))) {
+        expect({ job, if: (s as { if?: string }).if }).toEqual({ job: 'executed-receipts', if: "${{ needs.fast-pass-gate.result == 'failure' || needs.fast-pass-gate.result == 'cancelled' }}" });
+      }
+    }
+  });
+
+  test('a failed fast pass names its failing test in an incomplete manifest, and a passed one adds nothing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-fast-manifest-'));
+    try {
+      const receipt = (folder: string, lane: string, file: string, body: string, exit: number) => {
+        mkdirSync(folder, { recursive: true });
+        const id = join(folder, `${lane}--s1of1--primary`);
+        writeFileSync(`${id}.receipt`, `version=1\nlane=${lane}\nkind=primary\nshard=1\nof=1\narm=\nsha=${'a'.repeat(40)}\nroot=\nrun_id=5\nrun_attempt=1\nstarted=1\nexit=${exit}\n`);
+        writeFileSync(`${id}.files`, `${file}\n`);
+        writeFileSync(`${id}.junit.xml`, `<?xml version="1.0"?><testsuites tests="1"><testsuite name="${file}" file="${file}" tests="1"><testcase name="t" file="${file}">${body}</testcase></testsuite></testsuites>`);
+      };
+      receipt(join(dir, 'receipts', 'receipts-verify'), 'verify', 'scripts/check.sh', '', 0);
+      // One failed shard downloads straight into the folder; several each get a subfolder.
+      for (const [layout, folder] of [['one', 'one'], ['many', 'many/fast-pass-receipts-1']] as const) receipt(join(dir, folder), 'unit', 'test/a.test.ts', '<failure message="x"/>', 1);
+      const script = step('executed-receipts', 'Failure and execution manifest (nightly-watch evidence)')
+        .replace('--receipts-dir "$RUNNER_TEMP/receipts"', `--receipts-dir ${join(dir, 'receipts')}`);
+      for (const layout of ['one', 'many']) {
+        for (const gate of ['failure', 'success', 'skipped']) {
+          const out = join(dir, 'manifest.json');
+          const run = spawnSync('bash', ['-e', '-c', script.replace('"$RUNNER_TEMP/fast-pass"', join(dir, gate === 'failure' ? layout : 'absent'))
+            .replace('"$RUNNER_TEMP/ci-manifest.json"', out).replace(' --summary "$GITHUB_STEP_SUMMARY"', '')], {
+            cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH!, FAST_PASS_GATE: gate, GITHUB_RUN_ID: '5', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: 'a'.repeat(40) },
+          });
+          expect({ layout, gate, status: run.status }).toEqual({ layout, gate, status: 0 });
+          const manifest = JSON.parse(readFileSync(out, 'utf8'));
+          expect({ layout, gate, complete: manifest.complete, failed: manifest.failures.map((f: { file: string }) => f.file) })
+            .toEqual(gate === 'failure' ? { layout, gate, complete: false, failed: ['test/a.test.ts'] } : { layout, gate, complete: true, failed: [] });
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

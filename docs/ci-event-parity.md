@@ -220,16 +220,16 @@ with, from the run's `shard-weights` artifact
 of one shard each on 4 vCPUs, and `fast-pass-gate`, which fails the run when the
 fast pass failed or was cancelled. Every expensive lane — the `test` unit
 shards, `serial-tests`, `slow-brainbench-e2e`, `brainbench`,
-`slow-entity-resolve-perf`, `admin-browser`, `shared-skills-compatibility` and
-`persistence-validation` (the PostgreSQL arms) — has `fast-pass-gate` in its
-`needs`, so a red fast pass starts none of them and the run ends red: the gate
+`slow-entity-resolve-perf`, `admin-browser`, `shared-skills-compatibility`,
+`persistence-validation` (the PostgreSQL arms) and `native-locks` — has
+`fast-pass-gate` in its `needs`, so a red fast pass starts none of them and the run ends red: the gate
 fails, those lanes are skipped, and `test-status`, `full-suite` and
 `unit-suite-gate` each already treat a skipped or failed need as a failure.
 
 Nothing is skipped. The unit shards still run every file, fast ones included, so
 coverage, the executed-test receipts and the required-test checks are unchanged;
-the fast pass is an early copy of the same files, and its own receipts are not
-counted. Cheap safety lanes — `gitleaks`, `dependency-audit`, `verify`,
+the fast pass is an early copy of the same files, and its own receipts are
+counted only when it fails (below). Cheap safety lanes — `gitleaks`, `dependency-audit`, `verify`,
 `typecheck` — start immediately as they do today, so a type error or a leaked
 secret still reports at once.
 
@@ -251,7 +251,9 @@ nothing, says so in the job summary and lets the full suite proceed.
 **When the fast pass fails.** `fast-pass-gate` names the failure in the job
 summary: the tests that failed are in the job summary of each `fast pass (N/16)`
 job, its log is the `fast-pass-log-N` artifact, and the full suite was not
-started. To see every failure in one run instead,
+started. `executed-receipts` then reads the failed shards'
+`fast-pass-receipts-N` artifacts, so `ci-manifest.json` names the failing tests
+and is marked incomplete. To see every failure in one run instead,
 dispatch with the `full_after_fast_failure` input (`gh workflow run test.yml
 --ref <branch> -f full_after_fast_failure=true`). It is off by default and skips
 `fast-pass` altogether, so the lanes start as they always have; the gate still
