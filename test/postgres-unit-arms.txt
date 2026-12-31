@@ -562,6 +562,7 @@ test/fact-fence-adoption-exits.test.ts
 test/fact-page-inputs.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
+test/fact-repeat-confirmed.test.ts
 test/fact-words-indic-scripts-13236.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
@@ -1644,6 +1645,7 @@ test/transcripts-export-tool-results.test.ts
 test/transcripts-gemini-compression-13408.test.ts
 test/transcripts-gemini-legacy-resume-12640.test.ts
 test/transcripts-keep-emails-and-names.test.ts
+test/transcripts-openclaw-before-reset.test.ts
 test/transcripts-openclaw-long-messages-13413.test.ts
 test/transcripts-other-agents-words-12768-12725.test.ts
 test/transcripts-purged-session-managed-12768.test.ts

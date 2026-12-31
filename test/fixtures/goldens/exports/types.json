@@ -7304,6 +7304,7 @@
           "fact_fingerprint?: string | undefined",
           "id: number",
           "kind: FactKind",
+          "last_confirmed_at?: Date | null | undefined",
           "notability: \"low\" | \"medium\" | \"high\"",
           "source: string",
           "source_id: string",
@@ -7675,7 +7676,7 @@
         "kind": "type",
         "name": "RecallFactReadOpts",
         "signature": [
-          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; }"
+          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; confirmed?: boolean; }"
         ]
       },
       {

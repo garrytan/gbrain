@@ -366,6 +366,7 @@ import { v362 } from './v362-kept-pages.ts';
 import { v363 } from './v363-pages-person-keys-index.ts';
 import { v364 } from './v364-fact-withdrawals-hash-index.ts';
 import { v365 } from './v365-links-marked-since.ts';
+import { v366 } from './v366-facts-last-confirmed.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -730,4 +731,5 @@ export const MIGRATIONS: Migration[] = [
   v363,
   v364,
   v365,
+  v366,
 ];

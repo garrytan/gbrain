@@ -517,9 +517,10 @@ export async function listFactsSince(
     const kinds = (opts?.kinds && opts.kinds.length > 0) ? opts.kinds : null;
     const visibility = (opts?.visibility && opts.visibility.length > 0) ? opts.visibility : null;
     const eventTime = opts?.eventTime === true;
-    const at = eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`;
+    const confirmed = opts?.confirmed === true;
+    const at = confirmed ? sqlFragment`last_confirmed_at` : eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`;
     const rows = (await exec.run<FactRowSqlShape>(readableFactsInOrder({
-      select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}`,
+      select: sqlFragment`${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``}${confirmed ? sqlFragment`, last_confirmed_at` : sqlFragment``}`,
       own: sqlFragment`source_id = ${source_id}
           ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
           AND ${at} >= ${since}${visibilityCandidateClause(visibility)}${trustFloorClause(opts)}${recallNarrowing(opts)}
@@ -529,8 +530,22 @@ export async function listFactsSince(
       policy: sqlFragment`${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts, activeOnly)}`,
       at, newestFirst: true, page: sqlFragment`LIMIT ${limit} OFFSET ${offset}`,
     }))).rows;
-    return rows.map(rowToFact);
+    return rows.map(row => confirmed ? { ...rowToFact(row), last_confirmed_at: new Date(row.last_confirmed_at!) } : rowToFact(row));
   }
+
+/**
+ * Records that the user said these saved facts again at `at`. The date only moves forward, and an inactive fact or one
+ * saved after `at` does not change. One row per statement: outside a transaction it never holds one row's lock while
+ * waiting for another.
+ */
+export async function confirmFacts(raw: EngineRawRead, sourceId: string, ids: readonly number[], at: Date): Promise<void> {
+  for (const id of new Set(ids)) {
+    await raw(`UPDATE facts SET last_confirmed_at = $3::text::timestamptz
+      WHERE id = $1 AND source_id = $2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
+        AND created_at < $3::text::timestamptz AND (last_confirmed_at IS NULL OR last_confirmed_at < $3::text::timestamptz)`,
+    [id, sourceId, at.toISOString()]);
+  }
+}
 
 /**
  * delta's facts arm (contributor audit wave P0): facts strictly after a
@@ -898,6 +913,7 @@ export async function getFactsHealth(exec: LegacyUnscopedRead, source_id: string
  * codec — we handle both.
  */
 export interface FactRowSqlShape {
+  last_confirmed_at?: Date | string | null;
   id: number | bigint;
   source_id: string;
   entity_slug: string | null;
