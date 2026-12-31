@@ -5,6 +5,7 @@
 - In a Git folder of your own where gbrain commits nothing by itself, pages that it saved or deleted during the move don't stop it any more. The Rust engine commits them. A file that you changed, staged or deleted yourself still does, and is named.
 - Repositories whose branches are in a reftable can be moved and used on the Rust engine. Git 2.45 or newer is needed, and the move says so at the start if it's older.
 - What you turned on or off last holds after each move, both ways, also after `gbrain engine back --discard`: the saving of chats, which Google services are read, and whether codes and passwords stay out of mail. After a full `back` that goes too for sources you archived, restored, federated or unfederated. A source you archived on the Rust engine keeps its pages in the old brain, and one you restored there is no longer deleted at the end of the 72 hours it had.
+- `gbrain engine back` that was killed while it saved gets to its end at the next try. It could stop there once more with "The accepted page no longer exists".
 
 ### Changed
 - The Rust engine's commits have the name and address that Git has for you in that repository, as the other engines' commits do. They said `gbrain` before. What only members saved keeps their names. Who saved what is still in the message of each commit.

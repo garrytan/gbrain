@@ -74,6 +74,7 @@ src/cli/main.ts	formatResult	field	STREAM	renders a get_page result body; segmen
 src/cli/page-render.ts	asOfExitCode	field	NONE	not the page body: tests whether a get_page as_of reply carries compiled_truth (a wire result, not a Page); a segmented edition replies with window, tested first
 src/cli/page-render.ts	formatGetPage	call:serializeMarkdown	SEGW	
 src/cli/page-render.ts	formatGetPage	field	STREAM	
+src/cli/rust-next/archive.ts	chatDays	field	NONE	the body and timeline that parseMarkdown gives back for a page from the Rust engine's answer, always whole; no row of pages is read
 src/cli/rust-next/google.ts	pagesOf	call:serializeMarkdown	INLINE	the new render with the notes of the page it replaces; the Rust engine has no segmented pages
 src/cli/rust-next/google.ts	pagesOf	field	INLINE	the body of the new render, for the page it is saved to; the Rust engine has no segmented pages
 src/commands/brainstorm.ts	runBrainstormCli	call:serializeMarkdown	SEGW	

@@ -21,6 +21,8 @@ The engine's program is fetched if it isn't here yet ([more](copy-to-rust-engine
 
 Then restart every `gbrain serve` and every agent, and run `gbrain transcripts archive on` if new chats should be saved and the end doesn't say that they are. It also says how long the brain was closed.
 
+What was hidden in your saved chats stays hidden, here and after `gbrain engine back`. If you moved with a version that didn't take that along, the next `gbrain transcripts archive run` gets it from the old brain, which has to be reachable for that one run. If it's gone for good, take `moved_from` out of `config.json`.
+
 With a made-up brain of 1,000,000 pages on 8 processors the whole move took 2 hours and a quarter, with somebody saving every 20 seconds. The last part, when it's closed, took about 2 minutes, measured on its own with 20 changed pages. It takes longer the more was changed since the round before. A small brain takes minutes in all.
 
 If a source is your own Git folder and gbrain commits there by itself ([Git durability](git-canonical.md)), the move finishes those commits when it closes the brain. Without that, gbrain writes files there and leaves the committing to you. What it saved or deleted since the move began doesn't stop it: the Rust engine commits those pages, once you use the brain. A file that you changed, staged or deleted yourself meanwhile stops the move, which names it and takes saves again. Commit it, run `gbrain sync`, and run the same command once more: it goes on from what is copied.

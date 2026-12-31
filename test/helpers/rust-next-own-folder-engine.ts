@@ -15,7 +15,10 @@ import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { writeRows } from '../../src/core/brain-copy/bring-close.ts';
+import { letThrough, readClosed } from '../../src/core/brain-copy/closed.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
+import { admitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
 const url = process.env.GBRAIN_TEST_COPY_DATABASE_URL;
@@ -489,6 +492,21 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     expect(await inOld(home, e => e.executeRaw('SELECT 1 FROM fact_withdrawals'))).toEqual([]);
   }, 300_000);
 
+  test('comes back at the first try when the one before was killed with a save still to be done', async () => {
+    const home = await brain();
+    expect((await over(home)).code).toBe(0);
+    await done(home, ['delete', 'notes/purged', '--purge', '--force', '--source', 'default']);
+    await inOld(home, async e => {
+      await letThrough(e, { ...(await readClosed(e))!, state: 'returning' });
+      const ctx = { engine: e, config: configOf(home).moved_from, logger: console, dryRun: false, remote: false, sourceId: 'default' } as unknown as OperationContext;
+      await admitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/purged', source_id: 'default', request_id: 'move-back-killed-1', purge: true, force: true, brought_back: true } } as never);
+      expect(await e.executeRaw("SELECT state FROM persistence_requests WHERE state NOT IN ('committed', 'conflict', 'failed', 'cancelled')")).toEqual([{ state: 'queued' }]);
+    });
+    const back = await gbrain(home, ['engine', 'back']);
+    expect([back.code, back.err]).toEqual([0, expect.any(String)]);
+    expect(await inOld(home, e => e.executeRaw("SELECT 1 FROM pages WHERE slug = 'notes/purged'"))).toEqual([]);
+  }, 180_000);
+
   test('comes back the same when it is killed on the way', async () => {
     const home = await brain();
     expect((await over(home)).code).toBe(0);
@@ -496,7 +514,8 @@ describe.skipIf(!PROGRAM)('the brain that gbrain init makes', () => {
     let kills = 0;
     for (let after = 600; ; after += 250) {
       const back = await gbrain(home, ['engine', 'back'], '', after);
-      if (back.code === 0) break;
+      // It can be killed after everything was done. Then there is nothing to bring back any more.
+      if (back.code === 0 || configOf(home).engine !== 'rust-next') break;
       expect(back.err).not.toContain('Fix:');
       kills++;
     }

@@ -14,7 +14,7 @@ import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
 import { writeRows } from '../core/brain-copy/bring-close.ts';
-import { closeForMove, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
+import { closeForMove, finishSaves, letThrough, markClosed, openAgain, readClosed, type Closed } from '../core/brain-copy/closed.ts';
 import { Committed, keepRemoteHad, ownFolders, type ReadTo, type Rule } from '../core/brain-copy/own-checkouts.ts';
 import { atOneMoment, numbersOf, readAccess, searchSettingsOf, survey, type Access } from '../core/brain-copy/read-postgres.ts';
 import { aboutLimited, limitedIn } from '../core/brain-copy/limited.ts';
@@ -36,6 +36,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { sha256 } from '../core/persistence/digest.ts';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import { broughtByGoogle, configThere, googleSettings, lacksHere, linkedGoogle, refusedHere } from '../core/rust-next/google-settings.ts';
+import { returnChatRecords, takeChatRecords } from '../core/rust-next/chat-records.ts';
 import { isRustNext } from '../core/rust-next/kind.ts';
 import { givenSettings, readSetting, SEARCH_SETTINGS, withSettings } from '../core/rust-next/search-settings.ts';
 import { BringOver } from './engine-bring-over.ts';
@@ -167,11 +168,13 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
         return 1;
       }
       chats = await takeChats(engine, dir);
+      await takeChatRecords(engine, dir);
       saveConfig(await takeSettings(engine, next, say));
       say(`The brain was closed for saves for ${((Date.now() - began) / 1000).toFixed(1)} seconds.`);
     } else {
       waiting = await writeWaiting(engine);
       chats = await takeChats(engine, dir);
+      await takeChatRecords(engine, dir);
       saveConfig(await takeSettings(engine, next, say));
     }
     BringOver.forget(dir);
@@ -309,6 +312,7 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       counts = undone;
       await session.ask({ done: {} });
     }
+    await returnChatRecords(engine, dir);
     await keepRemoteHad(engine);
     await openAgain(engine);
     await returnChats(engine, dir);
@@ -372,6 +376,7 @@ async function bring(engine: BrainEngine, config: GBrainConfig, closed: Closed, 
   await letThrough(engine, { ...closed, state: 'returning' });
   // gbrain may have been upgraded since the move.
   if (Number(await engine.getConfig('version')) < LATEST_VERSION) await engine.initSchema();
+  if (closed.state === 'returning') await finishSaves(engine, config);
   const of = closed.of as Record<string, unknown>;
   const kinds = [...Object.keys(LEFT_OUT), ...Object.keys(LEFT_OUT_COLUMNS)];
   const look = () => engine.transaction(tx => withEngineScope(tx, async () => {

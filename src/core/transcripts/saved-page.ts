@@ -81,7 +81,7 @@ export function pageTurns(lines: readonly string[]): { above: string; turns: Sav
 }
 
 type Texts = Pick<SavedPart, 'above' | 'turns' | 'fences' | 'timeline'>;
-function textsOf(lines: readonly string[], timeline: readonly string[]): Texts {
+export function textsOf(lines: readonly string[], timeline: readonly string[]): Texts {
   // A `## Timeline` line in the text put what follows it into the page's timeline; dated rows alone are a timeline of the page's own.
   const said = timeline.some(line => MESSAGE_ANCHOR_RE.test(line)) || !timeline.some(isDatedTimelineLine);
   return { ...pageTurns(said ? [...lines, ...timeline] : lines), timeline: said ? '' : timeline.join('\n').trim() };
@@ -184,7 +184,7 @@ function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly Sav
 }
 
 /** The part's turns without what someone added under them. `now`: the chat's messages as the page would show them. `last`: what its last turn can say whatever its time. */
-export function withoutAddedText(part: SavedPart, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): SavedTurn[] {
+export function withoutAddedText(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): SavedTurn[] {
   const lengths = ownLengths(part, now, own, last);
   return part.turns.map((turn, i) => ({ ...turn, text: turn.text.slice(0, lengths[i]) }));
 }
