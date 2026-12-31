@@ -9,12 +9,14 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { readBeliefHistory } from '../src/core/belief/history.ts';
+import { reconcileSlug } from '../src/core/belief/coverage-report.ts';
+import { withBeliefBatch } from '../src/core/belief/ledger.ts';
 import { runReconcileLinks } from '../src/commands/reconcile-links.ts';
 import { mergePhantomLinks, movePhantomFacts } from '../src/core/cycle/phantom-redirect.ts';
 import { movePageRecords } from '../src/core/page-state/carry-records.ts';
 import { archivedMentionTargets } from '../src/core/engine-sql/archived-mention-targets.ts';
 import { refreshRelationships } from '../src/core/link-relationships.ts';
-import { openLinkSql } from '../src/core/search/private-visibility.ts';
+import { openLinkSql, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { entityAnchoredPages } from '../src/core/search/entity-anchor.ts';
 import { namesHiddenLink } from '../src/core/trust/hidden-inputs.ts';
 import { runMentionPass } from '../src/core/mentions/pass.ts';
@@ -191,6 +193,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) test(`the recorde
     const history = async (slug: string, remote: boolean) => (await readBeliefHistory(b.engine, { sourceId: b.sourceId, slug, remote })).filter(e => e.subject_kind === 'link').length;
     expect(await history('people/alice-example', false)).toBeGreaterThan(0);
     expect(await history('people/alice-example', true)).toBeGreaterThan(0);
+    // As an earlier version recorded them.
+    await b.engine.executeRaw(`UPDATE belief_events SET cause = cause #- '{label,mark}' WHERE subject_kind = 'link'`);
     await b.engine.executeRaw(v365.sql!);
     await b.put('people/alice-example', beliefPage({ facts: ['Likes tea', { claim: 'Owes money', visibility: 'private' }], links: ['companies/widget-co'] }));
     expect([await history('people/alice-example', true), await history('people/bob-example', true) > 0]).toEqual([0, true]);
@@ -198,34 +202,119 @@ for (const engineCase of testBackends().map(beliefEngineCase)) test(`the recorde
     expect(await history('people/alice-example', true)).toBe(0);
     expect(await history('people/alice-example', false)).toBeGreaterThan(0);
 
-    // A date recorded since the marks shows only beside a link that open text states.
-    const dated = async (slug: string, type: string) => {
-      await b.engine.executeRaw(`INSERT INTO belief_events (event_key, source_id, source_incarnation, page_lifetime, slug, subject_kind, subject_key, event_type, origin, trust_tier, tier_basis, visibility, publication_id, ord, value, value_hash, state_hash, cause)
-        SELECT decode(md5(e.id::text || $3), 'hex'), e.source_id, e.source_incarnation, e.page_lifetime, e.slug, 'link_transition',
-          jsonb_build_array('lt', jsonb_set(jsonb_set(e.subject_key::jsonb, '{3}', to_jsonb($3::text)), '{4}', 'null'), 'end', '2025-03-01', 'explicit')::text, 'link.transition_added', 'live', e.trust_tier, e.tier_basis, e.visibility, e.publication_id, e.ord + 1000, '{"line_hash": "x"}', 'x', e.state_hash, e.cause
-        FROM belief_events e WHERE e.source_id = $1 AND e.slug = $2 AND e.subject_kind = 'link' ORDER BY e.id DESC LIMIT 1`, [b.sourceId, slug, type]);
-      return (await readBeliefHistory(b.engine, { sourceId: b.sourceId, slug, remote: true })).filter(e => e.subject_kind === 'link_transition').length;
-    };
-    const [{ type }] = await b.engine.executeRaw<{ type: string }>(`SELECT subject_key::jsonb->>3 AS type FROM belief_events WHERE slug = 'people/bob-example' AND subject_kind = 'link' ORDER BY id DESC LIMIT 1`) as [{ type: string }];
-    expect(await dated('people/bob-example', type)).toBe(1);
-    expect(await dated('people/bob-example', 'invested_in')).toBe(1);
-
     // A page that has another name now can't tell any more what it held: its rows went along.
     for (const table of ['pages', 'belief_page_lifetimes']) await b.engine.executeRaw(`UPDATE ${table} SET slug = 'people/robert-example' WHERE slug = 'people/bob-example'`);
     expect([await history('people/bob-example', true), await history('people/bob-example', false) > 0]).toEqual([0, true]);
-
-    // What was open under the old name and is closed under the new one is closed in both.
-    for (const links of [[], ['companies/widget-co']]) await b.put('people/dana-example', beliefPage({ facts: ['Likes tea'], links }));
-    expect(await history('people/dana-example', true)).toBeGreaterThan(0);
-    expect(await dated('people/dana-example', type)).toBe(1);
-    const [{ key: dateKey }] = await b.engine.executeRaw<{ key: string }>(`SELECT subject_key AS key FROM belief_events WHERE slug = 'people/dana-example' AND subject_kind = 'link_transition'`) as [{ key: string }];
-    const dateAlone = async () => (await readBeliefHistory(b.engine, { sourceId: b.sourceId, subjectKey: dateKey, remote: true })).length;
-    expect(await dateAlone()).toBe(1);
-    for (const table of ['pages', 'belief_page_lifetimes']) await b.engine.executeRaw(`UPDATE ${table} SET slug = 'people/dora-example' WHERE slug = 'people/dana-example'`);
-    expect(await history('people/dana-example', true)).toBeGreaterThan(0);
-    await b.engine.executeRaw(`INSERT INTO belief_events (event_key, source_id, source_incarnation, page_lifetime, slug, subject_kind, subject_key, event_type, origin, trust_tier, tier_basis, visibility, publication_id, ord, value, value_hash, state_hash, cause)
-      SELECT decode(md5(id::text), 'hex'), source_id, source_incarnation, page_lifetime, 'people/dora-example', subject_kind, subject_key, 'link.revised', origin, trust_tier, tier_basis, visibility, publication_id, ord + 1000, jsonb_set(value, '{origin_field}', '"private_fact"'), value_hash, state_hash, cause FROM belief_events WHERE slug = 'people/dana-example' AND subject_kind = 'link'`);
-    expect([await history('people/dana-example', true), await history('people/dana-example', false) > 0]).toEqual([0, true]);
-    expect(await dateAlone()).toBe(0);
   }, { databaseUrl: engineCase.databaseUrl });
 }, 180_000);
+
+for (const engineCase of testBackends().map(beliefEngineCase)) {
+  const person = (body: string, dated = '', company = '') => `---\ntype: person\ntitle: Example Person\n${company}---\n\n${body}\n\n## Timeline\n\n${dated ? `- **2025-03-01** | ${dated}\n` : ''}`;
+  const ACME = '[[companies/acme-example]]', FACT = table([`Works at ${ACME}`, 'private']);
+  type Brain = Parameters<Parameters<typeof beliefBrain>[0]>[0];
+  // The line of a date states a link of its own, a plain mention.
+  const events = async (b: Brain, slug: string, remote: boolean, kind = 'link') =>
+    (await readBeliefHistory(b.engine, { sourceId: b.sourceId, slug, remote })).filter(e => e.subject_kind === kind && e.subject_key.includes('"works_at"')).map(e => e.event_type);
+  const dates = (b: Brain, slug: string, remote: boolean) => events(b, slug, remote, 'link_transition');
+  const rename = async (b: Brain, from: string, to: string) => { for (const t of ['pages', 'belief_page_lifetimes']) await b.engine.executeRaw(`UPDATE ${t} SET slug = $2 WHERE slug = $1`, [from, to]); };
+
+  test(`the recorded history of a link and its dates follows the text of each save (${engineCase.name})`, async () => {
+    await beliefBrain(async b => {
+      await b.put('companies/acme-example', beliefPage({ prose: 'Acme sells anvils.' }));
+
+      // The dates of an open link: one a later save added, and one that was there from the first.
+      await b.put('people/bob-example', person('Bob is a person.'));
+      for (const slug of ['people/bob-example', 'people/alice-example']) {
+        await b.put(slug, person(`Works at ${ACME}.`));
+        await b.put(slug, person(`Works at ${ACME}.`, `Left ${ACME}`));
+        expect(await dates(b, slug, false)).toEqual(['link.transition_added']);
+        expect(await dates(b, slug, true)).toEqual(['link.transition_added']);
+      }
+      await rename(b, 'people/bob-example', 'people/robert-example');
+      expect(await dates(b, 'people/bob-example', true)).toEqual(['link.transition_added']);
+
+      // Only a private row states it now: its history and its dates go along, under the old name too, whether the date's line stays or goes in the same save.
+      await b.put('people/robert-example', person(FACT, `Left ${ACME}`));
+      await b.put('people/alice-example', person(FACT));
+      for (const slug of ['people/bob-example', 'people/robert-example', 'people/alice-example']) {
+        expect((await events(b, slug, false)).length + (await dates(b, slug, false)).length).toBeGreaterThan(0);
+        expect([await events(b, slug, true), await dates(b, slug, true)]).toEqual([[], []]);
+      }
+      const granted = await withCallerAccess({ privateFactSources: [b.sourceId] }, () => events(b, 'people/alice-example', true));
+      expect(granted).toEqual(await events(b, 'people/alice-example', false));
+
+      // Stated in the open again: it shows from that save on, with its date.
+      await b.put('people/alice-example', person(`Works at ${ACME}.`, `Left ${ACME}`));
+      expect((await events(b, 'people/alice-example', true)).length).toBeGreaterThan(0);
+      expect(await dates(b, 'people/alice-example', true)).toEqual(['link.transition_added', 'link.transition_added']);
+
+      // A date is as open as the most open of its links, and one that names no link of the page is open like its line.
+      const COMPANY = 'company: companies/acme-example\n';
+      await b.put('people/carol-example', person('Carol is a person.', '', COMPANY));
+      for (const body of ['Carol is a person.', FACT]) {
+        await b.put('people/carol-example', person(body, `Joined ${ACME}`, COMPANY));
+        expect(await dates(b, 'people/carol-example', true)).toEqual(['link.transition_added']);
+      }
+      await b.put('people/carol-example', person(FACT, `Joined ${ACME}`));
+      expect((await dates(b, 'people/carol-example', false)).length).toBeGreaterThan(1);
+      expect(await dates(b, 'people/carol-example', true)).toEqual([]);
+      await b.put('people/frank-example', person('Frank is a person.'));
+      await b.put('people/frank-example', person('Frank is a person.', `Ended works_at ${ACME}`));
+      expect(await dates(b, 'people/frank-example', true)).toEqual(['link.transition_added']);
+
+      // The removal of a link stays with those who read the link.
+      await b.put('people/erin-example', person(FACT));
+      await b.put('people/erin-example', person('Likes tea.'));
+      expect(await events(b, 'people/erin-example', false)).toContain('link.retracted');
+      expect(await events(b, 'people/erin-example', true)).toEqual([]);
+      await b.put('people/dana-example', person(`Works at ${ACME}.`));
+      await b.put('people/dana-example', person('Likes tea.'));
+      expect(await events(b, 'people/dana-example', true)).toContain('link.retracted');
+    }, { databaseUrl: engineCase.databaseUrl });
+  }, 180_000);
+
+  test(`a removal that only a check of the ledger finds stays with those who read the link (${engineCase.name})`, async () => {
+    await beliefBrain(async b => {
+      await b.put('companies/acme-example', beliefPage({ prose: 'Acme sells anvils.' }));
+      for (const slug of ['people/erin-example', 'people/dana-example']) await b.put(slug, person('Likes tea.'));
+      await b.put('people/erin-example', person(FACT));
+      await b.put('people/dana-example', person(`Works at ${ACME}.`));
+      await b.engine.executeRaw('DELETE FROM links');
+      for (const slug of ['people/erin-example', 'people/dana-example']) await reconcileSlug(b.engine, b.sourceId, slug);
+      expect((await events(b, 'people/erin-example', false)).length).toBeGreaterThan(1);
+      expect(await events(b, 'people/erin-example', true)).toEqual([]);
+      expect(await events(b, 'people/dana-example', true)).toEqual(await events(b, 'people/dana-example', false));
+    }, { databaseUrl: engineCase.databaseUrl });
+  }, 180_000);
+
+  test(`a large page that an earlier version saved starts its history with its links closed (${engineCase.name})`, async () => {
+    await beliefBrain(async b => {
+      await b.put('companies/acme-example', beliefPage({ prose: 'Acme sells anvils.' }));
+      await b.put('people/alice-example', person(`${FACT}\n\n${'Plain filler words for a long page.\n\n'.repeat(32_000)}`));
+      await b.engine.executeRaw('UPDATE links SET origin_field = NULL');
+      await b.engine.executeRaw(`UPDATE pages SET links_extracted_at = now() - interval '1 day'`);
+      await b.engine.executeRaw(v365.sql!);
+      await b.enable();
+      expect(await events(b, 'people/alice-example', false)).toEqual(['baseline']);
+      expect(await events(b, 'people/alice-example', true)).toEqual([]);
+    }, { databaseUrl: engineCase.databaseUrl, enable: false });
+  }, 180_000);
+
+  test(`a fact forgotten on a page from before the marks takes the history of its link along (${engineCase.name})`, async () => {
+    await beliefBrain(async b => {
+      await b.put('companies/acme-example', beliefPage({ prose: 'Acme sells anvils.' }));
+      await b.put('people/alice-example', person(`${table([`Works at ${ACME}`, 'world'])}\n\n${'Plain filler words for a long page.\n\n'.repeat(32_000)}`));
+      await b.engine.executeRaw(`UPDATE pages SET links_extracted_at = now() - interval '1 day'`);
+      await b.engine.executeRaw(v365.sql!);
+      await b.enable();
+      expect(await events(b, 'people/alice-example', true)).toEqual(['baseline']);
+      await b.engine.transaction(async tx => {
+        await tx.lockPageKeys([{ sourceId: b.sourceId, slug: 'people/alice-example' }]);
+        await withBeliefBatch(tx, { sourceId: b.sourceId, slugs: ['people/alice-example'], op: 'forget', pageEventType: 'page.view_changed' }, () =>
+          tx.executeRaw(`UPDATE facts SET expired_at = now() WHERE source_id = $1 AND source_markdown_slug = 'people/alice-example'`, [b.sourceId]));
+      });
+      expect(await events(b, 'people/alice-example', false)).toEqual(['baseline']);
+      expect(await events(b, 'people/alice-example', true)).toEqual([]);
+    }, { databaseUrl: engineCase.databaseUrl, enable: false });
+  }, 180_000);
+}

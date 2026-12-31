@@ -12823,6 +12823,7 @@ var init_keys = __esm(() => {
 var COUNTED, WRITES, fingerprints, streamHashes;
 var init_state = __esm(() => {
   init_private_visibility();
+  init_closed_mark();
   init_page_size_policy();
   COUNTED = ["facts", "takes", "links", "link_transitions"];
   WRITES = COUNTED.map((table) => ["inserted", "updated", "deleted"].map((op) => `pg_stat_get_xact_tuples_${op}('${table}'::regclass)`).join(" + "));
@@ -12833,6 +12834,7 @@ var init_state = __esm(() => {
 // src/core/belief/subjects.ts
 var init_subjects = __esm(() => {
   init_keys();
+  init_closed_mark();
 });
 
 // src/core/belief/lifetimes.ts
