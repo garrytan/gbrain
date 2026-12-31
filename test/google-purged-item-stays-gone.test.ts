@@ -141,18 +141,19 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
   }
 
   /** The rows of page_purges a lookup reads, those its filters drop and those of a repeated scan included. */
-  async function purgeRowsRead(work: (counted: BrainEngine) => Promise<unknown>): Promise<number> {
+  async function purgeRowsRead(work: (counted: BrainEngine) => Promise<unknown>): Promise<{ read: number; asked: number }> {
     type Plan = Record<string, unknown> & { Plans?: Plan[] };
     const rows = (plan: Plan): number => (plan['Relation Name'] !== 'page_purges' ? 0
       : ['Actual Rows', 'Rows Removed by Filter', 'Rows Removed by Index Recheck'].reduce((sum, key) => sum + Number(plan[key] ?? 0), 0) * Number(plan['Actual Loops'])) + (plan.Plans ?? []).reduce((sum, part) => sum + rows(part), 0);
-    let read = 0;
+    let read = 0, asked = 0;
     await work({ kind: engine.kind, executeRaw: async (sql: string, params: unknown[]) => {
+      asked++;
       const [plan] = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
       const said = plan!['QUERY PLAN'];
       read += rows(((typeof said === 'string' ? JSON.parse(said) : said) as Array<{ Plan: Plan }>)[0]!.Plan);
       return engine.executeRaw(sql, params);
     } } as never);
-    return read;
+    return { read, asked };
   }
 
   test('what a contact costs does not grow with the purged ones', async () => {
@@ -167,16 +168,18 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     const [total] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_purges');
     const lookup = async (id: string, slug: string) => {
       let found: unknown;
-      const read = await purgeRowsRead(async counted => { found = await purgedPageOfItem(counted, s.id, `---\ntype: person\ntitle: Example\ngoogle_contact_id: ${id}\n---\n\nText.\n`, slug); });
-      return { found, read };
+      const cost = await purgeRowsRead(async counted => { found = await purgedPageOfItem(counted, s.id, `---\ntype: person\ntitle: Example\ngoogle_contact_id: ${id}\n---\n\nText.\n`, slug); });
+      return { found, ...cost };
     };
-    expect(await lookup(CONTACT, living!.slug)).toEqual({ found: null, read: 0 });
+    // One that no purge names reads each purge once at most, and no pages.
+    for (const [id, slug] of [[CONTACT, living!.slug], ['people/new', 'people/new-example']] as const) {
+      const other = await lookup(id, slug);
+      expect([other.found, other.asked]).toEqual([null, 1]);
+      expect(other.read).toBeLessThanOrEqual(total!.n);
+    }
     const purged = await lookup('people/p7', 'people/another-name');
     expect(purged.found).toEqual({ slug: 'people/purged-7', byName: false });
     expect(purged.read).toBeLessThan(5);
-    const added = await lookup('people/new', 'people/new-example');
-    expect(added.found).toBeNull();
-    expect(added.read).toBeLessThanOrEqual(total!.n);
   }, 240_000);
 
   for (const [name, make] of Object.entries(items)) for (const managed of [true, false]) describe(`${name}, managed writes ${managed ? 'on' : 'off'}`, () => {

@@ -51,10 +51,8 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
   const render = parseMarkdown(markdown, `${slug}.md`).frontmatter;
   const items = itemIds(render);
   if (!items.length) return null;
-  const pages = (await Promise.all(items.map(async item => (await pagesNaming(engine, sourceId, item, 0)).map(page => ({ ...page, sure: isSurelyPageOfItem(page, item), its: isPageOfItem(page, item) }))))).flat();
-  if (pages.some(page => page.sure)) return null;
   const ends = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => `-${sha256Hex(render[key] as string).slice(0, 8)}`);
-  // The primary key finds an item's mark. Names have no index, so they are read once, and only for an item without a mark.
+  // The primary key finds an item's mark. Names have no index, so they are read once, for an item without a mark.
   const purges = await engine.executeRaw<{ slug: string; marked: boolean; looked: boolean; at: number }>(`WITH marked AS MATERIALIZED (
       SELECT slug, purged_at FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[])
     ), named AS (
@@ -68,6 +66,9 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
     UNION ALL SELECT slug, false, looked, EXTRACT(EPOCH FROM purged_at)::float8 FROM named WHERE of_item IS NOT TRUE
     ORDER BY at DESC`, [sourceId, items.map(markOf), slug, ends.map(end => `%${end}%`)]);
   const named = purges.filter(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
+  if (!named.length) return null;
+  const pages = (await Promise.all(items.map(async item => (await pagesNaming(engine, sourceId, item, 0)).map(page => ({ ...page, sure: isSurelyPageOfItem(page, item), its: isPageOfItem(page, item) }))))).flat();
+  if (pages.some(page => page.sure)) return null;
   // That purge found another page of the item, which was somebody's own if it is still there and no connector's.
   const purge = named.find(row => row.marked || !row.looked || pages.some(page => page.its && page.made_at < row.at));
   if (!purge) return null;
