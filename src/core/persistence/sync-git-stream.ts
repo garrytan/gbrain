@@ -439,10 +439,12 @@ interface ReadFile { path: string; sha256: string; localOid: string; foldedOid: 
  * for this root and Git root starts from the ones the last process saved (`cleanProbeFile`), each still checked against
  * the path's lstat key and tree entry, and saves its own when they changed (at most once a minute per root). A file that
  * is missing, unreadable, for another root or with any malformed entry is ignored whole. With `verify` every reused probe
- * is read and hashed anyway, and `verify` gets the reused count and the first path whose fresh probe differs.
+ * is read and hashed anyway, and `verify` gets the reused count and the first path whose fresh probe differs. `stats` are
+ * the caller's own `workingStatKey`s of these paths, taken just before: they save the second lstat of each path, and a
+ * file is still vouched only when a stat after its read equals the one from before it.
  */
 export async function probeDirtiness(root: string, gitRoot: string, paths: string[], tree: Map<string, GitTreeEntry>,
-  index: Map<string, GitIndexEntry>, opts: { batch?: number; working?: boolean; step?: LoopYield; persist?: boolean; verify?: (reused: number, differs: string | null) => void } = {}): Promise<Map<string, DirtinessProbe>> {
+  index: Map<string, GitIndexEntry>, opts: { batch?: number; working?: boolean; step?: LoopYield; persist?: boolean; stats?: ReadonlyMap<string, string>; verify?: (reused: number, differs: string | null) => void } = {}): Promise<Map<string, DirtinessProbe>> {
   const batch = Math.max(1, opts.batch ?? 2000);
   const results = new Map<string, DirtinessProbe>();
   const firstOid = tree.values().next().value?.oid ?? index.values().next().value?.oid ?? '';
@@ -456,6 +458,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
   const checked = new Map<string, DirtinessProbe>();
   let touched = false;
   const racyFrom = vouched ? racyFloor(realGitRoot!) : 0n;
+  const knownStat = (path: string): string | null => { const seen = opts.stats?.get(path); return seen !== undefined && STAT_KEY.test(seen) ? seen : statAt(realGitRoot!, path); };
   for (let start = 0; start < paths.length; start += batch) {
     const decided = new Map<string, Dp | null>();
     const read: ReadFile[] = [];
@@ -468,8 +471,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
         : !committed || !indexed || indexed.oid !== committed.oid || indexed.mode !== committed.mode || indexed.stage !== 0 ? 'staged' : null;
       let bytes: Buffer | null = null;
       let unreadable = realRoot === null || realGitRoot === null;
-      const sourcePath = unreadable ? '' : relative(realRoot!, join(realGitRoot!, path)).split(sep).join('/');
-      const statKey = vouched && dp === null && !unreadable ? statAt(realGitRoot!, path) : null;
+      const statKey = vouched && dp === null && !unreadable ? knownStat(path) : null;
       const prior = statKey && statKey !== ABSENT ? vouched!.get(path) : undefined;
       const signature = `${statKey}|${committed?.oid}|${committed?.mode}|`;
       if (prior?.startsWith(signature)) {
@@ -478,6 +480,7 @@ export async function probeDirtiness(root: string, gitRoot: string, paths: strin
         checked.set(path, kept);
       }
       if (vouched?.delete(path)) touched = true;
+      const sourcePath = unreadable ? '' : relative(realRoot!, join(realGitRoot!, path)).split(sep).join('/');
       if (!unreadable) { try { bytes = readSyncFile(root, sourcePath); } catch { unreadable = true; } }
       if ((dp === null || opts.working) && !unreadable && bytes === null) dp = 'deleted';
       const hashable = bytes !== null && !path.includes('\n') && !path.startsWith('"');
