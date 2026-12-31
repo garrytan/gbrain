@@ -1,11 +1,11 @@
 /**
  * What the reader of an HTML mail sees (#15085): text hidden by plain means goes, with display:none, font-size:0,
- * opacity:0, a box of height 0 that cuts its content off, or the color of its own background, inline or by a rule in a
- * style block. The words are never looked at.
+ * opacity:0, a box of height 0 that cuts its content off, or a color and a background that are the same, inline or by a
+ * rule in a style block. The words are never looked at.
  *
  * In doubt text stays. A rule only some readers get (@media: phones, dark mode) or one whose selector is more than a tag,
- * classes and an id can show text, never hide it, and white text counts as hidden only on a background the mail itself
- * makes white. One pass, linear in the mail: it is outside input.
+ * classes and an id can show text, never hide it. Text in the color of what lies behind an outer element stays too: a
+ * picture or another box can be in between. One pass, linear in the mail: it is outside input.
  */
 
 /** Set in a way this reader can't tell, so nothing is hidden by it. */
@@ -15,7 +15,10 @@ const INHERIT = 'inherit';
 interface Declaration { prop: string; value: string; important: boolean }
 interface Rule { tag: string; id: string; classes: string[]; sure: boolean; weight: number; order: number; declarations: Declaration[] }
 interface Applied extends Declaration { sure: boolean; inline: boolean; weight: number; order: number }
-interface Look { hides: boolean; zeroFont: boolean; color: string; background: string; outlined: boolean }
+/** What an element sets itself. `endsBlend`: its text may differ from, or stand on something else than, the background around it. */
+interface Own { hides: boolean; font: string; blends: boolean; endsBlend: boolean }
+/** `blended`: in the color of its own background. */
+interface Look { hides: boolean; zeroFont: boolean; blended: boolean }
 /** A table and each of its cells keep the end tags inside them from closing what is outside. */
 interface Scope { opener?: Open; open: Map<string, number[]>; reopened: Set<string> }
 interface Open { name: string; look: Look; outer: Look; scope: Scope }
@@ -32,7 +35,9 @@ const holds = (name: string): boolean => name === 'heading' || BLOCK.has(name) |
 const holdsItem = (name: string): boolean => holds(name) && !ITEMS.has(name) && !/^(?:address|div|p)$/.test(name);
 const HOLDS = '/';
 const HOLDS_ITEM = '//';
-const keysOf = (name: string): string[] => [name, ...(holds(name) ? [HOLDS] : []), ...(holdsItem(name) ? [HOLDS_ITEM] : [])];
+const HOLDS_BOTH = [HOLDS, HOLDS_ITEM];
+/** What an open element is found by, besides its name. */
+const keysOf = (name: string): readonly string[] => (holdsItem(name) ? HOLDS_BOTH : holds(name) ? [HOLDS] : []);
 const BOX = words('address article aside blockquote center dd div dl dt figure footer form h1 h2 h3 h4 h5 h6 header li main nav ol p pre section ul');
 const CELL = ['td', 'th'];
 const CLOSED_BY: Readonly<Record<string, readonly string[]>> = {
@@ -40,8 +45,9 @@ const CLOSED_BY: Readonly<Record<string, readonly string[]>> = {
   ...Object.fromEntries(['tbody', 'thead', 'tfoot'].map((tag) => [tag, [...CELL, 'tr', 'tbody', 'thead', 'tfoot']])),
 };
 const TABLE_PARTS = words('table tbody thead tfoot tr td th');
-/** More rules than any newsletter has. Past it the mail is left as it is. */
-const MAX_RULES = 2000;
+/** More declarations in style blocks, and more of them that bear on the elements of one mail, than any newsletter has. Past either the mail is left as it is. */
+const MAX_DECLARED = 5_000;
+const MAX_APPLIED = 500_000;
 
 const isZero = (value: string): boolean => /^[+-]?(?:\d|\.\d)/.test(value) && Number.parseFloat(value) === 0 && !/[^\da-z%.+-]/.test(value);
 
@@ -63,9 +69,7 @@ function color(value: string): string {
 }
 
 function backgroundColor(value: string): string {
-  if (value === '' || /^(?:none|transparent|initial|unset)$/.test(value)) return 'none';
-  const found = color(value);
-  return found === INHERIT ? UNSURE : found;
+  return /^(?:|none|0|transparent|initial|unset)$/.test(value) ? 'none' : value === INHERIT ? UNSURE : color(value);
 }
 
 /** The declarations of a style that bear on whether text shows. */
@@ -92,10 +96,14 @@ function declarations(style: string): Declaration[] {
       case 'background': {
         const image = /\(/.test(value.replace(/rgba?\(/g, ''));
         add('image', image ? 'some' : 'none');
-        add('background', image ? UNSURE : backgroundColor(/#[\da-f]+|rgba?\([^()]*\)|\b(?:white|black)\b/.exec(value)?.[0] ?? value.split(/\s+/)[0]!));
+        add('background', image ? UNSURE : backgroundColor(/#[\da-f]+|rgba?\([^()]*\)|\b(?:white|black)\b/.exec(value)?.[0] ?? value));
         break;
       }
       case 'text-shadow': case '-webkit-text-fill-color': case '-webkit-text-stroke': add('outline', value === 'none' ? 'none' : 'some'); break;
+      // Moved text can stand on something else than the box it is written in.
+      case 'position': case 'transform': case 'translate': case 'float': add('moved', /^(?:static|none)$/.test(value) ? 'none' : 'some'); break;
+      case 'margin': case 'margin-top': case 'margin-bottom': case 'margin-left': case 'margin-right': if (value.includes('-')) add('moved', 'some'); break;
+      case 'animation': case 'animation-name': case '-webkit-animation': case '-webkit-animation-name': add('animated', value === 'none' ? 'none' : 'some'); break;
       // Content that runs over a box of height 0 still shows in its padding.
       case 'min-height': case 'padding': case 'padding-top': case 'padding-bottom':
         if (!value.split(/\s+/).every(isZero)) add('room', 'some');
@@ -105,17 +113,17 @@ function declarations(style: string): Declaration[] {
   return out;
 }
 
-/** `text` without the spans from `open` to `close`; an unclosed one stays. */
-function withoutSpans(text: string, open: string, close: string): string {
-  let out = '';
-  let from = 0;
-  for (let at = text.indexOf(open); at >= 0; at = text.indexOf(open, from)) {
-    const end = text.indexOf(close, at + open.length);
-    if (end < 0) break;
-    out += text.slice(from, at);
-    from = end + close.length;
-  }
-  return out + text.slice(from);
+/** CSS without its comments, and its strings empty: a brace or a comma in one means nothing. */
+const plainCss = (css: string): string => css.replace(/\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"\\\n]|\\[\s\S])*(?:"|\\?$|(?=\n))|'(?:[^'\\\n]|\\[\s\S])*(?:'|\\?$|(?=\n))/g, (m) => (m[0] === '/' ? ' ' : '""'));
+
+/** A selector list without what stands in parentheses, so that it can be split at its commas. */
+function withoutArguments(selectors: string): string {
+  let depth = 0;
+  return selectors.replace(/[()]|[^()]+/g, (m) => {
+    if (m === '(') return depth++ === 0 ? m : '';
+    if (m === ')') { depth = Math.max(0, depth - 1); return depth === 0 ? m : ''; }
+    return depth === 0 ? m : '';
+  });
 }
 
 const COMPOUND = /^([a-z][a-z\d-]*|\*)?((?:[.#][\w-]+)*)$/i;
@@ -133,38 +141,44 @@ function rulesFor(selector: string, sure: boolean, order: number, list: Declarat
   const plain = parse(selector, sure);
   if (plain) return plain;
   // What it selects is described by its last compound; what stands before it, and every condition, may or may not hold.
-  const last = selector.length > 500 ? '' : selector.replace(/\[[^\]]*\]|\([^)]*\)/g, '').split(/[\s>+~]+/).at(-1)!.replace(/::?[\w-]+/g, '');
+  const last = selector.length > 500 ? '' : selector.replace(/\[[^\]]*\]|\(\)/g, '').split(/[\s>+~]+/).at(-1)!.replace(/::?[\w-]+/g, '');
   return parse(last, false) ?? { tag: '', id: '', classes: [], sure: false, weight: Infinity, order, declarations: list };
 }
 
 /** Reads the rules of one style block. Those inside @media or @supports are for some readers only. */
-function readSheet(css: string, forAll: boolean, rules: Rule[]): void {
-  const text = `${withoutSpans(css, '/*', '*/').replaceAll('<!--', '').replaceAll('-->', '')}}`;
-  const open: string[] = [];
+function readSheet(css: string, forAll: boolean, rules: Rule[], room: { left: number }): void {
+  const text = `${plainCss(css).replaceAll('<!--', '').replaceAll('-->', '')}}`;
+  const open: Array<{ head: string; frames: boolean }> = [];
   let from = 0;
   let stray = false;
   for (const brace of text.matchAll(/[{}]/g)) {
     const before = text.slice(from, brace.index);
     from = brace.index + 1;
-    if (brace[0] === '{') { open.push(before.slice(before.lastIndexOf(';') + 1).trim()); continue; }
-    const head = open.pop();
+    if (brace[0] === '{') {
+      const head = before.slice(before.lastIndexOf(';') + 1).trim();
+      open.push({ head, frames: open.at(-1)?.frames === true || /^@[\w-]*keyframes/i.test(head) });
+      continue;
+    }
+    const { head, frames } = open.pop() ?? {};
     // A "}" too many makes a browser drop the rule after it.
     if (head === undefined) { stray = true; continue; }
-    if (head === '' || head.startsWith('@') || open.some((o) => /^@[\w-]*keyframes/i.test(o))) continue;
+    if (head === '' || head.startsWith('@') || frames) continue;
     const list = declarations(before);
     const sure = forAll && open.length === 0 && !stray;
     if (open.length === 0) stray = false;
     if (list.length === 0) continue;
-    for (const selector of head.split(',')) {
-      if (rules.length > MAX_RULES) return;
+    for (const selector of withoutArguments(head).split(',')) {
+      room.left -= list.length;
+      if (room.left < 0) return;
       rules.push(rulesFor(selector.trim(), sure, rules.length, list));
     }
   }
 }
 
-/** The rules of the style blocks a browser reads. Those in a comment are for Outlook. */
-export function styleRules(html: string): Rule[] {
+/** The rules of the style blocks a browser reads, null when there are too many. Those in a comment are for Outlook. */
+export function styleRules(html: string): Rule[] | null {
   const rules: Rule[] = [];
+  const room = { left: MAX_DECLARED };
   const opening = /<!--|<style\b/gi;
   const closing = /<\/style/gi;
   for (let m = opening.exec(html); m; m = opening.exec(html)) {
@@ -179,7 +193,8 @@ export function styleRules(html: string): Rule[] {
     const end = from < 0 ? null : closing.exec(html);
     if (!end) break;
     const media = attributes(html.slice(opening.lastIndex, from)).get('media')?.trim().toLowerCase() ?? '';
-    readSheet(html.slice(from + 1, end.index), media === '' || media === 'all' || media === 'screen', rules);
+    readSheet(html.slice(from + 1, end.index), media === '' || media === 'all' || media === 'screen', rules, room);
+    if (room.left < 0) return null;
     opening.lastIndex = closing.lastIndex;
   }
   return rules;
@@ -197,8 +212,8 @@ function attributes(text: string): Map<string, string> {
   return out;
 }
 
-/** Everything that applies to an element, the strongest first. */
-function applied(tag: string, attrs: Map<string, string>, rulesByKey: Map<string, Rule[]>): Applied[] {
+/** Everything that applies to an element, the strongest first; null when `room` runs out. */
+function applied(tag: string, attrs: Map<string, string>, rulesByKey: Map<string, Rule[]>, room: { left: number }): Applied[] | null {
   const out: Applied[] = [];
   const add = (list: Declaration[], from: { sure: boolean; inline: boolean; weight: number; order: number }): void => { for (const d of list) out.push({ ...d, ...from }); };
   add(declarations(attrs.get('style') ?? ''), { sure: true, inline: true, weight: 0, order: 0 });
@@ -213,6 +228,8 @@ function applied(tag: string, attrs: Map<string, string>, rulesByKey: Map<string
   const id = attrs.get('id') ?? '';
   for (const key of [...[...classes].map((c) => `.${c}`), `#${id}`, tag, '*']) {
     for (const rule of rulesByKey.get(key) ?? []) {
+      room.left -= rule.classes.length + rule.declarations.length;
+      if (room.left < 0) return null;
       if ((rule.tag && rule.tag !== tag) || (rule.id && rule.id !== id) || !rule.classes.every((c) => classes.has(c))) continue;
       add(rule.declarations, { sure: rule.sure, inline: false, weight: rule.weight, order: rule.order });
     }
@@ -234,46 +251,57 @@ function resolve(list: Applied[], prop: string): string | undefined {
   return some.size === 0 ? undefined : UNSURE;
 }
 
-function lookOf(tag: string, list: Applied[], outer: Look): Look {
+function ownOf(tag: string, list: Applied[]): Own {
   const value = (prop: string): string | undefined => resolve(list, prop);
+  const isSet = (prop: string): boolean => (value(prop) ?? 'none') !== 'none';
   const display = value('display');
   const isBox = display === undefined ? BOX.has(tag) : !CELL.includes(tag) && /^(?:(?:inline-)?(?:block|flex|grid)|flow-root|list-item)$/.test(display);
-  const cutOff = isBox && /^(?:hidden|clip)$/.test(value('overflow') ?? '') && (value('height') === 'zero' || value('max-height') === 'zero') && value('room') === undefined;
-  const font = value('font');
-  // A link without a color of its own has the reader's link color, and some mail apps start each table afresh.
-  const text = value('color') ?? (tag === 'a' || tag === 'table' ? UNSURE : INHERIT);
-  const image = value('image');
-  const background = value('background');
-  const outline = value('outline');
+  const flat = value('height') === 'zero' || value('max-height') === 'zero';
+  const cutOff = isBox && flat && /^(?:hidden|clip)$/.test(value('overflow') ?? '') && value('room') === undefined;
+  const animated = isSet('animated');
+  const font = value('font') ?? INHERIT;
+  const text = value('color');
+  const overlaid = isSet('image') || isSet('outline') || flat || animated;
   return {
-    hides: display === 'none' || value('opacity') === 'zero' || cutOff,
-    zeroFont: font === undefined || font === INHERIT ? outer.zeroFont && tag !== 'table' : font === 'zero',
-    color: text === INHERIT ? outer.color : text,
-    background: image !== undefined && image !== 'none' ? UNSURE : background === undefined || background === 'none' ? outer.background : background,
-    outlined: outline === undefined ? outer.outlined : outline !== 'none',
+    hides: display === 'none' || (!animated && (value('opacity') === 'zero' || cutOff)),
+    font: animated && font === 'zero' ? UNSURE : font,
+    blends: text !== undefined && text.startsWith('#') && text === value('background') && !overlaid,
+    // A link has the reader's link color, and some mail apps start each table afresh.
+    endsBlend: text !== undefined || isSet('background') || isSet('moved') || overlaid || tag === 'a' || tag === 'table',
   };
 }
 
-const showsText = (look: Look): boolean => !look.zeroFont && (look.outlined || look.color !== look.background || look.color === UNSURE || look.color === '');
+/** Without a rule and without one of these no text is hidden, as in most mails people write. */
+const HIDING = /display|opacity|font|height|background|bgcolor/i;
+const showsText = (look: Look): boolean => !look.zeroFont && !look.blended;
 
 /** `html` without the text its reader never sees. Everything else comes back as it was. */
-export function shownHtml(html: string, rules: Rule[]): string {
-  if (rules.length > MAX_RULES) return html;
+export function shownHtml(html: string, rules: Rule[] | null): string {
+  if (rules === null || (rules.length === 0 && !HIDING.test(html))) return html;
   const rulesByKey = new Map<string, Rule[]>();
   for (const rule of rules) {
     const key = rule.id ? `#${rule.id}` : rule.classes.length > 0 ? `.${rule.classes[0]}` : rule.tag || '*';
-    rulesByKey.set(key, [...(rulesByKey.get(key) ?? []), rule]);
+    const same = rulesByKey.get(key);
+    if (same) same.push(rule);
+    else rulesByKey.set(key, [rule]);
   }
-  const seen = new Map<string, Applied[]>();
-  const plain: Look = { hides: false, zeroFont: false, color: '', background: '', outlined: false };
+  const seen = new Map<string, Own>();
+  const room = { left: MAX_APPLIED };
+  const plain: Look = { hides: false, zeroFont: false, blended: false };
   const stack: Open[] = [];
   const scopes: Scope[] = [{ open: new Map(), reopened: new Set() }];
 
-  /** Where in the stack the nearest of these stands. */
-  const nearest = (scope: Scope, ...names: string[]): number => Math.max(...names.map((n) => scope.open.get(n)?.at(-1) ?? -1));
+  /** Where in the stack the nearest `name` stands. */
+  const nearest = (scope: Scope, name: string): number => scope.open.get(name)?.at(-1) ?? -1;
+  const note = (scope: Scope, key: string): void => {
+    const at = scope.open.get(key);
+    if (at) at.push(stack.length);
+    else scope.open.set(key, [stack.length]);
+  };
   const pop = (): Open => {
     const el = stack.pop()!;
     if (scopes.at(-1)!.opener === el) scopes.pop();
+    el.scope.open.get(el.name)!.pop();
     for (const key of keysOf(el.name)) el.scope.open.get(key)!.pop();
     return el;
   };
@@ -284,7 +312,7 @@ export function shownHtml(html: string, rules: Rule[]): string {
       const { opener, reopened } = scope;
       reopened.delete(name);
       const at = nearest(scope, name);
-      const barrier = byNext && ITEMS.has(name) ? nearest(scope, HOLDS_ITEM) : name === 'li' ? nearest(scope, 'ul', 'ol') : holds(name) || FORMATTING.has(name) ? -1 : nearest(scope, HOLDS);
+      const barrier = byNext && ITEMS.has(name) ? nearest(scope, HOLDS_ITEM) : name === 'li' ? Math.max(nearest(scope, 'ul'), nearest(scope, 'ol')) : holds(name) || FORMATTING.has(name) ? -1 : nearest(scope, HOLDS);
       if (at > barrier) for (;;) {
         const el = pop();
         if (el.name === name) return el;
@@ -303,7 +331,7 @@ export function shownHtml(html: string, rules: Rule[]): string {
     const top = stack.at(-1);
     const { opener, reopened } = scopes.at(-1)!;
     const look = !top ? plain : inTableOnly(top) ? opener!.outer : top.look;
-    return reopened.size === 0 ? look : { ...look, zeroFont: false, color: UNSURE, background: UNSURE };
+    return reopened.size === 0 ? look : { ...look, zeroFont: false, blended: false };
   };
 
   let out = '';
@@ -312,14 +340,23 @@ export function shownHtml(html: string, rules: Rule[]): string {
     const look = around();
     if (!look.hides) out += showsText(look) ? html.slice(from, to) : html.slice(from, to).replace(/\S+/g, '');
   };
-  for (const m of html.slice(0, html.lastIndexOf('>') + 1).matchAll(/<(\/?)([a-z][^\s/>]*)([^>]*)>/gi)) {
+  const start = /<(\/?)([a-z][^\s/>]*)/gi;
+  // A ">" in a quoted value ends no tag.
+  const end = /=\s*(?:"[^"]*"|'[^']*')|>/g;
+  for (let m = start.exec(html); m; m = start.exec(html)) {
+    end.lastIndex = start.lastIndex;
+    let stop = end.exec(html);
+    while (stop && stop[0] !== '>') stop = end.exec(html);
+    if (!stop) break;
     emitText(m.index);
-    from = m.index + m[0].length;
+    const attrs = html.slice(start.lastIndex, stop.index);
+    from = start.lastIndex = end.lastIndex;
+    const whole = html.slice(m.index, from);
     const tag = m[2]!.toLowerCase();
     // Any heading's end tag closes any heading.
     const name = /^h[1-6]$/.test(tag) ? 'heading' : tag;
     if (m[1]) {
-      if (!(close(name)?.look ?? around()).hides) out += m[0];
+      if (!(close(name)?.look ?? around()).hides) out += whole;
       continue;
     }
     if (BLOCK.has(tag)) close('p');
@@ -328,26 +365,31 @@ export function shownHtml(html: string, rules: Rule[]): string {
     if (tag === 'table' && inTableOnly(stack.at(-1))) close(tag);
     const isPart = tag !== 'table' && TABLE_PARTS.has(tag);
     if (VOID.has(tag) || (isPart && scopes.length === 1)) {
-      if (!around().hides) out += m[0];
+      if (!around().hides) out += whole;
       continue;
     }
     if (isPart) while (!TABLE_PARTS.has(stack.at(-1)!.name)) pop();
     const outer = isPart ? stack.at(-1)!.look : around();
     let look = outer;
     if (!outer.hides) {
-      const key = tag + m[3]!;
-      const list = seen.get(key) ?? applied(tag, attributes(m[3]!), rulesByKey);
-      seen.set(key, list);
-      look = lookOf(tag, list, outer);
-      if (!look.hides) out += m[0];
+      const key = tag + attrs;
+      let own = seen.get(key);
+      if (!own) {
+        const list = applied(tag, attributes(attrs), rulesByKey, room);
+        if (!list) return html;
+        seen.set(key, own = ownOf(tag, list));
+      }
+      look = {
+        hides: own.hides,
+        zeroFont: own.font === INHERIT ? outer.zeroFont && tag !== 'table' : own.font === 'zero',
+        blended: own.blends || (outer.blended && !own.endsBlend),
+      };
+      if (!look.hides) out += whole;
     }
     const scope = scopes.at(-1)!;
     const el: Open = { name, look, outer, scope };
-    for (const key of keysOf(name)) {
-      const at = scope.open.get(key);
-      if (at) at.push(stack.length);
-      else scope.open.set(key, [stack.length]);
-    }
+    note(scope, name);
+    for (const key of keysOf(name)) note(scope, key);
     stack.push(el);
     if (tag === 'table' || CELL.includes(tag)) scopes.push({ opener: el, open: new Map(), reopened: new Set() });
   }
