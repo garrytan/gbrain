@@ -37,18 +37,26 @@ export async function openAgain(engine: BrainEngine, there: There, but: Readonly
   }
 }
 
-export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: Survey, of: { facts?: unknown }, there: There, refused: ReadonlySet<string>, out: Difference[]): Promise<void> {
+/** Pages that are closed there only for what they were made from and open here. Asked before anything is brought back, that is who read them before the move. */
+export async function openBefore(reading: Reading, there: There): Promise<Set<number>> {
+  const open = new Set<number>();
+  for await (const some of batches(there.pages())) {
+    const names = some.filter(([, , , , , , lineage]) => lineage).map(([, source, slug]) => ({ source, slug }));
+    if (names.length) for (const p of await reading(tx => pagesNamed(tx, names))) if (p.open) open.add(p.id);
+  }
+  return open;
+}
+
+export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: Survey, of: { facts?: unknown }, there: There, refused: ReadonlySet<string>, out: Difference[], wasOpen: ReadonlySet<number>): Promise<void> {
   const lost = (name: string, how: string) => out.push({ name, how, what: 'lost' });
   const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 
-  let changed: Set<number> | undefined, isPurged = false;
-  /**
-   * Neither a page nor anything it was made from was changed there since the move. So it has the readers here that it had before: the engine goes by other labels than this brain.
-   * Once a page from here was purged there, nobody can tell: it has no name any more, and another page can answer to it.
-   */
-  const isAsBefore = async (lineage: number[]) => {
-    if (!changed) { changed = new Set([0]); for await (const c of there.changes()) { changed.add(c.number); isPurged ||= c.gone === true && c.number <= seen.factsAfter; } }
-    return !isPurged && !lineage.some(p => changed!.has(p));
+  let changed: Set<number> | undefined;
+  /** Everybody read it here before the move, and neither it nor anything it was made from was changed there since. So they read it again: the engine goes by other labels than this brain. */
+  const isAsBefore = async (id: number, lineage: number[]) => {
+    if (!wasOpen.has(id)) return false;
+    if (!changed) { changed = new Set([0]); for await (const c of there.changes()) changed.add(c.number); }
+    return !lineage.some(p => changed!.has(p));
   };
   const matched = new Set<number>();
   for await (const some of batches(there.pages())) {
@@ -62,7 +70,7 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
       if (!p) { lost(nameOf(page), 'it is missing'); continue; }
       if (p.deleted && !page.deleted) lost(nameOf(page), 'it is deleted here');
       if (!p.deleted && page.deleted && !p.hidden) lost(nameOf(page), 'it is deleted there');
-      if (!page.isPrivate || !p.open || page.lineage && await isAsBefore(page.lineage)) continue;
+      if (!page.isPrivate || !p.open || page.lineage && await isAsBefore(p.id, page.lineage)) continue;
       closed.push(p);
       if (page.lineage) out.push({ name: nameOf(page), how: 'on the Rust engine only the owner of the brain read it, because of a page that it was made from. Here it would be open, so it is marked private now', what: 'note' });
     }

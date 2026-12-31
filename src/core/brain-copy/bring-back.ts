@@ -31,7 +31,7 @@ import { purgeDeletedPagesCoordinated } from '../persistence/purge-deleted.ts';
 import { readHonorAliases } from '../search/private-visibility.ts';
 import { assertFenceRewritable, FenceRewriteRefusal, fenceRewriteWarnings } from '../fence-shared.ts';
 import { parseTakesFence, renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END, type ParsedTake } from '../takes-fence.ts';
-import { holdAgainst, openAgain } from './bring-check.ts';
+import { holdAgainst, openAgain, openBefore } from './bring-check.ts';
 import { Folders, type Keep } from './bring-files.ts';
 import { closedInFile, giveBack, wasClosedItself } from './limited.ts';
 import type { Committed } from './own-checkouts.ts';
@@ -168,6 +168,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // Some were deleted before the brain moved, and another page has their name now.
   const under = [...light.values()].filter(p => p.current), names: Here[] = [];
   for (let at = 0; at < under.length; at += 500) names.push(...(await reading(tx => pagesNamed(tx, under.slice(at, at + 500)))).filter(p => isCopied(p.id) && pageOf.get(nameOf(p)) !== p.id));
+  const wasOpen = await openBefore(reading, there);
   await closeFirst(engine, reading, {
     there: all.filter(p => light.get(p.id)?.private === true), openVersions,
     leaving: [...all.filter(p => { const to = light.get(p.id); return isCopied(p.id) ? isAnother(p) || to!.gone || to!.deleted || !to!.private || nameOf(to!) !== nameOf(p) : !pageOf.has(nameOf(p)); }), ...names],
@@ -323,7 +324,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   brought.differences.push(...[...git.unread, ...folders.notes].map(note => ({ ...note, what: 'note' as const })));
   for (const [name, path] of await stillFiled()) brought.differences.push({ name, how: `it is deleted, but its file ${path} is still in the Git repository of ${name.split('/')[0]}, which gbrain only reads. gbrain sync --full makes the page live again from it. To keep it deleted, remove the file and commit that`, what: 'held' });
   await openAgain(engine, there, new Set([...refused.keys(), ...staysClosed]));
-  await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences);
+  await holdAgainst(engine, reading, seen, of, there, new Set(refused.keys()), brought.differences, wasOpen);
 
   for await (const { number, fact } of changes()) {
     if (fact && !fact.page && number > seen.factsAfter + n(of.facts)) brought.differences.push({ name: `${s(fact.source)}/${s(fact.subject)}`, how: `the fact "${s(fact.text)}" belongs to no page`, what: 'held' });
