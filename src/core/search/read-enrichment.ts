@@ -349,7 +349,8 @@ export async function readExtractionStates(query: ReadQuery, ids: number[], scop
  * index on slug instead, about 17 ms a page (#15024).
  */
 const PAGES_AT_REFS_SQL = `unnest($1::text[], $2::text[]) AS u(slug, source_id)
-    CROSS JOIN LATERAL (SELECT * FROM pages WHERE source_id = u.source_id AND slug = u.slug OFFSET 0) p`;
+    CROSS JOIN LATERAL (SELECT id FROM pages WHERE source_id = u.source_id AND slug = u.slug OFFSET 0) k
+    JOIN pages p ON p.id = k.id`;
 
 export async function readEffectiveDates(query: ReadQuery, refs: PageRef[], scope?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }): Promise<Map<string, Date>> {
   if (!refs.length) return new Map();
