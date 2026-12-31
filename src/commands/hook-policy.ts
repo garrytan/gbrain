@@ -12,7 +12,7 @@
  */
 import { isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
-import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestPolicyHook } from '../core/context/resolve-ipc.ts';
+import { hookIpcForConfig, IPC_UNAVAILABLE, requestPolicyHook } from '../core/context/resolve-ipc.ts';
 import { boundHookInput } from '../core/context/policy-hook-ipc.ts';
 import { writeHeartbeat } from '../core/context/hook-heartbeat.ts';
 import { decideFromFile, HOOK_DEADLINE_MS, isHookHarness, renderHookOutput, timeoutAnswer, toolCallOf, type HookAnswer, type HookCode, type HookHarness, type ToolCall } from '../core/policy/hook.ts';
@@ -54,8 +54,7 @@ const configOf = (io: PolicyHookIo): GBrainConfig | null => io.configOverride !=
 
 /** Serve's answer, or null when serve cannot give one (not running, older, refused). The input goes bounded (boundHookInput). */
 async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer | null> {
-  const socket = await hookResolveSocketForConfig(cfg, undefined, { delegation: true }).catch(() => null);
-  const secret = socket ? readIpcSecretForConfig(cfg) : null;
+  const { socket, secret } = await hookIpcForConfig(cfg, undefined, { delegation: true }).catch(() => null) ?? {};
   if (!socket || !secret) return null;
   const res = await requestPolicyHook(socket, { secret, phase, harness: call.harness, tool: call.tool, ...boundHookInput(call.input),
     ...(call.tool_use_id ? { tool_use_id: call.tool_use_id } : {}), ...(call.session ? { session: call.session } : {}),

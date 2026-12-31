@@ -33,7 +33,7 @@ import { isTrustTier } from '../trust/tier.ts';
 import type { Page } from '../types.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import {
-  namesReadersSql, openLinkSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment,
+  accessAllowedSql, isPrivacyPrivatePage, namesReadersSql, openLinkSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment,
   privateTimelineEventFilterFragment, readHonorAliases, readersAllowedSql,
 } from '../search/private-visibility.ts';
 import { ENDED_FACT_SQL } from '../search/fact-relevance.ts';
@@ -406,6 +406,36 @@ async function fileOf(tx: Reader, p: Raw, tags: string[], openTakes: ReadonlySet
   const fields = isPlainObject(said) ? said : {};
   return { isAll: cut === null, made: { file: serializePageToMarkdown({ slug: p.slug, type: p.type, title: p.title, compiled_truth, timeline: dated, frontmatter: isTrustTier(p.trust_tier) ? stampTrustMarker(fields, p.trust_tier) : fields } as Page, tags, p.private ? { frontmatterOverrides: { visibility: 'private' } } : {}) } };
 }
+/** Reads what is stored in pieces. */
+async function wholeTexts(tx: Reader, rows: Raw[]): Promise<void> {
+  const inPieces = rows.filter(p => p.body_storage === 'segmented');
+  const texts = await pieces(tx, inPieces.map(p => ({ page: n(p.id), generation: n(p.body_generation), bytes: n(p.body_bytes) })));
+  for (const [i, p] of inPieces.entries()) {
+    const text = texts[i];
+    if (!text) throw opError('internal_error', `The text of ${s(p.source_id)}/${s(p.slug)} is stored in pieces and one is missing, so nothing after it was copied.`, 'Run gbrain doctor on the Postgres brain, then the copy again.');
+    p.compiled_truth = text.truth; p.timeline = text.timeline;
+  }
+}
+/** Nothing but the page itself, or one that it was made from, closes it. */
+export const mayOpen = () => `(${accessAllowedSql('p', [])} AND ${rederiveHiddenSql('pages', 'p')})`;
+/** Closed only with a page that it was made from. */
+const isMadeFrom = (p: Raw) => p.private === true && p.may_open === true && !saysPrivate(p) && ![s(p.compiled_truth), s(p.timeline)].some(remoteReadCuts);
+/** Those of these pages that are closed only with a page they were made from. */
+export async function madeFromOthers(tx: BrainEngine, ids: readonly number[]): Promise<Set<number>> {
+  const all = new Set<number>();
+  for (let at = 0; at < ids.length; at += 100) {
+    const rows = (await tx.executeRaw<Raw>(`SELECT p.id, p.source_id, p.slug, p.frontmatter::text AS frontmatter, p.compiled_truth, p.timeline, p.body_storage, p.body_generation, p.body_bytes, true AS private, true AS may_open
+      FROM pages p WHERE p.id = ANY($1::int[]) AND NOT ${openPage('p')} AND ${mayOpen()}`, [ids.slice(at, at + 100)])).filter(p => !saysPrivate(p));
+    await wholeTexts(tx, rows);
+    for (const p of rows.filter(isMadeFrom)) all.add(n(p.id));
+  }
+  return all;
+}
+/** Whether the page says itself that it's private, and not only another one that it was made from. */
+function saysPrivate(p: Raw): boolean {
+  const said: unknown = JSON.parse(fieldsOf(p));
+  return !isPlainObject(said) || isPrivacyPrivatePage({ frontmatter: said });
+}
 const fieldsOf = (row: Raw) => exactNumbers(s(row.frontmatter) || '{}');
 const isPlainObject = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -461,23 +491,20 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
   const read = (sql: string) => tx.executeRaw<Raw>(sql, [ids]);
   // The other side has one word for a page nobody finds: deleted. When it really was, if it was, is in `kept`.
   const rows = await read(`SELECT p.id, p.source_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter::text AS frontmatter, p.content_hash, p.knowledge_revision::text AS revision,
-      p.trust_tier, ${time(`COALESCE(p.deleted_at, CASE WHEN NOT ${pageShown(policy)} THEN p.updated_at END)`)} AS deleted_at, ${time('p.created_at')} AS created_at, ${time('p.updated_at')} AS updated_at, NOT ${pageShown(policy)} AS hidden, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private,
+      p.trust_tier, ${time(`COALESCE(p.deleted_at, CASE WHEN NOT ${pageShown(policy)} THEN p.updated_at END)`)} AS deleted_at, ${time('p.created_at')} AS created_at, ${time('p.updated_at')} AS updated_at, NOT ${pageShown(policy)} AS hidden, p.body_storage, p.body_generation, p.body_bytes, NOT ${openPage('p')} AS private, ${mayOpen()} AS may_open,
       (to_jsonb(p) - ARRAY['compiled_truth', 'timeline', 'search_vector'])::text AS row FROM pages p WHERE p.id = ANY($1::int[]) ORDER BY p.id`);
+  await wholeTexts(tx, rows);
+  // The other side works out itself what is closed with the page it was made from, and opens it with that one again. So it gets no mark, and is cut as an open page is.
+  const madeFrom = new Set(rows.filter(isMadeFrom).map(p => n(p.id)));
+  for (const p of rows) if (madeFrom.has(n(p.id))) p.private = false;
   const isOpen = new Map(rows.map(p => [n(p.id), p.private !== true && !closed.has(s(p.source_id))]));
-  const inPieces = rows.filter(p => p.body_storage === 'segmented');
-  const texts = await pieces(tx, inPieces.map(p => ({ page: n(p.id), generation: n(p.body_generation), bytes: n(p.body_bytes) })));
-  for (const [i, p] of inPieces.entries()) {
-    const text = texts[i];
-    if (!text) throw opError('internal_error', `The text of ${s(p.source_id)}/${s(p.slug)} is stored in pieces and one is missing, so nothing after it was copied.`, 'Run gbrain doctor on the Postgres brain, then the copy again.');
-    p.compiled_truth = text.truth; p.timeline = text.timeline;
-  }
   for (const p of rows) Object.assign(p, await withoutForgotten(tx, p));
   const tags = group(await read(`SELECT page_id, tag FROM tags WHERE page_id = ANY($1::int[]) ORDER BY page_id, tag`), 'page_id');
   const names = group(await read(`WITH RECURSIVE was AS (
       SELECT p.id, p.source_id, h.old_slug AS slug FROM pages p JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[])
       UNION SELECT w.id, w.source_id, h.old_slug FROM was w JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (w.source_id, w.slug)
         WHERE NOT EXISTS (SELECT 1 FROM pages o WHERE (o.source_id, o.slug) = (w.source_id, w.slug)))
-    SELECT id, slug, true AS moved FROM was WHERE NOT EXISTS (SELECT 1 FROM pages o WHERE (o.source_id, o.slug) = (was.source_id, was.slug))
+    SELECT id, slug, true AS moved FROM was
     UNION SELECT p.id, a.alias_slug, false FROM pages p JOIN slug_aliases a ON (a.source_id, a.canonical_slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[])
     UNION SELECT p.id, a.alias_norm, false FROM pages p JOIN page_aliases a ON (a.source_id, a.slug) = (p.source_id, p.slug) WHERE p.id = ANY($1::int[]) ORDER BY 1, 3, 2`), 'id');
   const chunks = group(await read(`SELECT cc.page_id, cc.chunk_text, cc.chunk_source, ${safeChunksFilter('p')} AS sealed, ${servedTextProjectionFilter('p')} AS served, p.slug, p.source_id, (to_jsonb(cc) - ARRAY['chunk_text', 'search_vector', 'embedding_image', 'embedding_multimodal', '${seen.column.name}'])::text AS row,
@@ -519,7 +546,8 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
   for (const p of rows) {
     const id = n(p.id), own = files?.get(id);
     const everybody = isOpen.get(id) === true;
-    if (p.hidden) sent.hidden_pages++; else if (p.private) sent.private_pages++;
+    const isMadeFrom = madeFrom.has(id);
+    if (p.hidden) sent.hidden_pages++; else if (p.private || isMadeFrom) sent.private_pages++;
     const [truth, timeline] = [s(p.compiled_truth), s(p.timeline)];
     const passages = (chunks.get(id) ?? []).map((c): Raw & { shown: string } => ({ ...c, shown: c.served === true ? s(c.chunk_text) : '' }));
     // Search in Postgres shows nobody a passage of an older text.
@@ -574,7 +602,7 @@ async function pages(tx: Reader, seen: Survey, ids: number[], closed: ReadonlySe
     const claims = (takes.get(id) ?? []).filter(t => mayGo('takes', t));
     const filed = p.deleted_at || own?.how === 'in_git' ? undefined : await fileOf(tx, p, (tags.get(id) ?? []).map(t => s(t.tag)), new Set(claims.filter(t => t.open === true).map(t => n(t.row_num))));
     all.push({
-      id, open: everybody && !p.deleted_at, private: p.private === true,
+      id, open: everybody && !isMadeFrom && !p.deleted_at, private: p.private === true, ...(isMadeFrom ? { made_from: true } : {}),
       page: { ...filled({ source: p.source_id, slug: p.slug, kind: p.type, title: p.title, content_hash: p.content_hash, revision: p.revision, trust: p.trust_tier, deleted_at: p.deleted_at, created_at: p.created_at, updated_at: p.updated_at }),
         other_names: (names.get(id) ?? []).map(o => ({ slug: s(o.slug), moved: o.moved === true })), frontmatter: fieldsOf(p), kept: kept(p.row, beside.get(id)) },
       // Git would get it without its private rows, and after the way back a sync of that file would end those facts. So the file waits in its folder as it is.

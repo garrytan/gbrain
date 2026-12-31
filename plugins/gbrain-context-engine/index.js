@@ -16571,6 +16571,80 @@ var init_volunteer = __esm(() => {
   VOLUNTEER_STATS_NOTE = 'approximate: "used" = pages.last_retrieved_at > volunteered_at. The 5-min ' + "last-retrieved throttle causes false negatives; unrelated reads of the same " + "page cause false positives.";
 });
 
+// src/core/database-target.ts
+import { createHash as createHash4 } from "node:crypto";
+function databaseTarget(databaseUrl, env = {}) {
+  let url;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    url = null;
+  }
+  const host = url?.hostname || env.PGHOST || "";
+  if (!url || /,|%2c/i.test(host))
+    return { protocol: "unparsed", host: sha256([databaseUrl, ...["PGHOST", "PGPORT", "PGDATABASE", "PGUSERNAME", "PGUSER"].map((name) => env[name] ?? "")].join("\x00")), port: "", database: "", user: "", params: "" };
+  const params = Object.fromEntries([...url.searchParams].filter(([key]) => !DRIVER_URL_PARAMS.has(key)));
+  const byName = Object.entries(params).sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  const user = decodeURIComponent(url.username) || env.PGUSERNAME || env.PGUSER || "";
+  return {
+    protocol: url.protocol === "postgres:" ? "postgresql:" : url.protocol,
+    host: /\/|%2f/i.test(host) ? host : host.toLowerCase(),
+    port: url.port || env.PGPORT || "5432",
+    database: url.pathname.length > 1 ? url.pathname : `/${env.PGDATABASE || user}`,
+    user,
+    params: new URLSearchParams(byName).toString()
+  };
+}
+function databaseIdentity(databaseUrl, env = {}) {
+  let target;
+  try {
+    target = databaseTarget(databaseUrl.trim(), env);
+  } catch {
+    return null;
+  }
+  if (target.protocol !== "postgresql:")
+    return null;
+  const params = new URLSearchParams(target.params);
+  params.delete("password");
+  return JSON.stringify([target.host || "localhost", POOLER_HOST.test(target.host) ? "pooler" : target.port, target.user, target.database, params.toString()]);
+}
+var DRIVER_URL_PARAMS, POOLER_HOST, sha256 = (value) => createHash4("sha256").update(value).digest("hex");
+var init_database_target = __esm(() => {
+  DRIVER_URL_PARAMS = new Set([
+    "prepare",
+    "application_name",
+    "connect_timeout",
+    "idle_timeout",
+    "max_lifetime",
+    "max",
+    "max_pipeline",
+    "transaction_pipeline",
+    "inflight_timeout",
+    "inflight_max",
+    "inflight_grace",
+    "backoff",
+    "keep_alive",
+    "debug",
+    "fetch_types",
+    "publications",
+    "sslnegotiation",
+    "target_session_attrs",
+    "pgbouncer",
+    "connection_limit",
+    "pool_timeout",
+    "ssl",
+    "sslmode",
+    "sslrootcert",
+    "ssl_min_protocol_version",
+    "channel_binding",
+    "allow_md5_auth",
+    "statement_timeout",
+    "lock_timeout",
+    "idle_in_transaction_session_timeout"
+  ]);
+  POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
+});
+
 // gbrain-openclaw-slim-stub:native-lock
 function tryAcquireNativeLock() {
   return null;
@@ -16592,7 +16666,7 @@ function windowsPipeName(path) {
 }
 
 // src/core/context/ipc-path.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync3, mkdirSync as mkdirSync2, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { basename as basename4, dirname as dirname4, join as join10, resolve as resolve2, win32 } from "node:path";
@@ -16631,7 +16705,7 @@ function localIpcSocketPath(legacyPath) {
   if (Buffer.byteLength(canonical) <= UNIX_SOCKET_PATH_MAX_BYTES) {
     return Buffer.byteLength(legacyPath) <= UNIX_SOCKET_PATH_MAX_BYTES ? legacyPath : canonical;
   }
-  const digest = createHash4("sha256").update(canonical).digest("hex");
+  const digest = createHash5("sha256").update(canonical).digest("hex");
   const path = join10(systemRoot(), `gbi-${uid()}-${digest}`, "s");
   if (Buffer.byteLength(path) > UNIX_SOCKET_PATH_MAX_BYTES)
     throw new Error("Local IPC fallback exceeds the Unix socket path budget.");
@@ -16649,7 +16723,7 @@ function windowsLocalIpcSocketPath(legacyPath, profileDir, canonical) {
   if (!kind)
     return legacyPath;
   const dataDir = win32.dirname(canonical(legacyPath)).toLowerCase();
-  const key = createHash4("sha256").update(dataDir).digest("hex").slice(0, 12);
+  const key = createHash5("sha256").update(dataDir).digest("hex").slice(0, 12);
   return win32.join(profileDir, ".gbrain", "run", `${kind}-${key}.sock`);
 }
 function fallback(path) {
@@ -16743,6 +16817,7 @@ __export(exports_resolve_ipc, {
   CONTEXT_PACK_CLIENT_TIMEOUT_MS: () => CONTEXT_PACK_CLIENT_TIMEOUT_MS,
   CONTEXT_PACK_SERVER_BUDGET_MS: () => CONTEXT_PACK_SERVER_BUDGET_MS,
   CORE_ONLY_SERVER_BUDGET_MS: () => CORE_ONLY_SERVER_BUDGET_MS,
+  IPC_NAMINGS: () => IPC_NAMINGS,
   IPC_UNAVAILABLE: () => IPC_UNAVAILABLE,
   POLICY_HOOK_CLIENT_TIMEOUT_MS: () => POLICY_HOOK_CLIENT_TIMEOUT_MS,
   REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS: () => REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS,
@@ -16759,6 +16834,7 @@ __export(exports_resolve_ipc, {
   ensureIpcSecret: () => ensureIpcSecret,
   ensureIpcSecretForConfig: () => ensureIpcSecretForConfig,
   hookBudgetsForConfig: () => hookBudgetsForConfig,
+  hookIpcForConfig: () => hookIpcForConfig,
   hookResolveSocketForConfig: () => hookResolveSocketForConfig,
   ipcRunDir: () => ipcRunDir,
   ipcSecretPath: () => ipcSecretPath,
@@ -16783,7 +16859,7 @@ __export(exports_resolve_ipc, {
   startResolveIpcServer: () => startResolveIpcServer
 });
 import net from "node:net";
-import { createHash as createHash5, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash as createHash6, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   existsSync as existsSync10,
   unlinkSync,
@@ -16800,7 +16876,10 @@ function ipcRunDir() {
   return join11(configDir(), "run");
 }
 function hash12(value) {
-  return createHash5("sha256").update(value).digest("hex").slice(0, 12);
+  return createHash6("sha256").update(value).digest("hex").slice(0, 12);
+}
+function postgresKey(databaseUrl, naming) {
+  return hash12((naming === "database" ? databaseIdentity(databaseUrl, processEnv()) : null) ?? databaseUrl);
 }
 function isLoopbackHost(host) {
   const h = host.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
@@ -16883,7 +16962,7 @@ function validLocalIpcDataDir(cfg) {
     return null;
   return trimmed;
 }
-function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId) {
+function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId, naming = "database") {
   if (!cfg)
     return null;
   if (cfg.engine === "pglite") {
@@ -16892,23 +16971,40 @@ function resolveSocketPathForConfig(cfg, kind = "resolve", sourceId) {
   }
   if (cfg.engine === "postgres" && typeof cfg.database_url === "string" && cfg.database_url) {
     const sourceKey = kind !== "persistence" && sourceId ? `-${hash12(sourceId)}` : "";
-    return localIpcSocketPath(join11(ipcRunDir(), `${kind}-${hash12(cfg.database_url)}${sourceKey}.sock`));
+    return localIpcSocketPath(join11(ipcRunDir(), `${kind}-${postgresKey(cfg.database_url, naming)}${sourceKey}.sock`));
   }
   if (isRustNext(cfg) && cfg.database_path && kind === "resolve")
     return localIpcSocketPath(join11(ipcRunDir(), `resolve-${hash12(cfg.database_path)}.sock`));
   return null;
 }
-async function hookResolveSocketForConfig(cfg, sourceId, opts = {}) {
+async function hookIpcForConfig(cfg, sourceId, opts = {}) {
   const legacy = resolveSocketPathForConfig(cfg);
-  const keyed = resolveSocketPathForConfig(cfg, "resolve", sourceId || "default");
-  if (!legacy || !keyed || keyed === legacy)
-    return legacy;
-  if (await socketHasLiveListener(keyed))
-    return keyed;
-  const read = opts.delegation ? null : resolveSocketPathForConfig(cfg, "read", sourceId || "default");
-  return read && await socketHasLiveListener(read) ? read : legacy;
+  if (!legacy)
+    return null;
+  const secret = (naming) => readIpcSecretForConfig(cfg, naming);
+  if (cfg?.engine === "postgres") {
+    const source = sourceId || "default";
+    const tiers = [
+      (naming) => resolveSocketPathForConfig(cfg, "resolve", source, naming),
+      ...opts.delegation ? [] : [(naming) => resolveSocketPathForConfig(cfg, "read", source, naming)],
+      (naming) => resolveSocketPathForConfig(cfg, "resolve", undefined, naming)
+    ];
+    for (const tier of tiers) {
+      for (const naming of IPC_NAMINGS) {
+        const socket = tier(naming);
+        if (socket && await socketHasLiveListener(socket))
+          return { socket, secret: secret(naming) };
+      }
+    }
+  }
+  const own = secret("database");
+  const old = own ? null : secret("url-text");
+  return old ? { socket: resolveSocketPathForConfig(cfg, "resolve", undefined, "url-text") ?? legacy, secret: old } : { socket: legacy, secret: own };
 }
-function ipcSecretPathForConfig(cfg) {
+async function hookResolveSocketForConfig(cfg, sourceId, opts = {}) {
+  return (await hookIpcForConfig(cfg, sourceId, opts))?.socket ?? null;
+}
+function ipcSecretPathForConfig(cfg, naming = "database") {
   if (!cfg)
     return null;
   if (cfg.engine === "pglite") {
@@ -16916,20 +17012,20 @@ function ipcSecretPathForConfig(cfg) {
     return dir ? ipcSecretPath(dir) : null;
   }
   if (cfg.engine === "postgres" && typeof cfg.database_url === "string" && cfg.database_url) {
-    return join11(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
+    return join11(ipcRunDir(), `secret-${postgresKey(cfg.database_url, naming)}`);
   }
   if (isRustNext(cfg) && cfg.database_path)
     return join11(ipcRunDir(), `secret-${hash12(cfg.database_path)}`);
   return null;
 }
-function ensureIpcSecretForConfig(cfg) {
-  const p = ipcSecretPathForConfig(cfg);
+function ensureIpcSecretForConfig(cfg, naming = "database") {
+  const p = ipcSecretPathForConfig(cfg, naming);
   if (!p)
     return null;
   return ensureIpcSecretAtPath(p);
 }
-function readIpcSecretForConfig(cfg) {
-  const p = ipcSecretPathForConfig(cfg);
+function readIpcSecretForConfig(cfg, naming = "database") {
+  const p = ipcSecretPathForConfig(cfg, naming);
   if (!p)
     return null;
   try {
@@ -17433,13 +17529,15 @@ function probeSocketOwner(socketPath) {
     }
   });
 }
-var SOCK_NAME = ".gbrain-resolve.sock", SECRET_NAME = ".gbrain-ipc-secret", CLIENT_TIMEOUT_MS = 250, TURN_CONTEXT_CLIENT_TIMEOUT_MS = 600, TURN_CONTEXT_SERVER_BUDGET_MS = 400, REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS = 1200, REMOTE_TURN_CONTEXT_CLIENT_TIMEOUT_MS = 1500, CONTEXT_PACK_CLIENT_TIMEOUT_MS = 1000, CONTEXT_PACK_SERVER_BUDGET_MS = 600, CORE_ONLY_SERVER_BUDGET_MS = 2500, REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS = 1800, REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS = 2400, SYNC_START_CLIENT_TIMEOUT_MS = 1500, SYNC_STATUS_CLIENT_TIMEOUT_MS = 1000, SYNC_ABORT_CLIENT_TIMEOUT_MS = 1000, SWEEP_START_CLIENT_TIMEOUT_MS = 1500, SWEEP_STATUS_CLIENT_TIMEOUT_MS = 1000, POLICY_HOOK_CLIENT_TIMEOUT_MS = 2000, MAX_MSG_BYTES, IPC_UNAVAILABLE, processEnv = () => process.env;
+var SOCK_NAME = ".gbrain-resolve.sock", SECRET_NAME = ".gbrain-ipc-secret", CLIENT_TIMEOUT_MS = 250, TURN_CONTEXT_CLIENT_TIMEOUT_MS = 600, TURN_CONTEXT_SERVER_BUDGET_MS = 400, REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS = 1200, REMOTE_TURN_CONTEXT_CLIENT_TIMEOUT_MS = 1500, CONTEXT_PACK_CLIENT_TIMEOUT_MS = 1000, CONTEXT_PACK_SERVER_BUDGET_MS = 600, CORE_ONLY_SERVER_BUDGET_MS = 2500, REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS = 1800, REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS = 2400, SYNC_START_CLIENT_TIMEOUT_MS = 1500, SYNC_STATUS_CLIENT_TIMEOUT_MS = 1000, SYNC_ABORT_CLIENT_TIMEOUT_MS = 1000, SWEEP_START_CLIENT_TIMEOUT_MS = 1500, SWEEP_STATUS_CLIENT_TIMEOUT_MS = 1000, POLICY_HOOK_CLIENT_TIMEOUT_MS = 2000, MAX_MSG_BYTES, IPC_UNAVAILABLE, IPC_NAMINGS, processEnv = () => process.env;
 var init_resolve_ipc = __esm(() => {
+  init_database_target();
   init_config();
   init_pglite_path_inspect();
   init_ipc_path();
   MAX_MSG_BYTES = 256 * 1024;
   IPC_UNAVAILABLE = Symbol("ipc-unavailable");
+  IPC_NAMINGS = ["database", "url-text"];
 });
 
 // src/core/context/load-warning.ts
@@ -18059,7 +18157,7 @@ var init_hardened_git = __esm(() => {
 });
 
 // src/core/persistence/root-registry.ts
-import { createHash as createHash6, randomUUID } from "node:crypto";
+import { createHash as createHash7, randomUUID } from "node:crypto";
 import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync4, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync5, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { basename as basename5, dirname as dirname7, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
 function registryDirectory() {
@@ -18150,7 +18248,7 @@ function managedRootMarkerFor(path) {
 function* coveringRootMarkers(path) {
   let current = canonicalFilesystemPath(path);
   for (;; ) {
-    const reservation = join12(dirname7(current), `.gbrain-owner-${createHash6("sha256").update(current).digest("hex")}.json`);
+    const reservation = join12(dirname7(current), `.gbrain-owner-${createHash7("sha256").update(current).digest("hex")}.json`);
     if (markerExists(reservation))
       yield { root: current, marker: reservation, kind: "reservation" };
     if (existsSync11(current) && statSync3(current).isDirectory()) {
@@ -20823,7 +20921,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     const finalWithoutProof = "c=" + state.cbindInput + ",r=" + res.r;
     const auth = state.clientFirstBare + "," + serverFirst + "," + finalWithoutProof;
     state.serverSignature = (await hmac(await hmac(saltedPassword, "Server Key"), auth)).toString("base64");
-    const payload = finalWithoutProof + ",p=" + xor(clientKey, Buffer.from(await hmac(await sha256(clientKey), auth))).toString("base64");
+    const payload = finalWithoutProof + ",p=" + xor(clientKey, Buffer.from(await hmac(await sha2562(clientKey), auth))).toString("base64");
     if (socket === peer && !peer.destroyed && scram === state)
       write(bytes_default().p().str(payload).end());
   }
@@ -21150,7 +21248,7 @@ function md5(x) {
 function hmac(key, x) {
   return crypto.createHmac("sha256", key).update(x).digest();
 }
-function sha256(x) {
+function sha2562(x) {
   return crypto.createHash("sha256").update(x).digest();
 }
 function xor(a, b) {
@@ -24933,9 +25031,9 @@ __export(exports_brain_ref, {
   brainRefFor: () => brainRefFor,
   readBrainRef: () => readBrainRef
 });
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 function brainRefFor(brainId) {
-  return createHash9("sha256").update(`${DOMAIN}\x00${brainId}`).digest("hex").slice(0, 16);
+  return createHash10("sha256").update(`${DOMAIN}\x00${brainId}`).digest("hex").slice(0, 16);
 }
 async function readBrainRef(engine) {
   const id = await engine.readPersistenceBrainId();
@@ -25136,7 +25234,7 @@ var init_eval_capture_scrub = __esm(() => {
 });
 
 // src/core/context/sensitivity-scan.ts
-import { createHash as createHash10 } from "crypto";
+import { createHash as createHash11 } from "crypto";
 import { existsSync as existsSync15, readFileSync as readFileSync14 } from "fs";
 import { join as join16 } from "path";
 function loadAllowlistStrict(workspaceRoot) {
@@ -25176,7 +25274,7 @@ function loadSensitivityConfig(opts = {}) {
   return { allowlist, blocklistRe, patterns };
 }
 function fingerprintValue(value) {
-  const fullHex = createHash10("sha256").update(value).digest("hex");
+  const fullHex = createHash11("sha256").update(value).digest("hex");
   return { fingerprint: `sha256:${fullHex.slice(0, 16)}`, fullHex };
 }
 function pushUnlessAllowed(out, family, value, allowlist) {
@@ -25284,7 +25382,7 @@ __export(exports_core_memory, {
   toCorePage: () => toCorePage,
   validateCoreConfigValue: () => validateCoreConfigValue
 });
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 function isCoreFrontmatter(frontmatter) {
   return !!frontmatter && typeof frontmatter === "object" && frontmatter.always_load === true;
 }
@@ -25356,7 +25454,7 @@ function orderCorePages(pages) {
   return [...pages].sort((a, b) => (a.source_id === "default" ? 0 : 1) - (b.source_id === "default" ? 0 : 1) || a.source_id.localeCompare(b.source_id) || a.priority - b.priority || a.slug.localeCompare(b.slug));
 }
 function coreRevision(pages, maxChars) {
-  const h = createHash11("sha256");
+  const h = createHash12("sha256");
   h.update(`v${CORE_RENDER_VERSION}|${maxChars}`);
   for (const p of orderCorePages(pages))
     h.update(`
@@ -25602,12 +25700,12 @@ __export(exports_compiled_withdrawal_digest, {
   readCoreWithdrawalDigest: () => readCoreWithdrawalDigest,
   readWorldLedgerForConfirmation: () => readWorldLedgerForConfirmation
 });
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 function compareUtf8Bytes(a, b) {
   return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 function blockContentSha256(block) {
-  return `sha256:${createHash12("sha256").update(block, "utf8").digest("hex")}`;
+  return `sha256:${createHash13("sha256").update(block, "utf8").digest("hex")}`;
 }
 function dedupeWithdrawalRefs(refs) {
   const seen = new Map;
@@ -25620,7 +25718,7 @@ function dedupeWithdrawalRefs(refs) {
 }
 function computeCompiledWithdrawalDigest(rows) {
   const sorted = [...rows].sort((a, b) => compareUtf8Bytes(a.kind, b.kind) || compareUtf8Bytes(a.source_id, b.source_id) || compareUtf8Bytes(a.subject, b.subject) || compareUtf8Bytes(a.fact_hash, b.fact_hash));
-  const hash = createHash12("sha256");
+  const hash = createHash13("sha256");
   hash.update(COMPILED_WITHDRAWAL_FP_DOMAIN);
   for (const row of sorted) {
     for (const part of [row.kind, row.source_id, row.subject, row.fact_hash]) {
@@ -25635,7 +25733,7 @@ function computeCompiledWithdrawalDigest(rows) {
 }
 function computeCoreWithdrawalDigest(rows) {
   const sorted = [...rows].sort((a, b) => compareUtf8Bytes(a.kind, b.kind) || compareUtf8Bytes(a.source_id, b.source_id) || compareUtf8Bytes(a.subject, b.subject) || compareUtf8Bytes(a.fact_hash, b.fact_hash));
-  const hash = createHash12("sha256");
+  const hash = createHash13("sha256");
   hash.update(CORE_WITHDRAWAL_FP_DOMAIN);
   for (const row of sorted) {
     for (const part of [row.kind, row.source_id, row.subject, row.fact_hash]) {
@@ -25774,13 +25872,13 @@ function claimMatchesWithdrawalHashes(claim, hashes) {
   if (hashes.size === 0 || !claim)
     return false;
   const v1Text = claim.trim().toLowerCase().replace(/\s+/g, " ");
-  const v2Hash = createHash12("sha256").update(normalizeLoweredClaim(v1Text)).digest("hex");
+  const v2Hash = createHash13("sha256").update(normalizeLoweredClaim(v1Text)).digest("hex");
   if (hashes.has(v2Hash))
     return true;
-  const v1Hash = createHash12("sha256").update(v1Text).digest("hex");
+  const v1Hash = createHash13("sha256").update(v1Text).digest("hex");
   if (hashes.has(v1Hash))
     return true;
-  const rawHash = createHash12("sha256").update(claim).digest("hex");
+  const rawHash = createHash13("sha256").update(claim).digest("hex");
   return hashes.has(rawHash);
 }
 function activeWorldFenceClaims(text) {
@@ -26392,7 +26490,7 @@ var init_contract2 = __esm(() => {
 });
 
 // src/core/context/corpus-marks.ts
-import { createHash as createHash16, randomInt } from "node:crypto";
+import { createHash as createHash17, randomInt } from "node:crypto";
 import { constants as constants3, copyFileSync, lstatSync as lstatSync7, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
 function isOwnMark(path) {
   try {
@@ -26435,7 +26533,7 @@ function copyToFreeName(file, copy) {
 }
 function keepCopy(file, label) {
   const bytes = readFileSync16(file);
-  const stem = `${file}.${label}-${createHash16("sha256").update(bytes).digest("hex").slice(0, 12)}`;
+  const stem = `${file}.${label}-${createHash17("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
     if (copyToFreeName(file, copy))
@@ -26862,7 +26960,7 @@ var init_claude_code_jsonl = __esm(() => {
 });
 
 // src/core/voice-ref/identity.ts
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 function isVoiceRef(value) {
   return typeof value === "string" && VOICE_REF_RE.test(value);
 }
@@ -26978,7 +27076,7 @@ function makeVoiceRef(origin) {
     topic_id: parsed.topic_id ?? null,
     message_id: parsed.message_id
   });
-  return VOICE_REF_PREFIX + createHash17("sha256").update(canonical).digest("hex");
+  return VOICE_REF_PREFIX + createHash18("sha256").update(canonical).digest("hex");
 }
 function readCandidateOrigins(source) {
   const out = [];
@@ -27561,7 +27659,7 @@ var init_agent_noise_scrubber = __esm(() => {
 });
 
 // src/core/context/corpus-turns.ts
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 function parseCorpusTurns(raw) {
   const starts = [];
   if (raw.startsWith(`[user]
@@ -27604,7 +27702,7 @@ function parseCorpusTurns(raw) {
     const rawBody = span.slice(header.length);
     const body = (role === "user" ? stripPastedContent(rawBody).text : rawBody).trim();
     const start = bytes(from);
-    turns.push({ role, start, end: bytes(to), sha256: sha2562(span.trimEnd()), header, body });
+    turns.push({ role, start, end: bytes(to), sha256: sha2563(span.trimEnd()), header, body });
   };
   const firstAt = starts.length ? starts[0].at : raw.length;
   if (firstAt > 0) {
@@ -27617,7 +27715,7 @@ function parseCorpusTurns(raw) {
   }
   return turns;
 }
-var sha2562 = (text) => createHash18("sha256").update(text).digest("hex");
+var sha2563 = (text) => createHash19("sha256").update(text).digest("hex");
 var init_corpus_turns = __esm(() => {
   init_pasted_content();
 });
@@ -27694,7 +27792,7 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync6, statSync as statSync7 } from "node:fs";
 import { basename as basename7, join as join20 } from "node:path";
 function safeIdComponent(id) {
@@ -27702,7 +27800,7 @@ function safeIdComponent(id) {
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash19("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash20("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
@@ -27903,7 +28001,7 @@ function readOpenclawEventsTail(events, opts = {}) {
 }
 function openclawEventKey(entry) {
   const { id, timestamp } = entry;
-  return typeof id === "string" && id ? createHash19("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
+  return typeof id === "string" && id ? createHash20("sha256").update(JSON.stringify([id, timestamp ?? null])).digest("hex").slice(0, 16) : null;
 }
 function mapOpenclawEntries(entries, library) {
   const turns = [];
@@ -28755,7 +28853,7 @@ var init_corpus_source = __esm(() => {
 });
 
 // src/core/context/seat.ts
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 import { readFileSync as readFileSync21, realpathSync as realpathSync8 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { basename as basename10, dirname as dirname13, join as join23, resolve as resolve9 } from "node:path";
@@ -28796,7 +28894,7 @@ function homeSeat(dir) {
   } catch {
     real = resolve9(dir);
   }
-  return `home-${createHash20("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+  return `home-${createHash21("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
 function resolveSeat(opts) {
   const raw = opts.env.GBRAIN_SEAT;
@@ -28855,7 +28953,7 @@ var init_seat = __esm(() => {
 });
 
 // src/core/context/hook-heartbeat.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync6, constants as constants5, mkdirSync as mkdirSync12, openSync as openSync6, readFileSync as readFileSync22, readSync as readSync6, renameSync as renameSync6, rmSync as rmSync8, statSync as statSync10, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join24 } from "node:path";
@@ -29076,7 +29174,7 @@ async function lastReceiptMatches(sessionId, contentHash) {
   return false;
 }
 function memorableDisclosureSha256() {
-  return createHash21("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+  return createHash22("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
 }
 async function readMemorableConsent() {
   try {
@@ -29797,7 +29895,7 @@ __export(exports_capture_consent, {
   gateCorpusFile: () => gateCorpusFile,
   recordCaptureIfOff: () => recordCaptureIfOff
 });
-import { createHash as createHash22 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 import { readFileSync as readFileSync23, readdirSync as readdirSync7, realpathSync as realpathSync9 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename as basename11, dirname as dirname14, join as join25 } from "node:path";
@@ -29807,7 +29905,7 @@ function brainIdentity() {
   try {
     resolved = realpathSync9(dir);
   } catch {}
-  return createHash22("sha256").update(resolved).digest("hex").slice(0, 24);
+  return createHash23("sha256").update(resolved).digest("hex").slice(0, 24);
 }
 function readRecord(path) {
   let raw;
@@ -29861,7 +29959,7 @@ function recordCaptureIfOff(cfg, file, text, source, said = []) {
   const brain = brainIdentity();
   const path = captureOffRecordPath(file, brain);
   const saved = parseCorpusTurns(text).map((t) => t.sha256);
-  const spoken = said.map((t) => createHash22("sha256").update(toCorpusText([t]).trimEnd()).digest("hex"));
+  const spoken = said.map((t) => createHash23("sha256").update(toCorpusText([t]).trimEnd()).digest("hex"));
   let captured = [...saved, ...spoken];
   if (!fileCaptureIsOff(cfg)) {
     const off = sessionOffTurns(file, brain);
@@ -29950,7 +30048,7 @@ import { join as join26 } from "path";
 init_config();
 init_reflex();
 init_resolve_ipc();
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync12, rmSync as rmSync2, statSync as statSync4, utimesSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join15 } from "node:path";
 
@@ -30039,12 +30137,12 @@ async function readLibraryAccessDigests(exec) {
 }
 
 // src/core/libraries/access-stamp.ts
-import { createHash as createHash7, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash8, randomBytes as randomBytes2 } from "node:crypto";
 var NONCE_CHARS = 8;
 var HASH_CHARS = 12;
 var accessDigestsFor = (access, slug) => [...new Set(["", slug].flatMap((scope) => Object.hasOwn(access, scope) ? access[scope] : []))];
 function libraryAccessStamp(access, slug, nonce = randomBytes2(NONCE_CHARS / 2).toString("hex")) {
-  return nonce + createHash7("sha256").update(`${nonce} ${accessDigestsFor(access, slug).sort().join(" ")}`).digest("hex").slice(0, HASH_CHARS);
+  return nonce + createHash8("sha256").update(`${nonce} ${accessDigestsFor(access, slug).sort().join(" ")}`).digest("hex").slice(0, HASH_CHARS);
 }
 var isAccessStamp = (entry) => entry.length === NONCE_CHARS + HASH_CHARS;
 var accessStampHolds = (stamp, access, slug) => libraryAccessStamp(access, slug, stamp.slice(0, NONCE_CHARS)) === stamp;
@@ -30425,8 +30523,7 @@ async function readLibrarySlugsForHost({ access } = { access: false }) {
     const cfg = loadConfig();
     const member = process.env.GBRAIN_ENFORCED_MEMBER;
     const enforced = member === undefined ? {} : { enforcedMember: member };
-    const secret = readIpcSecretForConfig(cfg);
-    const socket = secret ? await hookResolveSocketForConfig(cfg, process.env.GBRAIN_SOURCE) : null;
+    const { socket, secret } = await hookIpcForConfig(cfg, process.env.GBRAIN_SOURCE) ?? {};
     if (secret && socket) {
       const res = await requestContextPack(socket, { secret, librarySlugsOnly: true, ...access ? { libraryAccess: true } : {}, ...enforced });
       if (res !== IPC_UNAVAILABLE && "ok" in res && res.ok && res.block?.librarySlugs)
@@ -30456,7 +30553,7 @@ function createLibraryPromptGate(deps = {}) {
   const readSlugs = deps.readSlugs ?? readLibrarySlugsForHost;
   const dir = deps.dir ?? (() => gbrainPath("library-sessions"));
   const now = deps.now ?? Date.now;
-  const sessionDir = (sessionId) => join15(dir(), createHash8("sha256").update(sessionId).digest("hex").slice(0, 32));
+  const sessionDir = (sessionId) => join15(dir(), createHash9("sha256").update(sessionId).digest("hex").slice(0, 32));
   const seenHere = new Map;
   const save = (sessionId, slug, fact, at) => {
     const name = `${slug}.${fact}.${at === null ? "unknown" : Math.max(0, Math.floor(at))}`;
@@ -31291,7 +31388,7 @@ init_envelope_markers();
 init_session_mark();
 
 // src/core/context/folding-format.ts
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import { isAbsolute as isAbsolute9 } from "node:path";
 var FOLD_INDEX_VERSION = 1;
 var FOLD_ID_RE = /^f([1-9]\d{0,7})$/;
@@ -31353,7 +31450,7 @@ function foldingOptionsFromPluginConfig(pluginConfig) {
   return hasAny ? out : undefined;
 }
 function shortHash(value, len = 12) {
-  return createHash13("sha256").update(value).digest("hex").slice(0, len);
+  return createHash14("sha256").update(value).digest("hex").slice(0, len);
 }
 function contentKey(callKey, bodyHash) {
   return `${callKey}\x00${bodyHash}`;
@@ -33351,7 +33448,7 @@ function classifyCompactOwnerScope(opts) {
 
 // src/core/context/turn-tail.ts
 init_config();
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 
 // src/core/context/withdrawal-version.ts
 var withdrawalVersion = 0;
@@ -33808,9 +33905,9 @@ class TurnMemory {
 function deriveTurnMemoryBrainPartition(params) {
   const cfg = params.config;
   const engineTag = typeof cfg?.engine === "string" && cfg.engine ? cfg.engine : "auto";
-  const target = cfg?.database_path ? `${engineTag}:path:${cfg.database_path}` : cfg?.database_url ? `${engineTag}:url:${createHash14("sha256").update(cfg.database_url).digest("hex").slice(0, 16)}` : "unconfigured";
-  const brainHash = createHash14("sha256").update(target).digest("hex").slice(0, 16);
-  const wsHash = createHash14("sha256").update(params.workspaceDir).digest("hex").slice(0, 16);
+  const target = cfg?.database_path ? `${engineTag}:path:${cfg.database_path}` : cfg?.database_url ? `${engineTag}:url:${createHash15("sha256").update(cfg.database_url).digest("hex").slice(0, 16)}` : "unconfigured";
+  const brainHash = createHash15("sha256").update(target).digest("hex").slice(0, 16);
+  const wsHash = createHash15("sha256").update(params.workspaceDir).digest("hex").slice(0, 16);
   const id = params.coreIdentity;
   if (typeof id === "string" && id.startsWith("v2/")) {
     const brainMatch = id.match(/(?:^|\/)brain=([^/]+)/);
@@ -33832,7 +33929,7 @@ function buildPromptSignature(raw) {
   if (!normalized)
     return null;
   return {
-    hash: createHash14("sha256").update(normalized).digest("hex"),
+    hash: createHash15("sha256").update(normalized).digest("hex"),
     length: normalized.length,
     head: normalized.slice(0, 512),
     tail: normalized.slice(-64)
@@ -33845,7 +33942,7 @@ function promptsMatchSameTurn(prev, nextRaw) {
   if (!next)
     return false;
   if (next.length === prev.length) {
-    return createHash14("sha256").update(next).digest("hex") === prev.hash;
+    return createHash15("sha256").update(next).digest("hex") === prev.hash;
   }
   if (next.length < prev.length)
     return false;
@@ -33866,7 +33963,7 @@ function promptsMatchSameTurn(prev, nextRaw) {
         return false;
       hashChecks += 1;
       const candidate = next.slice(idx, afterIdx);
-      if (createHash14("sha256").update(candidate).digest("hex") === prev.hash) {
+      if (createHash15("sha256").update(candidate).digest("hex") === prev.hash) {
         return true;
       }
     }
@@ -33894,7 +33991,7 @@ function computePreTurnHistoryDigest(messages) {
       }
     }
   }
-  const digest = createHash14("sha256").update(`${role}\x00${body}`).digest("hex").slice(0, 16);
+  const digest = createHash15("sha256").update(`${role}\x00${body}`).digest("hex").slice(0, 16);
   return `${len}:${digest}`;
 }
 function sessionLookupKeys(ref) {
@@ -34328,7 +34425,7 @@ init_config();
 init_reflex();
 
 // src/core/context/kept-turns.ts
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 
 // src/core/context/prior-context.ts
 var CATALOG_TOOL_NAMES = new Set([
@@ -35015,7 +35112,7 @@ function sendsReturnedMessagesToClaude(p) {
 var SESSION_CAP = 64;
 var SENT_CAP = 16384;
 var REMOVED_REASONING_TEXT = "[assistant reasoning omitted]";
-var hash = (s) => createHash15("sha256").update(s).digest("hex").slice(0, 32);
+var hash = (s) => createHash16("sha256").update(s).digest("hex").slice(0, 32);
 
 class KeptTurnStore {
   sessions = new Map;

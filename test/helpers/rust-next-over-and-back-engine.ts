@@ -19,6 +19,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { LATEST_VERSION } from '../../src/core/migrate.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { privacyPartSql, readHonorAliases } from '../../src/core/search/private-visibility.ts';
 import { fillBrain, LONG_NUMBERS_SAID } from './brain-with-everything.ts';
 
 const PROGRAM = process.env.GBRAIN_TEST_RUST_NEXT_BIN!;
@@ -594,7 +595,13 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     expect(await sql(home, "SELECT active FROM takes WHERE claim = 'Alice will go' AND holder = 'bob'")).toEqual([{ active: true }]);
     expect(page('notes/emptied').text.trim()).toBe('');
     expect(page('notes/draft')).toMatchObject({ deleted: true, text: expect.stringContaining('The new draft.') });
-    for (const i of [1, 2, 3, 4]) expect(page(`notes/from${i}`), String(i)).toMatchObject({ deleted: false, visibility: 'private' });
+    for (const i of [1, 2]) expect(page(`notes/from${i}`), String(i)).toMatchObject({ deleted: false, visibility: 'private' });
+    // What these were made from is still here and closes them, so they have no mark of their own, as before.
+    for (const i of [3, 4]) expect(page(`notes/from${i}`), String(i)).toMatchObject({ deleted: false, visibility: null });
+    expect(await inOld(home, async e => {
+      await readHonorAliases(e);
+      return e.executeRaw(`SELECT p.slug FROM pages p WHERE p.slug LIKE 'notes/from%' AND ${privacyPartSql('p')}`);
+    })).toEqual([]);
     expect([page('notes/origin1', 'work').visibility, page('notes/origin2'), page('notes/origin3').visibility, page('notes/origin4').deleted]).toEqual(['private', undefined, 'private', true] as never);
     expect([page('notes/long').visibility, page('notes/origin5'), page('notes/origin6'), page('notes/origin6', 'work').visibility]).toEqual(['private', undefined, undefined, 'private'] as never);
     expect([page('notes/shift').deleted, page('notes/shift', 'desk')]).toEqual([true, expect.objectContaining({ deleted: false, text: expect.stringContaining('Another one.') })] as never);

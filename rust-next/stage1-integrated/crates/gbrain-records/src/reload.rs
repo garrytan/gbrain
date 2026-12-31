@@ -105,6 +105,7 @@ impl Writer<'_> {
             self.unnote(&key(CALLED, &[&name, &id.to_be_bytes()]))?;
         }
         self.unnote(&key(HAS_NAMES, &[&id.to_be_bytes()]))?;
+        self.origin_changes(id, Some(&page), None)?;
         // The store found these by a name. The other database says which page the rest is about.
         for f in self.r.facts_of(id)? {
             self.look_again(f, Some((id, &page.slug)))?;

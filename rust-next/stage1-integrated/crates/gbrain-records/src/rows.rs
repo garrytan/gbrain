@@ -1,5 +1,6 @@
 //! What the store holds, and every change it accepts.
 
+use crate::made_from::is_for_owner_unsaid;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -376,7 +377,7 @@ impl Body {
 }
 impl Version {
     pub fn is_private(&self) -> bool {
-        self.frontmatter["visibility"] == "private"
+        self.frontmatter["visibility"] == "private" || is_for_owner_unsaid(&self.kind, &self.frontmatter)
     }
 }
 impl Fact {

@@ -8,4 +8,4 @@
 - On Postgres and PGLite, finding the pages that a page was made from (`derived_from`) takes index lookups only. Postgres expects about 40% less work for each page in a remote read.
 
 ### Added
-- The guide to the move says what marking a page private does there: it closes that page, and pages made from it are marked by themselves.
+- The guide to the move says what marking a page private does there: it closes that page and what was made from it.

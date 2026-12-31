@@ -113,7 +113,7 @@ impl Look<'_> {
         let may = now.filter(|s| {
             there
                 && s.state == State::Live
-                && self.access.may_read(&self.rights, &s.source, s.private)
+                && self.access.may_read(&self.rights, &s.source, s.is_for_its_owner())
         });
         let is = may.map(|s| s.quarantined);
         self.known.borrow_mut().insert(page, is);
@@ -304,7 +304,7 @@ impl Look<'_> {
         let mut deleted = false;
         for p in pages {
             // One that he couldn't read anyway changes nothing for him, or he would know of it.
-            let may = |s: &Saved| self.access.may_read(&self.rights, &s.source, s.private);
+            let may = |s: &Saved| self.access.may_read(&self.rights, &s.source, s.is_for_its_owner());
             match self.now.saved(p)?.filter(may).map(|s| s.state) {
                 Some(State::Live) => return Ok(false),
                 Some(State::Deleted | State::DeletedForGood) => deleted = true,
@@ -388,7 +388,7 @@ impl Snapshot<'_> {
             }
             // The passages of a page that he couldn't read then may hold lines that it no longer has.
             let was = self.reader.saved(id)?.unwrap_or_default();
-            if !look.access.may_read(&look.rights, &was.source, was.private) {
+            if !look.access.may_read(&look.rights, &was.source, was.is_for_its_owner()) {
                 return Ok(Vec::new());
             }
             read()?.into_iter().map(|c| look.give(c)).collect()
