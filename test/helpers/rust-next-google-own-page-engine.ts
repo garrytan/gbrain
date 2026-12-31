@@ -25,8 +25,8 @@ const ME = 'olga@example.com';
 const { people, server } = madeUpGoogle(ME);
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, HOME: home, GBRAIN_HOME: home, TZ: 'UTC', GBRAIN_SEARCH_ARMS: 'keyword', FAKE_TOKEN: 'made-up', GBRAIN_GOOGLE_API_BASE_URL: `http://127.0.0.1:${server.port}`, GBRAIN_RUST_NEXT_BIN: PROGRAM };
-/** What happened to the contact's own page, which was private: nothing with a newer or an older page beside it, or a purge at some time. `Lone` and `Gone` never had one, and Google has `Gone` no longer. `Restored` has an older one too, which is open, and so has `Twice`, whose own was purged after the move. Somebody's page of `Elsewhere` is in another folder and has another title. */
-const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Unmarked', 'Unlinked', 'Restored', 'Twice', 'Elsewhere', 'Gone'], NEW = ['Lone', 'Gone'];
+/** What happened to the contact's own page, which was private: nothing with a newer or an older page beside it, or a purge at some time. `Lone` and `Gone` never had one, and Google has `Gone` no longer. `Restored` has an older one too, which is open, and so has `Twice`, whose own was purged after the move. Somebody's page of `Elsewhere` is in another folder and has another title. The page of `Reused` was deleted after the move, and somebody wrote one of that name. */
+const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Unmarked', 'Unlinked', 'Restored', 'Twice', 'Elsewhere', 'Reused', 'Gone'], NEW = ['Lone', 'Gone'];
 /** Purged by an earlier version, which noted no contact, or that it was another page's. Only the name tells whose it was. */
 const OLD = ['Unmarked', 'Unlinked'];
 const PURGED = ['Before', 'Between', 'After', 'Elsewhere', ...OLD];
@@ -65,10 +65,12 @@ async function sync(last: string, at: string) {
   people.changed = people.all;
   await ok(['sync', '--source', 'people', '--no-embed']);
 }
+/** Somebody's pages that get a contact's news, because it has no other page, or an earlier version began it and its own page was deleted. */
+const given = [mine('Lone')];
 /** The pages that say what Google has said since the start. */
 async function news(at: string) {
   const all = await Promise.all((await slugs()).map(async slug => [slug, await page(slug)] as const));
-  for (const [slug, text] of all) if (slug.endsWith('-sample') && !slug.includes('lone')) expect([slug, text.includes('My own words'), /@\w+\.example/.test(text)], text).toEqual([slug, true, false]);
+  for (const [slug, text] of all) if (slug.endsWith('-sample') && !given.includes(slug)) expect([slug, text.includes('My own words'), /@\w+\.example/.test(text)], text).toEqual([slug, true, false]);
   return all.filter(([, text]) => text.includes(`@${at}.example`)).map(([slug]) => slug);
 }
 
@@ -92,12 +94,14 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await asEarlier();
     await ok(['engine', 'move', '--to', dir, '--leave-out', 'tasks']);
     await purge('Between');
+    await ok(['delete', theirs('Reused'), '--source', 'people', '--expected-revision', JSON.parse(await ok(['get', theirs('Reused'), '--source', 'people', '--json'])).revision]);
+    await over(theirs('Reused'), note('Reused').replace('---\n', '---\nvisibility: private\n'));
     await ok(['sources', 'add', 'people', '--kind', 'google']);
     for (const name of ['After', 'Twice']) await purge(name);
   }, 180_000);
   afterAll(async () => { server.stop(true); await Bun.spawn([PROGRAM, 'stop', dir], { stdout: 'ignore', stderr: 'ignore' }).exited; rmSync(home, { recursive: true, force: true }); });
 
-  const own = [theirs('Newer'), theirs('Older'), theirs('Restored')], left = [...own, RESTORED, TWICE, ...NAMES.map(mine)].sort();
+  const own = [theirs('Newer'), theirs('Older'), theirs('Restored')], left = [...own, RESTORED, TWICE, theirs('Reused'), ...NAMES.map(mine)].sort();
   test('one that goes at Google takes no page of somebody\'s own along', async () => {
     people.changed = [{ resourceName: `people/c${NAMES.length}`, metadata: { deleted: true } }];
     await ok(['sync', '--source', 'people', '--no-embed']);
@@ -115,27 +119,29 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
 
   test('a page that an earlier version chose is given up once', async () => {
     const items = join(dir, 'google', 'people.items'), settings = join(dir, 'google', 'people.json');
-    // One that came after the move, and one whose page was purged with no sync since.
+    // One that came after the move, one whose page was purged with no sync since, and one without a line.
     const here = contact('c99', 'Here Example', 'here@here.example');
     people.all = [here];
     people.changed = [here];
     await ok(['sync', '--source', 'people', '--no-embed']);
     const line = (name: string, more: object) => writeFileSync(items, `${JSON.stringify({ k: `c:people/${idOf(name)}`, own: true, ...more })}\n`, { flag: 'a' });
     line('Twice', { slug: theirs('Twice'), revision: 'purged' });
-    const wrong = { Newer: mine('Newer'), Before: mine('Before'), Unlinked: mine('Unlinked'), Elsewhere: mine('Elsewhere'), Older: mine('Older'), Restored: RESTORED };
+    const wrong = { Newer: mine('Newer'), Before: mine('Before'), Unlinked: mine('Unlinked'), Elsewhere: mine('Elsewhere'), Reused: mine('Reused'), Restored: RESTORED };
     for (const [name, slug] of Object.entries(wrong)) {
       const { revision } = JSON.parse(await ok(['get', slug, '--source', 'people', '--json']));
-      line(name, { slug, revision, ...(name === 'Older' ? { gone: true } : {}) });
+      line(name, { slug, revision, ...(name === 'Newer' ? { left: true } : {}) });
     }
+    writeFileSync(items, readFileSync(items, 'utf8').split('\n').filter(l => !l.includes(`people/${idOf('Older')}"`)).join('\n'));
     const { own_pages, ...earlier } = JSON.parse(readFileSync(settings, 'utf8'));
     expect(own_pages).toBe(true);
     writeFileSync(settings, JSON.stringify(earlier));
     people.all = contacts('Sample', 'late');
     people.changed = [{ resourceName: here.resourceName, metadata: { deleted: true } }];
     expect(await ok(['sync', '--source', 'people', '--no-embed'])).toContain(`went to ${RESTORED}`);
-    expect(await news('late')).toEqual(own);
+    expect(await news('late')).toEqual([theirs('Newer'), theirs('Restored')]);
+    given.push(mine('Reused'));
     await sync('Sample', 'later');
-    expect(await news('later')).toEqual([mine('Lone'), ...own]);
+    expect(await news('later')).toEqual([mine('Lone'), ...own, mine('Reused')].sort());
     expect(await slugs()).toEqual(left);
   }, 120_000);
 
@@ -144,6 +150,10 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await sync('Sample', 'fourth');
     expect(await news('fourth')).toEqual([mine('Lone'), ...own]);
     expect(await slugs()).toEqual(left);
+    // Somebody wrote that page, so it stays when the contact goes.
+    people.changed = [{ resourceName: `people/${idOf('Lone')}`, metadata: { deleted: true } }];
+    await ok(['sync', '--source', 'people', '--no-embed']);
+    expect(await slugs()).toEqual(left);
   }, 120_000);
 
   test('and after the way back', async () => {
@@ -151,8 +161,8 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await sync('Third', 'fifth');
     const got = await news('fifth');
     // There the page of `Twice` that is left gets it.
-    expect(got.map(slug => slug.split('/')[1]!.split('-')[0])).toEqual(['lone', 'newer', 'older', 'restored', 'twice']);
-    for (const slug of got.filter(slug => !/lone|twice/.test(slug))) expect([slug.endsWith('-sample'), (await page(slug)).includes('visibility: private')]).toEqual([false, true]);
+    expect(got.map(slug => slug.split('/')[1]!.split('-')[0])).toEqual(['lone', 'newer', 'older', 'restored', 'reused', 'twice']);
+    for (const slug of got.filter(slug => !/lone|twice/.test(slug))) expect([slug, slug.endsWith('-sample'), (await page(slug)).includes('visibility: private')]).toEqual([slug, false, true]);
     expect(await slugs()).toHaveLength(left.length);
     expect((await slugs()).filter(slug => PURGED.some(name => slug.includes(name.toLowerCase())))).toEqual(PURGED.map(mine).sort());
   }, 120_000);

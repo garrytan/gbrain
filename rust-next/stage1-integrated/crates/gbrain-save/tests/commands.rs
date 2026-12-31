@@ -1475,14 +1475,19 @@ fn git_hears_that_a_fact_was_replaced_by_one_that_stays_here() {
     let say = |b: &Test, fact: &str, more: Value| {
         let about = json!({ "fact": fact, "provenance": "chat", "share": true, "request_id": format!("{fact} {more}") });
         let said = b.ok(&bob, "remember", with(&about, more.clone()));
-        assert_eq!(b.ok(&bob, "remember", with(&about, more))["id"], said["id"]);
+        assert_eq!(b.ok(&bob, "remember", with(&about, more.clone())), said);
+        let is_here = more["entity"].as_str().is_some_and(|e| e.starts_with("raw/"));
+        assert_eq!(said["persistence"]["git_state"], if is_here { "private" } else { "queued" }, "{said}");
         said["id"].clone()
     };
     let (opens, tea) = (say(&b, "Opens in May", json!({})), say(&b, "Likes tea", json!({})));
     let closes = say(&b, "Closes in June", json!({ "entity": "raw/note" }));
     b.commit("team");
-    let moved = say(&b, "Opens in the hidden month", json!({ "entity": "raw/call", "replaces": opens }));
+    let hidden = json!({ "entity": "raw/call", "replaces": opens });
+    let moved = say(&b, "Opens in the hidden month", hidden.clone());
     b.commit("team");
+    // It doesn't say that Git has the new one.
+    assert_eq!(say(&b, "Opens in the hidden month", hidden), moved);
     let loose = b.in_git("team", "memory/unattributed").unwrap();
     assert!(loose.contains("~~Opens in May~~") && loose.contains("superseded by a fact on another page"), "{loose}");
     // The other way round, and between two that both stay here.

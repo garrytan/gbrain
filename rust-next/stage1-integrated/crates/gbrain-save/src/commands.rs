@@ -1046,7 +1046,19 @@ impl Ask<'_> {
             _ => "committed",
         }
         .into();
-        out["persistence"] = self.in_git(&known.source, &known.state);
+        // The page that the answer names can have stayed here while Git gets the others.
+        let here = match (&known.state, out["page"].as_str()) {
+            (State::Waiting(_) | State::InGit { .. } | State::Over, Some(page))
+                if self.host.stays_here(&known.source, &self.host.path(&known.source, page)?)? =>
+            {
+                self.host.known(&format!("{}:private", known.id))?
+            }
+            _ => None,
+        };
+        out["persistence"] = self.in_git(&known.source, here.as_ref().map_or(&known.state, |h| &h.state));
+        if here.is_some_and(|h| h.state == State::Private) {
+            out["persistence"]["git_reason"] = format!("The page {} is kept on this machine and in no commit. What this changed on other pages goes into Git.", out["page"].as_str().unwrap_or_default()).into();
+        }
         Ok(out)
     }
 
