@@ -37,7 +37,7 @@ export interface AdmissionHooks { onReplay?: () => void; beforeAdmit?: (tx: Brai
 const LONG_RUN_CONTENTION_WAIT_MS = 10 * 60_000;
 const LONG_RUN_PAUSE_MS = 1000;
 const longRun = new AsyncLocalStorage<{ signal?: AbortSignal; deadlineAtMs?: number }>();
-/** Runs `fn`, whose saves wait out database contention as a long run does: until `signal` aborts or the run's own deadline. */
+/** Runs `fn`, whose saves wait out database contention as a long run does: until `signal` aborts or the run's own deadline, but never shorter than a single save does. */
 export function asLongRun<T>(fn: () => Promise<T>, opts: { signal?: AbortSignal; deadlineAtMs?: number } = {}): Promise<T> {
   return longRun.run(opts, fn);
 }
@@ -53,16 +53,19 @@ export function asLongRun<T>(fn: () => Promise<T>, opts: { signal?: AbortSignal;
 export async function retryWriteAdmission<T>(requestId: string, attempt: (remainingMs: number) => Promise<T>, budgetMs = 5000,
   recover?: (error: unknown) => Promise<void>): Promise<T> {
   const run = longRun.getStore(), started = performance.now();
+  const own = started + budgetMs;
   const deadline = started + (run ? Math.max(budgetMs, Math.min(LONG_RUN_CONTENTION_WAIT_MS, (run.deadlineAtMs ?? Infinity) - Date.now())) : budgetMs);
+  // A stop ends only the extra wait: the save it meets may carry work already paid for, so it keeps its own budget.
+  const left = () => (run?.signal?.aborted ? own : deadline) - performance.now();
   let lost = 0, drop: unknown;
   for (;;) {
     try {
-      return await attempt(Math.max(1, Math.floor(Math.min(budgetMs, deadline - performance.now()))));
+      return await attempt(Math.max(1, Math.floor(Math.min(budgetMs, left()))));
     } catch (error) {
       const code = getCode(error);
       if (isConnectionLoss(error)) {
         drop = error;
-        const remaining = deadline - performance.now();
+        const remaining = left();
         if (lost >= CONNECTION_LOSS_RETRY_MS.length || remaining <= 25) throw writeOutcomeUnknown(requestId, error);
         await delay(Math.min(remaining - 1, CONNECTION_LOSS_RETRY_MS[lost++]!));
         // A pool whose sessions a pooler or failover killed hands out dead connections one statement at a time; the
@@ -71,8 +74,8 @@ export async function retryWriteAdmission<T>(requestId: string, attempt: (remain
         continue;
       }
       if (!['40001', '40P01', '55P03', '57014'].includes(code ?? '') && !isStalePlanError(error)) throw error;
-      const remaining = deadline - performance.now();
-      if (remaining <= 25 || run?.signal?.aborted) {
+      const remaining = left();
+      if (remaining <= 25) {
         if (lost > 0) throw writeOutcomeUnknown(requestId, drop);
         const unavailable = new OperationError('storage_error', 'Write admission is temporarily blocked by database contention.',
           `Retry the same operation, arguments, and request_id ${requestId}. No queued receipt has been confirmed.`);
@@ -83,9 +86,9 @@ export async function retryWriteAdmission<T>(requestId: string, attempt: (remain
       }
       // The transaction has rolled back and released its connection before any
       // backoff. Jitter keeps independent ingress processes from retrying in step.
-      const long = performance.now() - started > budgetMs;
+      const long = performance.now() > own;
       await delay(Math.min(remaining - 1, long ? LONG_RUN_PAUSE_MS * (0.5 + Math.random()) : code === '55P03' ? 5 + Math.random() * 20 : 25 + Math.random() * 75),
-        undefined, { signal: run?.signal }).catch(() => undefined);
+        undefined, { signal: long ? run?.signal : undefined }).catch(() => undefined);
     }
   }
 }

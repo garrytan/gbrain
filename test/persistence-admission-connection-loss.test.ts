@@ -117,6 +117,16 @@ test('a save of a long run waits out contention past its own budget; its stop si
   expect(performance.now() - started).toBeLessThan(1_500);
 });
 
+// Reported on #15104: a facts run stopped while it saved lost the pages it had paid for, although the database was busy for less than one save's own budget.
+test('a stop never shortens the budget a save has by itself', async () => {
+  const stopped = new AbortController();
+  stopped.abort();
+  let calls = 0;
+  const attempt = async () => { if (++calls < 5) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }); return 'saved'; };
+  expect(await asLongRun(() => retryWriteAdmission(randomUUID(), attempt), { signal: stopped.signal })).toBe('saved');
+  expect(calls).toBe(5);
+});
+
 test('forced probe: admitWrite whose COMMIT acknowledgment is lost returns the admitted row instead of the raw socket error, and exactly one request exists', async () => withEnv(env, async () => {
   const sources = await fixtures(engine, config);
   const input = admission(config, sources[0], 'notes/ambiguous', 'A write whose commit acknowledgment the pooler dropped.');

@@ -602,7 +602,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
         return finish();
       }
       if (opts.stop?.aborted) {
-        return stopAfterSettle({ reason: 'interrupted', message: `Stopped before ${item.source_id}:${item.slug}: this process received ${String(opts.stop.reason ?? 'a termination signal')} `
+        return stopAfterSettle({ reason: 'interrupted', message: `Stopped before ${item.source_id}:${item.slug}: ${typeof opts.stop.reason === 'string' ? `this process received ${opts.stop.reason}` : 'this run was cancelled'} `
           + `(${remaining} item(s) still pending; the items before it stay applied). Rerun \`${result.apply_command}\` to resume.` });
       }
       if (opts.deadline !== undefined && now() >= opts.deadline) {
