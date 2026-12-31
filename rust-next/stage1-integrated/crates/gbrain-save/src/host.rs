@@ -90,6 +90,10 @@ impl Host<'_> {
     pub fn went_elsewhere(&self, source: &str, path: &str) -> Result<bool> {
         Ok(self.brain.went_elsewhere(source, path)?)
     }
+    /// Whether Git gets nothing of this file, so that no other one there may name it.
+    pub fn stays_here(&self, source: &str, path: &str) -> Result<bool> {
+        Ok(self.brain.stays_here(source, path)?)
+    }
     pub fn known(&self, number: &str) -> Result<Option<Known>> {
         Ok(self.brain.known(number)?)
     }
