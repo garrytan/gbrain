@@ -45,6 +45,9 @@ const CLOSED_BY: Readonly<Record<string, readonly string[]>> = {
   ...Object.fromEntries(['tbody', 'thead', 'tfoot'].map((tag) => [tag, [...CELL, 'tr', 'tbody', 'thead', 'tfoot']])),
 };
 const TABLE_PARTS = words('table tbody thead tfoot tr td th');
+/** What a browser gives a size, and what it gives a color or a background, whatever is around it. Some mail apps start each table afresh. */
+const OWN_SIZE = words('table button select option textarea');
+const OWN_COLOR = words('a table button select option textarea dialog mark');
 /** More declarations in style blocks, and more of them that bear on the elements of one mail, than any newsletter has. Past either the mail is left as it is. */
 const MAX_DECLARED = 5_000;
 const MAX_APPLIED = 500_000;
@@ -266,8 +269,7 @@ function ownOf(tag: string, list: Applied[]): Own {
     hides: display === 'none' || (!animated && (value('opacity') === 'zero' || cutOff)),
     font: animated && font === 'zero' ? UNSURE : font,
     blends: text !== undefined && text.startsWith('#') && text === value('background') && !overlaid,
-    // A link has the reader's link color, and some mail apps start each table afresh.
-    endsBlend: text !== undefined || isSet('background') || isSet('moved') || overlaid || tag === 'a' || tag === 'table',
+    endsBlend: text !== undefined || isSet('background') || isSet('moved') || overlaid || OWN_COLOR.has(tag),
   };
 }
 
@@ -381,7 +383,7 @@ export function shownHtml(html: string, rules: Rule[] | null): string {
       }
       look = {
         hides: own.hides,
-        zeroFont: own.font === INHERIT ? outer.zeroFont && tag !== 'table' : own.font === 'zero',
+        zeroFont: own.font === INHERIT ? outer.zeroFont && !OWN_SIZE.has(tag) : own.font === 'zero',
         blended: own.blends || (outer.blended && !own.endsBlend),
       };
       if (!look.hides) out += whole;
