@@ -43,6 +43,7 @@ export function orTokenSharesSql(ftsLang: string, table: 'content_chunks' | 'chu
     )
     SELECT u.token,
       (SELECT count(*) FROM unnest(to_tsvector('${ftsLang}', u.token)))::int AS lexemes,
+      tsvector_to_array(to_tsvector('${ftsLang}', u.token))::text[] AS lexeme_list,
       (SELECT max(s.freqs[array_position(s.elems, l.lexeme)]) FROM s, unnest(to_tsvector('${ftsLang}', u.token)) AS l) AS share,
       (SELECT reltuples FROM pg_class WHERE oid = to_regclass('${table}'))::float8 AS rows,
       EXISTS (SELECT 1 FROM s WHERE s.freqs IS NOT NULL) AS analyzed
@@ -71,7 +72,7 @@ export function narrowOrFallbackTokens(tokens: OrTokenShare[], rows: number, cap
   return kept;
 }
 
-export interface OrTokenShareRow { token: string; lexemes: number; share: number | null; rows: number; analyzed: boolean }
+export interface OrTokenShareRow { token: string; lexemes: number; lexeme_list?: string[]; share: number | null; rows: number; analyzed: boolean }
 
 /** The statistics of an OR retry's tokens (orTokenSharesSql, one statement); [] when the read fails or the column was never analyzed. */
 export async function readOrTokenShares(
@@ -109,6 +110,80 @@ export function narrowedOrFallbackText(shares: OrTokenShareRow[]): string | null
   if (!shares.length) return null;
   const kept = narrowOrFallbackTokens(shares.map(tokenShare), Number(shares[0]!.rows));
   return kept ? kept.join(' OR ') : null;
+}
+
+/** The most words `severalWordsTexts` combines: every choice of 5 of 8 is 56 groups for the index to check. */
+const SEVERAL_WORDS_MAX = 8;
+
+/** The chunks a text of severalWordsTexts may be expected to match beside those with the question's rarest word: about 0.3 s from disk. */
+const SEVERAL_WORDS_CHEAP_MATCHES = 1_000;
+
+/**
+ * The websearch texts that match only chunks holding several of an OR retry's words at once, most words first and two
+ * words last; [] for fewer than three words. On a large brain any one word matches so many chunks that reading them
+ * takes seconds from disk, while the index alone finds the few hundred that hold several. ts_rank gives a word at one
+ * weight 0.61 to 1 times that weight however often it repeats, so a chunk with two words always ranks ahead of a chunk
+ * with one: a full page of rows from these texts leaves nothing better behind. Of a longer question the rarest words
+ * are combined. Words that share a lexeme count once.
+ *
+ * Common words alone still meet in thousands of chunks ("learn" and "start" of a question about witchcraft). A text keeps
+ * every group with the question's rarest word, and the others, rarest first, while the statistics expect few matches.
+ */
+export function severalWordsTexts(shares: OrTokenShareRow[]): string[] {
+  const seen = new Set<string>();
+  const words = shares.filter(r => {
+    const lexemes = r.lexeme_list ?? [];
+    if (!lexemes.length || lexemes.some(l => seen.has(l))) return false;
+    for (const l of lexemes) seen.add(l);
+    return true;
+  }).map(tokenShare).sort((a, b) => (a.share ?? 0) - (b.share ?? 0)).slice(0, SEVERAL_WORDS_MAX);
+  const choose = (from: OrTokenShare[], count: number): OrTokenShare[][] => count === 0 ? [[]]
+    : from.flatMap((word, i) => choose(from.slice(i + 1), count - 1).map(rest => [word, ...rest]));
+  const text = (groups: OrTokenShare[][]) => groups.map(group => group.map(t => t.token).join(' ')).join(' OR ');
+  const texts: string[] = [];
+  for (let count = Math.min(words.length - 1, Math.ceil(words.length / 2) + 1); count >= 2; count--) {
+    let matches = 0;
+    texts.push(text(choose(words, count).filter(group => group[0] === words[0]
+      || (matches += group.reduce((product, t) => product * (t.share ?? 0), Number(shares[0]!.rows))) <= SEVERAL_WORDS_CHEAP_MATCHES)));
+  }
+  return texts;
+}
+
+/** The websearch text of only the words the statistics do not track, or null when they track none or all of them. */
+export function untrackedWordsText(shares: OrTokenShareRow[]): string | null {
+  const words = shares.map(tokenShare).filter(t => t.lexemes > 0), rare = words.filter(t => t.share === null);
+  return rare.length && rare.length < words.length ? rare.map(t => t.token).join(' OR ') : null;
+}
+
+/** Of `limit` rows, the share after which a page holding only the question's most common word is not worth its reads. */
+const ENOUGH_ROWS_SHARE = 0.2;
+
+/**
+ * The rows of an OR retry, from the cheapest text that fills `limit`: chunks with several of the words
+ * (severalWordsTexts), then the untracked words alone, then `any`. Every text ranks by the whole question, so the rows
+ * of two texts sort together. `narrowed` says the rows rest on the untracked words alone, `matched` how many chunks the
+ * last text matched. Once `stopped`, the rows at hand are the answer.
+ */
+export async function anyWordRows<R extends Record<string, unknown>>(a: {
+  several: string[]; untracked: string | null; any: string; limit: number;
+  run: (text: string) => Promise<R[]>; stopped: () => boolean;
+}): Promise<{ rows: R[]; narrowed: boolean; matched: number }> {
+  let rows: R[] = [];
+  const read = async (text: string, narrowed = false) => {
+    const found = await a.run(text), pages = new Set(found.map(r => r.page_id));
+    rows = [...found, ...rows.filter(r => !pages.has(r.page_id))]
+      .sort((x, y) => Number(y.score) - Number(x.score) || Number(x.page_id) - Number(y.page_id)).slice(0, a.limit);
+    return { rows, narrowed, matched: Number(found[0]?.bounded_rows ?? 0) };
+  };
+  for (const text of a.several) {
+    const answer = await read(text);
+    if (rows.length >= a.limit || rows.length && a.stopped()) return answer;
+  }
+  if (a.untracked) {
+    const answer = await read(a.untracked, true);
+    if (rows.length >= a.limit * ENOUGH_ROWS_SHARE || rows.length && a.stopped()) return answer;
+  }
+  return a.several.length || a.untracked ? read(a.any) : a.run(a.any).then(found => ({ rows: found, narrowed: false, matched: Number(found[0]?.bounded_rows ?? 0) }));
 }
 
 /**

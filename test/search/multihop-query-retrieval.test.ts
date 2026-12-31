@@ -435,6 +435,33 @@ describe('GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite)',
       expect(out[0]?.slug).toBe('chat/rare-author');
     }, 60_000);
 
+    test('after a few strict hits the any-word read starts beside the vector read and is asked once; without a reranker it is not asked', async () => {
+      for (let i = 0; i < 12; i++) await seedPage(`chat/kiln-${i}`, {
+        type: 'conversation', title: `Kiln ${i}`,
+        chunks: [{ text: i === 0 ? 'The glazed quillwort kiln stands by the gate.' : `Kiln firing notes ${i}.`, embedding: vec2(8, 0.9 - i * 0.01, 640 + i) }],
+      });
+      const ask = async (enabled: boolean) => {
+        let anyWord = 0, begun = () => {};
+        const started = new Promise<void>(resolve => { begun = resolve; });
+        const watched = new Proxy(engine, {
+          get(target, prop) {
+            const value = Reflect.get(target, prop, target);
+            if (typeof value !== 'function') return value;
+            if (prop === 'searchKeyword') return (query: string, opts?: { orFill?: boolean }) => { if (opts?.orFill) { anyWord++; begun(); } return target.searchKeyword(query, opts); };
+            if (prop === 'searchVector' && enabled) return async (...args: Parameters<typeof target.searchVector>) => { await started; return target.searchVector(...args); };
+            return value.bind(target);
+          },
+        });
+        const rows = await hybridSearch(watched, 'quillwort kiln', {
+          limit: 5, expansion: false, queryEmbedFn: async () => basis(8),
+          reranker: { enabled, topNIn: 25, topNOut: null, rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 })) },
+        });
+        return { anyWord, first: rows[0]?.slug };
+      };
+      expect(await ask(true)).toEqual({ anyWord: 1, first: 'chat/kiln-0' });
+      expect(await ask(false)).toEqual({ anyWord: 0, first: 'chat/kiln-0' });
+    }, 60_000);
+
     test('rare-term admission is capped at <= 6 candidates', async () => {
       // 30 vector distractors + 10 rare-term pages outside top-25.
       for (let i = 0; i < 30; i++) {

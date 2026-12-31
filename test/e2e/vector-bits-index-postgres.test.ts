@@ -143,9 +143,12 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
     }
   }, 60_000);
 
-  test('a search over most of the brain keeps the index it walked before', async () => {
-    for (const kind of [{}, { excludePrivate: true }, { sourceId: 'default' }, { sourceIds: ['default', 'side'] }] as SearchOpts[]) {
-      expect([kind, (await search(kind)).indexes]).toEqual([kind, ['idx_chunks_embedding']]);
+  test('a search over most of the brain walks it too, and finds what the exact scan finds', async () => {
+    for (const kind of [{}, { excludePrivate: true }, { sourceId: 'default' }, { sourceIds: ['default', 'side'], excludePrivate: true }, { limit: 40, excludePrivate: true }] as SearchOpts[]) {
+      const { rows, indexes } = await search(kind), truth = await exact(kind);
+      expect([kind, indexes]).toEqual([kind, [BITS_CHUNK_INDEX_NAME]]);
+      expect([kind, rows.map(row => row.slug)]).toEqual([kind, truth.map(row => row.slug)]);
+      rows.forEach((row, i) => expect(row.score).toBeCloseTo(Number(truth[i]!.score), 5));
     }
   }, 60_000);
 
@@ -153,7 +156,7 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
     const pages = new Map((await engine.executeRaw<{ slug: string; type: string; source_id: string; year: number; hidden: boolean }>(`
       SELECT slug, type, source_id, extract(year FROM effective_date)::int AS year,
         deleted_at IS NOT NULL OR source_id = 'gone' OR frontmatter ? 'quarantine' OR COALESCE(frontmatter->>'visibility' = 'private', false) AS hidden FROM pages`)).map(page => [page.slug, page]));
-    for (const limit of [5, 100]) for (const opts of [DATED, { sourceId: 'side' }, { sourceIds: ['side', 'tiny'] }, { types: ['note'] }, { type: 'note', afterDate: '2021-01-01', beforeDate: '2024-01-01' }] as SearchOpts[]) {
+    for (const limit of [5, 100]) for (const opts of [{}, DATED, { sourceId: 'side' }, { sourceIds: ['side', 'tiny'] }, { types: ['note'] }, { type: 'note', afterDate: '2021-01-01', beforeDate: '2024-01-01' }] as SearchOpts[]) {
       const { rows } = await search({ ...opts, limit, excludePrivate: true });
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) {
@@ -397,7 +400,7 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
     expect(status.bytes).toBeGreaterThan(0);
     const good = await vectorPlanCheck(engine, { column });
     expect(good).toMatchObject({ status: 'ok', details: { outcome: 'ok', bits_index: { index: 'ready' } } });
-    expect(good.message).toContain(`${BITS_CHUNK_INDEX_NAME} is ready for searches limited by date`);
+    expect(good.message).toContain(`${BITS_CHUNK_INDEX_NAME} is ready: every vector search uses it`);
     expect(await dropBitsIndex(engine, { waitMs: 0 })).toEqual({ dropped: true });
     expect(await validity()).toBeNull();
     expect(await engine.getConfig(VECTOR_BITS_INDEX_KEY)).toBe('false');

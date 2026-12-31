@@ -45,6 +45,7 @@ import { trackSearchArm } from '../outcome-telemetry.ts';
 import { isRelationalQuery } from '../relational-plan.ts';
 import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { explicitCrossModal } from './arms.ts';
+import { withUrgentSearchConnections } from '../connection-budget.ts';
 import { requiresSafeChunks } from '../safe-chunks.ts';
 import { stampEvidence } from '../evidence.ts';
 import { applyTemporalDateBoost, resolveTemporalList } from '../temporal-date-boost.ts';
@@ -573,26 +574,52 @@ async function expandConversationSiblings(
   return scored.map((s) => s.row);
 }
 
+/** What the any-word read for the reranker's tail came back with; its failure is handled where its rows are used. */
+export type RareLexRead = Promise<{ rows: SearchResult[] } | { error: unknown }>;
+
+function rareLexApplies(req: HybridRequest, strictKeywordCount: number): boolean {
+  return req.searchOpts.orFallback !== false
+    && !hasCJK(req.query)
+    && req.query.trim().split(/\s+/).length >= 2
+    && strictKeywordCount < RARE_LEX_STRICT_THRESHOLD;
+}
+
+async function readRareLex(req: HybridRequest): RareLexRead {
+  const baseOpts = { ...req.searchOpts, ...(req.opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
+  try {
+    return { rows: await trackSearchArm('keyword', () => req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: true })) };
+  } catch (error) { // silent-read-ok: fetchRareLexCandidates reports it
+    return { error };
+  }
+}
+
+/**
+ * Starts the any-word read `fetchRareLexCandidates` needs after a few strict hits as soon as those are known, so it
+ * runs beside the vector arm. On a large brain it takes seconds with nothing in memory.
+ */
+export function startRareLexRead(req: HybridRequest, keywordResults: readonly SearchResult[]): RareLexRead | undefined {
+  const strict = keywordResults.filter(r => !r.keyword_relaxed).length;
+  if (strict === 0 || strict < keywordResults.length || !rareLexApplies(req, strict) || req.operators?.hasExclusions) return undefined;
+  const rerankerOpts = resolveEffectiveRerankerOpts(req);
+  if (!canExecuteReranker(rerankerOpts, rerankerOpts.model ?? req.resolvedMode.reranker_model)) return undefined;
+  return withUrgentSearchConnections(() => readRareLex(req));
+}
+
 /**
  * Bounded rare-term lexical candidate retrieval for the reranker tail pool
  * when strict keyword hits are scarce (< 5) (GST-6233 B3). Never votes in RRF:
  * when strict == 0 reuses already-fetched rarity-ranked relaxed rows; when
- * 1 <= strict < 5 runs one visibility-safe `orFill` keyword read.
+ * 1 <= strict < 5 runs one visibility-safe `orFill` keyword read, or takes the
+ * one `startRareLexRead` started.
  */
 async function fetchRareLexCandidates(
   req: HybridRequest,
   strictKeywordCount: number,
   strictKeywordPageKeys: ReadonlySet<string>,
   relaxedKeywordCandidates: readonly SearchResult[],
+  started?: RareLexRead,
 ): Promise<readonly SearchResult[]> {
-  if (
-    req.searchOpts.orFallback === false ||
-    hasCJK(req.query) ||
-    req.query.trim().split(/\s+/).length < 2 ||
-    strictKeywordCount >= RARE_LEX_STRICT_THRESHOLD
-  ) {
-    return [];
-  }
+  if (!rareLexApplies(req, strictKeywordCount)) return [];
   const stripKeylessFill = (r: SearchResult): SearchResult => {
     if (!r.keyword_fill) return r;
     const { keyword_fill: _dropFill, ...rest } = r;
@@ -601,17 +628,19 @@ async function fetchRareLexCandidates(
   if (relaxedKeywordCandidates.length > 0) return relaxedKeywordCandidates.map(stripKeylessFill);
   if (strictKeywordCount === 0 && !(req.operators?.hasExclusions && req.offset > 0 && req.operators.compiledOrFallbackQuery)) return [];
   if (req.operators?.hasExclusions && !req.operators.compiledOrFallbackQuery) return [];
-  const baseOpts = { ...req.searchOpts, ...(req.opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
   try {
+    const found = async () => {
+      const read = await (started ?? readRareLex(req));
+      if ('error' in read) throw read.error;
+      return read.rows;
+    };
+    const baseOpts = { ...req.searchOpts, ...(req.opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
     const raw = req.operators?.hasExclusions
       ? filterExcludedRows(
           await trackSearchArm('keyword', () => req.engine.searchKeyword(req.operators!.compiledOrFallbackQuery!, { ...baseOpts, orFallback: false })),
           req.operators,
         ).map((r) => ({ ...stripKeylessFill(r), keyword_relaxed: true as const }))
-      : filterExcludedRows(
-          await trackSearchArm('keyword', () => req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: true })),
-          req.operators,
-        ).map(stripKeylessFill);
+      : filterExcludedRows(await found(), req.operators).map(stripKeylessFill);
     return strictKeywordPageKeys.size > 0
       ? raw.filter((r) => !strictKeywordPageKeys.has(pageKeyOf(r)))
       : raw;
@@ -861,6 +890,7 @@ export async function rerankAndPin(
     strictKeywordCount = RARE_LEX_STRICT_THRESHOLD,
     strictKeywordPageKeys = new Set<string>(),
     relaxedKeywordCandidates = [],
+    rareLexRead,
     queryEmbedding = null,
     embeddingColumn = req.resolvedCol.name,
   }: {
@@ -870,6 +900,7 @@ export async function rerankAndPin(
     strictKeywordCount?: number;
     strictKeywordPageKeys?: ReadonlySet<string>;
     relaxedKeywordCandidates?: readonly SearchResult[];
+    rareLexRead?: RareLexRead;
     queryEmbedding?: Float32Array | null;
     embeddingColumn?: string;
   },
@@ -914,7 +945,7 @@ export async function rerankAndPin(
     const cappedBase = capConversationHead(deduped, rerankerOpts.topNIn);
     const [siblingRows, relaxedPool] = await Promise.all([
       expandConversationSiblings(req, cappedBase, rerankerOpts.topNIn, queryEmbedding, embeddingColumn),
-      fetchRareLexCandidates(req, strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates),
+      fetchRareLexCandidates(req, strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, rareLexRead),
     ]);
     const assembled = assembleRerankPool(
       cappedBase,

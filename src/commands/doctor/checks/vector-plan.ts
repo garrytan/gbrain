@@ -116,8 +116,9 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
     const scans = describeChunkScans(planNodes(plan.Plan as PlanNode));
     const usesColumnHnsw = columnIndexes.some(index => scans.some(scan => scan.endsWith(` using ${index.name}`)));
     const usesHalfvecHnsw = halfvecIndexes.some(index => scans.some(scan => scan.endsWith(` using ${index.name}`)));
-    const usesHnsw = usesColumnHnsw || usesHalfvecHnsw;
     const bits = column.name === 'embedding' ? await bitsIndex(engine) : null;
+    const usesBits = scans.some(scan => scan.endsWith(` using ${BITS_CHUNK_INDEX_NAME}`));
+    const usesHnsw = usesColumnHnsw || usesHalfvecHnsw || usesBits;
     const stale = column.name === 'embedding' ? await staleFraction(engine, embedded) : null;
     const staleNote = stale && stale.fraction > STALE_WARN
       ? ` About ${(stale.fraction * 100).toFixed(1)}% of sampled embedded chunks have stale text; run \`gbrain embed --stale\` to re-embed them.` : '';

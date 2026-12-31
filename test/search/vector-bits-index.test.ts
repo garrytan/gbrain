@@ -9,7 +9,7 @@ import { searchFilteredWalk } from '../../src/core/search/filtered-walk.ts';
 import { searchConfigValueRefusal } from '../../src/core/search/config-values.ts';
 import { invalidateBitsPlan, resolveBitsDims } from '../../src/core/search/vector-bits-index.ts';
 import { BITS_WALK_ATTEMPT_BUDGET_MS, createVectorCascadeState, searchIndexWalk, VectorFallbackAdmission, type VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
-import { BITS_WALK_OVERFETCH, buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
+import { BITS_OPEN_WALK_OVERFETCH, BITS_WALK_OVERFETCH, buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
 import { runVectorPrewarm } from '../../src/core/vector-prewarm.ts';
 import { bitsChunkIndexSql, halfvecChunkIndexSql, parseBitsChunkIndexDims } from '../../src/core/vector-index.ts';
 
@@ -44,11 +44,15 @@ describe('the index definition', () => {
 });
 
 describe('the statement', () => {
-  test('a search over most of the brain keeps the index it walks today; one small source or a filter takes the bits', () => {
+  test('a search over most of the brain scores fewer rows and looks up only the nearest; one small source or a filter takes more', () => {
     for (const stmt of [build(), build({ excludePrivate: true }), build({ sourceId: 'big' }, { scope: { share: 0.9 } })]) {
-      expect(stmt.bitsWalk).toBeUndefined();
-      expect(stmt.indexWalkSql).not.toContain('binary_quantize');
+      expect(stmt.bitsWalk).toBe(true);
+      expect(stmt.indexWalkOverfetch).toBe(BITS_OPEN_WALK_OVERFETCH);
+      expect(scan(stmt.indexWalkSql!)).toContain(HAMMING);
+      expect(scan(stmt.indexWalkSql!)).not.toContain('deleted_at');
+      expect(stmt.indexWalkSql).toContain('FROM (SELECT * FROM ann ORDER BY distance, id) ann');
     }
+    expect(build(SMALL, small).indexWalkOverfetch).toBe(BITS_WALK_OVERFETCH);
     expect(build(SMALL, small).bitsWalk).toBe(true);
     expect(build({ type: 'note' }, { filterShare: 0.5 }).bitsWalk).toBe(true);
     expect(build({ afterDate: '2026-01-01' }, { filterShare: 0.05 }).bitsWalk).toBe(true);

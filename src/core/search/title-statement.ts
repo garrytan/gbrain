@@ -49,6 +49,8 @@ export interface SearchTitlesDialect {
    * reads whenever the count reaches `$3`.
    */
   rareOnly?: boolean;
+  /** Rank by this websearch text instead of the matched one (Postgres: the whole question, while only titles with several of its words match). */
+  rankText?: string;
   /** Rank titles among the first this many matching pages only: the answer of a step that ran out of time. */
   partial?: number;
 }
@@ -97,7 +99,8 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
   const tsq = tsqueries.length === 1 ? tsqueries[0] : `(${tsqueries.join(' || ')})`;
   const titleOnly = safeChunks || dialect.relaxed === true;
   const matchSql = titleOnly ? `ts_filter(p.search_vector, '{a}') @@ ${tsq}` : `p.search_vector @@ ${tsq}`;
-  const rankSql = titleOnly ? `ts_rank_cd(ts_filter(p.search_vector, '{a}'), ${tsq})` : `ts_rank_cd(p.search_vector, ${tsq})`;
+  const rankTsq = dialect.rankText === undefined ? tsq : `websearch_to_tsquery('${ftsLang}', gbrain_fts_input($${params.push(dialect.rankText)}))`;
+  const rankSql = titleOnly ? `ts_rank_cd(ts_filter(p.search_vector, '{a}'), ${rankTsq})` : `ts_rank_cd(p.search_vector, ${rankTsq})`;
 
   let filters = '';
   if (opts?.type) {
