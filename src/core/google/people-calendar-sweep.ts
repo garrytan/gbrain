@@ -291,7 +291,10 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   let existing: string | null = null;
   await applyContactPage(c.resourceName, !!c.deleted, {
     existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
-    owner: (relPath) => contactOwner(deps, relPath, c.resourceName),
+    owner: async (relPath) => {
+      const owner = await contactOwner(deps, relPath, c.resourceName);
+      return (owner === null || owner === c.resourceName) && relPath !== existing && await isBesideContactPage(deps, slugifyPath(relPath), c.resourceName) ? `a page of somebody's own` : owner;
+    },
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
     render: (collides) => renderPersonPage(
@@ -446,6 +449,12 @@ async function contactPageRelPathByContactId(
     if (deps.managed) throw error;
     return null;
   }
+}
+
+/** Whether there is a page at `slug` that isn't the contact's, whose own page is another one. */
+async function isBesideContactPage(deps: GoogleSyncDeps, slug: string, resourceName: string): Promise<boolean> {
+  const sure = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => isSurelyPageOfItem(page, { google_contact_id: resourceName }));
+  return sure.length > 0 && !sure.some(page => page.slug === slug) && !!await deps.engine.getPage(slug, { sourceId: deps.sourceId });
 }
 
 /** Existing calendar page's path for an event id (a managed page kept out of Git has no source_path), or null. */

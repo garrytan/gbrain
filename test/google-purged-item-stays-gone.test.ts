@@ -325,6 +325,22 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(after.map(page => [page.slug, page.text.includes('zebracorn two')])).toEqual([['people/bob-sample', false], [contact.slug, true]].sort());
     }, 240_000);
 
+    for (const header of ['title: Bob Sample\ntype: person', 'title: Bob\ntype: note']) for (const purged of [false, true]) test(`a ${purged ? 'purged ' : ''}contact that gets the name of somebody's own page leaves that page as it is (${header.replace('\n', ', ')})`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.edit(first!.slug, text => text.replace(/^---\n/, '---\nvisibility: private\n'));
+      await s.mutate('put_page', { slug: 'people/bob-sample', content: `---\n${header}\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+      const mine = (await s.live()).find(page => page.slug === 'people/bob-sample')!;
+      if (purged) await s.purge(first!.slug);
+      for (const text of ['zebracorn two', 'zebracorn three']) {
+        const after = await s.sync(() => { item.move(); item.say(text); });
+        expect(after.filter(page => page.slug === mine.slug)).toEqual([mine]);
+        const others = after.filter(page => page.slug !== mine.slug);
+        expect(others.map(page => [page.text.includes(text), page.text.includes('"visibility": "private"')])).toEqual(purged ? [] : [[true, true]]);
+      }
+    }, 240_000);
+
     test('a page its owner has written on goes on getting changes after an earlier one of the contact is purged', async () => {
       const item = items.contacts!();
       const s = await start(item, managed);

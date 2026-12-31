@@ -34,7 +34,9 @@ export function purgedNames(slug: string): string[] {
   return [`page:${sha256(slug)}`, ...(end ? [`page:${sha256(`${slug.split('/')[0]}/*-${end}`)}`] : [])];
 }
 /** The same for an item, whose page would be `slug`, with the note that purges make now (`purgedItemMarks`). */
-export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`];
+export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`, purgedBeside(slug, id)];
+/** The same for a contact's page that was purged while another page named the contact, which that purge took for the contact's. */
+export const purgedBeside = (slug: string, id: string) => `page:${sha256(`${slug}\n${id}`)}`;
 
 export const ID_KEY = { t: 'thread_id', c: 'google_contact_id', e: 'event_id' } as const;
 interface SavedItem { k: string; slug: string; revision: string; gone?: true; left?: true; named?: true }

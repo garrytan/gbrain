@@ -9,9 +9,11 @@
  * 4. No production seam: the commands run as their own processes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createEngine } from '../../src/core/engine-factory.ts';
+import type { EngineConfig } from '../../src/core/types.ts';
 import { emptyDatabase } from './empty-database.ts';
 import { contact, madeUpGoogle } from './made-up-google.ts';
 
@@ -23,9 +25,11 @@ const { people, server } = madeUpGoogle(ME);
 const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
 const env = { ...rest, HOME: home, GBRAIN_HOME: home, TZ: 'UTC', GBRAIN_SEARCH_ARMS: 'keyword', FAKE_TOKEN: 'made-up', GBRAIN_GOOGLE_API_BASE_URL: `http://127.0.0.1:${server.port}`, GBRAIN_RUST_NEXT_BIN: PROGRAM };
 /** What happened to the contact's own page, which was private: nothing with a newer or an older page beside it, or a purge at some time. `Lone` and `Gone` never had one, and Google has `Gone` no longer. */
-const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Gone'], NEW = ['Lone', 'Gone'];
-const PURGED = ['Before', 'Between', 'After'];
-const contacts = (last: string, at: string) => NAMES.slice(0, 6).map((name, i) => contact(`c${i + 1}`, `${name} ${last}`, `${name.toLowerCase()}@${at}.example`));
+const NAMES = ['Newer', 'Older', 'Before', 'Between', 'After', 'Lone', 'Unmarked', 'Unlinked', 'Gone'], NEW = ['Lone', 'Gone'];
+/** Purged by an earlier version, which noted no contact, or that it was another page's. Only the name tells whose it was. */
+const OLD = ['Unmarked', 'Unlinked'];
+const PURGED = ['Before', 'Between', 'After', ...OLD];
+const contacts = (last: string, at: string) => NAMES.slice(0, -1).map((name, i) => contact(`c${i + 1}`, `${name} ${OLD.includes(name) ? 'Example' : last}`, `${name.toLowerCase()}@${at}.example`));
 const theirs = (name: string) => `people/${name.toLowerCase()}-example`, mine = (name: string) => `people/${name.toLowerCase()}-sample`;
 const note = (name: string) => `---\ntype: person\ntitle: ${name} Sample\ngoogle_contact_id: people/c${NAMES.indexOf(name) + 1}\n---\n\nMy own words about ${name}.\n`;
 
@@ -41,6 +45,16 @@ async function purge(name: string) {
   const { revision } = JSON.parse(await ok(['get', theirs(name), '--source', 'people', '--json']));
   const { code, all } = await gbrain(['delete', theirs(name), '--source', 'people', '--purge', '--expected-revision', revision]);
   expect([0, 19], all).toContain(code);
+}
+/** Leaves the purges of `OLD` as earlier versions stored them. */
+async function asEarlier() {
+  const config = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as EngineConfig, engine = await createEngine(config);
+  await engine.connect(config);
+  try {
+    await engine.executeRaw("DELETE FROM page_purges WHERE slug = $1 AND starts_with(content_hash, 'item:')", [theirs('Unmarked')]);
+    await engine.executeRaw(`DELETE FROM page_purges WHERE slug = $1 AND starts_with(content_hash, 'item:') AND content_hash <> 'item:' || encode(sha256(convert_to('{"purge":"' || request_id || '"}', 'UTF8')), 'hex')`, [theirs('Unlinked')]);
+    expect(await engine.executeRaw("SELECT slug, count(*)::int AS marks FROM page_purges WHERE starts_with(content_hash, 'item:') GROUP BY 1 ORDER BY 1", [])).toEqual([{ slug: theirs('Before'), marks: 2 }, { slug: theirs('Unlinked'), marks: 1 }]);
+  } finally { await engine.disconnect(); }
 }
 const slugs = async () => (await ok(['list', '--source', 'people', '--limit', '50'])).split('\n').map(l => l.split('\t')[0]!).filter(Boolean).sort();
 async function sync(last: string, at: string) {
@@ -61,13 +75,14 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     await ok(['init', ...(POSTGRES ? ['--url', POSTGRES] : ['--pglite']), '--no-embedding', '--non-interactive']);
     await ok(['sources', 'add', 'people', '--kind', 'google', '--account', ME, '--access', 'env', '--token-env', 'FAKE_TOKEN', '--services', 'contacts']);
     await over(mine('Older'), '---\ntype: person\ntitle: Older Sample\n---\n\nMy own words.\n');
-    people.all = contacts('Example', 'first').slice(0, 5);
+    people.all = contacts('Example', 'first').filter(c => c.resourceName !== `people/c${NAMES.indexOf('Lone') + 1}`);
     await ok(['sync', '--source', 'people', '--no-embed']);
     for (const name of NAMES) {
       if (!NEW.includes(name)) await over(theirs(name), (await page(theirs(name))).replace(/^---\n/, '---\nvisibility: private\n'));
       await over(mine(name), note(name));
     }
-    await purge('Before');
+    for (const name of ['Before', ...OLD]) await purge(name);
+    await asEarlier();
     await ok(['engine', 'move', '--to', dir, '--leave-out', 'tasks']);
     await purge('Between');
     await ok(['sources', 'add', 'people', '--kind', 'google']);
@@ -77,7 +92,7 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
 
   const left = [theirs('Newer'), theirs('Older'), ...NAMES.map(mine)].sort();
   test('one that goes at Google takes no page of somebody\'s own along', async () => {
-    people.changed = [{ resourceName: 'people/c7', metadata: { deleted: true } }];
+    people.changed = [{ resourceName: `people/c${NAMES.length}`, metadata: { deleted: true } }];
     await ok(['sync', '--source', 'people', '--no-embed']);
     expect(await slugs()).toEqual(left);
   }, 60_000);

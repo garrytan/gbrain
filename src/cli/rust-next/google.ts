@@ -160,6 +160,7 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
 
   return {
     items: items.all,
+    isKnown: (k: string) => items.all.has(k) || found.has(k),
     get,
     isOf,
     async save(k: string, wanted: string, render: string, date?: string, cal?: string) {
@@ -365,7 +366,7 @@ async function readGoogle(gbrain: GBrainConfig, config: RustNextConfig, source: 
       const named = { ...c, groups: c.groups.map(g => ({ id: g.id, name: groups[g.id] ?? null })) };
       const page = renderPersonPage(named, false, cfg.contactsDir);
       if (!page) return;
-      if (pages.items.has(k)) return pages.save(k, '', page.markdown);
+      if (pages.isKnown(k)) return pages.save(k, slugOf(page.relPath), page.markdown);
       // Another contact's page of this name stays his, also a deleted one. One that you wrote yourself stays yours.
       for (const slug of [personSlugFromContact(c, false, cfg.contactsDir)!, personSlugFromContact(c, true, cfg.contactsDir)!]) {
         const there = await pages.get(slug);
@@ -475,7 +476,7 @@ async function movedHere(config: RustNextConfig, source: string): Promise<{ sett
     const id = p.fields[key], date = p.fields[kind === 'e' ? 'start' : 'date'];
     if (typeof id !== 'string') continue;
     const page = { ...p, frontmatter: p.fields, text: hasOnlyGoogles(p) || p.was_service, kept: keptPages.has(keptContactPage(p.slug, id)) };
-    if (!isPageOfItem(page, { [key]: id })) continue;
+    if (!isPageOfItem(page, { [key]: id }, cfg.contactsDir)) continue;
     const k = `${kind}:${id}`, named = !isSurelyPageOfItem(page, { [key]: id }), before = items.get(k);
     if (before && (named !== !!before.named ? named : !before.gone && !before.left)) continue;
     items.set(k, {

@@ -66,7 +66,7 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
   // That purge found another page of the item, which was somebody's own if it is still there and no connector's.
   const purge = named.find(row => row.marked || !row.looked || pages.some(page => page.its && page.made_at < row.at));
   if (!purge) return null;
-  const isOwn = pages.some(page => page.slug === slug && page.its && page.made_at < purge.at);
+  const isOwn = pages.some(page => page.slug === slug && page.made_at < purge.at);
   if (!isOwn && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug])).length) return null;
   return { slug: purge.slug, byName: !purge.marked && !ITEM_IDS.some(key => endsInHashOf(purge.slug, render[key])) };
 }
