@@ -34,10 +34,12 @@ export function purgedNames(slug: string): string[] {
   return [`page:${sha256(slug)}`, ...(end ? [`page:${sha256(`${slug.split('/')[0]}/*-${end}`)}`] : [])];
 }
 /** The same for an item, whose page would be `slug`, with the note that purges make now (`purgedItemMarks`). */
-export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`];
+export const purgedItem = (key: string, id: string, slug: string): string[] => [`item:${sha256(JSON.stringify({ [key]: id }))}`, `page:${sha256(slug)}`, `page:${sha256(`${slug.split('/')[0]}/*-${sha256(id).slice(0, 8)}`)}`, purgedBeside(slug, id)];
+/** The same for a contact's page that was purged while another page named the contact, which that purge took for the contact's. */
+export const purgedBeside = (slug: string, id: string) => `page:${sha256(`${slug}\n${id}`)}`;
 
 export const ID_KEY = { t: 'thread_id', c: 'google_contact_id', e: 'event_id' } as const;
-interface SavedItem { k: string; slug: string; revision: string; gone?: true; left?: true }
+interface SavedItem { k: string; slug: string; revision: string; gone?: true; left?: true; named?: true }
 /** What was saved, the last line for each item. */
 export function savedItems<T extends SavedItem = SavedItem>(dir: string, source: string): { all: Map<string, T>; lines: number } {
   const file = join(dir, 'google', `${source}.items`), all = new Map<string, T>();
@@ -51,7 +53,7 @@ export function broughtByGoogle(dir: string, source: string): { written: Map<str
   const items = [...savedItems(dir, source).all.values()];
   const there = items.filter(i => !i.gone && !i.left);
   return {
-    contacts: items.filter(i => i.slug && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2), isWritten: !i.gone && !i.left })),
+    contacts: items.filter(i => i.slug && !i.named && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2), isWritten: !i.gone && !i.left })),
     written: new Map(there.filter(i => i.revision).map(i => [i.slug, i.revision])),
     marks: items.map(({ k, slug }) => { const mark = purgedItem(ID_KEY[k[0] as 't'], k.slice(2), slug)[0]!; return { slug: slug || mark, mark }; }),
   };
