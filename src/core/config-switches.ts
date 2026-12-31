@@ -129,7 +129,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
     'search.evidence_titles', 'search.fact_source_pages', 'search.graph_signals', 'search.intentWeighting', 'search.keywordOrFallback', 'search.keyword_phrase',
     'search.mcp_keyword_only', 'search.qualified_aliases', 'search.query_facts_arm', 'search.query_facts_block', 'search.rank_priors', 'search.relational_orient_onehop',
     'search.relational_planner', 'search.relational_retrieval', 'search.saved_facts_supersede', 'search.supersession_promote', 'search.temporal_fact_reserve',
-    'search.title_qualified', 'search.track_retrieval', 'search.vector_halfvec_index',
+    'search.title_qualified', 'search.track_retrieval', 'search.vector_bits_index', 'search.vector_halfvec_index',
     'search.vector_legacy_guard', 'serve.cli_socket', 'serve.vector_prewarm', 'shared_skills.migration.enabled', 'skillopt.capture_enabled', 'skillopt.models_strict',
     'sources.refresh_publish_diverged', 'storage.git_lfs', 'sync.bulk', 'sync.federated_v2', 'sync.foreground_priority', 'sync.git_first_commit_dates',
     'sync.include_working_tree', 'sync.job_drain', 'sync.level_reuse', 'sync.on_commit', 'sync.origin_twins.auto_resolve', 'sync.slug_conflicts.auto_remove',
