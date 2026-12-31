@@ -118,7 +118,7 @@ fn is_current<T: Tables>(r: &Reader<T>, number: u64, page: &Page) -> Result<bool
 }
 /// What each name means, after this number, whether it changed or not: the page's number, source, name, and whether it's deleted, whether only its
 /// owner reads it, and what it says itself about that. A page that is closed only for what it was made from has no mark, and none may be made of it: the last
-/// are the numbers of everything it was made from and its own, and null for any other page.
+/// are the numbers of everything it was made from and its own, which no other page has.
 fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
     let now = brain.records.store().snapshot()?;
     let r = now.unchecked();
@@ -128,15 +128,16 @@ fn pages(brain: &Brain, after: u64, most: usize) -> Result<Value> {
         if is_current(r, number, &p)? {
             let is_deleted = p.deleted_at.is_some();
             let from = r.is_closed_with_another(number)?.then(|| r.lineage(number)).transpose()?;
-            all.push(json!([
-                number,
-                p.source,
-                p.slug,
-                is_deleted,
-                p.is_private() || from.is_some(),
-                p.frontmatter["visibility"],
-                from
-            ]));
+            let mut one = vec![
+                json!(number),
+                json!(p.source),
+                json!(p.slug),
+                json!(is_deleted),
+                json!(p.is_private() || from.is_some()),
+                p.frontmatter["visibility"].clone(),
+            ];
+            one.extend(from.map(|f| json!(f)));
+            all.push(one);
         }
         Ok(seen < most)
     })?;

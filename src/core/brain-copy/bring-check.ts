@@ -47,18 +47,28 @@ export async function openBefore(reading: Reading, there: There): Promise<Set<nu
   return open;
 }
 
-export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: Survey, of: { facts?: unknown }, there: There, refused: ReadonlySet<string>, out: Difference[], wasOpen: ReadonlySet<number>): Promise<void> {
+/** `untouched` are among the changes there although nothing of the page itself is another. Gives the names of the pages that it marked private for what they were made from. */
+export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: Survey, of: { facts?: unknown }, there: There, refused: ReadonlySet<string>, out: Difference[], wasOpen: ReadonlySet<number>, untouched: ReadonlySet<number>): Promise<Set<string>> {
   const lost = (name: string, how: string) => out.push({ name, how, what: 'lost' });
   const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 
   let changed: Set<number> | undefined;
-  /** Everybody read it here before the move, and neither it nor anything it was made from was changed there since. So they read it again: the engine goes by other labels than this brain. */
+  /**
+   * Everybody read it here before the move, and neither it nor anything it was made from was changed there since. So they read it again: the engine goes by other labels than this brain.
+   * A new fact on it was never open to them.
+   */
   const isAsBefore = async (id: number, lineage: number[]) => {
     if (!wasOpen.has(id)) return false;
-    if (!changed) { changed = new Set([0]); for await (const c of there.changes()) changed.add(c.number); }
+    if (!changed) {
+      changed = new Set();
+      for await (const c of there.changes()) {
+        if (!untouched.has(c.number)) changed.add(c.number);
+        if (c.fact?.page && c.number > seen.factsAfter + Number(of.facts ?? 0)) changed.add(Number(c.fact.page));
+      }
+    }
     return !lineage.some(p => changed!.has(p));
   };
-  const matched = new Set<number>();
+  const matched = new Set<number>(), marked = new Set<string>();
   for await (const some of batches(there.pages())) {
     const names = some.map(([, source, slug, deleted, isPrivate, , lineage]) => ({ source, slug, deleted, isPrivate, lineage }));
     const here = new Map((await reading(tx => pagesNamed(tx, names))).map(p => [nameOf(p), p]));
@@ -72,7 +82,9 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
       if (!p.deleted && page.deleted && !p.hidden) lost(nameOf(page), 'it is deleted there');
       if (!page.isPrivate || !p.open || page.lineage && await isAsBefore(p.id, page.lineage)) continue;
       closed.push(p);
-      if (page.lineage) out.push({ name: nameOf(page), how: 'on the Rust engine only the owner of the brain read it, because of a page that it was made from. Here it would be open, so it is marked private now', what: 'note' });
+      if (!page.lineage) continue;
+      marked.add(nameOf(page));
+      out.push({ name: nameOf(page), how: 'on the Rust engine only the owner of the brain read it, because of a page that it was made from. Here it would be open, so it is marked private now', what: 'note' });
     }
     await closePages(engine, closed.map(p => p.id));
     if (closed.length) for (const p of await reading(tx => pagesNamed(tx, closed))) if (p.open) lost(nameOf(p), 'it is private there and open here');
@@ -94,6 +106,7 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
   }
 
   for await (const c of there.changes()) if (c.page) await versionsAgainst(engine, reading, c as Change & { page: NonNullable<Change['page']> }, lost, out);
+  return marked;
 }
 
 /** Every text that a page had there is here, and none is open that wasn't. */

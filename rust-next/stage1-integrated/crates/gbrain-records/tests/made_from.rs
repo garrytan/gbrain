@@ -138,7 +138,7 @@ fn everything_it_was_made_from_is_named_whether_it_closes_it_or_not() {
         let now = b.now();
         [digest, event, concept, nowhere].map(|p| now.unchecked().lineage(p).unwrap())
     };
-    let is = [vec![one, two, digest], vec![one, note, event], vec![one, two, note, atom, concept], vec![0, nowhere]].map(BTreeSet::from_iter);
+    let is = [vec![one, two, digest], vec![one, note, event], vec![one, two, note, atom, concept], vec![nowhere]].map(BTreeSet::from_iter);
     assert_eq!(all(), is);
     b.open(one);
     assert_eq!(all(), is);
