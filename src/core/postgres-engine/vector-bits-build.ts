@@ -22,6 +22,7 @@ import {
   parseHalfvecRetryAttempts,
   runReservedConcurrentDdl,
   withHalfvecBuildAdvisoryLock,
+  type HalfvecDiskCheckOpts,
   type HalfvecIndexStatus,
 } from '../vector-halfvec-lifecycle.ts';
 import { checkIncompatibleHalfvecMigrationInFlight, readHalfvecSettingForEngine } from './vector-halfvec-upgrade.ts';
@@ -62,7 +63,9 @@ export interface BitsBuildResult {
   elapsed_ms?: number;
 }
 
-export interface BitsBuildOpts {
+export interface BitsBuildOpts extends Pick<HalfvecDiskCheckOpts, 'availableDiskBytes'> {
+  /** Size of the full index above which a brain gets this one (default: half of `shared_buffers`). */
+  autoThresholdBytes?: number;
   dryRun?: boolean;
   /** Asked for by a person: any size of brain, attempts start again, and unread free space doesn't stop it. */
   manual?: boolean;
@@ -121,11 +124,11 @@ export function bitsStatusLine(s: BitsIndexStatus): string {
 }
 
 /** Free space first; where nobody can read it, the build must be small beside the database. */
-async function diskProblem(engine: BrainEngine, status: HalfvecIndexStatus, bytes: number, manual: boolean): Promise<string | null> {
-  const disk = await checkHalfvecDiskHeadroom(engine, { ...status, estimated_halfvec_bytes: bytes });
+async function diskProblem(engine: BrainEngine, status: HalfvecIndexStatus, bytes: number, opts: BitsBuildOpts): Promise<string | null> {
+  const disk = await checkHalfvecDiskHeadroom(engine, { ...status, estimated_halfvec_bytes: bytes }, { availableDiskBytes: opts.availableDiskBytes });
   if (disk.ok) return null;
   if (disk.source !== 'unverified') return 'insufficient_disk';
-  if (manual) return null;
+  if (opts.manual) return null;
   const [row] = await engine.executeRaw<{ bytes: string | number }>('SELECT pg_database_size(current_database())::bigint AS bytes');
   return disk.required_bytes <= Number(row?.bytes ?? 0) * UNREAD_DISK_MAX_SHARE ? null : 'disk_unknown';
 }
@@ -139,13 +142,13 @@ async function buildProblem(engine: BrainEngine, status: HalfvecIndexStatus, opt
     const half = await readHalfvecSettingForEngine(engine, undefined, engine, opts.fileConfig);
     if (half.enabled && half.via !== null) return { applies: false, reason: 'halfvec_chosen' };
     if (status.halfvec_ready_for_search) return { applies: false, reason: 'halfvec_ready' };
-    const size = evaluateHalfvecAutoEligibility(status, { enabled: true, via: null });
+    const size = evaluateHalfvecAutoEligibility(status, { enabled: true, via: null }, { autoThresholdBytes: opts.autoThresholdBytes });
     if (!size.eligible) return { applies: true, reason: size.reason };
     if (parseHalfvecRetryAttempts(await engine.getConfig(VECTOR_BITS_STATE_KEY)) >= HALFVEC_BUILD_MAX_ATTEMPTS) return { applies: true, reason: 'retry_exhausted' };
   }
   const busy = await checkIncompatibleHalfvecMigrationInFlight(engine);
   if (busy) return { applies: true, reason: busy };
-  const disk = await diskProblem(engine, status, estimate(status).bytes, !!opts.manual);
+  const disk = await diskProblem(engine, status, estimate(status).bytes, opts);
   return disk ? { applies: true, reason: disk } : null;
 }
 
@@ -216,10 +219,11 @@ export async function advanceBitsIndexBuild(engine: BrainEngine, opts: BitsBuild
 /**
  * Starts a build that is due and returns without waiting for its end, for callers that have other work or may exit.
  */
-export async function startBitsIndexBuild(engine: BrainEngine, log: (line: string) => void = line => process.stderr.write(`${line}\n`)): Promise<BitsBuildResult> {
+export async function startBitsIndexBuild(engine: BrainEngine, log: (line: string) => void = line => process.stderr.write(`${line}\n`), opts: Pick<BitsBuildOpts, 'autoThresholdBytes' | 'availableDiskBytes'> = {}): Promise<BitsBuildResult> {
   let sent: (() => void) | undefined;
   const detached = new Promise<BitsBuildResult>(resolve => { sent = () => setTimeout(() => resolve({ status: 'skipped', applies: true, reason: 'build_started' }), DETACH_AFTER_MS); });
   const run = advanceBitsIndexBuild(engine, {
+    ...opts,
     onStart: ({ bytes, minutes }) => { log(bitsBuildNotice(bytes, minutes, 'is building')); sent?.(); },
   });
   run.then(result => { if (result.built) log(`[gbrain] The fast search index is ready after ${Math.max(1, Math.round((result.elapsed_ms ?? 0) / 60_000))} min; searches use it within a minute.`); },
