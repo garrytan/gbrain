@@ -47,6 +47,7 @@ import { chooseBodyStorage, readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
 import { EMBED_SKIP_KEY } from '../embed-skip.ts';
+import { trimBody } from '../trim-body.ts';
 import { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } from './withdrawal.ts';
 import { prepareSegmentedSpliceMutation } from '../persistence/page-append.ts';
 import type { BodyReplacement, SplicePage } from '../page-body/splice.ts';
@@ -274,7 +275,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   // preparation budget and was lost; it remains for a splice that declines. The spliced regions are the ones that path
   // stores: trimmed, with rows withdrawn kept struck and purged rows dropped, as its import does.
   const spliced = snapshot && isSegmentedPage(snapshot.page) && !fenceAppendProbe.wholeBody ? await withPendingFenceRows(pending, async () => {
-    const region = async (text: string) => (await preserveWithdrawnFenceRows(engine, row.source_id, text, row.slug)).trim();
+    const region = async (text: string) => trimBody(await preserveWithdrawnFenceRows(engine, row.source_id, text, row.slug));
     const stored = { compiled_truth: await region(next.compiled_truth), timeline: await region(next.timeline) };
     // The splice skips what only that path's import decides, so it declines where the import would decide otherwise:
     // household and rule admission, inline storage under the current writer policy, the single-string page ceiling,

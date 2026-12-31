@@ -36,6 +36,7 @@ import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { overlaySegmentText, readBodyLedger, type BodyLedger } from './segment-ledger.ts';
 import { readTiledManifest } from './body-tiling.ts';
 import { hasStaleChunks } from './projection.ts';
+import type { BodyRegions } from '../trim-body.ts';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -474,6 +475,13 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
     for (const { facts, key } of fences) if (fenceOverlayKey(await loadOverlay(tx, facts)) !== key) return true;
     return false;
   } };
+}
+
+/** The start of each region of a stored page, whichever way it is stored. */
+export async function storedStart(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number): Promise<BodyRegions> {
+  const [row] = await engine.executeRaw<BodyRegions>(`SELECT left(coalesce(compiled_truth, truth_lead), ${BODY_LEAD_BYTES}) AS compiled_truth, left(coalesce(timeline, timeline_lead), ${BODY_LEAD_BYTES}) AS timeline
+    FROM pages WHERE id = $1`, [pageId]);
+  return row ?? {};
 }
 
 /** The stored body of `pageId` at `generation` (default live), region by region, one segment at a time. */
