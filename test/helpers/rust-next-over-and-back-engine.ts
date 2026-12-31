@@ -270,6 +270,8 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     const refused = await gbrain(old, ['put', 'notes/lost'], '# Lost\n\nNobody would find this.\n');
     expect(refused.code).not.toBe(0);
     expect(`${refused.out}${refused.err}`).toContain('This was not saved.');
+    expect(`${refused.out}${refused.err}`).toContain('brain_moved');
+    expect(`${refused.out}${refused.err}`).not.toContain('may have partly run');
     expect((await gbrain(old, ['get', 'people/alice-example'])).out).toContain('Alice works at Acme.');
     expect(await everything(home)).toEqual(before);
 
@@ -672,6 +674,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
         await agent.call('remember', { fact: 'Alice sails', entity: 'people/alice-example', provenance: 'chat', request_id: 'lost-2' }),
       ]);
       expect(refused.match(/This was not saved\./g)?.length ?? 0, refused).toBeGreaterThanOrEqual(2);
+      expect(refused).not.toContain('may have partly run');
       expect(refused).not.toContain(home);
       expect(JSON.stringify(await agent.call('get_page', { slug: 'people/alice-example' }))).toContain('Alice works at Acme.');
       expect(JSON.stringify(await agent.call('search', { query: 'lighthouse Acme' }))).not.toContain('brain_moved');

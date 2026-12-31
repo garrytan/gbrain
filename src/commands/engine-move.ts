@@ -4,7 +4,7 @@
  *
  * Every step can be done twice, so a command that was stopped is simply run again.
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { engineProgram } from '../core/rust-next/program.ts';
@@ -142,7 +142,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       if (limited) aboutLimited(limited).forEach(l => say(l));
       // One that was closed when the command was stopped has another copy to wait for.
       if (closed) await openAgain(engine);
-      const rounds = new BringOver(engine, bin, dir, leaveOut, different, say, limitedAsPrivate);
+      const rounds = new BringOver(engine, bin, dir, leaveOut, different, say, limitedAsPrivate, await firstTried(engine, dir));
       const about = { moved_to: dir, ...(limited ? { limited } : {}), ...(google.length ? { google_sources: google.map(g => g.id) } : {}) };
       say(`Copying the brain.${config.engine === 'postgres' ? ' Everybody can go on saving.' : ''} If something comes in meanwhile that the Rust engine has no place for, such as a proposal that waits for your decision, the old brain keeps it, and the end of this names it.`);
       const other = await rounds.open();
@@ -178,6 +178,7 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
       saveConfig(await takeSettings(engine, next, say));
     }
     BringOver.forget(dir);
+    rmSync(FIRST_TRY(), { force: true });
     if (json) return 0;
     out(ABOUT);
     out('Restart every gbrain serve and every agent that has this brain open. Until then they read the old one, and it tells them why it saves nothing.');
@@ -191,6 +192,20 @@ async function over(file: Moved, dir: string, { leaveOut, limitedAsPrivate, diff
   } finally {
     await engine.disconnect().catch(() => undefined);
   }
+}
+
+const FIRST_TRY = () => join(configDir(), 'first-try-to-move.json');
+const A_DAY = 86_400_000;
+/** The brain's time when this move was first tried. While somebody commits what a try named, agents go on saving, and what gbrain writes since the first one needs no commit by hand. */
+async function firstTried(engine: BrainEngine, dir: string): Promise<string> {
+  const path = FIRST_TRY();
+  try {
+    const was = JSON.parse(readFileSync(path, 'utf8')) as { to: string; began: string; at: number };
+    if (was.to === dir && Date.now() - was.at < A_DAY) return was.began;
+  } catch { /* the first try */ }
+  const [{ now: began }] = await engine.executeRaw<{ now: string }>('SELECT now()::text AS now') as [{ now: string }];
+  writeFileSync(path, JSON.stringify({ to: dir, began, at: Date.now() }), { mode: 0o600 });
+  return began;
 }
 
 /** What only certain readers read in this brain. One with another schema version is refused later, by its own words. */
