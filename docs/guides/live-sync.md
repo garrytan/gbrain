@@ -185,7 +185,8 @@ A `serve` answers requests and runs the sync in one process. While it answers
 one, the sync works in stretches of about 5 ms and rests four times as long
 after each, so a search is held up little and the sync takes longer. With no
 request running, or one that has waited 30 seconds for something else, the
-sync runs at full speed.
+sync runs at full speed. Reading the links of changed and stale pages after a
+sync gives way in the same manner; a page save's own links do not wait.
 
 ### Sync config keys
 
