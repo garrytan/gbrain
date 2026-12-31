@@ -11,6 +11,8 @@
  */
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { replaceFile, writePageFile } from '../replace-file.ts';
+import { hashFile } from '../persistence/large-file.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { acquireCommitLock, assertNoOperationInProgress, commitPaths } from '../git/commit-push.ts';
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
@@ -225,7 +227,7 @@ export function commitOwnedBatch(input: OwnedBatchInput, state: OwnedFolderState
         const path = `${rel}/${p}`;
         if (!symlinkOnPath(root, path) && blobOf(root, path) === blob && indexBlob(root, path) === blob && headBlob(root, path) === blob) { result.written[p] = blob; continue; }
       }
-      const why = ours(p);
+      const seen = hashFile(join(folder, p)), why = ours(p);
       if (why) { result.held[p] = { code: 'owned_folder_conflict', detail: `${rel}/${p} ${why}` }; continue; }
       const findings = refuse ? scanText(content) : [];
       if (findings.length) {
@@ -234,17 +236,17 @@ export function commitOwnedBatch(input: OwnedBatchInput, state: OwnedFolderState
       }
       const path = join(folder, p);
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      atomicWriteFileSync(path, content, { mode: 0o600 });
+      writePageFile(path, content, seen, { mode: 0o600 });
       touched.push(`${rel}/${p}`);
     }
     for (const p of input.removes) {
       at = `${rel}/${p}`;
       // A removal committed by a run that stopped before its record was saved: gone from the worktree, the index and HEAD.
       if (recorded[p] && !existsSync(join(folder, p)) && !indexBlob(root, at) && !headBlob(root, at)) { result.removed.push(p); continue; }
-      const why = ours(p);
+      const seen = hashFile(join(folder, p)), why = ours(p);
       if (why) { result.held[p] = { code: 'owned_folder_conflict', detail: `${rel}/${p} ${why}` }; continue; }
       if (!recorded[p]) continue;
-      rmSync(join(folder, p), { force: true });
+      replaceFile(join(folder, p), null, seen);
       touched.push(`${rel}/${p}`);
     }
     if (!touched.length) return result;

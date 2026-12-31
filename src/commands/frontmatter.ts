@@ -1,3 +1,5 @@
+import { writePageFile } from '../core/replace-file.ts';
+import { sha256 } from '../core/persistence/digest.ts';
 import { assertManagedFilesystemWrite, managedFilesystemRootFor } from '../core/persistence/filesystem-guard.ts';
 /**
  * gbrain frontmatter — Frontmatter validation, audit, and auto-repair.
@@ -488,7 +490,7 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
           if (result.fixesApplied.length > 0 && !flags.dryRun && flags.yes) {
             assertManagedFilesystemWrite(file);
             result.backupPath = createFrontmatterBackup(file, { sourcePath: resolved, runId: backupRunId });
-            writeFileSync(file, repaired.content, 'utf8');
+            writePageFile(file, repaired.content, sha256(bytes));
             if (inGit) fixedInGit.push(relative(brainRoot, file));
           }
           const after = result.fixesApplied.length > 0 ? checkContent(repaired.content, slugPath, flags.importable) : check;
@@ -820,10 +822,10 @@ async function runGenerate(args: string[]): Promise<void> {
     // Skip symlinks
     try { if (lstatSync(absPath).isSymbolicLink()) return; } catch { return; }
 
-    let content: string;
+    let content: string, seen: string;
     // #4798: strip a UTF-8 BOM so heading-title inference (and --fix's
     // written body) match what `gbrain sync` / `import` produce.
-    try { content = readFileSync(absPath, 'utf-8').replace(/^\uFEFF/, ''); } catch { return; }
+    try { const read = readFileSync(absPath, 'utf-8'); seen = sha256(read); content = read.replace(/^\uFEFF/, ''); } catch { return; }
 
     const inferred = inferFrontmatter(relPath, content);
     if (inferred.skipped) {
@@ -850,7 +852,7 @@ async function runGenerate(args: string[]): Promise<void> {
       // Safety: write a centralized backup first.
       createFrontmatterBackup(absPath, { sourcePath: brainRoot, runId: backupRunId });
       assertManagedFilesystemWrite(absPath);
-      writeFileSync(absPath, newContent, 'utf-8');
+      writePageFile(absPath, newContent, seen);
       written++;
     }
   }

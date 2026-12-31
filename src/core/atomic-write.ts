@@ -66,6 +66,8 @@ export interface AtomicWriteOpts {
    * else 0644 & ~umask.
    */
   mode?: number;
+  /** Puts the finished staging file at the target instead of a plain rename (replace-file.ts keeps what stood there). */
+  publish?: (stagingPath: string, filePath: string) => void;
 }
 
 function createPrivateDir(dir: string): void {
@@ -168,7 +170,7 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
     if (opts?.verify) {
       opts.verify(readFileSync(tmpPath, 'utf-8'));
     }
-    renameSync(tmpPath, filePath);
+    (opts?.publish ?? renameSync)(tmpPath, filePath);
     // Durability of the RENAME itself: fsync the parent directory so a power
     // loss can't silently drop the new directory entry (the target is never
     // corrupt either way — this closes the write-vanished window). Journaled

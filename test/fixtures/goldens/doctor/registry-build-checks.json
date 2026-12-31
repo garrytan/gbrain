@@ -1343,6 +1343,10 @@
       },
       {
         "category": "brain",
+        "name": "late_text_kept"
+      },
+      {
+        "category": "brain",
         "name": "sync_rows_behind_checkpoint"
       },
       {

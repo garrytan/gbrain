@@ -7184,6 +7184,7 @@ bootstrap --expect-remote
 serve --advertise
 access --qm
 @library --brain
+git --filters
 doctor --reset-checkpoint
 serve --id
 upgrade --yes

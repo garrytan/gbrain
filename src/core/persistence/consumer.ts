@@ -4,6 +4,7 @@ import { withoutPaidCallsOff } from '../paid-calls-off.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
+import { sweepReplacedFiles } from '../replace-file.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
@@ -732,7 +733,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           await this.phase('refresh_roots', signal => refreshManagedFilesystemRoots(this.engine,
             this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
-          if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = this.catchUpGit().then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
+          if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = sweepReplacedFiles().then(() => this.catchUpGit()).then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
             .then(yieldToEventLoop).then(() => saveWriterVersions(this.engine).catch(error => this.report(error)))
             .then(yieldToEventLoop).then(() => this.queueLostRebuilds())
@@ -772,7 +773,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     if (upkeep && !this.effectsPaused && !this.maintenanceWorker && (Date.now() >= this.nextMaintenance || this.publishedSinceMaintenance >= this.maintenanceVolume)) {
       this.nextMaintenance = Date.now() + 60_000;
       this.publishedSinceMaintenance = 0;
-      this.maintenanceWorker = this.catchUpGit().then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }))
+      this.maintenanceWorker = sweepReplacedFiles().then(() => this.catchUpGit()).then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }))
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => saveWriterVersions(this.engine).catch(error => this.report(error)))

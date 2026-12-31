@@ -86,6 +86,18 @@ With `--json`, each finding is classified as `cleared`, `pending`, `consent_requ
 
 For version-specific symptom tables (v0.60.30.0 / v0.60.28.0 / v0.60.20.0), see [Upgrade symptom tables](../reference/repair-runbook.md#recover-after-an-upgrade-symptom-tables).
 
+## Text kept while a file was replaced
+
+When a page is saved, deleted or pulled, gbrain replaces its file. If an editor or a script writes into the old file at
+that very moment, gbrain keeps that file and puts the text back by itself: added lines follow at the end of the page's
+file, and a text you rewrote takes the place of what gbrain saved, which stays in the page's history. The next sync reads
+it like any other edit of yours.
+
+It can't do that when the page's file was changed again or deleted meanwhile. Then `gbrain doctor` (`late_text_kept`), the
+next save and the sync that found it name the page's file and the kept text. Compare the two, copy what you miss into the
+page, and delete the kept file. That ends the notice. Kept text lies in gbrain's private folder on your machine: Git,
+search and other readers never see it.
+
 ## Refusals, setup notices, and runbook index
 
 Every refusal, setup notice, recorded-time code, and maintenance procedure below resolves here and links to its full entry in [Repair runbook](../reference/repair-runbook.md):
