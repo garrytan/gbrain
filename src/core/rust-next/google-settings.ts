@@ -55,7 +55,7 @@ export function broughtByGoogle(dir: string, source: string): { written: Map<str
   const items = [...savedItems(dir, source).all.values()];
   const there = items.filter(i => !i.gone && !i.left);
   return {
-    contacts: items.filter(i => i.slug && !i.named && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2), isWritten: !i.gone && !i.left })),
+    contacts: items.filter(i => i.slug && (!i.named || i.revision) && i.k.startsWith('c:')).map(i => ({ slug: i.slug, id: i.k.slice(2), isWritten: !i.gone && !i.left })),
     written: new Map(there.filter(i => i.revision).map(i => [i.slug, i.revision])),
     marks: items.map(({ k, slug }) => { const mark = purgedItem(ID_KEY[k[0] as 't'], k.slice(2), slug)[0]!; return { slug: slug || mark, mark }; }),
   };

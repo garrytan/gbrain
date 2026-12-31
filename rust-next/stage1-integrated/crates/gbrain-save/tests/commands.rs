@@ -1487,7 +1487,11 @@ fn git_hears_that_a_fact_was_replaced_by_one_that_stays_here() {
     let moved = say(&b, "Opens in the hidden month", hidden.clone());
     b.commit("team");
     // It doesn't say that Git has the new one.
-    assert_eq!(say(&b, "Opens in the hidden month", hidden), moved);
+    assert_eq!(say(&b, "Opens in the hidden month", hidden.clone()), moved);
+    let state = |b: &Test, fact: &str, more: &Value| {
+        let said = b.ok(&bob, "get_write_request", json!({ "request_id": format!("{fact} {more}") }));
+        said["persistence"]["git_state"].clone()
+    };
     let loose = b.in_git("team", "memory/unattributed").unwrap();
     assert!(loose.contains("~~Opens in May~~") && loose.contains("superseded by a fact on another page"), "{loose}");
     // The other way round, and between two that both stay here.
@@ -1498,6 +1502,7 @@ fn git_hears_that_a_fact_was_replaced_by_one_that_stays_here() {
     for made_again in [false, true] {
         if made_again {
             b.rebuilt();
+            assert_eq!(state(&b, "Opens in the hidden month", &hidden), "private");
         }
         b.commit("team");
         let loose = b.in_git("team", "memory/unattributed").unwrap();
@@ -1509,14 +1514,16 @@ fn git_hears_that_a_fact_was_replaced_by_one_that_stays_here() {
         assert!(b.text("team", "raw/call").unwrap().contains("superseded by a fact on raw/note"));
         assert!(b.text("team", "raw/note").unwrap().contains("| Opens in the last month |"));
     }
-    // Nor when the checkout is gone later.
+    // Nor when the checkout is gone, and what is in Git isn't said to be here.
     let cake = say(&b, "Sells cake", json!({}));
     let hidden = json!({ "entity": "raw/call", "replaces": cake });
-    say(&b, "Sells pie", hidden.clone());
+    let pie = say(&b, "Sells pie", hidden.clone());
+    let open = json!({ "entity": "people/dora", "replaces": pie });
+    say(&b, "Sells tarts", open.clone());
     b.commit("team");
     b.without("team");
-    let said = b.ok(&bob, "get_write_request", json!({ "request_id": format!("Sells pie {hidden}") }));
-    assert_eq!(said["persistence"]["git_state"], "private", "{said}");
+    assert_eq!(state(&b, "Sells pie", &hidden), "private");
+    assert_eq!(state(&b, "Sells tarts", &open), "committed");
 }
 
 #[test]

@@ -180,6 +180,8 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
   }, 120_000);
 
   test('and after the way back', async () => {
+    // Also on a page that somebody wrote and has changed since.
+    await over(mine('Lone'), `${await page(mine('Lone'))}\nOne more line of mine.\n`);
     await ok(['engine', 'back']);
     await sync('Third', 'fifth');
     const got = await news('fifth');
