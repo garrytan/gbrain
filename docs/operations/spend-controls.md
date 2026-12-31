@@ -333,7 +333,8 @@ shows the estimate.
 | `0` | Each of these runs that costs something asks |
 | `off` | None of them asks. "Yes, and don't ask again" at the question saves this |
 
-It covers `gbrain sync`, `gbrain embed --stale` and `features --auto-fix`. A run without a price asks unless the setting is
+It covers `gbrain sync`, `gbrain embed --stale` and `features --auto-fix`. `gbrain embed --stale` leaves out pages that
+[stopped waiting by themselves](../guides/memory-boundaries.md#holds-that-open), long pages with an old size mark included. A run without a price asks unless the setting is
 `off`. After you change the embedding model, the estimate includes everything that has to be embedded again. If a run finds
 more text than it first counted, it checks the amount again before it sends anything.
 
