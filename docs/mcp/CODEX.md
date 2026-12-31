@@ -70,7 +70,9 @@ Codex before 0.169 doesn't know the setting: it warns at every start, and
 setup doesn't write the line there, and `gbrain setup codex` or
 `gbrain post-upgrade` takes out one that setup wrote. After you update such a
 Codex to 0.180 or newer, run `gbrain setup codex` once to get the line.
-With the plugin or `codex mcp add` alone, add the line yourself.
+With the plugin or `codex mcp add` alone, add the line yourself. Without it, the
+plugin's start hook doesn't wait for the server, so on a Codex older than 0.180
+a new session gets GBrain's part only when a `gbrain serve` already runs.
 
 ## Install as a Codex plugin (recommended)
 
@@ -130,17 +132,20 @@ memory tools under 5K tokens). Set `GBRAIN_SURFACE=core` (or `starter` /
 `verbs`) in the launch env to narrow the plugin. Unlike the OpenClaw bundle,
 the plugin ships host-side skills too — a plugin user IS the brain host.
 
-**Per-turn hook.** The plugin also declares the `UserPromptSubmit` hook
-`gbrain setup codex` writes (`gbrain hook user-prompt --harness codex`, 15 s),
-run through the launcher with `GBRAIN_HOOK_LANE=plugin`. Codex skips a plugin
-hook until you trust it: open `/hooks` in the CLI, review it, and trust it.
-While a brain-first block is installed it puts the brain-first rule beside
+**Start hook and per-turn hook.** The plugin also declares the two context
+hooks `gbrain setup codex` writes, `SessionStart` (`gbrain hook session-start
+--harness codex`) and `UserPromptSubmit` (`gbrain hook user-prompt --harness
+codex`), 15 s each, run through the launcher with `GBRAIN_HOOK_LANE=plugin`.
+Codex skips a plugin hook until you trust it: open `/hooks` in the CLI, review
+both, and trust them. The start hook gives a new session GBrain's first help: the
+standing rules, what you worked on last and what needs attention. The per-turn
+hook: while a brain-first block is installed it puts the brain-first rule beside
 each turn (`gbrain setup codex --instructions-only` writes the block; doctor
 `harness_wiring` and `gbrain post-upgrade` name that command when it's
 missing), and it adds the setup hook's read-context block when a serve is
 running. When `gbrain setup codex` or `gbrain bootstrap` already wires the
 event in `$CODEX_HOME/hooks.json`, the plugin's hook exits without output, so
-each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup codex --no-hooks`, turns it off.
+each session start and each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup codex --no-hooks`, turns both off.
 
 **Routing under the plugin lane.** The plugin serve is user-global and runs
 with the plugin snapshot as its working directory, so the per-project

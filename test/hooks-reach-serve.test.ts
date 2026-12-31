@@ -154,16 +154,34 @@ describe('a prompt hook without a start hook', () => {
     });
   });
 
-  it('is a warn for the plugin too, whose manifest has only the prompt hook, until setup adds the start hook', async () => {
-    expect(Object.keys(JSON.parse(readFileSync(join(import.meta.dir, '..', '.claude-plugin', 'plugin.json'), 'utf8')).hooks)).toEqual(['UserPromptSubmit']);
+  it('is a warn for a plugin installed before it brought the start hook, until the plugin is updated or setup adds one', async () => {
+    const shipped = JSON.parse(readFileSync(join(import.meta.dir, '..', '.claude-plugin', 'plugin.json'), 'utf8'));
     await inHome(postgres, () => {
       settings({});
       const file = join(tmp, '.claude', 'settings.json');
-      writeFileSync(file, JSON.stringify({ enabledPlugins: { 'gbrain@gbrain': true } }));
-      const c = wiring([]);
-      expect(c).toMatchObject({ status: 'warn', details: { code: 'start_hook_missing' }, fix: { argv: ['gbrain', 'setup', 'claude-code'] } });
-      expect(c.message).toContain("the 'gbrain@gbrain' plugin declares");
-      writeFileSync(file, JSON.stringify({ enabledPlugins: { 'gbrain@gbrain': true }, hooks: { SessionStart: hook('session-start') } }));
+      const enabled = { enabledPlugins: { 'gbrain@gbrain': true } };
+      const installed = (manifest: object) => {
+        const installPath = join(tmp, '.claude', 'plugins', 'cache', 'gbrain', 'gbrain', '1');
+        mkdirSync(join(installPath, '.claude-plugin'), { recursive: true });
+        writeFileSync(join(installPath, '.claude-plugin', 'plugin.json'), JSON.stringify(manifest));
+        writeFileSync(join(tmp, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'gbrain@gbrain': [{ scope: 'user', installPath }] } }));
+      };
+      writeFileSync(file, JSON.stringify(enabled));
+      const { SessionStart: _start, ...before } = shipped.hooks;
+      for (const older of [undefined, { ...shipped, hooks: before }]) {
+        if (older) installed(older);
+        const c = wiring([]);
+        expect(c).toMatchObject({ status: 'warn', details: { code: 'start_hook_missing' }, fix: { argv: ['gbrain', 'setup', 'claude-code'] } });
+        expect(c.message).toContain("the 'gbrain@gbrain' plugin declares");
+        expect(c.message).toContain('claude plugin update gbrain@gbrain');
+      }
+      installed(shipped);
+      expect(wiring([])).toEqual(ok);
+      settings({ UserPromptSubmit: hook('user-prompt', RULE) });
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...enabled }));
+      expect(wiring([])).toEqual(ok);
+      installed({ ...shipped, hooks: before });
+      writeFileSync(file, JSON.stringify({ ...enabled, hooks: { SessionStart: hook('session-start') } }));
       expect(wiring([])).toEqual(ok);
     });
   });

@@ -11,6 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { shownHtml, styleRules } from './shown-html.ts';
 import { renderAttachmentInspection, threadAttachmentReceipts } from './attachment-receipts.ts';
 
 import { emailCitation } from '../output/scaffold.ts';
@@ -169,7 +170,8 @@ function withoutHiddenParts(html: string): string {
   for (const tag of ['style', 'script', 'head']) {
     t = upToLast(t, new RegExp(`</${tag}>`, 'gi'), (head) => head.replace(new RegExp(`<${tag}\\b[\\s\\S]*?</${tag}>`, 'gi'), ''));
   }
-  return upToLast(t, /-->/g, (head) => head.replace(/<!--[\s\S]*?-->/g, ''));
+  t = upToLast(t, /-->/g, (head) => head.replace(/<!--[\s\S]*?-->/g, ''));
+  return shownHtml(t, styleRules(html));
 }
 
 function tagsToText(html: string): string {

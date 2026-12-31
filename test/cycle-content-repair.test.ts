@@ -160,6 +160,15 @@ describe('the content lane', () => {
     expect(lane.results.map(r => r.kind)).toEqual(['fences']);
     expect(lane.stopped.map(s => s.reason)).toEqual(['time_budget']);
   });
+
+  test('a cancelled lane stops before the next item and starts no other kind', async () => {
+    const cancel = new AbortController();
+    const a = stubKind('fences', 2, { onApply: () => { cancel.abort(); } }), b = stubKind('connector-fences', 1);
+    const lane = await runContentLane(engine, await resolveRepairScope(engine), { apply: true, kinds: ['fences', 'connector-fences'], registry: [a.spec, b.spec], signal: cancel.signal });
+    expect(a.applied.map(item => item.id)).toEqual([0]);
+    expect(b.plans).toHaveLength(0);
+    expect(lane.stopped.map(s => s.reason)).toEqual(['interrupted']);
+  });
 });
 
 describe('content_repair phase gates and budget', () => {
