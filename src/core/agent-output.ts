@@ -636,7 +636,7 @@ function trustRaiseRefusalMessage(error: unknown): string | null {
 }
 
 /** What the triggers of a closed brain say (brain-copy/closed.ts), which take no save at all. */
-function brainMovedMessage(error: unknown): string | null {
+export function brainMovedMessage(error: unknown): string | null {
   if (error instanceof OperationError || !error || typeof error !== 'object') return null;
   const { code, message } = error as { code?: unknown; message?: unknown };
   return code === 'P0001' && typeof message === 'string' && message.startsWith('brain_moved: ') ? message.slice('brain_moved: '.length) : null;

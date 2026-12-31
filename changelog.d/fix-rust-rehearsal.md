@@ -5,7 +5,7 @@
 - **A commit in one of your repositories during the move no longer stops it** at the first look. Each repository is read right before its pages are held against it.
 - **A fact that somebody forgot no longer keeps a brain from moving.** Where gbrain commits by itself, the file it writes for a forgotten fact was taken for a commit that nobody had read, and the hint to run `gbrain sync` didn't help.
 - **Files with a colon in their title** (`title: Re: lunch`) no longer count as unreadable in the move and in `gbrain sources git-gap`. `gbrain sync` reads them.
-- **A save into a brain that moved says so.** An agent that still had the old brain open got "Server-side failure" and "may have partly run". The new code `brain_moved` says that nothing was saved, and to start its `gbrain serve` again once the move is done.
+- **A save into a brain that moved says so.** An agent that still had the old brain open got "Server-side failure" and "may have partly run". The new code `brain_moved` says that nothing was saved, and to start its `gbrain serve` again once the move is done. `gbrain sync` through a running `gbrain serve` answers the same way.
 - **A commit in one of your repositories during `gbrain engine back` no longer stops it** with "it is missing". The Rust engine reads nothing new while the old brain takes over, and the old brain reads that commit with its next `gbrain sync`.
 
 ### Changed
