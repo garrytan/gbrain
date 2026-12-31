@@ -22,7 +22,6 @@ export const VECTOR_BITS_STATE_KEY = 'search.vector_bits_state';
 
 /** How long a process goes on using what it last read; `gbrain embeddings bits drop` waits this long before it drops. */
 export const BITS_PLAN_TTL_MS = 60_000;
-const BITS_PLAN_TIMEOUT_MS = 2_000;
 
 const BITS_PLAN_SQL = `
   SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector') AS extversion,
@@ -51,7 +50,7 @@ export function invalidateBitsPlan(engine: object): void {
 }
 
 async function readBitsDims(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number | undefined> {
-  const rows = await engine.executeRaw<BitsPlanRow>(BITS_PLAN_SQL, undefined, { timeoutMs: BITS_PLAN_TIMEOUT_MS });
+  const rows = await engine.executeRaw<BitsPlanRow>(BITS_PLAN_SQL);
   const row = rows.find(r => r.indexdef && parseBitsChunkIndexDims(r.indexdef) === Number(r.dims));
   if (!row || !bitsIndexSettingOn(row.setting) || !supportsHnswIterativeScan(row.extversion ?? undefined)) return undefined;
   return Number(row.dims);
