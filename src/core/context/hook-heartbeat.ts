@@ -5,8 +5,9 @@
  *
  * Contract [S3#7, B3] (unchanged from the hook.ts original): append-JSONL at
  * `<gbrain home>/integrations/hooks/heartbeat.jsonl` — counters, durations,
- * and error/status CODES only, NEVER prompt/fact/slug text. Dir 0700, file
- * capped at HEARTBEAT_MAX_LINES (tail-rewrite). `readHeartbeatTail` is the
+ * and error/status CODES only, NEVER prompt/fact/slug text. Dir 0700; past
+ * HEARTBEAT_MAX_BYTES the file is tail-rewritten to its newest
+ * HEARTBEAT_MAX_LINES lines (at most HEARTBEAT_TARGET_BYTES). `readHeartbeatTail` is the
  * doctor/status read surface. Fields are copied EXPLICITLY — the schema
  * allowlist is enforced by construction, not by trust. Never throws.
  */
@@ -153,17 +154,22 @@ export async function hookStatusPath(): Promise<string> {
 }
 
 /**
- * Compaction trigger: only read the file back when its byte size could hold
- * more than ~2x HEARTBEAT_MAX_LINES entries. 40B is below any real entry's
- * size (the ISO ts alone is 24 chars), so this check can never UNDER-trigger.
+ * Compaction ceiling, the ONLY trigger for reading the file back, so the read
+ * fires exactly when the pass will act (the session-receipts lane below uses
+ * the same rule). The old trigger read the whole file past 2 x 5000 x 40B =
+ * 400KB "to check the line count", but real entries run 90 to 112 bytes: a
+ * log trimmed to 5000 lines was still ~500KB, so every later heartbeat write
+ * (three or four per Stop) re-read 0.5 to 1MB and then did nothing.
  */
-const HEARTBEAT_COMPACT_CHECK_BYTES = 2 * HEARTBEAT_MAX_LINES * 40;
+export const HEARTBEAT_MAX_BYTES = 1536 * 1024;
+/** What a compaction leaves behind: the newest HEARTBEAT_MAX_LINES lines, at most this many bytes. */
+export const HEARTBEAT_TARGET_BYTES = HEARTBEAT_MAX_BYTES / 2;
 
 /**
  * Append a heartbeat entry with a single O_APPEND write (no read-modify-write
  * per event — readers already tolerate torn lines). Compaction (tail-trim to
- * HEARTBEAT_MAX_LINES via tmp+rename) runs only when a cheap size/line-count
- * check says the file exceeds ~2x the cap. Never throws.
+ * HEARTBEAT_MAX_LINES and HEARTBEAT_TARGET_BYTES via tmp+rename) runs only
+ * once the file passes HEARTBEAT_MAX_BYTES. Never throws.
  */
 export async function writeHeartbeat(
   entry: HookHeartbeatEntry,
@@ -223,13 +229,9 @@ export async function writeHeartbeat(
     } catch {
       /* just appended — best effort */
     }
-    if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+    if (size > HEARTBEAT_MAX_BYTES) {
       const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
-      if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
-        const tmp = `${p}.tmp-${process.pid}`;
-        writeFileSync(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join('\n') + '\n', { mode: 0o600 });
-        renameSync(tmp, p);
-      }
+      trimJsonlToNewest(p, lines, { targetBytes: HEARTBEAT_TARGET_BYTES, maxLines: HEARTBEAT_MAX_LINES });
     }
   } catch {
     /* telemetry never breaks a hook */
@@ -292,8 +294,9 @@ export async function correctionShadowPath(): Promise<string> {
  * Append one strictly allowlisted, zero-PII correction shadow telemetry line to
  * `<gbrain home>/integrations/hooks/correction-shadow.jsonl`. Kept separate from
  * `heartbeat.jsonl` so async shadow turns never race `gbrain bootstrap verify` or
- * dilute user-prompt hook failure windows. Compacts past 2x HEARTBEAT_MAX_LINES
- * unless `opts.trim === false`. Returns `true` on write, `false` on failure.
+ * dilute user-prompt hook failure windows. Compacts like writeHeartbeat, once
+ * the file passes HEARTBEAT_MAX_BYTES (or past 2x `opts.maxLines` lines when
+ * given), unless `opts.trim === false`. Returns `true` on write, `false` on failure.
  */
 export async function writeCorrectionShadowTelemetry(
   entry: HookHeartbeatEntry,
@@ -314,18 +317,16 @@ export async function writeCorrectionShadowTelemetry(
     });
     appendFileSync(p, line + '\n', { mode: 0o600 });
     if (opts?.trim === false) return true;
-    const capLines = typeof opts?.maxLines === 'number' && opts.maxLines > 0 ? Math.floor(opts.maxLines) : HEARTBEAT_MAX_LINES;
+    const capLines = typeof opts?.maxLines === 'number' && opts.maxLines >= 1 ? Math.floor(opts.maxLines) : HEARTBEAT_MAX_LINES;
     let size = 0;
     try {
       size = statSync(p).size;
     } catch { // silent-read-ok: best-effort stat after append
     }
-    if (opts?.maxLines !== undefined || size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+    if (opts?.maxLines !== undefined || size > HEARTBEAT_MAX_BYTES) {
       const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
-      if (lines.length > 2 * capLines) {
-        const tmp = `${p}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        writeFileSync(tmp, lines.slice(-capLines).join('\n') + '\n', { mode: 0o600 });
-        renameSync(tmp, p);
+      if (size > HEARTBEAT_MAX_BYTES || lines.length > 2 * capLines) {
+        trimJsonlToNewest(p, lines, { targetBytes: HEARTBEAT_TARGET_BYTES, maxLines: capLines });
       }
     }
     return true;
@@ -521,8 +522,9 @@ const RELAY_TRIM_TARGET_BYTES = 512 * 1024;
 const RELAY_TRIM_STALE_MS = 60_000;
 
 /** Keep the newest complete lines under a byte budget (always at least the
- * newest one, even alone over budget) and tmp+rename the result into place —
- * THE one trim implementation for the relay file and the receipts file. */
+ * newest one, even alone over budget) and tmp+rename the result into place:
+ * THE one trim implementation for the heartbeat, correction-shadow, relay and
+ * receipts files. */
 function trimJsonlToNewest(p: string, lines: string[], opts: { targetBytes: number; maxLines?: number }): void {
   const kept: string[] = [];
   let bytes = 0;
