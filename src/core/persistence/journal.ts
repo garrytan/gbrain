@@ -28,7 +28,7 @@ import { classifyHolderLiveness, syncLockId } from '../db-lock.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
+import { HOLDING_REFRESH_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
 import { preservePhantomTombstoneForCompactedReceipt } from '../engine-sql/phantom-residue.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './refresh-refusal-diagnosis.ts';
@@ -637,9 +637,11 @@ export async function chargePreparationAttempt(engine: SqlEngine, row: WriteRequ
  * F0: a write to a worktree under an active `gbrain sources refresh` is refused
  * before it is journaled. The fence insert holds the worktree row FOR UPDATE
  * and admission holds it FOR SHARE, so an admission either commits before the
- * fence (and is drained) or sees it. During `syncing` only the managed sync's
- * own writes are admitted; a `syncing` refresh whose members all reached the
- * target is completed here, so a later cycle sync converges a crashed refresh.
+ * fence (and is drained) or sees it. A refresh stops holding writes once its
+ * merge is recorded (`syncing`, `released_at` set): its member syncs run beside
+ * them like any managed sync. One an older process moved to `syncing` still
+ * holds: only the managed sync's own writes are admitted, and it is completed
+ * here once every member reached the target.
  */
 interface AdmissionRefreshRow { id: string; state: string; source_ids: string[]; outcome?: Record<string, unknown> | null }
 
@@ -659,7 +661,7 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
     () => tx.executeRaw<{ state: string; owner_epoch: string; owner_host_id: string | null }>('SELECT state,owner_epoch::text AS owner_epoch,owner_host_id::text AS owner_host_id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [input.worktreeId]),
     () => tx.executeRaw<{ refresh: AdmissionRefreshRow | string | null; bound: boolean }>(`SELECT
       (SELECT row_to_json(f) FROM (SELECT id,state,source_ids,CASE WHEN outcome ? 'holder' THEN jsonb_build_object('holder',outcome->'holder') ELSE '{}'::jsonb END AS outcome FROM persistence_worktree_refreshes
-        WHERE worktree_id=$3::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL} LIMIT 1${barrier ? ' FOR NO KEY UPDATE' : ''}) f) AS refresh,
+        WHERE worktree_id=$3::uuid AND ${HOLDING_REFRESH_SQL} LIMIT 1${barrier ? ' FOR NO KEY UPDATE' : ''}) f) AS refresh,
       EXISTS (SELECT 1 FROM persistence_source_bindings WHERE source_id=$1
         AND source_incarnation=$2::uuid AND worktree_id=$3::uuid AND topology_generation=$4) AS bound,
       (SELECT local_path FROM persistence_host_bindings WHERE worktree_id=$3::uuid AND host_id=$5::uuid) AS local_path,${ADOPTION('$3')} AS adoption,${HOST_ADOPTED('$5')} AS shared`,

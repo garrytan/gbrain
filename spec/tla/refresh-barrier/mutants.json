@@ -90,8 +90,8 @@
       "expect": "ReleasedWhenEnded",
       "spec": {
         "file": "RefreshBarrier.tla",
-        "before": "ReleaseOn(s) == s \\in {\"completed\", \"aborted\"}",
-        "after": "ReleaseOn(s) == s = \"completed\""
+        "before": "ReleaseOn(s) == s \\in {\"syncing\", \"completed\", \"aborted\"}",
+        "after": "ReleaseOn(s) == s \\in {\"syncing\", \"completed\"}"
       },
       "code": {
         "edits": [

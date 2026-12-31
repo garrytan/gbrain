@@ -205,8 +205,11 @@ ExpiryRecheck(i) == ~rel[i]
 ImportExpiryLocks == <<L(BRAIN, "S"), L(SRC, "S")>>
 \* The import expiry's recheck that the row is still held for an import that has not landed.
 ImportExpiryRecheck(w) == st[w] = "deferred" /\ lastCommit = dimp[w]
-\* The v292 release trigger stamps released_at on every move into completed or aborted.
-ReleaseOn(s) == s \in {"completed", "aborted"}
+\* released_at after a move into state s: `transition` stamps it as the merge is recorded (syncing) and clears it for
+\* recovery_required; the v292 release trigger stamps it on every move into completed or aborted.
+ReleaseOn(s) == s \in {"syncing", "completed", "aborted"}
+\* HOLDING_REFRESH_SQL: admission meets an active refresh that still holds writes; a released syncing one is passed by.
+Holding(i) == rstate[i] \in RefActive /\ (rstate[i] # "syncing" \/ ~rel[i])
 \* quarantineSharedSkillRestore cancels every open request.
 RestoreCancels == {"queued", "deferred", "running"}
 \* adoptionIntent: only a one-sided edit (HEAD still holds the page's copy) is adopted.
@@ -338,10 +341,10 @@ AdmRef(w) ==
   /\ UNCHANGED <<reqv, refv, gitv, envv, ghostv, held, cw, cprep, cfin, ew, aread, passHead, sseq>>
 
 \* The SELECT ... FOR NO KEY UPDATE reads the refresh row once it holds it (an EvalPlanQual recheck drops a row that
-\* went terminal meanwhile).
+\* went terminal, or was released into syncing, meanwhile).
 AdmRead(w) ==
   /\ Ready(ADM(w), "a_read")
-  /\ aread' = [aread EXCEPT ![w] = IF aref[w] # None /\ rstate[aref[w]] \in RefActive THEN rstate[aref[w]] ELSE "none"]
+  /\ aread' = [aread EXCEPT ![w] = IF aref[w] # None /\ Holding(aref[w]) THEN rstate[aref[w]] ELSE "none"]
   /\ Need(ADM(w), <<L(SRC, "S"), L(CTR, "U")>>)
   /\ Go(ADM(w), "a_commit")
   /\ UNCHANGED <<reqv, refv, gitv, envv, ghostv, held, cw, cprep, cfin, ew, aref, passHead, sseq>>
@@ -350,23 +353,16 @@ AdmCommit(w) ==
   /\ Ready(ADM(w), "a_commit")
   /\ LET s == aread[w]
          i == aref[w]
-         \* the syncing completion: every member's last_commit reached the target
-         completes == s = "syncing" /\ lastCommit = head
-         defer == ~revoked /\ s \in RefActive /\ ~completes /\ (s # "recovery" \/ RecoveryDefers)
-         admit == ~revoked /\ (s = "none" \/ completes \/ defer)
+         defer == ~revoked /\ s \in RefActive /\ (s # "recovery" \/ RecoveryDefers)
+         admit == ~revoked /\ (s = "none" \/ defer)
      IN /\ st' = [st EXCEPT ![w] = IF ~admit THEN "refused" ELSE IF defer THEN "deferred" ELSE "queued"]
         /\ dref' = [dref EXCEPT ![w] = IF defer THEN i ELSE None]
         /\ seq' = [seq EXCEPT ![w] = IF admit THEN nseq + 1 ELSE 0]
         /\ nseq' = IF admit THEN nseq + 1 ELSE nseq
         /\ badDefer' = (badDefer \/ (defer /\ rel[i]))
-        /\ IF completes /\ rstate[i] = "syncing"
-           THEN /\ rstate' = [rstate EXCEPT ![i] = "completed"]
-                /\ rel' = [rel EXCEPT ![i] = ReleaseOn("completed")]
-                /\ cur' = None
-           ELSE UNCHANGED <<rstate, rel, cur>>
   /\ Commit(ADM(w)) /\ Go(ADM(w), "idle") /\ Need(ADM(w), <<>>)
   /\ aref' = [aref EXCEPT ![w] = None] /\ aread' = [aread EXCEPT ![w] = "none"]
-  /\ UNCHANGED <<code, dimp, applied, cpos, ncommit, expRev, overdue, adopted, rchg, rhead, rmoved, rtgt, rmstart, lost, rwhy, nref, gitv, envv,
+  /\ UNCHANGED <<code, dimp, applied, cpos, ncommit, expRev, overdue, adopted, rstate, rel, cur, rchg, rhead, rmoved, rtgt, rmstart, lost, rwhy, nref, gitv, envv,
                  hidden, badExpiry, badRelease, badRevoke, badReplan, cw, cprep, cfin, ew, passHead, sseq>>
 
 \* -------------------------------- consumer --------------------------------
@@ -611,12 +607,14 @@ PersonResume ==
   /\ UNCHANGED <<reqv, rstate, rel, rchg, rhead, rmstart, rwhy, cur, nref, dbV, hist, lastCommit, fgn, nlocal, envv, ghostv, held,
                  cw, cprep, cfin, ew, aref, aread, passHead, sseq>>
 
-\* bookkeeping: transition to merged (the refresh row), the sources' upstream observation, then syncing.
+\* bookkeeping: transition to merged (the refresh row), the sources' upstream observation, then syncing, which releases
+\* the writes waiting behind the refresh.
 BkCommit ==
   /\ Ready(RFR, "r_bk")
   /\ rstate' = [rstate EXCEPT ![nref] = IF @ \in {"fenced", "merged", "recovery"} THEN "syncing" ELSE @]
+  /\ rel' = [rel EXCEPT ![nref] = IF rstate[nref] \in {"fenced", "merged", "recovery"} THEN ReleaseOn("syncing") ELSE @]
   /\ Commit(RFR) /\ Go(RFR, "r_syncing")
-  /\ UNCHANGED <<reqv, rel, rchg, rhead, rmoved, rtgt, rmstart, lost, rwhy, cur, nref, gitv, envv, ghostv, want, cw, cprep, cfin, ew, aref, aread, passHead, sseq>>
+  /\ UNCHANGED <<reqv, rchg, rhead, rmoved, rtgt, rmstart, lost, rwhy, cur, nref, gitv, envv, ghostv, want, cw, cprep, cfin, ew, aref, aread, passHead, sseq>>
 
 \* syncMembers ends: completed once members reach the target, or (#8072) when a member's sync is blocked or deferred.
 RefComplete ==
@@ -652,7 +650,7 @@ RecoverBegin ==
 RecoverCommit ==
   /\ Ready(RFR, "r_resume")
   /\ LET s == rstate[nref]
-     IN CASE s \notin RefActive ->   \* another process finished it (the admission that completes a synced refresh)
+     IN CASE s \notin RefActive ->   \* another process finished it
                /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "idle") /\ Need(RFR, <<>>)
           [] s = "draining" \/ (s = "fenced" /\ (head = rhead[nref] \/ FencedAbortable(nref) \/ RefusedAbortable(nref))) ->
                /\ rstate' = [rstate EXCEPT ![nref] = "aborted"] /\ rel' = [rel EXCEPT ![nref] = ReleaseOn("aborted")]
@@ -666,7 +664,8 @@ RecoverCommit ==
           [] s = "syncing" /\ HoldsTarget(nref) ->   \* the target or a descendant: the member syncs finish it
                /\ UNCHANGED <<rstate, rel, rwhy, cur>> /\ Go(RFR, "r_syncing") /\ Need(RFR, <<>>)
           [] OTHER ->   \* markRecoveryRequired
-               /\ rstate' = [rstate EXCEPT ![nref] = "recovery"] /\ UNCHANGED <<rel, cur>>
+               /\ rstate' = [rstate EXCEPT ![nref] = "recovery"] /\ rel' = [rel EXCEPT ![nref] = ReleaseOn("recovery")]
+               /\ UNCHANGED cur
                /\ rwhy' = [rwhy EXCEPT ![nref] = Why(nref)]
                /\ Go(RFR, "r_recovery") /\ Need(RFR, <<>>)
   /\ Commit(RFR)

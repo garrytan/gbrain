@@ -40,7 +40,7 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { commitFile, git, page, withRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
+import { commitFile, git, holdUntilCompleted, page, withRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
 
 const backends = testBackends();
 const engines: BrainEngine[] = [];
@@ -70,12 +70,18 @@ const each = (fn: (f: RefreshFixture) => Promise<void>) => withEnv({ GBRAIN_REFR
   for (const engine of engines) await withRefreshFixture(engine, fn);
 });
 
-/** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md. */
+/** Runs `fn` while a real refresh of the checkout is paused at its drained boundary; the refresh changes alpha/two.md. With `onSynced` it holds writes until it completes. */
 async function duringRefresh(f: RefreshFixture, fn: () => Promise<void>, change: [string, string] = ['alpha/two.md', page('Alpha two', 'An upstream observation.')], onSynced?: () => void) {
   f.push(...change);
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
   let reached!: () => void; const drained = new Promise<void>(resolve => { reached = resolve; });
-  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => { if (point === 'drained') { reached(); await gate; } else if (point === 'synced') onSynced?.(); } } });
+  let resumeClaims = () => {};
+  const refresh = refreshWorktree(f.engine, f.alpha, { hooks: { boundary: async point => {
+    if (point === 'drained') { reached(); await gate; }
+    if (point === 'merged' && onSynced) resumeClaims = holdClaims();
+    if (point === 'syncing' && onSynced) { await holdUntilCompleted(f.engine); resumeClaims(); }
+    if (point === 'synced') onSynced?.();
+  } } });
   await drained;
   try { await fn(); } catch (error) { release(); await refresh.catch(() => undefined); throw error; }
   release();
@@ -175,7 +181,7 @@ test('a deferred create of a page the refresh added is refused by the page guard
   expect((await refresh).status).toBe('completed');
   const done = await settle(f, deferred);
   expect(done.state).toBe('conflict');
-  expect(done.error_code).toBe('revision_required');
+  expect(done.error_code).toBe('revision_conflict');
   const [stored] = await f.engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [f.alpha, 'two']);
   expect(stored?.compiled_truth ?? '').not.toContain('must not win');
 }), 180_000);

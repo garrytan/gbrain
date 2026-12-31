@@ -448,11 +448,15 @@ async function readRefresh(engine: BrainEngine, id: string): Promise<WorktreeRef
   }
   return row;
 }
-/** Conditional transition: returns false when another process already moved the row. */
+/**
+ * Conditional transition: returns false when another process already moved the row. The refresh lifts its write barrier
+ * (`released_at`) as it enters `syncing`: the merge is recorded, so writes are safe beside the import; `recovery_required` holds them again.
+ */
 async function transition(tx: BrainEngine, row: WorktreeRefreshRow, from: WorktreeRefreshState[], to: WorktreeRefreshState, outcome: Record<string, unknown> = {}): Promise<boolean> {
   const terminal = to === 'completed' || to === 'aborted';
   const changed = await tx.executeRaw(`UPDATE persistence_worktree_refreshes SET state=$3,outcome=outcome||$4::text::jsonb,updated_at=now(),
-    completed_at=CASE WHEN $5::boolean THEN now() ELSE completed_at END WHERE id=$1::uuid AND state=ANY($2::text[]) RETURNING id`,
+    completed_at=CASE WHEN $5::boolean THEN now() ELSE completed_at END,
+    released_at=CASE $3::text WHEN 'syncing' THEN now() WHEN 'recovery_required' THEN NULL ELSE released_at END WHERE id=$1::uuid AND state=ANY($2::text[]) RETURNING id`,
   [row.id, from, to, JSON.stringify(outcome), terminal]);
   return changed.length === 1;
 }
@@ -761,7 +765,7 @@ async function syncMembers(engine: BrainEngine, git: Git, row: WorktreeRefreshRo
   let atTarget = true;
   for (const member of synced) if (!await reachedTarget(git, root, row, member.last_commit)) { atTarget = false; break; }
   // #8072: a deferred member completes the refresh too: the checkout is at the target and the member's next sync resumes from
-  // its last_commit, while a row left syncing would refuse every other write to the worktree until then.
+  // its last_commit, while a row left syncing would refuse the next refresh and every sync of its members until then.
   const deferred = synced.filter(member => member.status === 'deferred').map(member => member.source_id);
   await hooks?.boundary?.('synced', row);
   if (atTarget || blocked.length || deferred.length) await engine.transaction(tx => transition(tx, row, ['syncing'], 'completed',
@@ -1297,7 +1301,7 @@ export async function resumeWorktreeRefreshes(engine: BrainEngine, opts: { hostI
         const logged = unreadableHeadLogged.get(row.id);
         if (logged === undefined || Date.now() - logged >= UNREADABLE_HEAD_LOG_MS) {
           unreadableHeadLogged.set(row.id, Date.now());
-          console.error(`[gbrain] worktree refresh ${row.id} (${row.source_ids.join(', ')}) is orphaned in ${row.state}, but git cannot read the checkout HEAD in ${root}, so the owner's topology scan leaves it and writes to its sources stay refused. Check git -C ${q(root)} status, then gbrain sources refresh ${row.source_ids[0]} --resume.`);
+          console.error(`[gbrain] worktree refresh ${row.id} (${row.source_ids.join(', ')}) is orphaned in ${row.state}, but git cannot read the checkout HEAD in ${root}, so the owner's topology scan leaves it${row.state === 'syncing' ? '' : ' and writes to its sources stay refused'}. Check git -C ${q(root)} status, then gbrain sources refresh ${row.source_ids[0]} --resume.`);
         }
         continue;
       }
@@ -1553,7 +1557,7 @@ export async function refreshHolderReport(engine: BrainEngine, row: Pick<Worktre
   if (binding && (binding.state !== 'active' || await worktreeRecoveryPending(engine, binding))) return { ...base, auto_recovery: 'none', fix: { argv: verify.argv, consent: [], actor: 'agent', requires_exclusive: false, verify,
     why: `No process holds refresh ${row.id}'s lock, but publication or topology recovery is pending on its worktree, so no refresh adopts it until the owner finishes that recovery (this read shows it, read-only). Then the next gbrain sources refresh ${source} finishes the refresh on its own.` } };
   if (liveness === 'orphaned' && head === null && row.state !== 'draining') return { ...base, auto_recovery: 'none', fix: readFix(
-    `No process holds refresh ${row.id}'s lock, but git cannot read the checkout HEAD in ${binding!.local_path}, so neither the owner nor the next gbrain sources refresh ${source} moves it and writes to its sources stay refused. Git prints why (read-only); once it reads HEAD again, gbrain sources refresh ${source} --resume finishes the refresh.`,
+    `No process holds refresh ${row.id}'s lock, but git cannot read the checkout HEAD in ${binding!.local_path}, so neither the owner nor the next gbrain sources refresh ${source} moves it${row.state === 'syncing' ? '' : ' and writes to its sources stay refused'}. Git prints why (read-only); once it reads HEAD again, gbrain sources refresh ${source} --resume finishes the refresh.`,
     { argv: ['git', '-C', binding!.local_path!, 'status'] }) };
   if (liveness === 'orphaned') return { ...base, auto_recovery: 'next_refresh', fix: { argv: resume, consent: [], actor: 'agent', requires_exclusive: false, verify,
     why: `No process holds refresh ${row.id}'s lock (recorded holder: ${describeHolder(holder)}), so it is orphaned. The next gbrain sources refresh ${source} finishes it on its own through the --resume path`
@@ -1566,7 +1570,7 @@ export async function refreshHolderReport(engine: BrainEngine, row: Pick<Worktre
 
 /** `gbrain sources writer status`: active refreshes (optionally of one source's worktree) with their holder and the command that moves each on. */
 export async function activeWorktreeRefreshes(engine: BrainEngine, sourceId?: string): Promise<Array<import('./refresh-refusal-diagnosis.ts').ActiveWorktreeRefresh>> {
-  const rows = await engine.executeRaw<WorktreeRefreshRow & { owner_host_id: string | null; deferred_count: number; deferred_oldest_ms: number | null; age_ms: number | string | null; idle_ms: number | string | null }>(`SELECT f.*,w.owner_host_id::text AS owner_host_id,
+  const rows = await engine.executeRaw<WorktreeRefreshRow & { owner_host_id: string | null; holds_writes: boolean; deferred_count: number; deferred_oldest_ms: number | null; age_ms: number | string | null; idle_ms: number | string | null }>(`SELECT f.*,w.owner_host_id::text AS owner_host_id,(f.state<>'syncing' OR f.released_at IS NULL) AS holds_writes,
     GREATEST(0,(EXTRACT(EPOCH FROM now()-f.created_at)*1000)::bigint) AS age_ms,GREATEST(0,(EXTRACT(EPOCH FROM now()-f.updated_at)*1000)::bigint) AS idle_ms,
     (SELECT count(*)::int FROM persistence_requests d WHERE d.deferred_refresh_id=f.id AND d.state='deferred') AS deferred_count,
     (SELECT (EXTRACT(EPOCH FROM now()-min(d.created_at))*1000)::bigint FROM persistence_requests d WHERE d.deferred_refresh_id=f.id AND d.state='deferred') AS deferred_oldest_ms
@@ -1574,7 +1578,7 @@ export async function activeWorktreeRefreshes(engine: BrainEngine, sourceId?: st
     AND ($1::text IS NULL OR $1=ANY(f.source_ids)) ORDER BY f.created_at`, [sourceId ?? null]);
   return Promise.all(rows.map(async row => {
     const report = await refreshHolderReport(engine, row);
-    return { refresh_id: row.id, worktree_id: row.worktree_id, state: row.state, source_ids: row.source_ids,
+    return { refresh_id: row.id, worktree_id: row.worktree_id, state: row.state, holds_writes: Boolean(row.holds_writes), source_ids: row.source_ids,
       old_head: row.old_head, target_head: row.target_head, upstream_ref: row.upstream_ref, created_at: new Date(row.created_at).toISOString(), updated_at: new Date(row.updated_at).toISOString(),
       age_ms: Number(row.age_ms ?? 0), idle_ms: Number(row.idle_ms ?? 0), owner_host_id: row.owner_host_id, ...(row.outcome.refusal ? { refusal: row.outcome.refusal } : {}), ...report,
       ...(Number(row.deferred_count) > 0 ? { deferred: { count: Number(row.deferred_count), oldest_age_ms: Number(row.deferred_oldest_ms ?? 0), refresh_id: row.id } } : {}),
