@@ -21,7 +21,7 @@ import { codexHookCensus, codexHookGroupRuns, codexHookTrustHash } from '../boot
 import { readCodexTomlTable } from '../bootstrap/codex-toml.ts';
 import { classifyHarnessHook, hookEntryHash } from '../bootstrap/hooks.ts';
 import { localSetupRecords } from './local-receipts.ts';
-import { CLAUDE_SETTINGS_FILE_RELPATH, GBRAIN_HOOK_MARKER_KEY, GBRAIN_SETUP_MARKER_VALUE, claudeManagedSettingsPaths, claudeUserSettingsPath, codexConfigPath, codexHooksPath } from '../bootstrap/host-specs.ts';
+import { CLAUDE_SETTINGS_FILE_RELPATH, GBRAIN_HOOK_MARKER_KEY, GBRAIN_SETUP_MARKER_VALUE, claudeManagedSettingsPaths, claudePluginProvidesName, claudeUserSettingsPath, codexConfigPath, codexHooksPath } from '../bootstrap/host-specs.ts';
 import { gitBashPath, hookLauncherInCommand, hookLauncherState, type HookLauncherState } from './hook-launcher.ts';
 import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
@@ -69,14 +69,23 @@ function claudeEntries(path: string, event = 'UserPromptSubmit'): Array<Record<s
 const isGbrainPromptEntry = (e: Record<string, unknown>) =>
   !isSkillResolverEntry(e) && (isTurnRuleEntry(e) || typeof e[GBRAIN_HOOK_MARKER_KEY] === 'string' || !!classifyHarnessHook(e, 'UserPromptSubmit', 'any'));
 
+/** The enabled gbrain plugin's installed manifest declares a start hook (an unreadable one does not count). */
+function claudePluginStarts(): boolean {
+  const id = claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain');
+  if (!id) return false;
+  const installs = (readJson(join(dirname(claudeUserSettingsPath()), 'plugins', 'installed_plugins.json'))?.plugins as Record<string, unknown> | undefined)?.[id];
+  return Array.isArray(installs) && installs.some((i: { installPath?: unknown } | null) => typeof i?.installPath === 'string'
+    && !!(readJson(join(i.installPath, '.claude-plugin', 'plugin.json'))?.hooks as Record<string, unknown> | undefined)?.SessionStart);
+}
+
 /**
  * Claude Code's gbrain prompt hook when no gbrain start hook stands beside it, else null: its sessions get the rule or the
- * context of each prompt, but never the help GBrain gives at the start. A plugin counts: its manifest declares only the
- * prompt hook. `projectDir`: a directory whose own settings also count.
+ * context of each prompt, but never the help GBrain gives at the start. An enabled plugin counts by the manifest Claude Code
+ * installed: before its start hook it declared only the prompt hook. `projectDir`: a directory whose own settings also count.
  */
 export function promptHookWithoutStart(projectDir?: string): TurnHookState | null {
   const hook = inspectTurnHook('claude-code', projectDir ? { projectDir } : {});
-  if (hook.state !== 'wired') return null;
+  if (hook.state !== 'wired' || claudePluginStarts()) return null;
   const files = [claudeUserSettingsPath(), ...(projectDir ? [join(projectDir, '.claude', 'settings.local.json'), join(projectDir, '.claude', 'settings.json')] : []), ...claudeManagedSettingsPaths()];
   return files.some((path) => claudeEntries(path, 'SessionStart').some((e) => typeof e.command === 'string' && /\shook session-start(?:\s|$)/.test(e.command))) ? null : hook;
 }

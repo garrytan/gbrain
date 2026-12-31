@@ -37,7 +37,7 @@ import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts
 import { agentProcessMarker } from '../../../core/interaction.ts';
 import { resolveGbrainBin } from '../../../core/gbrain-bin.ts';
 import { enabledPluginLanes } from '../../../core/bootstrap/plugin-lanes.ts';
-import { claudeConfigDir, claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
+import { claudeConfigDir, claudePluginProvidesName, claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
 import { readReceipt } from '../../../core/bootstrap/format.ts';
 import { CODEX_PROJECT_CONFIG } from '../../../core/bootstrap/adopted-connections.ts';
 import { resolveGbrainHome } from '../../../core/gbrain-home.ts';
@@ -630,7 +630,9 @@ export function withStartHook(check: Check, regs: HarnessRegistration[], hook: T
   const argv = reg?.kind === 'http' ? ['gbrain', 'bootstrap', 'harness', '--harness', 'claude-code', '--no-capture', ...(new URL(reg.url!).port ? ['--port', new URL(reg.url!).port] : [])] : receipt ? setupRerunArgv('claude-code', receipt) : ['gbrain', 'setup', 'claude-code'];
   // Setup takes over a plain hand-written entry; one it cannot take over it refuses, and then it offers only the prompt rule again.
   const refused = reg?.kind === 'stdio' && !receipt ? " If setup refuses because it did not write the 'gbrain' entry, remove that entry first: claude mcp remove gbrain." : '';
-  const message = `${check.message} ${found}. To add it, run ${argv.join(' ')}.${refused}`;
+  const plugin = claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain');
+  const update = plugin ? ` Updating the plugin adds it too: claude plugin marketplace update ${plugin.slice(plugin.indexOf('@') + 1)}, then claude plugin update ${plugin}.` : '';
+  const message = `${check.message} ${found}. To add it, run ${argv.join(' ')}.${refused}${update}`;
   if (check.status !== 'ok') return { ...check, message, details };
   return { name: NAME, status: 'warn', message, details: { ...details, code: 'start_hook_missing' },
     fix: { argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME), why: `Wires gbrain's SessionStart and prompt hooks in Claude Code; the prompt rule alone never reads the brain.${refused}` } };

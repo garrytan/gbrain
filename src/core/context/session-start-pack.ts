@@ -32,13 +32,15 @@ const WRITE_MARGIN_MS = 100;
  * (source startup or resume; clear and compact run inside a process whose
  * serve is already up) and an installed `gbrain setup` receipt for that
  * harness says the process spawns a stdio serve (Claude Code: for this
- * directory). Codex starts its MCP servers alongside the hook too, and a
+ * directory), or this is the hook of a gbrain plugin (GBRAIN_HOOK_LANE=plugin),
+ * whose manifest starts the serve itself. Codex starts its MCP servers alongside the hook too, and a
  * serve binds its socket only after its MCP handshake (src/mcp/server.ts), so
  * without the wait the hook's attempt and its one retry both land before the
  * bind. Fail-open: false.
  */
 export function sessionStartAwaitsServe(source: unknown, harness: string, cwd: string): boolean {
   if (source !== undefined && source !== 'startup' && source !== 'resume') return false;
+  if (process.env.GBRAIN_HOOK_LANE === 'plugin') return true;
   try {
     if (harness === 'codex') return codexSpawnsServe();
     return harness === 'claude-code' && claudeCodeSpawnsServe(cwd);
