@@ -124,7 +124,7 @@ describe('the statement', () => {
 });
 
 describe('which searches use it', () => {
-  const rows = (over: Record<string, unknown> = {}) => [{ extversion: '0.8.2', setting: null, dims: 1024, indexdef: def(1024), ...over }];
+  const rows = (over: Record<string, unknown> = {}) => [{ extversion: '0.8.2', setting: null, dims: 1024, ...over }];
   const engineWith = (answer: () => Promise<unknown[]>, kind: BrainEngine['kind'] = 'postgres') => {
     const engine = { kind, reads: 0, executeRaw: async () => { engine.reads++; return answer(); } };
     return engine as unknown as BrainEngine & { reads: number };

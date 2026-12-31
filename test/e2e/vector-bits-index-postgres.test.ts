@@ -8,7 +8,7 @@ import postgres from '#postgres';
 import { vectorPlanCheck } from '../../src/commands/doctor/checks/vector-plan.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { advanceBitsIndexBuild, dropBitsIndex, readBitsIndexStatus, startBitsIndexBuild } from '../../src/core/postgres-engine/vector-bits-build.ts';
-import { VECTOR_BITS_INDEX_KEY, VECTOR_BITS_STATE_KEY, invalidateBitsPlan } from '../../src/core/search/vector-bits-index.ts';
+import { VECTOR_BITS_INDEX_KEY, VECTOR_BITS_STATE_KEY, invalidateBitsPlan, resolveBitsDims } from '../../src/core/search/vector-bits-index.ts';
 import type { VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
 import { buildVectorSearchStatement } from '../../src/core/search/vector-statement.ts';
 import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
@@ -186,6 +186,31 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
     const { rows, indexes } = await search();
     expect(indexes).toEqual(['idx_chunks_embedding']);
     expect(rows).toHaveLength(LIMIT);
+  }, 60_000);
+
+  test('only a full index over the bits of this column counts, whatever its name', async () => {
+    const counted = async () => { invalidateBitsPlan(engine); return resolveBitsDims(engine, DIMS, { embeddingColumn: column }, false); };
+    await engine.executeRaw(`DROP INDEX ${BITS_CHUNK_INDEX_NAME}`);
+    const over = `(binary_quantize(embedding)::bit(${DIMS}))`;
+    for (const [sql, dims] of [
+      [`(${over} bit_hamming_ops)`, DIMS], [`(${over} bit_hamming_ops) WHERE chunk_index > 0`, undefined], [`(${over} bit_jaccard_ops)`, undefined],
+      [`((binary_quantize(embedding)::bit(${DIMS / 2})) bit_hamming_ops)`, undefined], [`((binary_quantize(embedding_image)::bit(${DIMS})) bit_hamming_ops)`, undefined],
+    ] as const) {
+      await engine.executeRaw(`CREATE INDEX made_by_hand ON content_chunks USING hnsw ${sql}`);
+      expect([sql, await counted()]).toEqual([sql, dims]);
+      await engine.executeRaw('DROP INDEX made_by_hand');
+    }
+  }, 60_000);
+
+  test('the check never waits for a lock on the table', async () => {
+    await advanceBitsIndexBuild(engine, AUTO);
+    invalidateBitsPlan(engine);
+    const held = await side.reserve();
+    await held.unsafe('BEGIN');
+    await held.unsafe('LOCK TABLE content_chunks IN ACCESS EXCLUSIVE MODE');
+    try {
+      expect(await Promise.race([resolveBitsDims(engine, DIMS, { embeddingColumn: column }, false), Bun.sleep(5_000).then(() => 'waits')])).toBe(DIMS);
+    } finally { await held.unsafe('ROLLBACK'); held.release(); }
   }, 60_000);
 
   test('a search that planned with the index still answers after it was dropped', async () => {

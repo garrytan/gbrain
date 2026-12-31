@@ -15,7 +15,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { SearchOpts } from '../types.ts';
 import { engineKey } from '../engine-key.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { isPostgresEngineKind, parseBitsChunkIndexDims, supportsHnswIterativeScan, PGVECTOR_HNSW_VECTOR_MAX_DIMS } from '../vector-index.ts';
+import { isPostgresEngineKind, supportsHnswIterativeScan, PGVECTOR_HNSW_VECTOR_MAX_DIMS } from '../vector-index.ts';
 import { normalizeEngineColumn } from './embedding-column.ts';
 
 export const VECTOR_BITS_INDEX_KEY = 'search.vector_bits_index';
@@ -25,17 +25,22 @@ export const VECTOR_BITS_STATE_KEY = 'search.vector_bits_state';
 /** How long a process goes on using what it last read; `gbrain embeddings bits drop` waits this long before it drops. */
 export const BITS_PLAN_TTL_MS = 60_000;
 
+/** Catalog rows only: `pg_get_indexdef` would wait for a lock on the table, and every search asks this first. */
 const BITS_PLAN_SQL = `
   SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector') AS extversion,
          (SELECT value FROM config WHERE key = '${VECTOR_BITS_INDEX_KEY}') AS setting,
-         a.atttypmod AS dims, pg_get_indexdef(i.indexrelid) AS indexdef
+         a.atttypmod AS dims
     FROM pg_index i
     JOIN pg_class c ON c.oid = i.indexrelid
     JOIN pg_am am ON am.oid = c.relam AND am.amname = 'hnsw'
     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attname = 'embedding' AND NOT a.attisdropped
-   WHERE i.indrelid = to_regclass('content_chunks') AND i.indexprs IS NOT NULL AND i.indisvalid AND i.indisready`;
+    JOIN pg_attribute bits ON bits.attrelid = i.indexrelid AND bits.attnum = 1 AND bits.atttypmod = a.atttypmod
+    JOIN pg_opclass o ON o.oid = i.indclass[0] AND o.opcname = 'bit_hamming_ops'
+   WHERE i.indrelid = to_regclass('content_chunks') AND i.indexprs IS NOT NULL AND i.indpred IS NULL AND i.indisvalid AND i.indisready
+     AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = i.indexrelid
+                  AND d.refclassid = 'pg_class'::regclass AND d.refobjid = i.indrelid AND d.refobjsubid = a.attnum)`;
 
-interface BitsPlanRow { extversion: string | null; setting: string | null; dims: number | null; indexdef: string | null }
+interface BitsPlanRow { extversion: string | null; setting: string | null; dims: number | null }
 
 export function bitsIndexSettingOn(value: string | null | undefined): boolean {
   return value?.trim().toLowerCase() !== 'false';
@@ -52,8 +57,7 @@ export function invalidateBitsPlan(engine: object): void {
 }
 
 async function readBitsDims(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number | undefined> {
-  const rows = await engine.executeRaw<BitsPlanRow>(BITS_PLAN_SQL);
-  const row = rows.find(r => r.indexdef && parseBitsChunkIndexDims(r.indexdef) === Number(r.dims));
+  const [row] = await engine.executeRaw<BitsPlanRow>(BITS_PLAN_SQL);
   if (!row || !bitsIndexSettingOn(row.setting) || !supportsHnswIterativeScan(row.extversion ?? undefined)) return undefined;
   return Number(row.dims);
 }
