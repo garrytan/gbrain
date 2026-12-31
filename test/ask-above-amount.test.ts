@@ -34,6 +34,7 @@ import { makeRemediationStep } from '../src/core/remediation-step.ts';
 import type { RemediationPlan } from '../src/core/remediation/types.ts';
 import { runInlineCostGate } from '../src/core/sync-cost-gate.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { planEmbedBackfill } from '../src/core/embed-consent.ts';
 
 const DIMS = 1536;
 const CHEAP = 'openai:text-embedding-3-small';
@@ -347,6 +348,18 @@ describe('gbrain embed', () => {
     expect(await nightly()).toEqual(EMBEDDED);
   }, 120_000);
 
+  test('a page cut into passages only after it opened does not stop the next nights either, before or after its first call', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect(await nightly()).toEqual(WAITS);
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'chats/long'");
+    await engine.executeRaw('UPDATE content_chunks SET embedding_pending_since = now() WHERE page_id = $1', [page!.id]);
+    const asks = async () => (await planEmbedBackfill(engine, { sourceId: undefined })).ask_usd ?? 0;
+    expect(await asks()).toBeLessThan(0.01);
+    await engine.reservePageEmbedding(page!.id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature: null, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    expect(await asks()).toBeLessThan(0.01);
+    expect(await nightly()).toEqual(EMBEDDED);
+  }, 120_000);
+
   test('text added later, and another model, still count after a run with a limit embedded a part of them', async () => {
     const part = (id: number, signature: string) => engine.reservePageEmbedding(id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
     const { nightly } = await longPage({ hold: true });
@@ -358,6 +371,11 @@ describe('gbrain embed', () => {
 
     await engine.executeRaw('UPDATE content_chunks SET embedding = NULL, embedding_pending_since = now() WHERE page_id = $1', [page!.id]);
     expect((await part(page!.id, 'other:model:3')).kind).toBe('grant');
+    expect((await nightly()).exit).toBe('3');
+
+    // A page of up to 1 MiB takes no reservation, so its row still says when it opened.
+    await engine.executeRaw("UPDATE page_embedding_budget SET reason = 'released', updated_at = now() - interval '1 day' WHERE page_id = $1", [page!.id]);
+    await engine.executeRaw("UPDATE pages SET updated_at = now() - interval '2 days' WHERE id = $1", [page!.id]);
     expect((await nightly()).exit).toBe('3');
   }, 120_000);
 
