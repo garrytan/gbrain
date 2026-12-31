@@ -1809,7 +1809,6 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
   };
 
   let sessionId = 'unknown';
-  let neverServed = false;
   let ws: string | undefined;
   let segmentMode: string | undefined;
   // Apply-LAST reasons: entries here describe something other than THIS
