@@ -3,6 +3,7 @@ import { VERSION } from '../../version.ts';
 import { existingHostIdFor, hostIdFor } from './identity.ts';
 import type { SqlEngine } from './model.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
@@ -90,7 +91,7 @@ async function saveWriterVersions(engine: SqlEngine, rows: WriterVersionRow[]): 
   await engine.executeRaw(`INSERT INTO op_checkpoints (op,fingerprint,completed_keys,updated_at)
       SELECT $1,$2,jsonb_build_array(jsonb_build_object('through',to_char((now()-interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'rows',$3::text::jsonb)),now()
       ON CONFLICT (op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now() WHERE op_checkpoints.updated_at<now()-interval '1 hour'`,
-  [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY, JSON.stringify(rows)]).catch(() => {});
+  [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY, JSON.stringify(rows)]).catch(err => { rethrowCapabilityRefusal(err); }); // silent-read-ok: a write; without it the next read is a full one
 }
 
 export interface RecentWriterVersion extends ObservedWriterVersion { requests: number; }

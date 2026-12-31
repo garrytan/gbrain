@@ -86,7 +86,7 @@ for (const backend of testBackends()) describe(`bookkeeping reads (${backend})`,
 
   test('the last finished sync request is found when an earlier one finishes after it', async () => {
     const highest = async () => (await engine.executeRaw<{ at: string }>("SELECT MAX(sequence)::text AS at FROM persistence_requests WHERE worktree_id=$1::uuid AND state='committed'", [WORKTREES[1]]))[0]!.at;
-    const shown = async () => ((await readWriterDiagnostics(engine)).worktrees as Array<{ id: string; last_completed_sequence: string }>).find(row => row.id === WORKTREES[1])!.last_completed_sequence;
+    const shown = async () => ((await readWriterDiagnostics(engine)).worktrees as unknown as Array<{ id: string; last_completed_sequence: string }>).find(row => row.id === WORKTREES[1])!.last_completed_sequence;
     const [late] = await engine.executeRaw<{ id: string; at: Date }>(`SELECT r.id,r.completed_at AS at FROM persistence_requests r WHERE worktree_id=$1::uuid AND state='committed' AND ${SYNC} ORDER BY sequence OFFSET 2400 LIMIT 1`, [WORKTREES[1]]);
     await engine.executeRaw('UPDATE persistence_requests SET completed_at=now() WHERE id=$1::uuid', [late!.id]);
     expect(await shown()).toBe(await highest());
@@ -114,7 +114,7 @@ for (const backend of testBackends()) describe(`bookkeeping reads (${backend})`,
     const types = await engine.executeRaw<Record<string, unknown>>(`SELECT name,count(*) FILTER (WHERE created_at>=$1)::int AS total,count(*) FILTER (WHERE created_at>=$1 AND status='completed')::int AS completed,count(*) FILTER (WHERE created_at>=$1 AND status='failed')::int AS failed,
       count(*) FILTER (WHERE created_at>=$1 AND status='dead')::int AS dead,count(*) FILTER (WHERE finished_at>=$1 AND status='completed')::int AS drained_completed,count(*) FILTER (WHERE finished_at>=$1 AND status='failed')::int AS drained_failed,
       count(*) FILTER (WHERE finished_at>=$1 AND status='dead')::int AS drained_dead,count(*) FILTER (WHERE finished_at>=$1 AND status='cancelled')::int AS drained_cancelled,count(*) FILTER (WHERE status='waiting')::int AS waiting_now FROM minion_jobs GROUP BY name ORDER BY name`, [since.toISOString()]);
-    expect([...answer.by_type].sort((a, b) => a.name.localeCompare(b.name)).map(row => Object.fromEntries(Object.keys(types[0]!).map(key => [key, row[key as keyof typeof row]])))).toEqual(types);
+    expect([...answer.by_type].sort((a, b) => a.name.localeCompare(b.name)).map(row => Object.fromEntries(Object.keys(types[0]!).map(key => [key, row[key as keyof typeof row]])))).toEqual(types as never);
     const queues = await engine.executeRaw<Record<string, unknown>>(`SELECT CASE WHEN queue LIKE 'dream-inline-%' THEN 'dream-inline' ELSE queue END AS queue,count(DISTINCT queue)::int AS queues,count(*) FILTER (WHERE status='waiting')::int AS waiting_now,count(*) FILTER (WHERE status='active')::int AS active_now,
       count(*) FILTER (WHERE created_at>=$1)::int AS total FROM minion_jobs WHERE created_at>=$1 OR status IN ('waiting','active') GROUP BY 1 ORDER BY 1`, [since.toISOString()]);
     expect(answer.by_queue.map(({ queue, queues, waiting_now, active_now, total }) => ({ queue, queues, waiting_now, active_now, total }))).toEqual(queues as never);
