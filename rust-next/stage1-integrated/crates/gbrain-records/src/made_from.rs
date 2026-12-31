@@ -109,6 +109,19 @@ impl<T: Tables> Reader<T> {
         }
         Ok(false)
     }
+    /// It and all pages it was made from, and what those were made from, whether they close it or not. While none of them changes, nothing about who reads this page does.
+    pub fn lineage(&self, id: u64) -> Result<BTreeSet<u64>> {
+        let (mut all, mut left) = (BTreeSet::from([id]), vec![id]);
+        while let Some(at) = left.pop() {
+            let Some(page) = self.get::<Page>(at, 0)? else { continue };
+            let mut found: Vec<u64> = (self.children::<Link>(at)?.iter()).filter(|(_, l)| is_input(l)).map(|(_, l)| l.to).collect();
+            for slug in origins_of(&page).names {
+                found.extend(self.called(&page.source, slug)?.iter().map(|c| c.0));
+            }
+            left.extend(found.into_iter().filter(|p| all.insert(*p)));
+        }
+        Ok(all)
+    }
     fn concepts_from(&self, atom: u64) -> Result<BTreeSet<u64>> {
         let mut all = BTreeSet::new();
         for (from, id) in self.backlinks(atom)? {
