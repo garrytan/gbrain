@@ -71,13 +71,19 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
 /** How many entries, takes and links the copy keeps beside a page that is open or closed only with another, because Postgres shows them only to the owner or to nobody. */
 export async function countBeside(tx: BrainEngine, closed: readonly string[]): Promise<{ entries: number; takes: number; links: number }> {
   const policy = await resolveReadEligibility({ engine: tx });
-  const madeFrom = await madeFromOthers(tx, `(EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id) OR EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id) OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id))`);
-  const isOpen = `(${openPage('p')} OR p.id = ANY($2::int[]))`;
-  const beside = (table: 'timeline_entries' | 'takes', open: string) => `(SELECT count(*) FROM ${table} t JOIN pages p ON p.id = t.page_id
-    WHERE (${projectionEligibleSql(table, 't', policy)} AND (${open} OR NOT ${isOpen} OR p.source_id = ANY($1::text[]))) IS NOT TRUE)::text`;
-  const [row] = await tx.executeRaw<{ entries: string; takes: string; links: string }>(`SELECT ${beside('timeline_entries', openEntry())} AS entries, ${beside('takes', openTake())} AS takes,
-    (SELECT count(*) FROM links l JOIN pages p ON p.id = l.from_page_id WHERE NOT ${openLinkSql('l')} AND ${isOpen} IS TRUE AND p.source_id <> ALL($1::text[]))::text AS links`, [closed, madeFrom]);
-  return { entries: Number(row!.entries), takes: Number(row!.takes), links: Number(row!.links) };
+  type Row = { kind: 'entries' | 'takes' | 'links'; page: number | null; n: string };
+  // Those of a page that isn't open have its number: they count if it's closed only with another.
+  const beside = (kind: Row['kind'], from: string, open: string, eligible: string) => `SELECT '${kind}' AS kind, CASE WHEN h.is_eligible AND NOT h.is_open THEN h.page END AS page, count(*)::text AS n
+    FROM (SELECT p.id AS page, ${openPage('p')} IS TRUE AS is_open, ${eligible} IS TRUE AS is_eligible, (${open} OR p.source_id = ANY($1::text[]) OR (p.frontmatter->>'visibility' IS NOT DISTINCT FROM 'private')) IS TRUE AS is_shown FROM ${from}) h
+    WHERE NOT (h.is_eligible AND h.is_shown) GROUP BY 1, 2`;
+  const rows = await tx.executeRaw<Row>([
+    beside('entries', 'timeline_entries t JOIN pages p ON p.id = t.page_id', openEntry(), projectionEligibleSql('timeline_entries', 't', policy)),
+    beside('takes', 'takes t JOIN pages p ON p.id = t.page_id', openTake(), projectionEligibleSql('takes', 't', policy)),
+    beside('links', 'links l JOIN pages p ON p.id = l.from_page_id', openLinkSql('l'), 'true'),
+  ].join(' UNION ALL '), [closed]);
+  const madeFrom = await madeFromOthers(tx, [...new Set(rows.flatMap(r => (r.page === null ? [] : [Number(r.page)])))]);
+  const count = (kind: Row['kind']) => rows.filter(r => r.kind === kind && (r.page === null || madeFrom.has(Number(r.page)))).reduce((sum, r) => sum + Number(r.n), 0);
+  return { entries: count('entries'), takes: count('takes'), links: count('links') };
 }
 
 /** The hashes of all that is there. `closed` are the sources that only the brain's owner reads. */

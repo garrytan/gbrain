@@ -22,6 +22,13 @@ fn of_kind(kind: &str, slug: &str, fields: Value) -> Change {
     }
     c
 }
+fn concept_from(atom: &str) -> Change {
+    let mut c = of_kind("concept", "concept", json!({ "synthesized_by": "gbrain", "visibility": "world" }));
+    if let Change::PutPage { links, .. } = &mut c {
+        links.push((atom.into(), Link { kind: "synthesized_from".into(), source: "concept-provenance".into(), ..Link::default() }));
+    }
+    c
+}
 fn from(origins: &Value) -> Value {
     json!({ "derived_from": origins })
 }
@@ -64,11 +71,7 @@ fn what_was_made_from_a_page_closes_and_opens_with_it() {
         b.save_page(&of_kind("atom", "atom", json!({ "source_slug": "call", "visibility": "world" }))),
         b.save_page(&of_kind("event", "event", event_of("call"))),
     ];
-    let mut concept = of_kind("concept", "concept", json!({ "synthesized_by": "gbrain", "visibility": "world" }));
-    if let Change::PutPage { links, .. } = &mut concept {
-        links.push(("atom".into(), Link { kind: "synthesized_from".into(), source: "concept-provenance".into(), ..Link::default() }));
-    }
-    made.push(b.save_page(&concept));
+    made.push(b.save_page(&concept_from("atom")));
     let of_digest = b.save_page(&of_kind("event", "of-digest", event_of("one")));
     made.push(of_digest);
     let others = [
@@ -120,17 +123,22 @@ fn a_page_saved_without_a_mark_is_closed_by_its_origin() {
     assert_eq!(b.bob_reads(&[digest, atom, event]), [true; 3]);
 }
 
-/// Its text isn't the new page's, so that opens nothing until its owner says that everybody may read what has this name.
+/// Its text isn't the new page's, whatever that one says and whoever saved it.
 #[test]
 fn a_new_page_with_the_name_of_a_deleted_private_one_opens_nothing() {
     let b = brain("name-again");
     b.put("call", json!({ "visibility": "private" }));
     let digest = b.put("digest", from(&json!("call")));
     b.save(&delete("call"));
-    let new = b.save_page(&put_text("call", json!({}), "something else"));
-    assert_eq!(b.bob_reads(&[new, digest]), [true, false]);
-    b.save(&set("call", "visibility", "world".into()));
-    assert_eq!(b.bob_reads(&[new, digest]), [true; 2]);
+    b.save(&of_kind("atom", "atom", json!({ "visibility": "private" })));
+    let concept = b.save_page(&concept_from("atom"));
+    b.save(&delete("atom"));
+    for slug in ["call", "atom"] {
+        let new = b.save_page(&put_text(slug, json!({ "visibility": "world" }), "something else"));
+        assert_eq!(b.bob_reads(&[new, digest, concept]), [true, false, false]);
+    }
+    let b = b.again();
+    assert_eq!(b.bob_reads(&[digest, concept]), [false; 2]);
 }
 
 #[test]

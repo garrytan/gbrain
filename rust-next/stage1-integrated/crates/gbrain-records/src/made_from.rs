@@ -63,25 +63,11 @@ pub(crate) fn is_for_owner_unsaid(kind: &str, fields: &Value) -> bool {
     let is_made = ["atom", "question"].contains(&kind) || kind == "concept" && !fields["synthesized_by"].is_null();
     is_made && fields["visibility"].is_null()
 }
-fn says_world(page: &Page) -> bool {
-    page.frontmatter["visibility"] == "world"
-}
-fn is_input(l: &Link) -> bool {
+pub(crate) fn is_input(l: &Link) -> bool {
     l.source == "concept-provenance" && l.kind == "synthesized_from"
 }
 
 impl<T: Tables> Reader<T> {
-    /// The pages that may be meant by this name of an origin, deleted ones too. One that was renamed since counts beside the one that has the name now, and so
-    /// does a deleted one until the new page of its name says that everybody may read it.
-    fn meant_as_origin(&self, source: &str, slug: &str) -> Result<Vec<u64>> {
-        let mut all = self.called(source, slug)?;
-        if let Some((now, _)) = all.iter().find(|c| c.1 == Called::Now)
-            && self.get::<Page>(*now, 0)?.is_some_and(|p| says_world(&p))
-        {
-            all.retain(|c| c.1 != Called::Deleted);
-        }
-        Ok(all.into_iter().map(|c| c.0).collect())
-    }
     fn is_closed_by_names(&self, id: u64, page: &Page, deep: bool) -> Result<bool> {
         let Origins { names, is_event, is_lost } = origins_of(page);
         if is_lost {
@@ -89,11 +75,12 @@ impl<T: Tables> Reader<T> {
         }
         for (n, slug) in names.iter().enumerate() {
             let is_depth = is_event && n + 1 == names.len();
-            let all = self.meant_as_origin(&page.source, slug)?;
+            // All that had the name, also deleted ones and those that were renamed since: it can be made from any of them.
+            let all = self.called(&page.source, slug)?;
             if all.is_empty() && (is_depth || self.was_private(&page.source, slug)?) {
                 return Ok(true);
             }
-            for p in all.into_iter().filter(|p| *p != id) {
+            for (p, _) in all.into_iter().filter(|p| p.0 != id) {
                 let Some(origin) = self.get::<Page>(p, 0)? else { continue };
                 if origin.is_private() || deep && is_depth && (says_nothing(&origin) || self.is_closed_by_names(p, &origin, false)?) {
                     return Ok(true);
@@ -149,7 +136,7 @@ impl Writer<'_> {
             self.unsettled.made.insert(id);
         }
         let names = |p: &Page| names_of(p).map(|n| self.r.names.name(&p.source, n)).collect::<BTreeSet<_>>();
-        let says = |p: &Page| (p.is_private(), p.deleted_at.is_some(), names(p), says_world(p));
+        let says = |p: &Page| (p.is_private(), p.deleted_at.is_some(), names(p));
         let (old_says, new_says) = (old.map(says), new.map(says));
         if old_says == new_says {
             return Ok(());
@@ -177,7 +164,7 @@ impl Writer<'_> {
                 }
                 let there = self.r.get::<Page>(origin, 0)?;
                 for id in from_it {
-                    if !((was.is_private || was.is_closed) && self.stays_closed(id, there.as_ref(), &was)?) {
+                    if !((was.is_private || was.is_closed) && self.stays_closed(id, origin, there.as_ref(), &was)?) {
                         made.insert(id);
                     }
                 }
@@ -198,14 +185,15 @@ impl Writer<'_> {
     }
     /// What it was made from is purged, or isn't found by the name any more, so nobody can open it for this page. So this one gets the mark itself, and its owner can
     /// take it off. Shipped GBrain does that before it purges a page (`src/core/repair/origin-carry.ts`).
-    fn stays_closed(&mut self, id: u64, origin: Option<&Page>, was: &Was) -> Result<bool> {
+    fn stays_closed(&mut self, id: u64, from: u64, origin: Option<&Page>, was: &Was) -> Result<bool> {
         let Some(page) = self.r.get::<Page>(id, 0)?.filter(|p| !p.is_private()) else { return Ok(false) };
         if !self.r.saved(id)?.is_some_and(|s| s.closed) {
             return Ok(false);
         }
+        let is_input_yet = self.r.children::<Link>(id)?.iter().any(|(_, l)| is_input(l) && l.to == from);
         let is_found = |o: &Page| {
             let named = notes_of(&self.r.names, &page);
-            names_of(o).any(|n| named.contains(&self.r.names.name(&o.source, n))) || o.source == page.source && was.concepts.contains(&id)
+            names_of(o).any(|n| named.contains(&self.r.names.name(&o.source, n))) || is_input_yet
         };
         if origin.is_some_and(is_found) || !was.is_private && self.r.is_closed(id, &page)? || self.r.get::<Loading>(STORE, 0)?.is_some() {
             return Ok(false);

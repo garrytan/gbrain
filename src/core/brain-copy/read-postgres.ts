@@ -411,17 +411,16 @@ async function wholeTexts(tx: Reader, rows: Raw[]): Promise<void> {
 export const mayOpen = () => `(${accessAllowedSql('p', [])} AND ${rederiveHiddenSql('pages', 'p')})`;
 /** Closed only with a page that it was made from. */
 const isMadeFrom = (p: Raw) => p.private === true && p.may_open === true && !saysPrivate(p) && ![s(p.compiled_truth), s(p.timeline)].some(remoteReadCuts);
-/** Those of the pages with `having` that are closed only with a page they were made from. */
-export async function madeFromOthers(tx: BrainEngine, having: string): Promise<number[]> {
-  const all: number[] = [];
-  for (let after = 0; ;) {
-    const rows = await tx.executeRaw<Raw>(`SELECT p.id, p.source_id, p.slug, p.frontmatter::text AS frontmatter, p.compiled_truth, p.timeline, p.body_storage, p.body_generation, p.body_bytes, true AS private, true AS may_open
-      FROM pages p WHERE p.id > $1 AND NOT ${openPage('p')} AND ${mayOpen()} AND ${having} ORDER BY p.id LIMIT 100`, [after]);
-    if (!rows.length) return all;
-    after = n(rows.at(-1)!.id);
+/** Those of these pages that are closed only with a page they were made from. */
+export async function madeFromOthers(tx: BrainEngine, ids: readonly number[]): Promise<Set<number>> {
+  const all = new Set<number>();
+  for (let at = 0; at < ids.length; at += 100) {
+    const rows = (await tx.executeRaw<Raw>(`SELECT p.id, p.source_id, p.slug, p.frontmatter::text AS frontmatter, p.compiled_truth, p.timeline, p.body_storage, p.body_generation, p.body_bytes, true AS private, true AS may_open
+      FROM pages p WHERE p.id = ANY($1::int[]) AND NOT ${openPage('p')} AND ${mayOpen()}`, [ids.slice(at, at + 100)])).filter(p => !saysPrivate(p));
     await wholeTexts(tx, rows);
-    all.push(...rows.filter(isMadeFrom).map(p => n(p.id)));
+    for (const p of rows.filter(isMadeFrom)) all.add(n(p.id));
   }
+  return all;
 }
 /** Whether the page says itself that it's private, and not only another one that it was made from. */
 function saysPrivate(p: Raw): boolean {
