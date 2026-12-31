@@ -1,5 +1,5 @@
 /**
- * GBRA-156: foreground requests a serve answers outside its MCP stdin (the warm CLI socket, and the HTTP serve's /mcp
+ * GBRA-156: foreground requests a serve answers (tool calls over stdio, the warm CLI socket, and the HTTP serve's /mcp
  * requests). The serve's idle maintenance sweep and idle upkeep treat a window with one as active, as they treat stdin
  * data, so neither starts while requests are flowing and competing with them for the event loop and the pool; a request
  * that starts during idle upkeep aborts it (GBRA-438).

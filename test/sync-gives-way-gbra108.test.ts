@@ -14,6 +14,7 @@ import { _resetForegroundActivityForTests, beginForegroundRequest, foregroundBus
 import { readShadowLevel, type ShadowLevel } from '../src/core/persistence/sync-pass.ts';
 import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
 import { loopYield } from '../src/core/persistence/sync-yield.ts';
+import { trackStdioToolCall } from '../src/mcp/server.ts';
 import { spinCpuMs, watchLoopLag } from './helpers/cpu-time.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -28,6 +29,13 @@ async function loop(): Promise<{ wall: number; longest: number }> {
 }
 
 describe('the pace of a sync', () => {
+  test('a tool call over stdio counts as a request being answered, except the one that asks for a sync', async () => {
+    expect(await trackStdioToolCall('search', async () => foregroundBusy())).toBe(true);
+    expect(await trackStdioToolCall('sync_brain', async () => foregroundBusy())).toBe(false);
+    await expect(trackStdioToolCall('search', async () => { throw new Error('refused'); })).rejects.toThrow('refused');
+    expect(foregroundBusy()).toBe(false);
+  });
+
   test('beside a request a loop works in short stretches and leaves most of the thread free', async () => {
     const done = beginForegroundRequest();
     const beside = await loop();
