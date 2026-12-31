@@ -1,4 +1,0 @@
-**`gbrain repair long-numbers` puts back the last digits of long numbers that older versions rounded.**
-
-### Added
-- Older versions turned a long number in a page's frontmatter, such as a post or tweet ID, into a rounded one: `1871234567890123456` became `1871234567890123500`. The new repair finds those numbers and puts the right one back where the page's file, an older version of it, or its own name, address or text still holds it. It never guesses: every number without a clear source stays as it is and is listed. It shows a preview first, `--apply --expect <hash>` changes exactly that preview, and `--class restore` takes a whole run back. Run `gbrain repair long-numbers` once if your brain holds posts or chats from before v0.60.896.0. See [Long numbers that lost their last digits](docs/reference/repair-runbook.md#long-numbers).
