@@ -42,6 +42,9 @@ decision with stated preconditions, below), and the soak cell (lane L5).
   `managed_sync_*` jobs are admitted.
 - Claims skip a worktree whose refresh is `fenced`, `merged` or `recovery_required`
   (`refreshFenceClear`); `draining` and `syncing` keep claiming so queued work drains.
+- Publication checks the same fence again once it holds the worktree lock (`REFRESH_FENCED_SQL`): a
+  refresh whose checkout someone reset during its import goes `recovery_required` under that lock, and
+  a write claimed before then releases its claim instead of publishing onto the unverified HEAD.
 - `fenceAndMerge` refuses `refresh_source_changed` when any request, checkout effect or recovery
   record reached the worktree after the drain check.
 - #8828: HEAD that moved past `old_head` under the fence only by gbrain's own commits (every sha in

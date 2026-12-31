@@ -23,21 +23,21 @@ import { type AuthorityEngine } from './authority.ts';
 const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' };
 const DIFF_TIMEOUT_MS = 30_000;
 const CACHED_REFRESHES = 32;
-/** The paths each refresh changed, per checkout root: one diff serves the whole drain behind it. */
+/** The paths between two commits, per checkout root: one diff serves the whole drain behind a refresh. */
 const changed = new Map<string, Promise<RefreshPaths | null>>();
 /** GST-1623: with `core.ignorecase` true the checkout names one file in any case, so paths are compared case-folded. */
 interface RefreshPaths { paths: ReadonlySet<string>; fold: boolean }
 
 /** Paths (repository-relative, forward slashes) refresh `refreshId` changed; empty for an aborted refresh; null when unreadable. */
 async function refreshChangedPaths(engine: SqlEngine, refreshId: string, root: string): Promise<RefreshPaths | null> {
-  const key = `${refreshId}\0${root}`;
+  const [refresh] = await engine.executeRaw<{ state: string; old_head: string; target_head: string; released: boolean }>(
+    'SELECT state,old_head,target_head,released_at IS NOT NULL AS released FROM persistence_worktree_refreshes WHERE id=$1::uuid', [refreshId]);
+  if (!refresh?.released) return null;
+  if (refresh.state === 'aborted' || refresh.old_head === refresh.target_head) return { paths: new Set<string>(), fold: false };
+  const key = `${refresh.old_head}\0${refresh.target_head}\0${root}`;
   const held = changed.get(key);
   if (held) return held;
   const read = (async () => {
-    const [refresh] = await engine.executeRaw<{ state: string; old_head: string; target_head: string; released: boolean }>(
-      'SELECT state,old_head,target_head,released_at IS NOT NULL AS released FROM persistence_worktree_refreshes WHERE id=$1::uuid', [refreshId]);
-    if (!refresh?.released) return null;
-    if (refresh.state === 'aborted' || refresh.old_head === refresh.target_head) return { paths: new Set<string>(), fold: false };
     const [diff, config] = await Promise.all([execFileBounded('git', ['-C', root, '-c', 'core.quotepath=false', 'diff', '--name-only', '-z', '--no-renames', '--relative',
       refresh.old_head, refresh.target_head], { timeout: DIFF_TIMEOUT_MS, maxBuffer: 64 * 1024 ** 2, env: gitChildEnv(GIT_ENV) }),
     execFileBounded('git', ['-C', root, 'config', '--bool', 'core.ignorecase'], { timeout: DIFF_TIMEOUT_MS, env: gitChildEnv(GIT_ENV) })]);

@@ -253,6 +253,32 @@
       }
     },
     {
+      "id": "publication-ignores-fence",
+      "kind": "guard",
+      "title": "publication does not check the refresh fence again, so a write claimed during the import publishes onto a checkout whose refresh went recovery_required",
+      "expect": "DeferredWaitsForRelease",
+      "spec": {
+        "file": "RefreshBarrier.tla",
+        "before": "PublishFenceClear == ~RefIs({\"fenced\", \"merged\", \"recovery\"})",
+        "after": "PublishFenceClear == TRUE"
+      },
+      "code": {
+        "edits": [
+          {
+            "file": "src/core/persistence/worktree-refresh-schema.ts",
+            "before": "WHERE worktree_id=$1::uuid AND state IN ${FENCED_STATES_SQL}`",
+            "after": "WHERE worktree_id=$1::uuid AND false`"
+          }
+        ],
+        "tests": [
+          {
+            "test": "test/saves-beside-refresh-import.test.ts",
+            "filter": "a save claimed during the import"
+          }
+        ]
+      }
+    },
+    {
       "id": "trigger-allows-unreleased",
       "kind": "survivor",
       "title": "the v292 guard trigger lets any claim move a deferred row",
@@ -301,7 +327,7 @@
       "kind": "survivor",
       "title": "a claim ignores the refresh fence",
       "expect": "survives",
-      "reason": "defense in depth at these bounds: under the fence every queued row has drained and every new admission is deferred to the unreleased refresh, so nothing is claimable",
+      "reason": "defense in depth at these bounds: under the fence every queued row has drained and every new admission is deferred to the unreleased refresh, and a write claimed once an importing refresh went recovery_required does not publish (publication-ignores-fence)",
       "spec": {
         "file": "RefreshBarrier.tla",
         "before": "FenceClear == ~RefIs({\"fenced\", \"merged\", \"recovery\"})",

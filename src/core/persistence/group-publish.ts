@@ -90,6 +90,7 @@ import { withScreeningPaths } from './screening-paths.ts';
 import { publicationBeliefOptions, withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from './verb-errors.ts';
+import { REFRESH_FENCED_SQL } from './worktree-refresh-schema.ts';
 import type { SourceStateOptions } from '../engine-sql/write-misc.ts';
 
 /** A `put_pages` or managed import group publishes at most this many pages per transaction, so one commit stays a few seconds long. */
@@ -313,7 +314,8 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
     // another page); any other record still blocks it, and the group releases its claims to retry.
     const [blocked, limits] = await pipelined(engine, [
       () => engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE worktree_id=$1::uuid AND NOT (id=ANY($2::uuid[])) AND recovery IS NOT NULL
-      UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
+      UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
+      UNION ALL ${REFRESH_FENCED_SQL} LIMIT 1`,
       [head.worktree_id, [...rows.map(row => row.id), ...(lane ? publishingBeside : [])]]),
       () => prepared.some(member => member.file && !member.noop) ? readJournalLimits(engine) : Promise.resolve(undefined),
     ]) as [unknown[], JournalLimits | undefined];

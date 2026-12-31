@@ -5,10 +5,12 @@
  * be verified holds saves again. On PGLite and Postgres, from a remote caller.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { _resetRefreshBarrierCacheForTests } from '../src/core/persistence/refresh-barrier.ts';
@@ -160,4 +162,31 @@ test('an interrupted refresh lets saves through and finishes; one whose checkout
   git(f.root, 'reset', '-q', '--hard', old);
   expect((await refreshWorktree(f.engine, f.alpha, { abandon: true })).status).toBe('abandoned');
   expect((await settle(f, await requestRow(f, held.body.request_id))).state).toBe('committed');
+}), 180_000);
+
+test('a save claimed during the import does not publish once its refresh needs recovery, and lands after it', () => each('1', async f => {
+  const old = f.head();
+  f.push('alpha/two.md', page('Upstream', 'Interrupted before its import.'));
+  await expect(refreshWorktree(f.engine, f.alpha, { hooks: { boundary: point => { if (point === 'syncing') throw new Error('interrupted'); } } })).rejects.toThrow('interrupted');
+  const requestId = randomUUID();
+  let recovery: unknown, reset = '';
+  installFaultHook(async (point, detail) => {
+    if (point !== 'consumer:preparing' || detail.requestId !== requestId || reset) return;
+    git(f.root, 'reset', '-q', '--hard', old);
+    git(f.root, 'commit', '-q', '--allow-empty', '-m', 'unrelated');
+    reset = f.head();
+    recovery = await refreshWorktree(f.engine, f.alpha, { resume: true }).then(() => null, error => (error as { code?: string }).code);
+  });
+  try { await save(f, { slug: 'notes/claimed', content: page('Claimed', 'Claimed before the reset.'), request_id: requestId, wait_ms: 1500 }); }
+  finally { installFaultHook(undefined); }
+  expect(recovery).toBe('refresh_recovery_required');
+  const row = await requestRow(f, requestId);
+  expect(row.state).toBe('queued');
+  expect(f.head()).toBe(reset);
+  expect(existsSync(join(f.root, 'alpha', 'notes/claimed.md'))).toBe(false);
+  expect(await f.engine.getPage('notes/claimed', { sourceId: f.alpha })).toBeNull();
+  git(f.root, 'reset', '-q', '--hard', old);
+  expect((await refreshWorktree(f.engine, f.alpha, { abandon: true })).status).toBe('abandoned');
+  expect((await settle(f, row)).state).toBe('committed');
+  expect(text(f, 'notes/claimed.md')).toContain('Claimed before the reset.');
 }), 180_000);

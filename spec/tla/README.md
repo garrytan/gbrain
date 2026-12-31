@@ -189,11 +189,11 @@ every config killing the refresh at least once, and the workflow's path filter c
 | `AppliedAtMostOnce`, `ReceiptMatchesApply` | no write is applied twice, and a receipt says committed exactly when it was applied |
 | `EveryEndNamed` | every write that ends has a named outcome (nothing is dropped silently) |
 | `ImportedRevisionNeverHidden` | a write never replaces a committed version of F the page never had, so a blind put_page after an import never hides the imported revision from page history |
-| `FenceNeverMidPrepare` | the fence never comes up, and the checkout never moves, while a write is claimed |
-| `DeferredWaitsForRelease`, `RefreshChangeNeverOverwritten` | a deferred write commits only after its refresh is released, and never over a file that refresh changed |
+| `FenceNeverMidPrepare` | the fence never comes up, and the refresh never moves the checkout, while a write is claimed (a refresh whose checkout someone reset during its import can go `recovery_required` beside one; it does not publish) |
+| `DeferredWaitsForRelease`, `RefreshChangeNeverOverwritten` | a deferred write commits only after its refresh is released, and never over a file that refresh changed; no write commits under the fence or while its refresh is `recovery_required` |
 | `NoDeferToReleased`, `ReleasedWhenEnded` | admission never defers to a released refresh; a completed or aborted refresh is released (a refresh that recorded its merge is released from `syncing` on) |
 | `RecoveryOnlyByPolicy` | a refresh goes `recovery_required` (a person must act while every write deferred to it waits) only in the policy case recorded in `rwhy`: its merge ran and HEAD no longer holds the target (`merge_started_off_target`: a reset plus an unrelated commit); never for a merge that never started or that git refused, nor with HEAD at or past the target |
-| `ExpiryOnlyWhileWaiting` | an expiry ends only a write that still waits (its refresh unreleased, or its import not landed) |
+| `ExpiryOnlyWhileWaiting` | an expiry ends only a write that still waits (its refresh unreleased or in recovery again, or its import not landed) |
 | `RestoreLeavesNoOpenWrite` | a restore leaves no write admitted before it open (finding C) |
 | `NoApplyAfterRevoke` | no write commits after its credential was revoked |
 | `CommitsInAdmissionOrder` | writes to one page commit in admission order |
@@ -235,6 +235,7 @@ every config killing the refresh at least once, and the workflow's path filter c
 | `publication-skips-reauth` | guard | `NoApplyAfterRevoke` (Env) | `authorizeStoredRequest` in publishMutation and publishGroup; a token revoked after the claim |
 | `preparation-ignores-drift` | guard | `ImportedRevisionNeverHidden` | `compareFileTarget`; the #7436 pending-import test |
 | `drain-ignores-running` | guard | `FenceNeverMidPrepare` | `drainCounts`; test 13e in persistence-worktree-refresh.test.ts |
+| `publication-ignores-fence` | guard | `DeferredWaitsForRelease` | `REFRESH_FENCED_SQL` in publishMutation and publishGroup; a save claimed during the import, whose refresh then goes recovery_required |
 | `trigger-allows-unreleased` | survivor | — | the model's only consumer claims through the predicate; the trigger stops an older binary's claim, and the code test still pins it |
 | `fence-skips-recount` | survivor | — | every admission after the refresh row exists is deferred, so nothing queues between the drain poll and the fence |
 | `claim-ignores-fence` | survivor | — | under the fence nothing is claimable at these bounds |
