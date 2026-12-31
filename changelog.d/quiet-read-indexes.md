@@ -6,7 +6,7 @@
 
 ### Upgrade
 - The upgrade builds three small indexes (migration v367). On Postgres they are built without blocking reads or saves. The last one reads every stored page version twice: 5.6 minutes for about 600,000 made-up versions (2.6 GB) on a disk with 125 MB/s and 3,000 reads a second, with no save slowed by more than 0.3 seconds; a small brain takes about a second. A GBrain that is already running keeps answering and saving meanwhile; one that starts on the new version waits until the indexes are built and says so. An interrupted build is finished by the next `gbrain upgrade` or `gbrain apply-migrations --yes`. Everything also works without the indexes, only slower.
-- To skip that wait on a very big brain, build the last index while the old version is still running. The upgrade finds it and goes on at once:
+- To skip that wait on a very big brain, build the last index while the old version is still running, and wait until this statement has finished before you start the new version. The upgrade then finds the index and goes on at once. Started earlier, the new version holds up page saves until the build ends, and Postgres can cancel the build:
   ```sql
   CREATE INDEX CONCURRENTLY IF NOT EXISTS page_versions_facts_fence ON page_versions(page_id,id)
     WHERE compiled_truth IS NOT NULL AND (strpos(compiled_truth,'gbrain:facts:')>0 OR strpos(COALESCE(timeline,''),'gbrain:facts:')>0);
