@@ -162,7 +162,7 @@ export function createLinkTargetMetadataLoader(engine: BrainEngine, maxCacheEntr
       trimCache(chunk.length);
       let rows: ReflexPageRow[];
       try {
-        rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'none' }, { kind: 'slugs', slugs: chunk });
+        rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'none' }, { kind: 'slugs', slugs: chunk, bodies: false });
       } catch (error) {
         rethrowInterruptedLinkRead(error);
         if (!isUnsupportedBatchMetadataError(error)) throw error;
@@ -256,11 +256,12 @@ export function bodyLookup(ref: EntityRef, globalBasename: boolean, pageRelative
 }
 
 export async function preloadBodyTargets(batch: ResolverBatchHooks, passes: EntityRef[][], inWindow: (idx: number) => boolean,
-  lookupFor: (ref: EntityRef, pass: number) => BodyLookup | undefined) {
+  lookupFor: (ref: EntityRef, pass: number) => BodyLookup | undefined, pause: () => Promise<void>) {
   const lookups = new Map<EntityRef, BodyLookup>();
   const slugs = new Set<string>();
   for (const [pass, refs] of passes.entries()) for (const ref of refs) {
     if (!inWindow(ref.index!) || ref.sameDir) continue;
+    await pause();
     const lookup = lookupFor(ref, pass);
     if (!lookup) continue;
     lookups.set(ref, lookup);

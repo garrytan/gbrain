@@ -23655,7 +23655,7 @@ function reflexPagesStatement(scope, match) {
              OR ${suffix} ) ORDER BY p.id`;
     }
     case "slugs":
-      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth${version}
+      return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${match.bodies === false ? sqlFragment`NULL::text` : prefix} AS compiled_truth${version}
            FROM pages p
           WHERE ${live} AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...match.slugs]}::text[])`;
     case "cjkExact":

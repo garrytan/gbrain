@@ -50,6 +50,7 @@ import { MANAGED_SYNC_PASS_OP, SYNC_ORIGIN_DELETED_OP, type SyncSelection } from
 import { faultPoint } from './fault-points.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { filterYielding, loopYield, progressYield, sortYielding, turnYield, whileActive, type LoopYield } from './sync-yield.ts';
+import { foregroundBusy } from '../foreground-activity.ts';
 import { countsMatch, proveConfirm, readLevelMark, type ConfirmProof, type LevelMark } from './sync-pass-confirm.ts';
 import { domainCache, levelDomain, narrowedWalk, walkAttestations, type LevelDomainCache } from './sync-pass-narrow.ts';
 import { syncDeleteReturns } from './sync-delete-tombstones.ts';
@@ -118,6 +119,8 @@ const PGLITE_KEYSET_ROWS = 2_000;
  * 57 ms round trip, so the queued fetches keep the round trips off the read's critical path.
  */
 const POSTGRES_FETCH_ROWS = 4_000, POSTGRES_FETCHES_AHEAD = 4;
+/** The same while this process answers a request (sync-yield.ts): one small result at a time, about 4 ms of decoding. */
+const POSTGRES_BUSY_FETCH_ROWS = 1_000, POSTGRES_BUSY_FETCHES_AHEAD = 1;
 /** Blob bytes read for adoption by hash and the screen, per blob. */
 const LEVEL_BLOB_MAX_BYTES = 8 * 1024 * 1024;
 const SYNC_WRITE_KINDS = ['managed_sync_import', 'managed_sync_delete'];
@@ -503,16 +506,24 @@ async function readPages(exec: Exec, kind: 'postgres' | 'pglite', sourceId: stri
     declared.catch(() => undefined);
     statements += 2;
     // A queued fetch is awaited in turn; its own catch only keeps a failure behind an earlier one from going unhandled.
-    const fetch = () => { statements++; const page = exec.executeRaw<Raw>(`FETCH ${POSTGRES_FETCH_ROWS} FROM sync_pass_pages`); page.catch(() => undefined); return page; };
-    const ahead = Array.from({ length: POSTGRES_FETCHES_AHEAD }, fetch);
+    const ahead: Array<{ asked: number; page: Promise<Raw[]> }> = [];
+    const fetch = () => {
+      const [asked, most] = foregroundBusy() ? [POSTGRES_BUSY_FETCH_ROWS, POSTGRES_BUSY_FETCHES_AHEAD] : [POSTGRES_FETCH_ROWS, POSTGRES_FETCHES_AHEAD];
+      while (ahead.length < most) {
+        const page = exec.executeRaw<Raw>(`FETCH ${asked} FROM sync_pass_pages`);
+        page.catch(() => undefined);
+        statements++; ahead.push({ asked, page });
+      }
+    };
+    fetch();
     await declared;
     for (;;) {
-      const page = await ahead.shift()!;
-      const more = page.length === POSTGRES_FETCH_ROWS;
-      if (more) ahead.push(fetch());
+      const { asked, page: result } = ahead.shift()!, page = await result, more = page.length === asked;
+      if (more && !foregroundBusy()) fetch();
       await turn();
+      if (more) fetch();
       take(page);
-      if (!more) { for (const queued of ahead) await queued; return { pages, statements }; }
+      if (!more) { for (const queued of ahead) await queued.page; return { pages, statements }; }
       await step.pause();
     }
   }
@@ -1009,7 +1020,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     t = timer();
     const candidateIndex = new Map<string, GitIndexEntry>();
     for (const path of candidates) { if (step.due()) await step.pause(); observed.set(path, workingFileStat(gitRoot, path)); const entry = indexed(path); if (entry) candidateIndex.set(path, entry); }
-    const probed = await probeDirtiness(root, gitRoot, candidates, tree, candidateIndex, { step, persist: input.pass?.levelReuse === true,
+    const probed = await probeDirtiness(root, gitRoot, candidates, tree, candidateIndex, { step, stats: observed, persist: input.pass?.levelReuse === true,
       ...(levelReuseVerify() ? { verify: (reused: number, differs: string | null) => { if (reused) reportLevelReuseCheck('dirtiness probes', `${reused} reused`, differs); } } : {}) });
     timings.Dp = (timings.Dp ?? 0) + t();
     t = timer();
