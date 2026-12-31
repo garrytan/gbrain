@@ -23,7 +23,7 @@ import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../
 import { ASK_ABOVE_KEY, askAboveFor, askToSpend } from '../src/core/ask-above.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { isConsentRefusal, requireConsent, type ConsentEnv, type ConsentRefusal, type ConsentRequest } from '../src/core/consent.ts';
-import { estimateEmbedBackfillUsd } from '../src/core/embed-consent.ts';
+import { estimateEmbedBackfillUsd, planEmbedBackfill } from '../src/core/embed-consent.ts';
 import { readReleaseAsk, RELEASE_ASK_KEY, RELEASED_USD_KEY } from '../src/core/embedding-release.ts';
 import { currentEmbeddingSignature } from '../src/core/embedding.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -34,7 +34,6 @@ import { makeRemediationStep } from '../src/core/remediation-step.ts';
 import type { RemediationPlan } from '../src/core/remediation/types.ts';
 import { runInlineCostGate } from '../src/core/sync-cost-gate.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { planEmbedBackfill } from '../src/core/embed-consent.ts';
 
 const DIMS = 1536;
 const CHEAP = 'openai:text-embedding-3-small';
