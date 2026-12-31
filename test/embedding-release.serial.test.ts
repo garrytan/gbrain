@@ -33,11 +33,13 @@ import { readContentChunksEmbeddingDim } from '../src/core/embedding-dim-check.t
 import { setOwner } from '../src/core/access/owner.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { runOversizedBackfill } from '../src/core/oversized-backfill.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { conversationPage } from './helpers/conversation-page.ts';
-import { managedBrain } from './helpers/managed-brain.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -227,7 +229,8 @@ describe('what the owner set stays', () => {
   });
 
   onEach('over MCP the question reaches an agent that writes for the owner, once, and nobody else', async engine => {
-    await engine.setConfig(RELEASE_ASK_KEY, JSON.stringify({ pages: 4, passages: 40, est_usd: 9, told: [] }));
+    await seed(engine, 'chats/held', 2, { hold: 'archive_backfill' });
+    await engine.setConfig(RELEASE_ASK_KEY, JSON.stringify({ pages: 1, passages: 2, est_usd: 9, told: [] }));
     const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
     await engine.executeRaw("INSERT INTO access_members (id) VALUES ('owner-example'), ('bob-example') ON CONFLICT DO NOTHING");
     const agent = async (name: string, scopes: string[], member: string | null) => {
@@ -299,6 +302,20 @@ describe('what the owner set stays', () => {
     expect(await waiting(engine)).toEqual([]);
     expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
     expect(await takeReleaseAskNotice(engine, 'agent-c', Date.now() + 4 * hour)).toBeNull();
+  });
+
+  onEach('the question names what waits when it is asked, and is dropped once nothing does', async engine => {
+    await costly(engine);
+    for (let i = 0; i < 4; i++) await seed(engine, `chats/held-${i}`, 10, { hold: 'archive_backfill' });
+    await stale(engine);
+    const approve = (slugs: string) => engine.executeRaw(`UPDATE page_embedding_budget b SET state = 'open', reason = 'approved' FROM pages p WHERE p.id = b.page_id AND p.slug LIKE $1`, [slugs]);
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = 'chats/held-3'");
+    await approve('chats/held-2');
+    const day = 86_400_000, notice = await takeReleaseAskNotice(engine, 'agent-a', Date.now() + day);
+    expect(notice!.why).toContain('2 saved page(s) with 20 passages');
+    await approve('chats/%');
+    expect(await takeReleaseAskNotice(engine, 'agent-b', Date.now() + 2 * day)).toBeNull();
+    expect(await engine.getConfig(RELEASE_ASK_KEY)).toBeNull();
   });
 
   onEach('small amounts one after another stop at the same total, and an amount the owner set replaces it', async engine => {
@@ -433,7 +450,7 @@ describe('a brain that writes files', () => {
       git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
     } }), 240_000);
 
-    test(`a page whose last save sync has not recorded yet keeps its mark until it is (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, root }) => {
+    test(`a page whose last save sync has not recorded loses its mark too, and a later edit of its file still arrives (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, root }) => {
       await configure(engine);
       const sync = () => performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true } as never);
       await sync();
@@ -444,7 +461,7 @@ describe('a brain that writes files', () => {
       await engine.executeRaw('DELETE FROM op_checkpoints WHERE op = $1', [SYNC_IMPORT_PROVENANCE_OP]);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       await stale(engine);
-      expect(await waiting(engine)).toEqual(['kept/quiet']);
+      expect(await waiting(engine)).toEqual([]);
 
       appendFileSync(join(root, 'kept', 'quiet.md'), '\nA later edit.\n');
       git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qam', 'edit');
@@ -461,5 +478,57 @@ describe('a brain that writes files', () => {
       git(root, 'add', '-A');
       git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
     } }), 240_000);
+
+    for (const how of ['the stale run', 'reindex --oversized'] as const) {
+      test(`a saved page whose file Git doesn't hold yet loses its mark through ${how} (${databaseUrl ? 'postgres' : 'pglite'})`, () => managedBrain(async ({ engine, ctx, root }) => {
+        await configure(engine);
+        const sync = () => performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true } as never);
+        await sync();
+        await engine.setConfig('content_sanity.bytes_block', '500');
+        for (const slug of ['notes/saved', 'notes/edited']) await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(),
+          content: `---\ntype: note\ntitle: Saved\n---\n\n${'alice-example met acme-example. '.repeat(60)}\n\n${slug}\n` } });
+        await settleManagedGitEffects(engine);
+        await sync();
+        await engine.unsetConfig('content_sanity.bytes_block');
+        const file = join(root, 'notes', 'saved.md'), edited = join(root, 'notes', 'edited.md');
+        expect(git(root, 'status', '--porcelain')).toContain('?? notes/');
+        expect(await waiting(engine)).toEqual(['notes/edited', 'notes/first', 'notes/saved']);
+        appendFileSync(edited, '\nA local edit.\n');
+        const body = (text: string) => text.slice(text.indexOf('\n---\n', 4)), before = readFileSync(file, 'utf8');
+        expect(before).toContain('embed_skip');
+
+        if (how === 'reindex --oversized') {
+          const receipt = await runOversizedBackfill(engine);
+          expect({ reindexed: receipt.reindexed, failed: receipt.failed.map(page => page.slug), remaining: receipt.remaining }).toEqual({ reindexed: 1, failed: ['notes/edited'], remaining: 1 });
+        }
+        await stale(engine);
+        await stale(engine);
+        expect(await waiting(engine)).toEqual(['notes/edited']);
+        expect(readFileSync(file, 'utf8')).not.toContain('embed_skip');
+        expect(body(readFileSync(file, 'utf8'))).toBe(body(before));
+        expect(readFileSync(edited, 'utf8')).toContain('A local edit.');
+        const requests = () => engine.executeRaw<{ slug: string; n: number }>("SELECT slug, count(*)::int AS n FROM persistence_requests WHERE intent->>'kind' = 'managed_quarantine_clear' GROUP BY slug ORDER BY slug");
+        const asked = await requests();
+        await stale(engine);
+        expect(await requests()).toEqual(asked);
+
+        git(root, 'add', '-A');
+        git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'saved');
+        await sync();
+        appendFileSync(file, '\nA later edit.\n');
+        git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qam', 'edit');
+        await sync();
+        await stale(engine);
+        expect((await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug = 'notes/saved'"))[0]!.body).toContain('A later edit.');
+        expect((await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug = 'notes/edited'"))[0]!.body).toContain('A local edit.');
+        expect(await waiting(engine)).toEqual([]);
+      }, { ...(databaseUrl && { databaseUrl }), setup: ({ root }) => {
+        git(root, 'init', '-q');
+        mkdirSync(join(root, 'notes'));
+        writeFileSync(join(root, 'notes', 'first.md'), '---\ntype: note\ntitle: First\n---\n\nalice-example met acme-example.\n');
+        git(root, 'add', '-A');
+        git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'seed');
+      } }), 240_000);
+    }
   }
 });

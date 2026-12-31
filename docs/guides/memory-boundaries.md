@@ -424,7 +424,9 @@ next stale run (`gbrain embed --stale`, the cycle's embed phase, the
 embed-backfill job) gives the pages their vectors under the spending caps every
 page has. A stale run also takes such a marker off by itself, without writing a
 file, so a page whose rewrite is refused (an invalid fence, for example, listed
-under `failed`) gets its chunks and vectors too. Doctor `oversized_pages`
+under `failed`) gets its chunks and vectors too. Only a page whose last save sync
+hasn't recorded is saved again instead, which writes its file without the marker;
+if that file was edited since, the marker stays until sync imports the edit. Doctor `oversized_pages`
 counts the pages that still carry the marker, with and without chunks.
 
 <a id="holds-that-open"></a>
@@ -434,7 +436,9 @@ catches up on (`archive_backfill`). Once its own queue is empty, a stale run
 opens these holds when `spend.posture` is `tokenmax`, when the provider bills
 nothing, or when all of them together cost no more than $5, counting what it
 opened that way before. If you set `sync.cost_gate_min_usd`, that amount
-applies instead of the $5. A conversation day held only until it closes
+applies instead of the $5, and also to pages whose old marker was taken off
+(`old_size_mark`). A scheduled `gbrain embed --stale` doesn't ask again about a
+page it opened, so new notes never wait behind one. A conversation day held only until it closes
 (`archive_open_day`) opens once it hasn't changed for two days. It opens about
 5,000 passages at a time, short pages first, and the caps of the run, the day,
 the source and the page stay in force. A run you approved for a price leaves

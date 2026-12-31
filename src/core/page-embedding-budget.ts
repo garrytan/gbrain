@@ -124,10 +124,14 @@ async function segmentedSampleWindows(engine: BrainEngine, pageId: number): Prom
 }
 
 export const OPEN_DAY_HOLD_REASON = 'archive_open_day';
+/** A page that lost its outdated size mark on a brain whose owner set the amount to be asked above. */
+export const OLD_SIZE_MARK_HOLD = 'old_size_mark';
 /** Holds an ordinary run opens while everything held this way costs little (embedding-release.ts). */
-export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill'];
+export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'archive_backfill', OLD_SIZE_MARK_HOLD];
 /** Every hold a run may open without the owner; no other hold ever opens unasked. */
 export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON];
+/** The reason on the `open` row of a page a stale run opened (embedding-release.ts). */
+export const RELEASED_REASON = 'released';
 
 /**
  * GST-2768: holds that apply to a page of any size. A small page is otherwise unmetered, so the conversation archive's
@@ -137,7 +141,7 @@ export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASON
  * written by a client whose paid model calls are off (paid_calls_off) waits for the owner, or for a later write by someone
  * who may use them (`liftPaidCallsOff`).
  */
-export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', 'call_import', PAID_CALLS_OFF_HOLD];
+export const ANY_SIZE_HOLD_REASONS: readonly string[] = ['archive_backfill', 'archive_open_day', OLD_SIZE_MARK_HOLD, 'call_import', PAID_CALLS_OFF_HOLD];
 
 /**
  * One point read per plan: the archive's frontmatter hold marker (transcript_archive.embedding_hold) and the page's

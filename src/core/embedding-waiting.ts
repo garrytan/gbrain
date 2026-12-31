@@ -24,7 +24,7 @@ export interface WaitingReason { reason: string; passages: number; pages: number
 export interface WaitingPassages { passages: number; pages: number; oldest: string; reasons: WaitingReason[]; needs_repair: boolean; needs_approval: boolean }
 
 const WHY: Record<string, string> = {
-  outdated_size_mark: 'an old size mark (embed_skip) from an earlier gbrain; the next gbrain embed --stale takes it off',
+  outdated_size_mark: 'an old size mark (embed_skip) from an earlier gbrain; the next gbrain embed --stale takes it off, and gbrain reindex --oversized names a page it cannot save',
   archived_source: 'their source is archived',
   over_size_limit: 'the page is larger than content_sanity.bytes_block',
   embed_skip: 'the page is marked embed_skip',

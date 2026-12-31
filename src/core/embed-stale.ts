@@ -591,7 +591,7 @@ export async function embedStaleForSource(
   const releasedMore = async (): Promise<boolean> => {
     if (!opts.releaseWaiting || stopped()) return false;
     const release = await releaseForStaleRun(engine, { sourceId, assertOwned: opts.assertOwned });
-    if (!release.pages || result.failures || stopped()) return false;
+    if ((!release.pages && !release.saved) || result.failures || stopped()) return false;
     afterPageId = 0; afterChunkIndex = -1;
     return true;
   };
