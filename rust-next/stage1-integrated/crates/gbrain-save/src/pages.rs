@@ -472,6 +472,13 @@ impl Ask<'_> {
                 "Pass the whole page as Markdown in content.",
             );
         };
+        if self.p.force && self.p.expected_revision.is_some() {
+            return refuse(
+                "invalid_params",
+                "expected_revision and force contradict each other. Nothing was saved.",
+                "Pass expected_revision alone to change what you read, or force alone to write over whatever is there.",
+            );
+        }
         self.save(|| {
             let source = self.target()?;
             let old = self.to_change(&source, &slug)?;
