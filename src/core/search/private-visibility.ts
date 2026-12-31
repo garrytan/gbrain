@@ -756,11 +756,11 @@ function declaredLineagePrivateSql(p: string): string {
   return `(CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (
     SELECT 1 FROM (SELECT ARRAY(SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(
           CASE WHEN jsonb_typeof(${p}.frontmatter->'derived_from') = 'array' THEN ${p}.frontmatter->'derived_from'
-            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)) AS slugs OFFSET 0) named
+            ELSE jsonb_build_array(${p}.frontmatter->'derived_from') END) AS declared(slug)) AS slugs LIMIT 1) named
     CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('ANY(named.slugs)')}
-      UNION ALL SELECT 1 FROM slug_aliases renamed CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('renamed.canonical_slug')} OFFSET 0) renamed_to
+      UNION ALL SELECT 1 FROM slug_aliases renamed CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('renamed.canonical_slug')} LIMIT 1) renamed_to
         WHERE renamed.source_id = ${p}.source_id AND renamed.alias_slug = ANY(named.slugs) AND renamed.notes = 'rename'
-      UNION ALL SELECT 1 FROM slug_rename_history moved CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('moved.new_slug')} OFFSET 0) moved_to
+      UNION ALL SELECT 1 FROM slug_rename_history moved CROSS JOIN LATERAL (SELECT 1 FROM ${privatePage('moved.new_slug')} LIMIT 1) moved_to
         WHERE moved.source_id = ${p}.source_id AND moved.old_slug = ANY(named.slugs)) private_origin) ELSE false END)`;
 }
 
