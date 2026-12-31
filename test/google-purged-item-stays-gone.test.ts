@@ -8,9 +8,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { purgeMirrorPath } from '../src/core/belief/purge-mirror.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { unpurgePage } from '../src/core/persistence/page-purge.ts';
@@ -22,6 +24,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
 const HOUR = 3_600_000;
 const NOW = Math.floor(Date.now() / 1000) * 1000;
 const OWNER = 'owner@example.invalid';
@@ -124,10 +127,15 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
     const purge = async (slug: string) => mutate('delete_page', { slug, purge: true, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: id, includeDeleted: true }))!.revision });
     /** Without managed writes a purge leaves the page's file, and only the owner takes it away (#8644). */
     const unpurge = (slug: string) => { if (!managed) rmSync(join(dir, `${slug}.md`), { force: true }); return quietly(() => unpurgePage(ctx, { slug, source_id: id })); };
+    /** The owner changes a page's text. */
+    const edit = async (slug: string, change: (text: string) => string) => {
+      const { page, tags, revision } = (await engine.readPageSnapshot(slug, { sourceId: id }))!;
+      await mutate('put_page', { slug, content: change(serializePageToMarkdown(page, tags)), expected_revision: revision });
+    };
     /** Leaves the purges as a gbrain from before this change stored them. */
     const asBefore = () => engine.executeRaw("DELETE FROM page_purges WHERE source_id=$1 AND starts_with(content_hash, 'item:')", [id]);
     const files = () => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith('.md') && !path.startsWith('.git')).map(path => readFileSync(join(dir, path), 'utf8')).join('\n');
-    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files };
+    return { id, dir, lines, sync, live, purge, unpurge, letIn, mutate, asBefore, files, edit };
   }
 
   for (const [name, make] of Object.entries(items)) for (const managed of [true, false]) describe(`${name}, managed writes ${managed ? 'on' : 'off'}`, () => {
@@ -289,6 +297,44 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       const after = await s.sync(() => item.say('zebracorn three'));
       expect(after).toHaveLength(1);
       expect(after[0]!.text).toContain('people/c2');
+    }, 240_000);
+
+    for (const [how, before] of [['changed', false], ['changed', true], ['read again', false], ['read again', true], ['renamed', false]] as const) test(`a purged contact stays gone, and other notes stay as they are, when it is ${how}${before ? ', after a purge from before this change' : ''}`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      await s.edit(first!.slug, text => text.replace(/^---\n/, '---\nvisibility: private\n'));
+      await s.mutate('put_page', { slug: 'people/bob-sample', content: `---\ntitle: Bob Sample\ntype: person\ngoogle_contact_id: ${CONTACT}\n---\n\nMy own words.\n` });
+      await s.purge(first!.slug);
+      if (before) await engine.executeRaw('DELETE FROM page_purges WHERE source_id=$1 AND content_hash=$2', [s.id, `item:${sha256Hex(JSON.stringify({ google_contact_id: CONTACT }))}`]);
+      const mine = await s.live();
+      expect(mine.map(page => page.slug)).toEqual(['people/bob-sample']);
+      const changes = { changed: () => item.say('zebracorn two'), 'read again': () => {}, renamed: item.move };
+      expect(await s.sync(changes[how], undefined, how === 'read again' ? { full: true } : {})).toEqual(mine);
+      expect(s.files()).not.toContain('zebracorn two');
+    }, 240_000);
+
+    test("a contact's changes stay on its own page", async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      await s.mutate('put_page', { slug: 'people/bob-sample', content: '---\ntitle: Bob Sample\ntype: person\n---\n\nMy own words.\n' });
+      const contact = (await s.sync(() => item.say('zebracorn one'))).find(page => page.slug !== 'people/bob-sample')!;
+      await s.edit(contact.slug, text => text.replace(/^---\n/, '---\nvisibility: private\n'));
+      await s.edit('people/bob-sample', text => text.replace(/^---\n/, `---\ngoogle_contact_id: ${CONTACT}\n`));
+      const after = await s.sync(() => item.say('zebracorn two'));
+      expect(after.map(page => [page.slug, page.text.includes('zebracorn two')])).toEqual([['people/bob-sample', false], [contact.slug, true]].sort());
+    }, 240_000);
+
+    test('a page its owner has written on goes on getting changes after an earlier one of the contact is purged', async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const [first] = await s.sync(() => item.say('zebracorn one'));
+      const [second] = await s.sync(item.move);
+      await s.edit(second!.slug, text => `${text.trim()}\n\nMy own words.\n`);
+      await s.purge(first!.slug);
+      const after = await s.sync(() => item.say('zebracorn two'));
+      expect(after.map(page => page.slug)).toEqual([second!.slug]);
+      for (const has of ['zebracorn two', 'My own words.']) expect(after[0]!.text).toContain(has);
     }, 240_000);
 
     test("purging somebody's own page about a person keeps no contact out", async () => {

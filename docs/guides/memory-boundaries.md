@@ -836,7 +836,7 @@ tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
 a page-purge request id. An edited file imports normally. The page of an email
 thread, event, contact, meeting or GitHub item stays gone also when the item
 changes or is renamed at its source; `gbrain pages unpurge <slug>` lets it back
-in. Its response carries
+in. A page of your own that names the same contact stays as it is. Its response carries
 the same store-by-store `receipt` as a fact purge, naming other pages whose
 prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were

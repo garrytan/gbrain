@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { connectorTextSql, endsInHashOf, isPageOfItem, ITEM_IDS, itemIds, keptPageSql } from './owner-labels.ts';
+import { endsInHashOf, isPageOfItem, isSurelyPageOfItem, ITEM_IDS, itemIds, keptPageSql, onceConnectorTextSql } from './owner-labels.ts';
 
 const MARK = 'item:';
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -14,14 +14,13 @@ const sha256Hex = (text: string) => createHash('sha256').update(text).digest('he
 const CHAT_PAGE = /^(.+-([0-9a-f]{12})[0-9a-f]{4}-p)[1-9]\d*$/;
 const markOf = (item: Record<string, unknown>) => `${MARK}${sha256Hex(JSON.stringify(item))}`;
 
-type LivePage = Parameters<typeof isPageOfItem>[0];
-const pageSql = `SELECT slug, type, title, frontmatter, ${connectorTextSql('pages')} AS text, ${keptPageSql('pages')} AS kept FROM pages`;
+type LivePage = Parameters<typeof isPageOfItem>[0] & { made_at: number };
+const pageSql = `SELECT slug, type, title, frontmatter, EXTRACT(EPOCH FROM created_at)::float8 AS made_at, ${keptPageSql('pages')} AS kept,
+  ${onceConnectorTextSql('pages')} AS text FROM pages`;
 
-/** Whether the item has a live page, not counting page `except`. Somebody's own page that names the item is not one. */
-async function hasLivePage(engine: BrainEngine, sourceId: string, item: Record<string, unknown>, except: number): Promise<boolean> {
-  const pages = await engine.executeRaw<LivePage>(`${pageSql} WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter @> $3::text::jsonb`, [sourceId, except, JSON.stringify(item)]);
-  return pages.some(page => isPageOfItem(page, item));
-}
+/** The live pages that name the item, not counting page `except`. */
+const pagesNaming = (engine: BrainEngine, sourceId: string, item: Record<string, unknown>, except: number) =>
+  engine.executeRaw<LivePage>(`${pageSql} WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter @> $3::text::jsonb`, [sourceId, except, JSON.stringify(item)]);
 
 /**
  * What a purge keeps about the item its page was made for, to store beside the hashes of the page's text. The first mark
@@ -34,7 +33,7 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
   const { id } = (page.frontmatter ?? {}) as Record<string, unknown>;
   if (typeof id === 'string' && CHAT_PAGE.test(id)) marks.push(`${MARK}${id}`);
   for (const item of itemIds((page.frontmatter ?? {}) as Record<string, unknown>)) {
-    if (isPageOfItem(page, item) && !await hasLivePage(tx, sourceId, item, pageId)) marks.push(markOf(item));
+    if (isPageOfItem(page, item) && !(await pagesNaming(tx, sourceId, item, pageId)).some(other => isSurelyPageOfItem(other, item))) marks.push(markOf(item));
   }
   return marks;
 }
@@ -43,24 +42,32 @@ export async function purgedItemMarks(tx: BrainEngine, sourceId: string, pageId:
 export interface PurgedPage { slug: string; byName: boolean }
 
 /**
- * The purged page that keeps the item in `markdown` out of the brain, or null. A purge from before the marks
- * is known by its page's name: the one this render gets, or one that ends in the hash of the item's id. While the item
- * has a live page nothing keeps it out, so a page that was brought back goes on getting updates.
+ * The purged page that keeps the item in `markdown` out of the brain, or null. A purge without the item's mark, from before
+ * the marks or from when another page counted as the item's, is known by its page's name: the one this render gets, or one
+ * that ends in the hash of the item's id. While the item has a live page nothing keeps it out, so a page that was brought
+ * back goes on getting updates. A contact's name on somebody's own page from before the purge doesn't make it that page.
  */
 export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, markdown: string, slug: string): Promise<PurgedPage | null> {
   const render = parseMarkdown(markdown, `${slug}.md`).frontmatter;
   const items = itemIds(render);
   if (!items.length) return null;
   const ends = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => `-${sha256Hex(render[key] as string).slice(0, 8)}`);
-  const purges = await engine.executeRaw<{ slug: string; marked: boolean }>(`SELECT p.slug, p.content_hash = ANY($2::text[]) AS marked FROM page_purges p
+  const purges = await engine.executeRaw<{ slug: string; marked: boolean; looked: boolean; at: number }>(`SELECT p.slug, p.content_hash = ANY($2::text[]) AS marked, EXTRACT(EPOCH FROM p.purged_at)::float8 AS at,
+      EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=p.source_id AND m.slug=p.slug AND m.request_id=p.request_id AND starts_with(m.content_hash, '${MARK}')) AS looked FROM page_purges p
     WHERE p.source_id=$1 AND (p.content_hash = ANY($2::text[])
       OR (p.slug=$3 OR split_part(p.slug, '/', 1) = split_part($3, '/', 1) AND substring(p.slug from '(-[0-9a-f]{8})[0-9a-f]{0,2}$') = ANY($4::text[]))
-        AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=p.source_id AND m.slug=p.slug AND m.request_id=p.request_id AND starts_with(m.content_hash, '${MARK}')))
+        AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=p.source_id AND m.slug=p.slug AND m.request_id=p.request_id AND starts_with(m.content_hash, '${MARK}')
+          AND m.content_hash <> '${MARK}' || encode(sha256(convert_to('{"purge":"' || p.request_id || '"}', 'UTF8')), 'hex')))
     ORDER BY marked DESC, p.purged_at DESC LIMIT 100`, [sourceId, items.map(markOf), slug, ends]);
-  const purge = purges.find(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
+  const named = purges.filter(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
+  if (!named.length) return null;
+  const pages = (await Promise.all(items.map(async item => (await pagesNaming(engine, sourceId, item, 0)).map(page => ({ ...page, sure: isSurelyPageOfItem(page, item), its: isPageOfItem(page, item) }))))).flat();
+  if (pages.some(page => page.sure)) return null;
+  // That purge found another page of the item, which was somebody's own if it is still there and no connector's.
+  const purge = named.find(row => row.marked || !row.looked || pages.some(page => page.its && page.made_at < row.at));
   if (!purge) return null;
-  if ((await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug])).length) return null;
-  for (const item of items) if (await hasLivePage(engine, sourceId, item, 0)) return null;
+  const isOwn = pages.some(page => page.slug === slug && page.its && page.made_at < purge.at);
+  if (!isOwn && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug])).length) return null;
   return { slug: purge.slug, byName: !purge.marked && !ITEM_IDS.some(key => endsInHashOf(purge.slug, render[key])) };
 }
 

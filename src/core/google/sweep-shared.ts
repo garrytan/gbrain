@@ -288,7 +288,7 @@ export async function importRendered(
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
-  const purged = existing ? null : await purgedPageOfItem(deps.engine, deps.sourceId, markdown, slug);
+  const purged = await purgedPageOfItem(deps.engine, deps.sourceId, markdown, slug);
   if (purged) {
     deps.log(`[google] ${purgedItemSkipped(deps.sourceId, slug, purged, 'google', false)}`);
     return null;
