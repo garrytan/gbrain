@@ -336,6 +336,8 @@ fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {
     let going = repo.join(".git/gbrain/going");
     fs::write(&going, "1".repeat(40)).unwrap();
     aged(&going, 5);
+    // Those five seconds are between the two, however long the steps before took.
+    aged(&lock, 0);
     assert!(is_refused(&q, head));
     aged(&lock, 3600);
     let mut q = Queue::open(&d.0, no_step());
