@@ -23,6 +23,8 @@ export interface StuckHeadWorkerConfig {
   slug: string;
   content: string;
   requestId: string;
+  /** The revision the write replaces, for a page that exists. */
+  revision?: string;
   /** Absent: the write runs to its end and the worker reports its state and how long it took. */
   point?: FaultPoint;
   /** The reply deadline (default 30000, the most a write may wait). */
@@ -57,7 +59,7 @@ if (import.meta.main) {
     const started = performance.now();
     const write = () => put.handler({ engine, config: { engine: config.engine, embedding_disabled: true } as never, logger: { info() {}, warn() {}, error() {} },
       dryRun: false, remote: config.auth !== undefined, sourceId: config.sourceId, ...(config.auth ? { auth: config.auth as never } : {}) },
-    { slug: config.slug, content: config.content, request_id: config.requestId, wait_ms: config.waitMs ?? 30_000 });
+    { slug: config.slug, content: config.content, request_id: config.requestId, ...(config.revision ? { expected_revision: config.revision } : {}), wait_ms: config.waitMs ?? 30_000 });
     const out = await write().catch(async error => {
       if (!config.hold || (error as { code?: string }).code !== 'write_pending') throw error;
       emit({ event: 'failure', code: 'write_pending', message: (error as Error).message });

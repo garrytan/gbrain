@@ -1,8 +1,8 @@
 /** Tells the person or their agent about text that came into a replaced page file late and could not go back by itself (replace-file.ts). */
-import { dirname, relative, sep } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import type { Notice } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
-import { keptFiles, type KeptFile } from './replace-file.ts';
+import { keptFiles, markTold, sweepReplacedFiles, type KeptFile } from './replace-file.ts';
 
 const DOCS = 'docs/guides/repair.md#text-kept-while-a-file-was-replaced';
 const WHY: Record<KeptFile['why'], string> = {
@@ -31,10 +31,19 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
       user_message: `${what}. The page file is ${first.path}, the kept text is ${first.file}. Should what is missing go into the page? Copy it there, or not, and then delete the kept file; that ends this notice.` } };
 }
 
-/** What a sync or a caller on another machine hears: only about the source it works in, and never where a file is. */
-export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string, since = 0): Promise<Notice | null> {
-  const kept = keptOrNone(since), root = kept.length ? await engine.readSourceLocalPath(sourceId) : null;
-  return keptFilesNotice(root ? kept.filter(file => isInside(root, file.path)) : [], false);
+/** `sweepReplacedFiles`, but late text waits while recovery still has to finish a save of the same page file. */
+export const sweepKeptFiles = (engine: BrainEngine): Promise<void> => sweepReplacedFiles(async () => new Set((await engine.executeRaw<{ path: string }>(`WITH unfinished AS (
+    SELECT recovery FROM persistence_requests WHERE recovery IS NOT NULL AND state IN ('queued','running','recovering')
+    UNION ALL SELECT recovery FROM persistence_effects WHERE recovery IS NOT NULL)
+  SELECT recovery->>'path' AS path FROM unfinished WHERE recovery->>'path' IS NOT NULL
+  UNION SELECT file->>'path' FROM unfinished, jsonb_array_elements(CASE WHEN jsonb_typeof(recovery->'files')='array' THEN recovery->'files' ELSE '[]'::jsonb END) file`)).map(row => resolve(row.path))));
+
+/** What a caller on another machine hears: only about the source it works in, and never where a file is. `once`: a sync says it the first time it finds it. */
+export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string, once = false): Promise<Notice | null> {
+  const kept = keptOrNone().filter(file => !once || !file.told), root = kept.length ? await engine.readSourceLocalPath(sourceId) : null;
+  const here = root ? kept.filter(file => isInside(root, file.path)) : [];
+  if (once) markTold(here.map(file => file.id));
+  return keptFilesNotice(here, false);
 }
 export const isOwnerHere = (remote: boolean): boolean => !remote && process.env.GBRAIN_ENFORCED_MEMBER === undefined;
 /** On a save: says it once. The owner on this machine hears about every kept file and where it is. */
@@ -43,5 +52,5 @@ export async function emitKeptFilesNotice(ctx: { engine: BrainEngine; remote?: b
   const notice = isOwnerHere(ctx.remote !== false) ? keptFilesNotice(keptOrNone()) : await keptFilesNoticeIn(ctx.engine, sourceId);
   if (notice) ctx.emitNotice(notice);
 }
-function keptOrNone(since = 0): KeptFile[] { try { return keptFiles(since); } catch { return []; } } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
+function keptOrNone(): KeptFile[] { try { return keptFiles(); } catch { return []; } } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
 const isInside = (root: string, path: string): boolean => { const from = relative(root, dirname(path)); return from !== '..' && !from.startsWith(`..${sep}`) && !from.startsWith(sep); };

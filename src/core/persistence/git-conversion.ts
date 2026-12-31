@@ -80,8 +80,7 @@ import { faultPoint } from './fault-points.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { previewChangedError, previewHash } from './preview-approval.ts';
 import { sha256, stableJson } from './digest.ts';
-import { publishFiles } from './filesystem-guard.ts';
-import { replaceFile, writePageFile } from '../replace-file.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 
 export const CONVERSION_GROUP_MAX = 200;
 /** Adoption candidates whose export view the plan reads per read-only transaction (the census's batch size). */
@@ -1176,13 +1175,13 @@ function assertConfined(root: string, target: string, verb: 'removed' | 'written
 
 function removeConfined(root: string, target: string, expected: string | null): void {
   assertConfined(root, target, 'removed');
-  publishFiles(root, () => replaceFile(target, null, expected));
+  replaceFile(target, null, expected);
 }
 
 function writeConfined(root: string, file: { path: string; bytes: Buffer; disk: string | null; unmoved: () => void }): void {
   mkdirSync(dirname(file.path), { recursive: true });
   assertConfined(root, file.path, 'written');
-  publishFiles(root, () => writePageFile(file.path, file.bytes, file.disk, { afterStagingFlush: file.unmoved }));
+  writePageFileDirect(file.path, file.bytes, file.disk, { afterStagingFlush: file.unmoved });
 }
 
 /** Retries each parked effect once (retry-effects' authorization) and stamps the pages of ignored targets git_ignored. */

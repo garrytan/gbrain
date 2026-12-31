@@ -28,7 +28,7 @@
 import { execFileSync } from '../spawn.ts';
 import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { replaceFile, writePageFile } from '../replace-file.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { Page } from '../types.ts';
@@ -306,7 +306,7 @@ async function restoreDerived(engine: BrainEngine, root: string, pending: readon
       if (change.prior === null) replaceFile(change.filePath, null, wrote);
       else {
         mkdirSync(dirname(change.filePath), { recursive: true });
-        writePageFile(change.filePath, change.prior, wrote);
+        writePageFileDirect(change.filePath, change.prior, wrote);
       }
       if (change.bound) {
         await engine.executeRaw('UPDATE pages SET source_path = NULL WHERE source_id = $1 AND slug = $2 AND source_path = $3 AND deleted_at IS NULL',

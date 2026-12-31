@@ -17,7 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { replaceFile, writePageFile } from '../replace-file.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import { sha256 } from '../persistence/digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -347,7 +347,7 @@ function publishFile(filePath: string, body: string, expected: string, slug: str
 /** Restore a failed publication only while the checkout still carries this operation's published bytes. */
 function restorePublishedFile(filePath: string, before: string, published: string, slug: string, sourceId: string): void {
   if (existsSync(filePath) && readFileSync(filePath, 'utf-8') === published) {
-    writePageFile(filePath, before, sha256(published));
+    writePageFileDirect(filePath, before, sha256(published));
     return;
   }
   console.warn(`[facts.proposal] ${slug} (file_database_drift: the proposal transaction failed after publication and the file changed again, `

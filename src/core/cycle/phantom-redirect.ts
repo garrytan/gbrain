@@ -37,7 +37,7 @@ import type { Action } from '../agent-output.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { sha256 } from '../persistence/digest.ts';
-import { replaceFile, writePageFile } from '../replace-file.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 
 import type { BrainEngine } from '../engine.ts';
 import { contentHash } from '../utils.ts';
@@ -733,7 +733,7 @@ async function materializeCanonicalToDisk(
       '',
       { type: 'concept', title: titleFromSlug, tags: [] },
     );
-    writePageFile(canonicalPath, stubBody, null);
+    writePageFileDirect(canonicalPath, stubBody, null);
     return;
   }
   const tags = await engine.getTags(canonicalSlug, { sourceId });
@@ -748,7 +748,7 @@ async function materializeCanonicalToDisk(
     },
   );
   fs.mkdirSync(path.dirname(canonicalPath), { recursive: true });
-  writePageFile(canonicalPath, body, null);
+  writePageFileDirect(canonicalPath, body, null);
 }
 
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */

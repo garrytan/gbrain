@@ -29,8 +29,7 @@ import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256 } from '../persistence/digest.ts';
-import { publishFiles } from '../persistence/filesystem-guard.ts';
-import { replaceFile, writePageFile } from '../replace-file.ts';
+import { replaceFile, writePageFileDirect } from '../replace-file.ts';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -264,7 +263,8 @@ export async function applyIdentityProjection(engine: BrainEngine, plan: Identit
 
 export interface DecisionCommitReceipt { outcome: string; commit: string | null; paths: string[]; note?: string }
 
-export interface BrainFile { path: string; text: string | null; create?: true }
+/** `read`: what the caller read in the file and made `text` from. */
+export interface BrainFile { path: string; text: string | null; create?: true; read?: string }
 
 /**
  * Writes files (text) and removes others (null) under the checkout's commit lock and commits them through the door; a
@@ -298,8 +298,8 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
       for (const f of files) {
         const abs = join(root, f.path);
         before.set(abs, existsSync(abs) ? readFileSync(abs, 'utf8') : null);
-        const text = before.get(abs)!, seen = text === null ? null : sha256(text);
-        if (!f.create) { publishFiles(root, () => f.text === null ? replaceFile(abs, null, seen) : writePageFile(abs, f.text, seen)); continue; }
+        const read = f.read ?? before.get(abs)!, seen = read === null ? null : sha256(read);
+        if (!f.create) { if (f.text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, f.text, seen); continue; }
         const fd = openSync(abs, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
         try { writeSync(fd, f.text!); } finally { closeSync(fd); }
       }
@@ -316,7 +316,7 @@ export async function commitBrainFiles(root: string, files: BrainFile[], message
         }
         if (!landed) for (const { path, text: wrote } of files) {
           const abs = join(root, path), text = before.get(abs)!, seen = wrote === null ? null : sha256(wrote);
-          publishFiles(root, () => text === null ? replaceFile(abs, null, seen) : writePageFile(abs, text, seen));
+          if (text === null) replaceFile(abs, null, seen); else writePageFileDirect(abs, text, seen);
         }
         throw e;
       }

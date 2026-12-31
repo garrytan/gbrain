@@ -13,11 +13,10 @@ import { commitThroughDoor } from '../persistence/git-door.ts';
 import { gitDurabilityPolicy } from '../persistence/git-durability-policy.ts';
 import { gitTopLevel, readBlobs, type TreeBlob } from '../persistence/git-gap.ts';
 import { sha256 } from '../persistence/digest.ts';
-import { publishFiles } from '../persistence/filesystem-guard.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { acquireWorktree, getWorktreeBinding, managedPersistenceEnabled, type WorktreeBinding } from '../persistence/ownership.ts';
-import { writePageFile } from '../replace-file.ts';
+import { writePageFileDirect } from '../replace-file.ts';
 import { RestoreTargetError, restoreFilePath } from '../restore-target.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isWriteThroughDisabled, scannerSlugRootMode } from '../write-through.ts';
@@ -160,7 +159,7 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
       const head = heads.has(rel) ? blobs.get(heads.get(rel)!.oid)! : null, next = editNumbers(head ?? bytes, page.changes);
       if (staged.has(rel) && !(head && next?.equals(head)) || head && !head.equals(bytes) && !next?.equals(bytes)) { left.set(page.id, 'uncommitted_edits'); continue; }
       if (!next) { left.set(page.id, 'file_says_otherwise'); continue; }
-      if (!next.equals(bytes)) { written.push({ path, before: bytes, wrote: sha256(next) }); publishFiles(root, () => writePageFile(path, next, sha256(bytes))); }
+      if (!next.equals(bytes)) { written.push({ path, before: bytes, wrote: sha256(next) }); writePageFileDirect(path, next, sha256(bytes)); }
       if (head && !next.equals(head)) commit.push({ path, planned: sha256(next) });
     }
     if (commit.length) {
@@ -175,7 +174,7 @@ export async function writeNumbers(engine: BrainEngine, files: SourceFiles, page
     const blobs = heads && files.gitRoot ? await readBlobs(files.gitRoot, [...heads.values()]) : heads;
     if (heads && blobs) for (const { path, before, wrote } of written) {
       const head = files.gitRoot ? heads.get(rel(path)) : undefined;
-      if (!head || !(blobs as Map<string, Buffer>).get(head.oid)?.equals(readFileSync(path))) publishFiles(root, () => writePageFile(path, before, wrote));
+      if (!head || !(blobs as Map<string, Buffer>).get(head.oid)?.equals(readFileSync(path))) writePageFileDirect(path, before, wrote);
     }
     throw error;
   } finally { await lock?.release(); }

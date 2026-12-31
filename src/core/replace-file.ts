@@ -24,7 +24,7 @@ import { gbrainPath } from './config.ts';
 import { filesOpenToWrite, isOpenElsewhere } from './custody/alone.ts';
 import { exchange, lockFile, moveToFree } from './custody/libc.ts';
 import { onNetworkDisk } from './custody/owner-only.ts';
-import { assertManagedFilesystemWrite, withFilesystemPublication } from './persistence/filesystem-guard.ts';
+import { publishFiles, withFilesystemPublication } from './persistence/filesystem-guard.ts';
 import { hashDescriptor, hashFile } from './persistence/large-file.ts';
 
 /** Why a held file could not go back by itself. */
@@ -45,9 +45,10 @@ interface Note {
   /** Set before added text goes to the page's file and taken away afterwards. Found by a later look, it means that nobody knows whether the text got there. */
   adding?: true;
   kept?: KeptWhy;
-  keptAt?: number;
+  /** A sync said so. */
+  told?: true;
 }
-export interface KeptFile { id: string; path: string; file: string; at: string; why: KeptWhy }
+export interface KeptFile { id: string; path: string; file: string; at: string; why: KeptWhy; told: boolean }
 
 /** Without an answer whether a program still has the file open, how long it is held. */
 const UNKNOWN_HOLD_MS = 24 * 3_600_000;
@@ -123,10 +124,10 @@ function finish(id: string, note: Note): void {
 /**
  * Puts `staged` at `path`, or removes the file at `path` when `staged` is null. `expected` is the hash of what the caller
  * read there (null: no file), and `wrote` the staged file's where it is known. Anything else that turns up at `path` counts as
- * written by somebody at the last moment.
+ * written by somebody at the last moment. Like a plain rename or delete it asks nobody: whether gbrain may write into this
+ * folder is the caller's to know.
  */
 export function replaceFile(path: string, staged: string | null, expected: string | null, wrote?: string | null): void {
-  assertManagedFilesystemWrite(path);
   const plain = () => { if (staged === null) remove(path); else renameSync(staged, path); };
   if (process.platform === 'win32') return plain();
   for (;;) {
@@ -147,7 +148,7 @@ export function replaceFile(path: string, staged: string | null, expected: strin
     const step = placeFile(path, staged, note.file, () => remove(noteFile(id)));
     if (step === 'gone') continue;
     if (step === 'refused') return plain();
-    try { if ((staged === null || process.platform !== 'darwin') && isUntouched(note, { at: Infinity, files: filesOpenToWrite() })) finish(id, note); else { saveNote(id, { ...note, at: Date.now(), placed: true }); sweepSoon(); } } catch { /* silent-read-ok: the page's file is in place; the sweep settles what is held */ }
+    try { if ((staged === null || process.platform !== 'darwin') && isUntouched(note, { at: Infinity, files: filesOpenToWrite() })) finish(id, note); else { saveNote(id, { ...note, at: Date.now(), placed: true }); sweepSoon(id); } } catch { /* silent-read-ok: the page's file is in place; the sweep settles what is held */ }
     return;
   }
 }
@@ -178,6 +179,10 @@ function placeFile(path: string, staged: string | null, held: string, dropNote: 
 export function writePageFile(path: string, content: string | Uint8Array, expected: string | null, opts: Omit<AtomicWriteOpts, 'publish'> = {}): void {
   atomicWriteFileSync(path, content, { ...opts, publish: (staged, target) => replaceFile(target, staged, expected) });
 }
+/** The same for a caller that holds the folder's lock or has decided itself that it may write there: a managed folder doesn't refuse it. */
+export function writePageFileDirect(...args: Parameters<typeof writePageFile>): void {
+  publishFiles(dirname(args[0]), () => writePageFile(...args));
+}
 
 /**
  * For files that Git is about to replace or remove itself: each gets a second name in the private folder, all listed in one
@@ -202,7 +207,7 @@ export function* holdFiles(paths: string[], expected: (path: string) => string |
     for (const [id, note] of notes) {
       try {
         if (isPagesOwn(note) || isUntouched(note, writers)) finish(id, note);
-        else { saveNote(id, { ...note, at: Date.now(), wrote: wroteAt(note.path), placed: true }); sweepSoon(); }
+        else { saveNote(id, { ...note, at: Date.now(), wrote: wroteAt(note.path), placed: true }); sweepSoon(id); }
       } catch (error) { if (codeOf(error) !== 'ENOENT') saveNote(id, note); }
       yield;
     }
@@ -292,7 +297,7 @@ function settle(id: string, writers: Writers): void {
     const there = lstatSync(note.path, { throwIfNoEntry: false }), page = there?.isFile() ? hashFile(note.path) : null;
     if ([note.before, note.wrote, NOTHING, page].includes(hash)) return written ? undefined : finish(id, note);
     if (note.kept || written && Date.now() - fstatSync(fd).mtimeMs < PAUSE_MS) return;
-    const keep = (kept: KeptWhy) => saveNote(id, { ...note, kept, keptAt: Date.now() });
+    const keep = (kept: KeptWhy) => saveNote(id, { ...note, kept });
     if (!there) {
       if (note.wrote !== null) return keep('page_deleted');
       mkdirSync(dirname(note.path), { recursive: true });
@@ -322,28 +327,43 @@ const namesOf = (ending: string): string[] => {
   try { return readdirSync(notesDirectory()).filter(name => name.endsWith(ending)).map(name => name.slice(0, -ending.length)); } catch (error) { if (codeOf(error) === 'ENOENT') return []; throw error; }
 };
 const held = () => namesOf('.json');
+const tell = (error: unknown) => console.error(`[gbrain] replaced files in ${notesDirectory()} are still held: ${(error as Error).message}`);
 let sweeping: Promise<void> | null = null;
-/** Brings late text back and deletes replaced files nobody can write into any more. Cheap when nothing is held; one file's trouble never stops the caller. */
-export function sweepReplacedFiles(): Promise<void> {
+/**
+ * Brings late text back and deletes replaced files nobody can write into any more. Cheap when nothing is held; one file's
+ * trouble never stops the caller. `unfinished` names the page files of saves that a stop cut off: recovery knows those only as
+ * they were before or after the save, so late text waits until it is through (`sweepKeptFiles` in kept-files.ts asks the brain).
+ */
+export function sweepReplacedFiles(unfinished: () => Promise<ReadonlySet<string>> = async () => new Set()): Promise<void> {
   return sweeping ??= (async () => {
-    const tell = (error: unknown) => console.error(`[gbrain] replaced files in ${notesDirectory()} are still held: ${(error as Error).message}`);
     try {
       for (const id of namesOf(LIST)) try { alone(() => takeOver(join(notesDirectory(), id + LIST))); } catch (error) { tell(error); }
       const ids = held();
-      if (process.platform === 'darwin' && ids.length) await new Promise(done => setTimeout(done, 2));
-      const writers = { at: Date.now(), files: ids.length ? filesOpenToWrite() : null };
-      for (const id of ids) {
-        try { const path = readNote(id)?.path; await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id, writers))); } catch (error) { tell(error); }
-        await new Promise(done => setImmediate(done));
-      }
+      if (ids.length) await settleAll(ids, await unfinished());
     } catch (error) { tell(error); }
   })().finally(() => { sweeping = null; });
 }
+async function settleAll(ids: Iterable<string>, leave: ReadonlySet<string>): Promise<void> {
+  if (process.platform === 'darwin') await new Promise(done => setTimeout(done, 2));
+  const writers = { at: Date.now(), files: filesOpenToWrite() };
+  for (const id of ids) {
+    try { const path = readNote(id)?.path; if (!path || !leave.has(path)) await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id, writers))); } catch (error) { tell(error); }
+    await new Promise(done => setImmediate(done));
+  }
+}
+const mine = new Set<string>();
 let soon: ReturnType<typeof setTimeout> | null = null;
-/** A process that goes on looks again by itself, less and less often; for one that ends, the next sync or server does. */
-function sweepSoon(wait = PAUSE_MS): void {
+/** A process that goes on looks again by itself at what it replaced, less and less often; for one that ends, the next sync or server does. */
+function sweepSoon(id?: string, wait = PAUSE_MS): void {
+  if (id) mine.add(id);
   if (soon) return;
-  soon = setTimeout(() => { void sweepReplacedFiles().then(() => { soon = null; if (held().some(id => !readNote(id)?.kept)) sweepSoon(Math.min(wait * 2, 60_000)); }).catch(() => { /* silent-read-ok: the next sync or server looks again */ }); }, wait);
+  soon = setTimeout(() => {
+    void settleAll([...mine], new Set()).catch(tell).then(() => {
+      soon = null;
+      for (const one of mine) if (readNote(one)?.kept !== undefined || !lstatSync(noteFile(one), { throwIfNoEntry: false })) mine.delete(one);
+      if (mine.size) sweepSoon(undefined, Math.min(wait * 2, 60_000));
+    }).catch(() => { /* silent-read-ok: the next sync or server looks again */ });
+  }, wait);
   soon.unref();
 }
 /** One process at a time decides; the others leave it to that one. */
@@ -352,10 +372,13 @@ function alone(decide: () => void): void {
   try { if (lockFile(lock)) decide(); } finally { closeSync(lock); }
 }
 
-/** What is held for good because it could not go back by itself, or only what was since `since`. Copying out what is needed and deleting the file ends it. */
-export function keptFiles(since = 0): KeptFile[] {
+/** What is held for good because it could not go back by itself. Copying out what is needed and deleting the file ends it. */
+export function keptFiles(): KeptFile[] {
   return held().flatMap(id => {
     const note = readNote(id);
-    return note?.kept && (note.keptAt ?? 0) >= since && lstatSync(note.file, { throwIfNoEntry: false }) ? [{ id, path: note.path, file: note.file, at: new Date(note.at).toISOString(), why: note.kept }] : [];
+    return note?.kept && lstatSync(note.file, { throwIfNoEntry: false }) ? [{ id, path: note.path, file: note.file, at: new Date(note.at).toISOString(), why: note.kept, told: !!note.told }] : [];
   });
+}
+export function markTold(ids: string[]): void {
+  for (const id of ids) { const note = readNote(id); if (note?.kept) saveNote(id, { ...note, told: true }); }
 }

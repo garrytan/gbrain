@@ -138,7 +138,25 @@ test('what someone types into a day file while the archive reads, writes and com
   const said = ['user', '10:00', 'and the peas?'] as const;
   try { await expect(run([...said])).rejects.toThrow('revision_conflict'); } finally { engine.setConfig = setConfig; }
   expect(readFileSync(day, 'utf8')).toBe(`${text}\nTyped in between.\n`);
+  const index = () => readFileSync(join(root, 'conversations/days/2026-11-04.md'), 'utf8');
+  expect(index()).toContain('3 messages');
   await run([...said]);
+  expect(index()).toContain('4 messages');
   const after = (await blocks()).join('\n');
   for (const part of ['Typed by a person.', 'Typed in between.', 'and the peas?']) expect(after.split(part)).toHaveLength(2);
+}, 180_000);
+
+test('a day file someone puts back while the archive writes the day stays', async () => {
+  const { run, file, blocks } = dayOf('2026-11-03');
+  await run(['user', '08:00', 'plan the garden'], ['assistant', '08:01', 'tomatoes first']);
+  const day = await file(), text = readFileSync(day, 'utf8');
+  rmSync(day);
+  const { setConfig } = engine;
+  engine.setConfig = async function (this: typeof engine, key: string, value: string) { if (key.includes('~own.') && !existsSync(day)) writeFileSync(day, `${text}\nTyped in between.\n`); return setConfig.call(engine, key, value); };
+  const said = ['user', '10:00', 'and the peas?'] as const;
+  try { await expect(run([...said])).rejects.toThrow('revision_conflict'); } finally { engine.setConfig = setConfig; }
+  expect(readFileSync(day, 'utf8')).toBe(`${text}\nTyped in between.\n`);
+  await run([...said]);
+  const after = (await blocks()).join('\n');
+  for (const part of ['Typed in between.', 'and the peas?']) expect(after.split(part)).toHaveLength(2);
 }, 180_000);

@@ -124,8 +124,9 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       });
     }, 180_000);
 
-    test('what somebody types into a file while the dream writes, takes back or removes it stays', async () => {
+    test.each([false, true])('what somebody types into a file while the dream writes, takes back or removes it stays (an owner marker: %p)', async marked => {
       await withBrain(databaseUrl, 'git', async b => {
+        if (marked) { appendFileSync(join(b.root, '.git', 'info', 'exclude'), '.gbrain-owner.json\n'); writeFileSync(join(b.root, '.gbrain-owner.json'), '{}\n'); }
         await b.reverseWrite([PLAN, IDEA]);
         const revise = (body: string) => importFromContent(b.engine, PLAN, page('Acme Example plan', body), { noEmbed: true, sourceId: SOURCE });
         await revise('Revised once.');

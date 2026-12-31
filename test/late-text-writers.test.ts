@@ -37,6 +37,17 @@ describe('a merge of duplicate pages and an identity decision', () => {
     expect(await typedDuring(c.path('people/b.md'), () => commitBrainFiles(c.root, [{ path: 'people/b.md', text: null }], 'undo'), () => expect(existsSync(c.path('people/b.md'))).toBe(false))).toBe(`Page b.\n${TYPED_LATE}`);
     expect(c.git('show', 'HEAD:people/a.md')).toBe('Merged.');
   }));
+  test('that made its text from what the file held a moment before', () => inHome(async () => {
+    const c = checkout(FILES), path = c.path('people/a.md');
+    await commitBrainFiles(c.root, [], 'merge', async () => {
+      const read = readFileSync(path, 'utf8');
+      writeFileSync(path, 'Page a, as a person rewrote it.\n');
+      return [{ path: 'people/a.md', text: 'Merged.\n', read }];
+    });
+    await sweepReplacedFiles();
+    expect(readFileSync(path, 'utf8')).toBe('Page a, as a person rewrote it.\n');
+    expect(c.git('show', 'HEAD:people/a.md')).toBe('Merged.');
+  }));
   test('that takes back what Git refused to commit', () => inHome(async () => {
     const c = checkout(FILES);
     c.refuse('echo "Typed in between." >> people/a.md');

@@ -24,12 +24,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { readLocalWriter } from '../src/core/persistence/identity.ts';
@@ -170,6 +171,21 @@ for (const backend of testBackends()) describe(`[${backend}] a stuck head of a s
     expect(await head(stuck)).toMatchObject({ state: 'committed', recovery: false });
     expect(readFileSync(join(repo, 'notes/killed-after-file.md'), 'utf8')).toContain('Body of notes/killed-after-file.');
   }, 120_000);
+
+  test('killed after writing a file a person has open: what they type then waits for the recovery, blocks no save and comes into the page', () => withEnv(env, async () => {
+    const slug = 'notes/open-in-an-editor', path = join(repo, `${slug}.md`), stuck = randomUUID();
+    expect(await worker({ slug, sourceId: 'repo-source' })).toMatchObject({ event: 'done', state: 'committed' });
+    const fd = openSync(path, 'a'), { revision } = (await engine.readPageSnapshot(slug, { sourceId: 'repo-source' }))!;
+    await killAt('publication:after_publication', { slug, content: page('The agent changed this'), revision, requestId: stuck, sourceId: 'repo-source' });
+    writeSync(fd, 'Typed by a person.\n'); closeSync(fd);
+    const sync = () => performManagedSync(engine, { sourceId: 'repo-source', noPull: true, noEmbed: true, noExtract: true, workingTree: true });
+    await sync();
+    expect(await worker({ slug: 'notes/another-page', sourceId: 'repo-source' })).toMatchObject({ event: 'done', state: 'committed' });
+    expect(await head(stuck)).toMatchObject({ state: 'committed', recovery: false });
+    await sync();
+    expect(readFileSync(path, 'utf8')).toEndWith('Body of The agent changed this.\nTyped by a person.\n');
+    expect((await engine.getPage(slug, { sourceId: 'repo-source' }))?.compiled_truth).toContain('Typed by a person.');
+  }), 120_000);
 
   test('a revoked OAuth client\'s stuck write: no other principal can cancel it; it ends failed permission_denied when next prepared', async () => {
     const stuck = randomUUID();

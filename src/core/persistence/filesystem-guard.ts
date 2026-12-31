@@ -163,7 +163,7 @@ export async function withFilesystemPublication<T>(roots: string[], fn: () => Pr
   const context = { roots: roots.map(root => resolve(root)), active: true };
   return active.run(context, async () => { try { return await fn(); } finally { context.active = false; } });
 }
-/** The same for one step without a pause, by a caller that holds the folder's lock. */
+/** The same for one step without a pause. */
 export function publishFiles<T>(root: string, step: () => T): T {
   const context = { roots: [resolve(root)], active: true };
   return active.run(context, () => { try { return step(); } finally { context.active = false; } });

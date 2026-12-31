@@ -40,8 +40,7 @@ import { SyncInterrupted } from '../../core/persistence/sync-stop-class.ts';
 import { isConfirmedCallerAbort } from '../../core/persistence/sync-lanes.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
-import { keptFilesNoticeIn } from '../../core/kept-files.ts';
-import { sweepReplacedFiles } from '../../core/replace-file.ts';
+import { keptFilesNoticeIn, sweepKeptFiles } from '../../core/kept-files.ts';
 import { readSyncAdmission } from '../../core/persistence/sync-admission.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
@@ -54,8 +53,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
   const inheritedSignal = currentSourceFilesystemSignal();
   const baseSignal = opts.signal && inheritedSignal ? AbortSignal.any([opts.signal, inheritedSignal]) : opts.signal ?? inheritedSignal;
   const deadlineExceeded = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs;
-  const began = Date.now();
-  if (!opts.dryRun) await sweepReplacedFiles();
+  if (!opts.dryRun) await sweepKeptFiles(engine);
   const since = opts.dryRun ? null : await syncStartedAt(engine, baseSignal);
   const trackF6 = !fromLockRecursion && !opts.dryRun && isF6IncrementalEnabled();
   let result: SyncResult;
@@ -126,7 +124,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
         if (!stopped()) serr(`[f6-incremental] post-sync skipped (${sourceId}): ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    const late = opts.dryRun ? null : await keptFilesNoticeIn(engine, sourceId, began);
+    const late = opts.dryRun ? null : await keptFilesNoticeIn(engine, sourceId, true);
     if (late) result = { ...result, reason_notices: [...(result.reason_notices ?? []), late] };
     if (stopped()) return result;
     if (since && result.status !== 'up_to_date' && result.status !== 'dry_run') {
