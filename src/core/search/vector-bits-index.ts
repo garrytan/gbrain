@@ -13,6 +13,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { SearchOpts } from '../types.ts';
+import { switchWord } from '../config-switches.ts';
 import { engineKey } from '../engine-key.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isPostgresEngineKind, supportsHnswIterativeScan, PGVECTOR_HNSW_VECTOR_MAX_DIMS } from '../vector-index.ts';
@@ -42,10 +43,6 @@ const BITS_PLAN_SQL = `
 
 interface BitsPlanRow { extversion: string | null; setting: string | null; dims: number | null }
 
-export function bitsIndexSettingOn(value: string | null | undefined): boolean {
-  return value?.trim().toLowerCase() !== 'false';
-}
-
 export function vectorBitsIndexValueProblem(value: string): string | null {
   return value === 'true' || value === 'false' ? null : `${VECTOR_BITS_INDEX_KEY} must be true or false (got '${value}'). Nothing was written.`;
 }
@@ -58,7 +55,7 @@ export function invalidateBitsPlan(engine: object): void {
 
 async function readBitsDims(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number | undefined> {
   const [row] = await engine.executeRaw<BitsPlanRow>(BITS_PLAN_SQL);
-  if (!row || !bitsIndexSettingOn(row.setting) || !supportsHnswIterativeScan(row.extversion ?? undefined)) return undefined;
+  if (!row || switchWord(VECTOR_BITS_INDEX_KEY, row.setting) === false || !supportsHnswIterativeScan(row.extversion ?? undefined)) return undefined;
   return Number(row.dims);
 }
 

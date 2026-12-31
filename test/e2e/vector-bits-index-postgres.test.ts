@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import postgres from '#postgres';
+import { runConfig } from '../../src/commands/config.ts';
 import { vectorPlanCheck } from '../../src/commands/doctor/checks/vector-plan.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { advanceBitsIndexBuild, dropBitsIndex, readBitsIndexStatus, startBitsIndexBuild } from '../../src/core/postgres-engine/vector-bits-build.ts';
@@ -12,14 +13,14 @@ import { VECTOR_BITS_INDEX_KEY, VECTOR_BITS_STATE_KEY, invalidateBitsPlan, resol
 import type { VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
 import { buildVectorSearchStatement } from '../../src/core/search/vector-statement.ts';
 import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
-import { BITS_CHUNK_INDEX_NAME } from '../../src/core/vector-index.ts';
+import { BITS_CHUNK_INDEX_NAME, dropZombieIndexes } from '../../src/core/vector-index.ts';
 import { MODEL, planNodes, seedVectorWalkFixture, type PlanNode } from '../helpers/vector-index-walk-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { hasDatabase } from './helpers.ts';
 
 const DIMS = 64, LIMIT = 5;
 const column = { name: 'embedding', type: 'vector' as const, dimensions: DIMS, embeddingModel: MODEL };
-const AUTO = { autoThresholdBytes: 0, availableDiskBytes: 1 << 30 };
+const AUTO = { autoThresholdBytes: 0, minChunks: 0, availableDiskBytes: 1 << 30 };
 
 /** A repeatable vector: a topic (one of 40) and its own noise, so the nearest chunks are clear. */
 function vector(seed: number, topic = seed % 40): Float32Array {
@@ -98,6 +99,12 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
   test('a small brain builds nothing by itself and searches the index it has', async () => {
     expect(await advanceBitsIndexBuild(engine)).toMatchObject({ status: 'skipped', reason: 'below_size_threshold' });
     expect(await advanceBitsIndexBuild(engine, { ...AUTO, dryRun: true })).toMatchObject({ status: 'would_build' });
+    const chunks = Number((await engine.executeRaw<{ n: number }>(`SELECT reltuples AS n FROM pg_class WHERE oid = 'content_chunks'::regclass`))[0]!.n);
+    for (const [many, status] of [[374_000, 'skipped'], [376_000, 'would_build']] as const) { // below it no date or type search walks an index first
+      await engine.executeRaw(`UPDATE pg_class SET reltuples = ${many} WHERE oid = 'content_chunks'::regclass`);
+      expect([many, (await advanceBitsIndexBuild(engine, { autoThresholdBytes: 0, availableDiskBytes: 1 << 30, dryRun: true })).status]).toEqual([many, status]);
+    }
+    await engine.executeRaw(`UPDATE pg_class SET reltuples = ${chunks} WHERE oid = 'content_chunks'::regclass`);
     expect(await validity()).toBeNull();
     expect((await search()).indexes).toEqual(['idx_chunks_embedding']);
   });
@@ -276,6 +283,20 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
     await engine.unsetConfig(VECTOR_BITS_INDEX_KEY);
   }, 90_000);
 
+  test('turning the setting off stops a build whose process ended, and the next start drops what is left', async () => {
+    await whileBuildWaits(async () => {
+      expect(await Bun.spawn(['bun', 'test/helpers/bits-build-child.ts'], { env: { ...process.env, BITS_TEST_URL: databaseUrl }, stdout: 'ignore', stderr: 'ignore' }).exited).toBe(0);
+      expect(await building()).toBe(true);
+      await runConfig(engine, ['set', VECTOR_BITS_INDEX_KEY, 'off']);
+      await until(async () => !(await building()));
+    });
+    expect(await validity()).not.toBe(true);
+    await dropZombieIndexes(engine);
+    expect(await validity()).toBeNull();
+    await removed();
+    await engine.unsetConfig(VECTOR_BITS_INDEX_KEY);
+  }, 60_000);
+
   test('two processes never build at once', async () => {
     let run: ReturnType<typeof advanceBitsIndexBuild> | undefined;
     await whileBuildWaits(async () => {
@@ -295,7 +316,7 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
       return typeof value === 'function' ? value.bind(target) : value;
     } });
     await removed();
-    const unread = { autoThresholdBytes: 0, dryRun: true };
+    const unread = { autoThresholdBytes: 0, minChunks: 0, dryRun: true };
     if ((await advanceBitsIndexBuild(seen(1 << 20), unread)).status === 'would_build') return; // Postgres runs on this machine, so its disk was read
     expect(await advanceBitsIndexBuild(seen(1 << 20), unread)).toMatchObject({ status: 'skipped', reason: 'disk_unknown' });
     expect(await advanceBitsIndexBuild(seen(1 << 30), unread)).toMatchObject({ status: 'would_build' });

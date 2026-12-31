@@ -454,6 +454,7 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   if (key === 'transcripts.archive.max_bytes') { const err = (await import('../core/transcripts/byte-cap.ts')).archiveMaxBytesConfigRefusal(value); if (err) { console.error(`[config] ${err}`); process.exit(1); } }
   await engine.setConfig(key, value); const capCache = await import('../cli/capacity-shared-cache.ts'); if (capCache.isCapacityConfigKey(key)) capCache.invalidateSharedCapacityCache(engine);
   if (key === 'search.contextual_retrieval') console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint());
+  if (key === 'search.vector_bits_index' && value === 'false' && await (await import('../core/postgres-engine/vector-bits-build.ts')).cancelBitsBuild(engine)) console.log('Stopped the build of the small vector index.');
   if (key === 'auto_chronicle') await acknowledgeAutoChronicle(engine, value);
   if (key === 'cycle.synthesize_people.enabled' && value === 'true') console.log(await (await import('../core/people/synthesize.ts')).recordPeopleLabelConsent(engine));
   if (!key.startsWith('decide.slots.')) return;

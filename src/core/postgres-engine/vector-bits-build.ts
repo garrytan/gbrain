@@ -8,9 +8,11 @@
  * again, three times at most. When the process that started a build ends, Postgres still finishes it.
  */
 import type { BrainEngine } from '../engine.ts';
+import { readSwitch } from '../config-switches.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
-import { BITS_PLAN_TTL_MS, VECTOR_BITS_INDEX_KEY, VECTOR_BITS_STATE_KEY, bitsIndexSettingOn, invalidateBitsPlan } from '../search/vector-bits-index.ts';
+import { BITS_PLAN_TTL_MS, VECTOR_BITS_INDEX_KEY, VECTOR_BITS_STATE_KEY, invalidateBitsPlan } from '../search/vector-bits-index.ts';
+import { DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS } from '../search/vector-statement.ts';
 import { BITS_CHUNK_INDEX_NAME, PGVECTOR_HNSW_VECTOR_MAX_DIMS, bitsChunkIndexSql, isPostgresEngineKind, parseBitsChunkIndexDims, supportsHnswIterativeScan } from '../vector-index.ts';
 import {
   HALFVEC_BUILD_MAX_ATTEMPTS,
@@ -38,6 +40,8 @@ const DETACH_AFTER_MS = 2_000;
 
 export interface BitsIndexStatus {
   enabled: boolean;
+  /** False on a brain too small for the filtered walk: only searches of one source walk the index there. */
+  serves_date_and_type: boolean;
   /** `ready` serves searches; `building` and `invalid` don't yet; `absent`: no index. */
   index: 'ready' | 'building' | 'invalid' | 'absent';
   dims: number | null;
@@ -63,6 +67,8 @@ export interface BitsBuildResult {
 export interface BitsBuildOpts extends Pick<HalfvecDiskCheckOpts, 'availableDiskBytes'> {
   /** Size of the full index above which a brain gets this one (default: half of `shared_buffers`). */
   autoThresholdBytes?: number;
+  /** Chunks from which date and type searches walk an index first; a smaller brain gets this one only when asked. */
+  minChunks?: number;
   dryRun?: boolean;
   /** Asked for by a person: any size of brain, attempts start again, and unread free space doesn't stop it. */
   manual?: boolean;
@@ -94,8 +100,8 @@ function estimate(status: Pick<HalfvecIndexStatus, 'embedded_chunks_estimate' | 
 }
 
 export async function readBitsIndexStatus(engine: BrainEngine): Promise<BitsIndexStatus> {
-  const [chunks, rows, setting, state, progress] = await Promise.all([
-    inspectHalfvecChunkIndexState(engine), readBitsIndexes(engine), engine.getConfig(VECTOR_BITS_INDEX_KEY), engine.getConfig(VECTOR_BITS_STATE_KEY),
+  const [chunks, rows, enabled, state, progress] = await Promise.all([
+    inspectHalfvecChunkIndexState(engine), readBitsIndexes(engine), readSwitch(engine, VECTOR_BITS_INDEX_KEY, true), engine.getConfig(VECTOR_BITS_STATE_KEY),
     engine.executeRaw<{ phase: string; done: string | number; total: string | number }>(
       `SELECT phase, blocks_done AS done, blocks_total AS total FROM pg_stat_progress_create_index
         WHERE datname = current_database() AND index_relid = to_regclass('${BITS_CHUNK_INDEX_NAME}')`),
@@ -103,7 +109,7 @@ export async function readBitsIndexStatus(engine: BrainEngine): Promise<BitsInde
   const row = rows.find(r => usable(r, chunks.column_dims)) ?? rows[0], running = progress[0], size = estimate(chunks);
   const ready = !!row && usable(row, chunks.column_dims);
   return {
-    enabled: bitsIndexSettingOn(setting),
+    enabled, serves_date_and_type: chunks.embedded_chunks_estimate >= DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS,
     index: ready ? 'ready' : running ? 'building' : row ? 'invalid' : 'absent',
     dims: row?.dims ?? chunks.column_dims, bytes: Number(row?.bytes ?? 0), scans: Number(row?.scans ?? 0), last_scan: row?.last_scan ?? null,
     progress: !ready && running ? { phase: running.phase, percent: Number(running.total) > 0 ? Math.floor(100 * Number(running.done) / Number(running.total)) : null } : null,
@@ -113,7 +119,7 @@ export async function readBitsIndexStatus(engine: BrainEngine): Promise<BitsInde
 
 export function bitsStatusLine(s: BitsIndexStatus): string {
   const off = s.enabled ? '' : ` It is off (${VECTOR_BITS_INDEX_KEY} false), so searches don't use it and nothing builds it.`;
-  if (s.index === 'ready') return `The fast search index ${BITS_CHUNK_INDEX_NAME} is ready for searches limited by date, type or source: ${Math.ceil(s.bytes / 1048576)} MB, ${s.dims} dimensions, ${s.scans} index walks so far${s.last_scan ? `, the last at ${s.last_scan}` : ''}.${off}`;
+  if (s.index === 'ready') return `The fast search index ${BITS_CHUNK_INDEX_NAME} is ready for searches limited by ${s.serves_date_and_type ? 'date, type or source' : 'source; those limited by date or type need no index on a brain this small'}: ${Math.ceil(s.bytes / 1048576)} MB, ${s.dims} dimensions, ${s.scans} index walks so far${s.last_scan ? `, the last at ${s.last_scan}` : ''}.${off}`;
   if (s.index === 'building') return `The fast search index is being built (${s.progress!.phase}${s.progress!.percent === null ? '' : `, ${s.progress!.percent}%`}; about ${s.estimated_minutes} min in all). Until then, searches limited by date, type or source use the old index.${off}`;
   if (s.state === 'failed_exhausted') return `The fast search index failed to build three times and isn't tried again. Searches limited by date, type or source use the old index. Try once more: gbrain embeddings bits build.${off}`;
   return `The fast search index is ${s.index === 'invalid' ? 'broken and will be built again' : 'not there'}; it would take about ${Math.ceil(s.estimated_bytes / 1048576)} MB and ${s.estimated_minutes} min.${off}`;
@@ -131,10 +137,11 @@ async function diskProblem(engine: BrainEngine, status: HalfvecIndexStatus, byte
 
 /** Why this brain doesn't get the index, or null. */
 async function buildProblem(engine: BrainEngine, status: HalfvecIndexStatus, opts: BitsBuildOpts): Promise<{ reason: string } | null> {
-  if (!opts.manual && !bitsIndexSettingOn(await engine.getConfig(VECTOR_BITS_INDEX_KEY))) return { reason: 'opted_out' };
+  if (!opts.manual && !await readSwitch(engine, VECTOR_BITS_INDEX_KEY, true)) return { reason: 'opted_out' };
   if (status.column_type !== 'vector' || !status.column_dims || status.column_dims > PGVECTOR_HNSW_VECTOR_MAX_DIMS) return { reason: 'dims_unsupported' };
   if (!supportsHnswIterativeScan(status.pgvector_version ?? undefined)) return { reason: 'extension_unsupported' };
   if (!opts.manual) {
+    if (status.embedded_chunks_estimate < (opts.minChunks ?? DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS)) return { reason: 'below_size_threshold' };
     const size = evaluateHalfvecAutoEligibility(status, { enabled: true, via: null }, { autoThresholdBytes: opts.autoThresholdBytes });
     if (!size.eligible) return { reason: size.reason };
     if (parseHalfvecRetryAttempts(await engine.getConfig(VECTOR_BITS_STATE_KEY)) >= HALFVEC_BUILD_MAX_ATTEMPTS) return { reason: 'retry_exhausted' };
@@ -158,7 +165,7 @@ async function buildOn(engine: BrainEngine, exec: BrainEngine, conn: Parameters<
     [Math.ceil(status.embedded_chunks_estimate * (GRAPH_BYTES_PER_CHUNK + status.column_dims! / 8) * 1.1)]);
   if (broken) await drop();
   const watch = opts.manual ? undefined : setInterval(() => {
-    engine.getConfig(VECTOR_BITS_INDEX_KEY).then(value => { if (!bitsIndexSettingOn(value)) cancel.abort(); }, () => { /* the next poll asks again */ });
+    readSwitch(engine, VECTOR_BITS_INDEX_KEY, true).then(on => { if (!on) cancel.abort(); }, () => { /* the next poll asks again */ });
   }, SETTING_POLL_MS);
   watch?.unref?.();
   try {
@@ -182,7 +189,7 @@ export async function advanceBitsIndexBuild(engine: BrainEngine, opts: BitsBuild
   const started = performance.now();
   const look = async (db: BrainEngine): Promise<{ status: HalfvecIndexStatus; broken: boolean; result?: BitsBuildResult }> => {
     const status = await inspectHalfvecChunkIndexState(db), rows = await readBitsIndexes(db);
-    if (rows.some(row => usable(row, status.column_dims)) && (opts.manual || bitsIndexSettingOn(await db.getConfig(VECTOR_BITS_INDEX_KEY)))) {
+    if (rows.some(row => usable(row, status.column_dims)) && (opts.manual || await readSwitch(db, VECTOR_BITS_INDEX_KEY, true))) {
       if (!opts.dryRun && await db.getConfig(VECTOR_BITS_STATE_KEY) !== 'ready') await db.setConfig(VECTOR_BITS_STATE_KEY, 'ready');
       return { status, broken: false, result: { status: 'ready', built: false } };
     }
@@ -212,7 +219,7 @@ export async function advanceBitsIndexBuild(engine: BrainEngine, opts: BitsBuild
 /**
  * Starts a build that is due and returns without waiting for its end, for callers that have other work or may exit.
  */
-export async function startBitsIndexBuild(engine: BrainEngine, log: (line: string) => void = line => process.stderr.write(`${line}\n`), opts: Pick<BitsBuildOpts, 'autoThresholdBytes' | 'availableDiskBytes'> = {}): Promise<BitsBuildResult> {
+export async function startBitsIndexBuild(engine: BrainEngine, log: (line: string) => void = line => process.stderr.write(`${line}\n`), opts: Pick<BitsBuildOpts, 'autoThresholdBytes' | 'minChunks' | 'availableDiskBytes'> = {}): Promise<BitsBuildResult> {
   let sent: (() => void) | undefined;
   const detached = new Promise<BitsBuildResult>(resolve => { sent = () => setTimeout(() => resolve({ status: 'skipped', reason: 'build_started' }), DETACH_AFTER_MS); });
   const run = advanceBitsIndexBuild(engine, {
@@ -242,6 +249,12 @@ export async function noticeBitsBuildOnUpgrade(engine: BrainEngine, json: boolea
   }
 }
 
+/** Stops a running build, whoever started it: Postgres goes on with one whose process ended. The next engine start drops what is left. */
+export async function cancelBitsBuild(engine: BrainEngine): Promise<boolean> {
+  if (!isPostgresEngineKind(engine.kind)) return false;
+  return (await engine.executeRaw(`SELECT pg_cancel_backend(pid) FROM pg_stat_progress_create_index WHERE datname = current_database() AND index_relid = to_regclass('${BITS_CHUNK_INDEX_NAME}')`)).length > 0;
+}
+
 /**
  * Turns the index off and removes it. Searches in other processes may use it for another minute, so it goes after
  * that; a build that is running is cancelled first.
@@ -249,7 +262,7 @@ export async function noticeBitsBuildOnUpgrade(engine: BrainEngine, json: boolea
 export async function dropBitsIndex(engine: BrainEngine, opts: { waitMs?: number; log?: (line: string) => void } = {}): Promise<{ dropped: boolean }> {
   await engine.setConfig(VECTOR_BITS_INDEX_KEY, 'false');
   invalidateBitsPlan(engine);
-  await engine.executeRaw(`SELECT pg_cancel_backend(pid) FROM pg_stat_progress_create_index WHERE datname = current_database() AND index_relid = to_regclass('${BITS_CHUNK_INDEX_NAME}')`);
+  await cancelBitsBuild(engine);
   const rows = (await readBitsIndexes(engine)).filter(row => row.name === BITS_CHUNK_INDEX_NAME);
   if (rows[0]?.valid) {
     const waitMs = opts.waitMs ?? BITS_PLAN_TTL_MS + 5_000;
