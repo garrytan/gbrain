@@ -903,16 +903,16 @@ export async function resolveSlugs(
 /**
  * #9295: `producers` limits the wanted rows to the producers the caller's sweep re-resolves. A body-only sweep cannot
  * settle a frontmatter row, so counting one made the page stale after every sweep; the row stays unchecked and a
- * frontmatter sweep still finds it.
+ * frontmatter sweep still finds it. `origins` narrows the wanted rows (alias `w`) to the origins the caller asks about.
  */
-function wantedOriginIsStale(producers?: readonly string[]) {
-  const producer = producers ? sqlFragment` AND w.producer = ANY(${[...producers]}::text[])` : sqlFragment``;
+function wantedOriginIsStale(producers?: readonly string[], origins: SqlFragment = sqlFragment``) {
+  const only = sqlFragment`${producers ? sqlFragment` AND w.producer = ANY(${[...producers]}::text[])` : sqlFragment``}${origins}`;
   return sqlFragment`id IN (SELECT w.origin_page_id FROM wanted_links w
       JOIN pages t ON t.source_id = w.target_source_id AND t.slug = w.target_ref AND t.deleted_at IS NULL
-      WHERE t.updated_at > w.checked_at${producer}
+      WHERE t.updated_at > w.checked_at${only}
     UNION SELECT w.origin_page_id FROM wanted_links w
       JOIN pages t ON t.source_id = w.target_source_id AND regexp_replace(t.slug, '^.*/', '') = w.target_ref AND t.deleted_at IS NULL
-      WHERE w.ref_kind = 'name' AND t.updated_at > w.checked_at${producer})`;
+      WHERE w.ref_kind = 'name' AND t.updated_at > w.checked_at${only})`;
 }
 
 /**
@@ -933,8 +933,8 @@ type StaleOpts = { sourceId?: string; slugs?: readonly string[]; versionTs?: str
  * reconsidering blocked pages. `held` (GBRA-130 A-1) excludes or selects pages
  * whose link extraction is held (linkExtractionHeld); managed extraction excludes them.
  */
-function stalePagesWhere(opts?: StaleOpts) {
-  const wanted = wantedOriginIsStale(opts?.wantedProducers);
+function stalePagesWhere(opts?: StaleOpts, origins?: SqlFragment) {
+  const wanted = wantedOriginIsStale(opts?.wantedProducers, origins);
   const version = opts?.versionTs
     ? sqlFragment`(links_extracted_at IS NULL OR links_extracted_at < ${opts.versionTs}::timestamptz OR updated_at > links_extracted_at OR ${wanted})`
     : sqlFragment`(links_extracted_at IS NULL OR updated_at > links_extracted_at OR ${wanted})`;
@@ -991,21 +991,29 @@ export async function listStalePagesForExtraction(exec: ScopedRead, opts: {
   held?: 'exclude';
   wantedProducers?: readonly string[];
 }): Promise<StalePageRow[]> {
-    const afterClause = opts.afterPageId != null ? sqlFragment` AND id > ${opts.afterPageId}` : sqlFragment``;
     // #1768: project a deterministic full-µs UTC string alongside updated_at.
     // to_char (not ::text — DateStyle-fragile) so extractStaleFromDB can stamp
     // links_extracted_at = the exact updated_at and the staleness predicate clears.
     // A segmented page is listed like an inline one (count and list share
     // stalePagesWhere): its body columns are NULL, so every extractor reads
     // its snapshot and, for a segmented page, the body block by block.
-    const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id, type, title, compiled_truth, timeline, frontmatter, updated_at,
+    // The listing goes through the ids in growing steps and judges only the wanted links of the step's pages: a drain
+    // asks for one small batch after another, and each used to judge every wanted link of the brain.
+    const found: StalePageRow[] = [];
+    let last: number | null = null;
+    for (let after = opts.afterPageId ?? 0, step = opts.batchSize * 20; ; after += step, step *= 8) {
+      const origins = sqlFragment` AND w.origin_page_id > ${after}::bigint AND w.origin_page_id <= ${after + step}::bigint`;
+      const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id, type, title, compiled_truth, timeline, frontmatter, updated_at,
                 to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
            FROM pages
-           WHERE ${stalePagesWhere(opts)}${afterClause}
+           WHERE ${stalePagesWhere(opts, origins)} AND id > ${after}::bigint AND id <= ${after + step}::bigint
            ORDER BY id
-           LIMIT ${opts.batchSize}`);
-    const { rows } = await exec.unsafe(text, params);
-    return rows.map(rowToStalePage);
+           LIMIT ${opts.batchSize - found.length}`);
+      found.push(...(await exec.unsafe(text, params)).rows.map(rowToStalePage));
+      if (found.length >= opts.batchSize) return found;
+      last ??= Number((await exec.unsafe<{ last: number | null }>('SELECT max(id) AS last FROM pages', [])).rows[0]?.last ?? 0);
+      if (after + step >= last) return found;
+    }
   }
 
 export async function markPagesExtractedBatch(

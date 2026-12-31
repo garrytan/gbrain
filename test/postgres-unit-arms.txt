@@ -1294,6 +1294,7 @@ test/quarantine-scan-page-kind.test.ts
 test/queued-rebuild-kept-13556.test.ts
 test/queued-rebuild-segmented-13556.test.ts
 test/quiet-bookkeeping-reads.test.ts
+test/quiet-link-sweeps.test.ts
 test/rank-entities-plan-parity.test.ts
 test/read-meta-diag.test.ts
 test/read-only-nowrite-guard.test.ts
