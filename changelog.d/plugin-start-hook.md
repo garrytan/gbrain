@@ -6,4 +6,7 @@
 - Where `gbrain setup`, `gbrain bootstrap` or a workspace already wires a start hook, the plugin's stays silent, so each session gets the help once. `--no-hooks` and `GBRAIN_HOOKS=0` turn it off as before.
 - `gbrain doctor` warns with `start_hook_missing` only for a plugin installed before this change, and names the update commands.
 
+### Tests
+- Three tests no longer fail by chance on a slow machine: the 10,000-page delete is judged against work on the same machine instead of 5 seconds, the killed repair reads a file once instead of twice, and the pooled Postgres test keeps the engine's 15-second readiness answer from running out in the middle.
+
 <!-- behavior-change: plugin_start_hook -->

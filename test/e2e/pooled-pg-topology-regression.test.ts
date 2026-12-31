@@ -31,7 +31,7 @@ import { buildVectorSearchStatement, INDEX_WALK_SETTINGS } from '../../src/core/
 import { getTelemetryWriter, readSearchStats, _resetTelemetryWriterForTest } from '../../src/core/search/telemetry.ts';
 import { withSearchOutcomeObserver, type SearchOutcomeRecord } from '../../src/core/search/outcome-telemetry.ts';
 import { SCHEMA_REPLAY_FINGERPRINT_KEY } from '../../src/core/postgres-engine/schema-replay.ts';
-import { invalidateChunkFtsReadiness } from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
+import { invalidateChunkFtsReadiness, resolveChunkFtsRouting } from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
 import { USE_CHUNK_FTS_KEY } from '../../src/core/search/chunk-fts-config.ts';
 import {
   COMMON_CORPUS_TERMS,
@@ -123,6 +123,23 @@ async function withTableLock<T>(
     release.resolve();
     await held;
     await holder.end({ timeout: 5 }).catch(() => {});
+  }
+}
+
+/**
+ * Read which keyword table `engine` uses and keep that answer from running out while `fn` runs. It holds for 15 s, and a
+ * slow machine can take longer over `fn`: the engine then asks again, hits the lock and reports another reason.
+ */
+async function withKeptReadiness<T>(engine: PostgresEngine, fn: () => Promise<T>): Promise<T> {
+  invalidateChunkFtsReadiness(engine);
+  expect((await resolveChunkFtsRouting(engine)).active).toBe(true);
+  const slot = Object.getOwnPropertySymbols(engine).find(s => s.description === 'gbrain.chunkFtsReadiness')!;
+  const answers = [...(engine as unknown as Record<symbol, Map<string, { at: number }>>)[slot]!.values()];
+  for (const answer of answers) answer.at = Number.POSITIVE_INFINITY;
+  try {
+    return await fn();
+  } finally {
+    for (const answer of answers) answer.at = Date.now();
   }
 }
 
@@ -616,7 +633,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     // unbounded lock wait when a concurrent write XID makes the readiness cache non-quiescent.
     await ctrl.setConfig('embedding.enabled', 'false');
     try {
-      await withTableLock(directDbUrl, 'LOCK TABLE chunk_fts IN ACCESS EXCLUSIVE MODE', () =>
+      await withKeptReadiness(db, () => withTableLock(directDbUrl, 'LOCK TABLE chunk_fts IN ACCESS EXCLUSIVE MODE', () =>
         withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
           withSearchOutcomeObserver(rec => observed.push(rec), async () => {
             const kwRes = await dispatchToolCall(
@@ -643,7 +660,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
             expect(recallMeta.retrieval?.degraded).toContainEqual({ stage: 'keyword_arm_failed', reason: 'timeout' });
           }),
         ),
-      );
+      ));
     } finally {
       await ctrl.setConfig('embedding.enabled', 'true');
     }
