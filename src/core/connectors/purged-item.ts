@@ -51,18 +51,23 @@ export async function purgedPageOfItem(engine: BrainEngine, sourceId: string, ma
   const render = parseMarkdown(markdown, `${slug}.md`).frontmatter;
   const items = itemIds(render);
   if (!items.length) return null;
-  const ends = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => `-${sha256Hex(render[key] as string).slice(0, 8)}`);
-  const purges = await engine.executeRaw<{ slug: string; marked: boolean; looked: boolean; at: number }>(`SELECT p.slug, p.content_hash = ANY($2::text[]) AS marked, EXTRACT(EPOCH FROM p.purged_at)::float8 AS at,
-      EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=p.source_id AND m.slug=p.slug AND m.request_id=p.request_id AND starts_with(m.content_hash, '${MARK}')) AS looked FROM page_purges p
-    WHERE p.source_id=$1 AND (p.content_hash = ANY($2::text[])
-      OR (p.slug=$3 OR split_part(p.slug, '/', 1) = split_part($3, '/', 1) AND substring(p.slug from '(-[0-9a-f]{8})[0-9a-f]{0,2}$') = ANY($4::text[]))
-        AND NOT EXISTS (SELECT 1 FROM page_purges m WHERE m.source_id=p.source_id AND m.slug=p.slug AND m.request_id=p.request_id AND starts_with(m.content_hash, '${MARK}')
-          AND m.content_hash <> '${MARK}' || encode(sha256(convert_to('{"purge":"' || p.request_id || '"}', 'UTF8')), 'hex')))
-    ORDER BY marked DESC, p.purged_at DESC LIMIT 100`, [sourceId, items.map(markOf), slug, ends]);
-  const named = purges.filter(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
-  if (!named.length) return null;
   const pages = (await Promise.all(items.map(async item => (await pagesNaming(engine, sourceId, item, 0)).map(page => ({ ...page, sure: isSurelyPageOfItem(page, item), its: isPageOfItem(page, item) }))))).flat();
   if (pages.some(page => page.sure)) return null;
+  const ends = ITEM_IDS.filter(key => typeof render[key] === 'string').map(key => `-${sha256Hex(render[key] as string).slice(0, 8)}`);
+  // The primary key finds an item's mark. Names have no index, so they are read once, and only for an item without a mark.
+  const purges = await engine.executeRaw<{ slug: string; marked: boolean; looked: boolean; at: number }>(`WITH marked AS MATERIALIZED (
+      SELECT slug, purged_at FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[])
+    ), named AS (
+      SELECT slug, purged_at, request_id IS NOT NULL AND bool_or(starts_with(content_hash, '${MARK}')) OVER purge AS looked,
+        request_id IS NOT NULL AND bool_or(starts_with(content_hash, '${MARK}') AND content_hash <> '${MARK}' || encode(sha256(convert_to('{"purge":"' || request_id || '"}', 'UTF8')), 'hex')) OVER purge AS of_item
+      FROM page_purges WHERE source_id=$1 AND NOT EXISTS (SELECT 1 FROM marked)
+        AND (slug=$3 OR slug LIKE ANY($4::text[]) AND split_part(slug, '/', 1) = split_part($3, '/', 1))
+      WINDOW purge AS (PARTITION BY slug, request_id)
+    )
+    SELECT slug, true AS marked, true AS looked, EXTRACT(EPOCH FROM purged_at)::float8 AS at FROM marked
+    UNION ALL SELECT slug, false, looked, EXTRACT(EPOCH FROM purged_at)::float8 FROM named WHERE of_item IS NOT TRUE
+    ORDER BY at DESC`, [sourceId, items.map(markOf), slug, ends.map(end => `%${end}%`)]);
+  const named = purges.filter(row => row.marked || row.slug === slug || ITEM_IDS.some(key => endsInHashOf(row.slug, render[key])));
   // That purge found another page of the item, which was somebody's own if it is still there and no connector's.
   const purge = named.find(row => row.marked || !row.looked || pages.some(page => page.its && page.made_at < row.at));
   if (!purge) return null;
