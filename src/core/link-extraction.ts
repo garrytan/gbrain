@@ -71,6 +71,7 @@ export type LinkExtractionPack = Pick<SchemaPackManifest, 'link_types' | 'frontm
 export { stripCodeBlocks } from './markdown-code.ts';
 import { maskRanges } from './mask-ranges.ts';
 import { isNonNoteAssetTarget, isShellExpressionTarget } from './wanted-links-filter.ts';
+import type { LoopYield } from './persistence/sync-yield.ts';
 export { rolePriorPhrases } from './link-role-priors.ts';
 export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidate } from './timeline-citations.ts';
 
@@ -599,6 +600,8 @@ export interface ExtractPageLinksOptions {
   window?: { start: number; end: number; offset: number };
   /** Frontmatter metadata used to classify meeting/transcript attendance origin pages in extractBodyLinks. */
   frontmatter?: Record<string, unknown>; plainColonMinSpeakers?: number;
+  /** Background work passes the pace it keeps between references (persistence/sync-yield.ts); without one, a long page gives one turn every PAUSE_AFTER_MS. */
+  pace?: Pick<LoopYield, 'over' | 'pause'>;
 }
 
 /** The authored reference of a wikilink at `idx`: a slug path, or a bare name keyed by its basename. */
@@ -769,6 +772,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   opts: ExtractPageLinksOptions = {}): Promise<{ links: BodyLinkCandidate[]; attendanceComplete: boolean; closesTheRest?: boolean }> {
   let resumedAt = performance.now();
   const pause = async () => {
+    if (opts.pace) return opts.pace.over() ? opts.pace.pause() : undefined;
     if (performance.now() - resumedAt < PAUSE_AFTER_MS) return;
     await new Promise<void>(resolve => setTimeout(resolve, 0));
     resumedAt = performance.now();
@@ -805,7 +809,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
     const href = refPass === 0 ? markdownHrefAt(content, ref.index ?? content.indexOf(ref.name)) : null;
     return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : []);
   };
-  const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor);
+  const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor, pause);
   for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
     pass = refPass;
     if (!inWindow(ref.index!)) continue;
@@ -1587,14 +1591,14 @@ function basenameSort(a: string, b: string): number {
   return (a.length - b.length) || a.localeCompare(b);
 }
 
-/** Build a `key → slug[]` index over a slug collection, or add the slugs to `idx`. Keys: raw/lower/slugified tail. */
+/** Build a `key → slug[]` index over a slug collection, or add the slugs to `idx`, which holds none of them yet. Keys: raw/lower/slugified tail. */
 export function buildBasenameIndex(slugs: Iterable<string>, idx = new Map<string, string[]>()): Map<string, string[]> {
   const addKey = (key: string, slug: string) => {
     const existing = idx.get(key);
-    if (existing) { if (!existing.includes(slug)) existing.push(slug); }
+    if (existing) existing.push(slug);
     else idx.set(key, [slug]);
   };
-  for (const slug of slugs) {
+  for (const slug of new Set(slugs)) {
     const tail = slug.includes('/') ? slug.slice(slug.lastIndexOf('/') + 1) : slug;
     addKey(tail, slug);
     const lower = tail.toLowerCase();

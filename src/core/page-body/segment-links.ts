@@ -42,7 +42,7 @@ export interface SegmentedLinkPage { id: number; slug: string; source_id: string
 /** A block in its window: `text[start, end)` is the block, at page offset `start + offset`. */
 export interface BodyWindow { text: string; start: number; end: number; offset: number; block: BodyBlock }
 
-/** Track the headings still open after `text`, by level (a heading closes every deeper one). */
+/** Track the headings still open after `text`, by level (a heading closes every deeper one). They are kept for every run of a page, so they share nothing with the text. */
 export function openHeadings(text: string, open: string[]): void {
   const masked = stripCodeBlocks(text);
   let at = 0;
@@ -50,7 +50,7 @@ export function openHeadings(text: string, open: string[]): void {
     const m = HEADING.exec(line);
     if (m) {
       open.length = m[1]!.length;
-      open[m[1]!.length - 1] = text.slice(at, at + line.length);
+      open[m[1]!.length - 1] = detachedValue(text.slice(at, at + line.length));
     }
     at += line.length + 1;
   }

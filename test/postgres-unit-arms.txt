@@ -899,6 +899,7 @@ test/link-transitions-source-migration-gst2228.test.ts
 test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
 test/links-fence-rename-softdelete-13094.test.ts
+test/links-give-way.test.ts
 test/links-resolution-connection-loss.test.ts
 test/links-second-period-13059.test.ts
 test/links-to-renamed-and-accented-pages-12528.test.ts
@@ -970,6 +971,7 @@ test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
+test/migration-quiet-read-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/mount-init-safety-wave-part3.serial.test.ts
@@ -1547,6 +1549,7 @@ test/sync-full-sparse-symlink-preserve-13029.test.ts
 test/sync-full-unchanged-code-13279.test.ts
 test/sync-full-untracked-import-5459.test.ts
 test/sync-full-writes-only-uncommitted.test.ts
+test/sync-gives-way-gbra108.test.ts
 test/sync-group-member-order.test.ts
 test/sync-handler-drain-6706.test.ts
 test/sync-history-read-budget.test.ts

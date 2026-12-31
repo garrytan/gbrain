@@ -4,8 +4,8 @@ import { isQuarantined } from '../quarantine.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { preparationConfigView } from './config-snapshot.ts';
 import { withCoordinatedWrite } from './context.ts';
-import { yieldToEventLoop } from './journal.ts';
 import { maintenanceAttribution } from './attribution.ts';
+import { turnYield } from './sync-yield.ts';
 import { storedCanonicalTimeline, unrecordedCanonicalTimeline } from './canonical-projections.ts';
 import { runMentionPass, type MentionPassResult } from '../mentions/pass.ts';
 import { formatMentionSummary, linkPhaseDeadline, mentionJsonFields, previewMentionPass } from '../mentions/stale.ts';
@@ -119,7 +119,7 @@ export const MANAGED_LINK_EXTRACTION_WIDTH = 4;
  * coordinated transaction, insert-only. This is the one managed extraction
  * path: sync, `extract --stale` (every caller of extractStaleFromDB) and the
  * PGLite owner delegation all run it, in the process that owns the brain.
- * Each page yields to the event loop when it finishes: PGLite statements
+ * The reading gives way to requests being answered (sync-yield.ts) and every page yields when it finishes: PGLite statements
  * resolve as one microtask chain, so a long drain would otherwise hold every
  * timer and in-process request until its last page.
  */
@@ -132,6 +132,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     : opts.timeBudgetMs === undefined ? Infinity : startMs + opts.timeBudgetMs;
   const maxPages = opts.maxPages ?? Infinity;
   const done = new Set<string>();
+  const pace = turnYield();
   const attribution = await maintenanceAttribution(engine);
   // #5984: every page's link preparation reads the same config; one read answers them for this run. The watermark
   // comes from the same read, so a page is stamped against the line-grammar generation it was prepared under;
@@ -144,7 +145,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     const snapshot = await engine.readPageSnapshot(slug, { sourceId });
     if (!snapshot || isQuarantined(snapshot.page.frontmatter)) return;
     read.revision = snapshot.revision;
-    const prepared = await prepareAutomaticLinks(settings, slug, snapshot.page, sourceId);
+    const prepared = await prepareAutomaticLinks(settings, slug, snapshot.page, sourceId, false, pace);
     if (prepared.unfinished) throw prepared.unfinished;
     const canonical = await storedCanonicalTimeline(engine, snapshot.page, slug);
     const outcome = await engine.transaction(async tx => withCoordinatedWrite(tx, [sourceId], async () => {
@@ -203,7 +204,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
         try {
           await derive(slug, sourceId, stamp, read);
           run.succeed();
-          await yieldToEventLoop();
+          await pace.pause();
         } catch (error) {
           try { failed.push({ ...run.fail(`${sourceId}:${slug}`, error), slug, source_id: sourceId, revision: read.revision, order }); } catch (stopped) {
             if (stopped !== error && !opts.sourceId) tripped.set(sourceId, stopped as OperationError);
