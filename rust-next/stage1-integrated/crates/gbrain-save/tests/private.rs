@@ -334,6 +334,34 @@ fn a_slip_in_the_mark_opens_nothing() {
     );
 }
 
+/// It has no mark, so only what it was made from says that it was closed.
+#[test]
+fn a_deleted_page_that_was_closed_with_another_is_told_and_given_back_to_its_owner_alone() {
+    let mut b = Test::new("deleted-made-from");
+    let (olga, bob) = (member("olga", "team"), member("bob", "team"));
+    b.write("team", "call", SECRET);
+    b.write("team", "digest", "---\nderived_from: call\n---\nMade from it.\n");
+    b.write("team", "atom", "---\ntype: atom\n---\nMade from something.\n");
+    b.commit("team");
+    for slug in ["digest", "atom"] {
+        b.ok(&olga, "delete_page", json!({ "slug": slug, "force": true, "request_id": format!("d-{slug}") }));
+    }
+    b.commit("team");
+    for again in [false, true] {
+        for (slug, name) in [("digest", "get_page"), ("digest", "restore_page"), ("atom", "get_page"), ("atom", "restore_page")] {
+            let more = if name == "get_page" { json!({ "include_deleted": true }) } else { json!({ "request_id": format!("r-{slug}-{again}") }) };
+            assert_eq!(b.code(&bob, name, with(&json!({ "slug": slug, "source_id": "team" }), more)), "page_not_found", "{slug} {name} {again}");
+        }
+        if !again {
+            b.rebuilt();
+        }
+    }
+    // Its owner gets it back as it was, without a mark.
+    b.ok(&olga, "restore_page", json!({ "slug": "digest", "source_id": "team", "request_id": "back" }));
+    assert!(!b.text("team", "digest").unwrap().contains("visibility"));
+    assert_eq!(b.code(&bob, "get_page", json!({ "slug": "digest", "source_id": "team" })), "page_not_found");
+}
+
 #[test]
 fn a_page_whose_mark_somebody_took_out_by_hand_stays_its_owners() {
     let b = Test::new("taken-out");

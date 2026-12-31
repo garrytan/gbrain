@@ -91,6 +91,9 @@ pub struct CopiedPage {
     id: u64,
     open: bool,
     private: bool,
+    /// Only its owner reads it there, although it doesn't say so: for what it was made from. The store works that out itself.
+    #[serde(default)]
+    made_from: bool,
     page: Page,
     /// What its file says. Without private rows, unless the page or its whole source is private.
     #[serde(default)]
@@ -174,7 +177,7 @@ impl CopiedPage {
                 id: self.id,
                 source: self.page.source.clone(),
                 path: format!("{}.md", self.page.slug),
-                how: if self.page.is_private() {
+                how: if self.page.is_private() || self.made_from {
                     How::Beside
                 } else {
                     How::InGit
@@ -855,6 +858,9 @@ fn compare_with(
                     marks.add("page", name, "its private mark is lost".into());
                 } else if (shown || is_found) && !p.open {
                     marks.add("page", name, "others can read it here and not there".into());
+                } else if !shown && p.open && want.page.deleted_at.is_none() && there.is_closed_with_another(id)? {
+                    // There it only counts if the other page says that it's private in so many words. Here that one has the mark, whatever hid it.
+                    stricter.add("page", name, "it's closed here with a page that it was made from".into());
                 } else if !shown && p.open && want.page.deleted_at.is_none() {
                     marks.add("page", name, "others can read it there and not here".into());
                 }

@@ -13,7 +13,7 @@ import { safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chu
 import { VERSION } from '../../version.ts';
 import { sha256 } from '../persistence/digest.ts';
 import type { OwnCheckouts } from './own-checkouts.ts';
-import { type Only, factShown, openFact, openPage, openVersion, pageShown, ROWS_OF_PAGE, WITH_ROW, type Survey } from './read-postgres.ts';
+import { type Only, factShown, madeFromOthers, mayOpen, openFact, openPage, openVersion, pageShown, ROWS_OF_PAGE, WITH_ROW, type Survey } from './read-postgres.ts';
 import { KEPT_WITH_PAGE } from './tables.ts';
 
 /** One hash for each page and each fact, by its number in the copy, in ascending order. */
@@ -30,7 +30,7 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
   const hash = (tag: string, row: string, ...more: string[]) => `hashtextextended(concat_ws('|', '${tag}', ${row}.ctid::text, ${row}.xmin::text${more.map(m => `, ${m}`).join('')}), ${seed}::bigint)`;
   const has = (table: string) => seen.rows.has(table);
   const parts = [
-    `SELECT p.id::bigint AS unit, ${hash('page', 'p', flag(pageShown(policy)), flag(openPage('p')), flag(safeChunksFilter('p')), flag(servedTextProjectionFilter('p')), flag('p.source_id = ANY($1::text[])'))} AS h FROM pages p`,
+    `SELECT p.id::bigint AS unit, ${hash('page', 'p', flag(pageShown(policy)), flag(openPage('p')), flag(mayOpen()), flag(safeChunksFilter('p')), flag(servedTextProjectionFilter('p')), flag('p.source_id = ANY($1::text[])'))} AS h FROM pages p`,
     // chunk-visibility-ok: no text is read, only which version of the row is there
     `SELECT cc.page_id, ${hash('chunk', 'cc')} FROM content_chunks cc`,
     `SELECT m.page_id, ${hash('piece', 'm', flag('x.ctid'), flag('x.xmin'))} FROM page_body_manifest m LEFT JOIN page_segment_texts x ON (x.source_id, x.sha256) = (m.source_id, m.sha256)`,
@@ -55,7 +55,7 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
         SELECT p.id, p.source_id, h.old_slug AS slug FROM slug_rename_history h JOIN pages p ON (h.source_id, h.new_slug) = (p.source_id, p.slug)
         UNION SELECT w.id, w.source_id, h.old_slug FROM was w JOIN slug_rename_history h ON (h.source_id, h.new_slug) = (w.source_id, w.slug)
           WHERE NOT EXISTS (SELECT 1 FROM pages o WHERE (o.source_id, o.slug) = (w.source_id, w.slug)))
-      SELECT id, slug FROM was WHERE NOT EXISTS (SELECT 1 FROM pages o WHERE (o.source_id, o.slug) = (was.source_id, was.slug))) names`] : []),
+      SELECT id, slug FROM was) names`] : []),
     ...(has('facts') ? [`SELECT u.unit, f.h FROM (SELECT f.id, pg.id AS page, hashtextextended(concat_ws('|', f.h, ${flag('pg.id')}, ${flag('ab.id')}, ${flag('r.shown')}), ${seed}::bigint) AS h
         FROM those f LEFT JOIN pages pg ON (pg.source_id, pg.slug) = (f.source_id, f.source_markdown_slug) LEFT JOIN pages ab ON (ab.source_id, ab.slug) = (f.source_id, f.entity_slug) LEFT JOIN those r ON r.id = f.superseded_by) f
       CROSS JOIN LATERAL (VALUES (${seen.factsAfter} + f.id), (f.page::bigint)) u(unit) WHERE u.unit IS NOT NULL`] : []),
@@ -68,14 +68,22 @@ function statement(seen: Survey, policy: ReadEligibility, seed: bigint): string 
     FROM (SELECT unit, bit_xor(h) AS h FROM (${parts.join('\n UNION ALL ')}) every GROUP BY unit) units GROUP BY unit / ${AT_ONCE} ORDER BY unit / ${AT_ONCE}`;
 }
 
-/** How many entries, takes and links the copy keeps beside an open page, because Postgres shows them only to the owner or to nobody. */
+/** How many entries, takes and links the copy keeps beside a page that is open or closed only with another, because Postgres shows them only to the owner or to nobody. */
 export async function countBeside(tx: BrainEngine, closed: readonly string[]): Promise<{ entries: number; takes: number; links: number }> {
   const policy = await resolveReadEligibility({ engine: tx });
-  const beside = (table: 'timeline_entries' | 'takes', open: string) => `(SELECT count(*) FROM ${table} t JOIN pages p ON p.id = t.page_id
-    WHERE (${projectionEligibleSql(table, 't', policy)} AND (${open} OR NOT ${openPage('p')} OR p.source_id = ANY($1::text[]))) IS NOT TRUE)::text`;
-  const [row] = await tx.executeRaw<{ entries: string; takes: string; links: string }>(`SELECT ${beside('timeline_entries', openEntry())} AS entries, ${beside('takes', openTake())} AS takes,
-    (SELECT count(*) FROM links l JOIN pages p ON p.id = l.from_page_id WHERE NOT ${openLinkSql('l')} AND ${openPage('p')} IS TRUE AND p.source_id <> ALL($1::text[]))::text AS links`, [closed]);
-  return { entries: Number(row!.entries), takes: Number(row!.takes), links: Number(row!.links) };
+  type Row = { kind: 'entries' | 'takes' | 'links'; page: number | null; n: string };
+  // Those of a page that isn't open have its number: they count if it's closed only with another.
+  const beside = (kind: Row['kind'], from: string, open: string, eligible: string) => `SELECT '${kind}' AS kind, CASE WHEN h.is_eligible AND NOT h.is_open THEN h.page END AS page, count(*)::text AS n
+    FROM (SELECT p.id AS page, ${openPage('p')} IS TRUE AS is_open, ${eligible} IS TRUE AS is_eligible, (${open} OR p.source_id = ANY($1::text[]) OR (p.frontmatter->>'visibility' IS NOT DISTINCT FROM 'private')) IS TRUE AS is_shown FROM ${from}) h
+    WHERE NOT (h.is_eligible AND h.is_shown) GROUP BY 1, 2`;
+  const rows = await tx.executeRaw<Row>([
+    beside('entries', 'timeline_entries t JOIN pages p ON p.id = t.page_id', openEntry(), projectionEligibleSql('timeline_entries', 't', policy)),
+    beside('takes', 'takes t JOIN pages p ON p.id = t.page_id', openTake(), projectionEligibleSql('takes', 't', policy)),
+    beside('links', 'links l JOIN pages p ON p.id = l.from_page_id', openLinkSql('l'), 'true'),
+  ].join(' UNION ALL '), [closed]);
+  const madeFrom = await madeFromOthers(tx, [...new Set(rows.flatMap(r => (r.page === null ? [] : [Number(r.page)])))]);
+  const count = (kind: Row['kind']) => rows.filter(r => r.kind === kind && (r.page === null || madeFrom.has(Number(r.page)))).reduce((sum, r) => sum + Number(r.n), 0);
+  return { entries: count('entries'), takes: count('takes'), links: count('links') };
 }
 
 /** The hashes of all that is there. `closed` are the sources that only the brain's owner reads. */

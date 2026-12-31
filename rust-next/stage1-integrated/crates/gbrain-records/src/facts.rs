@@ -1,5 +1,6 @@
 //! How facts are saved and removed, and what is kept for a purge: which rows the brain made from the words of which page.
 
+use crate::made_from::is_input;
 use crate::rows::{Fact, Link, Origin, OtherNames, Page, Row, Take, TimelineEntry, Withdrawal};
 use crate::store::{
     Called, Error, FACT_ABOUT_NAME, FACT_OF_PAGE, FACT_ON_NAME, FACT_TEXT, KEPT_PRIVATE,
@@ -550,13 +551,13 @@ impl Writer<'_> {
                 self.put(from, id, &l)?;
             }
         }
-        // Links say a name. One to a deleted page is about the page that has the name now.
+        // Links say a name. One to a deleted page is about the page that has the name now, but no concept was made from that one.
         for (was, how) in self.r.called_by(name)? {
             if how != Called::Deleted {
                 continue;
             }
             for (from, id) in self.r.backlinks(was)? {
-                if let Some(mut l) = self.r.get::<Link>(from, id)? {
+                if let Some(mut l) = self.r.get::<Link>(from, id)?.filter(|l| !is_input(l)) {
                     l.to = page;
                     self.unnote(&link_key(was, from, id))?;
                     self.note(&link_key(page, from, id), 0)?;
@@ -657,7 +658,7 @@ impl Writer<'_> {
             let old = self.believed(*id)?;
             // Its page or its source can be what kept it closed.
             let left = page.is_none_or(|p| p.1 != old.page);
-            let was = left && self.r.saved(old.page)?.is_some_and(|s| s.private);
+            let was = left && self.r.saved(old.page)?.is_some_and(|s| s.is_for_its_owner());
             let left = old.source != f.source;
             let was = was || left && self.access.read_by_one(&old.source).is_some();
             if was || old.is_private() {

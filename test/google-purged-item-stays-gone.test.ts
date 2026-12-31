@@ -354,6 +354,23 @@ for (const backend of testBackends()) describe(`a purged Google item stays out o
       expect(await s.sync(item.gone!)).toEqual(mine);
     }, 240_000);
 
+    for (const older of [false, true]) test(`somebody's own page from before gbrain noted who writes one, ${older ? 'older' : 'newer'} than the contact's, stays when the contact goes at Google`, async () => {
+      const item = items.contacts!();
+      const s = await start(item, managed);
+      const own = { slug: 'people/bob-sample', content: '---\ntitle: Bob Sample\ntype: person\n---\n\nMy own words.\n' };
+      if (older) await s.mutate('put_page', own);
+      const first = (await s.sync(() => item.say('zebracorn one'))).find(page => page.slug !== own.slug)!;
+      const withId = (text: string) => text.replace('title: Bob Sample\n', `title: Bob Sample\ngoogle_contact_id: ${CONTACT}\n`);
+      if (older) await s.edit(own.slug, withId); else await s.mutate('put_page', { ...own, content: withId(own.content) });
+      await s.edit(first.slug, text => `${text.trim()}\n\nAdded later.\n`);
+      await engine.executeRaw('UPDATE pages SET write_origin=NULL WHERE source_id=$1 AND slug=$2', [s.id, own.slug]);
+      await engine.executeRaw('UPDATE page_versions SET write_origin=NULL WHERE page_id IN (SELECT id FROM pages WHERE source_id=$1)', [s.id]);
+      const mine = (await s.live()).find(page => page.slug === own.slug)!;
+      expect(mine.text).toContain(CONTACT);
+      expect(await s.sync(item.gone!)).toContainEqual(mine);
+      if (managed) expect(s.files()).toContain('My own words.');
+    }, 240_000);
+
     test("somebody's own page with the name of the contact stays when that goes at Google", async () => {
       const item = items.contacts!();
       const s = await start(item, managed);

@@ -422,16 +422,19 @@ async function resolveContactGroups(
   }
 }
 
-type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean; kept: boolean; unnoted: boolean };
+type ItemPage = { rel_path: string; slug: string; type: string; title: string; frontmatter: Record<string, unknown>; text: boolean; kept: boolean; lone: boolean };
 
 /** A page from before gbrain noted who writes one, in the shape the calendar sweep gives an event. */
 const OLD_EVENT_PAGE = `(revision_principal_kind IS NULL AND content_author IS NULL AND ingested_via IS NULL AND type = 'meeting'
   AND frontmatter->>'event_id' IS NOT NULL AND frontmatter->>'start' IS NOT NULL AND frontmatter->>'end' IS NOT NULL)`;
 
-/** The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's. */
+/**
+ * The live pages a sweep made for its items (a managed page kept out of Git has no source_path). A page of somebody's own that names an item is not the item's.
+ * `lone`: nothing says who wrote the page, and no other page names the item.
+ */
 async function itemPages(deps: GoogleSyncDeps, key: 'google_contact_id' | 'event_id', id?: string): Promise<ItemPage[]> {
   const rows = await deps.engine.executeRaw<ItemPage>(
-    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${(id ? onceConnectorTextSql : connectorTextSql)('pages')} OR ${OLD_EVENT_PAGE} AS text, ${keptPageSql('pages')} AS kept, write_origin IS NULL AS unnoted FROM pages
+    `SELECT COALESCE(source_path, slug || '.md') AS rel_path, slug, type, title, frontmatter, ${(id ? onceConnectorTextSql : connectorTextSql)('pages')} OR ${OLD_EVENT_PAGE} AS text, ${keptPageSql('pages')} AS kept, write_origin IS NULL AND count(*) OVER () = 1 AS lone FROM pages
       WHERE source_id = $1 AND deleted_at IS NULL AND (source_path IS NOT NULL OR $3::boolean)
         AND frontmatter->>'${key}' IS NOT NULL AND ($2::text IS NULL OR frontmatter->>'${key}' = $2) ORDER BY id`, [deps.sourceId, id ?? null, !!deps.managed]);
   return rows.filter(page => isPageOfItem(page, { [key]: page.frontmatter[key] }, deps.cfg.contactsDir));
@@ -444,7 +447,7 @@ async function contactPageRelPathByContactId(
   toDelete = false,
 ): Promise<string | null> {
   try {
-    const pages = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => !toDelete || page.unnoted || isSurelyPageOfItem(page, { google_contact_id: resourceName }));
+    const pages = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => !toDelete || page.lone || isSurelyPageOfItem(page, { google_contact_id: resourceName }));
     // A page of somebody's own that has the contact's id and name is the contact's only if there is no other, and doesn't go when the contact does.
     return (pages.find(page => isSurelyPageOfItem(page, { google_contact_id: resourceName })) ?? pages[0])?.rel_path ?? null;
   } catch (error) {
@@ -456,7 +459,7 @@ async function contactPageRelPathByContactId(
 /** Whether the page at `slug` isn't the contact's: the contact has another one, or is deleted at Google and no sync wrote this one. */
 async function isSomebodysPage(deps: GoogleSyncDeps, slug: string, resourceName: string, isDeleted: boolean): Promise<boolean> {
   if (endsInHashOf(slug, resourceName)) return false;
-  const own = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => isDeleted && page.unnoted || isSurelyPageOfItem(page, { google_contact_id: resourceName }));
+  const own = (await itemPages(deps, 'google_contact_id', resourceName)).filter(page => isDeleted && page.lone || isSurelyPageOfItem(page, { google_contact_id: resourceName }));
   return (isDeleted || own.length > 0) && !own.some(page => page.slug === slug) && !!await deps.engine.getPage(slug, { sourceId: deps.sourceId });
 }
 
