@@ -11,7 +11,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { quoteIdentifier } from '../core/search/embedding-column.ts';
-import { parseHalfvecChunkIndexDef, withHnswBuildMemory } from '../core/vector-index.ts';
+import { parseBitsChunkIndexDims, parseHalfvecChunkIndexDef, withHnswBuildMemory } from '../core/vector-index.ts';
 import { invalidateHalfvecCatalogCache } from '../core/search/vector-halfvec-index.ts';
 
 export const REINDEX_VECTORS_COMMAND = 'gbrain reindex --vectors';
@@ -33,7 +33,7 @@ export async function runReindexVectors(engine: BrainEngine, args: string[]): Pr
     if (r.column) return [{ table: r.table, index: r.index, column: r.column }];
     const parsedHv = parseHalfvecChunkIndexDef(r.indexdef);
     if (parsedHv) return [{ table: r.table, index: r.index, column: parsedHv.column }];
-    return [];
+    return parseBitsChunkIndexDims(r.indexdef) === null ? [] : [{ table: r.table, index: r.index, column: 'embedding' }];
   });
   const indexes = rows.map(({ table, index }) => ({ table, index }));
   let rebuilt = 0;
