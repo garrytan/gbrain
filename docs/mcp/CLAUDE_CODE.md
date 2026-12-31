@@ -96,8 +96,8 @@ claude-code --instructions-only` writes the block; doctor `harness_wiring` and
 `gbrain post-upgrade` name that command when it's missing), and it adds the
 setup hook's read-context block when a serve is running. When setup,
 `gbrain bootstrap` or a workspace install already wires the event in your
-user settings or the project's `.claude` settings, the plugin's hook exits
-without output, so each session start and each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup claude-code --no-hooks`, turns both off.
+user settings, the project's `.claude` settings or Claude Code's managed settings,
+the plugin's hook exits without output, so each session start and each turn gets it once. `GBRAIN_HOOKS=0`, or a recorded `gbrain setup claude-code --no-hooks`, turns both off.
 
 ## Option 1: Local (recommended, zero server needed)
 

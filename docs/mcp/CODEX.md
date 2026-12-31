@@ -70,7 +70,8 @@ Codex before 0.169 doesn't know the setting: it warns at every start, and
 setup doesn't write the line there, and `gbrain setup codex` or
 `gbrain post-upgrade` takes out one that setup wrote. After you update such a
 Codex to 0.180 or newer, run `gbrain setup codex` once to get the line.
-With the plugin or `codex mcp add` alone, add the line yourself.
+With the plugin or `codex mcp add` alone, add the line yourself. Without it, the
+plugin's start hook doesn't wait for a server that Codex isn't starting.
 
 ## Install as a Codex plugin (recommended)
 

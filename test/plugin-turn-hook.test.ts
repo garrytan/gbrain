@@ -176,6 +176,13 @@ describe('plugin lane: one hook per event, rule only with a block', () => {
     const b = box();
     claudeSettings(b);
     await withEnv(b.env, async () => {
+      mkdirSync(b.env.CODEX_HOME!, { recursive: true });
+      const config = join(b.env.CODEX_HOME!, 'config.toml');
+      for (const other of ['', '[features]\nmcp_lazy_stdio_startup = true\n', '[features\n']) {
+        writeFileSync(config, other);
+        expect(sessionStartAwaitsServe('startup', 'codex', b.root)).toBe(false);
+      }
+      writeFileSync(config, '[features]\nmcp_lazy_stdio_startup = false\n');
       for (const harness of ['claude-code', 'codex']) {
         expect(sessionStartAwaitsServe('startup', harness, b.root)).toBe(true);
         expect(sessionStartAwaitsServe('compact', harness, b.root)).toBe(false);
@@ -200,6 +207,22 @@ describe('plugin lane: one hook per event, rule only with a block', () => {
         wired(`other-tool hook ${subcommand}`);
         expect(pluginHookYields('claude-code', subcommand, b.root)).toBe(false);
       });
+    }
+  });
+
+  test('gbrain\'s hooks in Claude Code\'s managed settings win too, in the main file or a drop-in (#8057)', async () => {
+    for (const [event, subcommand] of [['SessionStart', 'session-start'], ['UserPromptSubmit', 'user-prompt']] as const) {
+      for (const file of ['managed-settings.json', join('managed-settings.d', '10-gbrain.json')]) {
+        const b = box(), managed = join(b.root, 'managed');
+        mkdirSync(join(managed, 'managed-settings.d'), { recursive: true });
+        const wired = (command: string) => writeFileSync(join(managed, file), JSON.stringify({ hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] } }));
+        await withEnv(b.env, async () => {
+          wired('echo unrelated');
+          expect(pluginHookYields('claude-code', subcommand, b.root, managed)).toBe(false);
+          wired(buildClaudeHookCommand('/opt/gbrain', event, {}));
+          expect(pluginHookYields('claude-code', subcommand, b.root, managed)).toBe(true);
+        });
+      }
     }
   });
 

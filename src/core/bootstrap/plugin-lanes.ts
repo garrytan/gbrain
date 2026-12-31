@@ -13,7 +13,7 @@ import { isTurnRuleEntry } from '../setup/turn-hook.ts';
 import { isSkillResolverEntry } from '../setup/skill-resolver-lane.ts';
 import { claudeSetupPaths } from '../setup/claude-code.ts';
 import { codexSetupPaths } from '../setup/codex.ts';
-import { CLAUDE_HOOK_SUBCOMMAND, claudePluginEnabled, claudePluginProvidesName, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY, pluginNamesFor, PLUGIN_LANE_NAMES } from './host-specs.ts';
+import { CLAUDE_HOOK_SUBCOMMAND, claudeManagedSettingsPaths, claudePluginEnabled, claudePluginProvidesName, claudeUserSettingsPath, codexConfigPath, codexHooksPath, GBRAIN_HOOK_MARKER_KEY, pluginNamesFor, PLUGIN_LANE_NAMES } from './host-specs.ts';
 
 export { claudePluginProvidesName, PLUGIN_LANE_NAMES };
 
@@ -151,7 +151,7 @@ export function claudeAnyRegistrationExists(
  * (one consent for both lanes), or when another gbrain install lane
  * (`gbrain setup`, `gbrain bootstrap harness`, a workspace bootstrap) already
  * wires this hook subcommand for the harness, so the event fires once. Claude Code: any gbrain-marked or
- * harness-lane entry in the user settings or the cwd's .claude settings, or one
+ * harness-lane entry in the user settings, the cwd's .claude settings or the managed settings (#8057), or one
  * with the command gbrain writes: Claude Code can drop the marker (#9505);
  * Codex: a setup or bootstrap group in CODEX_HOME/hooks.json that Codex runs
  * (trusted in config.toml and not disabled). A persona variant
@@ -159,7 +159,7 @@ export function claudeAnyRegistrationExists(
  * earlier in PLUGIN_LANE_NAMES. Fail-open: an unreadable file counts as
  * not wired.
  */
-export function pluginHookYields(harness: string, subcommand: string, cwd: string): boolean {
+export function pluginHookYields(harness: string, subcommand: string, cwd: string, managedDir?: string): boolean {
   const rank = (PLUGIN_LANE_NAMES as readonly string[]).indexOf(process.env.GBRAIN_PLUGIN ?? '');
   for (const plugin of PLUGIN_LANE_NAMES.slice(0, Math.max(rank, 0))) {
     if (harness === 'codex' ? codexPluginEnabled(codexConfigPath(), plugin) : claudePluginEnabled(claudeUserSettingsPath(), plugin)) return true;
@@ -176,7 +176,7 @@ export function pluginHookYields(harness: string, subcommand: string, cwd: strin
       return codexHookCensus(hooksPath).some((g) => g.event === event && g.lane !== 'other' && codexHookGroupRuns(hooksPath, codexConfigPath(), g));
     } catch { return false; }
   }
-  for (const path of [claudeUserSettingsPath(), join(cwd, '.claude', 'settings.json'), join(cwd, '.claude', 'settings.local.json')]) {
+  for (const path of [claudeUserSettingsPath(), join(cwd, '.claude', 'settings.json'), join(cwd, '.claude', 'settings.local.json'), ...claudeManagedSettingsPaths(managedDir)]) {
     try {
       if (!existsSync(path)) continue;
       const groups = (JSON.parse(readFileSync(path, 'utf8')) as { hooks?: Record<string, unknown> }).hooks?.[event];
