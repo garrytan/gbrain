@@ -85,6 +85,8 @@ export interface VectorPoolAttempt {
  */
 export const INDEX_WALK_ESCALATIONS = 2;
 export const INDEX_WALK_ATTEMPT_BUDGET_MS = 2_000;
+/** For a walk over the sign-bit index: after a restart it also loads that index, which the next searches then find in memory. */
+export const BITS_WALK_ATTEMPT_BUDGET_MS = 4_000;
 export const INDEX_WALK_WIDEN_FACTOR = 4;
 
 /**
@@ -119,9 +121,9 @@ export function recordPartialWalkRows(
  * an active walk I/O-pressure cooldown, this returns null and the caller runs
  * the pool.
  *
- * A walk over the sign-bit index (`stmt.bitsWalk`) has the search's whole
- * deadline and neither starts nor obeys the cooldown: the pool's statement
- * would read several times its blocks over the vector index.
+ * A walk over the sign-bit index (`stmt.bitsWalk`) has twice that budget
+ * (BITS_WALK_ATTEMPT_BUDGET_MS) and neither starts nor obeys the cooldown: the
+ * pool's statement would read more blocks, from the larger index.
  */
 export async function searchIndexWalk(
   stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch' | 'bitsWalk'>,
@@ -129,10 +131,9 @@ export async function searchIndexWalk(
   run: (attempt: VectorPoolAttempt) => Promise<VectorPoolBatch>,
   cascade?: VectorCascadeState,
 ): Promise<Record<string, unknown>[] | null> {
-  const bitsDeadline = performance.now() + VECTOR_TOTAL_DEADLINE_MS;
   const attemptBudget = (bits: boolean) => {
-    const most = bits ? bitsDeadline - performance.now() : INDEX_WALK_ATTEMPT_BUDGET_MS;
-    return Math.max(0, Math.floor(cascade ? Math.min(most, cascade.deadline - performance.now()) : most));
+    const most = bits ? BITS_WALK_ATTEMPT_BUDGET_MS : INDEX_WALK_ATTEMPT_BUDGET_MS;
+    return cascade ? Math.min(most, Math.max(0, Math.floor(cascade.deadline - performance.now()))) : most;
   };
   const attempt = async (kind: { indexWalk: true } | { scopeScan: true }, innerLimit = stmt.innerLimit) => {
     const isWalk = 'indexWalk' in kind;

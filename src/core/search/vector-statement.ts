@@ -286,14 +286,11 @@ export function hasFilteredWalkShape(opts?: SearchOpts): opts is SearchOpts {
 }
 
 /**
- * Rows of the sign-bit index a walk takes, each scored with its whole vector: eight per window slot, five in a window
- * over 160. Reading those vectors is most of what a new question costs. With a million real 1,024-dimension embeddings
- * the nearer half of the window, all that a search returns, then holds as many of the true nearest chunks as after a walk of the full index.
+ * Rows of the sign-bit index a walk takes per window slot, each scored with its whole vector. Reading those vectors is
+ * most of what a new question costs. With a million real 1,024-dimension embeddings the window then holds as many of
+ * the true nearest chunks as after a walk of the full index, and its nearer half more.
  */
-export function bitsWalkRows(innerLimit: number): number {
-  return Math.min(innerLimit * 8, Math.max(800, innerLimit * 5));
-}
-const bitsWalkRowsSql = (innerLimit: string) => `LEAST(${innerLimit}::int * 8, GREATEST(800, ${innerLimit}::int * 5))`;
+export const BITS_WALK_OVERFETCH = 6;
 
 /**
  * How far that walk may read past its window for a filter that drops most rows. pgvector stops at either number, and
@@ -590,7 +587,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     && input.filterShare! * (input.brainChunks ?? 0) <= SCOPE_SCAN_MAX_CHUNKS;
   const bitsDims = relaxed && dialect === 'postgres' && resolvedCol.name === 'embedding' && resolvedCol.type === 'vector'
     && opts?.hnswIterativeScan !== 'off' && input.bitsDims === input.embedding.length ? input.bitsDims : undefined;
-  const overfetch = filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
+  const overfetch = bitsDims ? BITS_WALK_OVERFETCH : filteredWalk ? Math.ceil(FILTERED_WALK_MAX_ROWS / innerLimit) : indexWalkOverfetch(share);
   const preMigration = modelParam ? `(${modelParam}::text IS NULL AND NOT EXISTS(SELECT 1 FROM config WHERE key='embedding_migration.state'))` : '';
   const hashCurrent = `(cc.embedded_text_hash=md5(cc.chunk_text) OR cc.embedded_text_hash IS NULL)`;
   const guardedGeneration = modelParam ? `AND ((cc.model=${modelParam} AND ${hashCurrent})
@@ -669,7 +666,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
           ${annFilters.join('\n          ')}
           ${relaxedGeneration}
         ORDER BY ${walkOrder}
-        LIMIT ${bitsDims ? bitsWalkRowsSql(innerLimitParam) : `${innerLimitParam}::int * ${overfetch}`}
+        LIMIT ${innerLimitParam}::int * ${overfetch}
       ),
       walk_hits AS NOT MATERIALIZED (
         SELECT
