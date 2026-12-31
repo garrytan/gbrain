@@ -1410,6 +1410,7 @@ behind them, have today's names and answers. They take fewer options, and refuse
   and `--yes` answers. The brain must have been made with a column for this model: its name and width in small letters with `_` between them, as in `voyage_voyage_4_2048` for 2048 numbers from `voyage:voyage-4`. `gbrain embed` says which ones it has.
 - **Repeating is safe.** The same `request_id` with the same arguments saves once and gets the same answer. With other arguments it is refused (`idempotency_conflict`). If the engine
   stops before it answers, `gbrain` asks again by itself and otherwise names the id to ask with.
+- **Your own edits.** What you have changed in a file and not committed is never overwritten: a save to that page waits until you commit. If you save the file while GBrain replaces it, your edit goes back into its place. If you or an agent have saved it once more by then, the newer text stays and your edit is in `.git/gbrain/kept` in that repository.
 - **Nothing else changes.** An edit leaves every other byte of the file as it is, and `gbrain get` prints the file itself. A page that is there already is only replaced with its
   `expected_revision`, or with `force`.
 - **Who saves where.** The command line on the brain's machine saves anywhere; `--source`, GBRAIN_SOURCE or `.gbrain-source` names the usual source. A member saves to the source of his key and to those that belong to him.

@@ -44,6 +44,7 @@ import {
   GBRAIN_HARNESS_MARKER_VALUE,
   GBRAIN_HOOK_MARKER_KEY,
   GBRAIN_HOOK_MARKER_VALUE,
+  TURN_RULE_MARKER,
   type ClaudeHookEvent,
 } from './host-specs.ts';
 
@@ -472,11 +473,11 @@ function isOurs(entry: unknown, marker: string = GBRAIN_HOOK_MARKER_VALUE): bool
   );
 }
 
-/** True when the entry carries the gbrain marker KEY with any OTHER value (the skill-resolver lane's never double-fires a context hook, so it never counts). */
+/** True when the entry carries the gbrain marker KEY with any OTHER value (the skill-resolver lane's never double-fires a context hook and the turn-rule lane's yields to one, so neither counts). */
 function isForeignGbrainMarked(entry: unknown, marker: string): boolean {
   if (typeof entry !== 'object' || entry === null) return false;
   const v = (entry as Record<string, unknown>)[GBRAIN_HOOK_MARKER_KEY];
-  return typeof v === 'string' && v !== marker && v !== SKILL_RESOLVER_MARKER;
+  return typeof v === 'string' && v !== marker && v !== SKILL_RESOLVER_MARKER && v !== TURN_RULE_MARKER;
 }
 
 /**
