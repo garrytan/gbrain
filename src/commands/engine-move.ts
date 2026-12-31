@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { engineProgram } from '../core/rust-next/program.ts';
 import { archiveState } from '../cli/rust-next/archive.ts';
 import { returnChats, takeChats } from '../cli/rust-next/chosen-chats.ts';
+import { stopEngine } from '../cli/rust-next/client.ts';
 import { columnOf } from '../cli/rust-next/query.ts';
 import { bringBack, type Difference, type There } from '../core/brain-copy/bring-back.ts';
 import { bringAccess } from '../core/brain-copy/bring-access.ts';
@@ -296,13 +297,14 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
       let unknown = false;
       for (const bring of [returnChats, returnGoogleChoices]) try { await bring(engine, dir); } catch (e) { if (!(e instanceof OperationError)) throw e; unknown = true; }
       if (isRustNext(file)) await returnSettings(engine, file);
-      const said = done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}) }, [isMixed
+      if (isRustNext(file)) saveConfig(old);
+      // While config.json never named that folder, no agent has it open, and the same move goes on there.
+      const open = isRustNext(file) || !BringOver.isUnderway(dir) ? await giveUp(dir) : null;
+      return done({ discarded: dir, ...(isMixed ? { partly_brought_back: true } : {}), ...(open ? { still_open: open } : {}) }, [isMixed
         ? 'This brain is in use again. gbrain engine back had begun before, so it has some of what was saved on the Rust engine, and nobody checked which.'
         : `This brain is in use again, without what was saved on the Rust engine. That is still in ${dir}.`,
       ...(inUse ? ['What it committed to your own repositories stays there, and the next gbrain sync reads it. To go on without it, take those commits back with git revert first.'] : []),
-      ...(unknown ? ['What you turned on or off there can\'t all be read. gbrain transcripts archive status and gbrain google status say how it is here.'] : []), RESTART]);
-      await giveUp(file, dir, say);
-      return said;
+      ...(unknown ? ['What you turned on or off there can\'t all be read. gbrain transcripts archive status and gbrain google status say how it is here.'] : []), open ?? RESTART]);
     }
     // Before anything is written: later it says whether chats may be saved.
     archiveState(dir);
@@ -328,14 +330,15 @@ async function back(file: Moved, { json, onlyIfSame, discard }: Options, deps: E
   }
 }
 
-/** An agent that wasn't restarted still has that brain open, and would go on saving where nobody looks any more. Now it's told so. */
-async function giveUp(file: Moved, dir: string, say: (line: string) => void): Promise<void> {
-  if (!existsSync(dir)) return;
+/** An agent that wasn't restarted still has that brain open, and would go on saving where nobody looks any more. Now it's told so. If that can't be done, this says why. */
+async function giveUp(dir: string): Promise<string | null> {
+  if (!existsSync(dir)) return null;
   try {
     writeFileSync(join(dir, 'given-up.json'), '{}');
-    spawnSync(await engineProgram(file), ['stop', dir], { stdio: 'ignore' });
+    await stopEngine(dir);
+    return null;
   } catch (e) {
-    say(`${dir} can't be closed for saves: ${(e as Error).message}. What an agent saves there before you restart it isn't in the brain that is in use.`);
+    return `${dir} can't be closed for saves: ${(e as Error).message}. What an agent saves there before you restart it isn't in the brain that is in use. Restart every gbrain serve and every agent that has it open now.`;
   }
 }
 

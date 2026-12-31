@@ -54,6 +54,21 @@ function connectOnce(dir: string): Promise<Socket | null> {
   });
 }
 
+/** Stops the engine that has this brain open, if there is one. It needs no program for that. */
+export async function stopEngine(dir: string): Promise<void> {
+  for (const began = Date.now(); ;) {
+    const running = await connectOnce(dir);
+    if (!running) return;
+    const left = began + IN_USE_MS - Date.now();
+    if (left <= 0) { running.destroy(); throw new Error('its engine doesn\'t stop'); }
+    const late = setTimeout(() => running.destroy(), left);
+    await exchange(running, { op: 'stop' }).catch(() => undefined);
+    clearTimeout(late);
+    running.destroy();
+    await new Promise(r => setTimeout(r, 50));
+  }
+}
+
 /** What the program said last, if it is one of its own errors. */
 function lastError(log: string): { code?: string; message?: string } | null {
   try {
