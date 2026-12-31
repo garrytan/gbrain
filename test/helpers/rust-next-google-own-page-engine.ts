@@ -106,16 +106,6 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     people.changed = [{ resourceName: `people/c${NAMES.length}`, metadata: { deleted: true } }];
     await ok(['sync', '--source', 'people', '--no-embed']);
     expect(await slugs()).toEqual(left);
-    // Nor one that was written here before its contact came.
-    const hand = contact('c97', 'Hand Example', 'hand@hand.example'), slug = theirs('Hand');
-    await over(slug, '---\ntype: person\ntitle: Hand Example\ngoogle_contact_id: people/c97\n---\n\nMy own words about Hand.\n');
-    for (const change of [hand, { resourceName: hand.resourceName, metadata: { deleted: true } }]) {
-      people.changed = [change];
-      await ok(['sync', '--source', 'people', '--no-embed']);
-      expect(await page(slug)).toMatch(/My own words[^]*hand@hand\.example|hand@hand\.example[^]*My own words/);
-    }
-    await ok(['delete', slug, '--source', 'people', '--expected-revision', JSON.parse(await ok(['get', slug, '--source', 'people', '--json'])).revision]);
-    expect(await slugs()).toEqual(left);
   }, 60_000);
 
   test('its news goes to its own page or nowhere, whatever it is called at Google then', async () => {

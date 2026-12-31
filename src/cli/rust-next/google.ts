@@ -189,11 +189,9 @@ async function pagesOf(gbrain: GBrainConfig, config: RustNextConfig, dir: string
       // Somebody's page that stayed when its contact went gets the news again with the contact.
       if (ours?.left && !ours.named) return;
       const known = ours ?? found.get(k), slug = known?.slug ?? wanted;
-      const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(isTheirs ? { named: true } : {}), ...(date ? { date } : {}), ...(cal ? { cal } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
+      const done = (revision: string, more: Partial<Item> = {}) => { items.set({ k, slug, revision, ...(known?.named && (ours || found.get(k)?.cameAlong) ? { named: true } : {}), ...(date ? { date } : {}), ...(cal ? { cal } : {}), ...more }); if (revision !== ours?.revision || ours.gone) ran.saved++; };
       // One that this file doesn't know is looked for first: it may have been deleted before the file was made.
       let page = ours ? null : await get(slug);
-      // A page that is there before its contact has a line is somebody's, unless the list of them is lost.
-      const isTheirs = ours || isLost ? known?.named && (ours || found.get(k)?.cameAlong) : page && k.startsWith('c:');
       if ((!ours || known?.named) && await werePurged(k, wanted, !page || known?.named)) {
         items.set({ k, slug: '', revision: '', left: true });
         // Not which one: its name can say what was in it.
