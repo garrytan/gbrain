@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 pub(crate) const COPY_OF: &str = "copy.json";
 /// It's there once all that was saved here is back in the other brain.
 pub(crate) const MOVED_BACK: &str = "moved-back.json";
+/// `gbrain engine back --discard` writes this one.
+const GIVEN_UP: &str = "given-up.json";
 /// How much is in memory before it goes to the disk.
 const BATCH_BYTES: usize = 48 << 20;
 const BATCH_PAGES: usize = 2000;
@@ -244,14 +246,19 @@ fn is_whole(dir: &Path) -> Result<bool> {
     Store::is_whole(dir, CACHE_BYTES)
 }
 /// Whether there is something to open, if it's a copy. That it's whole shows when it's opened.
-pub(crate) fn is_ready(dir: &Path) -> Result<()> {
+pub fn is_ready(dir: &Path) -> Result<()> {
     if !dir.join(COPY_OF).exists() {
         return Ok(());
     }
     if dir.join(MOVED_BACK).exists() {
         return Err(Error::Refused(
-            "moved_back: this brain was moved back to the one it was copied from, with all that was saved here. Use that one".into(),
+            "moved_back: this brain was moved back to the one it was copied from, with all that was saved here. That one is in use now, and nothing is saved here any more".into(),
         ));
+    }
+    if dir.join(GIVEN_UP).exists() {
+        return Err(Error::Refused(format!(
+            "given_up: somebody went back to the old brain without what was saved here. That one is in use now, and nothing is saved here any more. To open this one all the same, delete {GIVEN_UP} in its folder"
+        )));
     }
     if !dir.join(RECORDS).exists() {
         return Err(Error::Refused(format!(

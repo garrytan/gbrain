@@ -1554,7 +1554,7 @@ async function publishBatch(state: ManagedRunState, m: ManagedConversationPublis
       return;
     }
     state.result.pages_failed += pages.length;
-    log(`batch request ${requestId ?? ''} with ${pages.length} page(s) failed (${error.code}): ${error.message}; the next run ${DETERMINISTIC_CODES.has(error.code) ? 'blocks it until it changes' : 'resubmits their stored entries without model calls'}`);
+    log(`batch request ${requestId ?? ''} with ${pages.length} page(s) failed (${error.code}): ${error.message}; the next run ${DETERMINISTIC_CODES.has(error.code) ? 'blocks it until it changes' : error.detail === 'database_contention' ? 'reads them again, because nothing of them was stored' : 'resubmits their stored entries without model calls'}`);
   }
 }
 /** Managed admission backpressure and exhausted request ids stop the whole run, not one page. */

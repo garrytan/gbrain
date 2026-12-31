@@ -648,6 +648,28 @@ describe.skipIf(!PROGRAM)('saving with the real engine', () => {
     await Promise.all([carol.end(), bob.end()]);
   }, 60_000);
 
+  test('a part of a long page doesn\'t replace the page, and a page is emptied only by whoever says so', async () => {
+    const mcp = await session('bob'), long = `---\ntitle: Long\n---\n\n${'A line of a long page that nobody reads at once.\n'.repeat(12_000)}`;
+    const { revision } = await mcp.call('put_page', { slug: 'notes/long', content: long });
+    const got = await mcp.call('get_page', { slug: 'notes/long' });
+    expect([got.revision, got.truncated, got.window.text.length < long.length / 2]).toEqual([revision, true, true]);
+    const content = `${got.window.text}One more line.\n`, ask = (more: object, name = 'put_page') => mcp.call(name, { slug: 'notes/long', content, ...more });
+    expect(await ask({ expected_revision: revision })).toMatchObject({ refused: 'page_shrink_refused', instead: expect.stringContaining('allow_shrink') });
+    expect(await ask({ expected_revision: revision }, 'capture')).toMatchObject({ refused: 'page_shrink_refused', instead: expect.stringContaining('put_page') });
+    expect(await ask({ force: true })).toMatchObject({ refused: 'revision_required' });
+    expect(await ask({ expected_revision: revision, content: '' })).toHaveProperty('refused');
+    expect((await gbrain(['get', 'notes/long', '--json'])).json().revision).toBe(revision);
+    const short = await ask({ expected_revision: revision, allow_shrink: true });
+    expect(short.revision).not.toBe(revision);
+    expect(await ask({ expected_revision: short.revision, content: '' })).toMatchObject({ refused: 'invalid_params', instead: expect.stringContaining('allow_empty') });
+
+    const fields = '---\ntitle: Long\n---\n', none = await gbrain(['put', 'notes/long', '--source', 'bob', '--force'], fields);
+    expect([none.code === 0, none.err]).toEqual([false, expect.stringContaining('allow_empty')]);
+    const done = await gbrain(['put', 'notes/long', '--source', 'bob', '--force', '--allow-empty'], fields);
+    expect(done.code, done.err).toBe(0);
+    await mcp.end();
+  });
+
   test('a line is added to a timeline in its place, once, and the rest of the page stays', async () => {
     const carol = await session('carol', 'team');
     const body = '# Dana\n\nLikes  tea.\n\n## Timeline\n\n- **2026-03-01** | chat — Joined\n';

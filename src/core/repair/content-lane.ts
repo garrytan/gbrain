@@ -173,7 +173,7 @@ export async function runContentLane(engine: BrainEngine, scope: RepairScope, op
     let result: RepairResult;
     try {
       result = await runner.run(kind, scope, { explicit: true, limit: opts.limit, sourceFlag: opts.sourceFlag, only: opts.only, skip: opts.skip, noLlm: opts.noLlm,
-        maxLlmUsd: allowance(), deadline: opts.deadline, ...(expect ? { expect } : {}) });
+        maxLlmUsd: allowance(), deadline: opts.deadline, ...(expect ? { expect } : {}), ...(opts.signal ? { stop: opts.signal } : {}) });
       kindRun.succeed();
     } catch (error) {
       if (opts.signal?.aborted || expect) throw error;
@@ -185,7 +185,7 @@ export async function runContentLane(engine: BrainEngine, scope: RepairScope, op
     results.push(result);
     if (result.stopped) stopped.push({ kind, ...result.stopped });
     for (const item of result.failed) failed.push({ kind, ...item });
-    if (result.stopped?.reason === 'time_budget') break;
+    if (result.stopped?.reason === 'time_budget' || opts.signal?.aborted) break;
   }
   const expect = kinds.map(kind => hashes[kind] ?? null);
   return { mode: opts.apply ? 'apply' : 'dry_run', scope, kinds, results, preview_hashes: hashes, cost: { llm_usd: spent, llm_allowance_remaining_usd: allowance() ?? null }, stopped, failed,
