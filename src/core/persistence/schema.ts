@@ -89,10 +89,23 @@ export const PERSISTENCE_REQUEST_PASS_INDEX = { name: 'persistence_requests_pass
 export const PERSISTENCE_REQUEST_ATOM_RUN_INDEX = { name: 'persistence_requests_atom_run', table: 'persistence_requests',
   sql: `CREATE INDEX IF NOT EXISTS persistence_requests_atom_run
   ON persistence_requests(source_id,(intent->>'runKey')) WHERE intent->>'kind' LIKE 'managed_atom_%'` } as const;
+/**
+ * Two reads that walked every kept request because nothing separates the few rows they want. Before a page save drops an
+ * automatic fact, `rememberedIds` (facts/filed-facts.ts) looks up the `remember` that answered with it. The list of refused
+ * writes (repair/failed-writes.ts, doctor and maintenance) and the recent failures of the writer diagnostics want requests
+ * that ended badly or recorded a refusal. Postgres builds both CONCURRENTLY in v367; PGLite inline.
+ */
+export const PERSISTENCE_REMEMBERED_FACT_INDEX = { name: 'persistence_requests_remembered_fact', table: 'persistence_requests',
+  sql: `CREATE INDEX IF NOT EXISTS persistence_requests_remembered_fact
+  ON persistence_requests(source_id,(outcome->>'id')) WHERE operation='remember' AND state='committed'` } as const;
+export const PERSISTENCE_REFUSED_INDEX = { name: 'persistence_requests_refused', table: 'persistence_requests',
+  sql: `CREATE INDEX IF NOT EXISTS persistence_requests_refused
+  ON persistence_requests(sequence) WHERE state IN ('failed','conflict') OR error_detail IS NOT NULL` } as const;
 /** Every request-table index built online (a migration, then `gbrain repair request-indexes` and doctor `persistence_request_indexes`). */
 export const PERSISTENCE_REQUEST_ONLINE_INDEXES = [...PERSISTENCE_SYNC_RUN_INDEXES, PERSISTENCE_REQUEST_SLUG_INTENT_INDEX, PERSISTENCE_REQUEST_ID_INDEX,
   PERSISTENCE_FOREGROUND_COMMITTED_INDEX, PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX,
-  PERSISTENCE_REQUEST_CREATED_INDEX, PERSISTENCE_COMMITTED_SEEN_INDEX, PERSISTENCE_REQUEST_PASS_INDEX, PERSISTENCE_REQUEST_ATOM_RUN_INDEX] as const;
+  PERSISTENCE_REQUEST_CREATED_INDEX, PERSISTENCE_COMMITTED_SEEN_INDEX, PERSISTENCE_REQUEST_PASS_INDEX, PERSISTENCE_REQUEST_ATOM_RUN_INDEX,
+  PERSISTENCE_REMEMBERED_FACT_INDEX, PERSISTENCE_REFUSED_INDEX] as const;
 /**
  * #6317: the movement watermark (the newest committed receipt of a worktree)
  * that `writer movement`, `data_moving` and doctor `managed_sync_not_moving`

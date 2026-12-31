@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 366;
+export const PGLITE_FRESH_SCHEMA_VERSION = 367;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5661,7 +5661,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '366');
+INSERT INTO public.config (key, value) VALUES ('version', '367');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -7253,6 +7253,8 @@ CREATE INDEX page_segment_derivation_purges_source ON public.page_segment_deriva
 
 CREATE INDEX page_segment_derivations_unsettled ON public.page_segment_derivations USING btree (pipeline, page_id) WHERE (state = ANY (ARRAY['partial'::text, 'failed'::text]));
 
+CREATE INDEX page_versions_facts_fence ON public.page_versions USING btree (page_id, id) WHERE ((compiled_truth IS NOT NULL) AND ((strpos(compiled_truth, 'gbrain:facts:'::text) > 0) OR (strpos(COALESCE(timeline, ''::text), 'gbrain:facts:'::text) > 0)));
+
 CREATE INDEX pages_atom_source_hash_idx ON public.pages USING btree (((frontmatter ->> 'source_hash'::text))) WHERE ((type = 'atom'::text) AND (deleted_at IS NULL));
 
 CREATE INDEX pages_chunker_version_idx ON public.pages USING btree (chunker_version) WHERE (page_kind = 'markdown'::text);
@@ -7320,6 +7322,10 @@ CREATE INDEX persistence_requests_pending ON public.persistence_requests USING b
 CREATE INDEX persistence_requests_principal ON public.persistence_requests USING btree (principal_kind, principal_id, sequence DESC);
 
 CREATE INDEX persistence_requests_recovery ON public.persistence_requests USING btree (worktree_id, sequence) WHERE (recovery IS NOT NULL);
+
+CREATE INDEX persistence_requests_refused ON public.persistence_requests USING btree (sequence) WHERE ((state = ANY (ARRAY['failed'::text, 'conflict'::text])) OR (error_detail IS NOT NULL));
+
+CREATE INDEX persistence_requests_remembered_fact ON public.persistence_requests USING btree (source_id, ((outcome ->> 'id'::text))) WHERE ((operation = 'remember'::text) AND (state = 'committed'::text));
 
 CREATE INDEX persistence_requests_replay_id ON public.persistence_requests USING btree (request_id);
 
@@ -8010,6 +8016,8 @@ ANALYZE public.op_checkpoints;
 ANALYZE public.open_loops;
 
 ANALYZE public.page_extraction_state;
+
+ANALYZE public.page_versions;
 
 ANALYZE public.pages;
 
