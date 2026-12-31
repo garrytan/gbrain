@@ -56,11 +56,11 @@ export async function returnChatRecords(engine: Pick<BrainEngine, 'getConfig' | 
 export async function chatRecordsOfMovedBrain(config: GBrainConfig, dir: string): Promise<void> {
   const from = (config as { moved_from?: Pick<GBrainConfig, 'engine' | 'database_url' | 'database_path'> }).moved_from;
   if (!from || existsSync(folderOf(dir))) return;
-  // An empty brain would be made there.
-  if (from.engine === 'pglite' && !(from.database_path && existsSync(from.database_path))) { mkdirSync(folderOf(dir), { mode: 0o700 }); return; }
   const old = toEngineConfig({ ...config, database_url: undefined, database_path: undefined, ...from } as GBrainConfig);
   let engine: BrainEngine | undefined;
   try {
+    // An empty brain would be made there.
+    if (from.engine === 'pglite' && !(from.database_path && existsSync(from.database_path))) throw new Error(`there is no ${from.database_path}`);
     engine = await constructEngine(old);
     await engine.connect(old);
     await takeChatRecords(engine, dir, true);

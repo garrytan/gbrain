@@ -175,19 +175,20 @@ async function saveDay(brain: Pages, input: ArchiveDayInput, before: ReadonlySet
 }
 
 interface ChatDay { day: string; turns: SavedTurn[] }
-/** What the pages of a chat say, the earliest day first. `missing`: one of them is purged. `now`: the chat's messages, which tell its words from what somebody wrote below them. */
-async function chatDays(brain: Pages, slugs: readonly string[], hash: string, now: readonly TranscriptMessage[]): Promise<{ days: ChatDay[]; missing: boolean }> {
+/** What the pages of a chat say, the earliest day first. `slugs`: each day's first page, and how many it has at least. `missing`: one of them is purged. `now`: the chat's messages, which tell its words from what somebody wrote below them. */
+async function chatDays(brain: Pages, slugs: ReadonlyMap<string, number>, hash: string, now: readonly TranscriptMessage[]): Promise<{ days: ChatDay[]; missing: boolean }> {
   const [days, said]: [ChatDay[], SavedTurn[]] = [[], now.map(m => turnOf(m, m.text))];
   let missing = false;
-  for (const first of [...slugs].sort()) {
+  for (const [first, least] of [...slugs].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const parts: SavedTurn[][] = [];
-    let of = 1;
-    for (let part = 1; part <= of; part++) {
+    let of = least;
+    for (let part = 1; ; part++) {
       const page = await brain.get(part === 1 ? first : `${first}-p${part}`, true);
+      if (!page && part > of) break;
       if (!page) { missing = true; continue; }
       const { archived, body } = split(page);
       if (archived?.conversation_key_hash !== hash) break;
-      if (part === 1) of = archived.parts ?? 1;
+      of = Math.max(of, archived.parts ?? 1);
       const { compiled_truth, timeline } = parseMarkdown(page.content);
       parts.push(withoutAddedText({ edited: archived.body_sha256 !== mark(body), turns: textsOf(compiled_truth.split('\n'), timeline.split('\n')).turns }, said, {}));
     }
@@ -261,15 +262,19 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
   if (!dry) await chatRecordsOfMovedBrain(config, dir);
   const records = chatRecords(dir);
   const slugs = new Map<string, string[]>();
-  /** The first page of each day that the chat has or had. */
+  /** The first page of each day that the chat has or had, and the number of the last one. */
   const pagesOf = async (harness: string, hash: string) => {
     const folder = `conversations/${harness}/`;
     if (!slugs.has(harness)) {
       const { rows } = (await ask(engine, { op: 'links', caller: { local: true }, ask: { pages: { fields: {}, prefixes: [folder], limit: Number.MAX_SAFE_INTEGER, offset: 0 } } })).told as { rows: Array<{ slug: string; source_id: string }> };
       slugs.set(harness, rows.filter(r => r.source_id === source).map(r => r.slug));
     }
-    const end = new RegExp(`^\\d{4}-\\d{2}-\\d{2}/[^/]+-${hash.slice(0, 8)}$`);
-    return [...new Set([...slugs.get(harness)!, ...[...made.all].flatMap(n => (n.startsWith(`${source} `) ? [n.slice(source.length + 1)] : []))])].filter(slug => slug.startsWith(folder) && end.test(slug.slice(folder.length)));
+    const firsts = new Map<string, number>();
+    for (const slug of [...slugs.get(harness)!, ...[...made.all].flatMap(n => (n.startsWith(`${source} ${folder}`) ? [n.slice(source.length + 1)] : []))]) {
+      const [, first, of, part] = /^(\d{4}-\d{2}-\d{2}\/[^/]+-([0-9a-f]{8}))(?:-p(\d+))?$/.exec(slug.slice(folder.length)) ?? [];
+      if (first && of === hash.slice(0, 8)) firsts.set(folder + first, Math.max(firsts.get(folder + first) ?? 1, Number(part ?? 1)));
+    }
+    return firsts;
   };
   try {
     const found: ArchiveScanEntry[] = [];
@@ -306,7 +311,7 @@ export async function runRustNextArchive(config: GBrainConfig, how: ArchiveRun) 
       let there: ReturnType<typeof chatDays> | undefined;
       const saved = () => there ??= pagesOf(harness, hash).then(slugs => chatDays(brain, slugs, hash, redact(session).session.messages));
       // A chat whose file begins later than it did has lost its start, also when no page has it.
-      const startGone = !!session.meta.startedAt && dayOf(session.meta.startedAt) < dayOf(session.messages.find(m => m.timestamp)!.timestamp);
+      const startGone = !!session.meta.startedAt && dayOf(session.meta.startedAt) < dayOf(session.messages.find(m => m.timestamp)?.timestamp ?? session.meta.startedAt);
       let secrets: KnownRedaction;
       let open: ChatDay[] = [];
       try {

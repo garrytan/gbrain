@@ -88,9 +88,11 @@ describe.skipIf(!PROGRAM)('logins hidden in a chat, over to the Rust engine and 
     write(early, 2, 5);
     write(late, 4, 5);
     const is = JSON.parse(readFileSync(config, 'utf8'));
-    writeFileSync(config, JSON.stringify({ ...is, moved_from: { engine: 'postgres', database_url: 'postgresql://nobody@127.0.0.1:1/none' } }));
-    const refused = await gbrain(['transcripts', 'archive', 'run']);
-    expect([refused.code, refused.all]).toEqual([1, expect.stringContaining('take moved_from out of config.json')]);
+    for (const moved_from of [{ engine: 'postgres', database_url: 'postgresql://nobody@127.0.0.1:1/none' }, { engine: 'pglite', database_path: join(home, 'elsewhere') }]) {
+      writeFileSync(config, JSON.stringify({ ...is, moved_from }));
+      const refused = await gbrain(['transcripts', 'archive', 'run']);
+      expect([refused.code, refused.all]).toEqual([1, expect.stringContaining('take moved_from out of config.json')]);
+    }
     writeFileSync(config, JSON.stringify(is));
     await archive();
     const fifth = await dayOf(5);

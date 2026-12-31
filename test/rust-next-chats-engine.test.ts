@@ -269,6 +269,31 @@ describe.skipIf(!PROGRAM)('chats on the rust-next engine', () => {
     forget(id(29));
   }, 120_000);
 
+  test('a login that the second page of a day hides stays hidden, whatever the first one says of it or whether it is there', async () => {
+    const login = `Trill${'whistle9'}@harbour.example`;
+    const long = (n: number): Turn => [`2026-11-15T08:0${n}:00.000Z`, 'user', `Part ${n} ${'of the long day '.repeat(1500)}`];
+    const file = () => { const folder = join(dir, 'chats.redacted'); return join(folder, readdirSync(folder).find(name => readFileSync(join(folder, name), 'utf8').includes('"logins":[{'))!); };
+    chat(id(30), [long(1), long(2), ['2026-11-15T08:09:00.000Z', 'user', `The mail server's password is ${login}`]]);
+    const slug = of(await old(), '2026-11-15');
+    expect(await page(`${slug}-p2`)).toContain('REDACTED');
+    // As a moved brain has them: only this engine writes how many pages there are.
+    await over(slug, (await page(slug)).replace(/^ +parts: \d+\n/m, ''));
+    expect(await page(slug)).not.toMatch(/^ +parts: /m);
+    rmSync(file());
+    chat(id(30), [long(1), ['2026-11-16T08:00:00.000Z', 'user', `Does ${login} work?`]]);
+    const next = await page(of(await old(), '2026-11-16'));
+    expect(next).toContain('work?');
+    expect(next).not.toContain(login);
+
+    await drop(slug, '--purge');
+    for (const name of readdirSync(join(dir, 'chats.redacted'))) rmSync(join(dir, 'chats.redacted', name));
+    chat(id(30), [['2026-11-17T08:00:00.000Z', 'user', `Is ${login} new?`]]);
+    const last = await page(of(await old(), '2026-11-17'));
+    expect(last).toContain('new?');
+    expect(last).not.toContain(login);
+    forget(id(30));
+  }, 180_000);
+
   test('a source with a day in its name keeps the days of a chat apart', async () => {
     await ok(['transcripts', 'archive', 'on', '--source', 'chats-2026-11-22']);
     chat(id(27), [['2026-11-21T08:00:00.000Z', 'user', 'The first day']]);
