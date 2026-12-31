@@ -44,9 +44,9 @@ async function gbrain(args: string[], stdin = '') {
 const ok = async (args: string[], stdin = '') => { const r = await gbrain(args, stdin); expect(r.code, `gbrain ${args.join(' ')}\n${r.all}`).toBe(0); return r.out; };
 const page = (slug: string) => ok(['get', slug, '--source', 'people']);
 const over = (slug: string, text: string) => ok(['put', slug, '--source', 'people', '--force'], text);
-async function purge(name: string) {
-  const { revision } = JSON.parse(await ok(['get', theirs(name), '--source', 'people', '--json']));
-  const { code, all } = await gbrain(['delete', theirs(name), '--source', 'people', '--purge', '--expected-revision', revision]);
+async function purge(name: string, slug = theirs(name)) {
+  const { revision } = JSON.parse(await ok(['get', slug, '--source', 'people', '--json']));
+  const { code, all } = await gbrain(['delete', slug, '--source', 'people', '--purge', '--expected-revision', revision]);
   expect([0, 19], all).toContain(code);
 }
 /** Leaves the purges of `OLD` as earlier versions stored them. */
@@ -121,9 +121,13 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
     const items = join(dir, 'google', 'people.items'), settings = join(dir, 'google', 'people.json');
     // One that came after the move, one whose page was purged with no sync since, and one without a line.
     const here = contact('c99', 'Here Example', 'here@here.example');
-    people.all = [here];
-    people.changed = [here];
+    // And one that was made here, private, and is purged later.
+    const twin = (at: string) => contact('c98', 'Newer Example', `twin@${at}.example`);
+    people.all = [here, twin('here')];
+    people.changed = people.all;
     await ok(['sync', '--source', 'people', '--no-embed']);
+    const made = (await slugs()).find(slug => slug.startsWith(`${theirs('Newer')}-`))!;
+    await over(made, (await page(made)).replace(/^---\n/, '---\nvisibility: private\n'));
     const line = (name: string, more: object) => writeFileSync(items, `${JSON.stringify({ k: `c:people/${idOf(name)}`, own: true, ...more })}\n`, { flag: 'a' });
     line('Twice', { slug: theirs('Twice'), revision: 'purged' });
     const wrong = { Newer: mine('Newer'), Before: mine('Before'), Unlinked: mine('Unlinked'), Elsewhere: mine('Elsewhere'), Reused: mine('Reused'), Restored: RESTORED };
@@ -131,15 +135,19 @@ describe.skipIf(!PROGRAM)('contacts and somebody\'s own pages', () => {
       const { revision } = JSON.parse(await ok(['get', slug, '--source', 'people', '--json']));
       line(name, { slug, revision, ...(name === 'Newer' ? { left: true } : {}) });
     }
-    writeFileSync(items, readFileSync(items, 'utf8').split('\n').filter(l => !l.includes(`people/${idOf('Older')}"`)).join('\n'));
+    writeFileSync(items, readFileSync(items, 'utf8').split('\n').filter(l => !l.includes(`people/${idOf('Older')}"`) && !l.includes('people/c98"')).join('\n'));
     const { own_pages, ...earlier } = JSON.parse(readFileSync(settings, 'utf8'));
     expect(own_pages).toBe(true);
     writeFileSync(settings, JSON.stringify(earlier));
-    people.all = contacts('Sample', 'late');
+    people.all = [...contacts('Sample', 'late'), twin('here')];
     people.changed = [{ resourceName: here.resourceName, metadata: { deleted: true } }];
     expect(await ok(['sync', '--source', 'people', '--no-embed'])).toContain(`went to ${RESTORED}`);
     expect(await news('late')).toEqual([theirs('Newer'), theirs('Restored')]);
     given.push(mine('Reused'));
+    await purge('Newer', made);
+    people.changed = [twin('there')];
+    await ok(['sync', '--source', 'people', '--no-embed']);
+    expect(await slugs()).toEqual(left);
     await sync('Sample', 'later');
     expect(await news('later')).toEqual([mine('Lone'), ...own, mine('Reused')].sort());
     expect(await slugs()).toEqual(left);
