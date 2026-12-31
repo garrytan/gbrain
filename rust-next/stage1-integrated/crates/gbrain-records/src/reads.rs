@@ -157,10 +157,6 @@ impl Look<'_> {
     fn on(&self, page: u64) -> Result<bool> {
         Ok(self.look(page)? == Some(false))
     }
-    fn is_deleted(&self, page: u64) -> Result<bool> {
-        let state = self.now.state(page)?;
-        Ok(matches!(state, State::Deleted | State::DeletedForGood))
-    }
 
     fn link(&self, from: u64, id: u64) -> Result<Option<Link>> {
         let Some(mut l) = self.both::<Link>(from, id)? else {
@@ -599,10 +595,10 @@ impl Snapshot<'_> {
             Ok(out)
         })
     }
-    /// The timeline of a page. An entry is left out while the page of its event is deleted.
+    /// The timeline of a page, without the entries whose event is on a page the caller may not read or that is deleted.
     pub fn read_entries(&self, caller: &Caller, page: u64) -> Result<Vec<TimelineEntry>> {
         self.on_page(caller, page, |look, e: &TimelineEntry| {
-            Ok(!look.is_deleted(e.event_page)?)
+            Ok(e.event_page == 0 || look.on(e.event_page)?)
         })
     }
     /// The takes on a page that still stand, with who holds each.
