@@ -166,9 +166,9 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
   test('and leaves what it saved for certain readers in its file, uncommitted', async () => {
     const home = await brain();
     const listed = (says: string) => `---\ntitle: For Bob\nreadable_by: ["member:bob"]\n---\n\n${says}\n`;
-    for (const name of ['listed', 'listed-still']) write(home, `notes/${name}.md`, listed(`Only Bob reads ${name}.`));
+    for (const name of ['listed', 'listed-page', 'listed-still']) write(home, `notes/${name}.md`, listed(`Only Bob reads ${name}.`));
     write(home, 'ruled/one.md', '# Ruled\n\nThe folder says who reads this.\n');
-    commit(home, 'notes/listed.md', 'notes/listed-still.md', 'ruled/one.md');
+    commit(home, 'notes/listed.md', 'notes/listed-page.md', 'notes/listed-still.md', 'ruled/one.md');
     await done(home, ['sources', 'add', 'diary']);
     await inOld(home, async e => {
       await e.executeRaw("INSERT INTO access_members (id) VALUES ('bob') ON CONFLICT DO NOTHING");
@@ -178,6 +178,9 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
       await e.updateSourceConfig('diary', { owner_only: true });
     });
     await done(home, ['sync', '--source', 'vault']);
+    // Only the page says this: its file was put back since, and the owner says that the page counts.
+    await save(home, { slug: 'notes/listed-page', text: listed('Only the page says this, in confidence.') });
+    git(home, 'checkout', '-q', '--', 'notes/listed-page.md');
     const before = git(home, 'rev-parse', 'HEAD').trim();
     const it = await overWhile(home, [
       { slug: 'notes/listed', text: listed('Now Bob reads more, in confidence.') },
@@ -185,7 +188,7 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
       { slug: 'ruled/one', text: '# Ruled\n\nNow it says more, in confidence.\n' },
       { slug: 'ruled/new', text: '# Ruled new\n\nIt is new, in confidence.\n' },
       { slug: 'notes/new', text: '# New\n\nEverybody reads this.\n' },
-    ], '--limited-as-private');
+    ], '--limited-as-private', '--where-different', 'page', '--leave-out', 'proposals');
     expect([it.code, it.err]).toEqual([0, expect.any(String)]);
     await save(home, { slug: 'notes/after', text: '# After\n\nOn the Rust engine.\n' });
     await soon(home, () => !!inHead(home, 'notes/new.md'));
@@ -194,13 +197,14 @@ describe.skipIf(!PROGRAM)('a move of an ordinary brain gets to its end', () => {
     expect(git(home, 'status', '--short')).toBe(' M notes/listed.md\n M ruled/one.md\n?? notes/listed-new.md\n?? notes/secret.md\n?? ruled/new.md\n');
     for (const slug of ['notes/listed', 'notes/listed-new', 'ruled/one', 'ruled/new']) expect([await get(home, slug), readFileSync(join(notes(home), `${slug}.md`), 'utf8')]).toEqual([expect.stringContaining('in confidence'), expect.stringContaining('in confidence')]);
     expect(readFileSync(join(notes(home), 'notes/listed.md'), 'utf8')).toContain('member:bob');
+    expect(await get(home, 'notes/listed-page')).toContain('Only the page says this, in confidence.');
     // He goes on with one of them there, and it comes back with its readers.
     await save(home, { slug: 'notes/listed', text: listed('And more, in confidence.') });
     const returned = await back(home);
     expect([returned.code, returned.err]).toEqual([0, expect.any(String)]);
     expect(await inOld(home, e => e.executeRaw<Row>("SELECT slug, page_readers AS readers, folder_rule_ids AS rules FROM pages WHERE slug IN ('notes/listed', 'notes/listed-new', 'ruled/one', 'ruled/new') ORDER BY slug")))
       .toEqual([{ slug: 'notes/listed', readers: ['member:bob'], rules: null }, { slug: 'notes/listed-new', readers: ['member:bob'], rules: null }, { slug: 'ruled/new', readers: null, rules: ['vault:r1'] }, { slug: 'ruled/one', readers: null, rules: ['vault:r1'] }]);
-    expect(await get(home, 'notes/listed')).toContain('And more, in confidence.');
+    expect([await get(home, 'notes/listed'), await get(home, 'notes/listed-page')]).toEqual([expect.stringContaining('And more, in confidence.'), expect.stringContaining('Only the page says this, in confidence.')]);
     expect(git(home, 'log', '-p', '--all', '--format=%B')).not.toContain('in confidence');
   }, 300_000);
 

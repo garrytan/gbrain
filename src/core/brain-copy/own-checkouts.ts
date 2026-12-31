@@ -291,12 +291,12 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     const texts = new Map<string, Buffer>();
     const filesOf = async (some: ReadonlyArray<{ path: string }>) => { texts.clear(); for (const { path } of some) texts.set(path, readFileSync(join(root, path))); return some.map(({ path }) => texts.get(path)!); };
     const isOurs = (p: GitGapPage) => p.path !== null && ours!.pages.has(p.slug) && !ours!.isStaged(p.path) && isNameOf(p.path, p.slug) && !found.pages.has(Number(p.id)) && !!lstatSync(join(root, p.path), { throwIfNoEntry: false })?.isFile();
+    // One that only certain readers get is private on the other side, so what only the page says stays out of Git. Its owner commits it, if anybody does.
+    const limited = since !== 'closed' || isForOne ? new Set<number>() : await limitedOf(engine, unsettled.map(p => Number(p.id)));
     if (since === 'closed' && ours) {
-      const candidates = unsettled.filter(isOurs), limited = isForOne ? new Set<number>() : await limitedOf(engine, candidates.map(p => Number(p.id)));
-      await areEqual(engine, source, root, candidates.map(page => ({ path: page.path!, page })), filesOf, ({ path, page }, isEqual) => {
+      await areEqual(engine, source, root, unsettled.filter(isOurs).map(page => ({ path: page.path!, page })), filesOf, ({ path, page }, isEqual) => {
         if (!isEqual) return true;
         checkout.left[path] = sha256(texts.get(path)!);
-        // One that only certain readers get is private on the other side, so it stays in its file. Its owner commits it, if anybody does.
         found.pages.set(Number(page.id), { path, how: limited.has(Number(page.id)) ? 'beside' : 'page', blob: tree.blobs.get(path) });
         settled.add(page.slug);
         return true;
@@ -307,7 +307,11 @@ export async function lookAtCheckouts(engine: BrainEngine, folders: ReadonlyMap<
     for (const p of unsettled) {
       if (settled.has(p.slug)) continue;
       if (onTheirWay.has(p.slug)) found.pages.set(Number(p.id), forNow(found, source, p.slug, p.path));
-      else if (found.pages.has(Number(p.id))) found.different.push(`${source}/${p.slug}`);
+      else if (found.pages.has(Number(p.id))) {
+        found.different.push(`${source}/${p.slug}`);
+        const own = found.pages.get(Number(p.id))!;
+        if (own.how === 'page' && limited.has(Number(p.id))) own.how = 'beside';
+      }
       else uncommitted.push(p.path!);
     }
     const deleted = gone.filter(path => !isOnItsWay(path) && !checkout.gone?.includes(path));
