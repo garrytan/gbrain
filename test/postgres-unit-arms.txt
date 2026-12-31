@@ -1472,6 +1472,7 @@ test/slash-command-args-scrubber.test.ts
 test/sleeping-computer-save.test.ts
 test/slug-move-keeps-trust-9735.test.ts
 test/slug-spelling-index.test.ts
+test/source-chunk-counts-from-index.test.ts
 test/source-lifecycle-dry-run-physical-root-6849.test.ts
 test/source-purge-stranded-pages-7072.test.ts
 test/source-resolver-auxiliary-sources-13025.test.ts
