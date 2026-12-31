@@ -69,9 +69,10 @@ parityTest('ledger source batch probes return actual stored managed mode inside 
     const setting = await tx.readTransactionSettings(['plan_cache_mode']);
     return { missing, row, setting };
   });
-  const expected = { ...plain, managedRows: [{ enabled: true }], planModePrev: 'auto' };
+  const sessionMode = backend === 'pglite' ? 'force_generic_plan' : 'auto';
+  const expected = { ...plain, managedRows: [{ enabled: true }], planModePrev: sessionMode };
   expect(root).toEqual(expected);
-  expect(inside).toEqual({ missing: null, row: expected, setting: ['auto'] });
+  expect(inside).toEqual({ missing: null, row: expected, setting: [sessionMode] });
   await mode(engine, backend, false);
   const off = view(await actual(engine.readLedgerSource('default', { batch: true })));
   expect(off).toEqual({ ...expected, managedRows: [{ enabled: false }] });

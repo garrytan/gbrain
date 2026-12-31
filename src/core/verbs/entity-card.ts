@@ -733,8 +733,32 @@ async function assembleCard(
   // applies, so a private or derived page never surfaces its slug, its
   // links.context sentence, or a count. An edge whose origin page is deleted
   // (or, for an untrusted caller, in another source) is left out the same way.
-  let endedFacts = 0;
-  const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
+  const factsPayload = Promise.all(heldSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
+      activeOnly: true,
+      limit: FACT_FETCH_CAP,
+      ...(visibility ? { visibility } : {}),
+      excludePrivate,
+      eligibility,
+    })))
+      .then(async lists => {
+        const rows = lists.flat().sort((a, b) => factTime(b) - factTime(a));
+        const capped = rows.slice(0, FACT_FETCH_CAP);
+        // Under both caps every fetched row is the full active set, so its
+        // length is the count and the exact COUNT query below can be skipped.
+        // World-only COUNT also drops private rows the payload's visibility
+        // predicate may admit via a member page or private-facts grant, and a
+        // non-owner excludePrivate COUNT uses a narrower policy than the
+        // payload fetch; fall back to COUNT in those cases.
+        const countEligible = (!worldOnly || capped.every(f => f.visibility === 'world'))
+          && (!excludePrivate || callerIsOwner());
+        const complete = countEligible && lists.every(l => l.length < FACT_FETCH_CAP) && rows.length <= FACT_FETCH_CAP;
+        // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
+        const current = await applySlotEnds(engine, { sourceId, worldOnly, excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, capped,
+          { activeOnly: true, entities: [{ source_id: sourceId, slugs: factSlugs }] });
+        return { facts: current, endedFacts: capped.length - current.length, complete };
+      })
+      .catch(orElse({ facts: [] as FactRow[], endedFacts: 0, complete: false }));
+  const [aka, outLinks, inEdges, backlinkCount, timeline, payload, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(orElse([])),
     engine
@@ -764,39 +788,28 @@ async function assembleCard(
       .then(rs => Number(rs[0]?.n ?? 0))
       .catch(orElse(0)),
     engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(orElse([])),
-    Promise.all(heldSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
-      activeOnly: true,
-      limit: FACT_FETCH_CAP,
-      ...(visibility ? { visibility } : {}),
-      excludePrivate,
-      eligibility,
-    })))
-      .then(lists => lists.flat().sort((a, b) => factTime(b) - factTime(a)).slice(0, FACT_FETCH_CAP))
-      // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
-      .then(async rows => {
-        const current = await applySlotEnds(engine, { sourceId, worldOnly, excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, rows,
-          { activeOnly: true, entities: [{ source_id: sourceId, slugs: factSlugs }] });
-        endedFacts = rows.length - current.length;
-        return current;
-      })
-      .catch(orElse([] as FactRow[])),
-    // Exact active-fact count: the payload fetch above is capped at
-    // FACT_FETCH_CAP, so facts.length silently reports the cap for bigger
-    // entities. Same predicate as the fetch (active + source + caller
-    // visibility), indexed COUNT instead of rows. Fail-soft to null so a
-    // count failure degrades to the capped payload length, never to 0.
-    engine
-      .executeRaw<{ n: string | number }>(
-        `SELECT COUNT(*) AS n
-           FROM facts
-          WHERE source_id = $1 AND entity_slug = ANY($2::text[])
-            AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}${excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}
-            AND ${projectionEligibleSql('facts', 'facts', eligibility)}`,
-        [sourceId, heldSlugs], excludePrivate ? { jitOff: true } : undefined, // #14549: compiling the read policy took 5 s, running it 0.2 s
-      )
-      .then(rs => Number(rs[0]?.n ?? 0))
-      .catch(orElse(null)),
+    factsPayload,
+    // Exact active-fact count only when the payload fetch hit either cap (or
+    // failed): facts.length would under-report then. Same predicate as the
+    // fetch (active + source + caller visibility), indexed COUNT instead of
+    // rows. Fail-soft to null so a count failure degrades to the payload
+    // length, never to 0.
+    factsPayload.then(payload => {
+      if (payload.complete) return payload.facts.length;
+      return engine
+        .executeRaw<{ n: string | number }>(
+          `SELECT COUNT(*) AS n
+             FROM facts
+            WHERE source_id = $1 AND entity_slug = ANY($2::text[])
+              AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())${worldOnly ? ` AND visibility = 'world'` : ''}${excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}
+              AND ${projectionEligibleSql('facts', 'facts', eligibility)}`,
+          [sourceId, heldSlugs], excludePrivate ? { jitOff: true } : undefined, // #14549: compiling the read policy took 5 s, running it 0.2 s
+        )
+        .then(rs => Math.max(0, Number(rs[0]?.n ?? 0) - payload.endedFacts))
+        .catch(orElse(null));
+    }),
   ]);
+  const { facts } = payload;
 
   // Live relationships first so ended ones never push a current edge past the cap.
   const rank = ({ status, type }: EntityCardEdge) => (status === 'live' || status === 'disputed' ? 0
@@ -938,7 +951,7 @@ async function assembleCard(
     open_threads: openThreads,
     edges,
     backlink_count: backlinkCount,
-    active_fact_count: activeFactCount === null ? facts.length : Math.max(0, activeFactCount - endedFacts),
+    active_fact_count: activeFactCount === null ? facts.length : activeFactCount,
     ...(relationshipNote ? { relationship_note: relationshipNote } : {}),
     ...(facts.length ? { recent_facts: facts.slice(0, RECENT_FACTS_CAP).map(f => ({
       id: String(f.id), fact: f.fact, kind: f.kind, valid_from: f.valid_from ? toIso(f.valid_from as Date | string) : null,

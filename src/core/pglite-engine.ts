@@ -447,6 +447,20 @@ function pgliteCloseWatchdogMs(): { deadlineMs: number; graceMs: number } {
   return { deadlineMs, graceMs };
 }
 type PGLiteDB = PGlite;
+
+/** PGLite's plan_cache_mode default: avoid custom-plan churn on the embedded engine. */
+type PglitePlanCacheMode = 'auto' | 'force_generic_plan' | 'force_custom_plan';
+const PGLITE_PLAN_CACHE_MODES: ReadonlySet<string> = new Set(['auto', 'force_generic_plan', 'force_custom_plan']);
+function pglitePlanCacheMode(): PglitePlanCacheMode {
+  const raw = process.env.GBRAIN_PGLITE_PLAN_CACHE_MODE?.trim();
+  if (!raw) return 'force_generic_plan';
+  if (PGLITE_PLAN_CACHE_MODES.has(raw)) return raw as PglitePlanCacheMode;
+  warnOncePerProcess(
+    `pglite-plan-cache-mode-env-invalid:${raw}`,
+    `[pglite] Ignoring invalid GBRAIN_PGLITE_PLAN_CACHE_MODE=${raw}; using force_generic_plan.`,
+  );
+  return 'force_generic_plan';
+}
 // Tier 3 snapshot fast-restore. Reads a tar dump produced by
 // `bun run scripts/build-pglite-snapshot.ts`. Snapshot is matched against
 // the current MIGRATIONS hash via a sidecar `.version` file; on mismatch we
@@ -995,6 +1009,7 @@ export class PGLiteEngine implements BrainEngine {
         const openedPath = this._savedConfig?.database_path || normalizedPath;
         if (openedPath) await finishWalRepair(openedPath, this.db);
         await configurePgliteCodecs(this.db);
+        await this.db.query(`SELECT set_config('plan_cache_mode', $1, false)`, [pglitePlanCacheMode()]);
         if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
         if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
         await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, openedPath, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, openedPath);
