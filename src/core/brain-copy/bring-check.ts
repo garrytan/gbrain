@@ -42,14 +42,14 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
   const nameOf = (p: { source: string; slug: string }) => `${p.source}/${p.slug}`;
 
   let changed: Set<number> | undefined;
-  /** Neither this page nor any for which it is closed there was changed since the move. So this brain opens it to nobody who didn't have it here before: it goes by other labels than the engine. */
-  const isAsBefore = async (number: number, by: number[]) => {
+  /** Neither a page nor anything it was made from was changed there since the move. So it has the readers here that it had before: the engine goes by other labels than this brain. */
+  const isAsBefore = async (lineage: number[]) => {
     if (!changed) { changed = new Set([0]); for await (const c of there.changes()) changed.add(c.number); }
-    return ![number, ...by].some(p => changed!.has(p));
+    return !lineage.some(p => changed!.has(p));
   };
   const matched = new Set<number>();
   for await (const some of batches(there.pages())) {
-    const names = some.map(([number, source, slug, deleted, isPrivate, , by]) => ({ number, source, slug, deleted, isPrivate, by }));
+    const names = some.map(([, source, slug, deleted, isPrivate, , lineage]) => ({ source, slug, deleted, isPrivate, lineage }));
     const here = new Map((await reading(tx => pagesNamed(tx, names))).map(p => [nameOf(p), p]));
     const closed: Awaited<ReturnType<typeof pagesNamed>> = [];
     for (const page of names) {
@@ -59,9 +59,9 @@ export async function holdAgainst(engine: BrainEngine, reading: Reading, seen: S
       if (!p) { lost(nameOf(page), 'it is missing'); continue; }
       if (p.deleted && !page.deleted) lost(nameOf(page), 'it is deleted here');
       if (!p.deleted && page.deleted && !p.hidden) lost(nameOf(page), 'it is deleted there');
-      if (!page.isPrivate || !p.open || page.by?.length && await isAsBefore(page.number, page.by)) continue;
+      if (!page.isPrivate || !p.open || page.lineage && await isAsBefore(page.lineage)) continue;
       closed.push(p);
-      if (page.by) out.push({ name: nameOf(page), how: 'on the Rust engine only the owner of the brain read it, because of a page that it was made from. Here it would be open, so it is marked private now', what: 'note' });
+      if (page.lineage) out.push({ name: nameOf(page), how: 'on the Rust engine only the owner of the brain read it, because of a page that it was made from. Here it would be open, so it is marked private now', what: 'note' });
     }
     await closePages(engine, closed.map(p => p.id));
     if (closed.length) for (const p of await reading(tx => pagesNamed(tx, closed))) if (p.open) lost(nameOf(p), 'it is private there and open here');

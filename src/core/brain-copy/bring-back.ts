@@ -73,7 +73,7 @@ export interface There {
   changes: () => AsyncIterable<Change>;
   /**
    * What every name means there, changed or not: number, source, name, whether it's deleted, whether only its owner reads it, and its `visibility`. It can be the owner's alone
-   * without saying so, for what it was made from. Then the last are the numbers of all pages for which it is, and 0 is one that isn't found there any more.
+   * without saying so, for what it was made from. Then the last are its number and those of everything it was made from, whether that closes it or not. 0 is one that isn't found there.
    */
   pages: () => AsyncIterable<[number, string, string, boolean, boolean, unknown, (number[] | null)?]>;
   /** The numbers of its private facts. */

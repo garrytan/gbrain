@@ -67,39 +67,27 @@ pub(crate) fn is_input(l: &Link) -> bool {
     l.source == "concept-provenance" && l.kind == "synthesized_from"
 }
 
-/// That page too, if anything closes it.
-fn closed_with(page: u64, mut by: Vec<u64>) -> Vec<u64> {
-    if !by.is_empty() {
-        by.push(page);
-    }
-    by
-}
-
 impl<T: Tables> Reader<T> {
-    /// Pages that close this one, itself if it doesn't say enough. 0 is one that isn't found any more.
-    fn closed_by_names(&self, id: u64, page: &Page, deep: bool) -> Result<Vec<u64>> {
+    fn is_closed_by_names(&self, id: u64, page: &Page, deep: bool) -> Result<bool> {
         let Origins { names, is_event, is_lost } = origins_of(page);
         if is_lost {
-            return Ok(vec![id]);
+            return Ok(true);
         }
-        let mut by = Vec::new();
         for (n, slug) in names.iter().enumerate() {
             let is_depth = is_event && n + 1 == names.len();
             // All that had the name, also deleted ones and those that were renamed since: it can be made from any of them.
             let all = self.called(&page.source, slug)?;
             if all.is_empty() && (is_depth || self.was_private(&page.source, slug)?) {
-                by.push(0);
+                return Ok(true);
             }
             for (p, _) in all.into_iter().filter(|p| p.0 != id) {
                 let Some(origin) = self.get::<Page>(p, 0)? else { continue };
-                if origin.is_private() || deep && is_depth && says_nothing(&origin) {
-                    by.push(p);
-                } else if deep && is_depth {
-                    by.extend(closed_with(p, self.closed_by_names(p, &origin, false)?));
+                if origin.is_private() || deep && is_depth && (says_nothing(&origin) || self.is_closed_by_names(p, &origin, false)?) {
+                    return Ok(true);
                 }
             }
         }
-        Ok(by)
+        Ok(false)
     }
     /// Whether only its owner reads it, although it has no mark of its own.
     pub fn is_closed_with_another(&self, id: u64) -> Result<bool> {
@@ -107,25 +95,37 @@ impl<T: Tables> Reader<T> {
     }
     /// The same of a text that this page has or had. The number is 0 if the page is known no more.
     pub fn is_closed(&self, id: u64, page: &Page) -> Result<bool> {
-        Ok(!self.closed_by(id, page)?.is_empty())
-    }
-    /// All pages for which this one is closed: while none of them changes, it stays so. It is one of them if it doesn't say enough itself, and 0 is one that isn't found any more.
-    pub fn closed_by(&self, id: u64, page: &Page) -> Result<Vec<u64>> {
-        if says_nothing(page) {
-            return Ok(vec![id]);
+        if says_nothing(page) || self.is_closed_by_names(id, page, true)? {
+            return Ok(true);
         }
-        let mut by = self.closed_by_names(id, page, true)?;
         if id != 0 && is_concept(page) {
             for (_, l) in self.children::<Link>(id)?.into_iter().filter(|l| is_input(&l.1)) {
-                let Some(input) = self.get::<Page>(l.to, 0)? else { continue };
-                if input.is_private() || input.kind == "atom" && says_nothing(&input) {
-                    by.push(l.to);
-                } else {
-                    by.extend(closed_with(l.to, self.closed_by_names(l.to, &input, false)?));
+                if let Some(input) = self.get::<Page>(l.to, 0)?
+                    && (input.is_private() || input.kind == "atom" && says_nothing(&input) || self.is_closed_by_names(l.to, &input, false)?)
+                {
+                    return Ok(true);
                 }
             }
         }
-        Ok(by)
+        Ok(false)
+    }
+    /// It and all pages it was made from, and what those were made from, whether they close it or not. 0 is one that isn't found. While none of them changes, nothing about who
+    /// reads this page does.
+    pub fn lineage(&self, id: u64) -> Result<BTreeSet<u64>> {
+        let (mut all, mut left) = (BTreeSet::from([id]), vec![id]);
+        while let Some(at) = left.pop() {
+            let Some(page) = self.get::<Page>(at, 0)? else {
+                all.insert(0);
+                continue;
+            };
+            let mut found: Vec<u64> = (self.children::<Link>(at)?.iter()).filter(|(_, l)| is_input(l)).map(|(_, l)| l.to).collect();
+            for slug in origins_of(&page).names {
+                let called = self.called(&page.source, slug)?;
+                found.extend(if called.is_empty() { vec![0] } else { called.iter().map(|c| c.0).collect() });
+            }
+            left.extend(found.into_iter().filter(|p| all.insert(*p) && *p != 0));
+        }
+        Ok(all)
     }
     fn concepts_from(&self, atom: u64) -> Result<BTreeSet<u64>> {
         let mut all = BTreeSet::new();
