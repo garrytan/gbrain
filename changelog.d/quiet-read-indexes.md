@@ -5,4 +5,9 @@
 - The list of refused writes (`gbrain repair failed-writes`, `gbrain doctor` and the upkeep) and the recent failures in `gbrain sources writer status` find their rows through an index too. Without it, a brain with few failures read all its requests to look for more.
 
 ### Upgrade
-- The upgrade builds three small indexes (migration v367). On Postgres they are built without blocking reads or saves. The last one reads every stored page version once, about two seconds for each gigabyte that is already in memory and longer from disk. A GBrain that is already running keeps answering and saving meanwhile; one that starts on the new version waits until the indexes are built and says so. An interrupted build is finished by the next `gbrain upgrade` or `gbrain apply-migrations --yes`. Everything also works without the indexes, only slower.
+- The upgrade builds three small indexes (migration v367). On Postgres they are built without blocking reads or saves. The last one reads every stored page version twice: 5.6 minutes for 613,000 versions (2.6 GB) on a disk with 125 MB/s and 3,000 reads a second, with no save slowed by more than 0.3 seconds; a small brain takes about a second. A GBrain that is already running keeps answering and saving meanwhile; one that starts on the new version waits until the indexes are built and says so. An interrupted build is finished by the next `gbrain upgrade` or `gbrain apply-migrations --yes`. Everything also works without the indexes, only slower.
+- To skip that wait on a very big brain, build the last index while the old version is still running. The upgrade finds it and goes on at once:
+  ```sql
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS page_versions_facts_fence ON page_versions(page_id,id)
+    WHERE compiled_truth IS NOT NULL AND (strpos(compiled_truth,'gbrain:facts:')>0 OR strpos(COALESCE(timeline,''),'gbrain:facts:')>0);
+  ```
