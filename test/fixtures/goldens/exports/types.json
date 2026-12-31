@@ -9046,6 +9046,7 @@
           "globalBasename?: boolean | undefined",
           "lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; } | undefined",
           "onResolvedFrontmatterTarget?: ((slug: string, sourceId?: string) => void) | undefined",
+          "pace?: Pick<LoopYield, \"over\" | \"pause\"> | undefined",
           "pack?: LinkExtractionPack | null | undefined",
           "plainColonMinSpeakers?: number | undefined",
           "regexBudget?: PageRegexBudget | undefined",

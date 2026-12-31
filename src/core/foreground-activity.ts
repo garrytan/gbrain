@@ -1,5 +1,5 @@
 /**
- * GBRA-156: foreground requests a serve answers outside its MCP stdin (the warm CLI socket, and the HTTP serve's /mcp
+ * GBRA-156: foreground requests a serve answers (tool calls over stdio, the warm CLI socket, and the HTTP serve's /mcp
  * requests). The serve's idle maintenance sweep and idle upkeep treat a window with one as active, as they treat stdin
  * data, so neither starts while requests are flowing and competing with them for the event loop and the pool; a request
  * that starts during idle upkeep aborts it (GBRA-438).
@@ -27,6 +27,12 @@ export function beginForegroundRequest(now: () => number = Date.now): () => void
     lastAt = now();
   };
 }
+
+/** A request running longer than this with none started or answered since waits for something else (a model, the sync it asked for). */
+const BUSY_WINDOW_MS = 30_000;
+
+/** Whether foreground requests are being answered right now (the sync's loops give way to them, sync-yield.ts). */
+export const foregroundBusy = (): boolean => inFlight > 0 && Date.now() - lastAt < BUSY_WINDOW_MS;
 
 /** A window check: each call says whether a foreground request is running now or ran since the previous call (or since the window opened). */
 export function foregroundWindow(now: () => number = Date.now): () => boolean {
