@@ -39,6 +39,7 @@ import { embeddingsDisabled } from './embedding-disabled.ts';
 import { EMBED_SKIP_KEY } from './embed-skip.ts';
 import { HELD_DOCS, approvalAmount, approvalBasis } from './held-embedding-action.ts';
 import { effectiveBytesBlock } from './import-screen.ts';
+import { currentEmbeddingSignature } from './embedding.ts';
 import { AMOUNT_HOLD_REASONS, OLD_SIZE_MARK_HOLD, OPEN_DAY_HOLD_REASON, RELEASABLE_HOLD_REASONS, RELEASED_REASON } from './page-embedding-budget.ts';
 import { pageBodyBytesSql } from './page-size-policy.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
@@ -188,7 +189,7 @@ async function ownerAskAbove(engine: BrainEngine): Promise<number | null> {
 export async function queueUnmarkedPages(engine: BrainEngine, ids: readonly number[]): Promise<void> {
   if (!ids.length) return;
   const [state, reason] = await ownerAskAbove(engine) === null ? ['open', RELEASED_REASON] : ['held', OLD_SIZE_MARK_HOLD];
-  await engine.executeRaw('INSERT INTO page_embedding_budget (page_id, state, reason) SELECT unnest($1::int[]), $2, $3 ON CONFLICT (page_id) DO NOTHING', [ids, state, reason]);
+  await engine.executeRaw('INSERT INTO page_embedding_budget (page_id, state, reason, embedding_signature) SELECT unnest($1::int[]), $2, $3, $4 ON CONFLICT (page_id) DO NOTHING', [ids, state, reason, currentEmbeddingSignature()]);
 }
 
 /** What the holds may cost without a question. `owned`: the owner set that amount. */
@@ -243,10 +244,11 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     const cleared = new Set(await clearOutdatedSizeMarks(tx, marked, block));
     await queueUnmarkedPages(tx, marked.filter(page => page.hold === null && !page.limited && !opens(page) && cleared.has(page.id)).map(page => page.id));
     const openable = portion.filter(page => !page.marked || cleared.has(page.id));
-    const rows = openable.length ? await tx.executeRaw<{ page_id: number }>(`INSERT INTO page_embedding_budget (page_id, state, reason) SELECT unnest($1::int[]), 'open', '${RELEASED_REASON}'
-      ON CONFLICT (page_id) DO UPDATE SET state = 'open', reason = '${RELEASED_REASON}', updated_at = now()
+    const rows = openable.length ? await tx.executeRaw<{ page_id: number }>(`INSERT INTO page_embedding_budget (page_id, state, reason, embedding_signature) SELECT unnest($1::int[]), 'open', '${RELEASED_REASON}', $3
+      ON CONFLICT (page_id) DO UPDATE SET state = 'open', reason = '${RELEASED_REASON}', updated_at = now(),
+        embedding_signature = CASE WHEN page_embedding_budget.spent_usd = 0 AND page_embedding_budget.reserved_usd = 0 THEN EXCLUDED.embedding_signature ELSE page_embedding_budget.embedding_signature END
       WHERE page_embedding_budget.state = 'open' OR (page_embedding_budget.state = 'held' AND page_embedding_budget.reason = ANY($2::text[]))
-      RETURNING page_id::int AS page_id`, [openable.map(page => page.id), RELEASABLE_HOLD_REASONS]) : [];
+      RETURNING page_id::int AS page_id`, [openable.map(page => page.id), RELEASABLE_HOLD_REASONS, currentEmbeddingSignature()]) : [];
     const now = new Set(rows.map(row => Number(row.page_id))), opened = openable.filter(page => now.has(page.id));
     const booked = price(opened.filter(opensByAmount).reduce((sum, page) => sum + page.chars, 0)) ?? 0;
     if (booked > 0 && limit !== Infinity) await tx.setConfig(RELEASED_USD_KEY, String(spent + booked));

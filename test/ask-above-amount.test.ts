@@ -359,6 +359,22 @@ describe('gbrain embed', () => {
     expect(await nightly()).toEqual(EMBEDDED);
   }, 120_000);
 
+  test('another model counts again for what had not begun, and for the rest of a page that had', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect(await nightly()).toEqual(WAITS);
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'chats/long'");
+    const signature = currentEmbeddingSignature()!;
+    const ask = async () => (await planEmbedBackfill(engine, { sourceId: undefined })).ask_usd ?? 0;
+    const row = (sig: string) => engine.executeRaw('UPDATE page_embedding_budget SET embedding_signature = $2 WHERE page_id = $1', [page!.id, sig]);
+    const both = async () => { await row('other:model:3'); const other = await ask(); await row(signature); return [other > 0.5, await ask() < 0.01]; };
+    const [opened] = await engine.executeRaw<{ embedding_signature: string }>('SELECT embedding_signature FROM page_embedding_budget WHERE page_id = $1', [page!.id]);
+    expect(opened!.embedding_signature).toBe(signature);
+    expect(await both()).toEqual([true, true]);
+    await engine.reservePageEmbedding(page!.id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    expect(await both()).toEqual([true, true]);
+    expect(await nightly()).toEqual(EMBEDDED);
+  }, 120_000);
+
   test('text added later, and another model, still count after a run with a limit embedded a part of them', async () => {
     const part = (id: number, signature: string) => engine.reservePageEmbedding(id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
     const { nightly } = await longPage({ hold: true });
