@@ -8,7 +8,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { __resetCleanProbesForTests, cleanProbeFile, probeDirtiness, readIndexLevel, readTreeLevel, workingStatKey } from '../src/core/persistence/sync-git-stream.ts';
@@ -129,6 +129,22 @@ describe('GBRA-133 wave 4: vouched clean probes outlive the process with persist
     await r.fresh({ persist: true });
     const { 'b.md': _, ...kept } = written.entries;
     expect((JSON.parse(readFileSync(r.file, 'utf8')) as typeof saved).entries).toEqual(kept);
+  }), 30_000);
+
+  // Reported on #15104: the stop was taken for an unreadable list, and the call then saved a list of only its own few files.
+  test('a stop at a pause while the list is read or saved ends the call and leaves the saved list as it was', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
+    const r = await vouchedRepo({ 'a.md': 'alpha\n', 'b.md': 'bravo\n' });
+    await r.fresh({ persist: true });
+    const saved = JSON.parse(readFileSync(r.file, 'utf8')) as { entries: Record<string, string> };
+    const entry = saved.entries['a.md']!, text = JSON.stringify({ ...saved, entries: { ...Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`other/${i}.md`, entry])), 'a.md': entry } });
+    writeFileSync(r.file, text);
+    const stopAt = (ask: 'over' | 'due') => ({ over: () => ask === 'over', due: () => ask === 'due' && existsSync(dirname(r.file)) && readdirSync(dirname(r.file)).some(name => name.endsWith('.tmp')),
+      pause: async () => { throw new Error('the lease is lost'); } });
+    for (const ask of ['over', 'due'] as const) {
+      await expect(r.fresh({ persist: true, step: stopAt(ask) })).rejects.toThrow('the lease is lost');
+      expect(readFileSync(r.file, 'utf8')).toBe(text);
+      expect(readdirSync(dirname(r.file)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+    }
   }), 30_000);
 
   test('a saved list cut short or changed in any line is ignored whole', () => withEnv({ GBRAIN_HOME: temp('gbrain-home-') }, async () => {
