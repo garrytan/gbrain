@@ -236,13 +236,15 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
     });
     const kept = sparseRefusal(repoPath, '@{upstream}');
     const done = kept ? null : await inTurns(holdMovedPages(repoPath, '@{upstream}'));
-    let merge = kept ? { error: new Error('git pull refused'), stdout: '', stderr: kept } : await move();
-    const undo = merge.error && !kept && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
-    if (undo) {
-      merge = await move();
-      if (merge.error) undo();
-    }
-    if (done) await inTurns(done());
+    let merge: Awaited<ReturnType<typeof move>>;
+    try {
+      merge = kept ? { error: new Error('git pull refused'), stdout: '', stderr: kept } : await move();
+      const undo = merge.error && !kept && !opts.signal?.aborted ? adoptSameContent(repoPath, merge.stderr, '@{upstream}') : null;
+      if (undo) {
+        merge = await move();
+        if (merge.error) undo();
+      }
+    } finally { if (done) await inTurns(done()); }
     if (merge.error) {
       const blocked = blockedFiles(repoPath, merge.stderr, '@{upstream}');
       if (!blocked) fail(merge.stderr.trim() || merge.error.message, merge.error);

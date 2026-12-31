@@ -7,6 +7,7 @@ import { keptFiles, type KeptFile } from './replace-file.ts';
 const DOCS = 'docs/guides/repair.md#text-kept-while-a-file-was-replaced';
 const WHY: Record<KeptFile['why'], string> = {
   page_changed: 'the file was changed again since',
+  maybe_added: 'gbrain was interrupted while it added the text, so the file may have it already',
   page_deleted: 'the file was deleted since',
   disk_refused: 'the disk refused it',
 };
@@ -30,21 +31,17 @@ export function keptFilesNotice(kept: KeptFile[], named = true): Notice | null {
       user_message: `${what}. The page file is ${first.path}, the kept text is ${first.file}. Should what is missing go into the page? Copy it there, or not, and then delete the kept file; that ends this notice.` } };
 }
 
-/**
- * The notice for one caller. The owner on this machine hears about every kept file and where it is; a caller on another
- * machine or a restricted member only that there is one in the source it works in.
- */
-export async function keptFilesNoticeFor(engine: BrainEngine, sourceId: string, remote: boolean, since = 0): Promise<Notice | null> {
-  let kept: KeptFile[];
-  try { kept = keptFiles(since); } catch { return null; } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
-  if (!kept.length || isOwnerHere(remote)) return keptFilesNotice(kept);
-  const root = await engine.readSourceLocalPath(sourceId);
+/** What a sync or a caller on another machine hears: only about the source it works in, and never where a file is. */
+export async function keptFilesNoticeIn(engine: BrainEngine, sourceId: string, since = 0): Promise<Notice | null> {
+  const kept = keptOrNone(since), root = kept.length ? await engine.readSourceLocalPath(sourceId) : null;
   return keptFilesNotice(root ? kept.filter(file => isInside(root, file.path)) : [], false);
 }
 export const isOwnerHere = (remote: boolean): boolean => !remote && process.env.GBRAIN_ENFORCED_MEMBER === undefined;
-/** On a save: says it once. */
+/** On a save: says it once. The owner on this machine hears about every kept file and where it is. */
 export async function emitKeptFilesNotice(ctx: { engine: BrainEngine; remote?: boolean; emitNotice?: (notice: Notice) => void }, sourceId: string): Promise<void> {
-  const notice = ctx.emitNotice && await keptFilesNoticeFor(ctx.engine, sourceId, ctx.remote !== false);
-  if (notice) ctx.emitNotice!(notice);
+  if (!ctx.emitNotice) return;
+  const notice = isOwnerHere(ctx.remote !== false) ? keptFilesNotice(keptOrNone()) : await keptFilesNoticeIn(ctx.engine, sourceId);
+  if (notice) ctx.emitNotice(notice);
 }
+function keptOrNone(since = 0): KeptFile[] { try { return keptFiles(since); } catch { return []; } } // silent-read-ok: the save or sync is done; gbrain doctor says that the folder can't be read
 const isInside = (root: string, path: string): boolean => { const from = relative(root, dirname(path)); return from !== '..' && !from.startsWith(`..${sep}`) && !from.startsWith(sep); };

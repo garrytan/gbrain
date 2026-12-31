@@ -6,11 +6,12 @@
  * file itself (not a copy) changes places with the new one and is held in a private folder until nobody can write into it.
  * What came into it late lands as if it had been written a moment after the save (`sweepReplacedFiles`):
  *
- * - it holds what gbrain expected: it is deleted. On Linux that is at once, as the kernel says whether a writer has it open;
+ * - it holds what gbrain expected: it is deleted. On Linux that is at once, as the kernel says whether a writer has it open.
+ *   On macOS that answer takes a while, so there the next sweep asks once for all held files;
  * - text was added at its end: the same text is added to the page's file;
  * - it was rewritten, and the page's file is still the one gbrain wrote: the two change places again. The page's file is
  *   then the person's own edit, and what gbrain wrote is in the page's history;
- * - anything else (the page's file was changed since, or deleted): it stays held and is told once, with its place.
+ * - anything else (the page's file was changed since, or deleted, or gbrain was stopped while it added text): it stays held and is told once, with its place.
  *
  * Each held file has a note, and only that note decides. gbrain never reads a held file as a page: it lies in gbrain's own
  * home, or where that is on another disk in the checkout's Git directory or a hidden folder that Git and sync skip.
@@ -20,14 +21,14 @@ import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, ls
 import { basename, dirname, join, resolve } from 'node:path';
 import { atomicWriteFileSync, mkdirPrivate, type AtomicWriteOpts } from './atomic-write.ts';
 import { gbrainPath } from './config.ts';
-import { isOpenElsewhere } from './custody/alone.ts';
+import { filesOpenToWrite, isOpenElsewhere } from './custody/alone.ts';
 import { exchange, lockFile, moveToFree } from './custody/libc.ts';
 import { onNetworkDisk } from './custody/owner-only.ts';
 import { assertManagedFilesystemWrite, withFilesystemPublication } from './persistence/filesystem-guard.ts';
 import { hashDescriptor, hashFile } from './persistence/large-file.ts';
 
 /** Why a held file could not go back by itself. */
-export type KeptWhy = 'page_changed' | 'page_deleted' | 'disk_refused';
+export type KeptWhy = 'page_changed' | 'maybe_added' | 'page_deleted' | 'disk_refused';
 interface Note {
   path: string;
   /** Where the replaced file is held. */
@@ -40,8 +41,8 @@ interface Note {
   wrote?: string | null;
   /** The replacement is over. Without it a young note may belong to one that is still going on. */
   placed?: true;
-  /** The page's file before and after added text goes to it, noted first: so a kill in between neither loses the text nor adds it twice. */
-  adding?: { before: string; after: string };
+  /** Set before added text goes to the page's file and taken away afterwards. Found by a later look, it means that nobody knows whether the text got there. */
+  adding?: true;
   kept?: KeptWhy;
   keptAt?: number;
 }
@@ -135,7 +136,7 @@ export function replaceFile(path: string, staged: string | null, expected: strin
     const step = placeFile(path, staged, note.file, () => remove(noteFile(id)));
     if (step === 'gone') continue;
     if (step === 'refused') return plain();
-    try { if (isUntouched(note)) finish(id, note); else { saveNote(id, { ...note, placed: true }); sweepSoon(); } } catch { /* silent-read-ok: the page's file is in place; the sweep settles what is held */ }
+    try { if ((staged === null || process.platform !== 'darwin') && isUntouched(note, filesOpenToWrite())) finish(id, note); else { saveNote(id, { ...note, placed: true }); sweepSoon(); } } catch { /* silent-read-ok: the page's file is in place; the sweep settles what is held */ }
     return;
   }
 }
@@ -185,9 +186,10 @@ export function* holdFiles(paths: string[]): Generator<void, (wroteAt: (path: st
   try { writeFileSync(list, JSON.stringify(notes), { mode: 0o600, flag: 'wx' }); } catch { return function* () {}; }
   for (const [, note] of notes) { try { linkSync(note.path, note.file); } catch { /* silent-read-ok: as above */ } yield; }
   return function* (wroteAt) {
+    const writers = filesOpenToWrite();
     for (const [id, note, ino] of notes) {
       try {
-        if (lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino || isUntouched(note)) finish(id, note);
+        if (lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino || isUntouched(note, writers)) finish(id, note);
         else { saveNote(id, { ...note, wrote: wroteAt(note.path), placed: true }); sweepSoon(); }
       } catch (error) { if (codeOf(error) !== 'ENOENT') saveNote(id, note); }
       yield;
@@ -202,22 +204,28 @@ export async function inTurns<T>(steps: Generator<void, T>): Promise<T> {
 /** The list of a process that died during a move: each file still held gets its own note. */
 function takeOver(list: string): void {
   if (Date.now() - statSync(list).mtimeMs < 10 * GOING_ON_MS) return;
-  let notes: [string, Note][] = [];
+  let notes: [string, Note, number][] = [];
   try { notes = JSON.parse(readFileSync(list, 'utf8')); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-  for (const [id, note] of notes) if (lstatSync(note.file, { throwIfNoEntry: false }) && !lstatSync(noteFile(id), { throwIfNoEntry: false })) saveNote(id, note);
+  for (const [id, note, ino] of notes) {
+    if (lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino) finish(id, note);
+    else if (lstatSync(note.file, { throwIfNoEntry: false }) && !lstatSync(noteFile(id), { throwIfNoEntry: false })) saveNote(id, note);
+  }
   remove(list);
 }
 
 const openHeld = (path: string) => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+/** What macOS said about all files at one moment after they were held; Linux is asked about each. */
+type Writers = ReturnType<typeof filesOpenToWrite>;
 /** Whether a program can still write into a held file. After a day without an answer: no. */
-function isWritten(fd: number, note: Note): boolean {
-  const open = onNetworkDisk(dirname(note.file)) ? null : isOpenElsewhere(fd, note.file);
+function isWritten(fd: number, note: Note, writers: Writers): boolean {
+  const { dev, ino } = fstatSync(fd, { bigint: true });
+  const open = onNetworkDisk(dirname(note.file)) ? null : process.platform === 'darwin' ? writers?.has(`${dev}:${ino}`) ?? null : isOpenElsewhere(fd, note.file);
   return open ?? Date.now() - note.at < UNKNOWN_HOLD_MS;
 }
 /** The usual case right after a replacement: nobody has the old file open, and it holds what gbrain expected. */
-function isUntouched(note: Note): boolean {
+function isUntouched(note: Note, writers: Writers): boolean {
   const fd = openHeld(note.file);
-  try { return !isWritten(fd, note) && hashDescriptor(fd).hash === note.before; } finally { closeSync(fd); }
+  try { return !isWritten(fd, note, writers) && hashDescriptor(fd).hash === note.before; } finally { closeSync(fd); }
 }
 
 function readRange(fd: number, from: number, to: number): Buffer {
@@ -227,7 +235,8 @@ function readRange(fd: number, from: number, to: number): Buffer {
 }
 /** How long the file was before text was added at its end; null when it was changed in another way. Text added right before the replacement is in the noted length already, so the last part is searched for the old end. */
 function lengthBefore(fd: number, bytes: number, note: Note): number | null {
-  if (note.before === null) return null;
+  // What somebody writes into an empty file is a whole text.
+  if (note.before === null || note.before === NOTHING) return null;
   const isBefore = (hash: ReturnType<typeof createHash>) => hash.copy().digest('hex') === note.before;
   if (bytes > note.size && bytes - note.size <= MAX_ADDED_BYTES && isBefore(createHash('sha256').update(readRange(fd, 0, note.size)))) return note.size;
   const from = Math.max(0, bytes - LAST_PART_BYTES), hash = createHash('sha256').update(readRange(fd, 0, from)), last = readRange(fd, from, bytes);
@@ -237,34 +246,34 @@ function lengthBefore(fd: number, bytes: number, note: Note): number | null {
 
 /**
  * Adds late text to the end of the page's file, as the program that wrote it would have a moment later. The hash of the
- * page's file before and after; `unsure` when a killed try may have added it and the file was changed since; `again` when it was replaced meanwhile.
+ * page's file before and after; null when that file was replaced meanwhile. Nothing is added to a page somebody saved with
+ * the whole held text at its start: an editor saves again that way.
  */
-function addText(id: string, note: Note, old: Buffer, added: Buffer): { was: string; page: string } | 'unsure' | 'again' {
+function addText(id: string, note: Note, old: Buffer, added: Buffer): { was: string; page: string } | null {
   const fd = openSync(note.path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const { size, ino } = fstatSync(fd), page = readRange(fd, 0, size), before = sha256(page);
-    if (note.adding?.after === before) return { was: note.adding.before, page: before };
-    if (page.includes(Buffer.concat([old, added]))) return { was: before, page: before };
-    if (note.adding && note.adding.before !== before) return 'unsure';
+    const { size, ino } = fstatSync(fd), page = readRange(fd, 0, size), was = sha256(page);
+    if (was !== note.wrote && page.subarray(0, old.length + added.length).equals(Buffer.concat([old, added]))) return { was, page: was };
     const bytes = old.at(-1) === 10 && size > 0 && page.at(-1) !== 10 ? Buffer.concat([Buffer.from('\n'), added]) : added;
-    const after = sha256(page, bytes);
-    saveNote(id, { ...note, adding: { before, after } });
-    const wrote = writeSync(fd, bytes);
-    if (wrote < bytes.length) { if (fstatSync(fd).size === size + wrote) ftruncateSync(fd, size); throw new Error('The disk took only a part of the text.'); }
+    saveNote(id, { ...note, adding: true });
+    let wrote = 0;
+    try { wrote = writeSync(fd, bytes); } finally {
+      if (wrote < bytes.length) { if (wrote && fstatSync(fd).size === size + wrote) { ftruncateSync(fd, size); wrote = 0; } if (!wrote) saveNote(id, note); }
+    }
+    if (wrote < bytes.length) throw new Error('The disk took only a part of the text.');
     fsyncSync(fd);
-    return lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino ? { was: before, page: after } : 'again';
+    return lstatSync(note.path, { throwIfNoEntry: false })?.ino === ino ? { was, page: sha256(page, bytes) } : null;
   } finally { closeSync(fd); }
 }
 
 /** Decides about one held file; see the top of this file. What can't be decided yet is asked again by the next sweep. */
-function settle(id: string): void {
+function settle(id: string, writers: Writers): void {
   const note = readNote(id);
   if (!note) { const stat = lstatSync(noteFile(id), { throwIfNoEntry: false }); if (stat && Date.now() - stat.mtimeMs > GOING_ON_MS) remove(noteFile(id)); return; }
-  if (!note.placed && Date.now() - note.at < GOING_ON_MS) return;
   let fd: number;
   try { fd = openHeld(note.file); } catch (error) { if (codeOf(error) === 'ENOENT') return remove(noteFile(id)); throw error; }
   try {
-    const written = isWritten(fd, note), { hash, bytes } = hashDescriptor(fd);
+    const written = isWritten(fd, note, writers), { hash, bytes } = hashDescriptor(fd);
     const there = lstatSync(note.path, { throwIfNoEntry: false }), page = there?.isFile() ? hashFile(note.path) : null;
     if ([note.before, note.wrote, NOTHING, page].includes(hash)) return written ? undefined : finish(id, note);
     if (note.kept || written && Date.now() - fstatSync(fd).mtimeMs < PAUSE_MS) return;
@@ -280,9 +289,8 @@ function settle(id: string): void {
     if (length !== null) {
       const old = readRange(fd, 0, length), added = readRange(fd, length, bytes);
       if (sha256(old, added) !== hash) return;
-      const now = addText(id, note, old, added);
-      if (now === 'again') return;
-      if (now === 'unsure') return keep('page_changed');
+      const now = note.adding ? null : addText(id, note, old, added);
+      if (!now) return keep('maybe_added');
       // Only a page's file that holds nothing but gbrain's text and this program's may change places with what it writes next.
       return written ? saveNote(id, { ...note, adding: undefined, before: hash, size: bytes, wrote: now.was === note.wrote ? now.page : note.wrote }) : finish(id, note);
     }
@@ -297,6 +305,8 @@ const namesOf = (ending: string): string[] => {
   try { return readdirSync(notesDirectory()).filter(name => name.endsWith(ending)).map(name => name.slice(0, -ending.length)); } catch (error) { if (codeOf(error) === 'ENOENT') return []; throw error; }
 };
 const held = () => namesOf('.json');
+/** Whether a replacement is over, or was cut short long ago. Asked before `filesOpenToWrite`, whose answer holds only for files that nobody could open any more. */
+function isPlaced(id: string): boolean { try { const note = readNote(id); return !note || note.placed === true || Date.now() - note.at >= GOING_ON_MS; } catch { return true; } }
 let sweeping: Promise<void> | null = null;
 /** Brings late text back and deletes replaced files nobody can write into any more. Cheap when nothing is held; one file's trouble never stops the caller. */
 export function sweepReplacedFiles(): Promise<void> {
@@ -304,8 +314,9 @@ export function sweepReplacedFiles(): Promise<void> {
     const tell = (error: unknown) => console.error(`[gbrain] replaced files in ${notesDirectory()} are still held: ${(error as Error).message}`);
     try {
       for (const id of namesOf(LIST)) try { alone(() => takeOver(join(notesDirectory(), id + LIST))); } catch (error) { tell(error); }
-      for (const id of held()) {
-        try { const path = readNote(id)?.path; await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id))); } catch (error) { tell(error); }
+      const ready = held().filter(id => isPlaced(id)), writers = ready.length ? filesOpenToWrite() : null;
+      for (const id of ready) {
+        try { const path = readNote(id)?.path; await withFilesystemPublication(path ? [dirname(path)] : [], async () => alone(() => settle(id, writers))); } catch (error) { tell(error); }
         await new Promise(done => setImmediate(done));
       }
     } catch (error) { tell(error); }

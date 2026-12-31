@@ -93,8 +93,9 @@ that very moment, gbrain keeps that file and puts the text back by itself: added
 file, and a text you rewrote takes the place of what gbrain saved, which stays in the page's history. The next sync reads
 it like any other edit of yours.
 
-It can't do that when the page's file was changed again or deleted meanwhile. Then `gbrain doctor` (`late_text_kept`), the
-next save and the sync that found it name the page's file and the kept text. Compare the two, copy what you miss into the
+It can't do that when the page's file was changed again or deleted meanwhile, or when gbrain itself was stopped while it
+added the text. Then the next save and the sync that found it say so, and `gbrain doctor` (`late_text_kept`) on the
+machine that hosts the brain names the page's file and the kept text. Compare the two, copy what you miss into the
 page, and delete the kept file. That ends the notice. Kept text lies in gbrain's private folder on your machine: Git,
 search and other readers never see it.
 

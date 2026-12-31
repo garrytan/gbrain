@@ -5,6 +5,6 @@ important: data-loss
 
 ### Fixed
 - An editor or a script can write into a note's file in the very moment in which gbrain replaces or deletes it: for an agent's save, a sync, a delete, a repair or a Git pull. That text went into the old file and was gone. gbrain now keeps the old file until nobody writes into it any more, and brings the text back: added lines follow at the end of the note, and a note you rewrote wins over what gbrain had just saved, which stays in the note's history.
-- Where it can't be brought back by itself, because the note was changed again or deleted meanwhile, the text is kept in gbrain's private folder and never thrown away. The next save, the sync that found it and `gbrain doctor` name the place and what to do.
+- Where it can't be brought back by itself, because the note was changed again or deleted meanwhile, the text is kept in gbrain's private folder and never thrown away. The next save and the sync that found it say so, and `gbrain doctor` names the place and what to do.
 
 This was found by testing, not on a real brain. It applies to macOS and Linux; on Windows files are replaced as before.

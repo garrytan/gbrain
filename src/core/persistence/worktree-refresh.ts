@@ -1144,20 +1144,22 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
         if (!marked.length) throw refusal('refresh_source_changed', 'The refresh record was moved by recovery before the merge; nothing was merged.', `gbrain sources refresh ${sourceId} --resume`, row.id);
         const move = () => git(['-C', plan.root, ...FAST_FORWARD, '--no-edit', '--quiet', row.target_head], 120_000);
         const done = await inTurns(holdMovedPages(plan.root, row.target_head));
-        let merge = await move();
-        let after = await headOf(git, plan.root);
-        for (let attempt = 1; attempt < INDEX_LOCK_ATTEMPTS && merge.code !== 0 && after === row.old_head && INDEX_LOCKED.test(merge.stderr); attempt++) {
-          await new Promise(resolve => setTimeout(resolve, INDEX_LOCK_RETRY_MS * attempt));
+        let merge: Awaited<ReturnType<typeof move>>, after: string | null;
+        try {
           merge = await move();
           after = await headOf(git, plan.root);
-        }
-        const undo = merge.code !== 0 && after === row.old_head ? adoptSameContent(plan.root, merge.stderr, row.target_head) : null;
-        if (undo) {
-          merge = await move();
-          after = await headOf(git, plan.root);
-          if (merge.code !== 0 && after === row.old_head) undo();
-        }
-        await inTurns(done());
+          for (let attempt = 1; attempt < INDEX_LOCK_ATTEMPTS && merge.code !== 0 && after === row.old_head && INDEX_LOCKED.test(merge.stderr); attempt++) {
+            await new Promise(resolve => setTimeout(resolve, INDEX_LOCK_RETRY_MS * attempt));
+            merge = await move();
+            after = await headOf(git, plan.root);
+          }
+          const undo = merge.code !== 0 && after === row.old_head ? adoptSameContent(plan.root, merge.stderr, row.target_head) : null;
+          if (undo) {
+            merge = await move();
+            after = await headOf(git, plan.root);
+            if (merge.code !== 0 && after === row.old_head) undo();
+          }
+        } finally { await inTurns(done()); }
         if (merge.code !== 0 || after !== row.target_head) {
           const refused = merge.stderr.trim().split('\n')[0] || `exit ${merge.code}`;
           if (after === row.old_head && INDEX_LOCKED.test(merge.stderr)) await abort(engine, current, ['fenced'], opError('git_index_locked',
