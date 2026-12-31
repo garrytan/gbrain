@@ -241,6 +241,9 @@ export const CLAUDE_HOOK_DEFAULT_TIMEOUT_SECS: Record<ClaudeHookEvent, number> =
 export const GBRAIN_HOOK_MARKER_KEY = '_gbrain';
 export const GBRAIN_HOOK_MARKER_VALUE = 'bootstrap-v1';
 
+/** Marker VALUE of the per-turn rule hook (src/core/setup/turn-hook.ts), which yields at run time to any other gbrain prompt hook. */
+export const TURN_RULE_MARKER = 'turn-rule-v1';
+
 /**
  * Marker VALUE for harness-mode installs (`gbrain bootstrap harness`, #4043).
  * Same `_gbrain` key, distinct value: a box can carry a workspace bootstrap
