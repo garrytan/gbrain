@@ -746,11 +746,9 @@ export function isPrivatePageForCaller(page: { type?: string | null; frontmatter
  * the same source is private too, whatever its own field says. Summaries,
  * digests and reports written from finance-only or other private material
  * therefore stay behind the same boundary as their inputs. Only an explicitly
- * private input propagates; a missing input does not hide the page. An input a
- * rename moved is looked up at its new slug too (slug_aliases and
- * slug_rename_history, as for atoms and events), also once another page holds
- * the old slug. The named slugs are one array and each arm an index lookup, which
- * keeps the planner's cost under jit_above_cost.
+ * private input propagates; a missing input does not hide the page. Renamed inputs
+ * are found as for atoms and events. The named slugs are one array and each arm an
+ * index lookup, which keeps the planner's cost under jit_above_cost.
  */
 function declaredLineagePrivateSql(p: string): string {
   const privatePage = (slug: string) => `pages declared_origin WHERE declared_origin.source_id = ${p}.source_id
