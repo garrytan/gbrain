@@ -293,7 +293,7 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
     existingPath: async () => (existing = await contactPageRelPathByContactId(deps, c.resourceName)),
     owner: async (relPath) => {
       const owner = await contactOwner(deps, relPath, c.resourceName);
-      return (owner === null || owner === c.resourceName) && relPath !== existing && await isBesideContactPage(deps, slugifyPath(relPath), c.resourceName) ? `a page of somebody's own` : owner;
+      return existing && relPath !== existing && (owner === null || owner === c.resourceName) && await isBesideContactPage(deps, slugifyPath(relPath), c.resourceName) ? `a page of somebody's own` : owner;
     },
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)],
