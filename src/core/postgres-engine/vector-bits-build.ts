@@ -261,10 +261,15 @@ export async function noticeBitsBuildOnUpgrade(engine: BrainEngine, json: boolea
   }
 }
 
-/** Stops a running build, whoever started it: Postgres goes on with one whose process ended. The next engine start drops what is left. */
+/**
+ * Stops a running build, whoever started it: Postgres goes on with one whose process ended. A stop somebody
+ * asked for is no failed attempt. The next engine start drops what is left.
+ */
 export async function cancelBitsBuild(engine: BrainEngine): Promise<boolean> {
   if (!isPostgresEngineKind(engine.kind)) return false;
-  return (await engine.executeRaw(`SELECT pg_cancel_backend(pid) FROM pg_stat_progress_create_index WHERE datname = current_database() AND index_relid = to_regclass('${BITS_CHUNK_INDEX_NAME}')`)).length > 0;
+  const stopped = (await engine.executeRaw(`SELECT pg_cancel_backend(pid) FROM pg_stat_progress_create_index WHERE datname = current_database() AND index_relid = to_regclass('${BITS_CHUNK_INDEX_NAME}')`)).length > 0;
+  if (stopped) await engine.unsetConfig(VECTOR_BITS_STATE_KEY);
+  return stopped;
 }
 
 /**

@@ -284,6 +284,22 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
     await engine.unsetConfig(VECTOR_BITS_INDEX_KEY);
   }, 90_000);
 
+  test('stopping it with the setting is no failed attempt, however often', async () => {
+    for (let i = 0; i < 3; i++) {
+      let ended: Promise<unknown> | undefined;
+      await whileBuildWaits(async () => {
+        ended = advanceBitsIndexBuild(engine, AUTO).catch(error => error);
+        await until(building);
+        await runConfig(engine, ['set', VECTOR_BITS_INDEX_KEY, 'false']);
+      });
+      await ended;
+      expect(await engine.getConfig(VECTOR_BITS_STATE_KEY)).toBeNull();
+      await runConfig(engine, ['set', VECTOR_BITS_INDEX_KEY, 'true']);
+    }
+    expect(await advanceBitsIndexBuild(engine, AUTO)).toMatchObject({ status: 'ready', built: true });
+    await removed();
+  }, 60_000);
+
   test('turning the setting off stops a build whose process ended, and the next start drops what is left', async () => {
     await whileBuildWaits(async () => {
       expect(await Bun.spawn(['bun', 'test/helpers/bits-build-child.ts'], { env: { ...process.env, BITS_TEST_URL: databaseUrl }, stdout: 'ignore', stderr: 'ignore' }).exited).toBe(0);
@@ -291,6 +307,7 @@ const DATED: SearchOpts = { afterDate: '2000-01-01' };
       await runConfig(engine, ['set', VECTOR_BITS_INDEX_KEY, 'off']);
       await until(async () => !(await building()));
     });
+    expect(await engine.getConfig(VECTOR_BITS_STATE_KEY)).toBeNull();
     expect(await validity()).not.toBe(true);
     await dropZombieIndexes(engine);
     expect(await validity()).toBeNull();
