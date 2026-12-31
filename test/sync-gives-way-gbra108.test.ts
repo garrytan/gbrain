@@ -23,23 +23,25 @@ afterEach(() => _resetForegroundActivityForTests());
 
 /**
  * A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask. `longest` is the
- * CPU of its longest stretch between two pauses, so what else the test process runs during a pause does not count; `rested`
- * is the time in the pauses and `ticks` how often a 5 ms timer ran.
+ * CPU of its longest stretch between two pauses, so what else the test process runs during a pause does not count; `shortest`
+ * is the time of the shortest stretch that a pause ended, `rested` the time in the pauses and `ticks` how often a 5 ms timer ran.
  */
-async function loop(): Promise<{ longest: number; rested: number; ticks: number }> {
+async function loop(): Promise<{ longest: number; shortest: number; rested: number; ticks: number }> {
   const step = loopYield(), lag = watchLoopLag();
-  let since = threadCpuNow(), longest = 0, rested = 0;
+  let since = threadCpuNow(), began = performance.now(), longest = 0, shortest = Infinity, rested = 0;
   for (let i = 0; i < 100; i++) {
     if (step.over()) {
       longest = Math.max(longest, threadCpuNow() - since);
       const paused = performance.now();
+      shortest = Math.min(shortest, paused - began);
       await step.pause();
-      rested += performance.now() - paused;
+      began = performance.now();
+      rested += began - paused;
       since = threadCpuNow();
     }
     spinCpuMs(4);
   }
-  return { longest: Math.max(longest, threadCpuNow() - since), rested, ticks: lag.stop().ticks };
+  return { longest: Math.max(longest, threadCpuNow() - since), shortest, rested, ticks: lag.stop().ticks };
 }
 
 describe('the pace of a sync', () => {
@@ -58,7 +60,7 @@ describe('the pace of a sync', () => {
     expect(beside.ticks).toBeGreaterThan(50);
     done();
     const alone = await loop();
-    expect(alone.longest).toBeGreaterThan(beside.longest);
+    expect(alone.shortest).toBeGreaterThan(25);
     expect(alone.rested).toBeLessThan(beside.rested / 2);
   }, 60_000);
 
