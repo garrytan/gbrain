@@ -15,26 +15,17 @@ import { readShadowLevel, type ShadowLevel } from '../src/core/persistence/sync-
 import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
 import { loopYield } from '../src/core/persistence/sync-yield.ts';
 import { trackStdioToolCall } from '../src/mcp/server.ts';
-import { spinCpuMs } from './helpers/cpu-time.ts';
+import { spinCpuMs, watchLoopLag } from './helpers/cpu-time.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 afterEach(() => _resetForegroundActivityForTests());
 
-/**
- * A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask; `longest` is the most
- * entries it worked through without a pause. The CPU time between two turns would also count the runtime's garbage collection,
- * which takes 30 to 50 ms of this thread once the test files before this one filled the heap.
- */
+/** A loop of 100 entries of 4 ms each (thread CPU clocks tick in about 4 ms steps), as a sync's loops ask. */
 async function loop(): Promise<{ wall: number; longest: number }> {
-  const step = loopYield(), started = performance.now();
-  let longest = 0;
-  for (let i = 0, stretch = 0; i < 100; i++) {
-    if (step.over()) { await step.pause(); stretch = 0; }
-    spinCpuMs(4);
-    longest = Math.max(longest, ++stretch);
-  }
-  return { wall: performance.now() - started, longest };
+  const step = loopYield(), started = performance.now(), lag = watchLoopLag();
+  for (let i = 0; i < 100; i++) { if (step.over()) await step.pause(); spinCpuMs(4); }
+  return { wall: performance.now() - started, longest: lag.stop().maxLag };
 }
 
 describe('the pace of a sync', () => {
@@ -48,11 +39,11 @@ describe('the pace of a sync', () => {
   test('beside a request a loop works in short stretches and leaves most of the thread free', async () => {
     const done = beginForegroundRequest();
     const beside = await loop();
-    expect(beside.longest).toBeLessThanOrEqual(3);
+    expect(beside.longest).toBeLessThan(25);
     expect(beside.wall).toBeGreaterThan(1_200);
     done();
     const alone = await loop();
-    expect(alone.longest).toBeGreaterThan(3);
+    expect(alone.longest).toBeGreaterThan(25);
     expect(alone.wall).toBeLessThan(beside.wall / 2);
   }, 60_000);
 
