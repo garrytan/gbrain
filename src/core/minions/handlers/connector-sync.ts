@@ -8,7 +8,7 @@
  * submit this job.
  *
  * Copies the embed-backfill skeleton: strict param parse, per-provider
- * single-flight DB lock (already_in_progress on contention, never a throw),
+ * single-flight DB lock (already_in_progress on contention; an explicit job waits its turn instead),
  * signal threading, progress → job.updateProgress, terminal auth/forbidden
  * returned (NOT thrown — a retry can't fix a dead cookie), lock released in
  * finally. Registered via registerBuiltinJob (in GATEWAY_REFRESH_JOB_NAMES):
@@ -17,6 +17,7 @@
  * refresh matters on a worker booted before `config set`.
  */
 
+import { JobDeferredError } from '../errors.ts';
 import { tryAcquireDbLock } from '../../db-lock.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext } from '../types.ts';
@@ -72,6 +73,8 @@ export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyn
     const params = parseParams(job.data);
     const lock = await tryAcquireDbLock(engine, connectorSyncLockId(params.provider), CONNECTOR_SYNC_LOCK_TTL_MIN);
     if (!lock) {
+      // A sync someone asked for keeps its own options (all chats, embeddings), which the running one may not have.
+      if (params.explicit) throw new JobDeferredError('connector_sync_running', `Another ${params.provider} sync is running; this one starts after it.`, 60_000);
       return { status: 'already_in_progress', provider: params.provider };
     }
     try {
