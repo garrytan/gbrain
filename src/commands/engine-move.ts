@@ -7,6 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { engineProgram } from '../core/rust-next/program.ts';
 import { archiveState } from '../cli/rust-next/archive.ts';
 import { returnChats, takeChats } from '../cli/rust-next/chosen-chats.ts';
@@ -202,9 +203,9 @@ async function firstTried(engine: BrainEngine, dir: string): Promise<string> {
   try {
     const was = JSON.parse(readFileSync(path, 'utf8')) as { to: string; began: string; at: number };
     if (was.to === dir && Date.now() - was.at < A_DAY) return was.began;
-  } catch { /* the first try */ }
+  } catch { /* silent-read-ok: without the file, or with a broken one, this is the first try */ }
   const [{ now: began }] = await engine.executeRaw<{ now: string }>('SELECT now()::text AS now') as [{ now: string }];
-  writeFileSync(path, JSON.stringify({ to: dir, began, at: Date.now() }), { mode: 0o600 });
+  atomicWriteFileSync(path, JSON.stringify({ to: dir, began, at: Date.now() }), { mode: 0o600 });
   return began;
 }
 
