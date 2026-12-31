@@ -775,11 +775,12 @@ test('a brain that somebody went back from says what opens one again, while conf
   mkdirSync(left);
   writeFileSync(join(left, 'engine'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   config({ database_path: left, rust_next_bin: join(left, 'engine') });
-  for (const [name, what] of [['moved-back.json', 'If gbrain engine back isn\'t running now, run it again'], ['given-up.json', `delete ${join(left, 'given-up.json')}`]] as const) {
+  for (const [name, what] of [['moved-back.json', 'If gbrain engine back stopped before its end, run it again'], ['given-up.json', `delete ${join(left, 'given-up.json')}`]] as const) {
     writeFileSync(join(left, name), '{}');
     const { err, code } = await gbrain(['query', 'kettle', '--json']);
     expect([code === 0, err]).toEqual([false, expect.stringContaining(what)]);
     expect(err).toContain('nothing is read or saved in it');
+    expect(err).toContain('the brain that is in use there');
     rmSync(join(left, name));
   }
 }, 30_000);
