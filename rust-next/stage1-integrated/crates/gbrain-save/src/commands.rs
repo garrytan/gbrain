@@ -1050,7 +1050,23 @@ impl Ask<'_> {
             _ => "committed",
         }
         .into();
-        out["persistence"] = self.in_git(&known.source, &known.state);
+        // The page that the answer names can have stayed here while Git gets the others. A brain that was made again names none.
+        let half = match known.state {
+            State::Waiting(_) | State::InGit { .. } | State::Over => {
+                self.host.known(&format!("{}:private", known.id))?
+            }
+            _ => None,
+        };
+        let page = out["page"].as_str();
+        let here = half.filter(|h| match page.map(|p| self.host.path(&known.source, p)) {
+            Some(Ok(path)) => (h.save.iter()).any(|s| s.files.iter().any(|f| f.path == path)),
+            _ => out["status"] == "already_saved",
+        });
+        let kept = page.map_or("A part of this".to_owned(), |p| format!("The page {p}"));
+        out["persistence"] = self.in_git(&known.source, here.as_ref().map_or(&known.state, |h| &h.state));
+        if here.is_some_and(|h| h.state == State::Private) {
+            out["persistence"]["git_reason"] = format!("{kept} is kept on this machine and in no commit. What this changed on other pages goes into Git.").into();
+        }
         Ok(out)
     }
 
