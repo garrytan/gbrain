@@ -79,7 +79,7 @@ describe('the statement', () => {
   test('a filtered walk over the bits takes one quick look, then its whole window', async () => {
     const windows = async (bitsWalk: boolean) => {
       const seen: number[] = [];
-      await searchFilteredWalk({ filterShare: 0.04, innerLimit: 500, bitsWalk }, 5, async (attempt: VectorPoolAttempt) => { seen.push(attempt.innerLimit); return { rows: Array.from({ length: 5 }, () => ({})), pool: attempt.innerLimit }; });
+      await searchFilteredWalk({ filterShare: 0.04, innerLimit: 500, bitsWalk }, 5, async (attempt: VectorPoolAttempt) => { seen.push(attempt.innerLimit); return { rows: Array.from({ length: 5 }, () => ({})), candidatePool: attempt.innerLimit }; });
       return seen;
     };
     expect(await windows(true)).toEqual([20, 500]);
