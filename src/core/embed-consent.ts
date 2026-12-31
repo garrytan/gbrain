@@ -35,7 +35,7 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { embeddablePageFilter } from './page-size-policy.ts';
 import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
-import { RELEASED_REASON } from './page-embedding-budget.ts';
+import { RELEASED_REASON, RELEASE_STARTED_REASON } from './page-embedding-budget.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.ts';
 import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
@@ -144,10 +144,11 @@ async function staleTextFilter(engine: BrainEngine, scope: EmbedBackfillScope, p
 
 /**
  * A page the stale run opened already passed the amount that needs no question (embedding-release.ts), so `--stale` does
- * not ask about it again: asking here would stop a scheduled run, new notes included. That ends a week after the page was
- * last opened or embedded.
+ * not ask about it again: asking here would stop a scheduled run, new notes included. That holds only for what already
+ * waited when it opened, or when a run last began to embed it (`waited`): text added since, and a vector to be made again,
+ * count like any other.
  */
-const RELEASED_PAGE = `EXISTS (SELECT 1 FROM page_embedding_budget b WHERE b.page_id = p.id AND b.state = 'open' AND b.reason = '${RELEASED_REASON}' AND b.updated_at > now() - interval '7 days')`;
+const releasedSql = (waited: string) => `EXISTS (SELECT 1 FROM page_embedding_budget b WHERE b.page_id = p.id AND b.state = 'open' AND b.reason IN ('${RELEASED_REASON}', '${RELEASE_STARTED_REASON}') AND ${waited} <= b.updated_at)`;
 
 /** The pages the run sends: never one marked `embed_skip`, and a held one only with `--held`. */
 function sentPageFilter(scope: EmbedBackfillScope): string {
@@ -159,15 +160,16 @@ async function textWork(engine: BrainEngine, scope: EmbedBackfillScope, saved: E
   const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
   const chunkParams: unknown[] = [...params];
   const picked = scope.all ? ` AND ${chunkGenerationFilter('p', 'c')} AND ${sentPageFilter(scope)}` : await staleTextFilter(engine, scope, chunkParams);
+  const column = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name);
   const chunks = saved ? await readEmbedAllRemainingText(engine, saved, scope.sourceId) : await engine.executeRaw<EmbedAllTextRow>(
     `SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
-        COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable, ${RELEASED_PAGE} AS released
+        COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable, c.${column} IS NULL AND ${releasedSql('c.embedding_pending_since')} AS released
       FROM content_chunks c JOIN pages p ON p.id = c.page_id
       WHERE p.deleted_at IS NULL${picked}${bySource}
-      GROUP BY p.id, p.title, p.contextual_retrieval_mode`, chunkParams);
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode, released`, chunkParams);
   const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string; released: number | string }>(
     `SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(p.body_bytes, length(p.compiled_truth) + length(p.timeline))), 0)::bigint AS chars,
-        COALESCE(SUM(COALESCE(p.body_bytes, length(p.compiled_truth) + length(p.timeline))) FILTER (WHERE ${RELEASED_PAGE}), 0)::bigint AS released FROM pages p
+        COALESCE(SUM(COALESCE(p.body_bytes, length(p.compiled_truth) + length(p.timeline))) FILTER (WHERE ${releasedSql('p.updated_at')}), 0)::bigint AS released FROM pages p
       WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id) AND ${sentPageFilter(scope)}${bySource}`, params);
   const charsOf = (rows: typeof chunks) => rows.reduce((sum, row) => {
     const prefix = row.mode && modeRequiresWrapper(row.mode) ? buildContextualPrefix(row.title ?? '', null) : null;

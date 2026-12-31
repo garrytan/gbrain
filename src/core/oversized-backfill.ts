@@ -9,8 +9,7 @@
  * limit (embedding-release.ts); this pass does it at once for every page:
  *
  * - A page that has its chunks only loses the marker and its
- *   `content_flag: oversized`, in place, and no file is written. One whose last
- *   save sync has not recorded is rewritten like a chunkless page.
+ *   `content_flag: oversized`, in place, and no file is written.
  * - A chunkless page is rewritten through the normal write path (the canonical
  *   owner on a managed brain, exactly like `gbrain quarantine clear`) with a
  *   forced re-chunk: import returns early on an unchanged content hash, so it
@@ -87,8 +86,7 @@ export interface OversizedBackfillReceipt {
   approvals: string[];
 }
 
-interface PageRef { id: number; slug: string; source_id: string }
-interface Candidate extends PageRef { bytes: number; chunked: boolean; held: boolean }
+interface Candidate { id: number; slug: string; source_id: string; bytes: number; chunked: boolean; held: boolean }
 
 async function listCandidates(engine: BrainEngine, block: number, opts: { sourceId?: string; afterId: number; limit: number }): Promise<Candidate[]> {
   const params: unknown[] = [block, opts.afterId, opts.limit];
@@ -109,27 +107,26 @@ async function countMarked(engine: BrainEngine, block: number, sourceId: string 
   return { candidates: Number(row?.candidates ?? 0), over: Number(row?.over ?? 0) };
 }
 
-/** Takes the size-gate markers off a page under the block; a chunkless page is rewritten re-chunked with no embedding, over the block with the markers kept. */
-async function reindexPage(engine: BrainEngine, page: Candidate, managed: boolean, block: number): Promise<void> {
+/** Takes the size-gate markers off a page under the block; a chunkless page is rewritten re-chunked with no embedding, over the block with the markers kept. False while the page's file is still being published. */
+async function reindexPage(engine: BrainEngine, page: Candidate, managed: boolean, block: number): Promise<boolean> {
   const overBlock = page.bytes > block;
-  if (page.chunked && !overBlock && (await engine.transaction(tx => clearOutdatedSizeMarks(tx, [page], block))).length) return;
-  await rewriteFromSnapshot(engine, page, managed, overBlock);
-}
-
-async function rewriteFromSnapshot(engine: BrainEngine, page: PageRef, managed: boolean, overBlock: boolean): Promise<void> {
+  if (page.chunked && !overBlock) {
+    return (await engine.transaction(tx => clearOutdatedSizeMarks(tx, [page], block))).length > 0;
+  }
   // Every candidate is within the single-string ceiling, so a segmented body is read back whole and rewritten through the segmented write path.
   const snapshot = await materializedSnapshot(engine, await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }));
-  if (!snapshot || snapshot.page.id !== page.id) return;
+  if (!snapshot || snapshot.page.id !== page.id) return true;
   const fm = { ...((snapshot.page.frontmatter ?? {}) as Record<string, unknown>) };
-  if ((fm[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason !== 'oversized') return;
+  if ((fm[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason !== 'oversized') return true;
   if (!overBlock) {
     delete fm[EMBED_SKIP_KEY];
     if ((fm[CONTENT_FLAG_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') delete fm[CONTENT_FLAG_KEY];
   }
   await rewritePage(engine, page, snapshot, fm, managed);
+  return true;
 }
 
-async function rewritePage(engine: BrainEngine, page: PageRef, snapshot: NonNullable<Awaited<ReturnType<typeof materializedSnapshot>>>, fm: Record<string, unknown>, managed: boolean): Promise<void> {
+async function rewritePage(engine: BrainEngine, page: Candidate, snapshot: NonNullable<Awaited<ReturnType<typeof materializedSnapshot>>>, fm: Record<string, unknown>, managed: boolean): Promise<void> {
   const markdown = serializeMarkdown(fm, snapshot.page.compiled_truth ?? '', snapshot.page.timeline ?? '', {
     type: (snapshot.page.type as PageType) ?? 'note', title: snapshot.page.title ?? '', tags: snapshot.tags,
   });
@@ -145,34 +142,7 @@ async function rewritePage(engine: BrainEngine, page: PageRef, snapshot: NonNull
   const ctx = { engine, config, remote: false, dryRun: false, sourceId: page.source_id, writeWaitMs: resolveCliWriteWaitMs({ config }),
     logger: { info: () => {}, warn: (m: string) => console.error(m), error: (m: string) => console.error(m) } } as unknown as OperationContext;
   await submitPageMutation(ctx, { operation: 'put_page', managedFileImport: true, params: { slug: page.slug, source_id: page.source_id, content: markdown,
-    kind: 'managed_quarantine_clear', expected_revision: snapshot.revision, request_id: randomUUID(), ...(author ? { content_author: author } : {}) } });
-}
-
-const SAVES_PER_RUN = 20;
-
-/**
- * For the stale run: takes the outdated mark off pages that `clearOutdatedSizeMarks` leaves alone, by saving them again
- * without it. The save carries its own proof that page and file agree, so a file Git doesn't hold yet is no obstacle, and
- * it is refused when the file was edited since. Each page is tried once a day. Returns how many it saved.
- */
-export async function saveWithoutSizeMark(engine: BrainEngine, pages: readonly PageRef[]): Promise<number> {
-  const managed = await managedPersistenceEnabled(engine);
-  let saved = 0, tried = 0;
-  for (const page of pages) {
-    if (tried >= SAVES_PER_RUN) break;
-    const [recent] = await engine.executeRaw(`SELECT 1 AS n FROM persistence_requests WHERE source_id = $1 AND slug = $2 AND created_at > now() - interval '1 day'
-      AND intent->>'kind' = 'managed_quarantine_clear' LIMIT 1`, [page.source_id, page.slug]);
-    if (recent) continue;
-    tried++;
-    try {
-      await rewriteFromSnapshot(engine, page, managed, false);
-      await queueUnmarkedPages(engine, [page.id]);
-      saved++;
-    } catch (error) {
-      process.stderr.write(`[embed] ${page.source_id}/${page.slug} keeps an old size mark: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 300)}\n`);
-    }
-  }
-  return saved;
+    kind: 'managed_quarantine_clear', defer_embedding: true, expected_revision: snapshot.revision, request_id: randomUUID(), ...(author ? { content_author: author } : {}) } });
 }
 
 export async function runOversizedBackfill(engine: BrainEngine, opts: {
@@ -212,7 +182,7 @@ export async function runOversizedBackfill(engine: BrainEngine, opts: {
         continue;
       }
       try {
-        await reindexPage(engine, page, managed, block);
+        if (!await reindexPage(engine, page, managed, block)) continue;
         receipt.reindexed++;
         if (overBlock) { receipt.rechunked_over_block++; continue; }
         touched.push(page.id);

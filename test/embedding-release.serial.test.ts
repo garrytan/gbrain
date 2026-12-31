@@ -485,43 +485,51 @@ describe('a brain that writes files', () => {
         const sync = () => performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true } as never);
         await sync();
         await engine.setConfig('content_sanity.bytes_block', '500');
-        for (const slug of ['notes/saved', 'notes/edited']) await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(),
+        for (const slug of ['notes/saved', 'notes/edited', 'notes/off']) await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: crypto.randomUUID(),
           content: `---\ntype: note\ntitle: Saved\n---\n\n${'alice-example met acme-example. '.repeat(60)}\n\n${slug}\n` } });
         await settleManagedGitEffects(engine);
         await sync();
         await engine.unsetConfig('content_sanity.bytes_block');
-        const file = join(root, 'notes', 'saved.md'), edited = join(root, 'notes', 'edited.md');
+        const file = (name: string) => join(root, 'notes', `${name}.md`);
         expect(git(root, 'status', '--porcelain')).toContain('?? notes/');
-        expect(await waiting(engine)).toEqual(['notes/edited', 'notes/first', 'notes/saved']);
-        appendFileSync(edited, '\nA local edit.\n');
-        const body = (text: string) => text.slice(text.indexOf('\n---\n', 4)), before = readFileSync(file, 'utf8');
-        expect(before).toContain('embed_skip');
+        expect(await waiting(engine)).toEqual(['notes/edited', 'notes/first', 'notes/off', 'notes/saved']);
+        appendFileSync(file('edited'), '\nA local edit.\n');
+        const [off] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'notes/off'");
+        await holdPaidCallsOffPage(engine, [off!.id]);
+        const files = () => ['edited', 'off', 'saved'].map(name => readFileSync(file(name), 'utf8'));
+        const rows = () => engine.executeRaw(`SELECT slug, trust_tier, write_origin, content_author, revision_write_request_id::text, revision_principal_kind, revision_principal_id, updated_at::text, compiled_truth,
+          (SELECT count(*)::int FROM persistence_requests) AS requests FROM pages ORDER BY slug`);
+        const before = { files: files(), rows: await rows() };
+        expect(before.files[2]).toContain('embed_skip');
 
         if (how === 'reindex --oversized') {
-          const receipt = await runOversizedBackfill(engine);
-          expect({ reindexed: receipt.reindexed, failed: receipt.failed.map(page => page.slug), remaining: receipt.remaining }).toEqual({ reindexed: 1, failed: ['notes/edited'], remaining: 1 });
+          expect(await runOversizedBackfill(engine)).toMatchObject({ reindexed: 3, failed: [], remaining: 0 });
+          expect(sent).toEqual([]);
         }
         await stale(engine);
-        await stale(engine);
-        expect(await waiting(engine)).toEqual(['notes/edited']);
-        expect(readFileSync(file, 'utf8')).not.toContain('embed_skip');
-        expect(body(readFileSync(file, 'utf8'))).toBe(body(before));
-        expect(readFileSync(edited, 'utf8')).toContain('A local edit.');
-        const requests = () => engine.executeRaw<{ slug: string; n: number }>("SELECT slug, count(*)::int AS n FROM persistence_requests WHERE intent->>'kind' = 'managed_quarantine_clear' GROUP BY slug ORDER BY slug");
-        const asked = await requests();
-        await stale(engine);
-        expect(await requests()).toEqual(asked);
+        expect(await waiting(engine)).toEqual(['notes/off']);
+        expect(await engine.executeRaw("SELECT slug FROM pages WHERE frontmatter ? 'embed_skip'")).toEqual([]);
+        expect(await engine.executeRaw('SELECT state, reason FROM page_embedding_budget WHERE page_id = $1', [off!.id])).toEqual([{ state: 'held', reason: 'paid_calls_off' }]);
+        expect({ files: files(), rows: (await rows()).filter(row => row.slug !== 'notes/first') }).toEqual({ files: before.files, rows: before.rows.filter(row => row.slug !== 'notes/first') });
 
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'notes/saved', request_id: crypto.randomUUID(), expected_revision: (await engine.readPageSnapshot('notes/saved', { sourceId: 'default' }))!.revision, content: '---\ntype: note\ntitle: Saved\n---\n\nSaved again.\n' } });
+        await settleManagedGitEffects(engine);
+        expect(readFileSync(file('saved'), 'utf8')).toContain('Saved again.');
+        await sync();
         git(root, 'add', '-A');
         git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qm', 'saved');
         await sync();
-        appendFileSync(file, '\nA later edit.\n');
+        appendFileSync(file('off'), '\nA later edit.\n');
         git(root, '-c', 'user.name=E', '-c', 'user.email=e@e.invalid', 'commit', '-qam', 'edit');
         await sync();
+        const body = async (slug: string) => (await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [slug]))[0]!.body;
+        expect(await body('notes/edited')).toContain('A local edit.');
+        expect(await body('notes/off')).toContain('A later edit.');
+        expect(await body('notes/saved')).toContain('Saved again.');
+        expect(readFileSync(file('off'), 'utf8')).toContain('A later edit.');
         await stale(engine);
-        expect((await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug = 'notes/saved'"))[0]!.body).toContain('A later edit.');
-        expect((await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE slug = 'notes/edited'"))[0]!.body).toContain('A local edit.');
-        expect(await waiting(engine)).toEqual([]);
+        await stale(engine);
+        expect((await waiting(engine)).filter(slug => slug !== 'notes/off')).toEqual([]);
       }, { ...(databaseUrl && { databaseUrl }), setup: ({ root }) => {
         git(root, 'init', '-q');
         mkdirSync(join(root, 'notes'));

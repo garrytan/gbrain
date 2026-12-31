@@ -132,6 +132,8 @@ export const AMOUNT_HOLD_REASONS: readonly string[] = ['upgrade_backfill', 'arch
 export const RELEASABLE_HOLD_REASONS: readonly string[] = [...AMOUNT_HOLD_REASONS, OPEN_DAY_HOLD_REASON];
 /** The reason on the `open` row of a page a stale run opened (embedding-release.ts). */
 export const RELEASED_REASON = 'released';
+/** The same row once a run has begun to embed the page (engine-sql/page-embedding-budget.ts). */
+export const RELEASE_STARTED_REASON = 'release_started';
 
 /**
  * GST-2768: holds that apply to a page of any size. A small page is otherwise unmetered, so the conversation archive's

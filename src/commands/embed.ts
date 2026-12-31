@@ -1375,7 +1375,7 @@ async function embedAll(
       if (dryRun || isAborted(signal) || result.reason || staleOpts?.waiting === 'leave' || (staleOpts?.waiting && staleOpts.imagesFollow)) return;
       const release = await releaseForStaleRun(engine, { sourceId, assertOwned: staleOpts?.assertOwned });
       const failed = result.failures - archived.reported > failures;
-      if ((!release.pages && !release.saved) || staleOpts?.waiting || failed || isAborted(signal) || (budgetMs !== null && Date.now() >= startedAt + budgetMs)) return;
+      if (!release.pages || staleOpts?.waiting || failed || isAborted(signal) || (budgetMs !== null && Date.now() >= startedAt + budgetMs)) return;
     }
   }
 

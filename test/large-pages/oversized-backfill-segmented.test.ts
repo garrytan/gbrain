@@ -74,7 +74,7 @@ for (const [shape, slug] of [['with no chunks', 'notes/backfill'], ['with chunks
     expect(after.body.compiled_truth).toBe(parseMarkdown(content, `${slug}.md`).compiled_truth);
     expect(after.page.content_hash).toBe(after.hash);
     expect(after.page.text_projection_revision).toBe(after.page.knowledge_revision);
-    expect(await engine.executeRaw('SELECT state FROM page_embedding_budget WHERE page_id=$1', [after.page.id])).toEqual([]);
+    expect(await engine.executeRaw('SELECT state FROM page_embedding_budget WHERE page_id=$1', [after.page.id])).toEqual([{ state: 'open' }]);
     expect((await engine.getChunks(slug)).length).toBeGreaterThan(100);
     expect((await engine.searchKeyword(NEEDLE, { limit: 10 })).map(hit => hit.slug)).toContain(slug);
     expect(await runOversizedBackfill(engine, { dryRun: true })).toMatchObject({ candidates: 0, over_block: 0 });

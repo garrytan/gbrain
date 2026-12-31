@@ -322,6 +322,31 @@ describe('gbrain embed', () => {
     }, 120_000);
   }
 
+  test('what was not waiting when the page opened counts again: another model, and text added later', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect([await nightly(), await nightly()]).toEqual([WAITS, EMBEDDED]);
+    await engine.executeRaw("UPDATE pages SET embedding_signature = 'other:model:3' WHERE slug = 'chats/long'");
+    await engine.executeRaw("UPDATE content_chunks SET model = 'other-model' WHERE page_id = (SELECT id FROM pages WHERE slug = 'chats/long')");
+    expect((await nightly()).exit).toBe('3');
+
+    await engine.executeRaw('DELETE FROM pages');
+    const grown = await longPage({ hold: true });
+    expect(await grown.nightly()).toEqual(WAITS);
+    await importFromContent(engine, 'chats/long', `---\ntype: note\ntitle: Long\n---\n# Long\n\n${'charlie-example met widget-co. '.repeat(250)}\n`, { noEmbed: true });
+    expect((await grown.nightly()).exit).toBe('3');
+  }, 120_000);
+
+  test('a page whose embedding failed, or that waited for weeks after it opened, does not stop the next nights', async () => {
+    const { nightly } = await longPage({ hold: true });
+    expect(await nightly()).toEqual(WAITS);
+    const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = 'chats/long'");
+    await engine.executeRaw("UPDATE content_chunks SET embedding_pending_since = embedding_pending_since - interval '20 days' WHERE page_id = $1", [page!.id]);
+    await engine.executeRaw("UPDATE page_embedding_budget SET updated_at = updated_at - interval '19 days' WHERE page_id = $1", [page!.id]);
+    const started = await engine.reservePageEmbedding(page!.id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature: null, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    expect(started.kind).toBe('grant');
+    expect(await nightly()).toEqual(EMBEDDED);
+  }, 120_000);
+
   test('the same after gbrain reindex --oversized', async () => {
     const { nightly, missing } = await longPage({ mark: true });
     expect((await runOversizedBackfill(engine)).reindexed).toBe(1);

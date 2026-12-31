@@ -8,10 +8,9 @@
  * (`gbrain embed --stale`, the cycle's and the maintenance embed step, the embed-backfill job) calls
  * `releaseWaitingEmbeddings` once its own queue is empty:
  *
- * - The outdated mark is taken off in the database. It is database state, never written to a file, so no file is
- *   rewritten and nothing is committed; the content hash leaves it out, and `updated_at` stays, because the page was not
- *   edited. The exception is a page whose last save sync has not recorded: it is saved again without the mark
- *   (`saveWithoutSizeMark`). A mark for any other reason, and one on a page over the limit, stays.
+ * - The outdated mark is taken off in the database only: no file is rewritten and nothing is committed; the content hash
+ *   leaves it out, and `updated_at` stays, because the page was not edited. A mark for any other reason, and one on a
+ *   page over the limit, stays.
  * - A page that lost its mark opens whatever it costs, except when the owner set `sync.cost_gate_min_usd`: then it
  *   counts like an approval hold (`queueUnmarkedPages`).
  * - The approval holds open always under `spend.posture tokenmax` and with a provider that bills nothing. Otherwise they
@@ -43,8 +42,8 @@ import { effectiveBytesBlock } from './import-screen.ts';
 import { AMOUNT_HOLD_REASONS, OLD_SIZE_MARK_HOLD, OPEN_DAY_HOLD_REASON, RELEASABLE_HOLD_REASONS, RELEASED_REASON } from './page-embedding-budget.ts';
 import { pageBodyBytesSql } from './page-size-policy.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
-import { maintenanceAttribution } from './persistence/attribution.ts';
-import { withCoordinatedWrite, withTrustKeep, withWriteAttribution } from './persistence/context.ts';
+import { maintenanceAttribution, type WriteAttribution } from './persistence/attribution.ts';
+import { setMemberAttribution, withCoordinatedWrite, withTrustKeep, withWriteAttribution } from './persistence/context.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './persistence/sync-holds.ts';
 import { CONTENT_FLAG_KEY } from './quarantine.ts';
@@ -78,10 +77,6 @@ export interface EmbeddingRelease {
   est_usd: number;
   /** Outdated size marks taken off, a page that stays held included. */
   marks: number;
-  /** Pages that keep an outdated mark here, because sync has not recorded their last save. */
-  unrecorded: Array<{ id: number; slug: string; source_id: string }>;
-  /** Pages the stale run saved again without the mark. */
-  saved?: number;
   /** What still needs the user's yes, or null. */
   ask: ReleaseAsk | null;
 }
@@ -89,7 +84,7 @@ export interface ReleaseAsk { pages: number; passages: number; est_usd: number |
 
 interface Waiting { id: number; source_id: string; slug: string; marked: boolean; hold: string | null; limited: boolean; aged: boolean; chunks: number; chars: number }
 
-const NOTHING: EmbeddingRelease = { pages: 0, passages: 0, est_usd: 0, marks: 0, unrecorded: [], ask: null };
+const NOTHING: EmbeddingRelease = { pages: 0, passages: 0, est_usd: 0, marks: 0, ask: null };
 
 async function readWaiting(tx: BrainEngine, block: number, column: string): Promise<Waiting[]> {
   const rows = await tx.executeRaw<Waiting>(`WITH waiting AS (
@@ -123,9 +118,11 @@ async function readOpened(tx: BrainEngine, column: string): Promise<number> {
 /**
  * Takes the outdated size mark off these pages and keeps them searchable: a sealed page with chunks is sealed again,
  * because its text is the same. One with no chunks stays unsealed, so the chunkless-page safety net chunks it. Returns
- * the ids it changed; a page that changed since it was listed keeps its mark. So does one whose last save sync has not
- * recorded yet: the change would drop the only proof that the page and its file agree. Such a page is saved again
- * instead (`saveWithoutSizeMark`).
+ * the ids it changed; a page that changed since it was listed keeps its mark.
+ *
+ * What proves that the page and its file agree moves to the new revision: sync's record of the import, or, while sync has
+ * none (a saved file Git doesn't hold yet), the request that wrote the page and its Git effect. Without it a later edit of
+ * the file reads as an edit on both sides. A page whose file is still being published keeps its mark until the next run.
  */
 export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArray<{ id: number; source_id: string; slug: string }>, block: number): Promise<number[]> {
   if (!pages.length) return [];
@@ -135,28 +132,38 @@ export async function clearOutdatedSizeMarks(tx: BrainEngine, pages: ReadonlyArr
   const write = () => withTrustKeep(tx, ['pages'], async () => {
     await tx.lockPageKeys(pages.map(page => ({ sourceId: page.source_id, slug: page.slug })));
     const ids = pages.map(page => page.id);
-    const listed = await tx.executeRaw<{ id: number; revision: string; sealed: boolean; source_id: string; incarnation: string; request: string | null; source_path: string | null; recorded: boolean }>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
+    const listed = await tx.executeRaw<{ id: number; revision: string; sealed: boolean; source_id: string; incarnation: string; request: string | null; source_path: string | null; recorded: boolean; writer_kind: string | null; writer_id: string | null; publishing: boolean }>(`-- chunk-visibility-ok: asks only whether the page has any chunk, never reads one
       SELECT p.id::int AS id, p.knowledge_revision::text AS revision, p.source_id, s.incarnation::text AS incarnation, p.revision_write_request_id::text AS request, p.source_path,
+        p.revision_principal_kind AS writer_kind, p.revision_principal_id AS writer_id,
+        EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id = p.revision_write_request_id AND e.kind = 'git' AND e.state IN ('queued', 'running')) AS publishing,
         EXISTS (SELECT 1 FROM op_checkpoints o WHERE o.op = $3 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = p.knowledge_revision::text) AS recorded,
         ((p.text_projection_revision = p.knowledge_revision) IS TRUE AND EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)) AS sealed
       FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = ANY($1::int[]) AND p.deleted_at IS NULL AND ${outdatedSizeMarkSql('p', '$2')}`, [ids, block, SYNC_IMPORT_PROVENANCE_OP]);
-    const unrecorded = new Set<number>();
+    const attested = new Set<number>();
     for (const { source_id, incarnation } of new Map(listed.map(row => [row.source_id, row])).values()) {
-      const rows = listed.filter(row => row.source_id === source_id && row.request && !row.recorded).map(row => ({ pageId: row.id, requestId: row.request, revision: row.revision, sourcePath: row.source_path }));
-      if (rows.length) for (const page of await readRevisionAttestations(tx, source_id, incarnation, rows)) if (page.arm1 || page.attested_hash) unrecorded.add(Number(page.page_id));
+      const rows = listed.filter(row => row.source_id === source_id && row.request && !row.recorded && !row.publishing).map(row => ({ pageId: row.id, requestId: row.request, revision: row.revision, sourcePath: row.source_path }));
+      if (rows.length) for (const page of await readRevisionAttestations(tx, source_id, incarnation, rows)) if (page.arm1 || page.attested_hash) attested.add(Number(page.page_id));
     }
-    const before = listed.filter(row => !unrecorded.has(row.id));
+    const before = listed.filter(row => row.recorded || !row.publishing);
     const found = before.map(row => row.id), changed = JSON.stringify(before.map(({ id, revision }) => ({ id, revision })));
     if (!found.length) return found;
-    await tx.executeRaw(`UPDATE pages p SET frontmatter = CASE WHEN p.frontmatter->'${CONTENT_FLAG_KEY}'->>'reason' = 'oversized'
+    const takeOff = (ids: number[]) => tx.executeRaw(`UPDATE pages p SET frontmatter = CASE WHEN p.frontmatter->'${CONTENT_FLAG_KEY}'->>'reason' = 'oversized'
         THEN p.frontmatter - '${EMBED_SKIP_KEY}' - '${CONTENT_FLAG_KEY}' ELSE p.frontmatter - '${EMBED_SKIP_KEY}' END,
-      content_author = p.content_author, content_author_hash = p.content_author_hash WHERE p.id = ANY($1::int[])`, [found]);
+      content_author = p.content_author, content_author_hash = p.content_author_hash WHERE p.id = ANY($1::int[])`, [ids]);
+    for (const row of before.filter(row => attested.has(row.id))) {
+      await setMemberAttribution(tx, { requestId: row.request, principal: { kind: row.writer_kind ?? '', id: row.writer_id ?? '' } } as WriteAttribution);
+      await takeOff([row.id]);
+      await tx.executeRaw(`UPDATE persistence_effects e SET revision = p.knowledge_revision FROM pages p
+        WHERE p.id = $1 AND e.request_id = $2::uuid AND e.kind = 'git' AND e.revision = $3::uuid AND set_config('gbrain.persistence_protocol','2',true)='2'`, [row.id, row.request, row.revision]);
+    }
+    if (attested.size) await setMemberAttribution(tx, attribution);
+    const rest = found.filter(id => !attested.has(id));
+    if (rest.length) await takeOff(rest);
     const sealed = before.filter(row => row.sealed).map(row => row.id);
     if (sealed.length) await tx.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = ANY($1::int[])', [sealed]);
     await tx.executeRaw(`UPDATE write_gate_receipts r SET acknowledged_revision = p.knowledge_revision::text
       FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision text) JOIN pages p ON p.id = c.id
       WHERE r.target_table = 'pages' AND r.target_id = c.id::text AND r.acknowledged_revision = c.revision`, [changed]);
-    // The page still holds its last import, so sync goes on seeing it that way: without this a later edit of the file reads as an edit on both sides.
     await tx.executeRaw(`UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,revision}', to_jsonb(p.knowledge_revision::text))
       FROM jsonb_to_recordset($1::text::jsonb) AS c(id int, revision text) JOIN pages p ON p.id = c.id JOIN sources s ON s.id = p.source_id
       WHERE o.op = $2 AND o.fingerprint = p.source_id || ':' || s.incarnation::text || ':' || p.id::text AND o.completed_keys->0->>'revision' = c.revision`, [changed, SYNC_IMPORT_PROVENANCE_OP]);
@@ -249,21 +256,14 @@ export async function releaseWaitingEmbeddings(engine: BrainEngine, opts: { sour
     if (ask) await tx.setConfig(RELEASE_ASK_KEY, JSON.stringify({ ...ask, told: readAsk(askedBefore)?.told ?? [] }));
     else if (askedBefore) await tx.unsetConfig(RELEASE_ASK_KEY);
     await opts.assertOwned?.(tx);
-    return { pages: opened.length, passages: opened.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(opened.reduce((sum, page) => sum + page.chars, 0)) ?? 0, marks: cleared.size, unrecorded: marked.filter(page => !cleared.has(page.id)).map(({ id, slug, source_id }) => ({ id, slug, source_id })), ask };
+    return { pages: opened.length, passages: opened.reduce((sum, page) => sum + page.chunks, 0), est_usd: price(opened.reduce((sum, page) => sum + page.chars, 0)) ?? 0, marks: cleared.size, ask };
   });
 }
 
 /** `releaseWaitingEmbeddings` for a stale run: one line on stderr, and a failure is a line too, never the run's. */
 export async function releaseForStaleRun(engine: BrainEngine, opts: Parameters<typeof releaseWaitingEmbeddings>[1] = {}): Promise<EmbeddingRelease> {
   try {
-    let release = await releaseWaitingEmbeddings(engine, opts);
-    if (release.unrecorded.length) {
-      await opts.assertOwned?.();
-      const { saveWithoutSizeMark } = await import('./oversized-backfill.ts');
-      const saved = await saveWithoutSizeMark(engine, release.unrecorded);
-      const more = saved ? await releaseWaitingEmbeddings(engine, opts) : NOTHING;
-      release = { ...(saved ? more : release), pages: release.pages + more.pages, passages: release.passages + more.passages, est_usd: release.est_usd + more.est_usd, marks: release.marks + more.marks + saved, saved };
-    }
+    const release = await releaseWaitingEmbeddings(engine, opts);
     if (release.pages) process.stderr.write(`[embed] ${release.pages} page(s) saved earlier (${release.passages} passages, about ${formatUsdAmount(release.est_usd)}) no longer wait and are embedded in ordinary runs.\n`);
     return release;
   } catch (error) {

@@ -419,15 +419,13 @@ for up to two minutes, on the CPU, on keyless brains too, and prints a receipt;
 resumes where it stopped. It removes only gate-written markers whose reason is
 `oversized`, and the matching `content_flag: oversized`; a page above the
 operator's effective `bytes_block` keeps both and is re-chunked for keyword
-search with no vectors. The backfill never embeds, and it holds nothing: the
+search with no vectors. The backfill never embeds: the
 next stale run (`gbrain embed --stale`, the cycle's embed phase, the
 embed-backfill job) gives the pages their vectors under the spending caps every
 page has. A stale run also takes such a marker off by itself, without writing a
 file, so a page whose rewrite is refused (an invalid fence, for example, listed
-under `failed`) gets its chunks and vectors too. Only a page whose last save sync
-hasn't recorded is saved again instead, which writes its file without the marker;
-if that file was edited since, the marker stays until sync imports the edit. Doctor `oversized_pages`
-counts the pages that still carry the marker, with and without chunks.
+under `failed`) gets its chunks and vectors too. Doctor `oversized_pages` counts
+the pages that still carry the marker, with and without chunks.
 
 <a id="holds-that-open"></a>
 **Holds that open by themselves.** Earlier releases held those pages for your

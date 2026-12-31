@@ -258,7 +258,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/cycle/grade-takes.ts` (1): unmanaged take auto-resolution runs in `maintenanceTransaction`; managed brains publish a `takes_resolve` request.
 - `src/core/cycle/phantom-redirect.ts` (2): the unmanaged phantom fact move and phantom soft delete run in `maintenanceTransaction` (the canonical body refresh goes through `facts/file-body-guard.ts`); the managed redirect moves facts inside its coordinated write.
 - `src/core/embedding-dim-check.ts` (1): embedding columns only (physical projection).
-- `src/core/embedding-release.ts` (1): takes GBrain's own outdated size markers off `pages.frontmatter` under the maintenance principal: `withWriteAttribution` on an unmanaged brain, `withCoordinatedWrite` on a managed one.
+- `src/core/embedding-release.ts` (1): takes GBrain's own outdated size markers off `pages.frontmatter` under the maintenance principal: `withWriteAttribution` on an unmanaged brain, `withCoordinatedWrite` on a managed one. A page whose save sync has not recorded keeps the writer of its revision.
 - `src/core/enrichment-service.ts` (2): the enrichment stub fallback write and its auto-timeline entry run in `maintenanceTransaction` at the source page's derived tier (the stub import is lowered to it afterwards).
 - `src/core/extract-timeline-from-meetings.ts` (2): on an unmanaged brain each meeting timeline batch runs in `maintenanceTransaction`, one meeting tier per batch; a managed brain publishes receipted `managed_maintenance_meeting_timeline` requests instead, whose preparer (`prepareMeetingTimeline`) inserts the rows inside the coordinated publication (#6273).
 - `src/core/extract/receipt-writer.ts` (1): the extraction receipt page runs in `maintenanceTransaction`.
