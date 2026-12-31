@@ -123,9 +123,14 @@ export async function reservePageEmbedding(exec: SqlExecutor, pageId: number, in
       }
     }
     const plan = planGrant(row, input);
+    // The first grant of an opened page fixes which passages already waited (RELEASE_STARTED_PREFIX): its text of the moment it opened, and nothing later.
     // reserved_at and the window are page-spend.ts's RESERVED_AT_SQL('$6::float8', '$8::boolean') and RESERVATION_WINDOW_SQL,
     // written out so the statement is one constant text; test/page-embedding-budget-statements.test.ts pins the two equal.
-    const [written] = await tx.executeRaw<{ reservation_window: string | null }>(`UPDATE page_embedding_budget SET state = $2, reason = CASE WHEN $3::text IS NULL AND reason IN ('released', 'release_started') THEN 'release_started' ELSE $3::text END, embedding_signature = COALESCE($4, embedding_signature),
+    const [written] = await tx.executeRaw<{ reservation_window: string | null }>(`UPDATE page_embedding_budget SET state = $2, reason = CASE
+          WHEN $3::text IS NOT NULL THEN $3::text
+          WHEN reason = 'released' THEN 'release_started:' || (extract(epoch FROM CASE WHEN (SELECT p.updated_at FROM pages p WHERE p.id = page_id) <= updated_at THEN now() ELSE updated_at END) * 1000000)::bigint
+          WHEN reason LIKE 'release_started:%' AND (embedding_signature = $4) IS NOT FALSE THEN reason END,
+         embedding_signature = COALESCE($4, embedding_signature),
         spent_usd = $5::float8, reserved_usd = $6::float8, reserved_at = CASE WHEN $6::float8 <= 0 THEN NULL WHEN $8::boolean THEN reserved_at ELSE GREATEST(now(), reserved_at + interval '1 millisecond') END,
         cap_usd = $7::float8, updated_at = now() WHERE page_id = $1 RETURNING (extract(epoch FROM reserved_at) * 1000000)::bigint::text AS reservation_window`,
     [pageId, plan.state, plan.deferred > 0 ? 'cap_reached' : null, input.signature, plan.spent, plan.reserved, plan.capWritten, plan.openWindow]);

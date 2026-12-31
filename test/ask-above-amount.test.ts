@@ -347,6 +347,20 @@ describe('gbrain embed', () => {
     expect(await nightly()).toEqual(EMBEDDED);
   }, 120_000);
 
+  test('text added later, and another model, still count after a run with a limit embedded a part of them', async () => {
+    const part = (id: number, signature: string) => engine.reservePageEmbedding(id, { approved: false, approvedCapUsd: null, configuredCapUsd: 10, signature, chunks: [{ chunkIndex: 0, costUsd: 0.1 }], junk: { reason: null } });
+    const { nightly } = await longPage({ hold: true });
+    expect([await nightly(), await nightly()]).toEqual([WAITS, EMBEDDED]);
+    const [page] = await engine.executeRaw<{ id: number; signature: string }>("SELECT p.id, b.embedding_signature AS signature FROM pages p JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.slug = 'chats/long'");
+    await importFromContent(engine, 'chats/long', `---\ntype: note\ntitle: Long\n---\n# Long\n\n${'charlie-example met widget-co. '.repeat(250)}\n`, { noEmbed: true });
+    expect((await part(page!.id, page!.signature)).kind).toBe('grant');
+    expect((await nightly()).exit).toBe('3');
+
+    await engine.executeRaw('UPDATE content_chunks SET embedding = NULL, embedding_pending_since = now() WHERE page_id = $1', [page!.id]);
+    expect((await part(page!.id, 'other:model:3')).kind).toBe('grant');
+    expect((await nightly()).exit).toBe('3');
+  }, 120_000);
+
   test('the same after gbrain reindex --oversized', async () => {
     const { nightly, missing } = await longPage({ mark: true });
     expect((await runOversizedBackfill(engine)).reindexed).toBe(1);

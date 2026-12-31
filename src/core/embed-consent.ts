@@ -35,7 +35,7 @@ import { estimateCostFromChars } from './embedding-pricing.ts';
 import { embeddablePageFilter } from './page-size-policy.ts';
 import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
-import { RELEASED_REASON, RELEASE_STARTED_REASON } from './page-embedding-budget.ts';
+import { RELEASED_REASON, RELEASE_STARTED_PREFIX } from './page-embedding-budget.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.ts';
 import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
@@ -145,10 +145,13 @@ async function staleTextFilter(engine: BrainEngine, scope: EmbedBackfillScope, p
 /**
  * A page the stale run opened already passed the amount that needs no question (embedding-release.ts), so `--stale` does
  * not ask about it again: asking here would stop a scheduled run, new notes included. That holds only for what already
- * waited when it opened, or when a run last began to embed it (`waited`): text added since, and a vector to be made again,
- * count like any other.
+ * waited when it opened (`waited`): text added since, and a vector to be made again, count like any other. A page that was
+ * cut into passages only after it opened still has the text it opened with while it hasn't changed since.
  */
-const releasedSql = (waited: string) => `EXISTS (SELECT 1 FROM page_embedding_budget b WHERE b.page_id = p.id AND b.state = 'open' AND b.reason IN ('${RELEASED_REASON}', '${RELEASE_STARTED_REASON}') AND ${waited} <= b.updated_at)`;
+const releasedSql = (waited: string) => `EXISTS (SELECT 1 FROM page_embedding_budget b WHERE b.page_id = p.id AND b.state = 'open' AND CASE
+    WHEN b.reason = '${RELEASED_REASON}' THEN ${waited} <= b.updated_at OR p.updated_at <= b.updated_at
+    WHEN b.reason LIKE '${RELEASE_STARTED_PREFIX}%' THEN ${waited} <= to_timestamp(0) + substr(b.reason, ${RELEASE_STARTED_PREFIX.length + 1})::bigint * interval '1 microsecond'
+    ELSE false END)`;
 
 /** The pages the run sends: never one marked `embed_skip`, and a held one only with `--held`. */
 function sentPageFilter(scope: EmbedBackfillScope): string {
