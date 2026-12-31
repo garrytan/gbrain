@@ -94,11 +94,11 @@ function rust(home: string) {
   };
   const read = (slug: string, source_id = 'default') => on('get_page', { slug, source_id, include_content: true });
   const put = (slug: string, content: string, source_id = 'default') => on('put_page', { slug, source_id, content });
-  const edit = async (slug: string, change: (text: string) => string, source_id = 'default') => {
+  const edit = async (slug: string, change: (text: string) => string, source_id = 'default', more: Row = {}) => {
     const page = await read(slug, source_id);
     const text = change(page.content);
     if (text === page.content) throw new Error(`nothing changed in ${slug}`);
-    return on('put_page', { slug, source_id, expected_revision: page.revision, content: text });
+    return on('put_page', { slug, source_id, expected_revision: page.revision, content: text, ...more });
   };
   const remove = async (slug: string, more: Row = {}, source_id = 'default') => on('delete_page', { slug, source_id, expected_revision: (await read(slug, source_id)).revision, ...more });
   return { on, read, put, edit, remove };
@@ -580,7 +580,7 @@ describe.skipIf(!PROGRAM)('a brain moves to the Rust engine and back', () => {
     await goTo(home, 'notes/swap', 'bench', 'default');
     await goTo(home, 'notes/onto', 'default', 'desk');
     await goTo(home, 'notes/plan', 'hers', 'default');
-    await edit('notes/emptied', t => t.replace('All of this goes.', ''));
+    await edit('notes/emptied', t => t.replace('All of this goes.', ''), 'default', { allow_empty: true });
     await edit('notes/depot', t => t.replace('17 trucks', '19 trucks'));
     await edit('notes/club', t => t.replace(/\| \d+ \| Meets in Austin .*\n/, '').replace('Meets on Monday', 'Meets on Tuesday'));
     await edit('memory/unattributed', t => t.replace('people/dana-example', 'people/erin-example'));
