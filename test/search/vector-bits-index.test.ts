@@ -10,6 +10,7 @@ import { searchConfigValueRefusal } from '../../src/core/search/config-values.ts
 import { invalidateBitsPlan, resolveBitsDims } from '../../src/core/search/vector-bits-index.ts';
 import { createVectorCascadeState, INDEX_WALK_ATTEMPT_BUDGET_MS, searchIndexWalk, VECTOR_TOTAL_DEADLINE_MS, VectorFallbackAdmission, type VectorPoolAttempt } from '../../src/core/search/vector-pool.ts';
 import { BITS_WALK_OVERFETCH, buildVectorSearchStatement, type VectorSearchStatementInput } from '../../src/core/search/vector-statement.ts';
+import { runVectorPrewarm } from '../../src/core/vector-prewarm.ts';
 import { bitsChunkIndexSql, halfvecChunkIndexSql, parseBitsChunkIndexDims } from '../../src/core/vector-index.ts';
 
 const DIMS = 3;
@@ -159,5 +160,29 @@ describe('which searches use it', () => {
   test('the setting takes true or false only', () => {
     expect(searchConfigValueRefusal('search.vector_bits_index', 'false')).toBeNull();
     expect(searchConfigValueRefusal('search.vector_bits_index', 'maybe')).not.toBeNull();
+  });
+});
+
+describe('loading it into memory', () => {
+  test('gbrain embeddings prewarm loads the sign-bit index alone when all vector indexes together do not fit', async () => {
+    const GB = 1024 ** 3;
+    const loaded = async (bitsBytes: number, sharedBuffers: number) => {
+      const seen: unknown[] = [];
+      const engine = {
+        kind: 'postgres',
+        async executeRaw(sql: string, params?: unknown[]) {
+          if (sql.includes('pg_relation_size')) return [{ index: 'idx_chunks_embedding', table: 'content_chunks', bytes: 7 * GB, def: 'CREATE INDEX idx_chunks_embedding ON public.content_chunks USING hnsw (embedding vector_cosine_ops)' }, { index: 'idx_chunks_embedding_bits', table: 'content_chunks', bytes: bitsBytes, def: def(1024) }];
+          if (sql.includes('shared_buffers')) return [{ shared_buffers: sharedBuffers, effective_cache_size: null, extension_version: '1.2', extension_available: true }];
+          if (sql.includes('pg_prewarm(')) seen.push(params?.[0]);
+          return [{ blocks: 1 }];
+        },
+        transaction: async (fn: (e: BrainEngine) => Promise<unknown>) => fn(engine as unknown as BrainEngine),
+      };
+      await runVectorPrewarm(engine as unknown as BrainEngine);
+      return seen;
+    };
+    expect(await loaded(GB / 2, 8 * GB)).toEqual(['idx_chunks_embedding_bits']);
+    expect(await loaded(GB / 2, 32 * GB)).toEqual(['idx_chunks_embedding', 'idx_chunks_embedding_bits']);
+    await expect(loaded(5 * GB, 8 * GB)).rejects.toThrow('more than the');
   });
 });

@@ -61,9 +61,10 @@ key (paid). Needs the brain's single-writer lock (stop a running gbrain serve).
 
 prewarm (Postgres): load the brain's HNSW vector indexes into shared_buffers
 with pg_prewarm, so the first searches after a restart skip their cold index
-reads. Refuses before reading anything when the indexes exceed half of
-shared_buffers (effective_cache_size is reported, never used: it is a planner
-hint) or the pg_prewarm extension is missing. --dry-run prints the fit only.
+reads. When they exceed half of shared_buffers it loads only the small index
+(see bits). Refuses before reading anything when nothing fits
+(effective_cache_size is reported, never used: it is a planner hint) or the
+pg_prewarm extension is missing. --dry-run prints the fit only.
 \`gbrain config set serve.vector_prewarm true\` runs it once at each serve start.
 
 bits (Postgres, pgvector >= 0.8, up to 2,000 dimensions): the small index
