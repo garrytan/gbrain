@@ -9,7 +9,8 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { readWriterDiagnostics } from '../src/core/persistence/diagnostics.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
-import { listWriterVersions } from '../src/core/persistence/writer-versions.ts';
+import { listIncompleteSyncReceipts } from '../src/core/persistence/checkpoint-validation.ts';
+import { listWriterVersions, saveWriterVersions } from '../src/core/persistence/writer-versions.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -104,6 +105,12 @@ for (const backend of testBackends()) describe(`bookkeeping reads (${backend})`,
     expect(rows).toBeLessThan(FINISHED / 10);
   }, 60_000);
 
+  test('the requests that hold a checkpoint are listed without reading the others', async () => {
+    const [worktree] = await engine.executeRaw<{ id: string }>('SELECT worktree_id::text AS id FROM persistence_requests WHERE worktree_id IS NOT NULL LIMIT 1');
+    const { rows } = await rowsRead(engine, 'persistence_requests', e => listIncompleteSyncReceipts(e, worktree!.id, 'no-such-run'));
+    expect(rows).toBeLessThan(FINISHED / 10);
+  }, 60_000);
+
   test('jobs stats counts its window without reading older jobs', async () => {
     const since = new Date(Date.now() - 86_400_000);
     // Postgres may read a table this small whole by choice; without that choice only an index that knows the window stays under the limit.
@@ -125,7 +132,7 @@ for (const backend of testBackends()) describe(`bookkeeping reads (${backend})`,
     expect(rows).toBeLessThan(FINISHED * 2.5);
   }, 60_000);
 
-  test('the writer versions of all requests are read once, then only what is new', async () => {
+  test('the writer versions of all requests are read by the upkeep once an hour, then only what is new', async () => {
     const expected = async () => (await engine.executeRaw<{ role: string; host_id: string | null; principal: string; version: string | null; last_seen: Date }>(`SELECT * FROM (SELECT DISTINCT ON (admitter_host_id,principal_kind,principal_id) 'admitter' AS role,admitter_host_id::text AS host_id,
         principal_kind||':'||principal_id AS principal,admitter_version AS version,created_at AS last_seen FROM persistence_requests ORDER BY admitter_host_id,principal_kind,principal_id,created_at DESC) a
       UNION ALL SELECT * FROM (SELECT DISTINCT ON (consumer_host_id,principal_kind,principal_id) 'consumer' AS role,consumer_host_id::text AS host_id,principal_kind||':'||principal_id AS principal,consumer_version AS version,COALESCE(published_at,completed_at) AS last_seen
@@ -133,12 +140,22 @@ for (const backend of testBackends()) describe(`bookkeeping reads (${backend})`,
     const shown = (rows: Awaited<ReturnType<typeof listWriterVersions>>) => rows.map(row => JSON.stringify([row.role, row.host_id, row.principal, row.version, row.last_seen])).sort();
     await engine.executeRaw("DELETE FROM op_checkpoints WHERE op='writer-versions'");
     expect(shown(await listWriterVersions(engine))).toEqual(await expected());
+    const saved = () => engine.executeRaw<{ at: string }>("SELECT updated_at::text AS at FROM op_checkpoints WHERE op='writer-versions'");
+    expect(await saved()).toEqual([]);
+    await saveWriterVersions(engine);
+    const first = await saved();
+    expect(first).toHaveLength(1);
+    await saveWriterVersions(engine);
+    expect(await saved()).toEqual(first);
     await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,authority,state,intent_bytes,terminal_reservation,completed_at,admitter_host_id,admitter_version,consumer_host_id,consumer_version)
       SELECT 'local_cli',p,gen_random_uuid(),'put_page','default',$1::uuid,'n','d','{}'::jsonb,'committed',0,0,now(),$2::uuid,'9.0.0.0',$2::uuid,'9.0.0.0' FROM unnest(ARRAY['p1','new']) p`, [incarnation, HOSTS[0]]);
     const again = await rowsRead(engine, 'persistence_requests', e => listWriterVersions(e));
     expect(shown(again.answer)).toEqual(await expected());
     expect(again.answer.filter(row => row.version === '9.0.0.0')).toHaveLength(4);
     expect(again.rows).toBeLessThan(FINISHED / 10);
+    await saveWriterVersions(engine, Date.now() + 3_600_000);
+    expect(await saved()).not.toEqual(first);
+    expect(shown(await listWriterVersions(engine))).toEqual(await expected());
     expect((await listWriterVersions(engine, 3)).map(row => row.last_seen)).toEqual(again.answer.slice(0, 3).map(row => row.last_seen));
   }, 60_000);
 });

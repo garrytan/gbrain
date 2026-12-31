@@ -650,7 +650,7 @@ async function checkpointBlockers(engine: BrainEngine, header: CursorHeader | nu
   if (!header || header.done || intent?.kind !== 'managed_sync_checkpoint' || !header.binding?.worktree_id) return { checkpoint_blockers: [] };
   const rows = await listIncompleteSyncReceipts(engine, header.binding.worktree_id, header.runId, intent.supersededRequests ?? [], intent.settled ?? null);
   const knockOns = new Set(rows.length ? (await engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM persistence_requests r
-    WHERE r.id::text = ANY($1::text[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
+    WHERE r.id = ANY($1::text[]::uuid[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
   return { checkpoint_blockers: rows.map(({ internal_id, ...row }) => ({ ...row, recovery: row.recovery === true, knock_on: knockOns.has(internal_id) })) };
 }
 

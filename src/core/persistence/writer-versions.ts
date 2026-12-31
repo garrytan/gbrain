@@ -3,7 +3,6 @@ import { VERSION } from '../../version.ts';
 import { existingHostIdFor, hostIdFor } from './identity.ts';
 import type { SqlEngine } from './model.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
@@ -51,17 +50,23 @@ const labelled = <R extends { version: string | null }>(row: R) => ({ ...row, ve
 const iso = (value: unknown) => value === null || value === undefined ? null : new Date(value as string).toISOString();
 
 type WriterVersionRow = Pick<ObservedWriterVersion, 'role' | 'host_id' | 'principal' | 'version'> & { last_seen: string };
-/** The answer of an earlier read: the newest row of every group, complete for requests admitted or published before `through`. */
+/** The answer the consumer's upkeep saved: the newest row of every group, complete for requests admitted or published before `through`. */
 interface SavedWriterVersions { through: string; rows: WriterVersionRow[] }
-const WRITER_VERSIONS_OP = 'writer-versions', WRITER_VERSIONS_KEY = 'all';
+const WRITER_VERSIONS_OP = 'writer-versions', WRITER_VERSIONS_KEY = 'all', SAVE_EVERY_MS = 60 * 60_000;
+const savedAt = new WeakMap<object, number>();
 
 /**
  * Latest admitter and consumer version per host and principal across all retained requests, newest first. Requests are
- * kept for good, so the answer is saved (op_checkpoints) and a later read adds only what was admitted or published
- * since: `through` stays an hour behind the read, past any transaction still open. Losing the row costs one full read.
+ * kept for good, so this reads the answer `saveWriterVersions` keeps and adds only what was admitted or published since.
+ * Without a saved answer (no consumer has run its upkeep yet) it reads every request. It never writes.
  */
 export async function listWriterVersions(engine: SqlEngine, limit = 50): Promise<ObservedWriterVersion[]> {
   requireLegacyPart5Sql(engine, 'listWriterVersions');
+  return (await newestWriterVersions(engine)).slice(0, limit).map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
+    version_label: writerVersionLabel(row.version), last_seen: iso(row.last_seen) }));
+}
+
+async function newestWriterVersions(engine: SqlEngine): Promise<WriterVersionRow[]> {
   const [saved] = await engine.executeRaw<{ value: SavedWriterVersions | string | null }>('SELECT completed_keys->0 AS value FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY]);
   const before = typeof saved?.value === 'string' ? JSON.parse(saved.value) as SavedWriterVersions : saved?.value ?? null;
   const since = (column: string) => before ? ` AND ${column}>=$1::text::timestamptz` : '';
@@ -80,18 +85,21 @@ export async function listWriterVersions(engine: SqlEngine, limit = 50): Promise
     const key = JSON.stringify([row.role, row.host_id, row.principal]), held = newest.get(key);
     if (!held || row.last_seen > held.last_seen) newest.set(key, row);
   }
-  const rows = [...newest.values()].sort((a, b) => a.last_seen < b.last_seen ? 1 : a.last_seen > b.last_seen ? -1 : 0);
-  if (rows.length) await saveWriterVersions(engine, rows);
-  return rows.slice(0, limit).map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
-    version_label: writerVersionLabel(row.version), last_seen: iso(row.last_seen) }));
+  return [...newest.values()].sort((a, b) => a.last_seen < b.last_seen ? 1 : a.last_seen > b.last_seen ? -1 : 0);
 }
 
-/** Moves the saved answer on once it is two hours behind; a read that may not write (a read-only role or replica) still answers. */
-async function saveWriterVersions(engine: SqlEngine, rows: WriterVersionRow[]): Promise<void> {
-  await engine.executeRaw(`INSERT INTO op_checkpoints (op,fingerprint,completed_keys,updated_at)
+/**
+ * The consumer's upkeep, at most once an hour per process, tried or done: saves the answer (op_checkpoints) that the
+ * next reads start from. `through` stays an hour behind, past any transaction still open. Losing the row costs one full read.
+ */
+export async function saveWriterVersions(engine: SqlEngine, now = Date.now()): Promise<void> {
+  if (now - (savedAt.get(engine) ?? -Infinity) < SAVE_EVERY_MS) return;
+  savedAt.set(engine, now);
+  const rows = await newestWriterVersions(engine);
+  if (rows.length) await engine.executeRaw(`INSERT INTO op_checkpoints (op,fingerprint,completed_keys,updated_at)
       SELECT $1,$2,jsonb_build_array(jsonb_build_object('through',to_char((now()-interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'rows',$3::text::jsonb)),now()
-      ON CONFLICT (op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now() WHERE op_checkpoints.updated_at<now()-interval '1 hour'`,
-  [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY, JSON.stringify(rows)]).catch(err => { rethrowCapabilityRefusal(err); }); // silent-read-ok: a write; without it the next read is a full one
+      ON CONFLICT (op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [WRITER_VERSIONS_OP, WRITER_VERSIONS_KEY, JSON.stringify(rows)]);
 }
 
 export interface RecentWriterVersion extends ObservedWriterVersion { requests: number; }

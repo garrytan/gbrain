@@ -11,6 +11,7 @@
 import type { Notice } from '../agent-output.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
+import { rowIdOfText } from '../engine-sql/text-row-id.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -90,7 +91,7 @@ export async function tookRecordsOf(tx: Raw, to: number, from: number): Promise<
 export async function backWithoutRecordsNotice(engine: BrainEngine, sourceId: string): Promise<Notice | null> {
   try {
     const pairs = await engine.executeRaw<{ back: string; has: string }>(`UPDATE op_checkpoints o SET completed_keys = jsonb_set(o.completed_keys, '{0,told}', 'true') FROM pages b, pages h
-      WHERE o.op = '${PAGE_MOVED_ON_OP}' AND o.fingerprint = b.id::text AND o.completed_keys->0->>'to' = h.id::text AND o.completed_keys->0->'told' IS NULL
+      WHERE o.op = '${PAGE_MOVED_ON_OP}' AND b.id = ${rowIdOfText('o.fingerprint')} AND h.id = ${rowIdOfText("o.completed_keys->0->>'to'")} AND o.completed_keys->0->'told' IS NULL
         AND b.source_id = $1 AND b.deleted_at IS NULL AND h.deleted_at IS NULL AND h.id <> b.id RETURNING b.slug AS back, h.slug AS has`, [sourceId]);
     if (!pairs.length) return null;
     const one = pairs.length === 1, named = pairs.map(pair => `${pair.back} (now on ${pair.has})`).sort();
