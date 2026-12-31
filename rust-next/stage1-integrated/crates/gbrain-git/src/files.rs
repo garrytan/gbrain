@@ -238,30 +238,28 @@ impl Files {
             fs::remove_file(half)?;
         }
         let mut notes = Vec::new();
-        // One pass after the other can have replaced a file while somebody writes into the first of them. So what any of them knows is ours.
-        let mut ours = BTreeMap::<String, BTreeSet<String>>::new();
+        // One pass after the other can have replaced a file while somebody writes into the first of them. The last one says what is ours in its place.
+        let mut last = BTreeMap::<String, Vec<String>>::new();
         for note in names.iter().filter(|n| is(n, "known")) {
             let read = serde_json::from_slice::<(String, Vec<String>)>(&fs::read(note)?).ok();
             if let Some((path, marks)) = &read {
-                let all = ours.entry(path.clone()).or_default();
-                all.extend(marks.iter().cloned());
+                last.insert(path.clone(), marks.clone());
             }
-            notes.push((note, read.map(|r| r.0)));
+            notes.push((note, read));
         }
         let mut moved = None;
-        for (note, path) in notes {
+        for (note, about) in notes {
             let aside = note.with_extension("");
             let Some(bytes) = read(&aside)? else {
                 fs::remove_file(note)?;
                 continue;
             };
-            let Some(path) = path else {
+            let Some((path, marks)) = about else {
                 // Cut short by a crash, before anything was swapped.
                 fs::remove_file(&aside)?;
                 continue;
             };
-            let known = |b: Option<&[u8]>| ours[&path].contains(&mark(b));
-            if known(Some(&bytes)) {
+            if marks.contains(&mark(Some(&bytes))) {
                 let written = fs::metadata(&aside)?.modified()?.elapsed();
                 let name = aside.file_name().unwrap_or_default().to_string_lossy();
                 let taken = name.split('-').next().and_then(|n| n.parse().ok());
@@ -285,12 +283,20 @@ impl Files {
             sync_dir(&kept)?;
             let at = self.top.join(&path);
             let there = read(&at)?;
-            if known(there.as_deref()) {
+            let is = mark(there.as_deref());
+            if last[&path].contains(&is) {
+                // What comes out is taken away only now, and only as it is there it's ours.
+                let old = aside;
+                let aside = self.aside().join(format!("{}-0", nanos()));
+                let note = serde_json::to_vec(&(&path, [is])).unwrap_or_default();
+                write_new(&aside.with_extension("known"), &note)?;
+                fs::rename(old, &aside)?;
+                sync_dir(&self.aside())?;
                 (self.step)("a person's edit about to go back");
                 swap(&aside, &at, there.is_some())?;
                 (self.step)("a person's edit put back");
                 // Somebody was quicker once more, and his is the newer one.
-                if read(&aside)?.is_some_and(|b| !known(Some(&b))) {
+                if read(&aside)? != there {
                     swap(&aside, &at, true)?;
                 }
             } else {

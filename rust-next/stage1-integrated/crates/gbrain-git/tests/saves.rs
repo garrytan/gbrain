@@ -306,6 +306,15 @@ fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {
     assert_eq!(q.pass(), []);
     assert!(!lock.exists());
     clean(&repo);
+    // Killed with its Git while it put the checkout back as it was: the branch was to stay where it is.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let going = repo.join(".git/gbrain/going");
+    fs::write(&going, git(&repo, &["rev-parse", "main"]).trim()).unwrap();
+    fs::write(&lock, "").unwrap();
+    let mut q = Queue::open(&d.0, no_step());
+    assert_eq!(q.pass(), []);
+    assert!(!lock.exists());
+    fs::remove_file(&going).unwrap();
     // The branch is where the last pass took it, so this lock is somebody else's, until it's old.
     fs::write(&lock, "").unwrap();
     let mut q = Queue::open(&d.0, no_step());
@@ -333,7 +342,12 @@ fn a_reftable_left_locked_is_free_again_and_a_persons_lock_is_respected() {
         f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
             .unwrap();
     };
-    let going = repo.join(".git/gbrain/going");
+    // Or if the pass was killed after it had moved the branch.
+    fs::write(&going, git(&repo, &["rev-parse", "main"]).trim()).unwrap();
+    aged(&going, 1);
+    aged(&repo.join(".git/reftable/tables.list"), 0);
+    aged(&lock, 0);
+    assert!(is_refused(&q, head.clone()));
     fs::write(&going, "1".repeat(40)).unwrap();
     aged(&going, 5);
     // Those five seconds are between the two, however long the steps before took.
@@ -1040,6 +1054,43 @@ fn an_edit_that_is_written_while_the_file_is_saved_again_is_there() {
     let all = anywhere(&repo, &q.repo, ALICE);
     assert!(all.contains("first half\nsecond half\n"), "{all}");
     assert_eq!(text(&repo.join(ALICE)), "saved again\n");
+}
+
+/// What he puts back is a version Git has. It's his edit all the same: he took an agent's save out again.
+#[test]
+fn an_undone_save_stays_undone_when_the_next_one_replaces_the_file() {
+    use std::io::Write;
+    for through_the_open_file in [false, true] {
+        let (d, repo) = brain(&format!("undone-{through_the_open_file}"));
+        let at = repo.join(ALICE);
+        let mut q = Queue::open(&d.0, no_step());
+        q.save(&change("s1", ALICE, A, "one\n"));
+        assert_eq!(q.pass_keeping(OPEN), []);
+        let mut open = fs::File::options().write(true).open(&at).unwrap();
+        let (place, undone) = (at.clone(), std::sync::atomic::AtomicBool::new(false));
+        let step = std::sync::Arc::new(move |step: &'static str| {
+            if step == "new files beside the old"
+                && !through_the_open_file
+                && !undone.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                put(&place, A);
+            }
+        });
+        let mut q = Queue::open(&d.0, step);
+        q.save(&change("s2", ALICE, "one\n", "two\n"));
+        let held = q.pass_keeping(OPEN);
+        if through_the_open_file {
+            assert_eq!(held, []);
+            open.set_len(0).unwrap();
+            open.write_all(A.as_bytes()).unwrap();
+            q.pass_keeping(OPEN);
+        } else {
+            assert_eq!(held.len(), 1);
+        }
+        assert_eq!(text(&at), A);
+        assert_eq!(q.pass_keeping(OPEN).len(), held.len());
+        assert_eq!(text(&at), A);
+    }
 }
 
 /// It goes back into its place, and just then he saves once more.
