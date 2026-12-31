@@ -15,13 +15,15 @@
  * grades the brain healthy, or the Postgres read waits past its bound.
  * PGLite always; Postgres through test/e2e/autopilot-tick-health-7236-postgres.test.ts.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchAutopilotTick } from '../src/commands/autopilot-dispatch.ts';
+import { clearHealthMemo, AUTOPILOT_HEALTH_CACHE_TTL_KEY } from '../src/core/health-memo.ts';
+import { readTickHealth, AUTOPILOT_HEALTH_STALE_ON_ERROR_MS } from '../src/commands/autopilot-health.ts';
 import { shouldRunAutopilotFullCycle, shouldSleepHealthyAutopilot } from '../src/commands/autopilot-remediation-policy.ts';
 import * as daemon from '../src/commands/autopilot-daemon.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -84,12 +86,14 @@ for (const kind of testBackends()) {
     let home: string;
     beforeAll(async () => {
       home = mkdtempSync(join(tmpdir(), 'gbrain-tick-health-'));
-      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-      else {
-        engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
-        close = () => engine.disconnect();
-      }
-      await engine.putPage('notes/alpha-example', { type: 'note', title: 'Alpha example', compiled_truth: 'Alpha example body.' });
+      await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+        if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+        else {
+          engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+          close = () => engine.disconnect();
+        }
+        await engine.putPage('notes/alpha-example', { type: 'note', title: 'Alpha example', compiled_truth: 'Alpha example body.' });
+      });
     }, 120_000);
     afterAll(async () => { await close?.(); rmSync(home, { recursive: true, force: true }); });
 
@@ -107,8 +111,9 @@ for (const kind of testBackends()) {
       });
     }, 120_000);
 
-    test('a timed-out health aggregate reports degraded: no failed cycle, no healthy sleep, no doubled interval, still one read', async () => {
+    test('a timed-out health aggregate with no cached snapshot reports degraded: no failed cycle, no healthy sleep, no doubled interval, still one read', async () => {
       await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+        clearHealthMemo(engine);
         const spy = countHealthReads(engine, statementTimeout);
         try {
           const { value, lines } = await oneTick(engine, 300);
@@ -134,9 +139,120 @@ for (const kind of testBackends()) {
       });
     }, 120_000);
 
+    test('a repeat tick inside the routing TTL reuses the cached snapshot (no second aggregate); page/config changes invalidate it', async () => {
+      await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+        clearHealthMemo(engine);
+        const spy = countHealthReads(engine);
+        try {
+          const first = await oneTick(engine);
+          expect(spy.reads()).toBe(1);
+          expect(typeof first.value.tick.health).toBe('object');
+
+          const second = await oneTick(engine);
+          expect(spy.reads()).toBe(1);
+          expect(second.value.tick.health).toEqual(first.value.tick.health);
+          expect(second.value.tick.cycleOk).toBe(true);
+
+          await engine.putPage('notes/cache-invalidation', { type: 'note', title: 'Cache invalidation', compiled_truth: 'New page.' });
+          await oneTick(engine);
+          expect(spy.reads()).toBe(2);
+
+          await engine.setConfig('orphans.exclude_prefixes', 'notes/');
+          await oneTick(engine);
+          expect(spy.reads()).toBe(3);
+          await engine.setConfig('orphans.exclude_prefixes', '');
+        } finally { spy.restore(); }
+      });
+    }, 120_000);
+
+    test('a timed-out aggregate falls back to the cached snapshot within the stale window, logs it, and returns null after a page write invalidated it', async () => {
+      // TTL 1 ms so the next tick must recompute (and time out) while the entry is still inside the stale window.
+      await withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_AUTOPILOT_HEALTH_CACHE_TTL_MS: '1' }, async () => {
+        clearHealthMemo(engine);
+        const warmSpy = countHealthReads(engine);
+        let warm: Awaited<ReturnType<typeof oneTick>>;
+        try {
+          warm = await oneTick(engine);
+          expect(warmSpy.reads()).toBe(1);
+        } finally { warmSpy.restore(); }
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const cachedScore = (warm.value.tick.health as { brain_score: number }).brain_score;
+
+        const failSpy = countHealthReads(engine, statementTimeout);
+        try {
+          const { value, lines } = await oneTick(engine, 300);
+          expect(failSpy.reads()).toBe(1);
+          const events = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+          const degraded = events.find(e => e.event === 'health_degraded');
+          expect(degraded?.sqlstate).toBe('57014');
+          expect(degraded?.fallback).toBe('stale_cache');
+          expect(degraded?.stale).toBe(true);
+          expect(typeof degraded?.cache_age_ms).toBe('number');
+          expect(degraded?.timeout_ms).toBe(120_000);
+          expect(value.tick.health).not.toBeNull();
+          expect((value.tick.health as { brain_score: number }).brain_score).toBe(cachedScore);
+          expect(value.tick.cycleOk).toBe(true);
+          // The interval still routes on the cached score rather than grading it unknown.
+          expect(value.interval).toBe(cachedScore >= 90 ? 600 : cachedScore < 70 ? 150 : 300);
+        } finally { failSpy.restore(); }
+
+        // A page write advances the page clock, so the cached entry no longer matches.
+        await engine.putPage('notes/cache-stale-after-write', { type: 'note', title: 'Stale after write', compiled_truth: 'Write.' });
+        const failAfterWrite = countHealthReads(engine, statementTimeout);
+        try {
+          const { value, lines } = await oneTick(engine, 300);
+          expect(failAfterWrite.reads()).toBe(1);
+          expect(value.tick.health).toBeNull();
+          const events = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+          expect(events.find(e => e.event === 'health_degraded')?.fallback).toBe('none');
+          expect(value.interval).toBe(300);
+        } finally { failAfterWrite.restore(); }
+      });
+    }, 120_000);
+
+    test('the stale fallback window is bounded: past it a timeout returns null', async () => {
+      await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+        clearHealthMemo(engine);
+        const warmSpy = countHealthReads(engine);
+        try { await oneTick(engine); } finally { warmSpy.restore(); }
+        const realNow = Date.now;
+        const shift = AUTOPILOT_HEALTH_STALE_ON_ERROR_MS + 1_000;
+        setSystemTime(new Date(realNow() + shift));
+        const failSpy = countHealthReads(engine, statementTimeout);
+        try {
+          const { value, lines } = await oneTick(engine, 300);
+          expect(failSpy.reads()).toBe(1);
+          expect(value.tick.health).toBeNull();
+          const events = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+          expect(events.find(e => e.event === 'health_degraded')?.fallback).toBe('none');
+        } finally { failSpy.restore(); setSystemTime(); }
+      });
+    }, 120_000);
+
+    test('routing TTL env/config 0 disables the autopilot tick memo (every tick reads the aggregate)', async () => {
+      await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+        clearHealthMemo(engine);
+        const spy = countHealthReads(engine);
+        try {
+          await withEnv({ GBRAIN_AUTOPILOT_HEALTH_CACHE_TTL_MS: '0' }, async () => {
+            await oneTick(engine);
+            await oneTick(engine);
+          });
+          expect(spy.reads()).toBe(2);
+          clearHealthMemo(engine);
+          await engine.setConfig(AUTOPILOT_HEALTH_CACHE_TTL_KEY, '0');
+          await oneTick(engine);
+          await oneTick(engine);
+          expect(spy.reads()).toBe(4);
+          await engine.setConfig(AUTOPILOT_HEALTH_CACHE_TTL_KEY, '');
+        } finally { spy.restore(); }
+        expect(await readTickHealth(engine, true, 30_000)).not.toBeNull();
+      });
+    }, 120_000);
+
     if (kind === 'postgres') {
       test('the Postgres health read ends on the server at its bound and reports degraded', async () => {
-        const { readTickHealth } = await import('../src/commands/autopilot-health.ts');
+        clearHealthMemo(engine);
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
         let locked!: () => void;

@@ -20,7 +20,10 @@
  *   - age below the TTL: `GBRAIN_HEALTH_CACHE_TTL_MS`, else config
  *     `health.cache_ttl_ms`, else 30000 ms; 0 disables the memo. The TTL
  *     bounds staleness from writes that do not touch `pages` (links,
- *     timeline rows, chunks).
+ *     timeline rows, chunks). Autopilot tick routing passes its own TTL
+ *     (15 min default, `GBRAIN_AUTOPILOT_HEALTH_CACHE_TTL_MS` /
+ *     `autopilot.health_cache_ttl_ms`) and may fall back to a matching
+ *     entry within a bounded window when the aggregate times out.
  *
  * The memo is not in the engine: doctor checks, remediation, maintain,
  * embedding migration and repair verification call `engine.getHealth`
@@ -36,6 +39,11 @@ import { ORPHAN_EXCLUDE_PREFIXES_KEY, ORPHAN_EXCLUDE_SLUGS_KEY } from './orphan-
 export const HEALTH_CACHE_TTL_KEY = 'health.cache_ttl_ms';
 export const HEALTH_CACHE_TTL_ENV = 'GBRAIN_HEALTH_CACHE_TTL_MS';
 export const DEFAULT_HEALTH_CACHE_TTL_MS = 30_000;
+
+/** Autopilot tick health routing (#10wh): own TTL so a daemon tick can reuse a recent snapshot. */
+export const AUTOPILOT_HEALTH_CACHE_TTL_KEY = 'autopilot.health_cache_ttl_ms';
+export const AUTOPILOT_HEALTH_CACHE_TTL_ENV = 'GBRAIN_AUTOPILOT_HEALTH_CACHE_TTL_MS';
+export const DEFAULT_AUTOPILOT_HEALTH_CACHE_TTL_MS = 900_000;
 
 const GENERATION_CONFIG_KEYS = [
   ORPHAN_EXCLUDE_PREFIXES_KEY,
@@ -72,10 +80,11 @@ function parseTtl(raw: string | null | undefined): number | null {
   return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
-async function readGeneration(engine: BrainEngine): Promise<{ configGeneration: string; pageClock: string; configTtl: number | null } | null> {
+async function readGeneration(engine: BrainEngine, ttlConfigKey: string): Promise<{ configGeneration: string; pageClock: string; configTtl: number | null } | null> {
   try {
+    const keys = [...new Set([...GENERATION_CONFIG_KEYS, HEALTH_CACHE_TTL_KEY, ttlConfigKey])];
     const [rows, pageClock] = await Promise.all([
-      engine.getConfigValues([...GENERATION_CONFIG_KEYS, HEALTH_CACHE_TTL_KEY]),
+      engine.getConfigValues(keys),
       engine.readHealthMemoClock(),
     ]);
     const byKey = new Map<string, string | null>(rows.map(r => [r.key, r.value]));
@@ -84,11 +93,31 @@ async function readGeneration(engine: BrainEngine): Promise<{ configGeneration: 
     return {
       configGeneration: createHash('sha256').update(JSON.stringify(generation)).digest('hex').slice(0, 16),
       pageClock,
-      configTtl: parseTtl(byKey.get(HEALTH_CACHE_TTL_KEY)),
+      configTtl: parseTtl(byKey.get(ttlConfigKey)),
     };
   } catch {
     return null;
   }
+}
+
+/** Per-call memo policy for `memoizedHealth`; omitted fields keep the `get_health` defaults. */
+export interface MemoizedHealthOptions {
+  /** TTL env var; 0 disables the memo. Defaults to GBRAIN_HEALTH_CACHE_TTL_MS. */
+  ttlEnv?: string;
+  /** TTL config key; 0 disables the memo. Defaults to health.cache_ttl_ms. */
+  ttlConfigKey?: string;
+  /** TTL when neither env nor config sets one. Defaults to 30000 ms. */
+  defaultTtlMs?: number;
+  /**
+   * On a compute error that `staleOnError` selects, serve the last matching
+   * entry if its age is at most `maxStaleMs` (the entry is still bound to the
+   * current config generation and page clock, and the memo is enabled).
+   */
+  staleFallback?: {
+    maxStaleMs: number;
+    staleOnError: (error: unknown) => boolean;
+    onStale?: (info: { error: unknown; ageMs: number; computedAt: string }) => void;
+  };
 }
 
 /**
@@ -100,21 +129,35 @@ export async function memoizedHealth<T extends object>(
   engine: BrainEngine,
   scope: { sourceId?: string; sourceIds?: string[] },
   compute: () => Promise<T>,
+  options: MemoizedHealthOptions = {},
 ): Promise<T & { computed_at: string }> {
-  const envTtl = parseTtl(process.env[HEALTH_CACHE_TTL_ENV]);
+  const envTtl = parseTtl(process.env[options.ttlEnv ?? HEALTH_CACHE_TTL_ENV]);
   const startedAt = Date.now();
-  const generation = envTtl === 0 ? null : await readGeneration(engine);
-  const ttl = envTtl ?? generation?.configTtl ?? DEFAULT_HEALTH_CACHE_TTL_MS;
+  const generation = envTtl === 0 ? null : await readGeneration(engine, options.ttlConfigKey ?? HEALTH_CACHE_TTL_KEY);
+  const ttl = envTtl ?? generation?.configTtl ?? options.defaultTtlMs ?? DEFAULT_HEALTH_CACHE_TTL_MS;
   const key = healthScopeKey(scope);
   const entries = memo.get(engine);
   const hit = entries?.get(key);
-  if (generation && ttl > 0 && hit
-      && hit.configGeneration === generation.configGeneration
-      && hit.pageClock === generation.pageClock
-      && startedAt - hit.storedAt < ttl) {
+  const hitValid = !!(generation && ttl > 0 && hit
+    && hit.configGeneration === generation.configGeneration
+    && hit.pageClock === generation.pageClock);
+  if (hitValid && hit && startedAt - hit.storedAt < ttl) {
     return { ...structuredClone(hit.value as T), computed_at: hit.computedAt };
   }
-  const value = await compute();
+  let value: T;
+  try {
+    value = await compute();
+  } catch (error) {
+    const fallback = options.staleFallback;
+    if (fallback && hitValid && hit
+        && fallback.staleOnError(error)
+        && startedAt - hit.storedAt <= fallback.maxStaleMs) {
+      const ageMs = startedAt - hit.storedAt;
+      fallback.onStale?.({ error, ageMs, computedAt: hit.computedAt });
+      return { ...structuredClone(hit.value as T), computed_at: hit.computedAt };
+    }
+    throw error;
+  }
   const computedAt = new Date(startedAt).toISOString();
   if (generation && ttl > 0) {
     const map = entries ?? new Map<string, Entry>();
