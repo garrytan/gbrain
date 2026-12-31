@@ -6,6 +6,8 @@ import type { BrainEngine } from '../../engine.ts';
 import { listSources } from '../../sources-ops.ts';
 import { UnrecoverableError } from '../errors.ts';
 import type { MinionHandler } from '../types.ts';
+import { loadPricingOverrides } from '../../budget/budget-tracker.ts';
+import { conversationFactsCostCap } from '../../facts/conversation-budget.ts';
 import { dateRefusal, readDateFilter } from '../../date-filter.ts';
 // Leaf module (no flag surface of its own) — see that file for why this
 // isn't imported from extract-conversation-facts.ts directly (#4135).
@@ -22,7 +24,7 @@ import { ALLOWED_TYPES, type AllowedType } from '../../facts/conversation-types.
 export function makeExtractConversationFactsHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
     rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
-    const { runExtractConversationFactsCore } = await import('../../../commands/extract-conversation-facts.ts');
+    const { DEFAULT_MAX_COST_USD, runExtractConversationFactsCore } = await import('../../../commands/extract-conversation-facts.ts');
     // ALLOWED_TYPES is the single source of truth for the conversation-facts
     // type allowlist (see src/core/facts/conversation-types.ts).
     const types = Array.isArray(job.data.types)
@@ -53,13 +55,14 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       // works end-to-end.
       workers: typeof job.data.workers === 'number' ? job.data.workers : undefined,
     }, job.signal);
-    const cap = typeof job.data.maxCostUsd === 'number' ? job.data.maxCostUsd : undefined;
+    let cap = typeof job.data.maxCostUsd === 'number' ? job.data.maxCostUsd : undefined;
     if (typeof job.data.sourceId === 'string' && job.data.sourceId) {
       const result = await run(job.data.sourceId, cap);
       rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
       return result;
     }
-    // No source named: every source, like the command. The job's cap covers them all together.
+    // No source named: every source, like the command. The job's cap, the default one too, covers them all together.
+    cap ??= await conversationFactsCostCap(engine, DEFAULT_MAX_COST_USD, false, await loadPricingOverrides(engine));
     const sources: Array<{ source_id: string } & Awaited<ReturnType<typeof run>>> = [];
     let spent = 0;
     for (const { id } of await listSources(engine)) {

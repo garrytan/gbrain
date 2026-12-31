@@ -891,6 +891,7 @@ diag --role
 doctor --progress-interval
 backup --no-accept-pending
 repos --unindexed
+jobs --max-runtime
 reindex-code --background
 identity --limit
 check-update --force-retry

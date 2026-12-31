@@ -73,11 +73,11 @@ for (const backend of testBackends()) {
       for (let i = 0; i < 6; i++) { await conversation(`talks/a-${i}`, 'default'); await conversation(`talks/b-${i}`, 'second'); }
       const hint = String((await computeConversationFactsBacklogCheck(engine)).details!.fix_hint);
       expect(hint).toStartWith('gbrain extract-conversation-facts --background');
-      let calls = 0;
+      let calls = 0, outputTokens = 10;
       __setChatTransportForTests((async () => {
         calls++;
         return { text: '{"facts":[]}', blocks: [{ type: 'text', text: '{"facts":[]}' }], stopReason: 'end',
-          usage: { input_tokens: 100, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' };
+          usage: { input_tokens: 100, output_tokens: outputTokens, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' };
       }) as never);
       const args = hint.split(' ').slice(2);
       let data: Record<string, unknown>;
@@ -96,6 +96,13 @@ for (const backend of testBackends()) {
       expect(capped.budget_exhausted).toBe(true);
       expect(capped.pages_processed).toBeLessThan(6);
       expect(capped.spent_usd).toBeLessThanOrEqual(cap * 1.5);
+
+      for (let i = 0; i < 6; i++) { await conversation(`talks/e-${i}`, 'default'); await conversation(`talks/f-${i}`, 'second'); }
+      outputTokens = 60_000;
+      const byDefault = await makeExtractConversationFactsHandler(engine)(job({ workers: 1 })) as typeof capped;
+      expect(byDefault.budget_exhausted).toBe(true);
+      expect(byDefault.spent_usd).toBeGreaterThan(3);
+      expect(byDefault.spent_usd).toBeLessThan(6);
     }, 60_000);
 
     test('an embed job for named pages fails when a page was not embedded', async () => {
@@ -124,6 +131,9 @@ for (const backend of testBackends()) {
       await finish('skillopt'); await finish('skillopt');
       await run();
       expect((await jobs()).map(j => j.status)).toEqual(['completed', 'completed', 'waiting']);
+      // A resumed run would start over as a job, so it is refused.
+      await run('--epochs', '9', '--resume', 'run-1');
+      expect(await jobs()).toHaveLength(3);
     }, 60_000);
 
     test('connectors sync --background keeps every option and queues a new sync after the last one completed', async () => {

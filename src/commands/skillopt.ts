@@ -89,7 +89,7 @@ export async function runSkillOptCommand(engine: BrainEngine | null, args: strin
 
   let parsed: ParsedFlags;
   try {
-    const oneRun = !['--bootstrap-from-skill', '--bootstrap-from-routing', '--all', '--target-models'].some(flag => args.includes(flag));
+    const oneRun = !['--bootstrap-from-skill', '--bootstrap-from-routing', '--all', '--target-models', '--resume'].some(flag => args.includes(flag));
     parsed = parseFlags(oneRun ? args.filter(a => a !== '--background' && a !== '--follow') : args);
   } catch (err) {
     process.stderr.write(`gbrain skillopt: ${err instanceof Error ? err.message : String(err)}\n\n`);
