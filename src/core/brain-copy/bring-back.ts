@@ -23,6 +23,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep } from '../persistence/context.ts';
 import { sha256, stableJson } from '../persistence/digest.ts';
+import { savesClaimFolders } from '../persistence/claim-origins.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { rehomeRows } from '../persistence/page-move-rows.ts';
@@ -111,7 +112,7 @@ export async function bringBack(engine: BrainEngine, config: GBrainConfig, seen:
   // This brain never wrote into that folder, so there is no file of a deleted page that it could take away.
   const onlyRead = new Map<string, boolean>();
   const isOnlyRead = async (source: string) => {
-    if (!onlyRead.has(source)) onlyRead.set(source, engine.kind === 'postgres' && await getWorktreeBinding(engine, source) === null);
+    if (!onlyRead.has(source)) onlyRead.set(source, !savesClaimFolders(engine) && await getWorktreeBinding(engine, source) === null);
     return onlyRead.get(source)!;
   };
   const reading = <T>(what: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withEngineScope(tx, async () => {
