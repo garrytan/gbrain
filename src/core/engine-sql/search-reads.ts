@@ -207,18 +207,18 @@ export interface PageCollapseFactRow { id: number; target: string | null; body: 
  * Collapse facts per page id in `ids` (missing pages have no row): the
  * frontmatter redirect target, the bounded body's length and, for
  * `bodyIds`, an md5 of a substantial body and its leading characters. The
- * lateral reads the stored body once per page; written out four times it was
- * unpacked four times (#15024).
+ * inner read takes the stored body once per page; written out four times it
+ * was unpacked four times (#15024).
  */
 export async function pageCollapseFacts(exec: LegacyUnscopedRead, ids: number[], bodyIds: number[]): Promise<PageCollapseFactRow[]> {
   return rows(exec, sqlFragment`SELECT p.id,
             COALESCE(NULLIF(btrim(p.frontmatter->>'redirect_to'), ''), NULLIF(btrim(p.frontmatter->>'redirect'), ''),
                      NULLIF(btrim(p.frontmatter->>'merged_into'), ''),
                      CASE WHEN ${trustedSql(STATUS_REDIRECT)} THEN NULLIF(btrim(p.frontmatter->>'superseded_by'), '') END) AS target,
-            length(x.body) AS body_chars,
-            CASE WHEN p.id = ANY(${bodyIds}::int[]) AND length(x.body) >= ${trustedSql(IDENTICAL_BODY_MIN_CHARS)} THEN md5(x.body) END AS body,
-            CASE WHEN p.id = ANY(${bodyIds}::int[]) THEN left(x.body, ${trustedSql(OVERLAP_PREFIX_CHARS)}) END AS lead
-       FROM pages p CROSS JOIN LATERAL (SELECT ${trustedSql(BODY)} AS body OFFSET 0) x WHERE p.id = ANY(${ids}::int[]) AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`);
+            length(p.body) AS body_chars,
+            CASE WHEN p.id = ANY(${bodyIds}::int[]) AND length(p.body) >= ${trustedSql(IDENTICAL_BODY_MIN_CHARS)} THEN md5(p.body) END AS body,
+            CASE WHEN p.id = ANY(${bodyIds}::int[]) THEN left(p.body, ${trustedSql(OVERLAP_PREFIX_CHARS)}) END AS lead
+       FROM (SELECT p.id, p.frontmatter, ${trustedSql(BODY)} AS body FROM pages p WHERE p.id = ANY(${ids}::int[]) AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} OFFSET 0) p`);
 }
 
 /** Up to two live slugs in `sourceId` that are `word` or end in `/word` (LIKE-escaped). */
