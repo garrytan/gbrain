@@ -867,8 +867,6 @@ Reasons: `missing_brain`.
 |---|---|---|---|---|---|---|
 | The save reached a brain that is moving to the Rust engine, has moved there or is on its way back, so nothing was saved. | Such a brain is closed, so that nobody goes on writing into two of them. The message says which of these it is. | Restart this gbrain serve and send the save again. Every new process uses the brain that counts now. | user | `repeat the read that failed` | 1 | no |
 
-More: [docs/guides/move-to-rust-engine.md](../../docs/guides/move-to-rust-engine.md)
-
 <a id="bridge_ownership_conflict"></a>
 ### bridge_ownership_conflict
 

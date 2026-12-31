@@ -25,9 +25,9 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), 'oc-')));
 const homes: string[] = [];
 type Row = Record<string, any>;
 
-async function gbrain(home: string, args: string[], stdin = '', killAfter?: number) {
+async function gbrain(home: string, args: string[], stdin = '', killAfter?: number, program = PROGRAM) {
   const { DATABASE_URL: _a, GBRAIN_DATABASE_URL: _b, GBRAIN_SOURCE: _c, ...rest } = process.env as Record<string, string>;
-  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: PROGRAM }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+  const p = Bun.spawn(['bun', '--no-env-file', 'src/cli.ts', ...args], { env: { ...rest, HOME: home, GBRAIN_HOME: home, GBRAIN_SEARCH_ARMS: 'keyword', GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1', GBRAIN_RUST_NEXT_BIN: program }, stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
   const kill = killAfter === undefined ? undefined : setTimeout(() => p.kill('SIGKILL'), killAfter);
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   clearTimeout(kill);
@@ -306,6 +306,30 @@ describe.skipIf(!PROGRAM)('a brain whose notes are in the owner\'s own repositor
     await soon(home, () => git(home, 'ls-files').includes('notes/last.md') && git(home, 'show', 'HEAD:notes/secret.md').includes('Still nobody') && pushed());
     git(home, 'merge-base', '--is-ancestor', now, 'HEAD');
   }, 300_000);
+
+  test('comes back while somebody commits, and reads that commit afterwards', async () => {
+    const home = await brain();
+    await moves(home);
+    await put(home, 'notes/there', '# There\n\nSaved on the Rust engine.\n');
+    await soon(home, () => git(home, 'ls-files').includes('notes/there.md'));
+    // After what changed there and before all that there is, long enough for an engine that still follows the repository.
+    const slow = join(home, 'slow');
+    writeFileSync(slow, `#!/bin/bash
+[ "$1" = back ] || exec '${PROGRAM}' "$@"
+while IFS= read -r line; do
+  [[ "$line" == '{"held"'* ]] && asked=1
+  if [[ "$line" == '{"pages"'* && -n "$asked" && ! -e '${notes(home)}/notes/late.md' ]]; then
+    cd '${notes(home)}' && printf '# Late\\n\\nCommitted meanwhile.\\n' > notes/late.md && git add notes/late.md && git commit -qm 'By hand' -- notes/late.md && sleep 4
+  fi
+  printf '%s\\n' "$line"
+done | '${PROGRAM}' "$@"
+`, { mode: 0o755 });
+    const { code, err } = await gbrain(home, ['engine', 'back'], '', undefined, slow);
+    expect([code, err]).toEqual([0, expect.any(String)]);
+    expect(git(home, 'log', '-1', '--format=%s').trim()).toBe('By hand');
+    await sync(home);
+    expect([await get(home, 'notes/late'), await get(home, 'notes/there')]).toEqual([expect.stringContaining('Committed meanwhile.'), expect.stringContaining('Saved on the Rust engine.')]);
+  }, 200_000);
 
   test('what somebody took out of the remote stays out, before the move, on the Rust engine and after the way back', async () => {
     // `elsewhere`: only another worktree of the repository noted what the remote had.

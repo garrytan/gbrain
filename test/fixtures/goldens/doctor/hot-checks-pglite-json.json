@@ -1203,10 +1203,10 @@
                   "states": {
                     "database_ahead": 4,
                     "declared_database_only": 0,
-                    "equal": 11,
+                    "equal": 15,
                     "git_ahead": 0,
                     "undeclared_database_only": 0,
-                    "unparseable": 4,
+                    "unparseable": 0,
                     "unsafe_path": 0,
                     "worktree_only": 0
                   },
@@ -1223,7 +1223,7 @@
               "timeout_ms": "<volatile>"
             },
             "elapsed_ms": "<volatile>",
-            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
+            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 15 equal, 4 database_ahead. Page detail: gbrain sources git-gap <source-id>.",
             "name": "db_ahead_of_git",
             "priority": "p0",
             "status": "ok"
@@ -7225,10 +7225,10 @@
                   "states": {
                     "database_ahead": 4,
                     "declared_database_only": 0,
-                    "equal": 11,
+                    "equal": 15,
                     "git_ahead": 0,
                     "undeclared_database_only": 0,
-                    "unparseable": 4,
+                    "unparseable": 0,
                     "unsafe_path": 0,
                     "worktree_only": 0
                   },
@@ -7245,7 +7245,7 @@
               "timeout_ms": "<volatile>"
             },
             "elapsed_ms": "<volatile>",
-            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
+            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 15 equal, 4 database_ahead. Page detail: gbrain sources git-gap <source-id>.",
             "name": "db_ahead_of_git",
             "priority": "p0",
             "status": "ok"

@@ -272,7 +272,8 @@ pub fn back(dir: &Path, lines: impl BufRead, out: &mut impl Write) -> Result<()>
             "not_a_copy: the brain in this folder isn't a copy of another one".into(),
         ));
     };
-    let brain = match Brain::open(dir) {
+    // Someone may commit meanwhile. The other brain reads that from Git afterwards, so nothing here may change between two answers.
+    let brain = match Brain::open_still(dir) {
         // Also when another one of these had it until now.
         Err(_) if dir.join(MOVED_BACK).exists() => {
             return tell(out, &json!({ "of": was.from, "moved_back": true }));
