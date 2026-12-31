@@ -36,7 +36,9 @@ function evaluate(expression: string, context: Context): unknown {
       event: { action: context.action, label: { name: context.label }, pull_request: context.pr ?? {} } },
     inputs: context.inputs ?? {},
     needs: { changes: { outputs, result: context.changes ?? 'success' }, 'prepare-e2e': { outputs }, 'dynamic-ci': { outputs: context.verdicts ?? {} },
-      'macos-scope': { result: context.event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: context.event === 'workflow_dispatch' ? 'run' : '' } } },
+      'macos-scope': { result: context.event === 'workflow_dispatch' ? 'success' : 'skipped', outputs: { macos: context.event === 'workflow_dispatch' ? 'run' : '' } },
+      // The fast pass gates the expensive lanes on a full-profile dispatch only (docs/ci-event-parity.md#fast-pass-first).
+      'fast-pass-gate': { result: context.event === 'workflow_dispatch' ? 'success' : 'skipped' } },
   }, { timeout: 100 });
 }
 const template = (value: string, context: Context) => value.replace(/\$\{\{(.*?)\}\}/g, (_, expression) => String(evaluate(expression.trim(), context)));

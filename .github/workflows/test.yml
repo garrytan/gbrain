@@ -54,6 +54,15 @@ on:
         type: string
         default: ''
         required: false
+      # The fast pass (docs/ci-event-parity.md#fast-pass-first): a full-profile
+      # dispatch runs the fast unit files first and starts the expensive lanes
+      # only if they pass. Set this to run the complete suite even when the fast
+      # pass would fail, so one run lists every failure.
+      full_after_fast_failure:
+        description: Run the full suite without the fast pass, even if it would fail; this lists every failure in one run
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -77,6 +86,10 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && ((startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'Release v') || github.run_attempt != 1) && github.sha || 'master-full')) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.native_only == true && '-native-only' || '' }}${{ github.event_name == 'workflow_dispatch' && (inputs.race_hunt == true || inputs.stress_files != '' || inputs.stress_base != '') && format('-diagnostic-{0}', github.run_id) || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '40'
 
 jobs:
   # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci). It asks Trunk
@@ -159,6 +172,9 @@ jobs:
             scripts/ci-unit-suite-gate.ts
             .gstack/ship-policy.json
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -366,6 +382,9 @@ jobs:
             scripts/ci-native-scope.sh
             scripts/ci-macos-scope.sh
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -502,12 +521,19 @@ jobs:
         continue-on-error: true
         with:
           fetch-depth: 0
+          # Every commit and tag, but file contents only as the scan needs them: the full download took minutes.
+          filter: blob:none
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         with:
           fetch-depth: 0
+          # Every commit and tag, but file contents only as the scan needs them: the full download took minutes.
+          filter: blob:none
       # Use the open-source gitleaks CLI, not gitleaks-action@v2: the v2 action
       # now enforces a paid GITLEAKS_LICENSE (fails the job with "missing
       # gitleaks license" for accounts it can't validate). The CLI is free, uses
@@ -554,6 +580,14 @@ jobs:
             esac
           fi
           echo "Scanning commit range: $RANGE"
+          # Download the range's file contents in one request before the scan: a download that fails must fail the job,
+          # not shorten the scan. One at a time, as `git log -p` would fetch them, takes a second per commit.
+          prefetch() {
+            local blobs
+            blobs=$(git log --format= --raw --no-abbrev --no-renames "$RANGE" | awk '/^:/ { print $3; print $4 }' | { grep -v '^0*$' || true; } | sort -u) || return
+            [ -z "$blobs" ] || git -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin origin <<< "$blobs"
+          }
+          prefetch || { sleep 30; prefetch; }
           gitleaks detect --redact --no-banner --log-opts "$RANGE"
 
   # Gated by dynamic-ci (docs/ci-event-parity.md#trunk-dynamic-ci): runs unless Trunk's verdict is 'false'.
@@ -577,6 +611,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -658,6 +695,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -733,6 +773,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -763,7 +806,7 @@ jobs:
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       # check:schema-migration-order compares new schema migrations with
       # origin/master's latest version; a depth-1 fetch of the ref is enough.
-      - run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
+      - run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master || { sleep 30; git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master; }
       # check:vendor-postgres rebuilds vendor/postgres from two pinned downloads (npm, GitHub). They are kept by content
       # hash, so a transient outage cannot turn verify red; every file is hash-checked on use, so a mismatch still fails.
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -859,6 +902,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -929,6 +975,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -966,8 +1015,8 @@ jobs:
   # head before merge (merge-train requires full-suite), on every push to master
   # and on the nightly schedule.
   serial-tests:
-    needs: [changes]
-    if: ${{ needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     # *.serial.test.ts — one bun process per file (module-registry isolation),
     # POOLED across files by scripts/run-serial-tests.sh (was strictly
     # sequential: an 8.5-minute job whose serialization the quarantine
@@ -990,6 +1039,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1077,8 +1129,8 @@ jobs:
   # head before merge (merge-train requires full-suite), on every push to master
   # and on the nightly schedule.
   slow-brainbench-e2e:
-    needs: [changes]
-    if: ${{ needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     # Dedicated runner for the BrainBench CLI e2e file. At 98s mined it was
     # the matrix's single heaviest atom (10% of the whole corpus weight) and
     # the hard floor on shard-count scaling; a Phase-2 rewrite (spawn batching
@@ -1091,6 +1143,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1166,8 +1221,8 @@ jobs:
   # head before merge (merge-train requires full-suite), on every push to master
   # and on the nightly schedule.
   brainbench:
-    needs: [changes]
-    if: ${{ needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     # BrainBench memory-conformance gate (Cathedral 2). Hermetic: in-memory
     # PGLite, zero API keys, ~15s for the full 141-fixture × 3-harness run.
     # Governance (decision 4): compares HEAD's run against MAIN's committed
@@ -1182,6 +1237,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1189,7 +1247,7 @@ jobs:
       - name: Fetch origin/master baseline ref (shallow)
         # The gate reads ONE file via `git show origin/master:...` — a depth-1
         # fetch of the master ref replaces the previous full 3700-commit clone.
-        run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
+        run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master || { sleep 30; git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master; }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -1222,8 +1280,8 @@ jobs:
   # head before merge (merge-train requires full-suite), on every push to master
   # and on the nightly schedule.
   slow-entity-resolve-perf:
-    needs: [changes]
-    if: ${{ needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     # Dedicated runner for the entity-resolve perf test (~159s, single perf
     # describe with one test that builds 5000+ pages and asserts the NEW
     # tryPrefixExpansion shape is 5x faster than the OLD shape — not
@@ -1237,6 +1295,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1318,14 +1379,130 @@ jobs:
           bun run src/cli.ts init --pglite --no-embedding --non-interactive
           bun run src/cli.ts protocol conformance --synthesize
 
+  # The fast pass (docs/ci-event-parity.md#fast-pass-first): a full-profile
+  # manual dispatch runs the unit files whose mined shard weight is under 2 s
+  # first, and the expensive lanes start only when it passes. It reuses the unit
+  # shard runner, its environment and the run's frozen shard weights, so its
+  # file set is the same partition's fast slice and nothing is skipped: the unit
+  # shards below still run every file.
+  # 16 shards: the 4,309 fast files in the timing run carry about 2,280 s of
+  # file time, so a shard is about 143 s of tests plus ~90 s of setup — under
+  # four minutes of wall clock on the run's critical path. Fewer shards add
+  # minutes (8 shards: about 6.3 min); more buy little wall clock for more
+  # runner time (24 shards: 3.1 min for 300 vCPU-minutes).
+  # Event parity (docs/ci-event-parity.md#fast-pass-first): a manual full-profile
+  # dispatch only; pull_request (the cheap tier), push, merge_group, schedule and
+  # the diagnostic dispatches keep starting every lane exactly as they do today,
+  # and inputs.full_after_fast_failure skips this pass so one run can list every
+  # failure.
+  fast-pass:
+    name: fast pass (${{ matrix.shard }}/16)
+    needs: [changes]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_after_fast_failure != true && needs.changes.outputs.reuse != 'true' && inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base }}
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: ./.github/actions/download-artifact
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shards/weights
+      - name: Run fast pass shard ${{ matrix.shard }}/16
+        shell: bash
+        run: bash scripts/test-shard-pack.sh 16 ${{ matrix.shard }}
+        env:
+          GBRAIN_SHARD_PACK_DIR: ${{ runner.temp }}/shards
+          GBRAIN_SHARD_PACK_FAST_PASS: '1'
+      # Only when the pass did not succeed, under a name no collector reads: the unit shards own the receipts, coverage
+      # and timings.
+      - name: Upload the fast pass log
+        if: ${{ failure() || cancelled() }}
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: fast-pass-log-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shards/${{ matrix.shard }}/unit.log
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+  # Fails the run when the fast pass failed or was cancelled, and names it in
+  # the step summary; costs one 2-vCPU minute. Every expensive lane needs it, so
+  # a red fast pass starts none of them and the run ends red: test-status,
+  # full-suite and unit-suite-gate all read their needs as failed, which they
+  # already treat as failure, never as a neutral skip. On any other event it is
+  # skipped and the lanes' needs are satisfied.
+  # Event parity (docs/ci-event-parity.md#fast-pass-first): a manual full-profile
+  # dispatch only, like the pass it judges.
+  fast-pass-gate:
+    name: fast-pass-gate
+    needs: [fast-pass]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Judge the fast pass
+        env:
+          FAST_PASS: ${{ needs.fast-pass.result }}
+          FULL_AFTER_FAILURE: ${{ inputs.full_after_fast_failure }}
+        run: |
+          case "$FAST_PASS" in
+            success)
+              echo "fast pass passed; the full suite starts" ;;
+            skipped)
+              echo "no fast pass ran (inputs.full_after_fast_failure=$FULL_AFTER_FAILURE); the full suite starts" ;;
+            *)
+              echo "::error::fast pass $FAST_PASS — the full suite was not started. The failing tests are named in each fast pass shard's job summary; a shard without one stopped before its tests (a stalled checkout), and re-running the failed jobs starts it and then the full suite. Dispatch again with full_after_fast_failure=true to run the whole suite and list every failure in one run."
+              {
+                echo "### Fast pass $FAST_PASS: the full suite was not started"
+                echo
+                echo "The fast unit files (under 2 s by their mined weight) run before the expensive lanes, and they did not pass, so no unit shard, serial lane, slow lane, BrainBench, admin browser or PostgreSQL arm started."
+                echo
+                printf 'The failing tests are named in the job summary of each fast pass shard (a job named fast pass (N/16)). A shard without one stopped before its tests, for example on a stalled checkout: re-run the failed jobs, which runs that shard again and then the full suite. Dispatch again with full_after_fast_failure=true to run everything despite the fast pass and see every failure in one run.\n'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1 ;;
+          esac
+
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only. A
   # pull request runs the cheap tier; this job runs in the full-ci dispatch on its
   # head before merge (merge-train requires full-suite), on every push to master
   # and on the nightly schedule.
+  # The fast pass gates it on a manual dispatch (docs/ci-event-parity.md#fast-pass-first).
   test:
     name: test (${{ join(matrix.shards, ', ') }})
-    needs: [changes]
-    if: ${{ needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     # Pure matrix shard — no verify, no serial. Each shard runs its slice
     # of the unit test set under one `bun test` invocation.
     #
@@ -1381,6 +1558,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1520,6 +1700,9 @@ jobs:
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
           filter: tree:0
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1605,8 +1788,8 @@ jobs:
   # lane's history never decides for the other. It needs the token passed in and
   # pull-requests: read for its filter job.
   persistence-validation:
-    needs: [changes]
-    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.convergence != 'skip') && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && ((github.event_name != 'pull_request' || needs.changes.outputs.convergence != 'skip') && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     permissions:
       contents: read
       pull-requests: read
@@ -1660,8 +1843,8 @@ jobs:
   # head before merge (merge-train requires full-suite), on every push to master
   # and on the nightly schedule.
   admin-browser:
-    needs: [changes]
-    if: ${{ needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 12
     steps:
@@ -1669,6 +1852,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1726,8 +1912,8 @@ jobs:
   # head before merge (merge-train requires full-suite), on every push to master
   # and on the nightly schedule.
   shared-skills-compatibility:
-    needs: [changes]
-    if: ${{ needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
+    needs: [changes, fast-pass-gate]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.fast-pass-gate.result == 'success' || needs.fast-pass-gate.result == 'skipped') && needs.changes.outputs.reuse != 'true' && (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || (inputs.native_only != true && inputs.race_hunt != true && !inputs.stress_files && !inputs.stress_base))) }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 10
     steps:
@@ -1735,6 +1921,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -1783,6 +1972,9 @@ jobs:
             scripts/ci-manifest.ts
             docs/test-audit/2026-10-04/expected-deltas.tsv
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1908,6 +2100,9 @@ jobs:
             scripts/ci-full-suite-tree.sh
             .github/actions
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1965,6 +2160,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci-unit-suite-gate.ts
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -2005,6 +2203,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci-cheap-tier.sh
           sparse-checkout-cone-mode: false
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -2089,6 +2290,9 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+      - name: Wait before the second checkout attempt
+        if: steps.checkout.outcome == 'failure'
+        run: sleep 60
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

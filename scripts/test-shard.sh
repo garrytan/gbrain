@@ -36,13 +36,21 @@ SHARD_WEIGHTS_DIR="${GBRAIN_SHARD_WEIGHTS_DIR:-}"
 unset GBRAIN_SHARD_WEIGHTS_DIR # Weight cache dir belongs to partitioning only, never to child tests.
 
 DRY_RUN_LIST=0
-if [ "${1:-}" = "--dry-run-list" ]; then
-  DRY_RUN_LIST=1
-  shift
-fi
+# The fast pass (docs/ci-event-parity.md#fast-pass-first): every unit file with
+# a mined weight under FAST_PASS_CUTOFF_MS (scripts/ci-fast-pass.ts), sharded
+# the same way. The unit shards still run every file, so this narrows nothing
+# that the full suite would run.
+FAST_PASS=0
+while :; do
+  case "${1:-}" in
+    --dry-run-list) DRY_RUN_LIST=1; shift ;;
+    --fast-pass) FAST_PASS=1; shift ;;
+    *) break ;;
+  esac
+done
 
 if [ "$#" -ne 2 ]; then
-  echo "usage: scripts/test-shard.sh [--dry-run-list] <shard-index> <total-shards>" >&2
+  echo "usage: scripts/test-shard.sh [--dry-run-list] [--fast-pass] <shard-index> <total-shards>" >&2
   exit 1
 fi
 
@@ -106,7 +114,24 @@ fi
 # Delegate the LPT partition to scripts/sharding.ts. Stream the file list
 # via stdin to keep argv small (676+ files would overflow argv in some
 # shells / OSes).
-SHARD_FILES=$(printf '%s\n' "$ALL_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun run scripts/sharding.ts "$SHARD_INDEX" "$TOTAL_SHARDS" --lane unit --spread-memory-heavy)
+if [ "$FAST_PASS" = "1" ]; then
+  FAST_SUMMARY=()
+  if [ "$DRY_RUN_LIST" != "1" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    FAST_SUMMARY=(--summary "$GITHUB_STEP_SUMMARY")
+  fi
+  FAST_FILES=$(printf '%s\n' "$ALL_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun scripts/ci-fast-pass.ts --select ${FAST_SUMMARY[@]+"${FAST_SUMMARY[@]}"})
+  if [ -z "$FAST_FILES" ]; then
+    if [ "$DRY_RUN_LIST" = "1" ]; then
+      exit 0
+    fi
+    echo "fast pass: no files to run (see the job summary); the full suite proceeds" >&2
+    receipt_empty "fast" "$SHARD_INDEX" "$TOTAL_SHARDS"
+    exit 0
+  fi
+  SHARD_FILES=$(printf '%s\n' "$FAST_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun run scripts/sharding.ts "$SHARD_INDEX" "$TOTAL_SHARDS" --lane unit)
+else
+  SHARD_FILES=$(printf '%s\n' "$ALL_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun run scripts/sharding.ts "$SHARD_INDEX" "$TOTAL_SHARDS" --lane unit --spread-memory-heavy)
+fi
 
 if [ "$DRY_RUN_LIST" = "1" ]; then
   printf '%s' "$SHARD_FILES"

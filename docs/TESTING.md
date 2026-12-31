@@ -137,6 +137,33 @@ legacy test configuration; ordinary resets preserve that identity.
 Shared-skills suites, the old-binary compatibility job and the lifecycle benchmark are described in
 [scripts/shared-skills/README.md](../scripts/shared-skills/README.md#tests-and-ci).
 
+#### Fast pass first on a manual full run
+
+A full-profile manual run of `test.yml` — the dispatch `full-ci.yml` sends and
+the one a developer fires to offload the suite — starts with a fast pass: the
+unit files whose mined shard weight is under 2,000 ms run first, 16 shards at
+once, and the expensive lanes (the unit shards, serial, the slow lanes,
+BrainBench, the admin browser tests and the PostgreSQL arms) wait for that pass
+to succeed. The file set comes from the frozen `shard-weights` artifact the unit
+shards already partition with (`scripts/ci-fast-pass.ts`), so a new file with no
+weight is not fast, and missing weights or an empty selection run nothing and
+let the full suite start, saying so in the job summary.
+
+Nothing is skipped. The unit shards still run every file, so coverage, the
+executed-test receipts and the required-test checks are unchanged; the fast pass
+is an earlier copy of the same files. A red fast pass stops the expensive lanes
+and the run ends red: `test-status`, `full-suite` and `unit-suite-gate` all fail,
+and each fast pass shard's job summary names the tests that failed and says the
+full suite was not started. To see every failure in one run instead, dispatch
+with `full_after_fast_failure=true` (off by default), which skips the fast pass.
+A shard that stopped before its tests (a checkout that stalled twice) stops the
+run the same way: `gh run rerun <run> --failed` runs that shard again and then
+the lanes that waited for it.
+Only a full-profile dispatch does this: pull requests, pushes, the merge queue,
+the nightly and the diagnostic dispatches start their lanes as before.
+[docs/ci-event-parity.md](ci-event-parity.md#fast-pass-first) has the numbers and
+the classification.
+
 ### Executed-test receipts
 
 A green job proves only that nothing failed; receipts prove which tests ran.
